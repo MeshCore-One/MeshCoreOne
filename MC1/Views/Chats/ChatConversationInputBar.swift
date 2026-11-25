@@ -6,6 +6,8 @@ struct ChatConversationInputBar: View {
   let conversationType: ChatConversationType
   @Binding var composingText: String
   @Binding var focusRequest: Int
+  /// The DM keep-trying toggle. Channels have no ACK, so they never show it.
+  var backoffRetryArmed: Binding<Bool> = .constant(false)
   let nodeNameByteCount: Int
   let onSend: (String) async -> Bool
   let onWillSend: () -> Void
@@ -54,12 +56,15 @@ struct ChatConversationInputBar: View {
         },
         isEncrypted: true,
         leading: {
-          ChatShareMenu(
-            effectiveRegionName: effectiveRegionName,
-            onInsert: { appendToDraft($0, focusComposer: true) },
-            onInsertQuickMessage: { appendToDraft($0, focusComposer: false) },
-            onPaint: openPainter
-          )
+          HStack(spacing: 12) {
+            ChatShareMenu(
+              effectiveRegionName: effectiveRegionName,
+              onInsert: { appendToDraft($0, focusComposer: true) },
+              onInsertQuickMessage: { appendToDraft($0, focusComposer: false) },
+              onPaint: openPainter
+            )
+            BackoffRetryToggle(isArmed: backoffRetryArmed)
+          }
         },
         onSend: send
       )
