@@ -475,6 +475,9 @@
 /* Location: IntentError.swift - Persisting the message to the send queue failed, so it was never queued */
 "error.intent.sendFailed" = "Kan het bericht niet in de wachtrij voor verzending plaatsen. Probeer het opnieuw.";
 
+/* Location: ResetRouteIntent.swift - Spoken when a contact's route reset fails for a reason other than the connection */
+"error.intent.resetRouteFailed" = "Het pad kon niet worden gereset. Probeer het opnieuw.";
+
 /* Title of the radio-status Control Center control that opens the app; resolved in the app process */
 "Open MeshCore One" = "MeshCore One openen";
 

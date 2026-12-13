@@ -2913,6 +2913,8 @@ public enum L10n {
         public static let messageTooLong = L10n.tr("Localizable", "error.intent.messageTooLong", fallback: "The message is too long to send.")
         /// Location: IntentError.swift - No radio is connected, so retrying alone will not help until one is connected
         public static let notConnected = L10n.tr("Localizable", "error.intent.notConnected", fallback: "No radio is connected. Connect a radio in MeshCore One, then try again.")
+        /// Location: ResetRouteIntent.swift - Spoken when a contact's route reset fails for a reason other than the connection
+        public static let resetRouteFailed = L10n.tr("Localizable", "error.intent.resetRouteFailed", fallback: "The route couldn't be reset. Try again.")
         /// Location: IntentError.swift - Persisting the message to the send queue failed, so it was never queued
         public static let sendFailed = L10n.tr("Localizable", "error.intent.sendFailed", fallback: "The message couldn't be queued to send. Try again.")
       }
@@ -7063,6 +7065,8 @@ public enum L10n {
     }
   }
   public enum Tools {
+    /// Location: ResetRouteIntent.swift - App Intents parameter summary shown in the shortcut editor; ${contact} is the framework parameter token
+    public static let resetTheRouteForContact = L10n.tr("Tools", "Reset the route for ${contact}", fallback: "Reset the route for ${contact}")
     /// Location: SendMessageIntent.swift - App Intents parameter summary shown in the shortcut editor; ${message} and ${target} are framework parameter tokens
     public static let sendMessageToTarget = L10n.tr("Tools", "Send ${message} to ${target}", fallback: "Send ${message} to ${target}")
     /// Location: SendAdvertIntent.swift - App Intents parameter summary shown in the shortcut editor; ${reach} is the framework parameter token
@@ -7097,8 +7101,28 @@ public enum L10n {
       public enum Entity {
         /// Location: MessageTargetEntity.swift - App Intents recipient-picker subtitle marking a channel (broadcast) target
         public static let channel = L10n.tr("Tools", "intent.entity.channel", fallback: "Channel")
+        /// Location: ContactTargetEntity.swift - App Intents: type name for a contact picked in a shortcut
+        public static let contact = L10n.tr("Tools", "intent.entity.contact", fallback: "Contact")
         /// Location: MessageTargetEntity.swift - App Intents entity type name for a send target (a contact DM or a channel broadcast)
         public static let target = L10n.tr("Tools", "intent.entity.target", fallback: "Recipient")
+      }
+      public enum ResetRoute {
+        /// Location: ResetRouteIntent.swift - App Intents: description of the reset route intent
+        public static let description = L10n.tr("Tools", "intent.resetRoute.description", fallback: "Reset a contact's outbound path on your radio so messages use flood routing until a new route is learned.")
+        /// Location: MC1AppShortcutsProvider.swift - App Shortcuts: short title for the reset route shortcut
+        public static let shortTitle = L10n.tr("Tools", "intent.resetRoute.shortTitle", fallback: "Reset route")
+        /// Location: ResetRouteIntent.swift - App Intents: title of the reset route intent
+        public static let title = L10n.tr("Tools", "intent.resetRoute.title", fallback: "Reset a contact's route")
+        public enum Dialog {
+          /// Location: ResetRouteIntent.swift - Spoken after the route is reset; %@ is the contact name
+          public static func reset(_ p1: Any) -> String {
+            return L10n.tr("Tools", "intent.resetRoute.dialog.reset", String(describing: p1), fallback: "Reset the route for %@. Messages will use flood routing until a new route is learned.")
+          }
+        }
+        public enum Param {
+          /// Location: ResetRouteIntent.swift - App Intents: title of the contact parameter
+          public static let contact = L10n.tr("Tools", "intent.resetRoute.param.contact", fallback: "Contact")
+        }
       }
       public enum Send {
         /// Location: SendMessageIntent.swift - Confirmation prompt shown before sending; %@ is the recipient name

@@ -474,6 +474,9 @@
 /* Location: IntentError.swift - Persisting the message to the send queue failed, so it was never queued */
 "error.intent.sendFailed" = "Impossible de mettre le message en file d'attente pour l'envoi. Réessayez.";
 
+/* Location: ResetRouteIntent.swift - Spoken when a contact's route reset fails for a reason other than the connection */
+"error.intent.resetRouteFailed" = "Impossible de réinitialiser le chemin. Réessayez.";
+
 /* Title of the radio-status Control Center control that opens the app; resolved in the app process */
 "Open MeshCore One" = "Ouvrir MeshCore One";
 
