@@ -78,6 +78,10 @@ public extension MessageService {
       guard let senderPublicKey = await session.currentSelfInfo?.publicKey else {
         throw MessageServiceError.notConnected
       }
+      // Reset before tracking starts so the reset cannot eat into the speculative ACK window.
+      if await contactAlwaysFloods(contact) {
+        await resetDirectMessagePathToFlood(contact)
+      }
       predictedAck = AckCodeBuilder.expectedAck(
         timestamp: timestamp,
         attempt: 0,

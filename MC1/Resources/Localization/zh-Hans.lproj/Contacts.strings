@@ -473,6 +473,12 @@
 /* Location: ContactDetailView.swift - Purpose: Footer for path routing */
 "contacts.detail.pathFooter" = "消息通过显示的路径路由。重置路径以改用泛洪路由。";
 
+/* Location: ContactNetworkPathSection.swift - Purpose: Toggle that resets the route to flood before every direct message */
+"contacts.detail.alwaysFlood" = "始终使用泛洪路由";
+
+/* Location: ContactNetworkPathSection.swift - Purpose: Footer when Always Use Flood Routing is on */
+"contacts.detail.alwaysFloodFooter" = "每条消息都通过泛洪路由发送。送达后电台仍可能学习到路径；该路径会在下一条消息前重置。";
+
 /* Location: ContactDetailView.swift - Purpose: Accessibility label for flood route */
 "contacts.detail.routeFlood" = "路由：泛洪";
 

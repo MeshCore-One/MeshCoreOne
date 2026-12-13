@@ -103,6 +103,9 @@ public final class Contact {
   /// Nil means never checked. Empty means checked with no version.
   public var myNodeFirmwareVersion: String?
 
+  /// Phone-local routing preference: reset the out path to flood before every direct message.
+  public var alwaysFlood: Bool = false
+
   public init(
     id: UUID = UUID(),
     radioID: UUID,
@@ -129,7 +132,8 @@ public final class Contact {
     customOCVArrayString: String? = nil,
     avatarImageData: Data? = nil,
     isMyNode: Bool = false,
-    myNodeFirmwareVersion: String? = nil
+    myNodeFirmwareVersion: String? = nil,
+    alwaysFlood: Bool = false
   ) {
     self.id = id
     self.radioID = radioID
@@ -158,6 +162,7 @@ public final class Contact {
     self.avatarImageData = avatarImageData
     self.isMyNode = isMyNode
     self.myNodeFirmwareVersion = myNodeFirmwareVersion
+    self.alwaysFlood = alwaysFlood
   }
 
   /// Builds a model instance directly from a DTO. Shared by `saveContact` and
@@ -189,7 +194,8 @@ public final class Contact {
       customOCVArrayString: dto.customOCVArrayString,
       avatarImageData: nil,
       isMyNode: dto.isMyNode,
-      myNodeFirmwareVersion: dto.myNodeFirmwareVersion
+      myNodeFirmwareVersion: dto.myNodeFirmwareVersion,
+      alwaysFlood: dto.alwaysFlood
     )
   }
 
@@ -215,7 +221,7 @@ public final class Contact {
     isBlocked = dto.isBlocked
     isMuted = dto.isMuted
     isFavorite = dto.isFavorite
-    // An existing row keeps its pin so a save that started earlier cannot clear it.
+    // An existing row keeps its pin and flood preference so a save that started earlier cannot clear them.
     lastMessageDate = dto.lastMessageDate
     unreadCount = dto.unreadCount
     unreadMentionCount = dto.unreadMentionCount
@@ -364,6 +370,8 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, Codable, 
   public private(set) var isMyNode: Bool
   /// Nil means never checked. Empty means checked with no version.
   public let myNodeFirmwareVersion: String?
+  /// Reset the out path to flood before every direct message. Missing in older backups means false.
+  public private(set) var alwaysFlood: Bool
 
   /// A missing `isPinned` key decodes as `isFavorite`. An explicit false stays unpinned.
   private enum CodingKeys: String, CodingKey {
@@ -371,7 +379,7 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, Codable, 
     case lastAdvertTimestamp, latitude, longitude, lastModified, lastHeardTimestamp
     case nickname, isBlocked, isMuted, isFavorite, isPinned, lastMessageDate
     case unreadCount, unreadMentionCount, ocvPreset, customOCVArrayString, avatarImageData
-    case isMyNode, myNodeFirmwareVersion
+    case isMyNode, myNodeFirmwareVersion, alwaysFlood
   }
 
   public init(from decoder: Decoder) throws {
@@ -406,6 +414,7 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, Codable, 
     avatarImageData = try container.decodeIfPresent(Data.self, forKey: .avatarImageData)
     isMyNode = try container.decodeIfPresent(Bool.self, forKey: .isMyNode) ?? false
     myNodeFirmwareVersion = try container.decodeIfPresent(String.self, forKey: .myNodeFirmwareVersion)
+    alwaysFlood = try container.decodeIfPresent(Bool.self, forKey: .alwaysFlood) ?? false
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -436,6 +445,7 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, Codable, 
     try container.encodeIfPresent(avatarImageData, forKey: .avatarImageData)
     try container.encode(isMyNode, forKey: .isMyNode)
     try container.encodeIfPresent(myNodeFirmwareVersion, forKey: .myNodeFirmwareVersion)
+    try container.encode(alwaysFlood, forKey: .alwaysFlood)
   }
 
   public init(from contact: Contact) {
@@ -471,6 +481,7 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, Codable, 
     self.avatarImageData = avatarImageData
     isMyNode = contact.isMyNode
     myNodeFirmwareVersion = contact.myNodeFirmwareVersion
+    alwaysFlood = contact.alwaysFlood
   }
 
   /// Memberwise initializer for creating DTOs directly
@@ -500,7 +511,8 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, Codable, 
     customOCVArrayString: String? = nil,
     avatarImageData: Data? = nil,
     isMyNode: Bool = false,
-    myNodeFirmwareVersion: String? = nil
+    myNodeFirmwareVersion: String? = nil,
+    alwaysFlood: Bool = false
   ) {
     self.id = id
     self.radioID = radioID
@@ -528,6 +540,7 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, Codable, 
     self.avatarImageData = avatarImageData
     self.isMyNode = isMyNode
     self.myNodeFirmwareVersion = myNodeFirmwareVersion
+    self.alwaysFlood = alwaysFlood
   }
 
   public var type: ContactType {
@@ -633,6 +646,13 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, Codable, 
   public func with(isPinned: Bool) -> ContactDTO {
     var copy = self
     copy.isPinned = isPinned
+    return copy
+  }
+
+  /// Returns a copy with only `alwaysFlood` changed.
+  public func with(alwaysFlood: Bool) -> ContactDTO {
+    var copy = self
+    copy.alwaysFlood = alwaysFlood
     return copy
   }
 

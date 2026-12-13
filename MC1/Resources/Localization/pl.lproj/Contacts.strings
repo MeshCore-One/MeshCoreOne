@@ -473,6 +473,12 @@
 /* Location: ContactDetailView.swift - Purpose: Footer for path routing */
 "contacts.detail.pathFooter" = "Wiadomości są kierowane przez pokazaną ścieżkę. Resetuj ścieżkę, aby zamiast tego użyć routingu rozproszonego.";
 
+/* Location: ContactNetworkPathSection.swift - Purpose: Toggle that resets the route to flood before every direct message */
+"contacts.detail.alwaysFlood" = "Zawsze używaj routingu rozgłoszeniowego";
+
+/* Location: ContactNetworkPathSection.swift - Purpose: Footer when Always Use Flood Routing is on */
+"contacts.detail.alwaysFloodFooter" = "Każda wiadomość jest wysyłana routingiem rozgłoszeniowym. Radio może po doręczeniu nauczyć się trasy; zostanie ona zresetowana przed następną wiadomością.";
+
 /* Location: ContactDetailView.swift - Purpose: Accessibility label for flood route */
 "contacts.detail.routeFlood" = "Trasa: Rozproszona";
 

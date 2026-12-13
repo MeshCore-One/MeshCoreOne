@@ -2,7 +2,7 @@ import Foundation
 
 extension ContactDetailState {
   enum BusyOperation: Hashable, Sendable {
-    case nickname, share, ping, clearMessages, avatar, favorite, watchlistMembership
+    case nickname, share, ping, clearMessages, avatar, favorite, watchlistMembership, alwaysFlood
   }
 
   func perform(_ action: Action) {
@@ -27,6 +27,7 @@ extension ContactDetailState {
       case .nickname: await saveNickname()
       case let .favorite(favorite): await setFavorite(favorite)
       case let .watchlistMembership(isMember): await setWatchlistMembership(isMember)
+      case let .alwaysFlood(enabled): await setAlwaysFlood(enabled)
       case .refresh: await refreshContact()
       case .discoverPath: await pathViewModel.discoverPath(for: currentContact)
       case .editPath:
@@ -62,6 +63,7 @@ extension ContactDetailState {
 
   func retireOperations() {
     isSettingFavorite = false
+    isSettingAlwaysFlood = false
     isSettingWatchlistMembership = false
     for task in actionTasks.values {
       task.cancel()
@@ -93,6 +95,7 @@ extension ContactDetailState {
     case .ping: isPinging = false
     case .clearMessages: isClearingMessages = false
     case .favorite: isSettingFavorite = false
+    case .alwaysFlood: isSettingAlwaysFlood = false
     case .watchlistMembership: isSettingWatchlistMembership = false
     default: break
     }

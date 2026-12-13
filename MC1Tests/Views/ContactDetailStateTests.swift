@@ -232,7 +232,7 @@ struct ContactDetailStateTests {
   }
 
   @Test(arguments: [
-    ContactDetailState.BusyOperation.nickname, .share, .ping, .clearMessages, .avatar, .favorite
+    ContactDetailState.BusyOperation.nickname, .share, .ping, .clearMessages, .avatar, .favorite, .alwaysFlood
   ])
   func `context retirement permits retry and old cleanup cannot retire the newer command`(
     operation: ContactDetailState.BusyOperation
@@ -281,6 +281,7 @@ struct ContactDetailStateTests {
     case .avatar: state.removeAvatarPhoto()
     case .favorite: state.isFavorite = !state.isFavorite
     case .watchlistMembership: state.requestWatchlistMembership(!state.currentContact.isMyNode)
+    case .alwaysFlood: state.requestAlwaysFlood(!state.currentContact.alwaysFlood)
     }
   }
 
@@ -293,6 +294,7 @@ struct ContactDetailStateTests {
     case .avatar: state.isSavingAvatar
     case .favorite: state.isSettingFavorite
     case .watchlistMembership: state.isSettingWatchlistMembership
+    case .alwaysFlood: state.isSettingAlwaysFlood
     }
   }
 
@@ -305,6 +307,7 @@ struct ContactDetailStateTests {
     case .avatar: state.avatarTask
     case .favorite: state.commandTaskForTesting(.favorite(!state.isFavorite))
     case .watchlistMembership: state.commandTaskForTesting(.watchlistMembership(!state.currentContact.isMyNode))
+    case .alwaysFlood: state.commandTaskForTesting(.alwaysFlood(!state.currentContact.alwaysFlood))
     }
   }
 

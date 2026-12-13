@@ -329,6 +329,10 @@ private actor MockPreviewDataStore: PersistenceStoreProtocol {
     throw PersistenceStoreError.contactNotFound
   }
 
+  func updateContactAlwaysFlood(contactID: UUID, alwaysFlood: Bool) async throws -> ContactDTO {
+    throw PersistenceStoreError.contactNotFound
+  }
+
   func updateWatchlistMembership(
     contactID: UUID,
     radioID: UUID,
