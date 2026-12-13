@@ -647,7 +647,7 @@ struct ContactServiceTests {
   }
 
   @Test
-  func `a radio contact frame sync keeps the always-flood preference`() async throws {
+  func `a save from a stale contact keeps the always-flood preference`() async throws {
     let (_, dataStore, _, contactID) = try await makeAlwaysFloodHarness(outPathLength: 2, alwaysFlood: true)
     let stored = try #require(try await dataStore.fetchContact(id: contactID))
     // A save built from an older DTO must not clear the phone-local preference.
