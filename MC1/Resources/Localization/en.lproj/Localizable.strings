@@ -470,6 +470,9 @@
 /* Location: IntentError.swift - Persisting the message to the send queue failed, so it was never queued */
 "error.intent.sendFailed" = "The message couldn't be queued to send. Try again.";
 
+/* Location: ResetRouteIntent.swift - Spoken when a contact's route reset fails for a reason other than the connection */
+"error.intent.resetRouteFailed" = "The route couldn't be reset. Try again.";
+
 /* Title of the radio-status Control Center control that opens the app; resolved in the app process */
 "Open MeshCore One" = "Open MeshCore One";
 

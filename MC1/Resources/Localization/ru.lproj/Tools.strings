@@ -1079,3 +1079,26 @@
 
 /* Location: SendAdvertIntent.swift - App Intents parameter summary shown in the shortcut editor; ${reach} is the framework parameter token */
 "Send a ${reach} advert" = "Отправить ${reach} объявление";
+
+// MARK: - Reset Route Intent
+
+/* Location: ContactTargetEntity.swift - App Intents: type name for a contact picked in a shortcut */
+"intent.entity.contact" = "Контакт";
+
+/* Location: ResetRouteIntent.swift - App Intents: title of the reset route intent */
+"intent.resetRoute.title" = "Сбросить путь контакта";
+
+/* Location: MC1AppShortcutsProvider.swift - App Shortcuts: short title for the reset route shortcut */
+"intent.resetRoute.shortTitle" = "Сбросить путь";
+
+/* Location: ResetRouteIntent.swift - App Intents: description of the reset route intent */
+"intent.resetRoute.description" = "Сбрасывает исходящий путь контакта на радио, чтобы сообщения отправлялись рассылкой, пока не будет найден новый маршрут.";
+
+/* Location: ResetRouteIntent.swift - App Intents: title of the contact parameter */
+"intent.resetRoute.param.contact" = "Контакт";
+
+/* Location: ResetRouteIntent.swift - Spoken after the route is reset; %@ is the contact name */
+"intent.resetRoute.dialog.reset" = "Путь для %@ сброшен. Сообщения будут отправляться рассылкой, пока не будет найден новый маршрут.";
+
+/* Location: ResetRouteIntent.swift - App Intents parameter summary shown in the shortcut editor; ${contact} is the framework parameter token */
+"Reset the route for ${contact}" = "Сбросить путь для ${contact}";

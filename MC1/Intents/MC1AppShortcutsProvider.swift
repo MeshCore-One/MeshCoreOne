@@ -1,7 +1,8 @@
 import AppIntents
 
 /// The app's single `AppShortcutsProvider`, exposing the read-only status glance,
-/// the send-message intent, and the send-advert intent to Siri and Spotlight.
+/// the send-message intent, the send-advert intent, and the reset-route intent to
+/// Siri and Spotlight.
 /// Phrases must each carry `\(.applicationName)` or the system rejects the
 /// utterance. Only an `AppEntity`/`AppEnum` parameter may be interpolated into a
 /// phrase, so the send phrases bind the target (resolving "Message <name> in
@@ -36,6 +37,15 @@ struct MC1AppShortcutsProvider: AppShortcutsProvider {
       ],
       shortTitle: LocalizedStringResource("intent.advert.shortTitle", table: "Tools"),
       systemImageName: "dot.radiowaves.left.and.right"
+    )
+    AppShortcut(
+      intent: ResetRouteIntent(),
+      phrases: [
+        "Reset a route in \(.applicationName)",
+        "Reset the route for \(\.$contact) in \(.applicationName)"
+      ],
+      shortTitle: LocalizedStringResource("intent.resetRoute.shortTitle", table: "Tools"),
+      systemImageName: "arrow.triangle.2.circlepath"
     )
   }
 }

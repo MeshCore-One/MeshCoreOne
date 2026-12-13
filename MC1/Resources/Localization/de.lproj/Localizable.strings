@@ -464,6 +464,9 @@
 /* Location: IntentError.swift - Persisting the message to the send queue failed, so it was never queued */
 "error.intent.sendFailed" = "Die Nachricht konnte nicht zum Senden eingereiht werden. Versuche es erneut.";
 
+/* Location: ResetRouteIntent.swift - Spoken when a contact's route reset fails for a reason other than the connection */
+"error.intent.resetRouteFailed" = "Der Pfad konnte nicht zurückgesetzt werden. Versuche es erneut.";
+
 /* Title of the radio-status Control Center control that opens the app; resolved in the app process */
 "Open MeshCore One" = "MeshCore One öffnen";
 
