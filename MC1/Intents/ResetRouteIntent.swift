@@ -47,6 +47,10 @@ struct ResetRouteIntent: AppIntent {
     } catch {
       throw Self.mapToIntentError(error)
     }
+    // The reset writes the store without the in-app button's view refresh, so tell an open
+    // chat (header route) and the contact lists, the same way a DM's flood fallback does.
+    appState.messageEventStream.send(.routingChanged(contactID: dto.id, isFlood: true))
+    appState.noteContactsChanged()
     return .result(dialog: IntentDialog(stringLiteral: Self.successDialog(contactName: dto.displayName)))
   }
 

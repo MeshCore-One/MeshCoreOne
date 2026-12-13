@@ -408,6 +408,9 @@ struct ChatConversationView: View {
       // Keep the mention-resolution snapshot fresh: a contact added after the
       // chat opened must be tappable without reopening the screen.
       Task { await chatViewModel.loadAllContacts(radioID: conversationType.radioID) }
+      // A change made while backgrounded (a Shortcuts route reset) misses the
+      // event stream, so re-read this chat's own contact for the header route.
+      Task { await refreshContact() }
     }
     .chatErrorAlerts(chatViewModel: chatViewModel)
     // Inherit themedChrome from the stack to avoid navigation appearance changes reflowing the timeline.
