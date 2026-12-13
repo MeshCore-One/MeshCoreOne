@@ -7116,7 +7116,7 @@ public enum L10n {
         public enum Dialog {
           /// Location: ResetRouteIntent.swift - Spoken after the route is reset; %@ is the contact name
           public static func reset(_ p1: Any) -> String {
-            return L10n.tr("Tools", "intent.resetRoute.dialog.reset", String(describing: p1), fallback: "Reset the route for %@. Messages will use flood routing until a new route is learned.")
+            return L10n.tr("Tools", "intent.resetRoute.dialog.reset", String(describing: p1), fallback: "Route for %@ reset. Messages will use flood routing until a new route is learned.")
           }
         }
         public enum Param {
