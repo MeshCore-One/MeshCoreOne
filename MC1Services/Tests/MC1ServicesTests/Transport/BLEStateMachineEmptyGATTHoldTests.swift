@@ -279,8 +279,7 @@ private final class NotifyingHoldCharacteristic: CBCharacteristic, @unchecked Se
   }
 
   static func makeLeaked() -> NotifyingHoldCharacteristic {
-    // swiftlint:disable:next force_cast
-    let characteristic = class_createInstance(NotifyingHoldCharacteristic.self, 0) as! NotifyingHoldCharacteristic
+    let characteristic = instantiateObjCObject(NotifyingHoldCharacteristic.self)
     HoldPeripheralStore.retained.append(characteristic)
     return characteristic
   }
@@ -289,8 +288,7 @@ private final class NotifyingHoldCharacteristic: CBCharacteristic, @unchecked Se
 /// Allocates a mock peripheral without invoking `CBPeripheral`'s unavailable
 /// initializer and keeps it alive so it is never deallocated.
 private func makeLeakedHoldPeripheral() -> HoldTestPeripheral {
-  // swiftlint:disable:next force_cast
-  let peripheral = class_createInstance(HoldTestPeripheral.self, 0) as! HoldTestPeripheral
+  let peripheral = instantiateObjCObject(HoldTestPeripheral.self)
   HoldPeripheralStore.retained.append(peripheral)
   return peripheral
 }

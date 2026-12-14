@@ -235,8 +235,7 @@ private final class FringeTestPeripheral: CBPeripheral, @unchecked Sendable {
 /// Allocates a mock peripheral without invoking `CBPeripheral`'s unavailable
 /// initializer and keeps it alive so it is never deallocated.
 private func makeLeakedFringePeripheral() -> FringeTestPeripheral {
-  // swiftlint:disable:next force_cast
-  let peripheral = class_createInstance(FringeTestPeripheral.self, 0) as! FringeTestPeripheral
+  let peripheral = instantiateObjCObject(FringeTestPeripheral.self)
   FringePeripheralStore.retained.append(peripheral)
   return peripheral
 }

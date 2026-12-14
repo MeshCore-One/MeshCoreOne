@@ -144,8 +144,7 @@ private final class BondSuspectConnectedPeripheral: CBPeripheral, @unchecked Sen
 /// Allocates a mock peripheral without invoking `CBPeripheral`'s unavailable
 /// initializer and keeps it alive so it is never deallocated.
 private func makeLeakedPeripheral<T: CBPeripheral>(_ type: T.Type) -> T {
-  // swiftlint:disable:next force_cast
-  let peripheral = class_createInstance(type, 0) as! T
+  let peripheral = instantiateObjCObject(type)
   BondSuspectPeripheralStore.retained.append(peripheral)
   return peripheral
 }

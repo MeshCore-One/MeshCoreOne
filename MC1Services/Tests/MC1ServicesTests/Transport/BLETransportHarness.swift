@@ -5,6 +5,13 @@ import MeshCore
 import ObjectiveC
 import os
 
+func instantiateObjCObject<T: NSObject>(_ type: T.Type) -> T {
+  guard let instance = class_createInstance(type, 0) as? T else {
+    preconditionFailure("Failed to allocate Objective-C test double \(type)")
+  }
+  return instance
+}
+
 /// Drives the production connect/discovery/write path without priming BLEPhase.
 /// Native CB objects still need runtime allocation and process-lifetime retention.
 final class BLETransportHarness: @unchecked Sendable {
@@ -53,10 +60,8 @@ final class BLETransportHarness: @unchecked Sendable {
 
   init(deviceID: UUID = UUID(), supportsWriteWithoutResponse: Bool = false) {
     self.deviceID = deviceID
-    // swiftlint:disable:next force_cast
-    central = class_createInstance(Central.self, 0) as! Central
-    // swiftlint:disable:next force_cast
-    peripheral = class_createInstance(Peripheral.self, 0) as! Peripheral
+    central = instantiateObjCObject(Central.self)
+    peripheral = instantiateObjCObject(Peripheral.self)
     tx = CBMutableCharacteristic(
       type: CBUUID(string: BLEServiceUUID.txCharacteristic), properties: supportsWriteWithoutResponse ? [.write, .writeWithoutResponse] : [.write],
       value: nil, permissions: [.writeable]

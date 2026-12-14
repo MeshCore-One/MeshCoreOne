@@ -186,8 +186,7 @@ private final class RetryTestPeripheral: CBPeripheral, @unchecked Sendable {
 /// Allocates a mock peripheral without invoking `CBPeripheral`'s unavailable
 /// initializer and keeps it alive so it is never deallocated.
 private func makeLeakedRetryPeripheral() -> RetryTestPeripheral {
-  // swiftlint:disable:next force_cast
-  let peripheral = class_createInstance(RetryTestPeripheral.self, 0) as! RetryTestPeripheral
+  let peripheral = instantiateObjCObject(RetryTestPeripheral.self)
   RetryPeripheralStore.retained.append(peripheral)
   return peripheral
 }

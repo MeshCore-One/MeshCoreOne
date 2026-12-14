@@ -335,8 +335,7 @@ private final class BondRefreshClearCentralManager: CBCentralManager, @unchecked
 }
 
 private func makeLeakedBondClearPeripheral() -> BondRefreshClearPeripheral {
-  // swiftlint:disable:next force_cast
-  let peripheral = class_createInstance(BondRefreshClearPeripheral.self, 0) as! BondRefreshClearPeripheral
+  let peripheral = instantiateObjCObject(BondRefreshClearPeripheral.self)
   BondRefreshClearPeripheralStore.retained.append(peripheral)
   return peripheral
 }

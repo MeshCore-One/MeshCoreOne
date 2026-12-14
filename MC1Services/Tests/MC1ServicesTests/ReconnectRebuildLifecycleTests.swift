@@ -159,8 +159,7 @@ private enum RebuildPeripheralStore {
 /// Allocates a mock peripheral without invoking `CBPeripheral`'s unavailable
 /// initializer and keeps it alive so it is never deallocated.
 private func makeRebuildLeakedPeripheral() -> CBPeripheral {
-  // swiftlint:disable:next force_cast
-  let peripheral = class_createInstance(RebuildConnectedPeripheral.self, 0) as! CBPeripheral
+  let peripheral = instantiateObjCObject(RebuildConnectedPeripheral.self)
   RebuildPeripheralStore.retained.append(peripheral)
   return peripheral
 }
