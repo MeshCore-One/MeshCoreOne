@@ -146,6 +146,9 @@ struct MC1App: App {
             } else if let wifiTarget = ProcessInfo.processInfo.wifiLaunchTarget {
               await setupWiFiLaunchConnect(wifiTarget)
             } else {
+              if ProcessInfo.processInfo.launchRoute != nil {
+                appState.onboarding.hasCompletedOnboarding = true
+              }
               await appState.initialize()
             }
           #else
@@ -153,6 +156,15 @@ struct MC1App: App {
           #endif
 
           await runInitialForegroundReconciliationIfNeeded()
+          #if DEBUG
+            if let launchRoute = ProcessInfo.processInfo.launchRoute {
+              await appState.navigation.applyLaunchRoute(
+                launchRoute,
+                dataStore: appState.connectionManager.persistenceStore,
+                activeRadioID: appState.currentRadioID
+              )
+            }
+          #endif
           pendingExternalURL.markReady(appState)
         }
         .onOpenURL { url in

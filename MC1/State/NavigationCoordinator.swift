@@ -94,6 +94,31 @@ final class NavigationCoordinator {
   /// Pending hashtag-channel join sheet triggered by a `meshcoreone://hashtag/...` link tap inside any chat surface.
   var pendingHashtag: HashtagJoinRequest?
 
+  #if DEBUG
+    enum PendingContactDetailAction: Equatable, Sendable {
+      case adminAuth(contactID: UUID)
+      case telemetry(contactID: UUID)
+      case joinRoom(contactID: UUID)
+
+      var contactID: UUID {
+        switch self {
+        case let .adminAuth(contactID), let .telemetry(contactID), let .joinRoom(contactID):
+          contactID
+        }
+      }
+    }
+
+    var pendingContactDetailAction: PendingContactDetailAction?
+
+    func takePendingContactDetailAction(for contactID: UUID) -> PendingContactDetailAction? {
+      guard let action = pendingContactDetailAction, action.contactID == contactID else {
+        return nil
+      }
+      pendingContactDetailAction = nil
+      return action
+    }
+  #endif
+
   // MARK: - Navigation
 
   func navigateToChat(
@@ -226,6 +251,11 @@ final class NavigationCoordinator {
     selectedTab = AppTab.settings.rawValue
   }
 
+  func navigateToTool(_ tool: ToolSelection) {
+    selectedTool = tool
+    selectedTab = AppTab.tools.rawValue
+  }
+
   func clearPendingRoomAuthentication() {
     pendingRoomAuthentication = nil
   }
@@ -312,6 +342,9 @@ final class NavigationCoordinator {
     pendingContactLink = nil
     pendingChannelLink = nil
     pendingHashtag = nil
+    #if DEBUG
+      pendingContactDetailAction = nil
+    #endif
     if nodesSelection?.watchlistRadioID == nil { nodesSelection = nil }
     setChatsRoute(nil)
     replaceConversationIntents()
@@ -322,6 +355,9 @@ final class NavigationCoordinator {
   /// Radio-independent tools and app-wide settings remain selected.
   func clearPerRadioSelection(preservingConnection: Bool = false) {
     nodesSelection = nil
+    #if DEBUG
+      pendingContactDetailAction = nil
+    #endif
     setChatsRoute(nil)
     replaceConversationIntents()
     clearPerDeviceSelection(preservingConnection: preservingConnection)

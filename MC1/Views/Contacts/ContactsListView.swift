@@ -94,8 +94,18 @@ struct ContactsListView: View {
         watchlistLogin = nil
         updateContactActivity()
       }
-      .onAppear { updateContactActivity() }
+      .onAppear {
+        updateContactActivity()
+        #if DEBUG
+          consumePendingContactDetailActionIfReady()
+        #endif
+      }
       .onDisappear { contact?.setActive(false, appState: appState) }
+    #if DEBUG
+      .onChange(of: navigation.pendingContactDetailAction) { _, _ in
+        consumePendingContactDetailActionIfReady()
+      }
+    #endif
   }
 
   @ViewBuilder
@@ -259,7 +269,32 @@ struct ContactsListView: View {
     } else if let selected {
       contact?.updateContact(selected)
     }
+    #if DEBUG
+      consumePendingContactDetailActionIfReady()
+    #endif
   }
+
+  #if DEBUG
+    private func consumePendingContactDetailActionIfReady() {
+      guard let contact,
+            contact.hasPresentationOwnership,
+            let action = navigation.takePendingContactDetailAction(for: contact.currentContact.id) else {
+        return
+      }
+      Task { @MainActor in
+        await Task.yield()
+        guard contact.hasPresentationOwnership else { return }
+        switch action {
+        case .adminAuth:
+          contact.showAdminAccess()
+        case .telemetry:
+          contact.showTelemetry()
+        case .joinRoom:
+          contact.showRoomJoinSheet = true
+        }
+      }
+    }
+  #endif
 
   private func configureContact() {
     guard let contact else { return }

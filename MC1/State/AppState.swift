@@ -762,6 +762,7 @@ final class AppState {
     #if DEBUG
       let isScreenshotMode = ProcessInfo.processInfo.isScreenshotMode
         || ProcessInfo.processInfo.wifiLaunchTarget != nil
+        || ProcessInfo.processInfo.launchRoute != nil
     #else
       let isScreenshotMode = false
     #endif
