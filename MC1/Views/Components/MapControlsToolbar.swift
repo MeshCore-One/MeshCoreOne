@@ -12,7 +12,7 @@ struct MapFilterControl {
 /// Shared liquid-glass toolbar hosting the controls every interactive map uses
 /// (location, map options) plus a slot for one map-specific button.
 /// The map options control is a native menu offering the north lock, map-style
-/// picker, the labels toggle, and an optional clustering toggle.
+/// picker, the labels toggle, the Maidenhead grid toggle, and an optional clustering toggle.
 struct MapControlsToolbar<AdditionalActions: View>: View {
   @Environment(\.appState) private var appState
 
@@ -23,12 +23,13 @@ struct MapControlsToolbar<AdditionalActions: View>: View {
   var isCenteredOnUser: Bool = false
 
   @Binding var isNorthLocked: Bool
-  @Binding var showLabels: Bool
+  var showLabels: Binding<Bool>?
   var clusteringEnabled: Binding<Bool>?
+  @Binding var showsGrid: Bool
   @Binding var mapStyleSelection: MapStyleSelection
 
-  /// Current viewport, used to gate styles that lack offline coverage for the visible area.
-  var viewportBounds: MLNCoordinateBounds?
+  /// Current viewport, read lazily so camera pans do not invalidate the parent view.
+  var viewportBounds: () -> MLNCoordinateBounds? = { nil }
 
   var filter: MapFilterControl?
 
@@ -57,6 +58,7 @@ struct MapControlsToolbar<AdditionalActions: View>: View {
     .liquidGlass(in: .rect(cornerRadius: MapToolbarLayout.cornerRadius))
     .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
     .padding()
+    .onAppear { appState.offlineMapService.activateIfNeeded() }
   }
 
   // MARK: - Location Button
@@ -160,7 +162,10 @@ struct MapControlsToolbar<AdditionalActions: View>: View {
 
       Divider()
 
-      Toggle(L10n.Map.Map.Controls.showLabels, systemImage: "character.textbox", isOn: $showLabels)
+      if let showLabels {
+        Toggle(L10n.Map.Map.Controls.showLabels, systemImage: "character.textbox", isOn: showLabels)
+      }
+      Toggle(L10n.Map.Map.Controls.grid, systemImage: "square.grid.3x3", isOn: $showsGrid)
       if let clusteringEnabled {
         Toggle(L10n.Map.Map.Controls.clusterNodes, systemImage: "circle.grid.2x2", isOn: clusteringEnabled)
       }
@@ -184,8 +189,8 @@ struct MapControlsToolbar<AdditionalActions: View>: View {
   }
 
   private func hasOfflineCoverage(for style: MapStyleSelection) -> Bool {
-    if let viewportBounds {
-      appState.offlineMapService.hasCompletedPack(for: style.offlineMapLayer, overlapping: viewportBounds)
+    if let bounds = viewportBounds() {
+      appState.offlineMapService.hasCompletedPack(for: style.offlineMapLayer, overlapping: bounds)
     } else {
       appState.offlineMapService.hasCompletedPack(for: style.offlineMapLayer)
     }

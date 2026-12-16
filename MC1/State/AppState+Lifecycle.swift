@@ -54,6 +54,7 @@ extension AppState {
   /// Called when app enters background
   func handleEnterBackground() {
     updateScenePhase(.background)
+    meshSeqPlaybackController.stop()
     flushChatDrafts()
     chatPrewarmRefresher?.handleEnterBackground()
     logToolbarResumeProbe(source: "enterBackground")
@@ -79,13 +80,15 @@ extension AppState {
   func handleReturnToForeground() async {
     updateScenePhase(.active)
     locationService.activateIfNeeded()
+    offlineMapService.startNetworkMonitoringIfNeeded()
+    activateStoreIfNeeded()
     logToolbarResumeProbe(source: "returnToForeground")
     await Task.yield()
     await DebugLogBuffer.shared?.flush()
     try? await connectionManager.persistenceStore.flushDeferredWrites()
 
     // Update badge count from database
-    await services?.notificationService.updateBadgeCount()
+    services?.notificationService.scheduleBadgeUpdate()
 
     // Room keepalives are managed by RoomConversationView lifecycle
     // (started on view appear, stopped on disappear, restarted via scenePhase)
@@ -122,7 +125,12 @@ extension AppState {
       batteryMonitor.startRefreshLoop(services: services, device: connectedDevice)
     }
 
-    offlineMapService.resumeAllPacks()
+    if connectionState == .ready, let currentServices = services {
+      let shouldPublish = cleanRecipientServiceID == ObjectIdentifier(currentServices)
+      performStaleNodeCleanup(publishRecipients: shouldPublish)
+    }
+
+    offlineMapService.resumePendingPacksIfNeeded()
     logToolbarResumeProbe(source: "returnToForegroundDone")
   }
 

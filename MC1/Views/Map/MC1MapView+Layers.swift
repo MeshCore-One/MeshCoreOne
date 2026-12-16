@@ -2,11 +2,6 @@ import MapLibre
 import MC1Services
 import UIKit
 
-/// Font stack available on the OpenFreeMap glyph server.
-/// MapLibre's default ("Open Sans Regular") returns 404, causing silent symbol dropout.
-/// Safety: immutable after initialization, only read from @MainActor coordinator methods.
-private nonisolated(unsafe) let mapFontNames = NSExpression(forConstantValue: ["Noto Sans Regular"])
-
 // MARK: - Layer and source identifiers
 
 enum MapLayerID {
@@ -32,14 +27,34 @@ enum MapLayerID {
   static let lineMessagePathCasing = "line-message-path-casing"
   static let lineLocationTrail = "line-location-trail"
   static let lineLocationTrailCasing = "line-location-trail-casing"
+  static let lineLiveTrailSolid = "line-live-trail-solid"
+  static let lineLiveTrailDashed = "line-live-trail-dashed"
   static let satelliteLayer = "satellite-layer"
   static let topoLayer = "topo-layer"
+  static let gridCasing = "grid-casing"
+  static let gridStroke = "grid-stroke"
+  static let gridLabels = "grid-labels"
+  /// Bottom layer of the app overlay stack; basemap overlays insert below this anchor.
+  static let overlayBaseAnchor = lineLOSCasing
+
+  static let allLineLayers: Set<String> = [
+    lineLOS,
+    lineTraceUntraced,
+    lineTraceWeak,
+    lineTraceMedium,
+    lineTraceGood,
+    lineMessagePath,
+    lineLocationTrail,
+    lineLiveTrailSolid,
+    lineLiveTrailDashed,
+  ]
 }
 
 enum MapSourceID {
   static let points = "points"
   static let fixedPoints = "fixed-points"
   static let lines = "lines"
+  static let grid = "grid"
   static let satelliteTiles = "satellite-tiles"
   static let topoTiles = "topo-tiles"
 }
@@ -63,6 +78,11 @@ enum MapPointClustering {
 }
 
 extension MC1MapView.Coordinator {
+  /// Font stack available on the OpenFreeMap glyph server.
+  /// MapLibre's default ("Open Sans Regular") returns 404, causing silent symbol dropout.
+  /// Safety: immutable after initialization, only read from @MainActor coordinator methods.
+  nonisolated(unsafe) static let mapFontNames = NSExpression(forConstantValue: ["Noto Sans Regular"])
+
   // MARK: - Update point source data
 
   /// Point sources and layers use deferred creation: they are created here
@@ -154,7 +174,7 @@ extension MC1MapView.Coordinator {
     clusterLabelLayer.text = NSExpression(format: "CAST(point_count, 'NSString')")
     clusterLabelLayer.textColor = NSExpression(forConstantValue: UIColor.white)
     clusterLabelLayer.textFontSize = NSExpression(forConstantValue: 13)
-    clusterLabelLayer.textFontNames = mapFontNames
+    clusterLabelLayer.textFontNames = Self.mapFontNames
     clusterLabelLayer.textAllowsOverlap = NSExpression(forConstantValue: true)
     clusterLabelLayer.textIgnoresPlacement = NSExpression(forConstantValue: true)
     style.addLayer(clusterLabelLayer)
@@ -349,6 +369,45 @@ extension MC1MapView.Coordinator {
     locationTrailLayer.lineJoin = roundJoin
     locationTrailLayer.lineCap = roundCap
     style.addLayer(locationTrailLayer)
+
+    let liveTrailColor = NSExpression(mglJSONObject: ["to-color", ["get", "lineColor"], Self.defaultLineColorHex])
+    let liveTrailOpacity = NSExpression(forKeyPath: "segmentOpacity")
+    let liveTrailWidth = NSExpression(forConstantValue: 2)
+
+    let liveTrailSolid = MLNLineStyleLayer(identifier: MapLayerID.lineLiveTrailSolid, source: source)
+    liveTrailSolid.predicate = NSPredicate(format: "lineStyle == %@", MapLine.LineStyle.liveTrailSolid.rawValue)
+    liveTrailSolid.lineColor = liveTrailColor
+    liveTrailSolid.lineOpacity = liveTrailOpacity
+    liveTrailSolid.lineWidth = liveTrailWidth
+    liveTrailSolid.lineJoin = roundJoin
+    liveTrailSolid.lineCap = roundCap
+    style.addLayer(liveTrailSolid)
+
+    let liveTrailDashed = MLNLineStyleLayer(identifier: MapLayerID.lineLiveTrailDashed, source: source)
+    liveTrailDashed.predicate = NSPredicate(format: "lineStyle == %@", MapLine.LineStyle.liveTrailDashed.rawValue)
+    liveTrailDashed.lineColor = liveTrailColor
+    liveTrailDashed.lineOpacity = liveTrailOpacity
+    liveTrailDashed.lineWidth = liveTrailWidth
+    liveTrailDashed.lineDashPattern = NSExpression(forConstantValue: [1.5, 2.5])
+    liveTrailDashed.lineJoin = roundJoin
+    liveTrailDashed.lineCap = roundCap
+    style.addLayer(liveTrailDashed)
+  }
+
+  private static let defaultLineColorHex = "#8E8E93"
+
+  private static func mapLibreRGBString(for color: UIColor) -> String {
+    var red: CGFloat = 0
+    var green: CGFloat = 0
+    var blue: CGFloat = 0
+    var alpha: CGFloat = 0
+    guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else {
+      return defaultLineColorHex
+    }
+    let r = min(255, max(0, Int((red * 255).rounded())))
+    let g = min(255, max(0, Int((green * 255).rounded())))
+    let b = min(255, max(0, Int((blue * 255).rounded())))
+    return "rgb(\(r), \(g), \(b))"
   }
 
   func updateLineSource(mapView: MLNMapView) {
@@ -357,10 +416,15 @@ extension MC1MapView.Coordinator {
     let features = currentLines.map { line -> MLNPolylineFeature in
       var coords = line.coordinates
       let feature = MLNPolylineFeature(coordinates: &coords, count: UInt(coords.count))
-      feature.attributes = [
+      var attributes: [String: Any] = [
+        "lineId": line.id,
         "lineStyle": line.style.rawValue,
         "segmentOpacity": line.opacity,
       ]
+      if let color = line.color {
+        attributes["lineColor"] = Self.mapLibreRGBString(for: color)
+      }
+      feature.attributes = attributes
       return feature
     }
     source.shape = MLNShapeCollectionFeature(shapes: features)
@@ -425,7 +489,7 @@ extension MC1MapView.Coordinator {
   private func configureBadgeLayer(_ layer: MLNSymbolStyleLayer) {
     layer.text = NSExpression(forKeyPath: "badgeText")
     layer.textFontSize = NSExpression(forConstantValue: 11)
-    layer.textFontNames = mapFontNames
+    layer.textFontNames = Self.mapFontNames
     layer.textColor = NSExpression(forConstantValue: UIColor.black)
     layer.textAllowsOverlap = NSExpression(forConstantValue: true)
     layer.textIgnoresPlacement = NSExpression(forConstantValue: true)
@@ -469,10 +533,7 @@ extension MC1MapView.Coordinator {
   }
 
   private func iconAnchor(for point: MapPoint) -> String {
-    switch point.pinStyle {
-    case .crosshair, .obstruction, .locationFix: "center"
-    default: "bottom"
-    }
+    point.pinStyle.isCenterAnchored ? "center" : "bottom"
   }
 
   private func spriteName(for point: MapPoint) -> String {
@@ -503,6 +564,9 @@ extension MC1MapView.Coordinator {
     case .droppedPin: "pin-dropped"
     case .locationFix: PinSpriteRenderer.locationDotSpriteName(bucket: point.hopIndex ?? 0)
     case .locationFixLatest: "pin-location-latest"
+    case .repeaterDot: PinSpriteRenderer.repeaterDotSpriteName
+    case .repeaterDotSelected: PinSpriteRenderer.selectedRepeaterDotSpriteName
+    case .radioDot: PinSpriteRenderer.radioDotSpriteName
     case .badge: "pin-badge"
     }
   }

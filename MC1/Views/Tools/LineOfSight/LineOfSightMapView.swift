@@ -10,19 +10,19 @@ struct LineOfSightMapView: View {
   @Environment(\.appState) private var appState
 
   var mapOverlayBottomPadding: CGFloat
-  var cameraBottomSheetFraction: CGFloat
+  var fitBottomPadding: CGFloat
   var onRepeaterTap: (ContactDTO) -> Void
   var onMapTap: (CLLocationCoordinate2D) -> Void
   var onMapLongPress: (CLLocationCoordinate2D) -> Void
 
   @AppStorage(AppStorageKey.mapStyleSelection.rawValue) private var mapStyleSelection: MapStyleSelection = .standard
   @AppStorage(AppStorageKey.mapShowLabels.rawValue) private var showLabels = AppStorageKey.defaultMapShowLabels
+  @AppStorage(AppStorageKey.mapShowGrid.rawValue) private var showsGrid = AppStorageKey.defaultMapShowGrid
   @AppStorage(AppStorageKey.mapClusteringEnabled.rawValue)
   private var clusteringEnabled = AppStorageKey.defaultMapClusteringEnabled
   @AppStorage(AppStorageKey.mapNorthLocked.rawValue) private var isNorthLocked = AppStorageKey.defaultMapNorthLocked
 
   @State private var isCenteredOnUser = false
-  @State private var rendererID = UUID()
 
   var body: some View {
     ZStack {
@@ -32,6 +32,7 @@ struct LineOfSightMapView: View {
         mapStyle: mapStyleSelection,
         isOffline: !appState.offlineMapService.isNetworkAvailable,
         showLabels: showLabels,
+        showsGrid: showsGrid,
         clusteringEnabled: clusteringEnabled,
         showsUserLocation: true,
         isInteractive: true,
@@ -39,10 +40,8 @@ struct LineOfSightMapView: View {
         isNorthLocked: isNorthLocked,
         cameraRegion: $viewModel.cameraRegion,
         cameraRegionVersion: viewModel.cameraRegionVersion,
-        cameraBottomSheetFraction: cameraBottomSheetFraction,
-        viewportSnapshotProvider: { viewModel.viewport },
-        onViewportReady: { viewModel.viewportReady(renderer: rendererID) },
-        onViewportCapture: { viewModel.captureViewport($0, renderer: rendererID) },
+        fitPadding: UIEdgeInsets(top: 0, left: 0, bottom: fitBottomPadding, right: 0),
+        viewportHandoff: viewModel.viewportHandoff,
         onPointTap: { point, _ in
           if let repeater = viewModel.repeatersWithLocation.first(where: { $0.id == point.id }) {
             onRepeaterTap(repeater)
@@ -57,16 +56,12 @@ struct LineOfSightMapView: View {
       )
       .ignoresSafeArea()
 
-      MapToolboxPlacement(bottomPadding: mapOverlayBottomPadding) {
+      MapToolboxPlacement(anchor: .bottom(padding: mapOverlayBottomPadding)) {
         mapControls
       }
     }
     .onAppear {
-      viewModel.mountMapRenderer(rendererID)
       viewModel.showLabels = showLabels
-    }
-    .onDisappear {
-      viewModel.unmountMapRenderer(rendererID)
     }
     .onChange(of: showLabels) { _, newValue in
       viewModel.showLabels = newValue
@@ -90,10 +85,17 @@ struct LineOfSightMapView: View {
       isNorthLocked: $isNorthLocked,
       showLabels: $showLabels,
       clusteringEnabled: $clusteringEnabled,
+      showsGrid: $showsGrid,
       mapStyleSelection: $mapStyleSelection,
-      viewportBounds: viewModel.cameraRegion?.toMLNCoordinateBounds()
+      viewportBounds: { [viewModel] in viewModel.cameraRegion?.toMLNCoordinateBounds() }
     ) {
-      EmptyView()
+      let isEmpty = viewModel.repeatersWithLocation.isEmpty
+      Button(L10n.Map.Map.Controls.centerAllRepeaters, systemImage: "arrow.up.left.and.arrow.down.right") {
+        isCenteredOnUser = false
+        viewModel.centerOnAllRepeaters()
+      }
+      .mapControlButton(tint: isEmpty ? .secondary : .primary)
+      .disabled(isEmpty)
     }
   }
 }

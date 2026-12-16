@@ -5,9 +5,9 @@ import SwiftUI
 /// Map view displaying contacts and optionally discovered nodes with their locations
 struct MapView: View {
   @Environment(\.appState) private var appState
-  @Environment(\.scenePhase) private var scenePhase
   @AppStorage(AppStorageKey.mapStyleSelection.rawValue) private var mapStyleSelection: MapStyleSelection = .standard
   @AppStorage(AppStorageKey.mapShowLabels.rawValue) private var showLabels = AppStorageKey.defaultMapShowLabels
+  @AppStorage(AppStorageKey.mapShowGrid.rawValue) private var showsGrid = AppStorageKey.defaultMapShowGrid
   @AppStorage(AppStorageKey.mapClusteringEnabled.rawValue)
   private var clusteringEnabled = AppStorageKey.defaultMapClusteringEnabled
   @AppStorage(AppStorageKey.mapNorthLocked.rawValue) private var isNorthLocked = AppStorageKey.defaultMapNorthLocked
@@ -24,7 +24,7 @@ struct MapView: View {
   @State private var showsAdvancedFilters = false
 
   /// Rolling last-heard windows re-evaluate on this cadence so pins age out without new traffic.
-  private static let timeWindowRefreshInterval: Duration = .seconds(60)
+  static let timeWindowRefreshInterval: Duration = .seconds(60)
 
   private var isAddingDiscovered: Bool {
     addingDiscoveredNodeID != nil
@@ -44,6 +44,7 @@ struct MapView: View {
         viewModel: viewModel,
         mapStyleSelection: $mapStyleSelection,
         showLabels: $showLabels,
+        showsGrid: $showsGrid,
         clusteringEnabled: $clusteringEnabled,
         isNorthLocked: $isNorthLocked,
         selectedCallout: $selectedCallout,
@@ -101,18 +102,11 @@ struct MapView: View {
         selectedDiscoveredForDetail = nil
         viewModel.scheduleFilterChange(mapFilter)
       }
-      .task(id: mapFilter.lastHeard) {
-        guard mapFilter.lastHeard.isActive else { return }
-        while !Task.isCancelled {
-          try? await Task.sleep(for: Self.timeWindowRefreshInterval)
-          guard !Task.isCancelled else { return }
-          viewModel.refreshTimeWindow()
-        }
-      }
-      .onChange(of: scenePhase) { _, newPhase in
-        if newPhase == .active {
-          viewModel.refreshTimeWindow()
-        }
+      .background {
+        MapTimeWindowRefreshObserver(
+          lastHeard: mapFilter.lastHeard,
+          viewModel: viewModel
+        )
       }
       .onChange(of: appState.contactsVersion) { _, _ in
         // contactsVersion also bumps after backup import; re-migrate while the tab is mounted.
@@ -157,6 +151,12 @@ struct MapView: View {
       }
       .errorAlert($viewModel.errorMessage)
       .liquidGlassToolbarBackground()
+      .mapOutlierNoticeAutoDismiss(notice: viewModel.outlierNotice) {
+        viewModel.dismissOutlierNotice()
+      }
+      .onDisappear {
+        viewModel.dismissOutlierNotice()
+      }
     }
   }
 
@@ -165,7 +165,8 @@ struct MapView: View {
   private func configureViewModel() {
     viewModel.configure(
       dataStore: { [appState] in appState.offlineDataStore },
-      radioID: { [appState] in appState.currentRadioID }
+      radioID: { [appState] in appState.currentRadioID },
+      radioLocation: { [appState] in appState.radioLocation }
     )
   }
 
@@ -191,34 +192,19 @@ struct MapView: View {
 
   private func addDiscoveredNode(_ node: DiscoveredNodeDTO) {
     guard addingDiscoveredNodeID == nil else { return }
-    guard let contactService = appState.services?.contactService else {
-      viewModel.errorMessage = L10n.Contacts.Contacts.Add.Error.notConnected
-      return
-    }
     clearSelection()
     addingDiscoveredNodeID = node.id
     Task {
       defer { addingDiscoveredNodeID = nil }
-      do {
-        try await contactService.addOrUpdateContact(
-          radioID: node.radioID,
-          contact: node.makeContactFrame()
-        )
-        await viewModel.loadMapData(
-          filter: mapFilter,
-          showsLoadingChrome: false
-        )
-        selectedDiscoveredForDetail = nil
-      } catch ContactServiceError.contactTableFull {
-        let maxContacts = appState.connectedDevice?.maxContacts
-        if let maxContacts {
-          viewModel.errorMessage = L10n.Contacts.Contacts.Add.Error.nodeListFull(Int(maxContacts))
-        } else {
-          viewModel.errorMessage = L10n.Contacts.Contacts.Add.Error.nodeListFullSimple
-        }
-      } catch {
-        viewModel.errorMessage = error.userFacingMessage
+      if let message = await DiscoveredNodeAddition.add(node, appState: appState) {
+        viewModel.errorMessage = message
+        return
       }
+      await viewModel.loadMapData(
+        filter: mapFilter,
+        showsLoadingChrome: false
+      )
+      selectedDiscoveredForDetail = nil
     }
   }
 

@@ -85,3 +85,49 @@
 "whatsNew.liveActivity.title" = "Live activiteit";
 /* What's New v1.7 - Live Activity, description */
 "whatsNew.liveActivity.description" = "Ongelezen berichten vallen meer op en de snelheid in pakketten per minuut is makkelijker te begrijpen.";
+
+/* What's New v1.8 - Watchlist, title */
+"whatsNew.watchlist.title" = "Watchlist";
+/* What's New v1.8 - Watchlist, description */
+"whatsNew.watchlist.description" = "Voeg nodes toe om hun batterij en firmwareversie in één oogopslag te zien in de nieuwe Watchlist bovenaan het tabblad Nodes.";
+
+/* What's New v1.8 - Live Map, title */
+"whatsNew.liveMap.title" = "Live-kaart";
+/* What's New v1.8 - Live Map, description */
+"whatsNew.liveMap.description" = "Volg live mesh-activiteit op de nieuwe Live-kaart in het tabblad Hulpmiddelen. Geïnspireerd door pakketanalysers zoals CoreScope.";
+
+/* What's New v1.8 - Pixel Paint, title */
+"whatsNew.pixelPaint.title" = "Pixeltekenen";
+/* What's New v1.8 - Pixel Paint, description */
+"whatsNew.pixelPaint.description" = "Verzend en ontvang pixelafbeeldingen die slechts 1 pakket innemen. Deze zijn alleen zichtbaar in andere clients die MCOimg ondersteunen. Pixeltekeningen in kanalen worden als datagrammen verzonden, zodat clients zonder MCOimg-ondersteuning geen onleesbare tekst zien. Directe berichten verzenden pixeltekeningen als gewone tekstberichten.";
+
+/* What's New v1.8 - Revamped RX Log, title */
+"whatsNew.rxLog.title" = "Vernieuwd RX-logboek";
+/* What's New v1.8 - Revamped RX Log, description */
+"whatsNew.rxLog.description" = "Zoek naar pakketten, filter op pakkettype en het logboek verschuift niet meer tenzij je bovenaan staat.";
+
+/* What's New v1.9 - Message search, title */
+"whatsNew.messageSearch.title" = "Berichten zoeken";
+/* What's New v1.9 - Message search, description */
+"whatsNew.messageSearch.description" = "Zoek door alle gesprekken vanaf het tabblad Chats, of zoek binnen een geopende DM, kanaal of ruimte om direct naar een resultaat te springen.";
+
+/* What's New v1.9 - Quick Replies & Messages, title */
+"whatsNew.quickReplies.title" = "Snelle antwoorden en berichten";
+/* What's New v1.9 - Quick Replies & Messages, description */
+"whatsNew.quickReplies.description" = "Maak aanpasbare sjablonen met variabelen zoals signaalsterkte, pad en rastersquare. Beheer ze via Instellingen > Chats > Snelle antwoorden en verstuur ze vanuit de berichtacties of het deelmenu in de chat.";
+
+
+/* What's New v1.9 - Maidenhead grid, title */
+"whatsNew.maidenheadGrid.title" = "Maidenhead-raster";
+/* What's New v1.9 - Maidenhead grid, description */
+"whatsNew.maidenheadGrid.description" = "Schakel het Maidenhead-raster in via het kaartoptiesmenu en bekijk rastervakken van zes tekens in contact- en knooppuntdetails.";
+
+/* What's New v1.9 - Redesigned message actions, title */
+"whatsNew.messageActions.title" = "Vernieuwde berichtacties";
+/* What's New v1.9 - Redesigned message actions, description */
+"whatsNew.messageActions.description" = "Houd een bericht ingedrukt voor een overzichtelijker venster met reacties bovenaan, snelle antwoorden en directe pad- en herhaaldetails.";
+
+/* What's New v1.9 - Spruce, title */
+"whatsNew.spruce.title" = "Spruce";
+/* What's New v1.9 - Spruce, description */
+"whatsNew.spruce.description" = "Een licht en donker thema, geïnspireerd door een warme blokhut in een besneeuwd bos. Je vindt het in Instellingen > Weergave.";

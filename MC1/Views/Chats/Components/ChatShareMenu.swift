@@ -5,15 +5,40 @@ import SwiftUI
 /// Text actions hand a bare string to `onInsert` and never read the compose field.
 /// Pixel painting opens the conversation-owned editor; contacts load in `ShareContactPickerSheet`.
 struct ChatShareMenu: View {
+  private enum ActiveSheet: Identifiable {
+    case contactPicker
+    case quickMessages
+
+    var id: Self {
+      self
+    }
+  }
+
+  let effectiveRegionName: String?
   let onInsert: (String) -> Void
+  let onInsertQuickMessage: (String) -> Void
   let onPaint: () -> Void
   /// Opens the games picker for this contact; hidden when nil.
-  var onGames: (() -> Void)?
+  let onGames: (() -> Void)?
 
   @Environment(\.appState) private var appState
 
-  @State private var isShowingContactPicker = false
+  @State private var activeSheet: ActiveSheet?
   @State private var locationTask: Task<Void, Never>?
+
+  init(
+    effectiveRegionName: String? = nil,
+    onInsert: @escaping (String) -> Void,
+    onInsertQuickMessage: @escaping (String) -> Void = { _ in },
+    onPaint: @escaping () -> Void,
+    onGames: (() -> Void)? = nil
+  ) {
+    self.effectiveRegionName = effectiveRegionName
+    self.onInsert = onInsert
+    self.onInsertQuickMessage = onInsertQuickMessage
+    self.onPaint = onPaint
+    self.onGames = onGames
+  }
 
   /// Decimal-degree format for shared coordinates. Six fractional digits give
   /// roughly 0.1 m resolution, enough to round-trip a phone or node fix.
@@ -51,11 +76,7 @@ struct ChatShareMenu: View {
   }
 
   private var canShareLocation: Bool {
-    Self.canShareLocation(
-      phoneCoordinate: publishedPhoneCoordinate,
-      nodeCoordinate: nodeCoordinate,
-      locationAuthorized: appState.locationService.isAuthorized
-    )
+    appState.locationService.isAuthorized || nodeCoordinate != nil
   }
 
   /// Own info is shareable only with a full-length key and a name that is not blank, so the
@@ -97,7 +118,7 @@ struct ChatShareMenu: View {
       .accessibilityIdentifier("pixelPaintAction")
 
       Button {
-        isShowingContactPicker = true
+        activeSheet = .contactPicker
       } label: {
         Label(L10n.Chats.Chats.Share.contact, systemImage: "person.crop.circle")
       }
@@ -108,6 +129,14 @@ struct ChatShareMenu: View {
         Label(L10n.Chats.Chats.Share.myInfo, systemImage: "person.text.rectangle")
       }
       .disabled(!canShareMyInfo)
+
+      Divider()
+
+      Button {
+        activeSheet = .quickMessages
+      } label: {
+        Label(L10n.Chats.Chats.QuickReply.quickMessagesMenu, systemImage: "text.bubble")
+      }
     } label: {
       Image(systemName: "plus")
         .font(.system(size: 18, weight: .semibold))
@@ -117,8 +146,16 @@ struct ChatShareMenu: View {
     }
     .buttonStyle(.plain)
     .accessibilityLabel(L10n.Chats.Chats.Input.ShareButton.accessibilityLabel)
-    .sheet(isPresented: $isShowingContactPicker) {
-      ShareContactPickerSheet(onInsert: onInsert)
+    .sheet(item: $activeSheet) { sheet in
+      switch sheet {
+      case .contactPicker:
+        ShareContactPickerSheet(onInsert: onInsert)
+      case .quickMessages:
+        QuickMessagesPickerSheet(
+          effectiveRegionName: effectiveRegionName,
+          onInsert: onInsertQuickMessage
+        )
+      }
     }
     .onDisappear { locationTask?.cancel() }
   }
@@ -167,6 +204,6 @@ private extension View {
 }
 
 #Preview {
-  ChatShareMenu(onInsert: { _ in }, onPaint: {})
+  ChatShareMenu(onInsert: { _ in }, onInsertQuickMessage: { _ in }, onPaint: {})
     .padding()
 }

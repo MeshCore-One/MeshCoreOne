@@ -115,9 +115,8 @@ public final class ServiceContainer {
   // MARK: - Notification Actions
 
   /// Executes the multi-service transactions behind notification actions
-  /// (quick reply, mark-as-read, reactions). `AppState` installs
-  /// `NotificationService` forwarders that delegate here and injects the
-  /// app-layer inputs via `configure(isConnectionReady:localNodeName:)`.
+  /// (quick reply, mark-as-read, reactions). App notification routing delegates
+  /// here and injects app-layer inputs via `configure(isConnectionReady:localNodeName:onSaveDraft:)`.
   public let notificationActionHandler: NotificationActionHandler
 
   // MARK: - App State
@@ -240,7 +239,7 @@ public final class ServiceContainer {
           radioID: message.radioID,
           channelIndex: channelIndex,
           payloadType: .groupData,
-          receivedWithin: MCOImageTransport.datagramReceiveWindow(around: message.timestamp)
+          receivedWithin: ChannelAppDataEnvelope.datagramReceiveWindow(around: message.timestamp)
         )) ?? []
         let decoded = await rxLog.decodedEntries(raw)
         await repeats.harvestDatagramPaths(for: message, decodedCandidates: decoded)
@@ -258,7 +257,8 @@ public final class ServiceContainer {
       dataStore: dataStore,
       contactService: contactService,
       appStateProvider: appStateProvider,
-      notificationService: self.notificationService
+      cleanupCoordinator: cleanupCoordinator,
+      clock: session.clock
     )
     messagePollingService = MessagePollingService(
       session: session,
@@ -397,6 +397,10 @@ public final class ServiceContainer {
     guard eventMonitoringState == .starting, !isTornDown else { return }
 
     // Start event monitoring for services that need it
+    let adverts = advertisementService
+    await contactService.setRadioContactMutationHandler { [weak adverts] in
+      await adverts?.noteRadioContactMutation()
+    }
     if enableAdvertisementMonitoring {
       await advertisementService.startEventMonitoring(radioID: radioID)
       guard eventMonitoringState == .starting, !isTornDown else { return }
@@ -504,6 +508,7 @@ public final class ServiceContainer {
   private func performTearDown() async {
     await plainTextSendGate.invalidate()
     await remoteNodeService.beginRetirement()
+    await roomServerService.retire()
     await messageService.retireInlineSends()
     await messageService.waitForAcknowledgementSaves()
     await stopEventMonitoring()
@@ -514,6 +519,7 @@ public final class ServiceContainer {
     // services strongly (via SyncDependencies), so without this the whole
     // service graph leaks on every reconnect. Cleared after
     // `stopEventMonitoring()` so the event tasks reading them are cancelled.
+    await contactService.setRadioContactMutationHandler(nil)
     await messagePollingService.clearMessageHandlers()
     await syncCoordinator.cancelDiscoveryEventMonitoring()
 
@@ -528,15 +534,8 @@ public final class ServiceContainer {
     contactService.finishEvents()
     rxLogService.finishEntryStream()
 
-    // The action forwarders AppState installs capture notificationActionHandler
-    // strongly, and the handler strong-holds notificationService back, forming a
-    // cycle that outlives the container. Clear them so the per-connection service
-    // graph is released on teardown.
-    notificationService.onQuickReply = nil
-    notificationService.onChannelQuickReply = nil
-    notificationService.onMarkAsRead = nil
-    notificationService.onChannelMarkAsRead = nil
-    notificationService.onRoomMarkAsRead = nil
+    notificationService.cancelPendingBadgeUpdate()
+    notificationService.getBadgeCount = nil
 
     await chatSendQueueService.shutdown()
   }
@@ -545,6 +544,7 @@ public final class ServiceContainer {
     isTornDown = true
     await plainTextSendGate.invalidate()
     await messageService.retireInlineSends()
+    await roomServerService.retire()
     await remoteNodeService.retire()
     await chatSendQueueService.shutdown()
     await stopEventMonitoring()

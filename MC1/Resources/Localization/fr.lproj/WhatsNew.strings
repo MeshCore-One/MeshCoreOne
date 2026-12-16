@@ -85,3 +85,49 @@
 "whatsNew.liveActivity.title" = "Activité en direct";
 /* What's New v1.7 - Live Activity, description */
 "whatsNew.liveActivity.description" = "Les messages non lus sont plus en évidence et le taux de paquets par minute est plus facile à comprendre.";
+
+/* What's New v1.8 - Watchlist, title */
+"whatsNew.watchlist.title" = "Liste de suivi";
+/* What's New v1.8 - Watchlist, description */
+"whatsNew.watchlist.description" = "Ajoutez des nœuds pour voir leur batterie et leur version de firmware en un coup d'œil dans la nouvelle Liste de suivi, en haut de l'onglet Nœuds.";
+
+/* What's New v1.8 - Live Map, title */
+"whatsNew.liveMap.title" = "Carte en direct";
+/* What's New v1.8 - Live Map, description */
+"whatsNew.liveMap.description" = "Suivez l'activité du réseau mesh en direct dans la nouvelle Carte en direct, dans l'onglet Outils. Inspirée par des analyseurs de paquets comme CoreScope.";
+
+/* What's New v1.8 - Pixel Paint, title */
+"whatsNew.pixelPaint.title" = "Peinture pixel";
+/* What's New v1.8 - Pixel Paint, description */
+"whatsNew.pixelPaint.description" = "Envoyez et recevez des images pixel qui ne prennent qu'un seul paquet. Elles ne sont visibles que par les autres clients prenant en charge MCOimg. Dans les canaux, les dessins pixel sont envoyés en tant que datagrammes afin que les clients ne prenant pas en charge MCOimg ne voient pas de texte illisible. Les messages directs les envoient comme des messages texte normaux.";
+
+/* What's New v1.8 - Revamped RX Log, title */
+"whatsNew.rxLog.title" = "Journal RX repensé";
+/* What's New v1.8 - Revamped RX Log, description */
+"whatsNew.rxLog.description" = "Recherchez des paquets, filtrez par type de paquet, et le journal ne défile plus sauf si vous êtes en haut.";
+
+/* What's New v1.9 - Message search, title */
+"whatsNew.messageSearch.title" = "Recherche de messages";
+/* What's New v1.9 - Message search, description */
+"whatsNew.messageSearch.description" = "Recherchez dans toutes les conversations depuis l'onglet Discussions, ou dans un message direct, un canal ou un salon ouvert pour accéder directement à un résultat.";
+
+/* What's New v1.9 - Quick Replies & Messages, title */
+"whatsNew.quickReplies.title" = "Réponses et messages rapides";
+/* What's New v1.9 - Quick Replies & Messages, description */
+"whatsNew.quickReplies.description" = "Créez des modèles personnalisables avec des variables comme la force du signal, le chemin et la grille Maidenhead. Gérez-les dans Réglages > Discussions > Réponses rapides et envoyez-les depuis les actions de message ou le menu de partage du chat.";
+
+
+/* What's New v1.9 - Maidenhead grid, title */
+"whatsNew.maidenheadGrid.title" = "Grille Maidenhead";
+/* What's New v1.9 - Maidenhead grid, description */
+"whatsNew.maidenheadGrid.description" = "Activez la grille Maidenhead dans le menu des options de la carte et consultez les carrés de six caractères dans les détails des contacts et des nœuds.";
+
+/* What's New v1.9 - Redesigned message actions, title */
+"whatsNew.messageActions.title" = "Actions de message repensées";
+/* What's New v1.9 - Redesigned message actions, description */
+"whatsNew.messageActions.description" = "Appuyez longuement sur un message pour afficher une feuille plus claire avec les réactions en haut, les réponses rapides et les détails de chemin et de répétition intégrés.";
+
+/* What's New v1.9 - Spruce, title */
+"whatsNew.spruce.title" = "Épicéa";
+/* What's New v1.9 - Spruce, description */
+"whatsNew.spruce.description" = "Un thème clair et sombre inspiré par une cabane chaleureuse dans les bois enneigés. Trouvez-le dans Réglages > Apparence.";

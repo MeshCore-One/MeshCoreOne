@@ -5,6 +5,68 @@ import Foundation
 enum WhatsNewCatalog {
   static let releases: [WhatsNewRelease] = [
     WhatsNewRelease(
+      version: WhatsNewVersion(major: 1, minor: 9),
+      items: [
+        WhatsNewItem(
+          symbol: "magnifyingglass",
+          title: L10n.WhatsNew.WhatsNew.MessageSearch.title,
+          description: L10n.WhatsNew.WhatsNew.MessageSearch.description
+        ),
+        WhatsNewItem(
+          symbol: "text.bubble",
+          title: L10n.WhatsNew.WhatsNew.QuickReplies.title,
+          description: L10n.WhatsNew.WhatsNew.QuickReplies.description
+        ),
+        WhatsNewItem(
+          symbol: "square.grid.3x3",
+          title: L10n.WhatsNew.WhatsNew.MaidenheadGrid.title,
+          description: L10n.WhatsNew.WhatsNew.MaidenheadGrid.description
+        ),
+        WhatsNewItem(
+          symbol: "hand.tap",
+          title: L10n.WhatsNew.WhatsNew.MessageActions.title,
+          description: L10n.WhatsNew.WhatsNew.MessageActions.description
+        ),
+        WhatsNewItem(
+          symbol: "paintbrush",
+          title: L10n.WhatsNew.WhatsNew.Spruce.title,
+          description: L10n.WhatsNew.WhatsNew.Spruce.description
+        ),
+        WhatsNewItem(
+          symbol: "sparkles",
+          title: L10n.WhatsNew.WhatsNew.MoreChanges.title,
+          description: L10n.WhatsNew.WhatsNew.MoreChanges.description
+        )
+      ],
+      releaseNotesURL: URL(string: "https://github.com/MeshCore-One/MeshCoreOne/releases/tag/v1.9.0")!
+    ),
+    WhatsNewRelease(
+      version: WhatsNewVersion(major: 1, minor: 8),
+      items: [
+        WhatsNewItem(
+          symbol: "server.rack",
+          title: L10n.WhatsNew.WhatsNew.Watchlist.title,
+          description: L10n.WhatsNew.WhatsNew.Watchlist.description
+        ),
+        WhatsNewItem(
+          symbol: "map",
+          title: L10n.WhatsNew.WhatsNew.LiveMap.title,
+          description: L10n.WhatsNew.WhatsNew.LiveMap.description
+        ),
+        WhatsNewItem(
+          symbol: "paintpalette",
+          title: L10n.WhatsNew.WhatsNew.PixelPaint.title,
+          description: L10n.WhatsNew.WhatsNew.PixelPaint.description
+        ),
+        WhatsNewItem(
+          symbol: "waveform.badge.magnifyingglass",
+          title: L10n.WhatsNew.WhatsNew.RxLog.title,
+          description: L10n.WhatsNew.WhatsNew.RxLog.description
+        )
+      ],
+      releaseNotesURL: URL(string: "https://github.com/Avi0n/MeshCoreOne/releases/tag/v1.8.0")!
+    ),
+    WhatsNewRelease(
       version: WhatsNewVersion(major: 1, minor: 7),
       items: [
         WhatsNewItem(

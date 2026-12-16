@@ -36,24 +36,19 @@ final class RxLogViewModel {
   }
 
   var searchText = "" {
-    didSet { rebuildMatchingNodePrefixes() }
+    didSet { syncSearch() }
   }
 
   /// Maps path hash bytes (1, 2, or 3 byte prefixes) to contact display names.
   /// Only populated for prefixes that uniquely identify a single contact.
   private(set) var nodeNames: [Data: String] = [:] {
-    didSet { rebuildMatchingNodePrefixes() }
+    didSet { syncSearch() }
   }
 
-  /// `nodeNames` keys whose name matches `searchText`, so search tests hops by
-  /// set membership instead of resolving every hop of every entry.
-  private var matchingNodePrefixes: Set<Data> = []
+  private(set) var search = RxLogSearch()
 
   private let defaults: UserDefaults
-  private var streamTask: Task<Void, Never>?
-  /// Bumped by every subscribe and unsubscribe so a load that resumes after
-  /// hide cannot install a stream for a subscription that already ended.
-  private var subscribeGeneration: UInt = 0
+  private let subscription = RxLogSubscription()
 
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
@@ -79,11 +74,6 @@ final class RxLogViewModel {
     radioIDProvider()
   }
 
-  /// The provider reads live state, so change detection needs the instance
-  /// seen at the previous subscribe. Weak, so a torn-down container's
-  /// deallocated service reads as a change.
-  private weak var subscribedService: RxLogService?
-
   /// Each provider is read live at its point of use; a provider returning
   /// nil mirrors a disconnected state, so unconfigured calls are no-ops.
   func configure(
@@ -99,7 +89,7 @@ final class RxLogViewModel {
   // MARK: - Filtering and Search
 
   var hasActiveFilters: Bool {
-    filter.hidesPackets || !searchText.isEmpty
+    filter.hidesPackets || !search.isEmpty
   }
 
   /// Grouping is a display mode, not a filter, so it survives.
@@ -132,32 +122,14 @@ final class RxLogViewModel {
   }
 
   private func isVisible(_ entry: RxLogEntryDTO) -> Bool {
-    filter.matches(entry) && matchesSearch(entry)
+    filter.matches(entry) && search.matches(entry)
   }
 
-  private func matchesSearch(_ entry: RxLogEntryDTO) -> Bool {
-    let query = searchText.trimmingCharacters(in: .whitespaces)
-    guard !query.isEmpty else { return true }
-
-    if entry.packetHash.range(of: query, options: [.caseInsensitive, .anchored]) != nil {
-      return true
+  private func syncSearch() {
+    let next = RxLogSearch(text: searchText, nodeNames: nodeNames)
+    if next != search {
+      search = next
     }
-    let textFields = [entry.decodedText, entry.channelName, entry.fromContactName, entry.payloadType.displayName]
-    if textFields.contains(where: { $0?.localizedStandardContains(query) == true }) {
-      return true
-    }
-    guard !matchingNodePrefixes.isEmpty else { return false }
-    let nodeHashes = entry.pathHopHashes + [entry.senderPrefix, entry.recipientPrefix].compactMap(\.self)
-    return nodeHashes.contains(where: matchingNodePrefixes.contains)
-  }
-
-  private func rebuildMatchingNodePrefixes() {
-    let query = searchText.trimmingCharacters(in: .whitespaces)
-    guard !query.isEmpty else {
-      matchingNodePrefixes = []
-      return
-    }
-    matchingNodePrefixes = Set(nodeNames.filter { $0.value.localizedStandardContains(query) }.keys)
   }
 
   // MARK: - Live / Paused
@@ -191,55 +163,28 @@ final class RxLogViewModel {
 
   // MARK: - Subscription
 
-  /// Listens while the view is visible. The task is stored before `loadEntries`
-  /// returns, so a hide during that load cannot install a stream afterward.
+  /// Listens while the view is visible.
   func subscribe() async {
     unsubscribe()
-
     guard let service = rxLogService else { return }
-
-    if subscribedService !== service {
-      entries.removeAll()
-      groupCounts.removeAll()
-      resetLiveState()
-    }
-    subscribedService = service
-
-    let generation = subscribeGeneration
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-      var resumed = false
-      let resumeOnce = {
-        guard !resumed else { return }
-        resumed = true
-        continuation.resume()
-      }
-      let task = Task { @MainActor [weak self] in
-        guard let self else {
-          resumeOnce()
-          return
-        }
-        let loaded = await self.loadEntries(from: service)
-        guard !Task.isCancelled, generation == self.subscribeGeneration else {
-          resumeOnce()
-          return
-        }
-        self.installLoadedEntries(loaded)
-        let stream = service.entryStream()
-        resumeOnce()
-        for await entry in stream {
-          guard !Task.isCancelled, generation == self.subscribeGeneration else { break }
-          self.appendEntry(entry)
-        }
-      }
-      streamTask = task
-    }
+    await subscription.subscribe(
+      to: service,
+      onServiceChange: {
+        entries.removeAll()
+        groupCounts.removeAll()
+        resetLiveState()
+      },
+      load: { [weak self] service in
+        await self?.loadEntries(from: service) ?? []
+      },
+      onLoaded: { [weak self] in self?.installLoadedEntries($0) },
+      onEntry: { [weak self] in self?.appendEntry($0) }
+    )
   }
 
   /// Stop listening to updates.
   func unsubscribe() {
-    subscribeGeneration &+= 1
-    streamTask?.cancel()
-    streamTask = nil
+    subscription.unsubscribe()
   }
 
   /// While paused, the reader's list stays put and rows persisted since it was
@@ -335,7 +280,7 @@ final class RxLogViewModel {
   static func buildNodeNameMap(from contacts: [ContactDTO]) -> [Data: String] {
     var map: [Data: String] = [:]
 
-    for prefixLength in 1...3 {
+    for prefixLength in 1...RxLogSearch.maxIndexedPrefixLength {
       var prefixCounts: [Data: (name: String, count: Int)] = [:]
 
       for contact in contacts {
@@ -359,7 +304,7 @@ final class RxLogViewModel {
 
   #if DEBUG
     var streamTaskForTesting: Task<Void, Never>? {
-      streamTask
+      subscription.streamTaskForTesting
     }
 
     var loadExistingEntriesForTesting: (() async -> [RxLogEntryDTO])?

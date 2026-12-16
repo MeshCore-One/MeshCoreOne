@@ -84,3 +84,49 @@
 "whatsNew.liveActivity.title" = "Atividade em tempo real";
 /* What's New v1.7 - Live Activity, description */
 "whatsNew.liveActivity.description" = "As mensagens por ler estão mais em destaque e a taxa de pacotes por minuto é mais fácil de perceber.";
+
+/* What's New v1.8 - Watchlist, title */
+"whatsNew.watchlist.title" = "Lista de observação";
+/* What's New v1.8 - Watchlist, description */
+"whatsNew.watchlist.description" = "Adicione nós para ver a bateria e a versão do firmware num relance na nova Lista de observação, no topo do separador Nós.";
+
+/* What's New v1.8 - Live Map, title */
+"whatsNew.liveMap.title" = "Mapa em direto";
+/* What's New v1.8 - Live Map, description */
+"whatsNew.liveMap.description" = "Acompanhe a atividade da rede mesh em tempo real no novo Mapa em direto, no separador Ferramentas. Inspirado em analisadores de pacotes como o CoreScope.";
+
+/* What's New v1.8 - Pixel Paint, title */
+"whatsNew.pixelPaint.title" = "Pintura de píxeis";
+/* What's New v1.8 - Pixel Paint, description */
+"whatsNew.pixelPaint.description" = "Envie e receba imagens de píxeis que ocupam apenas 1 pacote. Só são visíveis noutros clientes com suporte para MCOimg. Nos canais, os desenhos de píxeis são enviados como datagramas, para que clientes sem suporte para MCOimg não vejam texto que não conseguem descodificar. As mensagens diretas enviam desenhos de píxeis como mensagens de texto normais.";
+
+/* What's New v1.8 - Revamped RX Log, title */
+"whatsNew.rxLog.title" = "Log RX renovado";
+/* What's New v1.8 - Revamped RX Log, description */
+"whatsNew.rxLog.description" = "Pesquise pacotes, filtre por tipo de pacote e o registo já não se move a menos que esteja no topo.";
+
+/* What's New v1.9 - Message search, title */
+"whatsNew.messageSearch.title" = "Pesquisa de mensagens";
+/* What's New v1.9 - Message search, description */
+"whatsNew.messageSearch.description" = "Pesquise em todas as conversas no separador Chats ou dentro de qualquer mensagem direta, canal ou sala aberta para saltar diretamente para um resultado.";
+
+/* What's New v1.9 - Quick Replies & Messages, title */
+"whatsNew.quickReplies.title" = "Respostas e mensagens rápidas";
+/* What's New v1.9 - Quick Replies & Messages, description */
+"whatsNew.quickReplies.description" = "Crie modelos personalizáveis com variáveis como força do sinal, caminho e quadrícula. Gira-os em Definições > Chats > Respostas rápidas e envie-os a partir das ações da mensagem ou do menu de partilha do chat.";
+
+
+/* What's New v1.9 - Maidenhead grid, title */
+"whatsNew.maidenheadGrid.title" = "Grelha Maidenhead";
+/* What's New v1.9 - Maidenhead grid, description */
+"whatsNew.maidenheadGrid.description" = "Ative a grelha Maidenhead no menu de opções do mapa e veja quadrículas de seis caracteres nos detalhes de contactos e nós.";
+
+/* What's New v1.9 - Redesigned message actions, title */
+"whatsNew.messageActions.title" = "Ações de mensagem redesenhadas";
+/* What's New v1.9 - Redesigned message actions, description */
+"whatsNew.messageActions.description" = "Mantenha premida uma mensagem para abrir uma folha mais limpa com reações no topo, respostas rápidas e detalhes de caminho e repetições integrados.";
+
+/* What's New v1.9 - Spruce, title */
+"whatsNew.spruce.title" = "Spruce";
+/* What's New v1.9 - Spruce, description */
+"whatsNew.spruce.description" = "Um tema claro e escuro inspirado numa cabana quente num bosque nevado. Pode encontrá-lo em Definições > Aspeto.";

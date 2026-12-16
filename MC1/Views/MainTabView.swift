@@ -36,13 +36,20 @@ struct MainTabView: View {
     }
     .themedChrome(theme)
     .syncingPillOverlay(onDisconnectedTap: { showingDeviceSelection = true })
-    .onChange(of: appState.navigation.selectedTab) { _, _ in
+    .onChange(of: appState.navigation.selectedTab) { _, newTab in
+      if newTab != AppTab.chats.rawValue {
+        appState.meshSeqPlaybackController.stop()
+      }
       if appState.navigation.pendingDeviceMenuTipDonation, appState.navigation.isOnValidTabForDeviceMenuTip {
         Task {
           await appState.donateDeviceMenuTipIfOnValidTab()
         }
       }
     }
+    .errorAlert(Binding(
+      get: { appState.meshSeqPlaybackController.errorMessage },
+      set: { appState.meshSeqPlaybackController.errorMessage = $0 }
+    ))
     .onChange(of: appState.connectedDevice) { _, newDevice in
       // Status-menu disconnect does not fire onConnectionLost; radio-to-radio
       // switches use clearPerRadioSelection instead.
@@ -55,13 +62,6 @@ struct MainTabView: View {
       let notifications = appState.services?.notificationService
       ChessCoordinator.shared.attach(appState.services?.chessGameService, notifications: notifications)
       MeshGamesCoordinator.shared.attach(appState.services?.meshGameService, notifications: notifications)
-      notifications?.onGameNotificationTapped = { gameID in
-        if gameID == "chess" {
-          ChessCoordinator.shared.isBoardPresented = true
-        } else {
-          MeshGamesCoordinator.shared.presentedGameID = gameID
-        }
-      }
     }
     .sheet(isPresented: Binding(
       get: { meshGames.presentedGameID != nil },
