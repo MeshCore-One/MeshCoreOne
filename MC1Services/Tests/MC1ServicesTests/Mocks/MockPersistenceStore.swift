@@ -1063,6 +1063,16 @@ public actor MockPersistenceStore: PersistenceStoreProtocol {
     return updated
   }
 
+  public func updateContactAlwaysFlood(contactID: UUID, alwaysFlood: Bool) async throws -> ContactDTO {
+    if let error = stubbedSaveContactError {
+      throw error
+    }
+    guard let contact = contacts[contactID] else { throw PersistenceStoreError.contactNotFound }
+    let updated = replacing(contact, alwaysFlood: alwaysFlood)
+    contacts[contactID] = updated
+    return updated
+  }
+
   public private(set) var updateContactTelemetryPermissionsCallCount = 0
 
   public func updateContactTelemetryPermissions(
@@ -1114,7 +1124,8 @@ public actor MockPersistenceStore: PersistenceStoreProtocol {
     ocvPreset: String? = nil,
     customOCVArrayString: String?? = nil,
     avatarImageData: Data?? = nil,
-    isMyNode: Bool? = nil
+    isMyNode: Bool? = nil,
+    alwaysFlood: Bool? = nil
   ) -> ContactDTO {
     ContactDTO(
       id: contact.id,
@@ -1142,7 +1153,8 @@ public actor MockPersistenceStore: PersistenceStoreProtocol {
       customOCVArrayString: customOCVArrayString ?? contact.customOCVArrayString,
       avatarImageData: avatarImageData ?? contact.avatarImageData,
       isMyNode: isMyNode ?? contact.isMyNode,
-      myNodeFirmwareVersion: contact.myNodeFirmwareVersion
+      myNodeFirmwareVersion: contact.myNodeFirmwareVersion,
+      alwaysFlood: alwaysFlood ?? contact.alwaysFlood
     )
   }
 

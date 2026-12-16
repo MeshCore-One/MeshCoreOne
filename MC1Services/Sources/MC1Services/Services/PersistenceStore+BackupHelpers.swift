@@ -206,7 +206,7 @@ extension PersistenceStore {
       contact.nickname = backupNickname
       changed = true
     }
-    // Safety: never un-block, un-mute, un-favorite, or unpin via import
+    // Safety: never un-block, un-mute, un-favorite, unpin, or drop always-flood via import
     if dto.isBlocked, !contact.isBlocked {
       contact.isBlocked = true
       changed = true
@@ -221,6 +221,10 @@ extension PersistenceStore {
     }
     if dto.isPinned, !contact.isPinned {
       contact.isPinned = true
+      changed = true
+    }
+    if dto.alwaysFlood, !contact.alwaysFlood {
+      contact.alwaysFlood = true
       changed = true
     }
     if let backupDate = dto.lastMessageDate {

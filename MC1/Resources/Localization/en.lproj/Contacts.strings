@@ -451,6 +451,12 @@
 /* Location: ContactDetailView.swift - Purpose: Footer for path routing */
 "contacts.detail.pathFooter" = "Messages route through the path shown. Reset Path to use flood routing instead.";
 
+/* Location: ContactNetworkPathSection.swift - Purpose: Toggle that resets the route to flood before every direct message */
+"contacts.detail.alwaysFlood" = "Always Use Flood Routing";
+
+/* Location: ContactNetworkPathSection.swift - Purpose: Footer when Always Use Flood Routing is on */
+"contacts.detail.alwaysFloodFooter" = "Every message is sent with flood routing. The radio may still learn a route after a delivery; it is reset before the next message.";
+
 /* Location: ContactDetailView.swift - Purpose: Accessibility label for flood route */
 "contacts.detail.routeFlood" = "Route: Flood";
 

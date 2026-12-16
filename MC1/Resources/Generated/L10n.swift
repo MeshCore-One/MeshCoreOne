@@ -1593,6 +1593,10 @@ public enum L10n {
       public enum Detail {
         /// Location: ContactDetailView.swift - Purpose: Add to favorites button
         public static let addToFavorites = L10n.tr("Contacts", "contacts.detail.addToFavorites", fallback: "Add to Favorites")
+        /// Location: ContactNetworkPathSection.swift - Purpose: Toggle that resets the route to flood before every direct message
+        public static let alwaysFlood = L10n.tr("Contacts", "contacts.detail.alwaysFlood", fallback: "Always Use Flood Routing")
+        /// Location: ContactNetworkPathSection.swift - Purpose: Footer when Always Use Flood Routing is on
+        public static let alwaysFloodFooter = L10n.tr("Contacts", "contacts.detail.alwaysFloodFooter", fallback: "Every message is sent with flood routing. The radio may still learn a route after a delivery; it is reset before the next message.")
         /// Location: ContactDetailView.swift - Purpose: Block contact button
         public static let blockContact = L10n.tr("Contacts", "contacts.detail.blockContact", fallback: "Block Contact")
         /// Location: ContactDetailView.swift - Purpose: Blocked status indicator

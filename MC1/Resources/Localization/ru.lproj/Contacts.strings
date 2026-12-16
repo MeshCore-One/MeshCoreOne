@@ -473,6 +473,12 @@
 /* Location: ContactDetailView.swift - Purpose: Footer for path routing */
 "contacts.detail.pathFooter" = "Сообщения передаются по указанному пути. Используй «Сбросить путь» для перехода на режим рассылки.";
 
+/* Location: ContactNetworkPathSection.swift - Purpose: Toggle that resets the route to flood before every direct message */
+"contacts.detail.alwaysFlood" = "Всегда использовать флуд-маршрутизацию";
+
+/* Location: ContactNetworkPathSection.swift - Purpose: Footer when Always Use Flood Routing is on */
+"contacts.detail.alwaysFloodFooter" = "Каждое сообщение отправляется флуд-маршрутизацией. После доставки радио может запомнить маршрут; он сбрасывается перед следующим сообщением.";
+
 /* Location: ContactDetailView.swift - Purpose: Accessibility label for flood route */
 "contacts.detail.routeFlood" = "Маршрут: Рассылка";
 

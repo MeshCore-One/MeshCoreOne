@@ -16,6 +16,11 @@ public extension MessageService {
     try beginInlineSend()
     defer { endInlineSend() }
     let preparedText = try prepareDirectMessage(text: text, to: contact)
+    // Reset before the send lease and attempt bookkeeping, so a reset waiting on the contact
+    // lock holds up no other send and a process death mid-reset leaves attempt 0 unspent.
+    if await contactAlwaysFloods(contact) {
+      await resetDirectMessagePathToFlood(contact)
+    }
 
     let messageID = UUID()
     let timestamp = UInt32(Date().timeIntervalSince1970)

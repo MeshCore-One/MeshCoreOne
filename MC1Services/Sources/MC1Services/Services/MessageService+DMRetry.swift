@@ -19,7 +19,13 @@ extension MessageService {
     pendingSendID: UUID? = nil,
     preserveTimestamp: Bool = true
   ) async throws -> Data? {
-    let maxRetryAttempts = budget.totalAttempts - 1
+    // An always-flood contact sends its whole budget over flood: the reset moves to attempt 0
+    // and the flood count (or, with fallback off, the direct count) becomes the attempt total.
+    let alwaysFlood = await contactAlwaysFloods(contact)
+    let totalAttempts = alwaysFlood ? budget.alwaysFloodAttempts : budget.totalAttempts
+    let floodFromAttempt = alwaysFlood ? 0 : budget.directAttempts
+    let resetsToFlood = alwaysFlood || budget.floodAttempts > 0
+    let maxRetryAttempts = totalAttempts - 1
     let sendDate = Date(timeIntervalSince1970: TimeInterval(timestamp))
     var lastExpectedAck: Data?
     var wireAttempt = 0
@@ -46,7 +52,7 @@ extension MessageService {
       )
     }
 
-    while submissions < budget.totalAttempts, wireAttempt < Int(AckCodeBuilder.attemptCount) {
+    while submissions < totalAttempts, wireAttempt < Int(AckCodeBuilder.attemptCount) {
       if await directMessageSendShouldStop(messageID, replacingDeliveredTimestamp: commitWireTimestamp) {
         return lastExpectedAck
       }
@@ -70,31 +76,14 @@ extension MessageService {
         ))
       }
 
-      if budget.floodAttempts > 0, wireAttempt >= budget.directAttempts, !didResetPath {
+      if resetsToFlood, wireAttempt >= floodFromAttempt, !didResetPath {
         logger.info("Resetting path to flood before attempt \(wireAttempt)")
         didResetPath = true
-        do {
-          if let contactService {
-            try await contactService.resetPath(radioID: contact.radioID, publicKey: contact.publicKey)
-          } else {
-            try await session.resetPath(publicKey: contact.publicKey)
-            _ = try await dataStore.updateContactRoute(
-              radioID: contact.radioID,
-              publicKey: contact.publicKey,
-              outPathLength: PacketBuilder.floodPathSentinel,
-              outPath: Data()
-            )
-          }
-          if try await dataStore.fetchContact(radioID: contact.radioID, publicKey: contact.publicKey) != nil {
-            statusEventBroadcaster.yield(.routingChanged(contactID: contact.id, isFlood: true))
-          }
-        } catch {
-          logger.warning("Failed to reset path: \(error.localizedDescription), continuing...")
-        }
+        await resetDirectMessagePathToFlood(contact)
       }
 
       if submissions > 0 {
-        logger.info("Retry sending message: attempt \(wireAttempt + 1)/\(budget.totalAttempts)")
+        logger.info("Retry sending message: attempt \(wireAttempt + 1)/\(totalAttempts)")
       }
 
       // Precompute the expected ACK CRC before the send so the persistent
@@ -216,8 +205,38 @@ extension MessageService {
       submissions += 1
     }
 
-    logger.info("DM retry budget spent messageID=\(messageID) attempts=\(budget.totalAttempts)")
+    logger.info("DM retry budget spent messageID=\(messageID) attempts=\(totalAttempts)")
     return nil
+  }
+
+  /// Reads the always-flood preference fresh: a queued send can carry a DTO older than the toggle.
+  /// A failed read falls back to the DTO's value.
+  func contactAlwaysFloods(_ contact: ContactDTO) async -> Bool {
+    let stored = try? await dataStore.fetchContact(radioID: contact.radioID, publicKey: contact.publicKey)
+    return stored?.alwaysFlood ?? contact.alwaysFlood
+  }
+
+  /// Resets the contact's out path to flood on the radio and in the store. A failure is logged
+  /// and the send continues on whatever path the radio holds.
+  func resetDirectMessagePathToFlood(_ contact: ContactDTO) async {
+    do {
+      if let contactService {
+        try await contactService.resetPath(radioID: contact.radioID, publicKey: contact.publicKey)
+      } else {
+        try await session.resetPath(publicKey: contact.publicKey)
+        _ = try await dataStore.updateContactRoute(
+          radioID: contact.radioID,
+          publicKey: contact.publicKey,
+          outPathLength: PacketBuilder.floodPathSentinel,
+          outPath: Data()
+        )
+      }
+      if try await dataStore.fetchContact(radioID: contact.radioID, publicKey: contact.publicKey) != nil {
+        statusEventBroadcaster.yield(.routingChanged(contactID: contact.id, isFlood: true))
+      }
+    } catch {
+      logger.warning("Failed to reset path: \(error.localizedDescription), continuing...")
+    }
   }
 
   private func recoverFailedDirectMessageAttempt(
