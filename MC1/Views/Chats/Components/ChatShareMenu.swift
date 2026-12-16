@@ -18,6 +18,8 @@ struct ChatShareMenu: View {
   let onInsert: (String) -> Void
   let onInsertQuickMessage: (String) -> Void
   let onPaint: () -> Void
+  /// Opens the games picker for this contact; hidden when nil.
+  let onGames: (() -> Void)?
 
   @Environment(\.appState) private var appState
 
@@ -28,12 +30,14 @@ struct ChatShareMenu: View {
     effectiveRegionName: String? = nil,
     onInsert: @escaping (String) -> Void,
     onInsertQuickMessage: @escaping (String) -> Void = { _ in },
-    onPaint: @escaping () -> Void
+    onPaint: @escaping () -> Void,
+    onGames: (() -> Void)? = nil
   ) {
     self.effectiveRegionName = effectiveRegionName
     self.onInsert = onInsert
     self.onInsertQuickMessage = onInsertQuickMessage
     self.onPaint = onPaint
+    self.onGames = onGames
   }
 
   /// Decimal-degree format for shared coordinates. Six fractional digits give
@@ -93,6 +97,14 @@ struct ChatShareMenu: View {
 
   var body: some View {
     Menu {
+      if let onGames {
+        Section {
+          Button(action: onGames) {
+            Label(GameL10n.Picker.menuItem, systemImage: "gamecontroller")
+          }
+        }
+      }
+
       Button {
         shareLocation()
       } label: {

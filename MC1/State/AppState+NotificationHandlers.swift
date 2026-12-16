@@ -96,6 +96,13 @@ extension AppState {
         )
       }
 
+    case let .gameTap(gameID):
+      if gameID == "chess" {
+        ChessCoordinator.shared.isBoardPresented = true
+      } else {
+        MeshGamesCoordinator.shared.presentedGameID = gameID
+      }
+
     case .directMessageTap, .newContactTap, .channelTap, .reactionTap, .roomTap:
       guard let store = offlineDataStore, let activeRadioID = currentRadioID else { return }
       await navigation.handleNotificationTap(
