@@ -3867,6 +3867,10 @@ public enum L10n {
         public static let direct = L10n.tr("RemoteNodes", "remoteNodes.history.direct", fallback: "Direct")
         /// Location: RadioMetricCharts.swift - Duplicates chart title, under the Packets group header
         public static let duplicates = L10n.tr("RemoteNodes", "remoteNodes.history.duplicates", fallback: "Duplicates")
+        /// Manual status history export
+        public static let exportCSV = L10n.tr("RemoteNodes", "remoteNodes.history.exportCSV", fallback: "Export CSV")
+        /// Export failed
+        public static let exportFailed = L10n.tr("RemoteNodes", "remoteNodes.history.exportFailed", fallback: "Export failed")
         /// Location: RadioMetricCharts.swift - Flood packet series legend
         public static let flood = L10n.tr("RemoteNodes", "remoteNodes.history.flood", fallback: "Flood")
         /// Location: LocationHistorySection.swift - Purpose: Header for the location report list beneath the map preview

@@ -975,3 +975,7 @@
 "remoteNodes.status.sensor.colour" = "Kolor";
 "remoteNodes.status.sensor.gps" = "GPS";
 "remoteNodes.status.sensor.switchValue" = "Przełącznik";
+
+/* Manual status history export */
+"remoteNodes.history.exportCSV" = "Eksportuj CSV";
+"remoteNodes.history.exportFailed" = "Eksport nie powiódł się";
