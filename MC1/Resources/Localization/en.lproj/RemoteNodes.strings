@@ -987,3 +987,7 @@
 
 /* Location: Multiple files - Name label */
 "remoteNodes.name" = "Name";
+
+/* Manual status history export */
+"remoteNodes.history.exportCSV" = "Export CSV";
+"remoteNodes.history.exportFailed" = "Export failed";
