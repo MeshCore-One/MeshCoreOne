@@ -240,6 +240,8 @@ public actor PersistenceStore: ModelActor, PersistenceStoreProtocol {
   /// - v12→v13: Added ContactAvatarRecord (publicKeyHex unique, imageData external storage)
   ///            and Contact [\.publicKey] index. Contact.avatarImageData remains as a legacy
   ///            column drained by performContactAvatarMigration().
+  /// - v13→v14: Added PendingSend.maxBackoffRounds, backoffRound (Int, default 0) and notBefore (Date?).
+  ///          Existing rows migrate to 0 and nil, which never back off.
   public static func createContainer(inMemory: Bool = false) throws -> ModelContainer {
     if !inMemory {
       let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!

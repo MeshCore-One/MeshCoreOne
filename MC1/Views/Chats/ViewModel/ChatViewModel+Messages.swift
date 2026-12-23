@@ -170,11 +170,16 @@ extension ChatViewModel {
     let wasDetached = timeline.renderState.hasNewerMessages
 
     do {
-      let admission = try await queue.enqueueDirectMessage(text: text, to: contact) { message in
+      let maxBackoffRounds = backoffRetryArmed ? DMBackoffPolicy.defaultRounds : 0
+      let admission = try await queue.enqueueDirectMessage(
+        text: text, to: contact, maxBackoffRounds: maxBackoffRounds
+      ) { message in
         self.appendMessageIfNew(message)
         self.schedulePrefetchForMessage(message, isChannelMessage: false)
         self.syncCoordinator?.notifyConversationsChanged()
       }
+      // Only a queued DM uses up the toggle. Otherwise it stays on for the next try.
+      if case .queued = admission { backoffRetryArmed = false }
       await reattachLiveTailIfDetached(wasDetached: wasDetached)
       if case let .enqueueFailed(message, error) = admission {
         await presentLocalEnqueueFailure(messageID: message.id, error: error)
