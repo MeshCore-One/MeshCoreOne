@@ -1579,3 +1579,9 @@
 
 /* Subtitle when a message-only variable is used in a Quick Message */
 "chats.quickReply.unavailable.repliesOnly" = "메시지에 답장할 때만 사용할 수 있습니다";
+
+/* Location: BackoffRetryToggle.swift - Accessibility label for the keep-trying toggle beside the DM compose field */
+"chats.input.backoffRetry.label" = "계속 시도";
+
+/* Location: BackoffRetryToggle.swift - Accessibility hint for the keep-trying toggle */
+"chats.input.backoffRetry.hint" = "다음 메시지의 수신이 확인되지 않으면 앞으로 14분 동안 최대 3회 더 보냅니다";

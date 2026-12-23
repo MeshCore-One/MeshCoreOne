@@ -413,6 +413,7 @@ public extension PersistenceStore {
     policy: DMBackoffPolicy,
     now: Date
   ) async throws -> DMBackoffPlan? {
+    try commitDeferredWrites()
     guard let expectedDeadline, let row = try pendingSendRow(id: pendingSendID),
           row.kind == .dm, row.ackDeadline == expectedDeadline,
           row.backoffRound < row.maxBackoffRounds else { return nil }
@@ -489,7 +490,12 @@ public extension PersistenceStore {
         }
       }
       let nextCount = (row.attemptCount ?? Self.initialAttemptCount) + 1
-      row.attemptCount = nextCount
+      // A backoff round still holds the previous packet's attempt byte. Its count is saved with the new
+      // timestamp in `commitOutgoingDirectMessageTimestamp`, so an earlier failure starts the round over.
+      let isUncommittedBackoffRound = row.kind == .dm && row.notBefore != nil && nextCount == 1
+      if !isUncommittedBackoffRound {
+        row.attemptCount = nextCount
+      }
       #if DEBUG
         try pendingSendAttemptSaveFaultInjection?(messageID)
       #endif

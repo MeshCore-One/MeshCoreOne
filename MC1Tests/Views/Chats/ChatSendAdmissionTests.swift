@@ -43,6 +43,59 @@ struct ChatSendAdmissionTests {
   }
 
   @Test(arguments: [false, true])
+  func `keep trying passes its rounds to the queued DM, then turns off`(isArmed: Bool) async throws {
+    let radioID = UUID()
+    let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
+    let services = ServiceContainer(
+      session: MeshCoreSession(transport: MockTransport()), dataStore: store, radioID: radioID
+    )
+    let viewModel = ChatViewModel()
+    viewModel.configureForTesting(dependencies: .testDefaults(
+      dataStore: { store },
+      messageService: { services.messageService },
+      chatSendQueueService: { services.chatSendQueueService }
+    ))
+    viewModel.bindCoordinatorForTesting(ChatCoordinator.makeForTesting())
+    selectConversation(viewModel, radioID: radioID, isChannel: false)
+    try await store.saveContact(#require(viewModel.currentContact))
+    viewModel.backoffRetryArmed = isArmed
+
+    #expect(await viewModel.sendMessage(text: "Keep trying"))
+
+    let row = try #require(try await store.fetchPendingSends(radioID: radioID).first)
+    #expect(row.maxBackoffRounds == (isArmed ? DMBackoffPolicy.defaultRounds : 0))
+    #expect(!viewModel.backoffRetryArmed)
+    await services.chatSendQueueService.shutdown()
+  }
+
+  @Test(arguments: [false, true])
+  func `keep trying stays on when the DM is not queued`(isDisconnected: Bool) async throws {
+    let radioID = UUID()
+    let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
+    let services = ServiceContainer(
+      session: MeshCoreSession(transport: MockTransport()), dataStore: store, radioID: radioID
+    )
+    if !isDisconnected {
+      await store.setPendingSendInsertHandler { throw CocoaError(.fileWriteUnknown) }
+    }
+    let viewModel = ChatViewModel()
+    viewModel.configureForTesting(dependencies: .testDefaults(
+      dataStore: { store },
+      messageService: { services.messageService },
+      chatSendQueueService: { isDisconnected ? nil : services.chatSendQueueService }
+    ))
+    viewModel.bindCoordinatorForTesting(ChatCoordinator.makeForTesting())
+    selectConversation(viewModel, radioID: radioID, isChannel: false)
+    try await store.saveContact(#require(viewModel.currentContact))
+    viewModel.backoffRetryArmed = true
+
+    #expect(await viewModel.sendMessage(text: "Keep trying") == !isDisconnected)
+
+    #expect(viewModel.backoffRetryArmed)
+    await services.chatSendQueueService.shutdown()
+  }
+
+  @Test(arguments: [false, true])
   func `retired queue rejects before creation and leaves the conversation alert unset`(isChannel: Bool) async throws {
     let radioID = UUID()
     let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))

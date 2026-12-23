@@ -1560,3 +1560,9 @@
 
 /* Subtitle when a message-only variable is used in a Quick Message */
 "chats.quickReply.unavailable.repliesOnly" = "Доступно только при ответе на сообщение";
+
+/* Location: BackoffRetryToggle.swift - Accessibility label for the keep-trying toggle beside the DM compose field */
+"chats.input.backoffRetry.label" = "Продолжать попытки";
+
+/* Location: BackoffRetryToggle.swift - Accessibility hint for the keep-trying toggle */
+"chats.input.backoffRetry.hint" = "Если следующее сообщение не будет подтверждено, отправить его ещё до 3 раз в течение следующих 14 минут";

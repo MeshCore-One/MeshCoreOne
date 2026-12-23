@@ -178,8 +178,8 @@ extension ChatViewModel {
         self.schedulePrefetchForMessage(message, isChannelMessage: false)
         self.syncCoordinator?.notifyConversationsChanged()
       }
-      // A send that never reached the queue restores the draft, so it keeps the toggle too.
-      backoffRetryArmed = false
+      // Only a queued DM uses up the toggle. Otherwise it stays on for the next try.
+      if case .queued = admission { backoffRetryArmed = false }
       await reattachLiveTailIfDetached(wasDetached: wasDetached)
       if case let .enqueueFailed(message, error) = admission {
         await presentLocalEnqueueFailure(messageID: message.id, error: error)
