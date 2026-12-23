@@ -42,11 +42,13 @@ struct UnseenFailedDMSummaryTests {
     try await store.saveMessage(.testDirectMessage(radioID: radioID, direction: .incoming, status: .failed))
     try await store.saveMessage(.testDirectMessage(radioID: radioID, status: .sent))
     try await store.saveMessage(.testDirectMessage(radioID: radioID, status: .retrying))
-    try await store.saveMessage(.testDirectMessage(radioID: UUID(), status: .failed))
+    try await store.saveMessage(.testDirectMessage(radioID: UUID(), status: .failed, heardRepeats: 4))
+    try await store.saveMessage(.testChannelMessage(radioID: radioID, status: .failed, heardRepeats: 3))
 
     let summary = try await store.fetchUnseenFailedDMSummary(radioID: radioID)
 
     #expect(summary.count == 0)
+    #expect(summary.newestRepeatsHeard == 0)
   }
 
   @Test
