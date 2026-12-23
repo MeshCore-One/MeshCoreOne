@@ -106,9 +106,16 @@ public extension PersistenceStore {
     }
     var messageDescriptor = FetchDescriptor<Message>(predicate: messagePredicate)
     messageDescriptor.fetchLimit = 1
-    if let message = try modelContext.fetch(messageDescriptor).first,
-       message.status != .delivered {
-      message.status = .pending
+    if let message = try modelContext.fetch(messageDescriptor).first {
+      // Echoes of the earlier send say nothing about this one.
+      message.heardRepeats = 0
+      let repeatPredicate = #Predicate<MessageRepeat> { $0.messageID == scopedMessageID }
+      for heard in try modelContext.fetch(FetchDescriptor(predicate: repeatPredicate)) {
+        modelContext.delete(heard)
+      }
+      if message.status != .delivered {
+        message.status = .pending
+      }
     }
 
     let scopedRadioID = dto.radioID
