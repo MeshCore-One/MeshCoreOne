@@ -33,6 +33,164 @@ struct HeardRepeatsServiceTests {
 
   private static let testNodeName = "TestNode"
 
+  // MARK: - DM echoes
+
+  @Test
+  func `DM echo from our key to an in-flight recipient is recorded`() async throws {
+    let (store, service) = try makeStoreAndService()
+    let radioID = UUID()
+    let contactID = UUID()
+    let messageID = UUID()
+    let selfKey = Data(repeating: 0x11, count: 32)
+    try await store.saveContact(.testContact(
+      id: contactID,
+      radioID: radioID,
+      publicKey: Data(repeating: 0x22, count: 32)
+    ))
+    try await store.saveMessage(.testDirectMessage(
+      id: messageID,
+      radioID: radioID,
+      contactID: contactID,
+      status: .retrying
+    ))
+    await service.configure(radioID: radioID, selfPublicKey: selfKey)
+
+    let echo = makeDMEcho(radioID: radioID, recipientHash: 0x22, senderHash: 0x11)
+    let count = await service.processForRepeats(echo)
+
+    #expect(count == 1)
+    let repeats = try await store.fetchMessageRepeats(messageID: messageID)
+    #expect(repeats.count == 1)
+  }
+
+  @Test
+  func `DM echo is ignored when the sender hash is not ours or no send is active`() async throws {
+    let (store, service) = try makeStoreAndService()
+    let radioID = UUID()
+    let contactID = UUID()
+    let selfKey = Data(repeating: 0x11, count: 32)
+    try await store.saveContact(.testContact(
+      id: contactID,
+      radioID: radioID,
+      publicKey: Data(repeating: 0x22, count: 32)
+    ))
+    let delivered = UUID()
+    try await store.saveMessage(.testDirectMessage(
+      id: delivered,
+      radioID: radioID,
+      contactID: contactID,
+      status: .delivered
+    ))
+    await service.configure(radioID: radioID, selfPublicKey: selfKey)
+
+    // Someone else's DM to the same contact.
+    let foreign = await service.processForRepeats(
+      makeDMEcho(radioID: radioID, recipientHash: 0x22, senderHash: 0x99)
+    )
+    // Ours, but the only message already delivered.
+    let settled = await service.processForRepeats(
+      makeDMEcho(radioID: radioID, recipientHash: 0x22, senderHash: 0x11)
+    )
+
+    #expect(foreign == nil)
+    #expect(settled == nil)
+    #expect(try await store.fetchMessageRepeats(messageID: delivered).isEmpty)
+  }
+
+  @Test
+  func `a direct-routed DM echo counts but records its path as unknown`() async throws {
+    let (store, service) = try makeStoreAndService()
+    let radioID = UUID()
+    let contactID = UUID()
+    let messageID = UUID()
+    try await store.saveContact(.testContact(
+      id: contactID, radioID: radioID, publicKey: Data(repeating: 0x22, count: 32)
+    ))
+    try await store.saveMessage(.testDirectMessage(
+      id: messageID, radioID: radioID, contactID: contactID, status: .sent
+    ))
+    await service.configure(radioID: radioID, selfPublicKey: Data(repeating: 0x11, count: 32))
+
+    let count = await service.processForRepeats(
+      makeDMEcho(radioID: radioID, recipientHash: 0x22, senderHash: 0x11, routeType: .direct)
+    )
+
+    #expect(count == 1)
+    let heard = try #require(try await store.fetchMessageRepeats(messageID: messageID).first)
+    #expect(heard.pathNodes.isEmpty)
+    #expect(heard.pathLength == PacketBuilder.floodPathSentinel)
+  }
+
+  @Test(arguments: [MessageStatus.pending, .sending, .sent, .retrying])
+  func `findActiveOutgoingDM returns the newest DM in each active status`(status: MessageStatus) async throws {
+    let (store, _) = try makeStoreAndService()
+    let radioID = UUID()
+    let contactID = UUID()
+    let newest = UUID()
+    let now = Date()
+    try await store.saveContact(.testContact(
+      id: contactID, radioID: radioID, publicKey: Data(repeating: 0x22, count: 32)
+    ))
+    try await store.saveMessage(.testDirectMessage(
+      radioID: radioID, contactID: contactID, createdAt: now.addingTimeInterval(-60), status: status
+    ))
+    try await store.saveMessage(.testDirectMessage(
+      id: newest, radioID: radioID, contactID: contactID, createdAt: now, status: status
+    ))
+    #expect(try await store.findActiveOutgoingDM(radioID: radioID, recipientHash: 0x22)?.id == newest)
+  }
+
+  @Test
+  func `findActiveOutgoingDM skips settled, incoming, other-radio and other-contact DMs`() async throws {
+    let (store, _) = try makeStoreAndService()
+    let radioID = UUID()
+    let otherRadioID = UUID()
+    let contactID = UUID()
+    let otherContactID = UUID()
+    let otherRadioContactID = UUID()
+    let key = Data(repeating: 0x22, count: 32)
+    try await store.saveContact(.testContact(id: contactID, radioID: radioID, publicKey: key))
+    try await store.saveContact(.testContact(
+      id: otherContactID, radioID: radioID, publicKey: Data(repeating: 0x33, count: 32)
+    ))
+    try await store.saveContact(.testContact(id: otherRadioContactID, radioID: otherRadioID, publicKey: key))
+    for status in [MessageStatus.failed, .delivered] {
+      try await store.saveMessage(.testDirectMessage(radioID: radioID, contactID: contactID, status: status))
+    }
+    try await store.saveMessage(.testDirectMessage(
+      radioID: radioID, contactID: contactID, direction: .incoming, status: .sent
+    ))
+    try await store.saveMessage(.testDirectMessage(radioID: radioID, contactID: otherContactID, status: .sent))
+    try await store.saveMessage(.testDirectMessage(
+      radioID: otherRadioID, contactID: otherRadioContactID, status: .sent
+    ))
+
+    #expect(try await store.findActiveOutgoingDM(radioID: radioID, recipientHash: 0x22) == nil)
+    #expect(try await store.findActiveOutgoingDM(radioID: radioID, recipientHash: 0x44) == nil)
+  }
+
+  private func makeDMEcho(
+    radioID: UUID,
+    recipientHash: UInt8,
+    senderHash: UInt8,
+    routeType: RouteType = .flood
+  ) -> RxLogEntryDTO {
+    let parsed = ParsedRxLogData(
+      snr: 6.0,
+      rssi: -80,
+      rawPayload: Data([0x01]),
+      routeType: routeType,
+      payloadType: .textMessage,
+      payloadVersion: 0,
+      payloadTypeBits: 2,
+      transportCode: nil,
+      pathLength: 1,
+      pathNodes: [0x42],
+      packetPayload: Data([recipientHash, senderHash, 0xAA, 0xBB, 0xCC])
+    )
+    return RxLogEntryDTO(id: UUID(), radioID: radioID, receivedAt: Date(), from: parsed)
+  }
+
   private func makeStoreAndService() throws -> (PersistenceStore, HeardRepeatsService) {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let store = PersistenceStore(modelContainer: container)

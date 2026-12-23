@@ -176,6 +176,9 @@ extension AppState {
       unreadCount: { [weak self] in
         await self?.totalUnreadCount(from: services) ?? 0
       },
+      failedSends: { [weak self] in
+        await self?.unseenFailedSends(from: services)
+      },
       isCurrent: { [weak self] in
         guard let self else { return false }
         return context.isCurrent(connectionManager)
@@ -257,11 +260,22 @@ extension AppState {
       unreadCount: { [weak self] in
         await self?.totalUnreadCount(from: services) ?? 0
       },
+      failedSends: { [weak self] in
+        await self?.unseenFailedSends(from: services)
+      },
       isCurrent: { [weak self] in
         guard let self else { return false }
         return context.isCurrent(connectionManager)
       }
     )
+  }
+
+  /// Unseen failed DMs for the Live Activity, or nil when there are none.
+  func unseenFailedSends(from services: ServiceContainer) async -> FailedSendSummary? {
+    guard let radioID = currentRadioID,
+          let failed = try? await services.dataStore.fetchUnseenFailedDMSummary(radioID: radioID),
+          failed.count > 0 else { return nil }
+    return FailedSendSummary(count: failed.count, repeatsHeard: failed.newestRepeatsHeard)
   }
 
   func totalUnreadCount(from services: ServiceContainer) async -> Int {
