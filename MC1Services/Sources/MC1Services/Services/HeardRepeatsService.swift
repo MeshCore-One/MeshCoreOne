@@ -213,7 +213,13 @@ public actor HeardRepeatsService {
         radioID: radioID,
         recipientHash: recipientHash
       ) else { return nil }
-      return try await recordSentEcho(message: message, entry: entry)
+      // Repeaters strip themselves from a direct route before forwarding, so the packet lists the
+      // hops still ahead, not the ones traversed. Record the echo with its path unknown.
+      return entry.routeType.isFlood
+        ? try await recordSentEcho(message: message, entry: entry)
+        : try await recordSentEcho(
+          message: message, entry: entry, pathNodes: Data(), pathLength: PacketBuilder.floodPathSentinel
+        )
     } catch {
       logger.error("Failed to process DM echo: \(error.localizedDescription)")
       return nil
@@ -222,12 +228,23 @@ public actor HeardRepeatsService {
 
   /// Records every sent-channel echo, including identical hop lists.
   private func recordSentEcho(message: MessageDTO, entry: RxLogEntryDTO) async throws -> Int? {
+    try await recordSentEcho(
+      message: message, entry: entry, pathNodes: entry.pathNodes, pathLength: entry.pathLength
+    )
+  }
+
+  private func recordSentEcho(
+    message: MessageDTO,
+    entry: RxLogEntryDTO,
+    pathNodes: Data,
+    pathLength: UInt8
+  ) async throws -> Int? {
     guard let newCount = try await dataStore.admitSentEcho(
       messageID: message.id,
       expectedTimestamp: message.timestamp,
       receivedAt: entry.receivedAt,
-      pathNodes: entry.pathNodes,
-      pathLength: entry.pathLength,
+      pathNodes: pathNodes,
+      pathLength: pathLength,
       snr: entry.snr,
       rssi: entry.rssi,
       rxLogEntryID: entry.id

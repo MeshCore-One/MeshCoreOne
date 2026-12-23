@@ -951,39 +951,30 @@ public extension PersistenceStore {
 
   /// Newest outgoing DM awaiting delivery to a contact whose key starts with `recipientHash`.
   /// Contact hashes are one byte, so collisions are possible; the newest active message wins.
-  func findActiveOutgoingDM(radioID: UUID, recipientHash: UInt8) throws -> MessageDTO? {
-    let contactIDs = Set(try fetchContacts(radioID: radioID)
+  func findActiveOutgoingDM(radioID: UUID, recipientHash: UInt8) async throws -> MessageDTO? {
+    let targetRadioID = radioID
+    // The store cannot match on the first key byte, so read only the two columns needed.
+    var contactDescriptor = FetchDescriptor<Contact>(predicate: #Predicate { $0.radioID == targetRadioID })
+    contactDescriptor.propertiesToFetch = [\.id, \.publicKey]
+    let contactIDs: [UUID?] = try modelContext.fetch(contactDescriptor)
       .filter { $0.publicKey.first == recipientHash }
-      .map(\.id))
+      .map(\.id)
     guard !contactIDs.isEmpty else { return nil }
 
-    let targetRadioID = radioID
     let outgoingDirection = MessageDirection.outgoing.rawValue
-    let activeStatuses: Set<Int> = [
-      MessageStatus.pending.rawValue,
-      MessageStatus.sending.rawValue,
-      MessageStatus.sent.rawValue,
-      MessageStatus.retrying.rawValue,
-    ]
+    let activeStatuses = [MessageStatus.pending, .sending, .sent, .retrying].map(\.rawValue)
     let predicate = #Predicate<Message> { message in
       message.radioID == targetRadioID &&
         message.directionRawValue == outgoingDirection &&
-        message.contactID != nil
+        activeStatuses.contains(message.statusRawValue) &&
+        contactIDs.contains(message.contactID)
     }
     var descriptor = FetchDescriptor(
       predicate: predicate,
       sortBy: [SortDescriptor(\Message.createdAt, order: .reverse)]
     )
-    descriptor.fetchLimit = 200
-
-    let candidates = try modelContext.fetch(descriptor)
-    for message in candidates {
-      guard activeStatuses.contains(message.statusRawValue),
-            let contactID = message.contactID,
-            contactIDs.contains(contactID) else { continue }
-      return MessageDTO(from: message)
-    }
-    return nil
+    descriptor.fetchLimit = 1
+    return try modelContext.fetch(descriptor).first.map { MessageDTO(from: $0) }
   }
 
   /// Saves a new MessageRepeat entry and links it to the parent message.
