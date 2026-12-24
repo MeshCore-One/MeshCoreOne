@@ -444,7 +444,7 @@ final class NavigationCoordinator {
             session.radioID == activeRadioID else { return }
       navigateToRoom(with: session)
 
-    case .directMessageReply, .channelReply, .directMessageMarkAsRead, .channelMarkAsRead, .roomMarkAsRead:
+    case .directMessageReply, .channelReply, .directMessageMarkAsRead, .channelMarkAsRead, .roomMarkAsRead, .gameTap:
       break
     }
   }

@@ -13,6 +13,8 @@ public enum NotificationUserAction: Sendable, Equatable {
   case directMessageTap(contactID: UUID)
   case channelTap(radioID: UUID, channelIndex: UInt8)
   case roomTap(sessionID: UUID)
+  /// `gameID` is `chess` for the chess game.
+  case gameTap(gameID: String)
 }
 
 public extension NotificationService {
@@ -51,6 +53,9 @@ public extension NotificationService {
 
     case UNNotificationDefaultActionIdentifier:
       let notificationType = userInfo["type"] as? String
+      if notificationType == "game", let gameID = userInfo["gameID"] as? String {
+        return .gameTap(gameID: gameID)
+      }
       if notificationType == "reaction",
          let messageID = uuidValue(forKey: "messageID", in: userInfo) {
         return .reactionTap(

@@ -16,9 +16,10 @@ struct ChatConversationInputBar: View {
   @State private var isShowingPainter = false
   @State private var channelDraftCache = ChannelDraftCache()
   @State private var directDraftCache = UnicastMeshSeqBudgetCache()
+  @State private var showingGames = false
 
   var body: some View {
-    inputBar
+    barWithGames
       .fullScreenCover(isPresented: $isShowingPainter) {
         PixelPaintEditor(draft: drawing, transport: drawingTransport, senderName: senderName, onSend: sendDrawing)
       }
@@ -35,6 +36,22 @@ struct ChatConversationInputBar: View {
         appState.meshSeqPlaybackController.stop(ifTargetMatches: .draft(scope: .chat(conversationType.coordinatorID)))
         drawing.remove()
       }
+      .sheet(isPresented: $showingGames) {
+        if case let .dm(contact) = conversationType {
+          GamesPickerSheet(contact: contact)
+            .presentationDetents([.medium, .large])
+        }
+      }
+  }
+
+  /// In a DM, running games with the contact sit above the input bar.
+  private var barWithGames: some View {
+    VStack(spacing: 0) {
+      if case let .dm(contact) = conversationType {
+        ActiveGamesStrip(contact: contact)
+      }
+      inputBar
+    }
   }
 
   @ViewBuilder
@@ -58,7 +75,8 @@ struct ChatConversationInputBar: View {
             effectiveRegionName: effectiveRegionName,
             onInsert: { appendToDraft($0, focusComposer: true) },
             onInsertQuickMessage: { appendToDraft($0, focusComposer: false) },
-            onPaint: openPainter
+            onPaint: openPainter,
+            onGames: { showingGames = true }
           )
         },
         onSend: send
