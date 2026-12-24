@@ -1,0 +1,353 @@
+name: Android
+
+on:
+  pull_request:
+    branches:
+      - main
+      - dev
+      - '2.0'
+    paths:
+      - 'multiplatform/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'MC1/Resources/Localization/**'
+      - 'MC1Services/Tests/MC1ServicesTests/MECP/**'
+      - 'fixtures/**'
+      - 'scripts/check-ffi-wiring.py'
+      - 'scripts/ffi-wiring-allowlist.json'
+      - 'Makefile'
+      - '.github/workflows/android.yml'
+
+  push:
+    branches:
+      - main
+      - dev
+      - '2.0'
+    paths:
+      - 'multiplatform/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'MC1/Resources/Localization/**'
+      - 'MC1Services/Tests/MC1ServicesTests/MECP/**'
+      - 'fixtures/**'
+      - 'scripts/check-ffi-wiring.py'
+      - 'scripts/ffi-wiring-allowlist.json'
+      - 'Makefile'
+      - '.github/workflows/android.yml'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  GRADLE_CI_JVM_ARGS: '-Xmx4g -Dfile.encoding=UTF-8'
+  KOTLIN_CI_JVM_ARGS: '-Xmx3g'
+
+jobs:
+  static-checks:
+    name: Static Parity, Strings Sync, and Build-Logic
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v4
+
+      - name: Check Android static hazards and Material symbols
+        run: |
+          python3 multiplatform/multiplatform-scripts/check-android-hazards.py
+          python3 multiplatform/multiplatform-scripts/generate-material-symbols.py --check-unused
+
+      - name: Verify Android string sync is up to date
+        run: |
+          make -C multiplatform sync-strings
+          if ! git diff --exit-code -- multiplatform/core/resources/src/main/res multiplatform/androidApp/src/main/res; then
+            echo "::error::Android string resources are out of date. Run 'make -C multiplatform sync-strings' and commit the result."
+            exit 1
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' && github.ref != 'refs/heads/2.0' }}
+
+      - name: Test build-logic convention plugins
+        working-directory: multiplatform
+        run: |
+          ./gradlew -p build-logic test \
+            -Dorg.gradle.jvmargs="${GRADLE_CI_JVM_ARGS}" \
+            -Dkotlin.daemon.jvmargs="${KOTLIN_CI_JVM_ARGS}" \
+            --stacktrace
+
+  rust-ffi:
+    name: Build Rust FFI (Host + Android)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache Android SDK and NDK
+        uses: actions/cache@v4
+        with:
+          path: ~/mc1-android-tools
+          key: android-sdk-ndk-${{ runner.os }}-${{ hashFiles('multiplatform/gradle/libs.versions.toml', 'multiplatform/multiplatform-scripts/setup-android-ci.sh') }}
+
+      - name: Install Android SDK and NDK
+        run: bash multiplatform/multiplatform-scripts/setup-android-ci.sh
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-ffi
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Build host cdylib and Android jniLibs + Kotlin bindings
+        run: |
+          make rust-host-kotlin
+          make rust-android
+
+      - name: Check FFI wiring against generated Kotlin bindings
+        run: python3 scripts/check-ffi-wiring.py --bindings target/android/kotlin/uniffi/mc1_ffi/mc1_ffi.kt
+
+      - name: Upload Rust FFI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-rust-ffi
+          retention-days: 1
+          path: |
+            target/release/libmc1_ffi.so
+            target/android/kotlin
+            target/android/jniLibs
+
+  lint-and-stability:
+    name: Lint and Compose Stability
+    needs: rust-ffi
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Download Rust FFI artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: android-rust-ffi
+          path: target
+
+      - name: Verify Rust FFI artifacts
+        run: |
+          test -f target/release/libmc1_ffi.so
+          test -f target/android/kotlin/uniffi/mc1_ffi/mc1_ffi.kt
+          test -f target/android/jniLibs/arm64-v8a/libmc1_ffi.so
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache Android SDK
+        uses: actions/cache@v4
+        with:
+          path: ~/mc1-android-tools
+          key: android-sdk-${{ runner.os }}-${{ hashFiles('multiplatform/gradle/libs.versions.toml', 'multiplatform/multiplatform-scripts/setup-android-ci.sh') }}
+
+      - name: Install Android SDK
+        run: bash multiplatform/multiplatform-scripts/setup-android-ci.sh --skip-ndk
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' && github.ref != 'refs/heads/2.0' }}
+
+      - name: Run verifyLint and verifyComposeStability
+        working-directory: multiplatform
+        run: |
+          ./gradlew verifyLint verifyComposeStability \
+            -Pmc1.composeReports=true \
+            -Dorg.gradle.jvmargs="${GRADLE_CI_JVM_ARGS}" \
+            -Dkotlin.daemon.jvmargs="${KOTLIN_CI_JVM_ARGS}" \
+            --stacktrace
+
+      - name: Upload lint and detekt reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-lint-reports-${{ github.run_id }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            multiplatform/**/build/reports/lint-results-*.html
+            multiplatform/**/build/reports/detekt/**
+
+  host-tests:
+    name: Host, Robolectric, and Play Delta Tests
+    needs: rust-ffi
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Download Rust FFI artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: android-rust-ffi
+          path: target
+
+      - name: Verify Rust FFI artifacts
+        run: |
+          test -f target/release/libmc1_ffi.so
+          test -f target/android/kotlin/uniffi/mc1_ffi/mc1_ffi.kt
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache Android SDK
+        uses: actions/cache@v4
+        with:
+          path: ~/mc1-android-tools
+          key: android-sdk-${{ runner.os }}-${{ hashFiles('multiplatform/gradle/libs.versions.toml', 'multiplatform/multiplatform-scripts/setup-android-ci.sh') }}
+
+      - name: Install Android SDK
+        run: bash multiplatform/multiplatform-scripts/setup-android-ci.sh --skip-ndk
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' && github.ref != 'refs/heads/2.0' }}
+
+      - name: Run verifyHostTests and verifyPlayDelta
+        working-directory: multiplatform
+        run: |
+          ./gradlew verifyHostTests verifyPlayDelta \
+            -Pmc1.composeReports=false \
+            -Dorg.gradle.jvmargs="${GRADLE_CI_JVM_ARGS}" \
+            -Dkotlin.daemon.jvmargs="${KOTLIN_CI_JVM_ARGS}" \
+            --stacktrace
+
+      - name: Upload test reports and snapshot diffs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-host-test-reports-${{ github.run_id }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            multiplatform/**/build/test-results/**/*.xml
+            multiplatform/core/ui/build/outputs/roborazzi/**
+            multiplatform/core/ui/src/test/screenshots/*_compare.png
+
+  release-verify:
+    name: Release Packaging and 16 KB Alignment
+    needs: rust-ffi
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Download Rust FFI artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: android-rust-ffi
+          path: target
+
+      - name: Verify Rust FFI artifacts
+        run: |
+          test -f target/android/kotlin/uniffi/mc1_ffi/mc1_ffi.kt
+          test -f target/android/jniLibs/arm64-v8a/libmc1_ffi.so
+          test -f target/android/jniLibs/x86_64/libmc1_ffi.so
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache Android SDK and NDK
+        uses: actions/cache@v4
+        with:
+          path: ~/mc1-android-tools
+          key: android-sdk-ndk-${{ runner.os }}-${{ hashFiles('multiplatform/gradle/libs.versions.toml', 'multiplatform/multiplatform-scripts/setup-android-ci.sh') }}
+
+      - name: Install Android SDK and NDK
+        run: bash multiplatform/multiplatform-scripts/setup-android-ci.sh
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' && github.ref != 'refs/heads/2.0' }}
+
+      - name: Run verifyRelease (unsigned)
+        working-directory: multiplatform
+        run: |
+          ./gradlew verifyRelease \
+            -Pmc1.allowUnsignedRelease=true \
+            -Pmc1.composeReports=false \
+            -Dorg.gradle.jvmargs="${GRADLE_CI_JVM_ARGS}" \
+            -Dkotlin.daemon.jvmargs="${KOTLIN_CI_JVM_ARGS}" \
+            --stacktrace
+
+      - name: Upload release lint reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-lint-reports-${{ github.run_id }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            multiplatform/androidApp/build/reports/lint-results-*Release*.html

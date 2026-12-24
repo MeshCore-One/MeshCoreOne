@@ -160,7 +160,16 @@ test-store: generate ## Run every StoreKit/IAP SKTestSession suite on iOS 18.x
 CARGO_HOME_DIR := $(shell printf '%s' "$${CARGO_HOME:-$$HOME/.cargo}")
 WS_ROOT := $(CURDIR)
 ANDROID_NDK_HOME ?= $(HOME)/Library/Android/sdk/ndk/30.0.16248370
-NDK_LLVM_BIN := $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/darwin-x86_64/bin
+HOST_OS := $(shell uname -s)
+HOST_ARCH := $(shell uname -m)
+ifeq ($(HOST_OS),Darwin)
+HOST_DYLIB_EXT := dylib
+NDK_HOST_TAG := $(if $(wildcard $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/darwin-arm64/bin/llvm-strip),darwin-arm64,darwin-x86_64)
+else
+HOST_DYLIB_EXT := so
+NDK_HOST_TAG := $(if $(filter aarch64 arm64,$(HOST_ARCH)),$(if $(wildcard $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/linux-aarch64/bin/llvm-strip),linux-aarch64,linux-x86_64),linux-x86_64)
+endif
+NDK_LLVM_BIN := $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(NDK_HOST_TAG)/bin
 
 rust-check: ## Format, clippy, cargo-deny, cargo tree boundaries, and unit tests
 	cargo fmt --all -- --check
@@ -261,11 +270,12 @@ rust-ffi-test-swift: rust-ios ## Run Swift 6 strict-concurrency FFI binding cont
 rust-host-kotlin: ## Build host libmc1_ffi cdylib and regenerate host and multiplatform Kotlin UniFFI bindings
 	cargo rustc -p mc1-ffi --release --lib --crate-type cdylib
 	mkdir -p target/host-kotlin target/android/kotlin
-	cargo run -p mc1-ffi --features bindgen-cli --bin uniffi-bindgen -- generate --library target/release/libmc1_ffi.dylib --language kotlin --out-dir target/host-kotlin
+	cargo run -p mc1-ffi --features bindgen-cli --bin uniffi-bindgen -- generate --library target/release/libmc1_ffi.$(HOST_DYLIB_EXT) --language kotlin --out-dir target/host-kotlin
 	cp -R target/host-kotlin/. target/android/kotlin/
 	$(if $(POST_RUST_HOST),$(POST_RUST_HOST))
 
+GRADLE ?= gradle
 rust-ffi-test-kotlin: rust-host-kotlin ## Run Kotlin/JVM JNA FFI binding contract tests against host libmc1_ffi
-	gradle -p crates/mc1-ffi/contract-tests/kotlin test
+	$(GRADLE) -p crates/mc1-ffi/contract-tests/kotlin test
 
 -include .agents/mk/kit.mk
