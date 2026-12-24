@@ -123,7 +123,7 @@ tasks.register<Exec>("verifyComposeStability") {
 
 tasks.register("verifyRelease") {
     group = "verification"
-    description = "Runs release lint, Play/sideload packaging, and 16 KB ELF + ZIP alignment verification."
+    description = "Runs release lint, Play/sideload packaging, JNA R8 retention, and 16 KB ELF + ZIP alignment verification."
     dependsOn(
         ":androidApp:lintPlayRelease",
         ":androidApp:lintSideloadRelease",
@@ -131,8 +131,10 @@ tasks.register("verifyRelease") {
         ":androidApp:assemblePlayRelease",
         ":androidApp:verifyPlayReleaseApkAlignment",
         ":androidApp:verifyPlayReleaseBundleAlignment",
+        ":androidApp:verifyPlayReleaseJnaR8Retention",
         ":androidApp:assembleSideloadRelease",
         ":androidApp:verifySideloadReleaseApkAlignment",
         ":androidApp:verifySideloadReleasePackaging",
+        ":androidApp:verifySideloadReleaseJnaR8Retention",
     )
 }

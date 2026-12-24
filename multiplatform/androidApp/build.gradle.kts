@@ -1,6 +1,7 @@
 import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.variant.BuiltArtifactsLoader
 import one.meshcore.buildlogic.VerifyArchiveSoAlignmentTask
+import one.meshcore.buildlogic.VerifyJnaR8RetentionTask
 import one.meshcore.buildlogic.VerifySideloadReproducibilityTask
 import one.meshcore.buildlogic.configureMc1FfiHostNativeLib
 import one.meshcore.buildlogic.configureMc1RobolectricTest
@@ -319,6 +320,13 @@ androidComponents {
             sdkDirectory.set(sdkDirectoryProvider)
             ndkHome.set(ndkHomeProvider)
             ndkVersion.set(resolvedNdkVersion)
+            builtArtifactsLoader.set(variant.artifacts.getBuiltArtifactsLoader())
+        }
+        tasks.register<VerifyJnaR8RetentionTask>("verify${capName}JnaR8Retention") {
+            group = "verification"
+            description =
+                "Verifies R8 preserved @Structure.FieldOrder, fields, constructors, and Callback methods in ${variant.name}."
+            apkDirectory.set(variant.artifacts.get(SingleArtifact.APK))
             builtArtifactsLoader.set(variant.artifacts.getBuiltArtifactsLoader())
         }
         if (variant.flavorName?.contains("play") == true) {
