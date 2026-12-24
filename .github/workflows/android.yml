@@ -137,7 +137,17 @@ jobs:
           key: android-ffi
 
       - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+        env:
+          CARGO_NDK_VERSION: 4.1.2
+          CARGO_NDK_SHA256: dc148bebbfcd7d5355e9858530d5a69c20ce69cf3268c54b9f63c60cb4c9a966
+        run: |
+          archive="$RUNNER_TEMP/cargo-ndk.tgz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/bbqsrc/cargo-ndk/releases/download/v${CARGO_NDK_VERSION}/cargo-ndk-x86_64-unknown-linux-musl-v${CARGO_NDK_VERSION}.tgz"
+          echo "${CARGO_NDK_SHA256}  ${archive}" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/cargo-ndk-bin"
+          tar -xzf "$archive" --strip-components=1 -C "$RUNNER_TEMP/cargo-ndk-bin"
+          echo "$RUNNER_TEMP/cargo-ndk-bin" >> "$GITHUB_PATH"
 
       - name: Build host cdylib and Android jniLibs + Kotlin bindings
         run: |
