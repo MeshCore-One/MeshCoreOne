@@ -1,0 +1,685 @@
+@file:Suppress("TooManyFunctions")
+
+package one.meshcore.rust
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import one.meshcore.crypto.secureRandomBytes
+import one.meshcore.meshcore.BatteryInfo
+import one.meshcore.meshcore.BridgeErrorCode
+import one.meshcore.meshcore.MeshBridgeException
+import one.meshcore.model.Uuid
+import one.meshcore.remotenode.NodePasswordLoadOutcome
+import one.meshcore.remotenode.NodePasswordStore
+import one.meshcore.remotenode.RemoteNodeError
+import one.meshcore.rust.bridge.RustBridgeClock
+import one.meshcore.rust.bridge.SystemRustBridgeClock
+import one.meshcore.rust.stores.toDomainEntry
+import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.settings.IdentityKeyGenerator
+import one.meshcore.settings.KeyGenerationService
+import one.meshcore.settings.VanityPrefix
+import one.meshcore.tools.RxLogEntry
+import uniffi.mc1_app.EngineClock
+import uniffi.mc1_app.EngineConnectionState
+import uniffi.mc1_app.IdentityReceiptFailure
+import uniffi.mc1_app.OpError
+import uniffi.mc1_app.PushEvent
+import uniffi.mc1_app.TransportDirective
+import uniffi.mc1_ffi.FfiCancelToken
+import uniffi.mc1_ffi.FfiDeadlineUpdate
+import uniffi.mc1_ffi.FfiDeviceQuery
+import uniffi.mc1_ffi.FfiEventBatch
+import uniffi.mc1_ffi.FfiException
+import uniffi.mc1_ffi.FfiFloodRetryObserver
+import uniffi.mc1_ffi.FfiRadioWrite
+import uniffi.mc1_ffi.FfiSecretLoadResult
+import uniffi.mc1_ffi.FfiSecretStore
+import uniffi.mc1_ffi.FfiSecretWriteResult
+import uniffi.mc1_ffi.FfiSessionAction
+import uniffi.mc1_ffi.FfiStoreMutation
+import uniffi.mc1_ffi.Mc1EventObserver
+import uniffi.mc1_ffi.Mc1Runtime
+import uniffi.mc1_ffi.generateVanityKeypair
+import uniffi.mc1_store.WatchlistFailureEntry
+import java.io.Closeable
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.ContinuationInterceptor
+import uniffi.meshcore.BatteryInfo as RustBatteryInfo
+
+private const val FLOOD_RETRY_BUFFER_CAPACITY = 16
+private const val RX_LOG_EVENTS_CAPACITY = 256
+
+internal object DirtyScopeBits {
+    const val MESSAGES: Int = 1 shl 0
+    const val CONTACTS: Int = 1 shl 1
+    const val CHANNELS: Int = 1 shl 2
+    const val ROOMS: Int = 1 shl 3
+    const val WATCHLIST: Int = 1 shl 4
+    const val DEVICES: Int = 1 shl 5
+    const val RX_LOG: Int = 1 shl 6
+    const val SETTINGS: Int = 1 shl 7
+}
+
+data class DirtyScopeEpochs(
+    val messages: Long = 0L,
+    val contacts: Long = 0L,
+    val channels: Long = 0L,
+    val rooms: Long = 0L,
+    val watchlist: Long = 0L,
+    val devices: Long = 0L,
+    val rxLog: Long = 0L,
+    val settings: Long = 0L,
+) {
+    fun bump(scopesBits: UByte): DirtyScopeEpochs {
+        val b = scopesBits.toInt()
+        return copy(
+            messages = if (b and DirtyScopeBits.MESSAGES != 0) messages + 1L else messages,
+            contacts = if (b and DirtyScopeBits.CONTACTS != 0) contacts + 1L else contacts,
+            channels = if (b and DirtyScopeBits.CHANNELS != 0) channels + 1L else channels,
+            rooms = if (b and DirtyScopeBits.ROOMS != 0) rooms + 1L else rooms,
+            watchlist = if (b and DirtyScopeBits.WATCHLIST != 0) watchlist + 1L else watchlist,
+            devices = if (b and DirtyScopeBits.DEVICES != 0) devices + 1L else devices,
+            rxLog = if (b and DirtyScopeBits.RX_LOG != 0) rxLog + 1L else rxLog,
+            settings = if (b and DirtyScopeBits.SETTINGS != 0) settings + 1L else settings,
+        )
+    }
+}
+
+val EngineConnectionState.generationOrNull: ULong?
+    get() = when (this) {
+        is EngineConnectionState.Disconnected -> generation
+        is EngineConnectionState.Handshaking -> generation
+        is EngineConnectionState.Syncing -> generation
+        is EngineConnectionState.Ready -> generation
+    }
+
+val EngineConnectionState.radioIdOrNull: ByteArray?
+    get() = when (this) {
+        is EngineConnectionState.Syncing -> radioId
+        is EngineConnectionState.Ready -> radioId
+        is EngineConnectionState.Disconnected, is EngineConnectionState.Handshaking -> null
+    }
+
+internal fun interface TransportBatchSink {
+    fun onTransportBatch(directives: List<TransportDirective>, deadlineUpdate: FfiDeadlineUpdate)
+}
+
+class RustRuntimeHost private constructor(
+    internal val runtime: Mc1Runtime,
+    internal val ioDispatcher: CoroutineDispatcher,
+    internal val writeDispatcher: CoroutineDispatcher,
+    private val clock: RustBridgeClock,
+    private val transportRelay: TransportRelay,
+    private val connectionStateFlow: MutableStateFlow<EngineConnectionState>,
+    private val dirtyEpochsState: MutableStateFlow<DirtyScopeEpochs>,
+    private val rxLogEventsFlow: MutableSharedFlow<RxLogEntry>,
+    private val subscriberHub: SubscriberHub,
+    private val secretStore: NodePasswordFfiSecretStore,
+    internal val eventObserver: Mc1EventObserver,
+) : Closeable {
+    private class TransportRelay {
+        private val lock = Any()
+        private var sink: TransportBatchSink? = null
+        private val pending = ArrayDeque<Pair<List<TransportDirective>, FfiDeadlineUpdate>>()
+        private var closed = false
+
+        fun attach(newSink: TransportBatchSink) {
+            synchronized(lock) {
+                if (closed) return
+                sink = newSink
+                while (pending.isNotEmpty()) {
+                    val (directives, deadline) = pending.removeFirst()
+                    newSink.onTransportBatch(directives, deadline)
+                }
+            }
+        }
+
+        fun detach(target: TransportBatchSink) {
+            synchronized(lock) {
+                if (sink === target) sink = null
+            }
+        }
+
+        fun dispatch(directives: List<TransportDirective>, deadlineUpdate: FfiDeadlineUpdate) {
+            if (directives.isEmpty() && deadlineUpdate is FfiDeadlineUpdate.Unchanged) return
+            synchronized(lock) {
+                if (closed) return
+                val active = sink
+                if (active != null) {
+                    active.onTransportBatch(directives, deadlineUpdate)
+                } else {
+                    pending.addLast(directives to deadlineUpdate)
+                }
+            }
+        }
+
+        fun close() {
+            synchronized(lock) {
+                closed = true
+                sink = null
+                pending.clear()
+            }
+        }
+    }
+
+    private class SubscriberHub {
+        class Subscription {
+            val queue = ArrayDeque<PushEvent>()
+            val signal = Channel<Unit>(Channel.CONFLATED)
+
+            fun isEmpty(): Boolean = queue.isEmpty()
+        }
+
+        private val lock = Any()
+        private val subscribers = LinkedHashSet<Subscription>()
+        private var closed = false
+
+        fun register(): Subscription? = synchronized(lock) {
+            if (closed) null else Subscription().also(subscribers::add)
+        }
+
+        fun unregister(sub: Subscription) {
+            synchronized(lock) { subscribers.remove(sub) }
+            sub.signal.close()
+        }
+
+        fun drain(sub: Subscription): List<PushEvent> = synchronized(lock) {
+            if (sub.isEmpty()) return emptyList()
+            val out = ArrayList<PushEvent>(sub.queue.size)
+            while (sub.queue.isNotEmpty()) out.add(sub.queue.removeFirst())
+            out
+        }
+
+        fun publishBatch(events: List<PushEvent>) {
+            synchronized(lock) {
+                if (closed || subscribers.isEmpty()) return
+                for (sub in subscribers) {
+                    for (event in events) sub.queue.addLast(event)
+                    sub.signal.trySend(Unit)
+                }
+            }
+        }
+
+        fun close() {
+            val active = synchronized(lock) {
+                if (closed) return
+                closed = true
+                subscribers.toList().also { subscribers.clear() }
+            }
+            active.forEach { it.signal.close() }
+        }
+    }
+
+    private val closed = AtomicBoolean(false)
+    private val traceTagCounter = AtomicInteger(1)
+    private val inFlightAsyncOps = AtomicInteger(0)
+    val connectionState: StateFlow<EngineConnectionState> = connectionStateFlow.asStateFlow()
+    val dirtyEpochs: StateFlow<DirtyScopeEpochs> = dirtyEpochsState.asStateFlow()
+    val rxLogEvents: SharedFlow<RxLogEntry> = rxLogEventsFlow.asSharedFlow()
+    val events: Flow<PushEvent> = flow {
+        val sub = subscriberHub.register() ?: return@flow
+        try {
+            for (ignored in sub.signal) {
+                for (event in subscriberHub.drain(sub)) emit(event)
+            }
+            for (event in subscriberHub.drain(sub)) emit(event)
+        } finally {
+            subscriberHub.unregister(sub)
+        }
+    }
+
+    internal fun attachTransportSink(sink: TransportBatchSink) = transportRelay.attach(sink)
+    internal fun detachTransportSink(sink: TransportBatchSink) = transportRelay.detach(sink)
+
+    fun nextTraceTag(): UInt = traceTagCounter.getAndIncrement().toUInt()
+    val hasActiveOps: Boolean get() = inFlightAsyncOps.get() > 0
+    fun nowMonotonicMs(): ULong = clock.monotonicMs()
+    fun nowUnixSecs(): UInt = clock.unixSeconds()
+    fun currentClock(): EngineClock = EngineClock(clock.monotonicMs(), clock.unixSeconds())
+
+    suspend fun <T> runBlockingIo(block: (Mc1Runtime) -> T): T = runBlockingOn(ioDispatcher, block)
+    suspend fun <T> runBlockingWrite(block: (Mc1Runtime) -> T): T = runBlockingOn(writeDispatcher, block)
+    suspend fun <T> runBlockingOn(dispatcher: CoroutineDispatcher, block: (Mc1Runtime) -> T): T =
+        withContext(dispatcher) { withOpenRuntime(block) }
+
+    suspend fun fetchActiveRadioId(): Uuid? =
+        runBlockingIo { it.fetchDevice(FfiDeviceQuery.Active)?.radioId?.toMc1Uuid() }
+
+    suspend fun fetchWatchlistFailures(radioId: ByteArray): List<WatchlistFailureEntry> =
+        runBlockingIo { it.fetchWatchlistFailures(radioId) }
+
+    suspend fun applyMutation(mutation: FfiStoreMutation) =
+        runBlockingWrite { it.applyMutation(mutation, nowMonotonicMs(), nowUnixSecs()) }
+
+    suspend fun dispatch(action: FfiSessionAction) =
+        runBlockingWrite { it.dispatchSessionAction(action, currentClock()) }
+
+    fun clearDiagnosticsLogRing() {
+        if (closed.get()) return
+        try {
+            runtime.clearDiagnosticsLogRing()
+        } catch (error: IllegalStateException) {
+            if (!closed.get()) throw error
+        }
+    }
+
+    // UniFFI async continuations resume on the Rust worker thread; an unconfined dispatcher would re-enter
+    // rust_future_poll from inside waker.wake() while the worker holds UniFFI's internal future lock.
+    suspend fun <T> runAsyncOp(block: suspend (Mc1Runtime, EngineClock) -> T): T {
+        if (closed.get()) throw CancellationException("RustRuntimeHost closed")
+        inFlightAsyncOps.incrementAndGet()
+        return try {
+            val ctx = currentCoroutineContext()
+            val dispatcher = ctx[ContinuationInterceptor] as? CoroutineDispatcher
+            if (dispatcher == null || !dispatcher.isDispatchNeeded(ctx)) {
+                withContext(Dispatchers.Default) { block(runtime, currentClock()) }
+            } else {
+                block(runtime, currentClock())
+            }
+        } catch (error: FfiException.Closed) {
+            throw CancellationException("RustRuntimeHost closed", error)
+        } catch (error: IllegalStateException) {
+            throw if (closed.get()) CancellationException("RustRuntimeHost closed", error) else error
+        } finally {
+            inFlightAsyncOps.decrementAndGet()
+        }
+    }
+
+    @Suppress("SwallowedException")
+    internal suspend inline fun <T> execOp(
+        crossinline errorMapper: (FfiException) -> Throwable = FfiException::toException,
+        crossinline block: suspend (Mc1Runtime, EngineClock) -> T,
+    ): T = try {
+        runAsyncOp { rt, c -> block(rt, c) }
+    } catch (error: FfiException) {
+        throw errorMapper(error)
+    }
+
+    internal suspend fun applyRadioWrite(write: FfiRadioWrite) = execOp { rt, c -> rt.applyRadioWrite(write, c) }
+
+    suspend fun <T> runCancellableIo(block: (Mc1Runtime, FfiCancelToken) -> T): T =
+        runCancellableOn(ioDispatcher, block)
+
+    suspend fun <T> runCancellableOn(dispatcher: CoroutineDispatcher, block: (Mc1Runtime, FfiCancelToken) -> T): T =
+        try {
+            withFfiCancelToken(dispatcher) { cancel -> withOpenRuntime { block(it, cancel) } }
+        } catch (error: FfiException.Cancelled) {
+            throw CancellationException("Rust FFI operation cancelled", error)
+        }
+
+    internal inline fun <T> withOpenRuntime(block: (Mc1Runtime) -> T): T {
+        if (closed.get()) throw FfiException.Closed()
+        return try {
+            block(runtime)
+        } catch (error: IllegalStateException) {
+            if (closed.get()) throw FfiException.Closed() else throw error
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun <T> observeScope(epochSelector: (DirtyScopeEpochs) -> Long, loader: (Mc1Runtime) -> T): Flow<T> = dirtyEpochs
+        .map(epochSelector)
+        .distinctUntilChanged()
+        .mapLatest { withContext(ioDispatcher) { withOpenRuntime(loader) } }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        connectionStateFlow.value = EngineConnectionState.Disconnected(null)
+        secretStore.close()
+        transportRelay.close()
+        subscriberHub.close()
+        runtime.shutdown()
+        runtime.close()
+    }
+
+    companion object {
+        fun open(
+            dbDir: String,
+            stagingDir: String,
+            ioDispatcher: CoroutineDispatcher,
+            writeDispatcher: CoroutineDispatcher = ioDispatcher,
+            secretStoreDispatcher: CoroutineDispatcher = Dispatchers.IO,
+            clock: RustBridgeClock = SystemRustBridgeClock(),
+            passwordStore: NodePasswordStore? = null,
+        ): RustRuntimeHost {
+            val transportRelay = TransportRelay()
+            val connectionStateFlow = MutableStateFlow<EngineConnectionState>(EngineConnectionState.Disconnected(null))
+            val dirtyEpochs = MutableStateFlow(DirtyScopeEpochs())
+            val rxLogEventsFlow = MutableSharedFlow<RxLogEntry>(
+                extraBufferCapacity = RX_LOG_EVENTS_CAPACITY,
+                onBufferOverflow = BufferOverflow.SUSPEND,
+            )
+            val subscriberHub = SubscriberHub()
+            val observer = object : Mc1EventObserver {
+                override fun onEvents(batch: FfiEventBatch) {
+                    transportRelay.dispatch(batch.transportControl, batch.deadlineUpdate)
+                    var dirtyBits = batch.dirtyScopesBits.toInt()
+                    var nonRxEvents: MutableList<PushEvent>? = null
+                    for (event in batch.events) {
+                        if (event is PushEvent.ConnectionStateChanged) connectionStateFlow.value = event.v1
+                        if (event is PushEvent.RxLogEntryRecorded) {
+                            if (rxLogEventsFlow.subscriptionCount.value > 0 &&
+                                !rxLogEventsFlow.tryEmit(event.entry.toDomainEntry())
+                            ) {
+                                dirtyBits = dirtyBits or DirtyScopeBits.RX_LOG
+                            }
+                        } else {
+                            if (nonRxEvents == null) nonRxEvents = ArrayList(batch.events.size)
+                            nonRxEvents.add(event)
+                        }
+                    }
+                    if (dirtyBits != 0) {
+                        dirtyEpochs.update { it.bump(dirtyBits.toUByte()) }
+                    }
+                    nonRxEvents?.let(subscriberHub::publishBatch)
+                }
+            }
+            val secretStore = NodePasswordFfiSecretStore(passwordStore, secretStoreDispatcher)
+
+            @Suppress("TooGenericExceptionCaught")
+            val runtime = try {
+                Mc1Runtime.open(dbDir, stagingDir, observer, secretStore)
+            } catch (error: Throwable) {
+                secretStore.close()
+                throw error
+            }
+            return RustRuntimeHost(
+                runtime,
+                ioDispatcher,
+                writeDispatcher,
+                clock,
+                transportRelay,
+                connectionStateFlow,
+                dirtyEpochs,
+                rxLogEventsFlow,
+                subscriberHub,
+                secretStore,
+                observer,
+            )
+        }
+    }
+}
+
+private class NodePasswordFfiSecretStore(
+    private val passwordStore: NodePasswordStore?,
+    secretStoreDispatcher: CoroutineDispatcher,
+) : FfiSecretStore,
+    Closeable {
+    private val scope = CoroutineScope(SupervisorJob() + secretStoreDispatcher)
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun <T> awaitSuspend(block: suspend () -> T): T {
+        val future = CompletableFuture<T>()
+        scope.launch {
+            try {
+                future.complete(block())
+            } catch (error: Throwable) {
+                future.completeExceptionally(error)
+            }
+        }.invokeOnCompletion { cause ->
+            if (cause != null) {
+                future.completeExceptionally(cause)
+            } else if (!future.isDone) {
+                future.completeExceptionally(CancellationException("NodePasswordFfiSecretStore closed"))
+            }
+        }
+        return try {
+            future.get()
+        } catch (error: ExecutionException) {
+            throw (error.cause ?: error)
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    override fun loadSecret(publicKey: ByteArray): FfiSecretLoadResult {
+        val store = passwordStore ?: return FfiSecretLoadResult.NotFound
+        return try {
+            when (val r = awaitSuspend { store.retrievePasswordOutcome(publicKey) }) {
+                is NodePasswordLoadOutcome.Found -> FfiSecretLoadResult.Found(r.password.encodeToByteArray())
+                NodePasswordLoadOutcome.NotFound -> FfiSecretLoadResult.NotFound
+                NodePasswordLoadOutcome.DeviceLocked -> FfiSecretLoadResult.DeviceLocked
+                is NodePasswordLoadOutcome.IoError -> FfiSecretLoadResult.IoError(r.reason)
+            }
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            FfiSecretLoadResult.IoError(error.message ?: "Interrupted")
+        } catch (error: Throwable) {
+            FfiSecretLoadResult.IoError(error.message ?: error::class.simpleName.orEmpty())
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun runWrite(block: suspend () -> Unit): FfiSecretWriteResult = try {
+        awaitSuspend(block)
+        FfiSecretWriteResult.Ok
+    } catch (_: RemoteNodeError.DeviceLocked) {
+        FfiSecretWriteResult.DeviceLocked
+    } catch (error: InterruptedException) {
+        Thread.currentThread().interrupt()
+        FfiSecretWriteResult.IoError(error.message ?: "Interrupted")
+    } catch (error: Throwable) {
+        FfiSecretWriteResult.IoError(error.message ?: error::class.simpleName.orEmpty())
+    }
+
+    override fun saveSecret(publicKey: ByteArray, secretUtf8: ByteArray): FfiSecretWriteResult = try {
+        val store = passwordStore
+        if (store == null) {
+            FfiSecretWriteResult.Ok
+        } else {
+            runWrite { store.storePassword(publicKey, secretUtf8.decodeToString()) }
+        }
+    } finally {
+        secretUtf8.fill(0)
+    }
+
+    override fun deleteSecret(publicKey: ByteArray): FfiSecretWriteResult {
+        val store = passwordStore ?: return FfiSecretWriteResult.Ok
+        return runWrite { store.deletePassword(publicKey) }
+    }
+
+    override fun close() = scope.cancel()
+}
+
+internal fun <T> RustRuntimeHostProvider.observeDistinct(
+    epoch: (DirtyScopeEpochs) -> Long,
+    loader: (Mc1Runtime) -> T,
+): Flow<T> = flow { emitAll(awaitHost().observeScope(epoch, loader).distinctUntilChanged()) }
+
+fun interface RustRuntimeHostProvider {
+    suspend fun awaitHost(): RustRuntimeHost
+}
+
+object RustIdentityKeyGenerator : IdentityKeyGenerator {
+    @Suppress("ThrowsCount")
+    override suspend fun generateIdentity(hexPrefix: String?): KeyGenerationService.GeneratedIdentity {
+        val cleaned = hexPrefix?.trim().orEmpty()
+        if (cleaned.isNotEmpty()) {
+            when (VanityPrefix.validate(cleaned)) {
+                VanityPrefix.Validation.Reserved -> throw KeyGenerationService.Error.ReservedPrefix
+                VanityPrefix.Validation.InvalidLength, VanityPrefix.Validation.InvalidHex,
+                -> throw IllegalArgumentException("Invalid vanity prefix: $cleaned")
+                VanityPrefix.Validation.Ok -> Unit
+            }
+        }
+        return try {
+            withFfiCancelToken(Dispatchers.Default) { cancel ->
+                val seed = secureRandomBytes(KeyGenerationService.SEED_SIZE)
+                try {
+                    val g = generateVanityKeypair(seed, cleaned.ifEmpty { null }, cancel)
+                    KeyGenerationService.GeneratedIdentity(g.expandedPrivateKey, g.publicKey)
+                } finally {
+                    seed.fill(0)
+                }
+            }
+        } catch (error: FfiException.Cancelled) {
+            throw CancellationException("Identity generation cancelled", error)
+        } catch (_: FfiException.Keygen) {
+            throw KeyGenerationService.Error.MaxAttemptsExceeded
+        }
+    }
+}
+
+// Watches parent cancellation unconfined so FfiCancelToken flips while the blocking FFI call is active,
+// and closes the token only after both the blocking call and the watcher exit coroutineScope.
+internal suspend fun <T> withFfiCancelToken(dispatcher: CoroutineDispatcher, block: (FfiCancelToken) -> T): T {
+    val cancel = FfiCancelToken()
+    val tokenLock = Any()
+    var finished = false
+    try {
+        return coroutineScope {
+            val watcher = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    synchronized(tokenLock) { if (!finished) cancel.cancel() }
+                }
+            }
+            try {
+                withContext(dispatcher) { block(cancel) }
+            } finally {
+                synchronized(tokenLock) { finished = true }
+                watcher.cancel()
+            }
+        }
+    } finally {
+        synchronized(tokenLock) {
+            finished = true
+            cancel.close()
+        }
+    }
+}
+
+internal suspend fun <T> withFloodRetryObserver(
+    onRetryingViaFlood: (suspend () -> Unit)?,
+    block: suspend (FfiFloodRetryObserver?) -> T,
+): T {
+    if (onRetryingViaFlood == null) return block(null)
+    return coroutineScope {
+        val signals = Channel<Unit>(FLOOD_RETRY_BUFFER_CAPACITY, BufferOverflow.DROP_OLDEST)
+        val listener = object : FfiFloodRetryObserver {
+            override fun onRetryingViaFlood() {
+                signals.trySend(Unit)
+            }
+        }
+        val forwarder = launch(start = CoroutineStart.UNDISPATCHED) {
+            for (signal in signals) onRetryingViaFlood()
+        }
+        try {
+            block(listener)
+        } finally {
+            signals.close()
+            forwarder.cancel()
+        }
+    }
+}
+
+internal fun RustBatteryInfo.toDomain(): BatteryInfo =
+    BatteryInfo(levelMv.toInt(), storage?.usedKb?.toLong(), storage?.totalKb?.toLong())
+
+@Suppress("CyclomaticComplexMethod")
+internal fun FfiException.toMeshBridgeException(): MeshBridgeException = when (this) {
+    is FfiException.Op -> error.toMeshBridgeException()
+    is FfiException.NotConnected -> MeshBridgeException(BridgeErrorCode.NOT_CONNECTED, "Not connected", this)
+    is FfiException.Closed -> MeshBridgeException(BridgeErrorCode.CONNECTION_LOST, "Connection lost", this)
+    is FfiException.DeviceLocked -> MeshBridgeException(BridgeErrorCode.DEVICE_LOCKED, "Device is locked", this)
+    is FfiException.Cancelled -> MeshBridgeException(BridgeErrorCode.CANCELLED, "Cancelled", this)
+    is FfiException.InvalidArgument -> MeshBridgeException(BridgeErrorCode.INVALID_INPUT, detail, this)
+    is FfiException.InvalidState -> MeshBridgeException(BridgeErrorCode.INVALID_RESPONSE, detail, this)
+    is FfiException.MessageTooLong -> MeshBridgeException(
+        BridgeErrorCode.DATA_TOO_LARGE,
+        "Message too long ($actual > $max bytes)",
+        this,
+        dataTooLargeActual = actual.toInt(),
+        dataTooLargeMax = max.toInt(),
+    )
+    is FfiException.ChannelDataUnsupported -> MeshBridgeException(
+        BridgeErrorCode.FEATURE_DISABLED,
+        "Channel data requires firmware version 11 or newer",
+        this,
+    )
+    is FfiException.NotFound -> MeshBridgeException(BridgeErrorCode.CONTACT_NOT_FOUND, detail, this)
+    is FfiException.Crypto -> MeshBridgeException(BridgeErrorCode.SIGNING_FAILED, detail, this)
+    is FfiException.Session -> MeshBridgeException(BridgeErrorCode.SESSION_NOT_STARTED, detail, this)
+    is FfiException.Io -> MeshBridgeException(BridgeErrorCode.TRANSPORT_SEND_FAILED, detail, this)
+    is FfiException.Storage -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, detail, this)
+    else -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, message ?: toString(), this)
+}
+
+internal fun FfiException.toException(): Exception = when (this) {
+    is FfiException.Cancelled -> CancellationException("Operation cancelled", this)
+    is FfiException.Op -> error.toException()
+    else -> toMeshBridgeException()
+}
+
+@Suppress("CyclomaticComplexMethod")
+internal fun OpError.toMeshBridgeException(): MeshBridgeException = when (this) {
+    OpError.NotConnected -> MeshBridgeException(BridgeErrorCode.NOT_CONNECTED, "Not connected")
+    OpError.ConnectionLost -> MeshBridgeException(BridgeErrorCode.CONNECTION_LOST, "Connection lost")
+    OpError.DeviceLocked -> MeshBridgeException(BridgeErrorCode.DEVICE_LOCKED, "Device is locked")
+    OpError.Cancelled -> MeshBridgeException(BridgeErrorCode.CANCELLED, "Cancelled")
+    OpError.Timeout -> MeshBridgeException(BridgeErrorCode.TIMEOUT, "Timeout")
+    OpError.Busy -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, "Operation already in progress")
+    OpError.InvalidInput -> MeshBridgeException(BridgeErrorCode.INVALID_INPUT, "Invalid parameter")
+    OpError.InvalidResponse -> MeshBridgeException(BridgeErrorCode.INVALID_RESPONSE, "Invalid response")
+    OpError.ParseError -> MeshBridgeException(BridgeErrorCode.PARSE_ERROR, "Parse error")
+    OpError.FeatureDisabled, OpError.PowerOffUnsupported ->
+        MeshBridgeException(BridgeErrorCode.FEATURE_DISABLED, "Feature disabled")
+    OpError.WriteRejected -> MeshBridgeException(BridgeErrorCode.TRANSPORT_SEND_FAILED, "Write rejected")
+    OpError.WriteFailed -> MeshBridgeException(BridgeErrorCode.TRANSPORT_SEND_FAILED, "Write failed")
+    is OpError.DeviceError ->
+        MeshBridgeException(BridgeErrorCode.DEVICE_ERROR, "Device error $code", firmwareErrorCode = code.toInt())
+    is OpError.DataTooLarge -> MeshBridgeException(
+        BridgeErrorCode.DATA_TOO_LARGE,
+        "Data too large ($len > $max)",
+        dataTooLargeActual = len.toInt(),
+        dataTooLargeMax = max.toInt(),
+    )
+    is OpError.Preempted ->
+        MeshBridgeException(BridgeErrorCode.PREEMPTED, "Preempted", afterHandOff = afterHandOff)
+    is OpError.IdentityImportFailed -> MeshBridgeException(
+        BridgeErrorCode.COMMAND_FAILED,
+        when (v1) {
+            IdentityReceiptFailure.STALE_SOURCE -> "Identity import failed: stale source"
+            IdentityReceiptFailure.IDENTITY_IMPORT_FAILED -> "Identity import failed"
+        },
+    )
+    is OpError.StorageError -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, v1)
+    else -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, toString())
+}
+
+internal fun OpError.toException(): Exception = when (this) {
+    OpError.Cancelled -> CancellationException("Operation cancelled")
+    is OpError.RadioCliRejected -> IllegalStateException("Radio CLI rejected: $v1")
+    OpError.PowerOffUnsupported -> MeshBridgeException(BridgeErrorCode.FEATURE_DISABLED, "Power off unsupported")
+    else -> toMeshBridgeException()
+}

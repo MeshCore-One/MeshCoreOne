@@ -37,6 +37,8 @@ scripts/
 !/scripts/tests/
 /scripts/tests/*
 !/scripts/tests/test_app_ci.py
+!/scripts/check-ffi-wiring.py
+!/scripts/ffi-wiring-allowlist.json
 
 ## User settings
 xcuserdata/

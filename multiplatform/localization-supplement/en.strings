@@ -1,0 +1,191 @@
+// Android/Compose-only string supplement. Merged after the iOS .strings families by
+// multiplatform-scripts/strings-to-compose.py. Keys are FINAL Compose resource names (no family
+// derivation). These are strings the iOS app no longer ships but the Kotlin UI still needs.
+
+"android_chats_channel_info_title" = "Channel Info";
+"android_chats_error_delete_conversation_failed" = "Failed to delete conversation.";
+"android_chats_error_delete_message_failed" = "Failed to delete message.";
+"android_chats_error_delete_timed_out" = "The radio did not respond. Please try again.";
+"android_chats_error_load_messages_failed" = "Failed to load messages";
+"android_chats_new_chat_contact_type_room" = "Room";
+"android_chats_thread_back_accessibility" = "Back";
+"android_chats_timestamp_yesterday" = "Yesterday";
+"android_localizable_common_close" = "Close";
+// Opening an external link failed; the release remains pending.
+"android_whats_new_open_link_failed" = "Couldn't open this link.";
+"android_remotenodes_remote_nodes_history_days_ago" = "%dd ago";
+"android_remotenodes_remote_nodes_settings_password_changed_success" = "Password changed successfully";
+"android_remotenodes_remote_nodes_settings_regions_allow_flood" = "Allow Flood Traffic";
+"android_remotenodes_remote_nodes_settings_regions_save_success" = "Regions saved to device";
+"android_settings_advanced_settings_footer" = "Radio tuning, telemetry, contact settings, and device management";
+"android_settings_blocking_channel_senders_unblock" = "Unblock";
+"android_settings_demo_mode_screenshot" = "Screenshot Mode";
+"android_settings_device_selection_accessibility_select_action" = "Connect";
+"android_settings_device_selection_select_to_reconnect" = "Select a device to reconnect";
+"android_settings_nodes_auto_add_types_header" = "Auto-Add Types";
+"android_settings_notifications_footer" = "Message alerts, contact discoveries, and low battery warnings.";
+"android_settings_offline_maps_delete" = "Delete";
+"android_settings_offline_maps_approximate_saved_size" = "Approximate saved map size: ~%@";
+"android_settings_regenerate_identity_generate_another" = "Generate Another";
+"android_settings_regenerate_identity_prefix_error_invalid_length" = "Prefix must be 1–4 hex characters";
+"android_settings_wifi_edit_port_placeholder" = "Port";
+// Support Development tip tiers. Fallback names shown when Play Billing product details are unavailable.
+"android_settings_support_tip_1" = "Coffee";
+"android_settings_support_tip_2" = "Lunch";
+"android_settings_support_tip_3" = "Dinner";
+"android_settings_support_tip_4" = "Generous Tip";
+"android_settings_support_tip_5" = "Massive Tip";
+"android_settings_support_tip_6" = "Epic Tip";
+"android_tools_cli_clear" = "Clear";
+// Android-only onboarding Bluetooth-permission card, path-editor hop actions, and Settings/Tools hub
+// subtitles. No iOS counterpart: iOS grants BLE through AccessorySetupKit and has no hub subtitles.
+"android_onboarding_permissions_bluetooth_title" = "Bluetooth";
+"android_onboarding_permissions_bluetooth_description" = "Required to find and connect to your MeshCore radio over Bluetooth.";
+"android_onboarding_permissions_title" = "A few permissions";
+"android_onboarding_permissions_subtitle" = "Bluetooth is needed to connect. Notifications and location are optional; you can change your mind in Settings anytime.";
+"android_ble_scan_allow" = "Allow";
+"android_ble_location_services_off_title" = "Location Services Off";
+"android_ble_location_services_off_message" = "Android requires system Location Services to be turned on to scan for nearby Bluetooth radios on this OS version.";
+"android_radio_tile_label" = "MeshCore Radio";
+"android_boot_reconnect_body" = "Tap to reconnect to your MeshCore radio.";
+"android_path_edit_move_hop_up" = "Move hop up";
+"android_path_edit_move_hop_down" = "Move hop down";
+"android_path_edit_remove_hop" = "Remove hop";
+"android_overflow_menu" = "More options";
+"android_block_sender_no_matches" = "No matching contacts";
+"android_settings_hub_device_info_subtitle" = "Name, firmware, and public key";
+"android_settings_hub_location_subtitle" = "Share and update device location";
+"android_settings_hub_maps_subtitle" = "Basemap appearance and offline maps";
+"android_settings_hub_radio_subtitle" = "Region preset and radio parameters";
+"android_settings_hub_connection_subtitle" = "Bluetooth and Wi-Fi connection details";
+"android_settings_hub_advanced_subtitle" = "Tuning, telemetry, and node management";
+"android_settings_hub_notifications_subtitle" = "Message and discovery alerts";
+"android_settings_hub_offline_maps_subtitle" = "Download map regions for offline use";
+"android_settings_hub_danger_subtitle" = "Unpair or factory-reset this radio";
+"android_settings_hub_diagnostics_subtitle" = "Export and clear debug logs";
+"android_settings_hub_trusted_contacts_subtitle" = "Contacts allowed for privileged actions";
+"android_settings_hub_chats_subtitle" = "Message display, previews, and path details";
+// Default theme card caption when the platform derives Material You colors from wallpaper.
+"android_appearance_default_uses_wallpaper" = "Uses wallpaper colors";
+"android_settings_hub_backup_subtitle" = "Export or restore app data";
+"android_settings_hub_support_subtitle" = "Tips and development support";
+"android_settings_hub_requires_radio" = "Connect a radio to change this setting";
+
+// Compact relative-age row labels (Nodes, Chats, Discover, contact detail). No iOS counterpart:
+// iOS renders these through the system RelativeDateTimeFormatter.
+"android_relative_age_minutes" = "%dm";
+"android_relative_age_hours" = "%dh";
+"android_relative_age_days" = "%dd";
+"android_relative_age_seconds" = "%ds";
+"android_tools_hub_trace_path_subtitle" = "Measure path quality to a contact";
+"android_tools_hub_line_of_sight_subtitle" = "Estimate RF coverage between points";
+"android_tools_hub_rx_log_subtitle" = "View RF packets as they arrive";
+"android_tools_hub_live_map_subtitle" = "Watch live mesh traffic on a map";
+"android_tools_hub_noise_floor_subtitle" = "Read ambient channel noise";
+"android_tools_hub_node_discovery_subtitle" = "Find nearby mesh nodes";
+"android_tools_hub_cli_subtitle" = "Send remote management commands";
+"android_tools_hub_requires_radio" = "Connect a mesh radio to use this tool";
+
+// Node-config import: the picked file failed to decode. No iOS counterpart: iOS shows the
+// Foundation decoding error, which the system already localizes.
+"android_settings_config_import_error_invalid_file" = "This file is not a valid MeshCore configuration.";
+"android_tools_intent_advert_confirm" = "Send a %s advert?";
+
+// Fresh-pair PIN copy: iOS names AccessorySetupKit confirmation; Android forgets the saved row and reopens the picker.
+"android_onboarding_device_scan_error_pin_rejected" = "The PIN wasn't accepted. Check the PIN shown on your device, then try again. Tap Remove and Try Again to forget this pairing, then enter the PIN shown on the radio.";
+// Auth copy when Companion Device Manager cannot drop the OS Bluetooth bond (API < 36). iOS Mac authenticationFailedMac analog.
+"android_onboarding_device_scan_error_authentication_failed_settings" = "The saved pairing with this radio stopped working. In Bluetooth settings, forget this radio, then tap Remove and Try Again.";
+
+// Unrestricted battery: iOS bluetooth-central has no analog; Android needs an exemption so Doze cannot kill the connection service.
+"android_settings_connection_unrestricted_battery_title" = "Unrestricted battery";
+"android_settings_connection_unrestricted_battery_footer" = "Lets the radio stay connected when Android would otherwise stop background work.";
+"android_settings_connection_unrestricted_battery_accessibility_hint" = "Open battery optimization settings";
+
+// Millisecond duration shown on ping and Trace Path (iOS hardcodes the unit).
+"android_duration_ms" = "%d ms";
+
+// Empty preference values (Wi‑Fi host/port, node settings). Missing telemetry still uses an em dash.
+"android_value_not_set" = "Not set";
+
+// Unsupported date/time outside the platform calendar range; the imported date is unchanged.
+"android_timestamp_unavailable" = "Unavailable";
+
+// Abbreviated length units (iOS Measurement .abbreviated). Latin locales keep SI tokens.
+"android_unit_kilometer" = "km";
+"android_unit_meter" = "m";
+"android_unit_mile" = "mi";
+"android_unit_foot" = "ft";
+// Foreground-service and launcher-shortcut host strings. No iOS counterpart (Live Activity / ASK).
+"android_shortcut_open_chats_long" = "Open Chats";
+"android_notification_packet_rate" = "%d/min";
+"android_notification_channel_discovery" = "Discoveries";
+"android_notification_channel_connection_status" = "Connection Status";
+"android_notification_channel_connection_alerts" = "Connection Alerts";
+"android_notification_action_speak_status" = "Speak status";
+
+// TalkBack custom action on reaction badges. iOS uses the badge hint; Android needs an explicit action name.
+"android_chats_reactions_view_details" = "View reaction details";
+// Search field placeholder. iOS uses the system Search prompt; Compose TextField needs a resource.
+"android_localizable_common_search" = "Search";
+// PIN rejection when Companion Device Manager cannot drop the OS bond (API < 36). iOS pinRejectedMac analog, Bluetooth settings not System Settings.
+"android_onboarding_device_scan_error_pin_rejected_settings" = "The PIN wasn't accepted. Check the PIN shown on your device, then try again. You may need to forget the failed pairing in Bluetooth settings first.";
+// Factory-reset pairing leftover. iOS names iOS/Settings; Android names Bluetooth settings.
+"android_onboarding_troubleshooting_factory_reset_explanation" = "If you factory-reset your MeshCore device, the system may still have the old pairing stored. Clearing this in Bluetooth settings allows the device to appear again.";
+// Troubleshooting Bluetooth section title. iOS System Settings; Android Bluetooth.
+"android_onboarding_troubleshooting_system_settings_header" = "Bluetooth";
+// Troubleshooting manage-devices line. iOS accessories; Android paired Bluetooth devices.
+"android_onboarding_troubleshooting_system_settings_manage_accessories" = "You can also manage paired Bluetooth devices in:";
+// Path to Bluetooth settings. iOS Privacy & Security → Accessories; Android Connected devices → Bluetooth.
+"android_onboarding_troubleshooting_system_settings_path" = "Settings → Connected devices → Bluetooth";
+// CDM leftover pairing. iOS names iPhone; Android names this phone.
+"android_settings_device_selection_setup_message" = "This device is paired with this phone. You'll need to forget it before adding it to MeshCore One.";
+// CDM leftover pairing, plural.
+"android_settings_device_selection_setup_message_plural" = "These devices are paired with this phone. You'll need to forget them before adding a radio to MeshCore One.";
+// TalkBack for a leftover CDM association row.
+"android_settings_device_selection_accessibility_setup_label" = "%1$s, paired with this phone";
+// Language row TalkBack. iOS names iOS Settings.
+"android_settings_language_app_language_accessibility_hint" = "Opens language settings";
+// Translate-into footer. iOS names Translate / iOS Settings.
+"android_settings_language_default_translation_app_footer" = "Uses your device's translation app, or another app you've chosen in Settings.";
+
+// QR camera permission. iOS names Settings; Android names Camera in system Settings.
+"android_scan_camera_permission_message" = "Allow Camera in system Settings to scan QR codes.";
+
+// Conversation search empty. iOS per-filter empty is wrong while searching.
+"android_chats_search_no_results_title" = "No Results";
+"android_chats_search_no_results_description" = "No conversations match '%s'";
+// LoS caption without iOS middot; chart uses a Slider instead of a drag-hint overlay.
+"android_tools_line_of_sight_repeater_position" = "Repeater position";
+
+// Kotlin still reads these names. The iOS catalog no longer emits them.
+"android_settings_device_connected" = "Connected";
+"android_settings_device_info_connection_header" = "Connection";
+"android_settings_device_info_connection_status" = "Status";
+"android_settings_wifi_footer" = "Your device's local network address";
+"android_settings_wifi_header" = "WiFi";
+"android_whatsnew_whats_new_failed_sends_description" = "The Chats list marks a conversation when a message fails to send.";
+"android_whatsnew_whats_new_failed_sends_title" = "Failed sends in Chats";
+"android_whatsnew_whats_new_message_translation_description" = "Translate incoming messages into your device's language using your device's translation app.";
+"android_whatsnew_whats_new_message_translation_title" = "Incoming message translation";
+"android_whatsnew_whats_new_sender_avatars_description" = "Incoming messages in channels and rooms show the sender's avatar.";
+"android_whatsnew_whats_new_sender_avatars_title" = "Channel & room avatars";
+
+// MECP phrase packs shipped with the app. iOS credits them in Settings.bundle Acknowledgements.
+"android_about_mecp_credit" = "MECP language packs, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/";
+"android_about_uniffi_credit" = "UniFFI, MPL-2.0, https://mozilla.org/MPL/2.0/";
+
+// Watchlist refresh phases and partial warnings.
+"android_qr_torch_turn_on" = "Turn on flashlight";
+"android_qr_torch_turn_off" = "Turn off flashlight";
+"android_settings_backup_unencrypted_note" = "Backup files are not encrypted and include channel keys. Store them securely.";
+"android_share_text_picker_title" = "Share to chat";
+"android_share_text_picker_search_placeholder" = "Search chats or channels";
+"android_share_text_picker_empty" = "No chats or channels available";
+"android_chat_action_sender_trust_info" = "Sender verification info";
+"android_chat_action_region_help" = "Flood region help";
+"android_chats_message_action_expanded" = "Expanded";
+"android_chats_message_action_collapsed" = "Collapsed";
+"android_connection_status_wifi_accessibility_label" = "Wi-Fi connection status";
+"android_connection_status_accessibility_label" = "Radio connection status";
+"android_settings_danger_zone_alert_reset_message" = "This will erase all device data including contacts, messages, and settings.";
+"android_settings_danger_zone_alert_reset_message_ble_settings" = "This will erase all device data including contacts, messages, and settings. If this radio is paired in Android Bluetooth settings, forget it there before pairing again.";

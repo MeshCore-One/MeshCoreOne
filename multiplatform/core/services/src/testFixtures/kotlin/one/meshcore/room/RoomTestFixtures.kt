@@ -1,0 +1,81 @@
+package one.meshcore.room
+
+import one.meshcore.backup.ContactDto
+import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMessageDto
+import one.meshcore.meshcore.StatusResponse
+import one.meshcore.model.ContactType
+import one.meshcore.model.RemoteNodeRole
+import one.meshcore.model.RoomPermissionLevel
+import one.meshcore.model.Uuid
+import one.meshcore.remotenode.testPublicKey
+import one.meshcore.remotenode.testStatusResponse
+import one.meshcore.remotenode.testUuid
+import one.meshcore.testing.testContactDto
+import one.meshcore.testing.testRoomSessionDto
+
+@Suppress("LongParameterList")
+fun roomSession(
+    id: Uuid = testUuid(1),
+    radioID: Uuid = testUuid(99),
+    publicKey: ByteArray = testPublicKey(),
+    isConnected: Boolean = true,
+    permissionLevel: RoomPermissionLevel = RoomPermissionLevel.READ_WRITE,
+    unreadCount: Int = 0,
+    lastSyncTimestamp: Long = 0,
+): RemoteNodeSessionDto = testRoomSessionDto(
+    id = id,
+    radioID = radioID,
+    publicKey = publicKey,
+    name = "Test Room",
+    role = RemoteNodeRole.ROOM_SERVER,
+    isConnected = isConnected,
+    permissionLevel = permissionLevel,
+    unreadCount = unreadCount,
+    lastSyncTimestamp = lastSyncTimestamp,
+)
+
+fun roomContact(
+    radioID: Uuid = testUuid(99),
+    publicKey: ByteArray = testPublicKey(),
+    name: String = "Test Room",
+): ContactDto = testContactDto(
+    id = testUuid(50),
+    radioID = radioID,
+    publicKey = publicKey,
+    name = name,
+    typeRawValue = ContactType.ROOM.raw,
+)
+
+@Suppress("LongParameterList")
+fun roomMessage(
+    id: Uuid,
+    sessionID: Uuid = testUuid(1),
+    text: String = "hello",
+    timestamp: Long = 1_720_000_000L,
+    isFromSelf: Boolean = false,
+    authorName: String? = "Alice",
+    statusRawValue: Int = one.meshcore.model.MessageStatus.DELIVERED.raw,
+    authorKeyPrefix: ByteArray = byteArrayOf(1, 2, 3, 4),
+): RoomMessageDto = RoomMessageDto(
+    id = id,
+    sessionID = sessionID,
+    authorKeyPrefix = authorKeyPrefix,
+    text = text,
+    timestamp = timestamp,
+    createdAt = timestamp.toDouble(),
+    isFromSelf = isFromSelf,
+    deduplicationKey = "$timestamp-$text",
+    statusRawValue = statusRawValue,
+    retryAttempt = 0,
+    maxRetryAttempts = 0,
+    authorName = authorName,
+)
+
+fun roomStatus(posted: Int = 42, pushed: Int = 7): StatusResponse = testStatusResponse().copy(
+    layout = "roomServer",
+    rxAirtime = 0,
+    receiveErrors = 0,
+    roomServerPostedCount = posted,
+    roomServerPostPushCount = pushed,
+)

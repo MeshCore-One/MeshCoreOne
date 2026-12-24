@@ -1,0 +1,25 @@
+name: Dispatch Agent Kit Gate
+
+on:
+  push:
+    branches:
+      - dev
+      - 'feature/**'
+
+jobs:
+  dispatch-kit-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch mc1-verify to mc1-agent-kit
+        env:
+          GH_TOKEN: ${{ secrets.MC1_KIT_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "MC1_KIT_DISPATCH_TOKEN is empty; skipping mc1-agent-kit dispatch."
+            exit 0
+          fi
+          gh api \
+            repos/MeshCore-One/mc1-agent-kit/dispatches \
+            -f event_type=mc1-verify \
+            -f "client_payload[ref]=${{ github.ref_name }}" \
+            -f "client_payload[sha]=${{ github.sha }}"

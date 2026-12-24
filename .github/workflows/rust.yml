@@ -83,6 +83,9 @@ jobs:
           cargo test --workspace
           cargo test -p mc1-store -p mc1-ffi --features apple-swiftdata-migration
 
+      - name: Check FFI wiring
+        run: python3 scripts/check-ffi-wiring.py
+
       - name: DST smoke (when harness overlay present)
         run: |
           if [ -f harness/Cargo.toml ]; then

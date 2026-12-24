@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>android_remotenodes_status_uptime_days</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>%1$d день %2$d год %3$d хв</string>
+            <key>few</key>
+            <string>%1$d дні %2$d год %3$d хв</string>
+            <key>many</key>
+            <string>%1$d днів %2$d год %3$d хв</string>
+            <key>other</key>
+            <string>%1$d дня %2$d год %3$d хв</string>
+        </dict>
+    </dict>
+    <key>android_chats_repeats_hop</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>%d перехід</string>
+            <key>few</key>
+            <string>%d переходи</string>
+            <key>many</key>
+            <string>%d переходів</string>
+            <key>other</key>
+            <string>%d переходу</string>
+        </dict>
+    </dict>
+    <key>android_contacts_path_discovery_hops</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>%d перехід</string>
+            <key>few</key>
+            <string>%d переходи</string>
+            <key>many</key>
+            <string>%d переходів</string>
+            <key>other</key>
+            <string>%d переходу</string>
+        </dict>
+    </dict>
+    <key>android_map_detail_hops</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>%d перехід</string>
+            <key>few</key>
+            <string>%d переходи</string>
+            <key>many</key>
+            <string>%d переходів</string>
+            <key>other</key>
+            <string>%d переходу</string>
+        </dict>
+    </dict>
+    <key>android_tools_rx_log_hops</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>%d перехід</string>
+            <key>few</key>
+            <string>%d переходи</string>
+            <key>many</key>
+            <string>%d переходів</string>
+            <key>other</key>
+            <string>%d переходу</string>
+        </dict>
+    </dict>
+    <key>android_chats_message_info_heard_repeats</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>Почуто: %d повтор</string>
+            <key>few</key>
+            <string>Почуто: %d повтори</string>
+            <key>many</key>
+            <string>Почуто: %d повторів</string>
+            <key>other</key>
+            <string>Почуто: %d повтора</string>
+        </dict>
+    </dict>
+    <key>android_contacts_saved_paths_runs</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>%d запуск</string>
+            <key>few</key>
+            <string>%d запуски</string>
+            <key>many</key>
+            <string>%d запусків</string>
+            <key>other</key>
+            <string>%d запуска</string>
+        </dict>
+    </dict>
+</dict>
+</plist>

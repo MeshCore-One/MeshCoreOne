@@ -1,0 +1,29 @@
+# Gradle
+.gradle/
+build/
+**/build/
+
+# Machine-specific SDK location
+local.properties
+
+# IDE
+.idea/
+*.iml
+.kotlin/
+
+# Release signing (self-signed key; never commit)
+*.jks
+*.keystore
+keystore.properties
+
+# Local release packages
+dist/
+
+# Accidental javac output outside build directories
+*.class
+
+# Local editor settings
+.vscode/
+
+# Local fake-radio smoke harness
+multiplatform-scripts/android-fake-radio-smoke.sh

@@ -1,0 +1,855 @@
+@file:Suppress("TooManyFunctions")
+
+package one.meshcore.rust
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import one.meshcore.backup.CHANNEL_DATA_MIN_FIRMWARE_VERSION
+import one.meshcore.backup.MessageDto
+import one.meshcore.channel.ChannelService
+import one.meshcore.channel.ChannelSlotOccupantChanged
+import one.meshcore.channel.ChannelStore
+import one.meshcore.chat.ActiveConversation
+import one.meshcore.chat.ChannelMessageNotice
+import one.meshcore.chat.ChatConversationID
+import one.meshcore.chat.ChatCoordinatorRegistry
+import one.meshcore.chat.ChatPrewarmRefresher
+import one.meshcore.chat.ChatThreadStore
+import one.meshcore.chat.Conversation
+import one.meshcore.chat.ConversationListStore
+import one.meshcore.chat.EnvInputs
+import one.meshcore.chat.IncomingMessageEvent
+import one.meshcore.chat.MessageService
+import one.meshcore.chat.MessageServiceIdentity
+import one.meshcore.chat.MessageStatusEvent
+import one.meshcore.chat.MessageStore
+import one.meshcore.chat.ResolvedChannel
+import one.meshcore.chat.ResolvedContact
+import one.meshcore.chat.RoomMessageNotice
+import one.meshcore.chat.notifyHeardRepeatRecorded
+import one.meshcore.chat.notifyMessagesRegionUpdated
+import one.meshcore.chat.notifyReactionCommitted
+import one.meshcore.chat.pathdetail.loadContacts
+import one.meshcore.chat.reactions.MessageServiceReactionSender
+import one.meshcore.chat.reactions.ReactionService
+import one.meshcore.chat.reactions.ReactionStore
+import one.meshcore.chat.text.MentionUtilities
+import one.meshcore.connection.DevicePlatform
+import one.meshcore.contact.BlockedChannelSenderService
+import one.meshcore.contact.ChannelMessageDeleting
+import one.meshcore.contact.ContactCleanupCoordinator
+import one.meshcore.contact.ContactService
+import one.meshcore.contact.ContactServiceCollaborators
+import one.meshcore.contact.ContactServiceEdges
+import one.meshcore.contact.ContactServiceEvent
+import one.meshcore.contact.ContactStore
+import one.meshcore.contact.ContactSyncCoordinator
+import one.meshcore.contact.NotifierContactNotificationCleanup
+import one.meshcore.contact.RemoteNodeServiceSessionCleanup
+import one.meshcore.contact.clearNodeStorageFull
+import one.meshcore.contact.displayName
+import one.meshcore.contact.getContactByID
+import one.meshcore.contact.notifyNodeStorageFull
+import one.meshcore.contact.removeContact
+import one.meshcore.di.ListInvalidationBus
+import one.meshcore.mcoimg.MCOImageCodec
+import one.meshcore.meshcore.BatteryInfo
+import one.meshcore.meshcore.BridgeErrorCode
+import one.meshcore.meshcore.DiscoverResponse
+import one.meshcore.meshcore.MeshBridgeException
+import one.meshcore.meshcore.MeshRequestPriority
+import one.meshcore.meshcore.TelemetryResponse
+import one.meshcore.meshcore.TraceInfo
+import one.meshcore.meshcore.TraceNode
+import one.meshcore.meshcore.TraceObservation
+import one.meshcore.meshcore.TraceSentInfo
+import one.meshcore.model.ContactType
+import one.meshcore.model.MessageStatus
+import one.meshcore.model.NotificationLevel
+import one.meshcore.model.Uuid
+import one.meshcore.notification.ConversationKey
+import one.meshcore.notification.NotificationCoordinator
+import one.meshcore.notification.removeDeliveredForRoom
+import one.meshcore.prefs.PreferencesStore
+import one.meshcore.remotenode.InMemoryNodePasswordStore
+import one.meshcore.remotenode.NodeCliCoordinator
+import one.meshcore.remotenode.NodePasswordStore
+import one.meshcore.remotenode.NodeSnapshotService
+import one.meshcore.remotenode.NodeSnapshotStore
+import one.meshcore.remotenode.RemoteNodeEvent
+import one.meshcore.remotenode.RemoteNodeService
+import one.meshcore.remotenode.RemoteNodeStore
+import one.meshcore.remotenode.RepeaterAdminEdges
+import one.meshcore.remotenode.RepeaterAdminService
+import one.meshcore.remotenode.SensorAdminService
+import one.meshcore.remotenode.requestRemoteTelemetry
+import one.meshcore.remotenode.toDomainLpp
+import one.meshcore.room.RoomAdminService
+import one.meshcore.room.RoomLeavingConversationListStore
+import one.meshcore.room.RoomServerEdges
+import one.meshcore.room.RoomServerEvent
+import one.meshcore.room.RoomServerService
+import one.meshcore.room.RoomStore
+import one.meshcore.room.fetchSession
+import one.meshcore.rust.stores.RustBlockedChannelSenderStore
+import one.meshcore.rust.stores.RustChatThreadStore
+import one.meshcore.rust.stores.RustContactStore
+import one.meshcore.rust.stores.RustConversationListStore
+import one.meshcore.rust.stores.RustDeviceStore
+import one.meshcore.rust.stores.RustMessageStore
+import one.meshcore.rust.stores.RustNodeSnapshotStore
+import one.meshcore.rust.stores.RustReactionStore
+import one.meshcore.rust.stores.RustRoomReadStore
+import one.meshcore.rust.stores.toDomainDto
+import one.meshcore.rustffi.toFfiBytes
+import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.settings.ActivePartitionTracker
+import one.meshcore.settings.CommandAuditLogger
+import one.meshcore.settings.DebugLogRetention
+import one.meshcore.settings.DebugLogStore
+import one.meshcore.settings.NodeConfigService
+import one.meshcore.settings.PersistentLogger
+import one.meshcore.settings.RadioWifiStateStore
+import one.meshcore.settings.SettingsService
+import one.meshcore.textrules.TextRulesStore
+import one.meshcore.tools.NoiseFloorReading
+import one.meshcore.tools.RxLogEntry
+import one.meshcore.tools.newNoiseFloorReadingId
+import uniffi.mc1_app.EngineConnectionState
+import uniffi.mc1_app.PushEvent
+import uniffi.mc1_app.SyncPhaseStatus
+import uniffi.mc1_ffi.FfiContactQuery
+import uniffi.mc1_ffi.FfiDeviceQuery
+import uniffi.mc1_ffi.FfiRadioWrite
+import uniffi.mc1_ffi.FfiSessionAction
+import uniffi.meshcore.ContactType as RustContactType
+
+private const val MILLIS_PER_SECOND = 1_000.0
+private const val SNR_QUARTER_DB_SCALE = 4.0
+private const val SNAPSHOT_RETENTION_SECONDS = 365.0 * 24.0 * 60.0 * 60.0
+private const val FLOOD_PATH_LENGTH = 0xFF
+private val EMPTY_RADIO_ID = Uuid.normalized("00000000-0000-0000-0000-000000000000")
+
+data class ConnectedRadioIdentity(
+    val radioId: Uuid,
+    val selfPublicKey: ByteArray,
+    val selfNodeName: String,
+    val maxContacts: Int = 0,
+    val maxChannels: Int = 0,
+    val firmwareVersion: Int = 0,
+    val devicePlatform: DevicePlatform = DevicePlatform.UNKNOWN,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ConnectedRadioIdentity) return false
+        return radioId == other.radioId &&
+            selfPublicKey.contentEquals(other.selfPublicKey) &&
+            selfNodeName == other.selfNodeName &&
+            maxContacts == other.maxContacts &&
+            maxChannels == other.maxChannels &&
+            firmwareVersion == other.firmwareVersion &&
+            devicePlatform == other.devicePlatform
+    }
+
+    override fun hashCode(): Int {
+        var result = radioId.hashCode()
+        result = 31 * result + selfPublicKey.contentHashCode()
+        result = 31 * result + selfNodeName.hashCode()
+        result = 31 * result + maxContacts
+        result = 31 * result + maxChannels
+        result = 31 * result + firmwareVersion
+        result = 31 * result + devicePlatform.hashCode()
+        return result
+    }
+}
+
+data class HostServicesRuntime(
+    val scope: CoroutineScope,
+    val nowEpochSeconds: () -> Double,
+    val nodeSnapshotStore: NodeSnapshotStore? = null,
+    val isInForeground: suspend () -> Boolean = { true },
+    val newMessageId: () -> Uuid = Uuid::random,
+)
+
+data class ChatIngestCallbacks(
+    val warmConversationPreviews: suspend (Conversation) -> Unit = {},
+    val envInputs: suspend () -> EnvInputs = { EnvInputs.DEFAULT },
+    val unknownSenderLabel: suspend () -> String = { "" },
+    val roomNameFallback: suspend () -> String = { "" },
+)
+
+class RustHostServices(
+    val host: RustRuntimeHost,
+    internal val runtime: HostServicesRuntime,
+    internal val deviceStore: RustDeviceStore = RustDeviceStore(RustRuntimeHostProvider { host }),
+    val nodeSnapshotStore: NodeSnapshotStore =
+        runtime.nodeSnapshotStore ?: RustNodeSnapshotStore(RustRuntimeHostProvider { host }),
+    internal val preferences: PreferencesStore? = null,
+    internal val nodePasswordStore: NodePasswordStore = InMemoryNodePasswordStore(),
+    internal val radioWifiStateStore: RadioWifiStateStore? = null,
+    internal val debugLogStore: DebugLogStore? = null,
+    internal val textRulesStore: TextRulesStore? = null,
+    internal val activeConversation: ActiveConversation = ActiveConversation.None,
+    internal val notificationCoordinator: NotificationCoordinator? = null,
+    internal val activePartition: ActivePartitionTracker? = null,
+    internal val listInvalidationBus: ListInvalidationBus? = null,
+    internal val slotOccupantChanged: ChannelSlotOccupantChanged? = null,
+    internal val chatIngest: ChatIngestCallbacks = ChatIngestCallbacks(),
+    internal val onDeviceSynced: suspend () -> Unit = {},
+    private val shouldNotifySyncCompleted: () -> Boolean = { true },
+) {
+    internal val hostProvider = RustRuntimeHostProvider { host }
+    private val hostJob = SupervisorJob(runtime.scope.coroutineContext[Job])
+    val scope = CoroutineScope(runtime.scope.coroutineContext + hostJob)
+    private val sessionMutex = Mutex()
+
+    private val mutableActiveIdentity = MutableStateFlow<ConnectedRadioIdentity?>(null)
+    val activeIdentity: StateFlow<ConnectedRadioIdentity?> = mutableActiveIdentity.asStateFlow()
+    val activeRadioId: Uuid? get() = mutableActiveIdentity.value?.radioId
+
+    val radioId: Uuid get() = activeRadioId ?: EMPTY_RADIO_ID
+    val selfPublicKey: ByteArray get() = mutableActiveIdentity.value?.selfPublicKey ?: ByteArray(0)
+    val maxContacts: Int get() = mutableActiveIdentity.value?.maxContacts ?: 0
+    val supportsChannelData: Boolean
+        get() = (mutableActiveIdentity.value?.firmwareVersion ?: 0) >= CHANNEL_DATA_MIN_FIRMWARE_VERSION
+    val devicePlatform: DevicePlatform
+        get() = mutableActiveIdentity.value?.devicePlatform ?: DevicePlatform.UNKNOWN
+
+    internal val connectionLogger = PersistentLogger(scope, category = "AndroidRadioTransport")
+    internal val syncLogger = PersistentLogger(scope, category = "SyncCoordinator")
+
+    val batteryEvents: Flow<BatteryInfo> = host.events.mapNotNull {
+        (it as? PushEvent.MeshBattery)?.v1?.toDomain()
+    }
+    val traceEvents: Flow<TraceObservation> = host.events.mapNotNull { ev ->
+        when (ev) {
+            is PushEvent.MeshTraceData -> TraceObservation.Data(
+                TraceInfo(
+                    ev.v1.tag.toLong(),
+                    ev.v1.authCode.toLong(),
+                    ev.v1.flags.toInt(),
+                    ev.v1.pathLength.toInt(),
+                    ev.v1.path.map { TraceNode(it.hashBytes, it.snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE) },
+                ),
+            )
+            is PushEvent.TraceSnrObserved ->
+                TraceObservation.Snr(ev.tag.toLong(), ev.localSnr, ev.remoteSnr)
+            else -> null
+        }
+    }
+    val discoverEvents: Flow<DiscoverResponse> = host.events.mapNotNull { ev ->
+        val r = (ev as? PushEvent.MeshDiscoverResponse)?.v1 ?: return@mapNotNull null
+        DiscoverResponse(
+            r.nodeType.toRawInt(),
+            r.snrInQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE,
+            r.snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE,
+            r.rssi.toInt(),
+            r.pathLength.toInt(),
+            r.tag,
+            r.publicKey,
+        )
+    }
+
+    val contactStore: ContactStore = RustContactStore(hostProvider)
+    internal val blockedChannelSenderStore = RustBlockedChannelSenderStore(hostProvider)
+    internal val channelMessageDeleter = ChannelMessageDeleting { sender, radioID ->
+        blockedChannelSenderStore.deleteChannelMessagesFromSender(radioID, sender)
+    }
+    internal val conversationListBase = RustConversationListStore(hostProvider)
+    internal val roomReadStore = RustRoomReadStore(hostProvider, { activeRadioId ?: EMPTY_RADIO_ID })
+    internal val channelStore: ChannelStore = conversationListBase
+    val channelService = ChannelService(host, channelStore)
+    internal val messageStoreAdapter: MessageStore = RustMessageStore(hostProvider, deviceStore)
+    val reactionStore: ReactionStore = RustReactionStore(hostProvider)
+    val nodeSnapshotService = NodeSnapshotService(nodeSnapshotStore)
+    val chatStore: ChatThreadStore = RustChatThreadStore({ activeRadioId ?: EMPTY_RADIO_ID }, hostProvider)
+    internal val syncCoordinator: ContactSyncCoordinator = object : ContactSyncCoordinator {
+        override suspend fun notifyContactsChanged() {
+            listInvalidationBus?.notifyContactsChanged()
+        }
+
+        override suspend fun notifyConversationsChanged() {
+            listInvalidationBus?.notifyConversationsChanged()
+        }
+    }
+
+    val nodeStore: RoomStore = roomReadStore
+    private val remoteNodeStore: RemoteNodeStore = roomReadStore
+
+    val remoteNodeService = RemoteNodeService(
+        remoteNodeStore,
+        nodePasswordStore,
+        scope,
+        engine = host,
+    )
+    private val contactCleanupCoordinator = ContactCleanupCoordinator(
+        contactStore,
+        channelMessageDeleter,
+        syncCoordinator,
+        NotifierContactNotificationCleanup(notificationCoordinator),
+        RemoteNodeServiceSessionCleanup(remoteNodeStore, remoteNodeService) { activeRadioId ?: EMPTY_RADIO_ID },
+    )
+    val contactService = ContactService(
+        contactStore,
+        { runtime.nowEpochSeconds().toLong() },
+        host,
+        ContactServiceCollaborators(
+            syncCoordinator,
+            contactCleanupCoordinator,
+        ),
+        ContactServiceEdges(
+            { selfPublicKey },
+            PersistentLogger(scope, category = "AdvertisementService"),
+        ),
+    )
+    val blockedChannelSenderService = BlockedChannelSenderService(
+        blockedChannelSenderStore,
+        channelMessageDeleter,
+        syncCoordinator,
+        { runtime.nowEpochSeconds().toLong() },
+        runtime.newMessageId,
+        PersistentLogger(scope, category = "BlockedChannelSenderService"),
+    )
+    val nodeCliCoordinator = NodeCliCoordinator(
+        remoteNodeStore,
+        engine = host,
+        logger = PersistentLogger(scope, category = "RemoteNode"),
+    ).also {
+        it.rustContactStore = contactStore
+        it.rustRadioId = { activeRadioId ?: EMPTY_RADIO_ID }
+    }
+    val repeaterAdminService = RepeaterAdminService(
+        remoteNodeService,
+        nodeCliCoordinator,
+        remoteNodeStore,
+        nodePasswordStore,
+        engine = host,
+        edges = RepeaterAdminEdges(logger = PersistentLogger(scope, category = "RepeaterAdmin")),
+    )
+    val sensorAdminService =
+        SensorAdminService(remoteNodeService, nodeCliCoordinator, remoteNodeStore, nodePasswordStore, host)
+    val roomServerService = RoomServerService(remoteNodeService, nodeStore, scope, host, RoomServerEdges(null))
+    val roomAdminService = RoomAdminService(
+        nodeStore,
+        nodeCliCoordinator,
+        engine = host,
+        logger = PersistentLogger(scope, category = "RoomAdmin"),
+    )
+    val nodeConfigService = NodeConfigService(host)
+    val conversationListStore: ConversationListStore = RoomLeavingConversationListStore(
+        conversationListBase,
+        roomServerService,
+        { radioID, publicKey -> contactService.removeContact(radioID, publicKey) },
+        {},
+    )
+    val messageService = MessageService(
+        messageStoreAdapter,
+        host,
+        { activeRadioId },
+        MessageServiceIdentity(runtime.nowEpochSeconds, runtime.newMessageId),
+    )
+    val reactionService = ReactionService()
+    val reactionSender = MessageServiceReactionSender { messageService }
+    private val incomingEventsFlow = MutableSharedFlow<IncomingMessageEvent>(extraBufferCapacity = 64)
+    val incomingEvents: SharedFlow<IncomingMessageEvent> = incomingEventsFlow.asSharedFlow()
+    val rxLogEvents: SharedFlow<RxLogEntry> get() = host.rxLogEvents
+
+    val settingsService = SettingsService(
+        firmwareVersionProvider = { mutableActiveIdentity.value?.firmwareVersion ?: 0 },
+        rebootRadio = { host.applyRadioWrite(FfiRadioWrite.Reboot) },
+        radioIdProvider = { activeRadioId },
+        preferences = preferences,
+        logger = connectionLogger,
+        onClearNodeStorageFull = { contactService.clearNodeStorageFull() },
+        engine = host,
+        rustDeviceStore = deviceStore,
+        radioWifiStateStore = radioWifiStateStore,
+    )
+
+    // Tracks Ready in event order so initial SyncCompleted preceding Ready never double-fires onDeviceSynced.
+    @Volatile private var engineReady: Boolean = host.connectionState.value is EngineConnectionState.Ready
+    private val rustEventJob: Job
+    private val dirtyEpochJob: Job
+    private val chatPrewarmCollectJob: Job
+    private val fallbackCoordinatorRegistry = lazy { ChatCoordinatorRegistry(chatStore, scope) }
+
+    internal val chatPrewarmRefresher = ChatPrewarmRefresher(
+        ChatPrewarmRefresher.Hooks(
+            registry = {
+                activePartition?.threadCoordinatorRegistry(activeRadioId ?: EMPTY_RADIO_ID)
+                    ?: fallbackCoordinatorRegistry.value
+            },
+            store = { activePartition?.threadChatStore(activeRadioId ?: EMPTY_RADIO_ID) ?: chatStore },
+            isConversationActive = { id ->
+                when (val k = id.conversation) {
+                    is ChatConversationID.ConversationKey.Dm ->
+                        activeConversation.activeContactID() == k.contactID
+                    is ChatConversationID.ConversationKey.Channel -> activeConversation.activeChannel()
+                        ?.let { it.radioID == id.radioID && it.index == k.channelIndex } == true
+                }
+            },
+            conversation = { id ->
+                when (val k = id.conversation) {
+                    is ChatConversationID.ConversationKey.Dm ->
+                        contactService.getContactByID(k.contactID)?.let(Conversation::Direct)
+                    is ChatConversationID.ConversationKey.Channel ->
+                        channelService.getChannel(id.radioID, k.channelIndex)?.let(Conversation::Channel)
+                }
+            },
+            loadContacts = { loadContacts(contactService, it) },
+            warmPreviews = chatIngest.warmConversationPreviews,
+            envInputs = chatIngest.envInputs,
+            unknownLabel = chatIngest.unknownSenderLabel,
+            isInForeground = runtime.isInForeground,
+        ),
+        scope,
+    )
+
+    init {
+        chatPrewarmCollectJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            incomingEvents.collect { event ->
+                when (event) {
+                    is IncomingMessageEvent.DirectMessageReceived ->
+                        chatPrewarmRefresher.noteDirectMessage(event.message.radioID, event.contactID)
+                    is IncomingMessageEvent.ChannelMessageReceived ->
+                        chatPrewarmRefresher.noteChannelMessage(event.message.radioID, event.channelIndex)
+                }
+            }
+        }
+        dirtyEpochJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var last = host.dirtyEpochs.value
+            host.dirtyEpochs.collect { next ->
+                val contactsDirty = next.contacts != last.contacts
+                val conversationsDirty = next.messages != last.messages ||
+                    next.channels != last.channels ||
+                    next.rooms != last.rooms
+                last = next
+                try {
+                    if (contactsDirty) listInvalidationBus?.notifyContactsChanged()
+                    if (conversationsDirty) {
+                        listInvalidationBus?.notifyConversationsChanged()
+                        notificationCoordinator?.updateBadge()
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (@Suppress("TooGenericExceptionCaught") error: Exception) {
+                    syncLogger.warning("Dirty-epoch refresh failed: ${error.message ?: error}")
+                }
+            }
+        }
+        rustEventJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            host.events.collect(::dispatchRustEvent)
+        }
+    }
+
+    suspend fun getBattery(): BatteryInfo = host.execOp { rt, c -> rt.getBattery(c) }.toDomain()
+
+    suspend fun getTime(): Long = host.execOp { rt, c -> rt.getTime(c) }.toLong()
+
+    suspend fun getSelfTelemetry(): TelemetryResponse {
+        val t = host.execOp { rt, c -> rt.getSelfTelemetry(c) }
+        return TelemetryResponse(
+            t.raw.publicKeyPrefix,
+            t.raw.tag,
+            t.raw.rawData,
+            t.points.mapNotNull { it.toDomainLpp() },
+        )
+    }
+
+    suspend fun fetchNoiseFloorReading(nowEpochMillis: Long): NoiseFloorReading {
+        val s = host.execOp { rt, c -> rt.getStatsRadio(c) }
+        return NoiseFloorReading(
+            newNoiseFloorReadingId(),
+            nowEpochMillis,
+            s.noiseFloor.toInt(),
+            s.lastRssi.toInt(),
+            s.lastSnrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE,
+        )
+    }
+
+    suspend fun requestTelemetry(publicKey: ByteArray, priority: MeshRequestPriority): TelemetryResponse =
+        host.requestRemoteTelemetry(publicKey, priority)
+
+    suspend fun sendTrace(tag: Long?, authCode: Long?, flags: Int, path: ByteArray?): TraceSentInfo {
+        val q = host.execOp { rt, c ->
+            rt.sendTrace(
+                tag?.toUInt() ?: host.nextTraceTag(),
+                (authCode ?: 0L).toUInt(),
+                flags.toUByte(),
+                path ?: ByteArray(0),
+                c,
+            )
+        }
+        return TraceSentInfo(q.expectedAck, q.suggestedTimeoutMs.toLong())
+    }
+
+    suspend fun sendNodeDiscoverRequest(
+        filter: Int,
+        prefixOnly: Boolean = false,
+        tag: Long? = null,
+        sinceEpochSeconds: Long? = null,
+    ): Long = host.execOp { rt, c ->
+        rt.sendNodeDiscoverRequest(
+            filter.toUByte(),
+            prefixOnly,
+            tag?.toUInt() ?: host.nextTraceTag(),
+            sinceEpochSeconds?.coerceIn(0L, UInt.MAX_VALUE.toLong())?.toUInt(),
+            c,
+        )
+    }.toLong()
+
+    suspend fun factoryReset() {
+        val rid = activeRadioId ?: throw MeshBridgeException(BridgeErrorCode.NOT_CONNECTED, "Not connected")
+        val device = host.runBlockingIo { it.fetchDevice(FfiDeviceQuery.ByRadioId(rid.toFfiBytes())) }
+            ?: throw MeshBridgeException(BridgeErrorCode.NOT_CONNECTED, "Not connected")
+        host.dispatch(FfiSessionAction.BeginRadioErase(device.id, device.radioId, isFactoryReset = true))
+    }
+
+    suspend fun activateSession(identity: ConnectedRadioIdentity) {
+        val isNewSession = sessionMutex.withLock {
+            val previous = mutableActiveIdentity.value
+            val radioChanged = previous?.radioId != identity.radioId
+            mutableActiveIdentity.value = identity.copy(selfPublicKey = identity.selfPublicKey.copyOf())
+            radioChanged
+        }
+        if (!isNewSession) return
+        textRulesStore?.load()
+        if (activeRadioId == identity.radioId) {
+            runConnectPrune {
+                debugLogStore?.pruneDebugLogEntries(
+                    (runtime.nowEpochSeconds() * MILLIS_PER_SECOND).toLong() - DebugLogRetention.WINDOW_MS,
+                    DebugLogRetention.MAX_ENTRIES,
+                )
+            }
+            runConnectPrune {
+                nodeSnapshotService.pruneOldSnapshots(runtime.nowEpochSeconds() - SNAPSHOT_RETENTION_SECONDS)
+            }
+        }
+    }
+
+    suspend fun deactivateSession() {
+        withContext(NonCancellable) {
+            sessionMutex.withLock {
+                mutableActiveIdentity.value = null
+                contactService.clearNodeStorageFull()
+                chatPrewarmRefresher.cancelPending()
+                radioWifiStateStore?.clearSession()
+            }
+        }
+    }
+
+    suspend fun close() {
+        withContext(NonCancellable) {
+            sessionMutex.withLock {
+                mutableActiveIdentity.value = null
+                contactService.clearNodeStorageFull()
+                chatPrewarmRefresher.cancelPending()
+                radioWifiStateStore?.clearSession()
+            }
+            rustEventJob.cancel()
+            dirtyEpochJob.cancel()
+            chatPrewarmCollectJob.cancelAndJoin()
+            if (fallbackCoordinatorRegistry.isInitialized()) fallbackCoordinatorRegistry.value.tearDown()
+            hostJob.cancel()
+        }
+    }
+
+    private fun matchesActiveRadio(radioId: Uuid): Boolean {
+        val active = activeRadioId
+        if (active != null) return radioId == active
+        val conn = host.connectionState.value
+        return conn !is EngineConnectionState.Disconnected && conn.radioIdOrNull?.toMc1Uuid() == radioId
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    internal suspend fun dispatchRustEvent(event: PushEvent) {
+        try {
+            handleRustEvent(event)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            syncLogger.warning("Rust event dispatch failed (${event::class.simpleName}): ${error.message ?: error}")
+        }
+    }
+
+    @Suppress("CyclomaticComplexMethod", "LongMethod")
+    private suspend fun handleRustEvent(event: PushEvent) {
+        when (event) {
+            is PushEvent.InboundMessageCommitted -> handleInboundMessage(event)
+            is PushEvent.ReactionCommitted -> if (matchesActiveRadio(event.radioId.toMc1Uuid())) {
+                messageService.notifyReactionCommitted(event.messageId.toMc1Uuid(), event.summary)
+            }
+            is PushEvent.MessageStatusResolved -> {
+                val id = event.messageId.toMc1Uuid()
+                MessageStatus.fromRaw(event.status.toInt())?.let { status ->
+                    messageService.statusEventsFlow.emit(
+                        if (status == MessageStatus.FAILED) {
+                            MessageStatusEvent.Failed(id)
+                        } else {
+                            MessageStatusEvent.StatusResolved(
+                                id,
+                                status,
+                                event.roundTripTime?.toLong(),
+                                event.timestampUpdated,
+                            )
+                        },
+                    )
+                }
+                Unit
+            }
+            is PushEvent.MessageRetrying -> messageService.statusEventsFlow.emit(
+                MessageStatusEvent.Retrying(
+                    event.messageId.toMc1Uuid(),
+                    event.attempt.toInt(),
+                    event.maxAttempts.toInt(),
+                ),
+            )
+            is PushEvent.MessageResent ->
+                messageService.statusEventsFlow.emit(MessageStatusEvent.Resent(event.messageId.toMc1Uuid()))
+            is PushEvent.MessagesRegionUpdated ->
+                messageService.notifyMessagesRegionUpdated(event.v1.map { it.toMc1Uuid() })
+            is PushEvent.HeardRepeatRecorded -> messageService.notifyHeardRepeatRecorded(
+                event.messageId.toMc1Uuid(),
+                event.count.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+            )
+            is PushEvent.InboundCliResponse -> {
+                val pk = host.runBlockingIo {
+                    it.fetchContact(FfiContactQuery.ByPublicKeyPrefix(event.radioId, event.senderPrefix))
+                        ?.contact?.publicKey
+                }
+                if (pk == null) {
+                    syncLogger.warning("Dropping CLI response: no contact found for sender")
+                } else {
+                    CommandAuditLogger().logCLIResponse(pk, event.text)
+                }
+            }
+            is PushEvent.RoutingChanged -> {
+                val contactId = event.contactId.toMc1Uuid()
+                val contact = contactStore.fetchContact(contactId)
+                if (contact != null && matchesActiveRadio(contact.radioID)) {
+                    val isFlood = contact.outPathLength == FLOOD_PATH_LENGTH
+                    messageService.statusEventsFlow.emit(MessageStatusEvent.RoutingChanged(contactId, isFlood))
+                }
+            }
+            is PushEvent.NewContactDiscovered -> {
+                val radioId = event.radioId.toMc1Uuid()
+                if (matchesActiveRadio(radioId)) {
+                    contactService.eventsFlow.emit(
+                        ContactServiceEvent.ContactAdvertisementApplied(radioId, event.publicKey),
+                    )
+                    if (!event.suppressNotification && notificationCoordinator?.isSuppressingNotifications != true) {
+                        val contactType = ContactType.fromRaw(event.contactType.toInt()) ?: ContactType.CHAT
+                        notificationCoordinator?.notifyNewContact(
+                            event.contactId.toMc1Uuid(),
+                            event.name.ifEmpty { null },
+                            contactType,
+                        )
+                    }
+                }
+            }
+            is PushEvent.ContactAdvertisementApplied -> {
+                val radioId = event.radioId.toMc1Uuid()
+                if (matchesActiveRadio(radioId)) {
+                    contactService.eventsFlow.emit(
+                        ContactServiceEvent.ContactAdvertisementApplied(radioId, event.publicKey),
+                    )
+                }
+            }
+            is PushEvent.OrphanDirectMessagesAdopted -> handleOrphanDirectMessagesAdopted(event)
+            is PushEvent.ContactsDeleted -> if (matchesActiveRadio(event.radioId.toMc1Uuid())) {
+                for (rawId in event.contactIds) {
+                    val contactId = rawId.toMc1Uuid()
+                    notificationCoordinator?.removeDeliveredForContact(contactId)
+                    notificationCoordinator?.removeConversationShortcuts(listOf(ConversationKey.direct(contactId)))
+                }
+                if (event.clearStorageFull) contactService.contactNodeStorage.publishNodeDeleted()
+            }
+            is PushEvent.RoomMessageCommitted -> handleRoomMessageCommitted(event)
+            is PushEvent.RoomMessageStatusUpdated -> roomServerService.emit(
+                RoomServerEvent.StatusUpdated(
+                    event.messageId.toMc1Uuid(),
+                    MessageStatus.fromRaw(event.status.toInt()) ?: MessageStatus.PENDING,
+                ),
+            )
+            is PushEvent.RoomConnectionRecovered ->
+                roomServerService.emit(RoomServerEvent.ConnectionRecovered(event.sessionId.toMc1Uuid()))
+            is PushEvent.RemoteSessionUpdated -> remoteNodeService.emit(
+                RemoteNodeEvent.SessionStateChanged(event.sessionId.toMc1Uuid(), event.isConnected),
+            )
+            is PushEvent.RemoteSessionRemoved -> {
+                val sessionId = event.sessionId.toMc1Uuid()
+                notificationCoordinator?.removeDeliveredForRoom(sessionId)
+                notificationCoordinator?.removeConversationShortcuts(listOf(ConversationKey.room(sessionId)))
+            }
+            is PushEvent.NodeStorageFullChanged -> if (matchesActiveRadio(event.radioId.toMc1Uuid())) {
+                if (event.isFull) contactService.notifyNodeStorageFull() else contactService.clearNodeStorageFull()
+            }
+            is PushEvent.ChannelSlotOccupantsChanged ->
+                slotOccupantChanged
+                    ?.onOccupantChanged(event.radioId.toMc1Uuid(), event.changedSlots.map { it.toInt() }.toSet())
+            is PushEvent.ConnectionStateChanged -> {
+                engineReady = event.v1 is EngineConnectionState.Ready
+            }
+            is PushEvent.SyncCompleted -> {
+                val isCleanActiveSync =
+                    matchesActiveRadio(event.radioId.toMc1Uuid()) && event.result.contacts == SyncPhaseStatus.CLEAN
+                val isEngineReady = engineReady && host.connectionState.value is EngineConnectionState.Ready
+                if (isCleanActiveSync && isEngineReady && shouldNotifySyncCompleted()) {
+                    onDeviceSynced()
+                }
+            }
+            is PushEvent.IdentityImportSucceeded,
+            is PushEvent.IdentityImportFailed,
+            is PushEvent.RadioEraseDeferred,
+            PushEvent.SyncActivityStarted,
+            PushEvent.SyncActivityEnded,
+            is PushEvent.SyncExhausted,
+            is PushEvent.AdvertContactSyncCompleted,
+            is PushEvent.WatchlistRefreshStarted,
+            is PushEvent.WatchlistPhaseChanged,
+            is PushEvent.WatchlistTargetCompleted,
+            is PushEvent.WatchlistFailuresUpdated,
+            is PushEvent.WatchlistRefreshFinished,
+            is PushEvent.RadioWiFiChanged,
+            is PushEvent.ContactsChanged,
+            is PushEvent.DirtyScopes,
+            is PushEvent.TraceSnrObserved,
+            is PushEvent.RxLogEntryRecorded,
+            is PushEvent.MeshBattery,
+            is PushEvent.MeshTraceData,
+            is PushEvent.MeshDiscoverResponse,
+            -> Unit
+        }
+    }
+
+    private suspend fun handleOrphanDirectMessagesAdopted(event: PushEvent.OrphanDirectMessagesAdopted) {
+        if (!matchesActiveRadio(event.radioId.toMc1Uuid()) || event.adopted.isEmpty()) return
+        for (entry in event.adopted) {
+            val msg = entry.newestUnreadMessageId?.let { bytes ->
+                host.runBlockingIo { it.fetchMessageById(bytes)?.toDomainDto() }
+            }
+            if (msg != null) postDirectMessageNotice(entry.contactId.toMc1Uuid(), msg)
+        }
+    }
+
+    private suspend fun postDirectMessageNotice(contactId: Uuid, message: MessageDto) {
+        val contact = contactStore.fetchContact(contactId) ?: return
+        if (contact.isBlocked) return
+        notificationCoordinator?.postDirectMessage(
+            ResolvedContact(
+                contact.id,
+                contact.displayName,
+                contact.isBlocked,
+                contact.isMuted,
+                contact.textRulesId,
+                contact.radioID,
+            ),
+            message.text,
+            message.id,
+            message.containsSelfMention && !message.mentionSeen,
+        )
+    }
+
+    private suspend fun handleInboundMessage(event: PushEvent.InboundMessageCommitted) {
+        if (!matchesActiveRadio(event.radioId.toMc1Uuid())) return
+        val message = host.runBlockingIo { it.fetchMessageById(event.messageId)?.toDomainDto() } ?: return
+        val contactId = event.contactId?.toMc1Uuid()
+        val channelIndex = event.channelIndex?.toInt()
+        when {
+            contactId != null -> {
+                incomingEventsFlow.emit(IncomingMessageEvent.DirectMessageReceived(message, contactId))
+                if (!event.suppressNotification) postDirectMessageNotice(contactId, message)
+            }
+            channelIndex != null -> {
+                incomingEventsFlow.emit(IncomingMessageEvent.ChannelMessageReceived(message, channelIndex))
+                if (!event.suppressNotification) {
+                    val ch = channelService.getChannel(message.radioID, channelIndex)
+                    if (ch != null) {
+                        notificationCoordinator?.postChannelMessage(
+                            ChannelMessageNotice(
+                                ResolvedChannel(
+                                    ch.id,
+                                    ch.index,
+                                    ch.radioID,
+                                    ch.name,
+                                    ch.notificationLevel,
+                                    ch.textRulesId,
+                                ),
+                                channelIndex,
+                                message.radioID,
+                                message.senderNodeName,
+                                message.text,
+                                message.id,
+                                message.containsSelfMention && !message.mentionSeen,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun handleRoomMessageCommitted(event: PushEvent.RoomMessageCommitted) {
+        if (!matchesActiveRadio(event.radioId.toMc1Uuid())) return
+        val sessionId = event.sessionId.toMc1Uuid()
+        val message = nodeStore.fetchRoomMessage(event.messageId.toMc1Uuid()) ?: return
+        roomServerService.emit(RoomServerEvent.MessageReceived(message, sessionId))
+        if (!event.isFromSelf) {
+            val eventRadioId = event.radioId.toMc1Uuid()
+            val roomSession = roomServerService.fetchSession(sessionId)
+            val selfNodeName = mutableActiveIdentity.value?.selfNodeName?.takeIf { it.isNotEmpty() }
+                ?: deviceStore.fetchDeviceByRadioId(eventRadioId)?.nodeName
+                ?: ""
+            val hasSelfMention = !MCOImageCodec.isMCOImageText(message.text) &&
+                MentionUtilities.containsSelfMention(message.text, selfNodeName)
+            notificationCoordinator?.postRoomMessage(
+                RoomMessageNotice(
+                    roomSession?.name ?: chatIngest.roomNameFallback(),
+                    sessionId,
+                    message.authorName,
+                    message.text,
+                    message.id,
+                    roomSession?.notificationLevel ?: NotificationLevel.ALL,
+                    roomSession?.radioID ?: eventRadioId,
+                    hasSelfMention = hasSelfMention,
+                ),
+            )
+        }
+    }
+}
+
+internal fun RustContactType.toRawInt(): Int = when (this) {
+    RustContactType.None -> 0
+    RustContactType.Chat -> ContactType.CHAT.raw
+    RustContactType.Repeater -> ContactType.REPEATER.raw
+    RustContactType.Room -> ContactType.ROOM.raw
+    RustContactType.Sensor -> ContactType.SENSOR.raw
+    is RustContactType.Unknown -> v1.toInt()
+}
+
+private suspend fun runConnectPrune(prune: suspend () -> Unit) {
+    try {
+        prune()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (@Suppress("TooGenericExceptionCaught") _: Exception) {
+        Unit
+    }
+}

@@ -1,0 +1,185 @@
+package one.meshcore.di
+
+import android.content.Context
+import dev.zacsweers.metro.AppScope
+import dev.zacsweers.metro.Binds
+import dev.zacsweers.metro.ContributesTo
+import dev.zacsweers.metro.IntoSet
+import dev.zacsweers.metro.Provides
+import dev.zacsweers.metro.SingleIn
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.emptyFlow
+import one.meshcore.connection.ActiveSessionProvider
+import one.meshcore.connection.lastConnectedDeviceName
+import one.meshcore.contact.ContactStore
+import one.meshcore.contact.DiscoveredNodeStore
+import one.meshcore.core.resources.R
+import one.meshcore.di.CliTerminalReset
+import one.meshcore.map.LatLng
+import one.meshcore.map.bestAvailableLocation
+import one.meshcore.meshcore.BridgeErrorCode
+import one.meshcore.meshcore.MeshBridgeException
+import one.meshcore.pathedit.RecentHopsStore
+import one.meshcore.pathedit.toPathEditDiscoveredNode
+import one.meshcore.prefs.PreferencesStore
+import one.meshcore.settings.ActiveDeviceSettings
+import one.meshcore.settings.ActivePartitionTracker
+import one.meshcore.tools.NodeDiscoveryWorkspace
+import one.meshcore.tools.SessionToolWorkspace
+import one.meshcore.tools.ToolsCliTerminalHost
+import one.meshcore.tools.TracePathWorkspace
+import one.meshcore.trace.SavedTracePathStore
+import one.meshcore.trace.TraceFailureMessages
+import one.meshcore.trace.TracePathBuilder
+import one.meshcore.trace.TracePathRequest
+import one.meshcore.trace.TracePathWaiter
+import one.meshcore.trace.TraceResult
+
+private const val TRACE_AUTH_CODE = 0L
+
+@ContributesTo(AppScope::class)
+interface ToolsRuntimeBindings {
+    @Provides
+    fun provideCliTerminalReset(host: ToolsCliTerminalHost): CliTerminalReset = CliTerminalReset(host::reset)
+
+    @Provides
+    @SingleIn(AppScope::class)
+    fun provideNodeDiscoveryWorkspace(
+        @AppCoroutineScope scope: CoroutineScope,
+        activeSession: ActiveSessionProvider,
+        discoveredNodeStore: DiscoveredNodeStore,
+        clock: AppClock,
+    ): NodeDiscoveryWorkspace = NodeDiscoveryWorkspace(
+        scope = scope,
+        dependencies = NodeDiscoveryWorkspace.Dependencies(
+            sendDiscover = { filter, prefixOnly ->
+                val services = activeSession.services
+                    ?: error("No radio session for discovery")
+                services.sendNodeDiscoverRequest(filter = filter, prefixOnly = prefixOnly)
+            },
+            events = { activeSession.services?.discoverEvents },
+            contactService = { activeSession.services?.contactService },
+            discoveredNodeStore = { discoveredNodeStore },
+            radioId = { activeSession.radioId },
+            isRadioConnected = { activeSession.services != null },
+            maxContacts = { activeSession.services?.maxContacts },
+        ),
+        nowEpochMillis = clock::nowEpochMillis,
+    )
+
+    @Provides
+    @SingleIn(AppScope::class)
+    fun provideTracePathWaiter(
+        activeSession: ActiveSessionProvider,
+        activePartition: ActivePartitionTracker,
+    ): TracePathWaiter = TracePathWaiter(
+        TracePathWaiter.Dependencies(
+            events = { activeSession.services?.traceEvents },
+            radioId = { activePartition.currentRadioId() },
+        ),
+    )
+
+    @Provides
+    @SingleIn(AppScope::class)
+    fun provideTracePathRunner(
+        appContext: Context,
+        waiter: TracePathWaiter,
+        activeSession: ActiveSessionProvider,
+        activePartition: ActivePartitionTracker,
+        preferences: PreferencesStore,
+        clock: AppClock,
+    ): suspend (ByteArray, Int, Int) -> TraceResult = runner@{ pathBytes, hashSize, flags ->
+        val expectedRadio = activePartition.currentRadioId()
+        val failureMessages = TraceFailureMessages(
+            noResponse = appContext.getString(R.string.contacts_trace_error_no_response),
+            sendFailed = appContext.getString(R.string.contacts_trace_error_send_failed),
+        )
+        val deviceName = preferences.lastConnectedDeviceName()
+            ?: appContext.getString(R.string.tools_intent_status_radio_fallback_name)
+        currentCoroutineContext().ensureActive()
+        if (expectedRadio == null || activePartition.currentRadioId() != expectedRadio) {
+            throw CancellationException()
+        }
+        runTracePathWithWaiter(
+            waiter = waiter,
+            request = TracePathRequest(
+                pathBytes = pathBytes,
+                hashSize = hashSize,
+                flags = flags,
+                events = activeSession.services?.traceEvents ?: emptyFlow(),
+                sendTrace = { tag, traceFlags, path ->
+                    currentCoroutineContext().ensureActive()
+                    if (activePartition.currentRadioId() != expectedRadio) throw CancellationException()
+                    val liveServices = activeSession.services
+                        ?: throw MeshBridgeException(BridgeErrorCode.NOT_CONNECTED, failureMessages.sendFailed)
+                    liveServices.sendTrace(tag = tag, authCode = TRACE_AUTH_CODE, flags = traceFlags, path = path)
+                },
+                deviceName = deviceName,
+                failureMessages = failureMessages,
+                nowMs = clock::nowEpochMillis,
+            ),
+        )
+    }
+
+    @Provides
+    @SingleIn(AppScope::class)
+    fun provideTracePathWorkspace(
+        @AppCoroutineScope scope: CoroutineScope,
+        waiter: TracePathWaiter,
+        runTracePath: suspend (ByteArray, Int, Int) -> TraceResult,
+        activeSession: ActiveSessionProvider,
+        activePartition: ActivePartitionTracker,
+        contactStore: ContactStore,
+        discoveredNodeStore: DiscoveredNodeStore,
+        savedTracePathStore: SavedTracePathStore,
+        recentHopsStore: RecentHopsStore,
+        activeDeviceSettings: ActiveDeviceSettings,
+        ports: HostTransportCapabilities,
+    ): TracePathWorkspace = TracePathWorkspace(
+        scope = scope,
+        dependencies = TracePathWorkspace.Dependencies(
+            runner = { runTracePath.takeIf { activeSession.services != null } },
+            builder = TracePathBuilder.Dependencies(
+                contactService = { activeSession.services?.contactService },
+                radioId = { activePartition.currentRadioId() },
+                supportsHashSizeOverride = { activeDeviceSettings.radio?.supportsTraceHashSizeOverride == true },
+                discoveredNodes = { radio ->
+                    discoveredNodeStore.list(radio).map { it.toPathEditDiscoveredNode() }
+                },
+                contactStore = { contactStore },
+            ),
+            deviceHashMode = { activeDeviceSettings.otherParams?.pathHashMode },
+            deviceLocation = {
+                bestAvailableLocation(
+                    ports.locationService?.currentLocation?.value,
+                    activeDeviceSettings.location?.takeIf { it.hasLocation }?.let {
+                        LatLng(it.latitude, it.longitude)
+                    },
+                )
+            },
+            savedPathStore = savedTracePathStore,
+            recents = recentHopsStore,
+        ),
+        waiter = waiter,
+    )
+
+    @Binds
+    @IntoSet
+    fun bindNodeDiscoverySessionWorkspace(workspace: NodeDiscoveryWorkspace): SessionToolWorkspace
+
+    @Binds
+    @IntoSet
+    fun bindTracePathSessionWorkspace(workspace: TracePathWorkspace): SessionToolWorkspace
+}
+
+@Suppress("TooGenericExceptionCaught")
+internal suspend fun runTracePathWithWaiter(waiter: TracePathWaiter, request: TracePathRequest): TraceResult = try {
+    waiter.run(request)
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    TraceResult.failure(request.failureMessages.sendFailed, request.pathBytes, request.hashSize)
+}

@@ -1,0 +1,118 @@
+package one.meshcore.channel
+
+import one.meshcore.backup.ChannelDto
+import one.meshcore.contact.MAX_USABLE_NAME_BYTES
+import one.meshcore.contact.utf8BytePrefix
+import one.meshcore.model.ChannelFloodScope
+import one.meshcore.model.Uuid
+import one.meshcore.model.toUppercaseHex
+import one.meshcore.navigation.MeshCoreDeepLink
+import one.meshcore.navigation.MeshCoreUrlParser
+import one.meshcore.navigation.percentEncodeQueryValue
+import one.meshcore.rust.RustRuntimeHost
+import one.meshcore.rust.toException
+import uniffi.mc1_ffi.FfiRadioWrite
+
+interface ChannelLocalUpdates {
+    suspend fun updateChannelFloodScope(channelID: Uuid, scope: ChannelFloodScope)
+
+    suspend fun clearChannelUnreadCount(channelID: Uuid)
+}
+
+class ChannelService(private val host: RustRuntimeHost, val store: ChannelStore) {
+    suspend fun setChannel(index: Int, name: String, passphrase: String) {
+        writeChannel(index, name.utf8BytePrefix(MAX_USABLE_NAME_BYTES), ChannelSecret.hashSecret(passphrase))
+    }
+
+    suspend fun setChannelWithSecret(index: Int, name: String, secret: ByteArray) {
+        if (!ChannelSecret.validateSecret(secret)) throw ChannelServiceError.SecretHashingFailed()
+        writeChannel(index, name.utf8BytePrefix(MAX_USABLE_NAME_BYTES), secret)
+    }
+
+    suspend fun setChannelFloodScope(channelID: Uuid, scope: ChannelFloodScope) {
+        store.updateChannelFloodScope(channelID, scope)
+    }
+
+    suspend fun clearChannel(index: Int) {
+        host.execOp(errorMapper = { ChannelServiceError.SessionError(it.toException()) }) { rt, c ->
+            rt.applyRadioWrite(FfiRadioWrite.ClearChannel(index.toUByte()), c)
+        }
+    }
+
+    private suspend fun writeChannel(index: Int, name: String, secret: ByteArray) {
+        host.execOp(errorMapper = { ChannelServiceError.SessionError(it.toException()) }) { rt, c ->
+            rt.applyRadioWrite(FfiRadioWrite.SetChannel(index.toUByte(), name, secret), c)
+        }
+    }
+
+    suspend fun clearChannelMessages(radioID: Uuid, channelIndex: Int) {
+        store.deleteMessagesForChannel(radioID, channelIndex)
+        store.fetchChannel(radioID, channelIndex)?.let {
+            store.clearChannelUnreadCount(it.id)
+        }
+    }
+
+    suspend fun setupPublicChannel() {
+        setChannelWithSecret(
+            index = ChannelSecret.PUBLIC_CHANNEL_SLOT,
+            name = ChannelSecret.PUBLIC_CHANNEL_NAME,
+            secret = ChannelSecret.publicChannelSecret(),
+        )
+    }
+
+    suspend fun getChannels(radioID: Uuid): List<ChannelDto> = store.fetchChannels(radioID)
+
+    suspend fun getChannel(radioID: Uuid, index: Int): ChannelDto? = store.fetchChannel(radioID, index)
+
+    suspend fun getActiveChannels(radioID: Uuid): List<ChannelDto> =
+        store.fetchChannels(radioID).filter { it.lastMessageDate != null }
+
+    suspend fun hasPublicChannel(radioID: Uuid): Boolean =
+        store.fetchChannel(radioID, ChannelSecret.PUBLIC_CHANNEL_SLOT) != null
+}
+
+sealed class ChannelServiceError(message: String, cause: Throwable? = null) : Exception(message, cause) {
+    class SecretHashingFailed : ChannelServiceError("Failed to hash channel secret.")
+
+    class SessionError(cause: Throwable) : ChannelServiceError(cause.message ?: "Session error", cause)
+}
+
+object ChannelSlots {
+    const val USER_CHANNEL_MIN_SLOT: Int = ChannelSecret.PUBLIC_CHANNEL_SLOT + 1
+
+    fun availableSlots(usedSlots: Set<Int>, maxChannels: Int): List<Int> = if (maxChannels > USER_CHANNEL_MIN_SLOT) {
+        (USER_CHANNEL_MIN_SLOT until maxChannels).filter { it !in usedSlots }
+    } else {
+        emptyList()
+    }
+
+    fun hasPublicChannel(usedSlots: Set<Int>): Boolean = ChannelSecret.PUBLIC_CHANNEL_SLOT in usedSlots
+}
+
+interface ChannelStore : ChannelLocalUpdates {
+    suspend fun fetchChannels(radioID: Uuid): List<ChannelDto>
+
+    suspend fun fetchChannel(radioID: Uuid, index: Int): ChannelDto?
+
+    suspend fun deleteMessagesForChannel(radioID: Uuid, channelIndex: Int)
+}
+
+fun channelDisplayName(name: String, index: Int, defaultName: (Int) -> String): String =
+    name.ifEmpty { defaultName(index) }
+
+fun ChannelDto.displayName(defaultName: (Int) -> String): String = channelDisplayName(name, index, defaultName)
+
+object ChannelUri {
+    private const val PREFIX = "${MeshCoreUrlParser.SCHEME}://channel/add"
+    private const val NAME_KEY = "name"
+    private const val SECRET_KEY = "secret"
+    private const val REGION_SCOPE_KEY = "region_scope"
+
+    fun export(name: String, secret: ByteArray, floodScope: ChannelFloodScope = ChannelFloodScope.Inherit): String {
+        val base = "$PREFIX?$NAME_KEY=${percentEncodeQueryValue(name)}&$SECRET_KEY=${secret.toUppercaseHex()}"
+        val region = (floodScope as? ChannelFloodScope.Region)?.name?.takeIf { it.isNotEmpty() } ?: return base
+        return "$base&$REGION_SCOPE_KEY=${percentEncodeQueryValue(region)}"
+    }
+
+    fun parse(string: String): MeshCoreDeepLink.Channel? = MeshCoreUrlParser.parseChannelUrl(string)
+}

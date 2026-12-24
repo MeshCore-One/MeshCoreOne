@@ -1,0 +1,17 @@
+{
+  "en": "",
+  "de": "de",
+  "es": "es",
+  "fr": "fr",
+  "nl": "nl",
+  "pl": "pl",
+  "ru": "ru",
+  "uk": "uk",
+  "zh-Hans": {
+    "qualifier": "zh-rCN",
+    "bcp47": "zh-CN"
+  },
+  "it": "it",
+  "pt": "pt",
+  "ko": "ko"
+}

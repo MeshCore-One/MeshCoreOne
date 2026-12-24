@@ -1,0 +1,195 @@
+// English fallback for Android-only strings pending Korean translation.
+// Android/Compose-only string supplement. Merged after the iOS .strings families by
+// multiplatform-scripts/strings-to-compose.py. Keys are FINAL Compose resource names (no family
+// derivation). These are strings the iOS app no longer ships but the Kotlin UI still needs.
+
+"android_chats_channel_info_title" = "Channel Info";
+"android_chats_error_delete_conversation_failed" = "Failed to delete conversation.";
+"android_chats_error_delete_message_failed" = "Failed to delete message.";
+"android_chats_error_delete_timed_out" = "The radio did not respond. Please try again.";
+"android_chats_error_load_messages_failed" = "Failed to load messages";
+"android_chats_new_chat_contact_type_room" = "Room";
+"android_chats_thread_back_accessibility" = "Back";
+"android_chats_timestamp_yesterday" = "Yesterday";
+"android_localizable_common_close" = "Close";
+// Opening an external link failed; the release remains pending.
+// TODO(translate)
+"android_whats_new_open_link_failed" = "Couldn't open this link.";
+"android_remotenodes_remote_nodes_history_days_ago" = "%dd ago";
+"android_remotenodes_remote_nodes_settings_password_changed_success" = "Password changed successfully";
+"android_remotenodes_remote_nodes_settings_regions_allow_flood" = "Allow Flood Traffic";
+"android_remotenodes_remote_nodes_settings_regions_save_success" = "Regions saved to device";
+"android_settings_advanced_settings_footer" = "Radio tuning, telemetry, contact settings, and device management";
+"android_settings_blocking_channel_senders_unblock" = "Unblock";
+"android_settings_demo_mode_screenshot" = "Screenshot Mode";
+"android_settings_device_selection_accessibility_select_action" = "Connect";
+"android_settings_device_selection_select_to_reconnect" = "Select a device to reconnect";
+"android_settings_nodes_auto_add_types_header" = "Auto-Add Types";
+"android_settings_notifications_footer" = "Message alerts, contact discoveries, and low battery warnings.";
+"android_settings_offline_maps_delete" = "Delete";
+"android_settings_offline_maps_approximate_saved_size" = "저장될 지도의 대략적인 크기: 약 %@";
+"android_settings_regenerate_identity_generate_another" = "Generate Another";
+"android_settings_regenerate_identity_prefix_error_invalid_length" = "Prefix must be 1–4 hex characters";
+"android_settings_wifi_edit_port_placeholder" = "Port";
+// Support Development tip tiers. Fallback names shown when Play Billing product details are unavailable.
+"android_settings_support_tip_1" = "Coffee";
+"android_settings_support_tip_2" = "Lunch";
+"android_settings_support_tip_3" = "Dinner";
+"android_settings_support_tip_4" = "Generous Tip";
+"android_settings_support_tip_5" = "Massive Tip";
+"android_settings_support_tip_6" = "Epic Tip";
+"android_tools_cli_clear" = "Clear";
+// Android-only onboarding Bluetooth-permission card, path-editor hop actions, and Settings/Tools hub
+// subtitles. No iOS counterpart: iOS grants BLE through AccessorySetupKit and has no hub subtitles.
+"android_onboarding_permissions_bluetooth_title" = "블루투스";
+"android_onboarding_permissions_bluetooth_description" = "블루투스로 MeshCore 무전기를 찾고 연결하는 데 필요합니다.";
+"android_onboarding_permissions_title" = "몇 가지 권한";
+"android_onboarding_permissions_subtitle" = "연결하려면 블루투스가 필요합니다. 알림과 위치 권한은 선택 사항이며 설정에서 언제든 변경할 수 있습니다.";
+"android_ble_scan_allow" = "허용";
+"android_ble_location_services_off_title" = "위치 서비스 꺼짐";
+"android_ble_location_services_off_message" = "이 OS 버전에서는 주변 블루투스 무전기를 검색하려면 시스템 위치 서비스가 켜져 있어야 합니다.";
+"android_radio_tile_label" = "MeshCore 무전기";
+"android_boot_reconnect_body" = "MeshCore 무전기에 다시 연결하려면 탭하세요.";
+"android_path_edit_move_hop_up" = "홉 위로 이동";
+"android_path_edit_move_hop_down" = "홉 아래로 이동";
+"android_path_edit_remove_hop" = "홉 제거";
+"android_overflow_menu" = "옵션 더보기";
+"android_block_sender_no_matches" = "일치하는 연락처가 없습니다";
+"android_settings_hub_device_info_subtitle" = "이름, 펌웨어 및 공개 키";
+"android_settings_hub_location_subtitle" = "기기 위치 공유 및 업데이트";
+"android_settings_hub_maps_subtitle" = "기본 지도 모양 및 오프라인 지도";
+"android_settings_hub_radio_subtitle" = "지역 프리셋 및 무선 매개변수";
+"android_settings_hub_connection_subtitle" = "블루투스 및 Wi-Fi 연결 정보";
+"android_settings_hub_advanced_subtitle" = "무선 조정, 텔레메트리 및 노드 관리";
+"android_settings_hub_notifications_subtitle" = "메시지 및 검색 알림";
+"android_settings_hub_offline_maps_subtitle" = "오프라인에서 사용할 지도 영역 다운로드";
+"android_settings_hub_danger_subtitle" = "무전기 페어링 해제 또는 초기화";
+"android_settings_hub_diagnostics_subtitle" = "디버그 로그 내보내기 및 삭제";
+"android_settings_hub_trusted_contacts_subtitle" = "관리 작업을 허용한 연락처";
+"android_settings_hub_chats_subtitle" = "메시지 표시, 미리보기 및 경로 정보";
+// Default theme card caption when the platform derives Material You colors from wallpaper.
+"android_appearance_default_uses_wallpaper" = "배경화면 색상 사용";
+"android_settings_hub_backup_subtitle" = "앱 데이터 내보내기 또는 복원";
+"android_settings_hub_support_subtitle" = "팁 및 개발 후원";
+"android_settings_hub_requires_radio" = "이 설정을 변경하려면 무전기를 연결하세요";
+
+// Compact relative-age row labels (Nodes, Chats, Discover, contact detail). No iOS counterpart:
+// iOS renders these through the system RelativeDateTimeFormatter.
+"android_relative_age_minutes" = "%d분";
+"android_relative_age_hours" = "%d시간";
+"android_relative_age_days" = "%d일";
+"android_relative_age_seconds" = "%d초";
+"android_tools_hub_trace_path_subtitle" = "연락처까지의 경로 품질 측정";
+"android_tools_hub_line_of_sight_subtitle" = "두 지점 사이의 무선 신호 범위 추정";
+"android_tools_hub_rx_log_subtitle" = "수신되는 무선 패킷 보기";
+"android_tools_hub_live_map_subtitle" = "지도에서 실시간 메시 트래픽 보기";
+"android_tools_hub_noise_floor_subtitle" = "주변 채널 잡음 측정";
+"android_tools_hub_node_discovery_subtitle" = "근처 메시 노드 찾기";
+"android_tools_hub_cli_subtitle" = "원격 관리 명령 보내기";
+"android_tools_hub_requires_radio" = "이 도구를 사용하려면 메시 무전기를 연결하세요";
+
+// Node-config import: the picked file failed to decode. No iOS counterpart: iOS shows the
+// Foundation decoding error, which the system already localizes.
+"android_settings_config_import_error_invalid_file" = "유효한 MeshCore 설정 파일이 아닙니다.";
+"android_tools_intent_advert_confirm" = "Send a %s advert?";
+
+// Fresh-pair PIN copy: iOS names AccessorySetupKit confirmation; Android forgets the saved row and reopens the picker.
+"android_onboarding_device_scan_error_pin_rejected" = "PIN이 승인되지 않았습니다. 기기에 표시된 PIN을 확인한 후 다시 시도하세요. 페어링을 삭제하려면 제거 후 다시 시도를 누른 다음 무전기에 표시된 PIN을 입력하세요.";
+// Auth copy when Companion Device Manager cannot drop the OS Bluetooth bond (API < 36). iOS Mac authenticationFailedMac analog.
+"android_onboarding_device_scan_error_authentication_failed_settings" = "이 무전기에 저장된 페어링이 더 이상 작동하지 않습니다. 블루투스 설정에서 무전기 등록을 해제한 다음 제거 후 다시 시도를 누르세요.";
+
+// Unrestricted battery: iOS bluetooth-central has no analog; Android needs an exemption so Doze cannot kill the connection service.
+"android_settings_connection_unrestricted_battery_title" = "배터리 사용 제한 없음";
+"android_settings_connection_unrestricted_battery_footer" = "Android가 백그라운드 작업을 중지하더라도 무전기 연결을 유지할 수 있습니다.";
+"android_settings_connection_unrestricted_battery_accessibility_hint" = "배터리 최적화 설정 열기";
+
+// Millisecond duration shown on ping and Trace Path (iOS hardcodes the unit).
+"android_duration_ms" = "%d밀리초";
+
+// Empty preference values (Wi‑Fi host/port, node settings). Missing telemetry still uses an em dash.
+"android_value_not_set" = "설정되지 않음";
+
+// Unsupported date/time outside the platform calendar range; the imported date is unchanged.
+// TODO(translate)
+"android_timestamp_unavailable" = "Unavailable";
+
+// Abbreviated length units (iOS Measurement .abbreviated). Latin locales keep SI tokens.
+"android_unit_kilometer" = "km";
+"android_unit_meter" = "m";
+"android_unit_mile" = "mi";
+"android_unit_foot" = "ft";
+// Foreground-service and launcher-shortcut host strings. No iOS counterpart (Live Activity / ASK).
+"android_shortcut_open_chats_long" = "채팅 열기";
+"android_notification_packet_rate" = "%d/분";
+"android_notification_channel_discovery" = "새 노드 발견";
+"android_notification_channel_connection_status" = "연결 상태";
+"android_notification_channel_connection_alerts" = "연결 알림";
+"android_notification_action_speak_status" = "상태 읽어 주기";
+
+// TalkBack custom action on reaction badges. iOS uses the badge hint; Android needs an explicit action name.
+"android_chats_reactions_view_details" = "View reaction details";
+// Search field placeholder. iOS uses the system Search prompt; Compose TextField needs a resource.
+"android_localizable_common_search" = "Search";
+// PIN rejection when Companion Device Manager cannot drop the OS bond (API < 36). iOS pinRejectedMac analog, Bluetooth settings not System Settings.
+"android_onboarding_device_scan_error_pin_rejected_settings" = "PIN이 승인되지 않았습니다. 기기에 표시된 PIN을 확인한 후 다시 시도하세요. 블루투스 설정에서 실패한 페어링을 먼저 해제해야 할 수 있습니다.";
+// Factory-reset pairing leftover. iOS names iOS/Settings; Android names Bluetooth settings.
+"android_onboarding_troubleshooting_factory_reset_explanation" = "MeshCore 기기를 초기화해도 시스템에 이전 페어링이 남아 있을 수 있습니다. 블루투스 설정에서 페어링을 삭제하면 기기가 다시 표시됩니다.";
+// Troubleshooting Bluetooth section title. iOS System Settings; Android Bluetooth.
+"android_onboarding_troubleshooting_system_settings_header" = "블루투스";
+// Troubleshooting manage-devices line. iOS accessories; Android paired Bluetooth devices.
+"android_onboarding_troubleshooting_system_settings_manage_accessories" = "페어링된 블루투스 기기는 다음 위치에서도 관리할 수 있습니다:";
+// Path to Bluetooth settings. iOS Privacy & Security → Accessories; Android Connected devices → Bluetooth.
+"android_onboarding_troubleshooting_system_settings_path" = "설정 → 연결된 기기 → 블루투스";
+// CDM leftover pairing. iOS names iPhone; Android names this phone.
+"android_settings_device_selection_setup_message" = "이 기기는 휴대전화와 페어링되어 있습니다. MeshCore One에 추가하기 전에 페어링을 해제해야 합니다.";
+// CDM leftover pairing, plural.
+"android_settings_device_selection_setup_message_plural" = "이 기기들은 휴대전화와 페어링되어 있습니다. MeshCore One에 무전기를 추가하기 전에 페어링을 해제해야 합니다.";
+// TalkBack for a leftover CDM association row.
+"android_settings_device_selection_accessibility_setup_label" = "%1$s, 이 휴대전화와 페어링됨";
+// Language row TalkBack. iOS names iOS Settings.
+"android_settings_language_app_language_accessibility_hint" = "언어 설정 열기";
+// Translate-into footer. iOS names Translate / iOS Settings.
+"android_settings_language_default_translation_app_footer" = "기기의 번역 앱 또는 설정에서 선택한 다른 앱을 사용합니다.";
+
+// QR camera permission. iOS names Settings; Android names Camera in system Settings.
+"android_scan_camera_permission_message" = "QR 코드를 스캔하려면 시스템 설정에서 카메라 권한을 허용하세요.";
+
+// Conversation search empty. iOS per-filter empty is wrong while searching.
+"android_chats_search_no_results_title" = "결과 없음";
+"android_chats_search_no_results_description" = "'%s'와(과) 일치하는 대화가 없습니다";
+// LoS caption without iOS middot; chart uses a Slider instead of a drag-hint overlay.
+"android_tools_line_of_sight_repeater_position" = "중계기 위치";
+
+// Kotlin still reads these names. The iOS catalog no longer emits them.
+"android_settings_device_connected" = "연결됨";
+"android_settings_device_info_connection_header" = "연결";
+"android_settings_device_info_connection_status" = "상태";
+"android_settings_wifi_footer" = "기기의 로컬 네트워크 주소";
+"android_settings_wifi_header" = "Wi-Fi";
+// TODO(translate): Korean catalog has no What's New copy for these rows yet.
+"android_whatsnew_whats_new_failed_sends_description" = "The Chats list marks a conversation when a message fails to send.";
+"android_whatsnew_whats_new_failed_sends_title" = "Failed sends in Chats";
+"android_whatsnew_whats_new_message_translation_description" = "기기의 번역 앱을 사용하여 수신 메시지를 기기 언어로 번역합니다.";
+"android_whatsnew_whats_new_message_translation_title" = "Incoming message translation";
+"android_whatsnew_whats_new_sender_avatars_description" = "Incoming messages in channels and rooms show the sender's avatar.";
+"android_whatsnew_whats_new_sender_avatars_title" = "Channel & room avatars";
+
+// License credit for the bundled MECP phrase packs. The name and the CC BY URL stay as published.
+"android_about_mecp_credit" = "MECP language packs, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/";
+"android_about_uniffi_credit" = "UniFFI, MPL-2.0, https://mozilla.org/MPL/2.0/";
+
+// Watchlist refresh phases and partial warnings.
+"android_qr_torch_turn_on" = "손전등 켜기";
+"android_qr_torch_turn_off" = "손전등 끄기";
+"android_settings_backup_unencrypted_note" = "백업 파일은 암호화되지 않으며 채널 키를 포함합니다. 안전한 곳에 보관하십시오.";
+"android_share_text_picker_title" = "채팅으로 공유";
+"android_share_text_picker_search_placeholder" = "채팅 또는 채널 검색";
+"android_share_text_picker_empty" = "사용 가능한 채팅이나 채널이 없습니다";
+"android_chat_action_sender_trust_info" = "발신자 확인 정보";
+"android_chat_action_region_help" = "플러드 지역 도움말";
+"android_chats_message_action_expanded" = "펼쳐짐";
+"android_chats_message_action_collapsed" = "접힘";
+"android_connection_status_wifi_accessibility_label" = "Wi-Fi 연결 상태";
+"android_connection_status_accessibility_label" = "무전기 연결 상태";
+"android_settings_danger_zone_alert_reset_message" = "연락처, 메시지, 설정을 포함한 모든 기기 데이터가 지워집니다.";
+"android_settings_danger_zone_alert_reset_message_ble_settings" = "연락처, 메시지, 설정을 포함한 모든 기기 데이터가 지워집니다. 이 무전기가 Android 블루투스 설정에 페어링되어 있다면 다시 페어링하기 전에 해당 설정에서 등록을 해제하세요.";

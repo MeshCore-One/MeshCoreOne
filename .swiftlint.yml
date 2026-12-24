@@ -6,6 +6,7 @@ excluded:
   - build
   - tmp
   - target
+  - multiplatform
   - crates/mc1-ffi/contract-tests/swift/.build
   - crates/mc1-ffi/contract-tests/swift/GeneratedSources
   - MC1.xcodeproj

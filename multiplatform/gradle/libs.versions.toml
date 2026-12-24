@@ -1,0 +1,170 @@
+## Version catalog for the MeshCore One multiplatform build.
+##
+## Versions were verified against upstream release channels on 2026-07-09. Where a
+## pin is deliberately not the newest release, the reason is on its line: the
+## controlling constraint is a stable, first-try-green KMP + Compose toolchain, not
+## bleeding-edge numbers.
+
+[versions]
+# Macrobenchmarks and baseline profile generation in :baselineProfile; no shipping app dependency.
+benchmark = "1.5.0"
+# Kotlin 2.3.21 is required by KSP 2.3.14 and Metro 1.1.1.
+kotlin = "2.3.21"
+androidxComposeBom = "2026.11.01"
+androidxComposeRuntimeAnnotation = "1.13.0"
+androidxMaterial3Adaptive = "1.3.0"
+androidxNavigation3 = "1.2.2"
+androidxNavigationevent = "1.2.0"
+# AGP 9.1.1 builds compileSdk 37 cleanly without suppressUnsupportedCompileSdk.
+agp = "9.1.1"
+# Pinned Android NDK used by setup-android-ci.sh and release 16 KB alignment verification.
+ndk = "30.0.16248370"
+# kotlinx-coroutines 1.11.0 is the latest stable.
+coroutines = "1.11.0"
+# kotlinx-serialization 1.10.0 is built on Kotlin 2.3.
+serialization = "1.10.0"
+# ktlint-gradle 14.2.0 is the latest stable of the JLLeitschuh plugin.
+ktlint = "14.2.0"
+# detekt 2.0.0-alpha.6 runs its own Kotlin Analysis API (build-time only).
+# Upgrade trigger: move to 2.0.0 stable once published on Maven Central, and tighten detekt.yml thresholds alongside verifyLint.
+detekt = "2.0.0-alpha.6"
+# androidx.datastore 1.3.0 backs PreferencesStore on JVM targets.
+datastore = "1.3.0"
+# androidx.activity-compose 1.13.0: hosts NavigationEventDispatcherOwner natively.
+activityCompose = "1.13.0"
+# androidx.lifecycle 2.11.0 matches Jetpack Compose BOM 2026.11.01.
+lifecycle = "2.11.0"
+# Metro compile-time DI 1.1.1 supports Kotlin 2.3.21.
+metro = "1.1.1"
+androidxCore = "1.19.1"
+androidxAppcompat = "1.8.0"
+androidxSplashscreen = "1.2.0"
+androidxBrowser = "1.10.0"
+androidxProfileinstaller = "1.4.1"
+androidxWork = "2.11.0"
+# MapLibre Android 13.7.1 — Vulkan-by-default release line on minSdk 28.
+maplibre = "13.7.1"
+# Play Billing Library 8.x: uses PendingPurchasesParams and enableAutoServiceReconnection().
+playBilling = "8.3.0"
+# CameraX backs the contact/channel QR scanner (androidApp only).
+camerax = "1.7.0"
+# Nordic Kotlin BLE Library v2 (Apache-2.0, zero GMS, F-Droid safe).
+nordicBle = "2.0.0-beta12"
+# JUnit 4 is the Robolectric runner and the Android unit-test assertions.
+junit = "4.13.2"
+# Robolectric 4.17 covers API 23 through 37 for Android host tests.
+robolectric = "4.17"
+roborazzi = "1.60.0"
+androidxTestRunner = "1.6.2"
+androidxTestExtJunit = "1.2.1"
+androidxTestCore = "1.6.1"
+androidxUiAutomator = "2.4.0"
+okio = "3.16.4"
+okhttp = "5.3.2"
+coil = "3.6.3"
+telephoto = "0.19.0"
+jsoup = "1.20.1"
+# JNA 5.18.1 ships 16 KB page-size aligned libjnidispatch.so for Android 15+ (5.16.0 was 4 KB).
+jna = "5.18.1"
+zxingCore = "3.5.4"
+materialColorUtilities = "6.1.0"
+# Android SDK levels: compileSdk 37.0 for Jetpack Compose 1.13 / Material3 1.5; targetSdk stays 36.
+compileSdk = "37"
+compileSdkMinor = "0"
+targetSdk = "36"
+minSdk = "28"
+
+[libraries]
+androidx-benchmark-macro-junit4 = { module = "androidx.benchmark:benchmark-macro-junit4", version.ref = "benchmark" }
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
+androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
+androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "androidxComposeBom" }
+androidx-compose-runtime = { module = "androidx.compose.runtime:runtime" }
+androidx-compose-runtime-annotation = { module = "androidx.compose.runtime:runtime-annotation", version.ref = "androidxComposeRuntimeAnnotation" }
+androidx-compose-foundation = { module = "androidx.compose.foundation:foundation" }
+androidx-compose-ui = { module = "androidx.compose.ui:ui" }
+androidx-compose-material3 = { module = "androidx.compose.material3:material3" }
+androidx-compose-material3-adaptive-navigation-suite = { module = "androidx.compose.material3:material3-adaptive-navigation-suite" }
+androidx-compose-material3-adaptive = { module = "androidx.compose.material3.adaptive:adaptive", version.ref = "androidxMaterial3Adaptive" }
+androidx-compose-material3-adaptive-layout = { module = "androidx.compose.material3.adaptive:adaptive-layout", version.ref = "androidxMaterial3Adaptive" }
+androidx-compose-material3-adaptive-navigation = { module = "androidx.compose.material3.adaptive:adaptive-navigation", version.ref = "androidxMaterial3Adaptive" }
+androidx-compose-material3-adaptive-navigation3 = { module = "androidx.compose.material3.adaptive:adaptive-navigation3", version.ref = "androidxMaterial3Adaptive" }
+androidx-compose-ui-test = { module = "androidx.compose.ui:ui-test" }
+androidx-compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4" }
+androidx-compose-ui-test-junit4-accessibility = { module = "androidx.compose.ui:ui-test-junit4-accessibility" }
+androidx-compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest" }
+androidx-navigationevent-compose = { module = "androidx.navigationevent:navigationevent-compose", version.ref = "androidxNavigationevent" }
+androidx-navigation3-ui = { module = "androidx.navigation3:navigation3-ui", version.ref = "androidxNavigation3" }
+androidx-lifecycle-service = { module = "androidx.lifecycle:lifecycle-service", version.ref = "lifecycle" }
+androidx-lifecycle-process = { module = "androidx.lifecycle:lifecycle-process", version.ref = "lifecycle" }
+androidx-lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
+androidx-lifecycle-viewmodel = { module = "androidx.lifecycle:lifecycle-viewmodel", version.ref = "lifecycle" }
+androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
+androidx-lifecycle-viewmodel-savedstate = { module = "androidx.lifecycle:lifecycle-viewmodel-savedstate", version.ref = "lifecycle" }
+androidx-lifecycle-viewmodel-navigation3 = { module = "androidx.lifecycle:lifecycle-viewmodel-navigation3", version.ref = "lifecycle" }
+metrox-viewmodel-compose = { module = "dev.zacsweers.metro:metrox-viewmodel-compose", version.ref = "metro" }
+androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }
+androidx-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "androidxAppcompat" }
+androidx-core-splashscreen = { module = "androidx.core:core-splashscreen", version.ref = "androidxSplashscreen" }
+androidx-browser = { module = "androidx.browser:browser", version.ref = "androidxBrowser" }
+androidx-profileinstaller = { module = "androidx.profileinstaller:profileinstaller", version.ref = "androidxProfileinstaller" }
+androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "androidxWork" }
+androidx-work-testing = { module = "androidx.work:work-testing", version.ref = "androidxWork" }
+androidx-datastore-preferences-core = { module = "androidx.datastore:datastore-preferences-core", version.ref = "datastore" }
+junit = { module = "junit:junit", version.ref = "junit" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+roborazzi = { module = "io.github.takahirom.roborazzi:roborazzi", version.ref = "roborazzi" }
+roborazzi-compose = { module = "io.github.takahirom.roborazzi:roborazzi-compose", version.ref = "roborazzi" }
+roborazzi-junit-rule = { module = "io.github.takahirom.roborazzi:roborazzi-junit-rule", version.ref = "roborazzi" }
+androidx-test-uiautomator = { module = "androidx.test.uiautomator:uiautomator", version.ref = "androidxUiAutomator" }
+androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidxTestRunner" }
+androidx-test-ext-junit = { module = "androidx.test.ext:junit", version.ref = "androidxTestExtJunit" }
+androidx-test-core = { module = "androidx.test:core", version.ref = "androidxTestCore" }
+# rules ships GrantPermissionRule; versioned with test-core (same androidx.test release train).
+androidx-test-rules = { module = "androidx.test:rules", version.ref = "androidxTestCore" }
+okio = { module = "com.squareup.okio:okio", version.ref = "okio" }
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
+# Animated GIF decoder for inline chat images (Android-only).
+coil-gif = { module = "io.coil-kt.coil3:coil-gif", version.ref = "coil" }
+telephoto-zoomable-image-coil3 = { module = "me.saket.telephoto:zoomable-image-coil3", version.ref = "telephoto" }
+jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
+androidx-camera-core = { module = "androidx.camera:camera-core", version.ref = "camerax" }
+androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "camerax" }
+androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
+androidx-camera-compose = { module = "androidx.camera:camera-compose", version.ref = "camerax" }
+# MapLibre Android 13.7.1 — Vulkan-by-default release line on minSdk 28.
+maplibre-android-sdk = { module = "org.maplibre.gl:android-sdk", version.ref = "maplibre" }
+# Google Play Billing (W13). Included in play flavor only; sideload uses SideloadUnavailableBillingClient.
+billing-client = { module = "com.android.billingclient:billing-ktx", version.ref = "playBilling" }
+nordic-ble-client-android = { module = "no.nordicsemi.kotlin.ble:client-android", version.ref = "nordicBle" }
+nordic-ble-client-android-mock = { module = "no.nordicsemi.kotlin.ble:client-android-mock", version.ref = "nordicBle" }
+jna-jvm = { module = "net.java.dev.jna:jna", version.ref = "jna" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxingCore" }
+material-color-utilities = { module = "com.materialkolor:material-color-utilities", version.ref = "materialColorUtilities" }
+# Gradle plugin coordinates for build-logic convention plugins.
+gradle-android = { module = "com.android.tools.build:gradle", version.ref = "agp" }
+gradle-kotlin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
+gradle-compose-compiler = { module = "org.jetbrains.kotlin:compose-compiler-gradle-plugin", version.ref = "kotlin" }
+gradle-metro = { module = "dev.zacsweers.metro:gradle-plugin", version.ref = "metro" }
+gradle-ktlint = { module = "org.jlleitschuh.gradle:ktlint-gradle", version.ref = "ktlint" }
+gradle-detekt = { module = "dev.detekt:detekt-gradle-plugin", version.ref = "detekt" }
+detekt-api = { module = "dev.detekt:detekt-api", version.ref = "detekt" }
+detekt-test = { module = "dev.detekt:detekt-test", version.ref = "detekt" }
+
+[plugins]
+kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
+kotlinJvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlinSerialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+composeCompiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+androidApplication = { id = "com.android.application", version.ref = "agp" }
+androidLibrary = { id = "com.android.library", version.ref = "agp" }
+androidTest = { id = "com.android.test", version.ref = "agp" }
+androidKmpLibrary = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }
+androidxBaselineprofile = { id = "androidx.baselineprofile", version.ref = "benchmark" }
+ktlint = { id = "org.jlleitschuh.gradle.ktlint", version.ref = "ktlint" }
+detekt = { id = "dev.detekt", version.ref = "detekt" }
+metro = { id = "dev.zacsweers.metro", version.ref = "metro" }
+roborazzi = { id = "io.github.takahirom.roborazzi", version.ref = "roborazzi" }

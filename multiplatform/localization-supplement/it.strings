@@ -1,0 +1,193 @@
+// Android/Compose-only string supplement. Merged after the iOS .strings families by
+// multiplatform-scripts/strings-to-compose.py. Keys are FINAL Compose resource names (no family
+// derivation). These are strings the iOS app no longer ships but the Kotlin UI still needs.
+
+"android_chats_channel_info_title" = "Info del canale";
+"android_chats_error_delete_conversation_failed" = "Impossibile eliminare la conversazione.";
+"android_chats_error_delete_message_failed" = "Impossibile eliminare il messaggio.";
+"android_chats_error_delete_timed_out" = "La radio non ha risposto. Riprova.";
+"android_chats_error_load_messages_failed" = "Impossibile caricare i messaggi";
+"android_chats_new_chat_contact_type_room" = "Stanza";
+"android_chats_thread_back_accessibility" = "Indietro";
+"android_chats_timestamp_yesterday" = "Ieri";
+"android_localizable_common_close" = "Chiudi";
+// Opening an external link failed; the release remains pending.
+// TODO(translate)
+"android_whats_new_open_link_failed" = "Couldn't open this link.";
+"android_remotenodes_remote_nodes_history_days_ago" = "%dg fa";
+"android_remotenodes_remote_nodes_settings_password_changed_success" = "Password cambiata correttamente";
+"android_remotenodes_remote_nodes_settings_regions_allow_flood" = "Consenti traffico flood";
+"android_remotenodes_remote_nodes_settings_regions_save_success" = "Regioni salvate sul dispositivo";
+"android_settings_advanced_settings_footer" = "Regolazione radio, telemetria, impostazioni contatti e gestione del dispositivo";
+"android_settings_blocking_channel_senders_unblock" = "Sblocca";
+"android_settings_demo_mode_screenshot" = "Modalità screenshot";
+"android_settings_device_selection_accessibility_select_action" = "Connetti";
+"android_settings_device_selection_select_to_reconnect" = "Seleziona un dispositivo per riconnetterti";
+"android_settings_nodes_auto_add_types_header" = "Tipi di aggiunta automatica";
+"android_settings_notifications_footer" = "Avvisi di messaggi, scoperte di contatti e avvisi di batteria scarica.";
+"android_settings_offline_maps_delete" = "Elimina";
+"android_settings_offline_maps_approximate_saved_size" = "Dimensione approssimativa della mappa salvata: ~%@";
+"android_settings_regenerate_identity_generate_another" = "Generane un'altra";
+"android_settings_regenerate_identity_prefix_error_invalid_length" = "Il prefisso deve avere da 1 a 4 caratteri esadecimali";
+"android_settings_wifi_edit_port_placeholder" = "Porta";
+"android_settings_support_tip_1" = "Caffè";
+"android_settings_support_tip_2" = "Pranzo";
+"android_settings_support_tip_3" = "Cena";
+"android_settings_support_tip_4" = "Mancia generosa";
+"android_settings_support_tip_5" = "Mancia enorme";
+"android_settings_support_tip_6" = "Mancia epica";
+"android_tools_cli_clear" = "Cancella";
+// Solo Android: scheda del permesso Bluetooth di benvenuto, azioni sui salti dell'editor di percorso e
+// sottotitoli degli hub Impostazioni/Strumenti. Nessun equivalente iOS: iOS usa AccessorySetupKit.
+"android_onboarding_permissions_bluetooth_title" = "Bluetooth";
+"android_onboarding_permissions_bluetooth_description" = "Necessario per trovare e connettere la tua radio MeshCore via Bluetooth.";
+"android_onboarding_permissions_title" = "Alcune autorizzazioni";
+"android_onboarding_permissions_subtitle" = "Il Bluetooth è necessario per connettersi. Notifiche e posizione sono facoltative. Puoi cambiare idea in Impostazioni in qualsiasi momento.";
+"android_ble_scan_allow" = "Consenti";
+"android_ble_location_services_off_title" = "Servizi di localizzazione disattivati";
+"android_ble_location_services_off_message" = "Android richiede l'attivazione dei servizi di localizzazione di sistema per cercare le radio Bluetooth nelle vicinanze su questa versione del sistema operativo.";
+"android_radio_tile_label" = "Radio MeshCore";
+"android_boot_reconnect_body" = "Tocca per riconnettere la tua radio MeshCore.";
+"android_path_edit_move_hop_up" = "Sposta salto su";
+"android_path_edit_move_hop_down" = "Sposta salto giù";
+"android_path_edit_remove_hop" = "Rimuovi salto";
+"android_overflow_menu" = "More options";
+"android_block_sender_no_matches" = "No matching contacts";
+"android_settings_hub_device_info_subtitle" = "Nome, firmware e chiave pubblica";
+"android_settings_hub_location_subtitle" = "Condividi e aggiorna la posizione del dispositivo";
+"android_settings_hub_maps_subtitle" = "Aspetto della mappa base e mappe offline";
+"android_settings_hub_radio_subtitle" = "Preimpostazione regione e parametri radio";
+"android_settings_hub_connection_subtitle" = "Dettagli di connessione Bluetooth e Wi-Fi";
+"android_settings_hub_advanced_subtitle" = "Regolazione, telemetria e gestione dei nodi";
+"android_settings_hub_notifications_subtitle" = "Avvisi di messaggi e scoperte";
+"android_settings_hub_offline_maps_subtitle" = "Scarica regioni della mappa per l'uso offline";
+"android_settings_hub_danger_subtitle" = "Scollega o ripristina le impostazioni di fabbrica di questa radio";
+"android_settings_hub_diagnostics_subtitle" = "Esporta e cancella i log di debug";
+"android_settings_hub_trusted_contacts_subtitle" = "Contatti autorizzati alle azioni privilegiate";
+"android_settings_hub_chats_subtitle" = "Visualizzazione messaggi, anteprime e dettagli del percorso";
+// Didascalia della scheda tema predefinito quando la piattaforma deriva i colori Material You dallo sfondo.
+"android_appearance_default_uses_wallpaper" = "Usa i colori dello sfondo";
+"android_settings_hub_backup_subtitle" = "Esporta o ripristina i dati dell'app";
+"android_settings_hub_support_subtitle" = "Mance e supporto allo sviluppo";
+"android_settings_hub_requires_radio" = "Connetti una radio per modificare questa impostazione";
+
+// Compact relative-age row labels (Nodes, Chats, Discover, contact detail). No iOS counterpart:
+// iOS renders these through the system RelativeDateTimeFormatter.
+// Pending translation: the five android_relative_age_* values below are the untranslated English
+// abbreviations, kept only so every locale declares the same key set.
+"android_relative_age_minutes" = "%dm";
+"android_relative_age_hours" = "%dh";
+"android_relative_age_days" = "%dd";
+"android_relative_age_seconds" = "%ds";
+"android_tools_hub_trace_path_subtitle" = "Misura la qualità del percorso verso un contatto";
+"android_tools_hub_line_of_sight_subtitle" = "Stima la copertura RF tra due punti";
+"android_tools_hub_rx_log_subtitle" = "Visualizza i pacchetti RF man mano che arrivano";
+"android_tools_hub_live_map_subtitle" = "Segui il traffico mesh in tempo reale su una mappa";
+"android_tools_hub_noise_floor_subtitle" = "Leggi il rumore ambientale del canale";
+"android_tools_hub_node_discovery_subtitle" = "Trova i nodi mesh nelle vicinanze";
+"android_tools_hub_cli_subtitle" = "Invia comandi di gestione remota";
+"android_tools_hub_requires_radio" = "Connetti una radio mesh per usare questo strumento";
+
+// Node-config import: the picked file failed to decode. No iOS counterpart: iOS shows the
+// Foundation decoding error, which the system already localizes.
+"android_settings_config_import_error_invalid_file" = "Questo file non è una configurazione MeshCore valida.";
+"android_tools_intent_advert_confirm" = "Inviare un annuncio %s?";
+
+// Fresh-pair PIN copy: iOS names AccessorySetupKit confirmation; Android forgets the saved row and reopens the picker.
+"android_onboarding_device_scan_error_pin_rejected" = "Il PIN non è stato accettato. Controlla il PIN mostrato sul dispositivo, poi riprova. Tocca Rimuovi e riprova per dimenticare questa associazione, poi inserisci il PIN mostrato sulla radio.";
+// Auth copy when Companion Device Manager cannot drop the OS Bluetooth bond (API < 36). iOS Mac authenticationFailedMac analog.
+"android_onboarding_device_scan_error_authentication_failed_settings" = "L'associazione salvata con questa radio non funziona più. Nelle impostazioni Bluetooth, dimentica questa radio, poi tocca Rimuovi e riprova.";
+// Unrestricted battery: iOS bluetooth-central has no analog; Android needs an exemption so Doze cannot kill the connection service.
+"android_settings_connection_unrestricted_battery_title" = "Batteria senza restrizioni";
+"android_settings_connection_unrestricted_battery_footer" = "Consente alla radio di restare connessa quando Android interromperebbe il lavoro in background.";
+"android_settings_connection_unrestricted_battery_accessibility_hint" = "Apri le impostazioni di ottimizzazione della batteria";
+
+// Millisecond duration shown on ping and Trace Path (iOS hardcodes the unit).
+"android_duration_ms" = "%d ms";
+
+// Empty preference values (Wi‑Fi host/port, node settings). Missing telemetry still uses an em dash.
+"android_value_not_set" = "Non impostato";
+
+// Unsupported date/time outside the platform calendar range; the imported date is unchanged.
+// TODO(translate)
+"android_timestamp_unavailable" = "Unavailable";
+
+// Abbreviated length units (iOS Measurement .abbreviated). Latin locales keep SI tokens.
+"android_unit_kilometer" = "km";
+"android_unit_meter" = "m";
+"android_unit_mile" = "mi";
+"android_unit_foot" = "ft";
+// Foreground-service and launcher-shortcut host strings. No iOS counterpart (Live Activity / ASK).
+"android_shortcut_open_chats_long" = "Apri chat";
+"android_notification_packet_rate" = "%d/min";
+"android_notification_channel_discovery" = "Scoperte";
+"android_notification_channel_connection_status" = "Stato della connessione";
+"android_notification_channel_connection_alerts" = "Avvisi di connessione";
+"android_notification_action_speak_status" = "Leggi stato";
+
+// TalkBack custom action on reaction badges. iOS uses the badge hint; Android needs an explicit action name.
+"android_chats_reactions_view_details" = "Vedi dettagli reazioni";
+// Search field placeholder. iOS uses the system Search prompt; Compose TextField needs a resource.
+"android_localizable_common_search" = "Cerca";
+// PIN rejection when Companion Device Manager cannot drop the OS bond (API < 36). iOS pinRejectedMac analog, Bluetooth settings not System Settings.
+"android_onboarding_device_scan_error_pin_rejected_settings" = "Il PIN non è stato accettato. Controlla il PIN mostrato sul dispositivo, poi riprova. Potresti dover prima dimenticare l'associazione non riuscita nelle impostazioni Bluetooth.";
+// Factory-reset pairing leftover. iOS names iOS/Settings; Android names Bluetooth settings.
+"android_onboarding_troubleshooting_factory_reset_explanation" = "Se hai ripristinato il dispositivo MeshCore alle impostazioni di fabbrica, il sistema potrebbe avere ancora la vecchia associazione memorizzata. Cancellarla nelle impostazioni Bluetooth permette al dispositivo di riapparire.";
+// Troubleshooting Bluetooth section title. iOS System Settings; Android Bluetooth.
+"android_onboarding_troubleshooting_system_settings_header" = "Bluetooth";
+// Troubleshooting manage-devices line. iOS accessories; Android paired Bluetooth devices.
+"android_onboarding_troubleshooting_system_settings_manage_accessories" = "Puoi anche gestire i dispositivi Bluetooth associati in:";
+// Path to Bluetooth settings. iOS Privacy & Security → Accessories; Android Connected devices → Bluetooth.
+"android_onboarding_troubleshooting_system_settings_path" = "Impostazioni → Dispositivi connessi → Bluetooth";
+// CDM leftover pairing. iOS names iPhone; Android names this phone.
+"android_settings_device_selection_setup_message" = "This device is paired with this phone. You'll need to forget it before adding it to MeshCore One.";
+// CDM leftover pairing, plural.
+"android_settings_device_selection_setup_message_plural" = "These devices are paired with this phone. You'll need to forget them before adding a radio to MeshCore One.";
+// TalkBack for a leftover CDM association row.
+"android_settings_device_selection_accessibility_setup_label" = "%1$s, paired with this phone";
+// Language row TalkBack. iOS names iOS Settings.
+"android_settings_language_app_language_accessibility_hint" = "Apre Impostazioni";
+// Translate-into footer. iOS names Translate / iOS Settings.
+"android_settings_language_default_translation_app_footer" = "Usa Traduci o un’altra app che hai scelto in Impostazioni.";
+
+// Permesso fotocamera QR. iOS indica Impostazioni; Android indica Fotocamera nelle impostazioni di sistema.
+"android_scan_camera_permission_message" = "Consenti Fotocamera nelle impostazioni di sistema per scansionare i codici QR.";
+
+// Conversation search empty. iOS per-filter empty is wrong while searching.
+"android_chats_search_no_results_title" = "No Results";
+"android_chats_search_no_results_description" = "No conversations match '%s'";
+// LoS caption without iOS middot; chart uses a Slider instead of a drag-hint overlay.
+"android_tools_line_of_sight_repeater_position" = "Repeater position";
+
+// Kotlin still reads these names. The iOS catalog no longer emits them.
+"android_settings_device_connected" = "Connesso";
+"android_settings_device_info_connection_header" = "Connessione";
+"android_settings_device_info_connection_status" = "Stato";
+"android_settings_wifi_footer" = "Indirizzo di rete locale del tuo dispositivo";
+"android_settings_wifi_header" = "Wi‑Fi";
+"android_whatsnew_whats_new_failed_sends_description" = "L’elenco Chat segnala una conversazione quando l’invio di un messaggio non riesce.";
+"android_whatsnew_whats_new_failed_sends_title" = "Invii non riusciti in Chat";
+"android_whatsnew_whats_new_message_translation_description" = "Traduci i messaggi in arrivo nella lingua del dispositivo usando l'app di traduzione del dispositivo.";
+"android_whatsnew_whats_new_message_translation_title" = "Traduzione dei messaggi in arrivo";
+"android_whatsnew_whats_new_sender_avatars_description" = "I messaggi in arrivo nei canali e nelle stanze mostrano l’avatar del mittente.";
+"android_whatsnew_whats_new_sender_avatars_title" = "Avatar in canali e stanze";
+
+// License credit for the bundled MECP phrase packs. The name and the CC BY URL stay as published.
+"android_about_mecp_credit" = "MECP language packs, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/";
+"android_about_uniffi_credit" = "UniFFI, MPL-2.0, https://mozilla.org/MPL/2.0/";
+
+// Watchlist refresh phases and partial warnings.
+"android_qr_torch_turn_on" = "Accendi torcia";
+"android_qr_torch_turn_off" = "Spegni torcia";
+"android_settings_backup_unencrypted_note" = "I file di backup non sono crittografati e includono le chiavi dei canali. Conservali in modo sicuro.";
+"android_share_text_picker_title" = "Condividi nella chat";
+"android_share_text_picker_search_placeholder" = "Cerca chat o canali";
+"android_share_text_picker_empty" = "Nessuna chat o canale disponibile";
+"android_chat_action_sender_trust_info" = "Info sulla verifica del mittente";
+"android_chat_action_region_help" = "Guida alla regione di diffusione";
+"android_chats_message_action_expanded" = "Espanso";
+"android_chats_message_action_collapsed" = "Compresso";
+"android_connection_status_wifi_accessibility_label" = "Stato connessione Wi-Fi";
+"android_connection_status_accessibility_label" = "Stato connessione radio";
+"android_settings_danger_zone_alert_reset_message" = "Questo cancellerà tutti i dati del dispositivo, inclusi contatti, messaggi e impostazioni.";
+"android_settings_danger_zone_alert_reset_message_ble_settings" = "Questo cancellerà tutti i dati del dispositivo, inclusi contatti, messaggi e impostazioni. Se questa radio è associata nelle impostazioni Bluetooth di Android, dimenticala lì prima di associarla di nuovo.";

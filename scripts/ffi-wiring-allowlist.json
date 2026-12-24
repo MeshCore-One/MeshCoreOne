@@ -1,0 +1,18 @@
+{
+  "unwired_commands": {},
+  "unwired_events": {
+    "PushEvent.AdvertContactSyncCompleted": "Folded into dirty_scopes_bits by mc1-ffi EventDispatcher; not forwarded to Kotlin observers",
+    "PushEvent.ContactsChanged": "Folded into dirty_scopes_bits by mc1-ffi EventDispatcher; not forwarded to Kotlin observers",
+    "PushEvent.DirtyScopes": "Folded into dirty_scopes_bits by mc1-ffi EventDispatcher; not forwarded to Kotlin observers",
+    "TransportDirective.PrepareForBackground": "Apple host-requested background-prep directive; Android invokes prepareForBackground() from ProcessLifecycleOwner ON_STOP"
+  },
+  "unwired_mutations": {},
+  "unwired_methods": {
+    "FfiCancelToken.is_cancelled": "Cancellation token inspection helper for Apple/contract tests; Android tracks job cancellation via coroutines",
+    "Mc1Runtime.cancel_background_work": "Apple lifecycle background-expiry helper; Android cancels per-job FfiCancelToken",
+    "Mc1Runtime.handle_device_locked": "Apple iOS protected-data-unavailable secret purge helper; Android credential-encrypted storage remains unlocked after boot",
+    "Mc1Runtime.notify_protected_data_available": "Apple iOS protected-data-available unlock helper; Android credential-encrypted storage remains unlocked after boot",
+    "Mc1Runtime.remove_bluetooth_method": "Apple Companion/BLE cleanup helper exposed for iOS cutover",
+    "top_level.sweep_orphan_staging_files": "Invoked automatically during Mc1Runtime.open(); exposed as standalone helper for Apple/contract tests"
+  }
+}

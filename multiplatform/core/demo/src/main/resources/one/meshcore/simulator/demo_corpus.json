@@ -1,0 +1,131 @@
+{
+  "contacts": [
+    {"id":"00000000-0000-0000-0000-000000000010","seed":10,"name":"Alice Chen","type":"CHAT","outPathHex":"1020","lastAdvertAge":300,"lat":37.7849,"lon":-122.4094,"lastMessageAge":1800,"unreadCount":3},
+    {"id":"00000000-0000-0000-0000-000000000020","seed":20,"name":"Bob Martinez","type":"CHAT","outPathHex":"20","lastAdvertAge":60,"lat":37.7649,"lon":-122.4294,"lastMessageAge":900},
+    {"id":"00000000-0000-0000-0000-000000000030","seed":30,"name":"Charlie Node","type":"REPEATER","outPathHex":"","lastAdvertAge":120,"lat":37.7549,"lon":-122.4394},
+    {"id":"00000000-0000-0000-0000-000000000040","seed":40,"name":"Diana's Room","type":"ROOM","outPathHex":"102040","lastAdvertAge":600,"lat":37.7449,"lon":-122.4494},
+    {"id":"00000000-0000-0000-0000-000000000050","seed":50,"name":"Eve Thompson","type":"CHAT","outPathHex":"10203050","lastAdvertAge":1800,"lat":37.7349,"lon":-122.4594,"isBlocked":true},
+    {"id":"00000000-0000-0000-0000-000000000060","seed":60,"name":"Frank Wilson","type":"CHAT","outPathHex":"1060","lastAdvertAge":3600,"lat":37.7249,"lon":-122.4694,"nickname":"Dad","lastMessageAge":1800},
+    {"id":"00000000-0000-0000-0000-000000000070","seed":70,"name":"Ghost Node","type":"REPEATER","outPathHex":"1020304070","lastAdvertAge":86400,"lat":0.0,"lon":0.0,"lastModifiedAge":86400},
+    {"id":"00000000-0000-0000-0000-000000000080","seed":80,"name":"Hannah Lee","type":"CHAT","outPathHex":"80","lastAdvertAge":30,"lat":37.7149,"lon":-122.4794,"isFavorite":true,"lastMessageAge":600}
+  ],
+  "channels": [
+    {"id":"000000C0-0000-0000-0000-000000000000","index":0,"name":"Public","secretSeed":160,"unreadCount":2,"lastMessageAge":600},
+    {"id":"000000C0-0000-0000-0000-000000000001","index":1,"name":"Bay Area","secretSeed":176,"unreadCount":1,"unreadMentionCount":1,"isPinned":true,"lastMessageAge":3600},
+    {"id":"000000C0-0000-0000-0000-000000000002","index":2,"name":"Trail Crew","secretSeed":192,"unreadCount":0,"notificationLevel":"MUTED","lastMessageAge":7200},
+    {"id":"000000C0-0000-0000-0000-000000000003","index":3,"name":"Mesh HQ","secretSeed":208,"unreadCount":60,"lastMessageAge":90},
+    {"id":"000000C0-0000-0000-0000-000000000004","index":4,"name":"#emergency","hashName":"#emergency","unreadCount":2,"lastMessageAge":10}
+  ],
+  "messages": [
+    {"id":"10000000-0000-0000-0000-000000000001","ageSeconds":90000,"text":"Hey Alice, are you free this weekend?","direction":"OUTGOING","status":"DELIVERED","contactId":"00000000-0000-0000-0000-000000000010","ackCode":12345,"pathHashMode":1,"hopCount":2,"rtt":2500,"heardRepeats":1},
+    {"id":"10000000-0000-0000-0000-000000000002","ageSeconds":86400,"text":"Yeah! Want to go hiking? \uD83E\uDEB6","direction":"INCOMING","contactId":"00000000-0000-0000-0000-000000000010","pathHashMode":2,"hopCount":2,"snr":8.5,"pathNodesHex":"10A320B7","senderKeySeed":10},
+    {"id":"10000000-0000-0000-0000-000000000003","ageSeconds":82000,"text":"Perfect! I know a great trail.","direction":"OUTGOING","status":"SENT","contactId":"00000000-0000-0000-0000-000000000010","ackCode":12346,"pathHashMode":1,"hopCount":2,"replyToId":"10000000-0000-0000-0000-000000000002"},
+    {"id":"10000000-0000-0000-0000-000000000009","ageSeconds":78000,"text":"see you at 9am","direction":"OUTGOING","status":"DELIVERED","contactId":"00000000-0000-0000-0000-000000000010","textType":"SIGNED_PLAIN","ackCode":12347,"pathHashMode":1,"hopCount":2},
+    {"id":"10000000-0000-0000-0000-00000000000C","ageSeconds":7200,"text":"Sorry, my clock was way off \uD83D\uDE05","direction":"INCOMING","contactId":"00000000-0000-0000-0000-000000000010","pathHashMode":1,"hopCount":2,"snr":6.5,"pathNodesHex":"1020","senderKeySeed":10,"isRead":false,"timestampCorrected":true,"senderTimestampAge":14400},
+    {"id":"10000000-0000-0000-0000-00000000000A","ageSeconds":5400,"text":"Trail details here: https://meshcoreone.com/trails/skyline","direction":"INCOMING","contactId":"00000000-0000-0000-0000-000000000010","pathHashMode":1,"hopCount":2,"snr":7.9,"pathNodesHex":"1020","senderKeySeed":10,"isRead":false},
+    {"id":"10000000-0000-0000-0000-00000000000B","ageSeconds":3600,"text":"Made it to the summit! https://meshcoreone.com/summit.jpg","direction":"INCOMING","contactId":"00000000-0000-0000-0000-000000000010","pathHashMode":2,"hopCount":2,"snr":8.2,"pathNodesHex":"10A320B7","senderKeySeed":10,"isRead":false},
+    {"id":"10000000-0000-0000-0000-0000000000FF","ageSeconds":600,"text":"Relayed all the way across the mesh to reach you","direction":"INCOMING","contactId":"00000000-0000-0000-0000-000000000010","pathHashMode":3,"hopCount":25,"snr":3.2,"longRelay":true,"senderKeySeed":10,"isRead":false},
+
+    {"id":"20000000-0000-0000-0000-000000000001","ageSeconds":172800,"text":"Bob, can you check the weather?","direction":"OUTGOING","status":"DELIVERED","contactId":"00000000-0000-0000-0000-000000000020","ackCode":23456,"pathHashMode":1,"hopCount":1,"rtt":850},
+    {"id":"20000000-0000-0000-0000-000000000002","ageSeconds":7200,"text":"This message failed to send","direction":"OUTGOING","status":"FAILED","contactId":"00000000-0000-0000-0000-000000000020","ackCode":23457,"pathHashMode":1,"hopCount":1,"retryAttempt":3},
+    {"id":"20000000-0000-0000-0000-000000000003","ageSeconds":3600,"text":"Retrying this one...","direction":"OUTGOING","status":"RETRYING","contactId":"00000000-0000-0000-0000-000000000020","ackCode":23458,"pathHashMode":1,"hopCount":1,"retryAttempt":1},
+    {"id":"20000000-0000-0000-0000-000000000004","ageSeconds":900,"text":"Are you there?","direction":"OUTGOING","status":"PENDING","contactId":"00000000-0000-0000-0000-000000000020","ackCode":23459,"pathHashMode":1,"hopCount":1},
+    {"id":"20000000-0000-0000-0000-000000000005","ageSeconds":720,"text":"Testing connection...","direction":"OUTGOING","status":"SENDING","contactId":"00000000-0000-0000-0000-000000000020","ackCode":23460,"pathHashMode":1,"hopCount":1},
+    {"id":"20000000-0000-0000-0000-000000000006","ageSeconds":600,"text":"Yeah, I'm here!","direction":"INCOMING","contactId":"00000000-0000-0000-0000-000000000020","pathHashMode":1,"hopCount":1,"snr":12.3,"pathNodesHex":"20","senderKeySeed":20},
+
+    {"id":"60000000-0000-0000-0000-000000000001","ageSeconds":259200,"text":"Hey kiddo, how are you?","direction":"INCOMING","contactId":"00000000-0000-0000-0000-000000000060","pathHashMode":2,"hopCount":2,"snr":2.1,"pathNodesHex":"104F609C","senderKeySeed":60},
+    {"id":"60000000-0000-0000-0000-000000000002","ageSeconds":255600,"text":"Doing great Dad! How about you?","direction":"OUTGOING","status":"DELIVERED","contactId":"00000000-0000-0000-0000-000000000060","ackCode":34567,"pathHashMode":1,"hopCount":2,"rtt":3200,"heardRepeats":3},
+    {"id":"60000000-0000-0000-0000-000000000003","ageSeconds":10800,"text":"Good! Talk soon.","direction":"INCOMING","contactId":"00000000-0000-0000-0000-000000000060","pathHashMode":2,"hopCount":2,"snr":0.8,"pathNodesHex":"104F609C","senderKeySeed":60},
+    {"id":"60000000-0000-0000-0000-000000000004","ageSeconds":3600,"text":"Storm warning for the ridge tonight \u26C8\uFE0F","direction":"INCOMING","contactId":"00000000-0000-0000-0000-000000000060","pathHashMode":1,"hopCount":3,"snr":3.2,"pathNodesHex":"104460","senderKeySeed":60,"routeType":"TC_FLOOD","regionScope":"US915","regionScopeMatches":["US915"]},
+    {"id":"60000000-0000-0000-0000-000000000005","ageSeconds":1800,"text":"Same storm, heard under two regions","direction":"INCOMING","contactId":"00000000-0000-0000-0000-000000000060","pathHashMode":1,"hopCount":3,"snr":3.0,"pathNodesHex":"104460","senderKeySeed":60,"routeType":"TC_FLOOD","regionScopeMatches":["de-by","de-hh"]},
+
+    {"id":"80000000-0000-0000-0000-000000000001","ageSeconds":1200,"text":"Hi! This is Hannah from the trail club \uD83D\uDC4B","direction":"INCOMING","contactId":"00000000-0000-0000-0000-000000000080","pathHashMode":1,"hopCount":1,"snr":9.0,"pathNodesHex":"80","senderKeySeed":80},
+    {"id":"80000000-0000-0000-0000-000000000002","ageSeconds":900,"text":"Hey Hannah! Welcome aboard.","direction":"OUTGOING","status":"DELIVERED","contactId":"00000000-0000-0000-0000-000000000080","ackCode":45678,"pathHashMode":1,"hopCount":1},
+    {"id":"80000000-0000-0000-0000-000000000003","ageSeconds":600,"text":"Meet me at the trailhead: 37.8651, -119.5383","direction":"INCOMING","contactId":"00000000-0000-0000-0000-000000000080","pathHashMode":1,"hopCount":1,"snr":8.7,"pathNodesHex":"80","senderKeySeed":80},
+
+    {"id":"C0000000-0000-0000-0000-000000000001","ageSeconds":9000,"text":"Anyone monitoring the north repeater today?","direction":"INCOMING","channelIndex":0,"pathHashMode":1,"hopCount":2,"snr":7.4,"senderNodeName":"Alice Chen"},
+    {"id":"C0000000-0000-0000-0000-000000000002","ageSeconds":8940,"text":"Signal's been solid on my end all morning.","direction":"INCOMING","channelIndex":0,"pathHashMode":1,"hopCount":2,"snr":7.6,"senderNodeName":"Alice Chen"},
+    {"id":"C0000000-0000-0000-0000-000000000003","ageSeconds":6000,"text":"Same here, clear copy from the south ridge.","direction":"INCOMING","channelIndex":0,"pathHashMode":1,"hopCount":2,"snr":6.9,"senderNodeName":"Bob Martinez"},
+    {"id":"C0000000-0000-0000-0000-000000000004","ageSeconds":1200,"text":"Good to hear. I'll run a trace this afternoon.","direction":"OUTGOING","status":"SENT","channelIndex":0,"ackCode":50001,"pathHashMode":1,"hopCount":2},
+    {"id":"C0000000-0000-0000-0000-000000000005","ageSeconds":600,"text":"Flood from a region that matches two names on this radio","direction":"INCOMING","channelIndex":0,"pathHashMode":1,"hopCount":2,"snr":6.2,"pathNodesHex":"1020","senderNodeName":"Alice Chen","routeType":"TC_FLOOD","regionScopeMatches":["de-by","de-hh"]},
+
+    {"id":"C1000000-0000-0000-0000-000000000001","ageSeconds":7200,"text":"Welcome to all the new members this week!","direction":"INCOMING","channelIndex":1,"pathHashMode":1,"hopCount":1,"snr":9.1,"senderNodeName":"Carol Diaz"},
+    {"id":"C1000000-0000-0000-0000-000000000002","ageSeconds":5400,"text":"We just passed 50 active nodes in the area \uD83C\uDF89","direction":"INCOMING","channelIndex":1,"pathHashMode":1,"hopCount":1,"snr":9.0,"senderNodeName":"Carol Diaz"},
+    {"id":"C1000000-0000-0000-0000-000000000003","ageSeconds":3600,"text":"@[Sim] can you cover the cleanup this Saturday?","direction":"INCOMING","channelIndex":1,"pathHashMode":1,"hopCount":1,"snr":8.8,"senderNodeName":"Carol Diaz","isRead":false,"containsSelfMention":true},
+
+    {"id":"C2000000-0000-0000-0000-000000000001","ageSeconds":9600,"text":"Bridge repair is done. Trail's open again.","direction":"INCOMING","channelIndex":2,"pathHashMode":1,"hopCount":2,"snr":5.2,"senderNodeName":"Frank Wilson"},
+    {"id":"C2000000-0000-0000-0000-000000000002","ageSeconds":7200,"text":"Nice work everyone.","direction":"OUTGOING","status":"SENT","channelIndex":2,"ackCode":50002,"pathHashMode":1,"hopCount":2},
+
+    {"id":"C4000000-0000-0000-0000-000000000001","ageSeconds":800,"text":"MECP/0/M01 M02 T04 3pax 37.7849,-122.4094 @1430 @en","direction":"INCOMING","channelIndex":4,"pathHashMode":1,"hopCount":1,"snr":8.4,"senderNodeName":"Alice Chen"},
+    {"id":"C4000000-0000-0000-0000-000000000002","ageSeconds":500,"text":"MECP/1/R03 15","direction":"INCOMING","channelIndex":4,"pathHashMode":1,"hopCount":1,"snr":7.1,"senderNodeName":"Bob Martinez"},
+    {"id":"C4000000-0000-0000-0000-000000000003","ageSeconds":300,"text":"MECP/5/M01","direction":"INCOMING","channelIndex":4,"pathHashMode":1,"hopCount":1,"snr":6.4,"senderNodeName":"Hannah Lee"},
+    {"id":"C4000000-0000-0000-0000-000000000004","ageSeconds":120,"text":"MECP/1/R02","direction":"OUTGOING","status":"SENT","channelIndex":4,"ackCode":50004,"pathHashMode":1,"hopCount":1},
+    {"id":"C4000000-0000-0000-0000-000000000005","ageSeconds":40,"text":"MECP/3/H07 4pax","direction":"INCOMING","channelIndex":4,"pathHashMode":1,"hopCount":1,"snr":5.8,"senderNodeName":"Frank Wilson","isRead":false},
+    {"id":"C4000000-0000-0000-0000-000000000006","ageSeconds":10,"text":"MECP/2/P03 S01 2pax","direction":"INCOMING","channelIndex":4,"pathHashMode":1,"hopCount":1,"snr":9.2,"senderNodeName":"Carol Diaz","isRead":false}
+  ],
+  "meshHQSessions": {
+    "senders": ["Alice Chen","Bob Martinez","Carol Diaz","Frank Wilson","Hannah Lee"],
+    "lines": [
+      "Morning net check \u2014 who's on frequency?",
+      "Copy, strong signal from the east ridge.",
+      "Repeater 3 is back online after the firmware push.",
+      "Battery bank held through the night, 82% remaining.",
+      "Anyone have eyes on the weather coming over the pass?",
+      "Rain expected this afternoon, plan accordingly.",
+      "Trace route to the summit node looks clean, 3 hops.",
+      "Lost the link to node 7 for a bit, back now.",
+      "New antenna mount is up, gaining about 4 dB.",
+      "Field team checking in from the trailhead.",
+      "Packet loss down to under 2% since the reroute.",
+      "Reminder: monthly maintenance window is Sunday.",
+      "Great turnout on the group trace test today."
+    ]
+  },
+  "linkPreviews": [
+    {"messageId":"10000000-0000-0000-0000-00000000000A","url":"https://meshcoreone.com/trails/skyline","title":"Skyline Ridge Trail Guide"}
+  ],
+  "reactedMessages": [
+    {"messageId":"10000000-0000-0000-0000-000000000002","summary":"\uD83D\uDC4D:2,\u2764\uFE0F:1"},
+    {"messageId":"C1000000-0000-0000-0000-000000000002","summary":"\uD83C\uDF89:2"},
+    {"messageId":"C1000000-0000-0000-0000-000000000003","summary":"\uD83D\uDC4D:1"}
+  ],
+  "reactions": [
+    {"id":"A0000000-0000-0000-0000-000000000001","messageId":"10000000-0000-0000-0000-000000000002","emoji":"\uD83D\uDC4D","sender":"You","contactId":"00000000-0000-0000-0000-000000000010"},
+    {"id":"A0000000-0000-0000-0000-000000000002","messageId":"10000000-0000-0000-0000-000000000002","emoji":"\uD83D\uDC4D","sender":"Bob Martinez","contactId":"00000000-0000-0000-0000-000000000010"},
+    {"id":"A0000000-0000-0000-0000-000000000003","messageId":"10000000-0000-0000-0000-000000000002","emoji":"\u2764\uFE0F","sender":"Alice Chen","contactId":"00000000-0000-0000-0000-000000000010"},
+    {"id":"A1000000-0000-0000-0000-000000000001","messageId":"C1000000-0000-0000-0000-000000000002","emoji":"\uD83C\uDF89","sender":"Alice Chen","channelIndex":1},
+    {"id":"A1000000-0000-0000-0000-000000000002","messageId":"C1000000-0000-0000-0000-000000000002","emoji":"\uD83C\uDF89","sender":"Bob Martinez","channelIndex":1},
+    {"id":"A1000000-0000-0000-0000-000000000003","messageId":"C1000000-0000-0000-0000-000000000003","emoji":"\uD83D\uDC4D","sender":"Sim","channelIndex":1}
+  ],
+  "messageRepeats": [
+    {"id":"B0000000-0000-0000-0000-000000000001","messageId":"60000000-0000-0000-0000-000000000002","ageSeconds":255590,"pathHex":"31","pathHashMode":1,"hopCount":1,"snr":6.5,"rssi":-92},
+    {"id":"B0000000-0000-0000-0000-000000000002","messageId":"60000000-0000-0000-0000-000000000002","ageSeconds":255585,"pathHex":"8F2C","pathHashMode":2,"hopCount":1,"snr":4.2,"rssi":-101},
+    {"id":"B0000000-0000-0000-0000-000000000003","messageId":"60000000-0000-0000-0000-000000000002","ageSeconds":255580,"pathHex":"4471","pathHashMode":1,"hopCount":2,"snr":1.9,"rssi":-108}
+  ],
+  "rxLogEntries": [
+    {"id":"A0000000-0000-0000-0000-000000000001","offsetSeconds":-3600,"payloadHex":"01AABB","regionScope":"US915"},
+    {"id":"A0000000-0000-0000-0000-000000000002","offsetSeconds":-1800,"payloadHex":"02CCDD"}
+  ],
+  "locationTrack": [
+    [259230.0,37.7690,-122.4830,30.0],
+    [259215.0,37.7695,-122.4800,35.0],
+    [259200.0,37.7700,-122.4770,40.0],
+    [79230.0,37.7585,-122.4270,25.0],
+    [79215.0,37.7600,-122.4255,28.0],
+    [79200.0,37.7615,-122.4240,32.0],
+    [20190.0,37.7980,-122.4650,50.0],
+    [20175.0,37.7995,-122.4620,58.0],
+    [20160.0,37.8010,-122.4590,64.0],
+    [300.0,37.7350,-122.4770,55.0],
+    [285.0,37.7340,-122.4780,58.0],
+    [270.0,37.7330,-122.4785,60.0],
+    [255.0,37.7325,-122.4790,57.0],
+    [240.0,37.7320,-122.4795,54.0],
+    [90.0,37.7260,-122.4800,48.0],
+    [72.0,37.7230,-122.4798,50.0],
+    [54.0,37.7200,-122.4796,46.0],
+    [36.0,37.7180,-122.4795,null],
+    [18.0,37.7160,-122.4794,41.0],
+    [5.0,37.7149,-122.4794,42.0]
+  ]
+}

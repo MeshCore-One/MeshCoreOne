@@ -1,0 +1,538 @@
+@file:Suppress("TooManyFunctions")
+
+package one.meshcore.rust.bridge
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import one.meshcore.backup.ConnectionMethod
+import one.meshcore.model.Uuid
+import one.meshcore.rust.RustRuntimeHost
+import one.meshcore.rust.TransportBatchSink
+import one.meshcore.rust.stores.toFfiConnectionMethod
+import one.meshcore.rustffi.toFfiBytes
+import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.settings.PersistentLogger
+import one.meshcore.transport.BondLostException
+import one.meshcore.transport.FrameTooLargeException
+import one.meshcore.transport.LinkDropReason
+import one.meshcore.transport.MeshLink
+import one.meshcore.transport.MeshLinkConnectException
+import one.meshcore.transport.MeshLinkListener
+import one.meshcore.transport.WakeLockGuard
+import one.meshcore.transport.WakefulScheduler
+import one.meshcore.transport.withOptionalWakeLock
+import uniffi.mc1_app.EngineClock
+import uniffi.mc1_app.EngineConnectionState
+import uniffi.mc1_app.TransportDirective
+import uniffi.mc1_app.WriteOutcome
+import uniffi.mc1_ffi.FfiDeadlineUpdate
+import uniffi.mc1_ffi.FfiException
+import uniffi.mc1_ffi.FfiSessionAction
+import uniffi.mc1_ffi.Mc1Runtime
+import uniffi.mc1_store.CheckpointReport
+import java.io.Closeable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.time.Duration.Companion.milliseconds
+
+class RustEngineBridge(
+    private val host: RustRuntimeHost,
+    private val wakefulScheduler: WakefulScheduler,
+    private val clock: RustBridgeClock,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val scope: CoroutineScope,
+    private val wakeLockGuard: WakeLockGuard? = null,
+    private val onRemovePairing: (suspend (radioId: ByteArray, pairingId: ByteArray) -> Unit)? = null,
+    private val onWarning: ((String) -> Unit)? = null,
+) : Closeable {
+    private val logger = PersistentLogger(scope, category = "RustEngineBridge")
+    private fun logWarning(message: String) {
+        onWarning?.invoke(message) ?: logger.warning(message)
+    }
+
+    @kotlin.concurrent.Volatile
+    var onLinkDropped: ((reason: LinkDropReason, generation: ULong) -> Unit)? = null
+
+    private class ActiveLink(val link: MeshLink, val generation: CompletableDeferred<ULong> = CompletableDeferred()) {
+        val state = AtomicInteger(STATE_ATTACHING)
+        val abortedDropReason = AtomicReference<LinkDropReason?>(null)
+        val disconnectedReported = AtomicBoolean(false)
+
+        @OptIn(ExperimentalCoroutinesApi::class)
+        fun generationOrNull(): ULong? =
+            if (generation.isCompleted && !generation.isCancelled) generation.getCompleted() else null
+
+        companion object {
+            const val STATE_ATTACHING = 0
+            const val STATE_ATTACHED = 1
+            const val STATE_ABORTED = 2
+        }
+    }
+
+    private sealed interface InboundSignal {
+        data class Frame(val holder: ActiveLink, val bytes: ByteArray) : InboundSignal
+        data class Dropped(val holder: ActiveLink, val reason: LinkDropReason) : InboundSignal
+    }
+
+    private val closed = AtomicBoolean(false)
+    private val activeLink = AtomicReference<ActiveLink?>(null)
+    private val cancelledWrites = ConcurrentHashMap.newKeySet<Pair<ULong, ULong>>()
+    private val outboundQueue = Channel<TransportDirective.SendFrame>(Channel.UNLIMITED)
+    private val inboundQueue = Channel<InboundSignal>(Channel.UNLIMITED)
+    private val teardownScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val closeLock = Any()
+
+    private val mutablePairingRemovalSettled = MutableSharedFlow<Uuid>(extraBufferCapacity = 16)
+    val pairingRemovalSettled: SharedFlow<Uuid> = mutablePairingRemovalSettled.asSharedFlow()
+    val hasPairingRemovalHandler: Boolean get() = onRemovePairing != null
+    val connectionState: StateFlow<EngineConnectionState> = host.connectionState
+    private val timerLock = Any()
+    private var timerJob: Job? = null
+    private val transportSink = TransportBatchSink { directives, deadlineUpdate ->
+        handleTransportBatch(directives, deadlineUpdate)
+    }
+    private val outboundJob = scope.launch(ioDispatcher) {
+        for (f in outboundQueue) {
+            runLoopStep("outbound") { dispatchOutboundFrame(f) }
+        }
+    }
+    private val inboundJob = scope.launch(ioDispatcher) {
+        for (s in inboundQueue) {
+            runLoopStep("inbound") { dispatchInboundSignal(s) }
+        }
+    }
+
+    init {
+        host.attachTransportSink(transportSink)
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend inline fun runLoopStep(lane: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            logWarning("RustEngineBridge $lane step failed: ${error::class.simpleName}: ${error.message}")
+        }
+    }
+
+    suspend fun attachLink(
+        link: MeshLink,
+        transportId: Uuid,
+        connectionMethod: ConnectionMethod,
+        utcOffsetSecs: Int? = null,
+        forceFullSync: Boolean = false,
+    ): ULong {
+        detachActiveLink(notifyEngine = true)
+        val holder = ActiveLink(link)
+        activeLink.set(holder)
+        link.setListener(object : MeshLinkListener {
+            override fun onReceived(bytes: ByteArray) {
+                inboundQueue.trySend(InboundSignal.Frame(holder, bytes))
+            }
+
+            override fun onDisconnected(reason: LinkDropReason) {
+                if (holder.state.get() == ActiveLink.STATE_ATTACHING) {
+                    holder.abortedDropReason.compareAndSet(null, reason)
+                }
+                if (holder.state.compareAndSet(ActiveLink.STATE_ATTACHING, ActiveLink.STATE_ABORTED)) {
+                    return
+                }
+                if (holder.state.get() == ActiveLink.STATE_ATTACHED) {
+                    inboundQueue.trySend(InboundSignal.Dropped(holder, reason))
+                }
+            }
+        })
+        var attached = false
+        try {
+            link.connect()
+            val gen = connectTransportGeneration(holder, transportId, connectionMethod, utcOffsetSecs, forceFullSync)
+            cancelledWrites.removeIf { it.first < gen }
+            attached = true
+            return gen
+        } finally {
+            if (!attached) {
+                holder.state.compareAndSet(ActiveLink.STATE_ATTACHING, ActiveLink.STATE_ABORTED)
+                val gen = holder.generationOrNull()
+                holder.generation.cancel()
+                clearLinkHolder(holder)
+                withContext(NonCancellable) {
+                    if (gen != null) reportDisconnectedOnce(holder, gen)
+                    link.disconnect()
+                }
+            }
+        }
+    }
+
+    private suspend fun connectTransportGeneration(
+        holder: ActiveLink,
+        transportId: Uuid,
+        connectionMethod: ConnectionMethod,
+        utcOffsetSecs: Int?,
+        forceFullSync: Boolean,
+    ): ULong = host.runBlockingWrite { rt ->
+        if (activeLink.get() !== holder || closed.get() || holder.state.get() != ActiveLink.STATE_ATTACHING) {
+            throw attachAbortedException(holder, "before transportConnected")
+        }
+        val gen = rt.transportConnected(
+            transportId.toFfiBytes(),
+            connectionMethod.toFfiConnectionMethod(),
+            utcOffsetSecs,
+            forceFullSync,
+            clock.monotonicMs(),
+            clock.unixSeconds(),
+        )
+        if (activeLink.get() === holder &&
+            !closed.get() &&
+            holder.state.compareAndSet(ActiveLink.STATE_ATTACHING, ActiveLink.STATE_ATTACHED)
+        ) {
+            holder.generation.complete(gen)
+            gen
+        } else {
+            holder.state.set(ActiveLink.STATE_ABORTED)
+            holder.generation.cancel()
+            if (holder.disconnectedReported.compareAndSet(false, true)) {
+                clearCancelledWritesUpTo(gen)
+                runCatching { rt.transportDisconnected(gen, currentClock()) }
+            }
+            throw attachAbortedException(holder, "during transportConnected")
+        }
+    }
+
+    private fun attachAbortedException(holder: ActiveLink, phase: String): Exception {
+        val dropReason = if (activeLink.get() === holder && !closed.get()) holder.abortedDropReason.get() else null
+        return when (dropReason) {
+            null -> CancellationException("Link superseded $phase")
+            LinkDropReason.BOND_LOST -> BondLostException("Link dropped $phase: bond lost")
+            else -> MeshLinkConnectException("Link dropped $phase: $dropReason")
+        }
+    }
+
+    suspend fun disconnectRequested(failPendingAcks: Boolean = false) {
+        val holder = activeLink.getAndSet(null)
+        holder?.state?.set(ActiveLink.STATE_ABORTED)
+        holder?.link?.setListener(null)
+        val gen = holder?.generationOrNull()
+        holder?.generation?.cancel()
+        if (gen != null) {
+            holder.disconnectedReported.set(true)
+            clearCancelledWritesUpTo(gen)
+        }
+        try {
+            callIgnoringClosed {
+                it.dispatchSessionAction(FfiSessionAction.RequestDisconnect(failPendingAcks), currentClock())
+            }
+        } finally {
+            if (holder != null) withContext(NonCancellable) { holder.link.disconnect() }
+        }
+    }
+
+    suspend fun disconnectGeneration(generation: ULong) {
+        val holder = activeLink.get()
+        if (holder != null && holder.generationOrNull() == generation && activeLink.compareAndSet(holder, null)) {
+            holder.state.set(ActiveLink.STATE_ABORTED)
+            holder.link.setListener(null)
+            holder.generation.cancel()
+            try {
+                reportDisconnectedOnce(holder, generation)
+            } finally {
+                withContext(NonCancellable) { holder.link.disconnect() }
+            }
+        } else {
+            reportTransportDisconnected(generation)
+        }
+    }
+
+    suspend fun appWillEnterForeground(utcOffsetSecs: Int? = null) =
+        host.runBlockingWrite { it.appWillEnterForeground(utcOffsetSecs, currentClock()) }
+
+    suspend fun triggerFullSync(forceFullSync: Boolean) = host.dispatch(FfiSessionAction.TriggerFullSync(forceFullSync))
+
+    suspend fun importIdentityKey(privateKey64: ByteArray) =
+        host.runBlockingWrite { it.importIdentityKey(privateKey64, currentClock()) }
+
+    suspend fun prepareForBackground(checkpointBudgetMs: UInt = DEFAULT_CHECKPOINT_BUDGET_MS): CheckpointReport =
+        host.runBlockingOn(ioDispatcher) {
+            it.prepareForBackground(checkpointBudgetMs, clock.monotonicMs(), clock.unixSeconds())
+        }
+
+    override fun close() {
+        synchronized(closeLock) {
+            if (closed.get()) return
+            val holder = beginClose() ?: run {
+                teardownScope.cancel()
+                return
+            }
+            teardownScope.launch {
+                try {
+                    withContext(NonCancellable) { holder.link.disconnect() }
+                } finally {
+                    teardownScope.cancel()
+                }
+            }
+        }
+    }
+
+    private fun beginClose(): ActiveLink? {
+        if (!closed.compareAndSet(false, true)) return null
+        host.detachTransportSink(transportSink)
+        synchronized(timerLock) {
+            timerJob?.cancel()
+            timerJob = null
+        }
+        outboundJob.cancel()
+        inboundJob.cancel()
+        outboundQueue.cancel()
+        inboundQueue.cancel()
+        cancelledWrites.clear()
+        return activeLink.getAndSet(null)?.also {
+            it.state.set(ActiveLink.STATE_ABORTED)
+            it.generation.cancel()
+            it.link.setListener(null)
+        }
+    }
+
+    private fun handleTransportBatch(directives: List<TransportDirective>, deadlineUpdate: FfiDeadlineUpdate) {
+        if (closed.get()) return
+        for (directive in directives) {
+            handleControlDirective(directive)
+        }
+        when (deadlineUpdate) {
+            FfiDeadlineUpdate.Unchanged -> Unit
+            FfiDeadlineUpdate.Cleared -> rescheduleTimer(null)
+            is FfiDeadlineUpdate.At -> rescheduleTimer(deadlineUpdate.monotonicMs)
+        }
+    }
+
+    private fun handleControlDirective(directive: TransportDirective) {
+        when (directive) {
+            is TransportDirective.SendFrame -> {
+                outboundQueue.trySend(directive)
+            }
+            is TransportDirective.CancelWrite -> cancelledWrites.add(directive.generation to directive.writeId)
+            is TransportDirective.TransportClose -> closeMatchingGenerationAsync(directive.generation)
+            TransportDirective.PrepareForBackground -> Unit
+            is TransportDirective.RemovePairing -> onRemovePairing?.let { handler ->
+                scope.launch(ioDispatcher) {
+                    @Suppress("TooGenericExceptionCaught")
+                    try {
+                        handler(directive.radioId, directive.pairingId)
+                        mutablePairingRemovalSettled.tryEmit(directive.radioId.toMc1Uuid())
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        logWarning(
+                            "RemovePairing handler failed for ${directive.radioId.toMc1Uuid()}: " +
+                                "${error::class.simpleName}: ${error.message}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun dispatchOutboundFrame(frame: TransportDirective.SendFrame) {
+        val writeKey = frame.generation to frame.writeId
+        if (cancelledWrites.remove(writeKey)) {
+            reportWriteCompleted(frame.generation, frame.writeId, WriteOutcome.CANCELLED_BEFORE_SUBMIT)
+            return
+        }
+        try {
+            val holder = activeLink.get()
+            val holderGen = holder?.let { awaitGenerationOrNull(it) }
+            if (holder == null || !holder.link.isConnected || holderGen != frame.generation) {
+                reportWriteCompleted(frame.generation, frame.writeId, WriteOutcome.LINK_REJECTED_BEFORE_SUBMIT)
+                return
+            }
+            @Suppress("TooGenericExceptionCaught")
+            val outcome = try {
+                if (holder.link.writeFrame(frame.bytes)) {
+                    WriteOutcome.ACKED
+                } else {
+                    WriteOutcome.FAILED_AFTER_POSSIBLE_SUBMIT
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: FrameTooLargeException) {
+                WriteOutcome.LINK_REJECTED_BEFORE_SUBMIT
+            } catch (error: Exception) {
+                logWarning("Outbound writeFrame failed: ${error::class.simpleName}: ${error.message}")
+                WriteOutcome.FAILED_AFTER_POSSIBLE_SUBMIT
+            }
+            reportWriteCompleted(frame.generation, frame.writeId, outcome)
+        } finally {
+            cancelledWrites.remove(writeKey)
+        }
+    }
+
+    private suspend fun dispatchInboundSignal(signal: InboundSignal) {
+        when (signal) {
+            is InboundSignal.Frame -> {
+                val gen = awaitGenerationOrNull(signal.holder) ?: return
+                if (activeLink.get() !== signal.holder) return
+                callIgnoringClosed { it.inboundFrame(gen, signal.bytes, currentClock()) }
+            }
+            is InboundSignal.Dropped -> {
+                val gen = awaitGenerationOrNull(signal.holder)
+                if (clearLinkHolder(signal.holder) && gen != null) {
+                    reportDisconnectedOnce(signal.holder, gen)
+                    onLinkDropped?.invoke(signal.reason, gen)
+                }
+            }
+        }
+    }
+
+    private suspend fun awaitGenerationOrNull(holder: ActiveLink): ULong? = try {
+        holder.generation.await()
+    } catch (error: CancellationException) {
+        if (!currentCoroutineContext().isActive) throw error
+        null
+    }
+
+    private fun rescheduleTimer(deadlineMonotonicMs: ULong?) {
+        synchronized(timerLock) {
+            timerJob?.cancel()
+            timerJob = if (closed.get() || deadlineMonotonicMs == null) {
+                null
+            } else {
+                scope.launch(ioDispatcher) {
+                    runLoopStep("timer") {
+                        while (true) {
+                            val now = clock.monotonicMs()
+                            if (now >= deadlineMonotonicMs) break
+                            wakefulScheduler.awaitDelay(
+                                (deadlineMonotonicMs - now).toLong().coerceAtLeast(1L).milliseconds,
+                            )
+                        }
+                        wakeLockGuard.withOptionalWakeLock(TIMER_TICK_WAKE_LOCK_TAG, TIMER_TICK_WAKE_LOCK_TIMEOUT) {
+                            callIgnoringClosed { it.tick(currentClock()) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun detachActiveLink(notifyEngine: Boolean) {
+        val holder = activeLink.getAndSet(null) ?: return
+        holder.state.set(ActiveLink.STATE_ABORTED)
+        holder.link.setListener(null)
+        val gen = holder.generationOrNull()
+        holder.generation.cancel()
+        if (gen != null) clearCancelledWritesUpTo(gen)
+        try {
+            holder.link.disconnect()
+        } finally {
+            if (notifyEngine && gen != null) {
+                withContext(NonCancellable) { reportDisconnectedOnce(holder, gen) }
+            }
+        }
+    }
+
+    private fun closeMatchingGenerationAsync(generation: ULong) {
+        val holder = activeLink.get() ?: return
+        val currentGen = holder.generationOrNull()
+        if (currentGen != null) {
+            if (currentGen == generation && activeLink.compareAndSet(holder, null)) {
+                holder.state.set(ActiveLink.STATE_ABORTED)
+                holder.link.setListener(null)
+                clearCancelledWritesUpTo(generation)
+                scope.launch(ioDispatcher + NonCancellable) { holder.link.disconnect() }
+            }
+        } else if (!holder.generation.isCompleted) {
+            scope.launch(ioDispatcher + NonCancellable) {
+                if (awaitGenerationOrNull(holder) == generation && activeLink.compareAndSet(holder, null)) {
+                    holder.state.set(ActiveLink.STATE_ABORTED)
+                    holder.link.setListener(null)
+                    clearCancelledWritesUpTo(generation)
+                    holder.link.disconnect()
+                }
+            }
+        }
+    }
+
+    private fun clearLinkHolder(holder: ActiveLink): Boolean {
+        val cleared = activeLink.compareAndSet(holder, null)
+        if (cleared) holder.link.setListener(null)
+        return cleared
+    }
+
+    private fun clearCancelledWritesUpTo(generation: ULong) {
+        cancelledWrites.removeIf { it.first <= generation }
+    }
+
+    private fun currentClock(): EngineClock = EngineClock(clock.monotonicMs(), clock.unixSeconds())
+
+    private suspend fun reportWriteCompleted(generation: ULong, writeId: ULong, outcome: WriteOutcome) =
+        callIgnoringClosed { it.writeCompleted(generation, writeId, outcome, currentClock()) }
+
+    private suspend fun reportDisconnectedOnce(holder: ActiveLink, generation: ULong) {
+        if (holder.disconnectedReported.compareAndSet(false, true)) {
+            clearCancelledWritesUpTo(generation)
+            reportTransportDisconnected(generation)
+        }
+    }
+
+    private suspend fun reportTransportDisconnected(generation: ULong) =
+        callIgnoringClosed { it.transportDisconnected(generation, currentClock()) }
+
+    private suspend fun callIgnoringClosed(block: (Mc1Runtime) -> Unit) {
+        try {
+            host.runBlockingWrite(block)
+        } catch (_: FfiException.Closed) {
+        } catch (_: FfiException.DeviceLocked) {
+        } catch (_: FfiException.InvalidState) {
+        } catch (error: FfiException.Storage) {
+            logWarning("Transient Rust storage error in bridge worker: ${error.detail}")
+        } catch (error: FfiException.Io) {
+            logWarning("Transient Rust I/O error in bridge worker: ${error.detail}")
+        } catch (error: FfiException.InvalidArgument) {
+            logWarning("Transient Rust invalid argument in bridge worker: ${error.detail}")
+        }
+    }
+
+    private companion object {
+        const val DEFAULT_CHECKPOINT_BUDGET_MS = 500u
+        const val TIMER_TICK_WAKE_LOCK_TAG = "meshcore:rust-timer-tick"
+        val TIMER_TICK_WAKE_LOCK_TIMEOUT = 10_000.milliseconds
+    }
+}
+
+interface RustBridgeClock {
+    fun monotonicMs(): ULong
+    fun unixSeconds(): UInt
+}
+
+class SystemRustBridgeClock(private val wakefulScheduler: WakefulScheduler = WakefulScheduler.CoroutineDelay) :
+    RustBridgeClock {
+    override fun monotonicMs(): ULong = wakefulScheduler.elapsedRealtimeMillis().coerceAtLeast(0L).toULong()
+
+    override fun unixSeconds(): UInt = (System.currentTimeMillis() / MILLIS_PER_SECOND).coerceAtLeast(0L).toUInt()
+
+    private companion object {
+        const val MILLIS_PER_SECOND = 1_000L
+    }
+}
+
+fun interface RustEngineBridgeProvider {
+    suspend fun awaitBridge(): RustEngineBridge
+}

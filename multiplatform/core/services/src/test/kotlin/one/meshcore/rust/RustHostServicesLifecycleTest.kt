@@ -1,0 +1,439 @@
+package one.meshcore.rust
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import one.meshcore.connection.WifiSettingsSupport
+import one.meshcore.contact.ContactServiceEvent
+import one.meshcore.contact.events
+import one.meshcore.di.ListInvalidationBus
+import one.meshcore.meshcore.BridgeErrorCode
+import one.meshcore.meshcore.MeshBridgeException
+import one.meshcore.model.Uuid
+import one.meshcore.notification.ActiveConversationState
+import one.meshcore.notification.NotificationCoordinator
+import one.meshcore.notification.NotificationCoordinatorEdges
+import one.meshcore.notification.UnreadCounts
+import one.meshcore.rustffi.toFfiBytes
+import one.meshcore.settings.RadioWifiState
+import one.meshcore.settings.RadioWifiStateStore
+import one.meshcore.settings.SettingsServiceError
+import one.meshcore.settings.toSettingsServiceError
+import uniffi.mc1_app.EngineConnectionState
+import uniffi.mc1_app.PushEvent
+import uniffi.mc1_app.SyncPhaseStatus
+import uniffi.mc1_app.SyncResult
+import uniffi.mc1_ffi.FfiConversationMutationKey
+import uniffi.mc1_ffi.FfiException
+import uniffi.mc1_ffi.FfiStoreMutation
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class RustHostServicesLifecycleTest {
+    @Test
+    fun offlineMutationsBeforeConnectAndAfterDisconnectNotifyBusAndBadgeOncePerEpoch() = runTest {
+        TestRustRuntime("mc1-host-offline-").use { rt ->
+            val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val bus = ListInvalidationBus()
+            val badgeQueries = AtomicInteger(0)
+            val notifications = NotificationCoordinator(
+                poster = null,
+                activeConversation = ActiveConversationState(),
+                scope = serviceScope,
+                now = { 1_700_000_000.0 },
+                edges = NotificationCoordinatorEdges(
+                    unreadCounts = {
+                        badgeQueries.incrementAndGet()
+                        UnreadCounts.Zero
+                    },
+                ),
+            )
+            val services = RustHostServices(
+                host = rt.host,
+                runtime = HostServicesRuntime(
+                    scope = serviceScope,
+                    nowEpochSeconds = { 1_700_000_000.0 },
+                ),
+                notificationCoordinator = notifications,
+                listInvalidationBus = bus,
+            )
+            val conversationInvalidations = AtomicInteger(0)
+            val busJob = serviceScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                bus.conversationInvalidations.collect { conversationInvalidations.incrementAndGet() }
+            }
+            try {
+                suspend fun waitUntil(predicate: () -> Boolean) = withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) {
+                        while (!predicate()) delay(5)
+                    }
+                }
+
+                val radioId = Uuid.random()
+                rt.host.applyMutation(
+                    FfiStoreMutation.DeleteConversationMessages(
+                        FfiConversationMutationKey.Channel(radioId.toFfiBytes(), 0u),
+                    ),
+                )
+                waitUntil { conversationInvalidations.get() >= 1 && badgeQueries.get() >= 1 }
+                val invBeforeConnect = conversationInvalidations.get()
+                val badgesBeforeConnect = badgeQueries.get()
+                assertEquals(1, invBeforeConnect)
+                assertEquals(1, badgesBeforeConnect)
+
+                services.activateSession(
+                    ConnectedRadioIdentity(
+                        radioId = radioId,
+                        selfPublicKey = ByteArray(32) { 0x11 },
+                        selfNodeName = "HostNode",
+                    ),
+                )
+                services.deactivateSession()
+
+                rt.host.applyMutation(
+                    FfiStoreMutation.DeleteConversationMessages(
+                        FfiConversationMutationKey.Channel(radioId.toFfiBytes(), 0u),
+                    ),
+                )
+                waitUntil {
+                    conversationInvalidations.get() > invBeforeConnect &&
+                        badgeQueries.get() > badgesBeforeConnect
+                }
+                assertEquals(invBeforeConnect + 1, conversationInvalidations.get())
+                assertEquals(badgesBeforeConnect + 1, badgeQueries.get())
+            } finally {
+                busJob.cancel()
+                services.close()
+                serviceScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun reconnectKeepsRxLogAndContactEventCollectorsAliveWithoutResubscription() = runTest {
+        TestRustRuntime("mc1-host-reconnect-").use { rt ->
+            val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val services = RustHostServices(
+                host = rt.host,
+                runtime = HostServicesRuntime(
+                    scope = serviceScope,
+                    nowEpochSeconds = { 1_700_000_000.0 },
+                ),
+            )
+            val rxEvents = mutableListOf<String>()
+            val contactEvents = mutableListOf<ContactServiceEvent>()
+            var rxCompleted = false
+            var contactCompleted = false
+            val rxAfterReconnect = CompletableDeferred<Unit>()
+            val contactAfterReconnect = CompletableDeferred<Unit>()
+
+            val rxJob = serviceScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                services.rxLogEvents.collect {
+                    rxEvents += it.packetHash
+                    if (rxEvents.size >= 2) rxAfterReconnect.complete(Unit)
+                }
+                rxCompleted = true
+            }
+            val contactJob = serviceScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                services.contactService.events().collect {
+                    contactEvents += it
+                    if (contactEvents.size >= 2) contactAfterReconnect.complete(Unit)
+                }
+                contactCompleted = true
+            }
+            try {
+                val link = TestMeshLink(publicKey = ByteArray(32) { 0x44 }, nodeName = "ReconnectRadio")
+                val radioId = rt.connectLink(link)
+                val gen = checkNotNull(rt.host.connectionState.value.generationOrNull)
+                val identity = ConnectedRadioIdentity(
+                    radioId = radioId,
+                    selfPublicKey = ByteArray(32) { 0x44 },
+                    selfNodeName = "ReconnectRadio",
+                )
+                services.activateSession(identity)
+
+                val frame1 = byteArrayOf(0x88.toByte(), 24, (-70).toByte(), 0x15, 0, 0x01, 0x02, 0x03, 0x04)
+                rt.host.runBlockingWrite { it.inboundFrame(gen, frame1, rt.host.currentClock()) }
+                services.contactService.eventsFlow.emit(ContactServiceEvent.NodeDeleted)
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) {
+                        while (rxEvents.isEmpty() || contactEvents.isEmpty()) delay(5)
+                    }
+                }
+
+                services.deactivateSession()
+                services.activateSession(identity)
+
+                val frame2 = byteArrayOf(0x88.toByte(), 24, (-70).toByte(), 0x15, 0, 0x05, 0x06, 0x07, 0x08)
+                rt.host.runBlockingWrite { it.inboundFrame(gen, frame2, rt.host.currentClock()) }
+                services.contactService.eventsFlow.emit(ContactServiceEvent.NodeDeleted)
+
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) {
+                        rxAfterReconnect.await()
+                        contactAfterReconnect.await()
+                    }
+                }
+                assertTrue(!rxCompleted, "rxLogEvents collector must remain alive across reconnect")
+                assertTrue(!contactCompleted, "contactService.events() collector must remain alive across reconnect")
+            } finally {
+                rxJob.cancel()
+                contactJob.cancel()
+                services.close()
+                serviceScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun ffiExceptionDirectMappingPreservesDetailsAndRestrictsSettingsServiceError() {
+        val invalidArg = FfiException.InvalidArgument("bad frequency 123").toMeshBridgeException()
+        assertEquals(BridgeErrorCode.INVALID_INPUT, invalidArg.code)
+        assertEquals("bad frequency 123", invalidArg.detail)
+
+        val invalidState = FfiException.InvalidState("radio not synced").toMeshBridgeException()
+        assertEquals(BridgeErrorCode.INVALID_RESPONSE, invalidState.code)
+        assertEquals("radio not synced", invalidState.detail)
+
+        val tooLong = FfiException.MessageTooLong(max = 165u, actual = 180u).toMeshBridgeException()
+        assertEquals(BridgeErrorCode.DATA_TOO_LARGE, tooLong.code)
+        assertEquals(165, tooLong.dataTooLargeMax)
+        assertEquals(180, tooLong.dataTooLargeActual)
+
+        assertEquals(
+            BridgeErrorCode.FEATURE_DISABLED,
+            FfiException.ChannelDataUnsupported().toMeshBridgeException().code,
+        )
+        assertEquals(
+            BridgeErrorCode.SIGNING_FAILED,
+            FfiException.Crypto("bad key").toMeshBridgeException().code,
+        )
+        assertEquals(
+            BridgeErrorCode.SESSION_NOT_STARTED,
+            FfiException.Session("missing session").toMeshBridgeException().code,
+        )
+        assertEquals(
+            BridgeErrorCode.TRANSPORT_SEND_FAILED,
+            FfiException.Io("broken pipe").toMeshBridgeException().code,
+        )
+
+        val genericLocked = FfiException.DeviceLocked().toException()
+        assertIs<MeshBridgeException>(genericLocked)
+        assertEquals(BridgeErrorCode.DEVICE_LOCKED, genericLocked.code)
+
+        assertIs<SettingsServiceError.DeviceLocked>(FfiException.DeviceLocked().toSettingsServiceError())
+    }
+
+    @Test
+    fun deactivateSessionAndCloseClearRadioWifiStateStoreSession() = runTest {
+        TestRustRuntime("mc1-host-wifi-clear-").use { rt ->
+            val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val wifiStore = RadioWifiStateStore()
+            val services = RustHostServices(
+                host = rt.host,
+                runtime = HostServicesRuntime(
+                    scope = serviceScope,
+                    nowEpochSeconds = { 1_700_000_000.0 },
+                ),
+                radioWifiStateStore = wifiStore,
+            )
+            val radioId = Uuid.random()
+            val identity = ConnectedRadioIdentity(
+                radioId = radioId,
+                selfPublicKey = ByteArray(32) { 0x22 },
+                selfNodeName = "WifiResetRadio",
+            )
+
+            fun seedWifiSession() {
+                assertTrue(wifiStore.adopt(radioId))
+                wifiStore.readPending = true
+                wifiStore.statusConfirmed = true
+                wifiStore.networkConfirmed = true
+                wifiStore.credentialsConfirmed = true
+                wifiStore.editorCredentialsLoaded = true
+                wifiStore.loadedSsid = "Field"
+                wifiStore.loadedPassword = "secret"
+                wifiStore.onEngineRadioWifiChanged(radioId, rebootPending = true)
+                wifiStore.mutableState.value = RadioWifiState(
+                    support = WifiSettingsSupport.SUPPORTED,
+                    statusConnected = true,
+                    ipAddress = "192.0.2.8",
+                    networkName = "Field",
+                    wifiEnabled = true,
+                    rebootPending = true,
+                )
+            }
+
+            fun assertWifiSessionCleared() {
+                assertNull(wifiStore.adoptedRadioId)
+                assertFalse(wifiStore.isConfirmedFor(radioId))
+                assertFalse(wifiStore.readPending)
+                assertFalse(wifiStore.statusConfirmed)
+                assertFalse(wifiStore.networkConfirmed)
+                assertFalse(wifiStore.credentialsConfirmed)
+                assertFalse(wifiStore.editorCredentialsLoaded)
+                assertEquals("", wifiStore.loadedSsid)
+                assertEquals("", wifiStore.loadedPassword)
+                assertEquals(RadioWifiState(), wifiStore.state.value)
+                val facts = wifiStore.linkFacts(radioId, isReady = true)
+                assertEquals(WifiSettingsSupport.UNKNOWN, facts.support)
+                assertFalse(facts.associated)
+                assertNull(facts.ipAddress)
+                assertFalse(facts.isCurrent(radioId))
+                assertTrue(wifiStore.isEngineRebootPending(radioId))
+            }
+
+            try {
+                services.activateSession(identity)
+                seedWifiSession()
+                val seededFacts = wifiStore.linkFacts(radioId, isReady = true)
+                assertTrue(wifiStore.isConfirmedFor(radioId))
+                assertEquals(WifiSettingsSupport.SUPPORTED, seededFacts.support)
+                assertTrue(seededFacts.associated)
+                assertEquals("192.0.2.8", seededFacts.ipAddress)
+
+                services.deactivateSession()
+                assertWifiSessionCleared()
+
+                services.activateSession(identity)
+                seedWifiSession()
+                assertTrue(wifiStore.isConfirmedFor(radioId))
+            } finally {
+                services.close()
+                serviceScope.cancel()
+            }
+            assertWifiSessionCleared()
+        }
+    }
+
+    @Test
+    fun dirtyEpochJobSurvivesTransientFfiExceptionAndContinuesRefreshing() = runTest {
+        TestRustRuntime("mc1-host-dirty-survive-").use { rt ->
+            val uncaughtErrors = mutableListOf<Throwable>()
+            val serviceScope = CoroutineScope(
+                SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, error ->
+                    synchronized(uncaughtErrors) { uncaughtErrors += error }
+                },
+            )
+            val bus = ListInvalidationBus()
+            val badgeAttempts = AtomicInteger(0)
+            val badgeSuccesses = AtomicInteger(0)
+            val notifications = NotificationCoordinator(
+                poster = null,
+                activeConversation = ActiveConversationState(),
+                scope = serviceScope,
+                now = { 1_700_000_000.0 },
+                edges = NotificationCoordinatorEdges(
+                    unreadCounts = {
+                        if (badgeAttempts.incrementAndGet() == 1) {
+                            throw FfiException.DeviceLocked()
+                        }
+                        badgeSuccesses.incrementAndGet()
+                        UnreadCounts.Zero
+                    },
+                ),
+            )
+            val services = RustHostServices(
+                host = rt.host,
+                runtime = HostServicesRuntime(
+                    scope = serviceScope,
+                    nowEpochSeconds = { 1_700_000_000.0 },
+                ),
+                notificationCoordinator = notifications,
+                listInvalidationBus = bus,
+            )
+            val conversationInvalidations = AtomicInteger(0)
+            val busJob = serviceScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                bus.conversationInvalidations.collect { conversationInvalidations.incrementAndGet() }
+            }
+            try {
+                suspend fun waitUntil(predicate: () -> Boolean) = withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) {
+                        while (!predicate()) delay(5)
+                    }
+                }
+                val radioId = Uuid.random()
+                rt.host.applyMutation(
+                    FfiStoreMutation.DeleteConversationMessages(
+                        FfiConversationMutationKey.Channel(radioId.toFfiBytes(), 0u),
+                    ),
+                )
+                waitUntil { badgeAttempts.get() >= 1 && conversationInvalidations.get() >= 1 }
+                assertEquals(0, badgeSuccesses.get(), "Positive witness: first badge update must fail")
+
+                rt.host.applyMutation(
+                    FfiStoreMutation.DeleteConversationMessages(
+                        FfiConversationMutationKey.Channel(radioId.toFfiBytes(), 0u),
+                    ),
+                )
+                waitUntil { badgeSuccesses.get() >= 1 && conversationInvalidations.get() >= 2 }
+                assertEquals(2, badgeAttempts.get())
+                assertEquals(1, badgeSuccesses.get())
+            } finally {
+                busJob.cancel()
+                services.close()
+                serviceScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun syncCompletedReadsLiveReadyStateEvenWhenHostConnectedBeforeServicesCreated() = runTest {
+        TestRustRuntime("mc1-host-ready-preexisting-").use { rt ->
+            val link = TestMeshLink(publicKey = ByteArray(32) { 0x66 }, nodeName = "PreReadyRadio")
+            val radioId = rt.connectLink(link)
+            assertIs<EngineConnectionState.Ready>(rt.host.connectionState.value)
+
+            val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val syncedCount = AtomicInteger(0)
+            val services = RustHostServices(
+                host = rt.host,
+                runtime = HostServicesRuntime(
+                    scope = serviceScope,
+                    nowEpochSeconds = { 1_700_000_000.0 },
+                ),
+                onDeviceSynced = { syncedCount.incrementAndGet() },
+            )
+            try {
+                services.activateSession(
+                    ConnectedRadioIdentity(
+                        radioId = radioId,
+                        selfPublicKey = ByteArray(32) { 0x66 },
+                        selfNodeName = "PreReadyRadio",
+                    ),
+                )
+                services.dispatchRustEvent(
+                    PushEvent.SyncCompleted(
+                        radioId = radioId.toFfiBytes(),
+                        result = SyncResult(
+                            contacts = SyncPhaseStatus.CLEAN,
+                            channels = SyncPhaseStatus.CLEAN,
+                            messages = SyncPhaseStatus.CLEAN,
+                            failedChannelIndices = ByteArray(0),
+                        ),
+                    ),
+                )
+                assertEquals(1, syncedCount.get())
+
+                rt.host.close()
+                assertIs<EngineConnectionState.Disconnected>(rt.host.connectionState.value)
+            } finally {
+                services.close()
+                serviceScope.cancel()
+            }
+        }
+    }
+}

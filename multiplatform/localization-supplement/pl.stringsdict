@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>android_remotenodes_status_uptime_days</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>%1$d dzień %2$dh %3$dm</string>
+            <key>few</key>
+            <string>%1$d dni %2$dh %3$dm</string>
+            <key>many</key>
+            <string>%1$d dni %2$dh %3$dm</string>
+            <key>other</key>
+            <string>%1$d dnia %2$dh %3$dm</string>
+        </dict>
+    </dict>
+    <key>android_chats_repeats_hop</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>%d skok</string>
+            <key>few</key>
+            <string>%d skoki</string>
+            <key>many</key>
+            <string>%d skoków</string>
+            <key>other</key>
+            <string>%d skoku</string>
+        </dict>
+    </dict>
+    <key>android_contacts_path_discovery_hops</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>%d skok</string>
+            <key>few</key>
+            <string>%d skoki</string>
+            <key>many</key>
+            <string>%d skoków</string>
+            <key>other</key>
+            <string>%d skoku</string>
+        </dict>
+    </dict>
+    <key>android_map_detail_hops</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>%d skok</string>
+            <key>few</key>
+            <string>%d skoki</string>
+            <key>many</key>
+            <string>%d skoków</string>
+            <key>other</key>
+            <string>%d skoku</string>
+        </dict>
+    </dict>
+    <key>android_tools_rx_log_hops</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>%d skok</string>
+            <key>few</key>
+            <string>%d skoki</string>
+            <key>many</key>
+            <string>%d skoków</string>
+            <key>other</key>
+            <string>%d skoku</string>
+        </dict>
+    </dict>
+    <key>android_chats_message_info_heard_repeats</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>Odebrano: %d powtórzenie</string>
+            <key>few</key>
+            <string>Odebrano: %d powtórzenia</string>
+            <key>many</key>
+            <string>Odebrano: %d powtórzeń</string>
+            <key>other</key>
+            <string>Odebrano: %d powtórzenia</string>
+        </dict>
+    </dict>
+    <key>android_contacts_saved_paths_runs</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>%d uruchomienie</string>
+            <key>few</key>
+            <string>%d uruchomienia</string>
+            <key>many</key>
+            <string>%d uruchomień</string>
+            <key>other</key>
+            <string>%d uruchomienia</string>
+        </dict>
+    </dict>
+</dict>
+</plist>

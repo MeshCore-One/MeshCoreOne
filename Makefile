@@ -168,6 +168,7 @@ rust-check: ## Format, clippy, cargo-deny, cargo tree boundaries, and unit tests
 	@if grep -rnE '\{[^}]*:[^}]*\?\}|\bdbg!\s*\(|\.to_debug_string\s*\(' crates/mc1-ffi/src --exclude=logging.rs; then \
 		echo "ERROR: Debug-formatted payload/error leaked into mc1-ffi (use typed UniFFI enums/records)" >&2; exit 1; \
 	fi
+	python3 scripts/check-ffi-wiring.py
 	cargo test --workspace
 	cargo test -p mc1-store -p mc1-ffi --features apple-swiftdata-migration
 
