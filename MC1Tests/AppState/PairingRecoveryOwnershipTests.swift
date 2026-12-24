@@ -311,7 +311,8 @@ struct PairingRecoveryOwnershipTests {
       let wifi = wifi
       manager = ConnectionManager(
         modelContainer: container, defaults: defaults, stateMachine: MockBLEStateMachine(), transport: ble,
-        pairing: AccessorySetupPairingService(accessorySetupKit: picker), makeWiFiTransport: { wifi }
+        pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false),
+        makeWiFiTransport: { wifi }
       )
       manager.otherAppWaitStrategyOverride = { _ in false }
       app = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager)

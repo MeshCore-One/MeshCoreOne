@@ -1098,6 +1098,9 @@
 /* Location: PathActionsSectionView.swift - Purpose: Trace hash size option, 4 bytes per hop */
 "contacts.trace.list.hashSizeFourBytes" = "4 bytes";
 
+/* Location: PathActionsSectionView.swift - Purpose: Trace hash size option, 8 bytes per hop */
+"contacts.trace.list.hashSizeEightBytes" = "8 bytes";
+
 /* Location: PathActionsSectionView.swift - Purpose: Caveat shown for multi-byte trace hash sizes */
 "contacts.trace.list.hashSizeFooter" = "Os repetidores com firmware anterior a 1.11.0 não reencaminham pedidos com um tamanho do hash da rota superior a 1 byte.";
 

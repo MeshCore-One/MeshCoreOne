@@ -1100,6 +1100,9 @@
 /* Location: PathActionsSectionView.swift - Purpose: Trace hash size option, 4 bytes per hop */
 "contacts.trace.list.hashSizeFourBytes" = "4 bajty";
 
+/* Location: PathActionsSectionView.swift - Purpose: Trace hash size option, 8 bytes per hop */
+"contacts.trace.list.hashSizeEightBytes" = "8 bajtów";
+
 /* Location: PathActionsSectionView.swift - Purpose: Caveat shown for multi-byte trace hash sizes */
 "contacts.trace.list.hashSizeFooter" = "Przekaźniki z oprogramowaniem starszym niż 1.11.0 nie przekażą śledzeń o rozmiarze skrótu większym niż 1 bajt.";
 

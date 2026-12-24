@@ -25,6 +25,8 @@ TEST_ARGS ?=
 TEST_LOG ?=
 # Shared build settings, e.g. a CI DerivedData path.
 XCODEBUILD_TEST_FLAGS ?=
+# Per-test execution timeout guard so wedged UI or StoreKit waiters fail deterministically.
+XCODEBUILD_TIMEOUT_FLAGS ?= -test-timeouts-enabled YES -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 300
 
 # SKTestSession suites run on iOS 18 because iOS 26 simulators serve no products.
 # Override STORE_SIM to pick another iOS 18 simulator.
@@ -54,6 +56,7 @@ SIM_LOCK = if [ -z "$$CI" ]; then \
 		done; \
 		trap 'rm -f "$$lock"' EXIT INT TERM HUP; \
 	fi
+SIM_ACQUIRE ?= $(SIM_LOCK)
 
 # Heartbeat runs in the pipe consumer so its trap cannot replace SIM_LOCK's
 # lock-release trap. Kill it after xcsift; macOS bash skips pipeline exit traps.
@@ -110,29 +113,43 @@ SWIFT ?= xcrun --sdk macosx swift
 # SwiftPM's --no-parallel does not serialize Swift Testing suites on this toolchain.
 # Width one also isolates suites that use process-wide state, including the persistent logger.
 test-meshcore: ## Run MeshCore protocol/session tests on the macOS host
-	$(SWIFT) test --package-path MeshCore --no-parallel --experimental-maximum-parallelization-width 1
+	mkdir -p tmp/swift-cache/modules tmp/swift-cache/spm tmp/swift-cache/tmp
+	CLANG_MODULE_CACHE_PATH="$(WS_ROOT)/tmp/swift-cache/modules" \
+	SWIFT_MODULE_CACHE_PATH="$(WS_ROOT)/tmp/swift-cache/modules" \
+	TMPDIR="$(WS_ROOT)/tmp/swift-cache/tmp" \
+	$(SWIFT) test --disable-sandbox --cache-path "$(WS_ROOT)/tmp/swift-cache/spm" --package-path MeshCore --no-parallel --experimental-maximum-parallelization-width 1
 
 test-services: ## Run MC1Services transport/lifecycle tests on the macOS host
-	$(SWIFT) test --package-path MC1Services --no-parallel --experimental-maximum-parallelization-width 1
+	mkdir -p tmp/swift-cache/modules tmp/swift-cache/spm tmp/swift-cache/tmp
+	CLANG_MODULE_CACHE_PATH="$(WS_ROOT)/tmp/swift-cache/modules" \
+	SWIFT_MODULE_CACHE_PATH="$(WS_ROOT)/tmp/swift-cache/modules" \
+	TMPDIR="$(WS_ROOT)/tmp/swift-cache/tmp" \
+	$(SWIFT) test --disable-sandbox --cache-path "$(WS_ROOT)/tmp/swift-cache/spm" --package-path MC1Services --no-parallel --experimental-maximum-parallelization-width 1
 
 # Skip sysdiagnose collection. xcodebuild can spawn simctl diagnose after the
 # suite and block the recipe for minutes even when every test passed.
 test-app: generate ## Run the full app suite on iOS 27
-	@dest='$(SIM)'; $(SIM_LOCK); \
-		xcodebuild test -project $(PROJECT) -scheme $(SCHEME) \
+	@dest='$(SIM)'; pool_xcode_flags=""; $(SIM_ACQUIRE); \
+	xcodebuild test -project $(PROJECT) -scheme $(SCHEME) \
 		-destination "$$dest" $(TEST_ARGS) \
 		-parallel-testing-enabled NO $(XCODEBUILD_TEST_ARGS) \
-		$(XCODEBUILD_TEST_FLAGS) \
+		$(XCODEBUILD_TEST_FLAGS) $(XCODEBUILD_TIMEOUT_FLAGS) $$pool_xcode_flags \
 		-collect-test-diagnostics never \
 		2>&1 | { if [ -n "$(TEST_LOG)" ]; then tee "$(TEST_LOG)"; else cat; fi; } \
 		| $(XCSIFT_WITH_HEARTBEAT)
 
 test-store: generate ## Run every StoreKit/IAP SKTestSession suite on iOS 18.x
-	@dest='$(STORE_SIM)'; $(SIM_LOCK); \
+	@dest='$(STORE_SIM)'; store_xcode_flags=""; \
+	case " $(XCODEBUILD_TEST_FLAGS) $(XCODEBUILD_TEST_ARGS) " in *" -derivedDataPath "*) ;; *) \
+		if [ -d "$(WS_ROOT)/.derivedData" ] || [ "$${MC1_ISOLATE_DERIVED_DATA:-0}" = "1" ]; then \
+			store_xcode_flags="-derivedDataPath $(WS_ROOT)/.derivedData"; \
+		fi ;; \
+	esac; \
+	$(SIM_LOCK); \
 		xcodebuild test -project $(PROJECT) -scheme $(SCHEME) \
 		-destination "$$dest" $(STORE_SUITES) \
 		-parallel-testing-enabled NO $(XCODEBUILD_TEST_ARGS) \
-		$(XCODEBUILD_TEST_FLAGS) \
+		$(XCODEBUILD_TEST_FLAGS) $(XCODEBUILD_TIMEOUT_FLAGS) $$store_xcode_flags \
 		-collect-test-diagnostics never \
 		2>&1 | { if [ -n "$(TEST_LOG)" ]; then tee "$(TEST_LOG)"; else cat; fi; } \
 		| $(XCSIFT_WITH_HEARTBEAT)

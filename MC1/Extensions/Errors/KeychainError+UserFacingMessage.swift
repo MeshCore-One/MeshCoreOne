@@ -1,4 +1,5 @@
 import MC1Services
+import Security
 
 extension KeychainError {
   /// L10n-routed user-facing message for keychain errors. The
@@ -7,6 +8,15 @@ extension KeychainError {
     switch self {
     case .encodingFailed:
       L10n.Localizable.Error.Keychain.encodingFailed
+    case let .deviceLocked(operation):
+      switch operation {
+      case .store:
+        L10n.Localizable.Error.Keychain.storageFailed(Int(errSecInteractionNotAllowed))
+      case .retrieve:
+        L10n.Localizable.Error.Keychain.retrievalFailed(Int(errSecInteractionNotAllowed))
+      case .delete:
+        L10n.Localizable.Error.Keychain.deletionFailed(Int(errSecInteractionNotAllowed))
+      }
     case let .storageFailed(status):
       L10n.Localizable.Error.Keychain.storageFailed(Int(status))
     case let .retrievalFailed(status):

@@ -28,6 +28,7 @@ final class BLETransportHarness: @unchecked Sendable {
     var writeHandler: (@Sendable (Data) -> Void)?
     var power: CBManagerState = .poweredOn
     var isReadyToWrite = false
+    var maxWriteWithoutResponseLength = 512
     var peripheralDelegate: (any CBPeripheralDelegate)?
     var connects = 0
     var cancellations = 0
@@ -129,6 +130,11 @@ final class BLETransportHarness: @unchecked Sendable {
 
   var automaticAcknowledgementCount: Int {
     state.withLock { $0.automaticAcknowledgements }
+  }
+
+  var maxWriteWithoutResponseLength: Int {
+    get { state.withLock { $0.maxWriteWithoutResponseLength } }
+    set { state.withLock { $0.maxWriteWithoutResponseLength = newValue } }
   }
 
   func enableAutomaticCallbacks(_ bridge: BLEDelegateHandler, onWrite: @escaping @Sendable (Data) -> [Data]) {
@@ -304,6 +310,11 @@ final class BLETransportHarness: @unchecked Sendable {
 
     override var canSendWriteWithoutResponse: Bool {
       BLETransportHarness.harness(for: self)?.isReadyToWrite ?? false
+    }
+
+    override func maximumWriteValueLength(for type: CBCharacteristicWriteType) -> Int {
+      guard type == .withoutResponse else { return super.maximumWriteValueLength(for: type) }
+      return BLETransportHarness.harness(for: self)?.maxWriteWithoutResponseLength ?? 512
     }
 
     override var services: [CBService]? {

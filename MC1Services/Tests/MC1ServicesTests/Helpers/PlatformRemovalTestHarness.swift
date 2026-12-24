@@ -25,7 +25,8 @@ final class PlatformRemovalTestHarness {
     let container = try PersistenceStore.createContainer(inMemory: true)
     ask.isSessionActive = false
     let pairing: any DevicePairingService = hasSystemRegistry
-      ? AccessorySetupPairingService(accessorySetupKit: ask) : BluetoothScanPairingService()
+      ? AccessorySetupPairingService(accessorySetupKit: ask, requiresActiveSession: false)
+      : BluetoothScanPairingService()
     manager = ConnectionManager(
       modelContainer: container, defaults: defaults, stateMachine: stateMachine,
       transport: radio, pairing: pairing

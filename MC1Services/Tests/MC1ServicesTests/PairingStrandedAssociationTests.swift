@@ -608,4 +608,54 @@ struct PairingStrandedAssociationTests {
 
     #expect(pending.isEmpty)
   }
+
+  @Test
+  func `removeDevice activates an inactive session before removing the accessory`() async throws {
+    let mockASK = MockAccessorySetupKitService()
+    let deviceID = UUID()
+    mockASK.setPairedAccessories([ASAccessory(bluetoothIdentifier: deviceID, displayName: "Radio")])
+    mockASK.isSessionActive = false
+    mockASK.activatesSession = true
+    let pairing = AccessorySetupPairingService(accessorySetupKit: mockASK)
+
+    try await pairing.removeDevice(deviceID)
+
+    #expect(mockASK.activateSessionCallCount == 1)
+    #expect(mockASK.removeAccessoryCallCount == 1)
+    #expect(mockASK.lastRemovedDeviceID == deviceID)
+    #expect(mockASK.accessory(for: deviceID) == nil)
+  }
+
+  @Test
+  func `removeDevice propagates activation failure and rejects sessions that remain inactive`() async {
+    let throwingASK = MockAccessorySetupKitService()
+    let deviceID = UUID()
+    throwingASK.setPairedAccessories([ASAccessory(bluetoothIdentifier: deviceID, displayName: "Radio")])
+    throwingASK.isSessionActive = false
+    throwingASK.activateSessionError = AccessorySetupKitError.sessionInvalidated
+    let throwingPairing = AccessorySetupPairingService(accessorySetupKit: throwingASK)
+
+    await #expect {
+      try await throwingPairing.removeDevice(deviceID)
+    } throws: { error in
+      if case .sessionInvalidated = error as? AccessorySetupKitError { return true }
+      return false
+    }
+    #expect(throwingASK.removeAccessoryCallCount == 0)
+
+    let inactiveASK = MockAccessorySetupKitService()
+    inactiveASK.setPairedAccessories([ASAccessory(bluetoothIdentifier: deviceID, displayName: "Radio")])
+    inactiveASK.isSessionActive = false
+    inactiveASK.activatesSession = false
+    let inactivePairing = AccessorySetupPairingService(accessorySetupKit: inactiveASK)
+
+    await #expect {
+      try await inactivePairing.removeDevice(deviceID)
+    } throws: { error in
+      if case .sessionNotActive = error as? AccessorySetupKitError { return true }
+      return false
+    }
+    #expect(inactiveASK.activateSessionCallCount == 1)
+    #expect(inactiveASK.removeAccessoryCallCount == 0)
+  }
 }

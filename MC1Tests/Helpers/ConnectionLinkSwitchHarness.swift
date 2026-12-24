@@ -62,7 +62,8 @@ final class ConnectionLinkSwitchHarness {
     pairing.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container, defaults: defaults, stateMachine: MockBLEStateMachine(),
-      transport: bluetooth, pairing: AccessorySetupPairingService(accessorySetupKit: pairing),
+      transport: bluetooth,
+      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false),
       makeWiFiTransport: { wifi }
     )
     var methods: [ConnectionMethod] = []

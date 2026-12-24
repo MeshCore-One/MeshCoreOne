@@ -507,7 +507,7 @@ struct SystemPairingSetupAppStateTests {
       modelContainer: container,
       defaults: defaults,
       transport: transport,
-      pairing: AccessorySetupPairingService(accessorySetupKit: mockASK)
+      pairing: AccessorySetupPairingService(accessorySetupKit: mockASK, requiresActiveSession: false)
     )
     let appState = AppState(
       modelContainer: container,

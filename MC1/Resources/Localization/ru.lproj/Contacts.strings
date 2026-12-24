@@ -1100,6 +1100,9 @@
 /* Location: PathActionsSectionView.swift - Purpose: Trace hash size option, 4 bytes per hop */
 "contacts.trace.list.hashSizeFourBytes" = "4 байта";
 
+/* Location: PathActionsSectionView.swift - Purpose: Trace hash size option, 8 bytes per hop */
+"contacts.trace.list.hashSizeEightBytes" = "8 байт";
+
 /* Location: PathActionsSectionView.swift - Purpose: Caveat shown for multi-byte trace hash sizes */
 "contacts.trace.list.hashSizeFooter" = "Ретрансляторы с прошивкой старше 1.11.0 не будут пересылать трассировки с размером хеша больше 1 байта.";
 

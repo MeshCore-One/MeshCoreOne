@@ -39,6 +39,19 @@ public struct SessionBoundTransport: MeshTransport {
     try await transport.sendWithoutResponse(data, sessionBinding: binding)
   }
 
+  public func sendWithoutResponse(
+    _ data: Data,
+    notifyingSubmitted: @escaping @Sendable () -> Void
+  ) async throws {
+    try binding.beginOperation()
+    defer { binding.endOperation() }
+    try await transport.sendWithoutResponse(
+      data,
+      sessionBinding: binding,
+      notifyingSubmitted: notifyingSubmitted
+    )
+  }
+
   public var receivedData: AsyncStream<Data> {
     get async {
       guard binding.isActive else { return AsyncStream { $0.finish() } }

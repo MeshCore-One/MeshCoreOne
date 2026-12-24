@@ -166,6 +166,18 @@ public actor MockTransport: MeshTransport {
     try await performSend(data, sessionBinding: sessionBinding, notifyingSubmitted: notifyingSubmitted)
   }
 
+  public func sendWithoutResponse(_ data: Data, notifyingSubmitted: @escaping @Sendable () -> Void) async throws {
+    try await performSend(data, sessionBinding: nil, notifyingSubmitted: notifyingSubmitted)
+  }
+
+  public func sendWithoutResponse(
+    _ data: Data,
+    sessionBinding: SessionTransportBinding,
+    notifyingSubmitted: @escaping @Sendable () -> Void
+  ) async throws {
+    try await performSend(data, sessionBinding: sessionBinding, notifyingSubmitted: notifyingSubmitted)
+  }
+
   private func performSend(
     _ data: Data,
     sessionBinding: SessionTransportBinding?,

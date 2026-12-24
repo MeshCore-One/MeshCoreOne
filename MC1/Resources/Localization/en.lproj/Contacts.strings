@@ -1076,6 +1076,9 @@
 /* Location: PathActionsSectionView.swift - Purpose: Trace hash size option, 4 bytes per hop */
 "contacts.trace.list.hashSizeFourBytes" = "4 Bytes";
 
+/* Location: PathActionsSectionView.swift - Purpose: Trace hash size option, 8 bytes per hop */
+"contacts.trace.list.hashSizeEightBytes" = "8 Bytes";
+
 /* Location: PathActionsSectionView.swift - Purpose: Caveat shown for multi-byte trace hash sizes */
 "contacts.trace.list.hashSizeFooter" = "Repeaters running firmware older than 1.11.0 will not forward traces with a hash size greater than 1 byte.";
 

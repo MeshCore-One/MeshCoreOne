@@ -174,13 +174,14 @@ actor BLEStateMachine: BLEStateMachineProtocol {
   /// BLEUart) advertises it; ESP32 does not, so ESP32 stays on the acknowledged path.
   private var txSupportsWriteWithoutResponse = false
 
-  /// Continuation for a `sendWithoutResponse` caller parked on CoreBluetooth backpressure
-  /// (`canSendWriteWithoutResponse == false`). Resumed by the `peripheralIsReady` delegate
-  /// callback, by `cancelPendingWriteOperations` on teardown, or thrown by its own timeout
-  /// backstop, so a sender never hangs across a disconnect or a peripheral that goes silent.
-  /// Single slot: the pipeline issues one Write Command at a time.
-  private var writeWithoutResponseReadyContinuation: CheckedContinuation<Void, Error>?
-  private var writeWithoutResponseReadyBinding: SessionTransportBinding?
+  private struct WriteWithoutResponseWaiter {
+    let id: UUID
+    let sessionBinding: SessionTransportBinding?
+    let continuation: CheckedContinuation<Void, Error>
+    let timeoutTask: Task<Void, Never>
+  }
+
+  private var writeWithoutResponseWaiters: [WriteWithoutResponseWaiter] = []
 
   #if DEBUG
     var testWriteReadinessHandled: (@Sendable (UUID) -> Void)?
@@ -189,12 +190,6 @@ actor BLEStateMachine: BLEStateMachineProtocol {
       testWriteReadinessHandled?(deviceID)
     }
   #endif
-
-  /// Backstop timeout for `writeWithoutResponseReadyContinuation`: fails a parked sender if
-  /// the peripheral never re-signals readiness and no disconnect arrives, so a stuck Write
-  /// Command cannot defeat the session's pipeline timeout and hang the channel sync.
-  private var writeWithoutResponseReadyTimeoutTask: Task<Void, Never>?
-  private var writeWithoutResponseReadyID: UUID?
 
   /// Error recorded when a `.discoveryComplete` phase is torn down before
   /// `connect()` adopts it, so the in-flight connect surfaces the real
@@ -732,7 +727,11 @@ actor BLEStateMachine: BLEStateMachineProtocol {
   /// Test observability: whether a `sendWithoutResponse` caller is currently parked
   /// awaiting peripheral readiness. Reflects existing state; does not alter behavior.
   var isAwaitingWriteWithoutResponseReady: Bool {
-    writeWithoutResponseReadyContinuation != nil
+    !writeWithoutResponseWaiters.isEmpty
+  }
+
+  var writeWithoutResponseWaiterCount: Int {
+    writeWithoutResponseWaiters.count
   }
 
   /// Sends data as an unacknowledged ATT Write Command (no `didWriteValue` ACK), which is
@@ -744,7 +743,11 @@ actor BLEStateMachine: BLEStateMachineProtocol {
   /// deliberately skips `writePacingDelay` — that delay protects the ESP32 RX queue during
   /// `.withResponse` bursts, and Write Commands are an nRF52-only path. A radio whose write
   /// characteristic does not advertise the capability degrades to the acknowledged path.
-  func sendWithoutResponse(_ data: Data, sessionBinding: SessionTransportBinding? = nil) async throws {
+  func sendWithoutResponse(
+    _ data: Data,
+    sessionBinding: SessionTransportBinding? = nil,
+    notifyingSubmitted: (@Sendable () -> Void)? = nil
+  ) async throws {
     try Task.checkCancellation()
     try sessionBinding?.checkActive()
     let myGeneration = connectionGeneration
@@ -755,29 +758,62 @@ actor BLEStateMachine: BLEStateMachineProtocol {
     }
 
     guard txSupportsWriteWithoutResponse else {
-      try await claimWriteSlot(data: data, sessionBinding: sessionBinding)
+      try await claimWriteSlot(data: data, sessionBinding: sessionBinding, notifyingSubmitted: notifyingSubmitted)
       return
     }
 
+    let initialMaxLength = peripheral.maximumWriteValueLength(for: .withoutResponse)
+    guard data.count <= initialMaxLength else {
+      throw MeshCoreError.dataTooLarge(maxSize: initialMaxLength, actualSize: data.count)
+    }
+
     while true {
-      try await awaitWriteWithoutResponseReadiness(
-        alreadyReady: peripheral.canSendWriteWithoutResponse, sessionBinding: sessionBinding
-      )
       try Task.checkCancellation()
-      guard case let .connected(readyPeripheral, readyTx, _, _) = phase,
-            readyPeripheral.state == .connected,
+      guard case let .connected(currentPeripheral, _, _, _) = phase,
+            currentPeripheral.state == .connected,
             connectionGeneration == myGeneration else {
+        if case let .connected(activePeripheral, _, _, _) = phase,
+           activePeripheral.canSendWriteWithoutResponse {
+          resumeWriteWithoutResponseReadiness()
+        }
         throw MeshTransportError.notConnected
       }
-      guard readyPeripheral.canSendWriteWithoutResponse else { continue }
-      if let sessionBinding {
-        try sessionBinding.performIfActive {
+      let alreadyReady = currentPeripheral.canSendWriteWithoutResponse && writeWithoutResponseWaiters.isEmpty
+      try await awaitWriteWithoutResponseReadiness(
+        alreadyReady: alreadyReady, sessionBinding: sessionBinding
+      )
+      do {
+        try Task.checkCancellation()
+        guard case let .connected(readyPeripheral, readyTx, _, _) = phase,
+              readyPeripheral.state == .connected,
+              connectionGeneration == myGeneration else {
+          throw MeshTransportError.notConnected
+        }
+        let maxLength = readyPeripheral.maximumWriteValueLength(for: .withoutResponse)
+        guard data.count <= maxLength else {
+          throw MeshCoreError.dataTooLarge(maxSize: maxLength, actualSize: data.count)
+        }
+        guard readyPeripheral.canSendWriteWithoutResponse else { continue }
+        if let sessionBinding {
+          try sessionBinding.performIfActive {
+            notifyingSubmitted?()
+            readyPeripheral.writeValue(data, for: readyTx, type: .withoutResponse)
+          }
+        } else {
+          notifyingSubmitted?()
           readyPeripheral.writeValue(data, for: readyTx, type: .withoutResponse)
         }
-      } else {
-        readyPeripheral.writeValue(data, for: readyTx, type: .withoutResponse)
+        if readyPeripheral.canSendWriteWithoutResponse {
+          resumeWriteWithoutResponseReadiness()
+        }
+        return
+      } catch {
+        if case let .connected(activePeripheral, _, _, _) = phase,
+           activePeripheral.canSendWriteWithoutResponse {
+          resumeWriteWithoutResponseReadiness()
+        }
+        throw error
       }
-      return
     }
   }
 
@@ -912,8 +948,8 @@ actor BLEStateMachine: BLEStateMachineProtocol {
     writeWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
   }
 
-  /// Waits for Write Command readiness, with teardown cancellation and a per-write timeout
-  /// so a peripheral that stops signalling cannot leave the sender suspended.
+  /// Waits for Write Command readiness in FIFO order, with teardown cancellation and a
+  /// per-write timeout so a peripheral that stops signalling cannot leave senders suspended.
   func awaitWriteWithoutResponseReadiness(
     alreadyReady: Bool, sessionBinding: SessionTransportBinding? = nil
   ) async throws {
@@ -928,15 +964,19 @@ actor BLEStateMachine: BLEStateMachineProtocol {
           continuation.resume(throwing: CancellationError())
           return
         }
-        completeWriteWithoutResponseReadiness(error: MeshTransportError.notConnected)
-        writeWithoutResponseReadyID = waitID
-        writeWithoutResponseReadyContinuation = continuation
-        writeWithoutResponseReadyBinding = sessionBinding
-        writeWithoutResponseReadyTimeoutTask = Task { [weak self] in
+        let timeoutTask = Task { [weak self] in
           try? await self?.operationClock.sleep(.seconds(timeout))
           guard !Task.isCancelled else { return }
           await self?.timeoutWriteWithoutResponseReadiness(id: waitID)
         }
+        writeWithoutResponseWaiters.append(
+          WriteWithoutResponseWaiter(
+            id: waitID,
+            sessionBinding: sessionBinding,
+            continuation: continuation,
+            timeoutTask: timeoutTask
+          )
+        )
       }
     } onCancel: {
       Task { await self.cancelWriteWithoutResponseReadiness(id: waitID) }
@@ -944,29 +984,31 @@ actor BLEStateMachine: BLEStateMachineProtocol {
   }
 
   private func timeoutWriteWithoutResponseReadiness(id: UUID) {
-    guard writeWithoutResponseReadyID == id else { return }
+    guard let index = writeWithoutResponseWaiters.firstIndex(where: { $0.id == id }) else { return }
     logger.warning("[BLE] Write-without-response readiness timeout after \(writeTimeout)s")
-    completeWriteWithoutResponseReadiness(error: BLEError.operationTimeout)
+    let waiter = writeWithoutResponseWaiters.remove(at: index)
+    waiter.timeoutTask.cancel()
+    waiter.continuation.resume(throwing: BLEError.operationTimeout)
   }
 
   private func cancelWriteWithoutResponseReadiness(id: UUID) {
-    guard writeWithoutResponseReadyID == id else { return }
-    completeWriteWithoutResponseReadiness(error: CancellationError())
+    guard let index = writeWithoutResponseWaiters.firstIndex(where: { $0.id == id }) else { return }
+    let waiter = writeWithoutResponseWaiters.remove(at: index)
+    waiter.timeoutTask.cancel()
+    waiter.continuation.resume(throwing: CancellationError())
   }
 
   func cancelUnsubmittedWrites(sessionBinding: SessionTransportBinding) {
-    guard writeWithoutResponseReadyBinding === sessionBinding else { return }
-    completeWriteWithoutResponseReadiness(error: MeshTransportError.cancelledBeforeSubmission)
-  }
-
-  private func completeWriteWithoutResponseReadiness(error: Error? = nil) {
-    guard let continuation = writeWithoutResponseReadyContinuation else { return }
-    writeWithoutResponseReadyContinuation = nil
-    writeWithoutResponseReadyID = nil
-    writeWithoutResponseReadyBinding = nil
-    writeWithoutResponseReadyTimeoutTask?.cancel()
-    writeWithoutResponseReadyTimeoutTask = nil
-    if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+    var kept: [WriteWithoutResponseWaiter] = []
+    for waiter in writeWithoutResponseWaiters {
+      if waiter.sessionBinding === sessionBinding {
+        waiter.timeoutTask.cancel()
+        waiter.continuation.resume(throwing: MeshTransportError.cancelledBeforeSubmission)
+      } else {
+        kept.append(waiter)
+      }
+    }
+    writeWithoutResponseWaiters = kept
   }
 
   /// Resumes a parked sender only when its current peripheral can accept a Write Command.
@@ -983,7 +1025,10 @@ actor BLEStateMachine: BLEStateMachineProtocol {
   }
 
   func resumeWriteWithoutResponseReadiness() {
-    completeWriteWithoutResponseReadiness()
+    guard !writeWithoutResponseWaiters.isEmpty else { return }
+    let waiter = writeWithoutResponseWaiters.removeFirst()
+    waiter.timeoutTask.cancel()
+    waiter.continuation.resume()
   }
 
   /// Records whether the resolved write characteristic advertises Write-Without-Response.
@@ -1383,8 +1428,12 @@ extension BLEStateMachine {
       writeWaiters.removeFirst().continuation.resume(throwing: unsubmitted)
     }
 
-    // Release a Write-Command sender parked on backpressure so it doesn't hang past the drop.
-    resumeWriteWithoutResponseReadiness()
+    // Release Write-Command senders parked on backpressure so they never hang past the drop.
+    while !writeWithoutResponseWaiters.isEmpty {
+      let waiter = writeWithoutResponseWaiters.removeFirst()
+      waiter.timeoutTask.cancel()
+      waiter.continuation.resume(throwing: unsubmitted)
+    }
   }
 
   /// A queued waiter has not called `writeValue`. `BLEError.notConnected` after that call stays a submitted write.

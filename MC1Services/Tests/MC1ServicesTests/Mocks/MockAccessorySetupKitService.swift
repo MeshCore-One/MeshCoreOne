@@ -46,6 +46,8 @@ public final class MockAccessorySetupKitService: AccessorySetupKitServicing {
   public var removeAccessoryError: Error?
   public var removeAccessoryGate: AsyncStream<Void>?
   public var beforeRemovalResult: (@MainActor () async -> Void)?
+  public var activateSessionError: Error?
+  public var activatesSession = false
 
   public init() {}
 
@@ -64,7 +66,13 @@ public final class MockAccessorySetupKitService: AccessorySetupKitServicing {
 
   public func activateSession() async throws {
     activateSessionCallCount += 1
+    if let activateSessionError {
+      throw activateSessionError
+    }
     hasActivatedSession = true
+    if activatesSession {
+      isSessionActive = true
+    }
   }
 
   public func showPicker() async throws -> UUID {
@@ -109,5 +117,6 @@ public final class MockAccessorySetupKitService: AccessorySetupKitServicing {
   public func invalidateSession() {
     invalidateSessionCallCount += 1
     hasActivatedSession = false
+    isSessionActive = false
   }
 }

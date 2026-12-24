@@ -69,6 +69,11 @@ public protocol MeshTransport: Sendable {
     notifyingSubmitted: @escaping @Sendable () -> Void
   ) async throws
   func sendWithoutResponse(_ data: Data, sessionBinding: SessionTransportBinding) async throws
+  func sendWithoutResponse(
+    _ data: Data,
+    sessionBinding: SessionTransportBinding,
+    notifyingSubmitted: @escaping @Sendable () -> Void
+  ) async throws
   func receivedData(sessionBinding: SessionTransportBinding) async -> AsyncStream<Data>
   /// Establishes a connection to the MeshCore device.
   ///
@@ -109,6 +114,9 @@ public protocol MeshTransport: Sendable {
   /// - Parameter data: The raw bytes to be sent over the transport.
   /// - Throws: The same errors as ``send(_:)``.
   func sendWithoutResponse(_ data: Data) async throws
+
+  /// Calls `notifyingSubmitted` once this unacknowledged write is submitted to the link.
+  func sendWithoutResponse(_ data: Data, notifyingSubmitted: @escaping @Sendable () -> Void) async throws
 
   /// Whether ``sendWithoutResponse(_:)`` is backed by a real ATT Write-Command path
   /// (the write characteristic advertises `.writeWithoutResponse`).
@@ -171,6 +179,21 @@ public extension MeshTransport {
 
   func sendWithoutResponse(_ data: Data, sessionBinding: SessionTransportBinding) async throws {
     try sessionBinding.checkActive()
+    try await sendWithoutResponse(data)
+  }
+
+  func sendWithoutResponse(
+    _ data: Data,
+    sessionBinding: SessionTransportBinding,
+    notifyingSubmitted: @escaping @Sendable () -> Void
+  ) async throws {
+    try sessionBinding.checkActive()
+    notifyingSubmitted()
+    try await sendWithoutResponse(data, sessionBinding: sessionBinding)
+  }
+
+  func sendWithoutResponse(_ data: Data, notifyingSubmitted: @escaping @Sendable () -> Void) async throws {
+    notifyingSubmitted()
     try await sendWithoutResponse(data)
   }
 

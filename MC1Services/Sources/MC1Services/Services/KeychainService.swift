@@ -7,14 +7,79 @@ import Security
 /// Secure password storage for remote node authentication.
 /// Passwords are stored device-only (not synced to iCloud).
 actor KeychainService {
+  struct Client: Sendable {
+    var copyMatching: @Sendable (_ service: String, _ account: String, _ returnData: Bool) -> (status: OSStatus, data: Data?)
+    var add: @Sendable (_ service: String, _ account: String, _ data: Data) -> OSStatus
+    var update: @Sendable (_ service: String, _ account: String, _ data: Data) -> OSStatus
+    var delete: @Sendable (_ service: String, _ account: String) -> OSStatus
+
+    static let live = Client(
+      copyMatching: { service, account, returnData in
+        var query: [String: Any] = [
+          kSecClass as String: kSecClassGenericPassword,
+          kSecAttrService as String: service,
+          kSecAttrAccount as String: account,
+          kSecReturnData as String: returnData
+        ]
+        if returnData {
+          query[kSecMatchLimit as String] = kSecMatchLimitOne
+        }
+        var result: AnyObject?
+        let status = if returnData {
+          SecItemCopyMatching(query as CFDictionary, &result)
+        } else {
+          SecItemCopyMatching(query as CFDictionary, nil)
+        }
+        return (status, result as? Data)
+      },
+      add: { service, account, data in
+        let query: [String: Any] = [
+          kSecClass as String: kSecClassGenericPassword,
+          kSecAttrService as String: service,
+          kSecAttrAccount as String: account,
+          kSecValueData as String: data,
+          kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
+        return SecItemAdd(query as CFDictionary, nil)
+      },
+      update: { service, account, data in
+        let query: [String: Any] = [
+          kSecClass as String: kSecClassGenericPassword,
+          kSecAttrService as String: service,
+          kSecAttrAccount as String: account
+        ]
+        let attributes: [String: Any] = [
+          kSecValueData as String: data
+        ]
+        return SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+      },
+      delete: { service, account in
+        let query: [String: Any] = [
+          kSecClass as String: kSecClassGenericPassword,
+          kSecAttrService as String: service,
+          kSecAttrAccount as String: account
+        ]
+        return SecItemDelete(query as CFDictionary)
+      }
+    )
+  }
+
   static let shared = KeychainService()
 
   private let service = "com.pocketmesh.nodepasswords"
   private let logger = PersistentLogger(subsystem: "com.mc1", category: "Keychain")
   private let maxRetries = 3
   private let retryDelay: Duration = .milliseconds(100)
+  private let client: Client
+  private let sleep: @Sendable (Duration) async throws -> Void
 
-  init() {}
+  init(
+    client: Client = .live,
+    sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+  ) {
+    self.client = client
+    self.sleep = sleep
+  }
 
   /// Store a password for a remote node.
   /// - Parameters:
@@ -26,32 +91,42 @@ actor KeychainService {
       throw KeychainError.encodingFailed
     }
 
-    // Delete existing entry first
-    let deleteQuery: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: service,
-      kSecAttrAccount as String: account
-    ]
-    SecItemDelete(deleteQuery as CFDictionary)
-
-    // Add new entry
-    let addQuery: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: service,
-      kSecAttrAccount as String: account,
-      kSecValueData as String: passwordData,
-      kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-    ]
+    let updateStatus = client.update(service, account, passwordData)
+    switch updateStatus {
+    case errSecSuccess:
+      logger.debug("Password stored for node")
+      return
+    case errSecInteractionNotAllowed:
+      throw KeychainError.deviceLocked(.store)
+    case errSecItemNotFound:
+      break
+    default:
+      throw KeychainError.storageFailed(updateStatus)
+    }
 
     var lastStatus: OSStatus = errSecSuccess
     for attempt in 1...maxRetries {
-      lastStatus = SecItemAdd(addQuery as CFDictionary, nil)
+      lastStatus = client.add(service, account, passwordData)
       if lastStatus == errSecSuccess {
         logger.debug("Password stored for node")
         return
       }
+      if lastStatus == errSecInteractionNotAllowed {
+        throw KeychainError.deviceLocked(.store)
+      }
+      if lastStatus == errSecDuplicateItem {
+        let retryStatus = client.update(service, account, passwordData)
+        if retryStatus == errSecSuccess {
+          logger.debug("Password stored for node")
+          return
+        }
+        if retryStatus == errSecInteractionNotAllowed {
+          throw KeychainError.deviceLocked(.store)
+        }
+        lastStatus = retryStatus
+      }
       if attempt < maxRetries {
-        try await Task.sleep(for: retryDelay)
+        try await sleep(retryDelay)
       }
     }
 
@@ -63,24 +138,17 @@ actor KeychainService {
   /// - Returns: The stored password, or nil if not found
   func retrievePassword(forNodeKey publicKey: Data) async throws -> String? {
     let account = publicKey.base64EncodedString()
-
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: service,
-      kSecAttrAccount as String: account,
-      kSecReturnData as String: true,
-      kSecMatchLimit as String: kSecMatchLimitOne
-    ]
-
-    var result: AnyObject?
-    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    let (status, data) = client.copyMatching(service, account, true)
 
     if status == errSecItemNotFound {
       return nil
     }
+    if status == errSecInteractionNotAllowed {
+      throw KeychainError.deviceLocked(.retrieve)
+    }
 
     guard status == errSecSuccess,
-          let data = result as? Data,
+          let data,
           let password = String(data: data, encoding: .utf8) else {
       throw KeychainError.retrievalFailed(status)
     }
@@ -92,14 +160,10 @@ actor KeychainService {
   /// - Parameter publicKey: The 32-byte public key of the remote node
   func deletePassword(forNodeKey publicKey: Data) async throws {
     let account = publicKey.base64EncodedString()
-
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: service,
-      kSecAttrAccount as String: account
-    ]
-
-    let status = SecItemDelete(query as CFDictionary)
+    let status = client.delete(service, account)
+    if status == errSecInteractionNotAllowed {
+      throw KeychainError.deviceLocked(.delete)
+    }
     if status != errSecSuccess, status != errSecItemNotFound {
       throw KeychainError.deletionFailed(status)
     }
@@ -110,22 +174,21 @@ actor KeychainService {
   /// - Returns: True if a password is stored
   func hasPassword(forNodeKey publicKey: Data) async -> Bool {
     let account = publicKey.base64EncodedString()
-
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: service,
-      kSecAttrAccount as String: account,
-      kSecReturnData as String: false
-    ]
-
-    return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+    return client.copyMatching(service, account, false).status == errSecSuccess
   }
 }
 
 // MARK: - KeychainError
 
-public enum KeychainError: Error, LocalizedError, Sendable {
+public enum KeychainError: Error, LocalizedError, Sendable, Equatable {
+  public enum Operation: Sendable, Equatable {
+    case store
+    case retrieve
+    case delete
+  }
+
   case encodingFailed
+  case deviceLocked(Operation)
   case storageFailed(OSStatus)
   case retrievalFailed(OSStatus)
   case deletionFailed(OSStatus)
@@ -134,6 +197,8 @@ public enum KeychainError: Error, LocalizedError, Sendable {
     switch self {
     case .encodingFailed:
       "Failed to encode password"
+    case .deviceLocked:
+      "Keychain unavailable while device is locked"
     case let .storageFailed(status):
       "Failed to store password (error \(status))"
     case let .retrievalFailed(status):

@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+import Security
 import Testing
 
 struct ErrorUserFacingMessageTests {
@@ -142,6 +143,20 @@ struct ErrorUserFacingMessageTests {
     let status: OSStatus = errSecDuplicateItem
     let error: any Error = KeychainError.storageFailed(status)
     #expect(error.userFacingMessage == L10n.Localizable.Error.Keychain.storageFailed(Int(status)))
+
+    let lockedStatus = Int(errSecInteractionNotAllowed)
+    #expect(
+      KeychainError.deviceLocked(.store).userFacingMessage
+        == L10n.Localizable.Error.Keychain.storageFailed(lockedStatus)
+    )
+    #expect(
+      KeychainError.deviceLocked(.retrieve).userFacingMessage
+        == L10n.Localizable.Error.Keychain.retrievalFailed(lockedStatus)
+    )
+    #expect(
+      KeychainError.deviceLocked(.delete).userFacingMessage
+        == L10n.Localizable.Error.Keychain.deletionFailed(lockedStatus)
+    )
   }
 
   @Test func `key generation error dispatches to concrete mapping`() {

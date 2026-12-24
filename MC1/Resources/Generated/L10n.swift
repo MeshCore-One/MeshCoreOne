@@ -2482,6 +2482,8 @@ public enum L10n {
           public static let emptyPath = L10n.tr("Contacts", "contacts.trace.list.emptyPath", fallback: "Add a hop to start building your path.")
           /// Location: PathActionsSectionView.swift - Purpose: Trace hash size picker label
           public static let hashSize = L10n.tr("Contacts", "contacts.trace.list.hashSize", fallback: "Hash Size")
+          /// Location: PathActionsSectionView.swift - Purpose: Trace hash size option, 8 bytes per hop
+          public static let hashSizeEightBytes = L10n.tr("Contacts", "contacts.trace.list.hashSizeEightBytes", fallback: "8 Bytes")
           /// Location: PathActionsSectionView.swift - Purpose: Caveat shown for multi-byte trace hash sizes
           public static let hashSizeFooter = L10n.tr("Contacts", "contacts.trace.list.hashSizeFooter", fallback: "Repeaters running firmware older than 1.11.0 will not forward traces with a hash size greater than 1 byte.")
           /// Location: PathActionsSectionView.swift - Purpose: Trace hash size option, 4 bytes per hop
@@ -4367,8 +4369,8 @@ public enum L10n {
         public static func discoveringSeconds(_ p1: Int) -> String {
           return L10n.tr("RemoteNodes", "remoteNodes.status.discoveringSeconds", p1, fallback: "Discovering... %ds")
         }
-        /// Location: RepeaterStatusView.swift - Discover neighbours button label
-        public static let discoverNeighbors = L10n.tr("RemoteNodes", "remoteNodes.status.discoverNeighbors", fallback: "Discover Neighbours")
+        /// Location: RepeaterStatusView.swift - Discover neighbors button label
+        public static let discoverNeighbors = L10n.tr("RemoteNodes", "remoteNodes.status.discoverNeighbors", fallback: "Discover Neighbors")
         /// Location: SharedNodeStatusViews.swift - Duplicate packets label
         public static let duplicates = L10n.tr("RemoteNodes", "remoteNodes.status.duplicates", fallback: "Duplicates")
         /// Location: RepeaterStatusView.swift - Guest mode badge in header

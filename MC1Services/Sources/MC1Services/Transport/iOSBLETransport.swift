@@ -241,9 +241,26 @@ actor iOSBLETransport: MeshTransport {
     try await stateMachine.sendWithoutResponse(data)
   }
 
+  func sendWithoutResponse(_ data: Data, notifyingSubmitted: @escaping @Sendable () -> Void) async throws {
+    try await stateMachine.sendWithoutResponse(data, notifyingSubmitted: notifyingSubmitted)
+  }
+
   func sendWithoutResponse(_ data: Data, sessionBinding: SessionTransportBinding) async throws {
     guard self.sessionBinding === sessionBinding else { throw CancellationError() }
     try await stateMachine.sendWithoutResponse(data, sessionBinding: sessionBinding)
+  }
+
+  func sendWithoutResponse(
+    _ data: Data,
+    sessionBinding: SessionTransportBinding,
+    notifyingSubmitted: @escaping @Sendable () -> Void
+  ) async throws {
+    guard self.sessionBinding === sessionBinding else { throw CancellationError() }
+    try await stateMachine.sendWithoutResponse(
+      data,
+      sessionBinding: sessionBinding,
+      notifyingSubmitted: notifyingSubmitted
+    )
   }
 
   // MARK: - Extended API

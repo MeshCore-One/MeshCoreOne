@@ -93,7 +93,7 @@ struct MeshCoreURLParserTests {
   /// Golden hashtag PSK vectors (SHA256 of the full hashtag name, first 16 bytes).
   private static let goldenHashtagSecrets: [(name: String, hex: String)] = [
     ("#test", "9cd8fcf22a47333b591d96a2b848b73f"),
-    ("#avion-testing2", "3976fbac9120f147576900ac90d41dd2")
+    ("#mesh-testing2", "3166d5bf610457faeb2b1ee5dc48fe2b")
   ]
 
   private static let publicChannelSecretHex = "8b3387e9c5cdea6ac9e5edbaa115cd72"
@@ -186,10 +186,10 @@ struct MeshCoreURLParserTests {
 
   @Test
   func `parseChannelURL reads optional region_scope`() throws {
-    let url = "meshcore://channel/add?name=%23avion-testing2&region_scope=testregion"
+    let url = "meshcore://channel/add?name=%23mesh-testing2&region_scope=testregion"
     let result = try #require(MeshCoreURLParser.parseChannelURL(url))
     #expect(result.regionScope == "testregion")
-    #expect(result.secret == Data(hexString: "3976fbac9120f147576900ac90d41dd2"))
+    #expect(result.secret == Data(hexString: "3166d5bf610457faeb2b1ee5dc48fe2b"))
   }
 
   @Test
@@ -344,7 +344,7 @@ struct MeshCoreURLParserTests {
 
   @Test
   func `export includes secret for hashtag channels so older clients still work`() throws {
-    let name = "#avion-testing2"
+    let name = "#mesh-testing2"
     let secret = ChannelService.hashSecret(name)
     let uri = ChannelService.exportChannelURI(name: name, secret: secret, floodScope: .region("testregion"))
     #expect(uri.contains("secret="))

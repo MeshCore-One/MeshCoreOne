@@ -53,7 +53,8 @@ final class ConnectionWiFiEstablishmentHarness {
       let makeSocket: @Sendable () -> any WiFiMeshTransport = if realSocket { { WiFiTransport() } } else { { modeledWiFi } }
       let manager = ConnectionManager(
         modelContainer: container, defaults: defaults, stateMachine: MockBLEStateMachine(), transport: bluetooth,
-        pairing: AccessorySetupPairingService(accessorySetupKit: pairing), makeWiFiTransport: makeSocket
+        pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false),
+        makeWiFiTransport: makeSocket
       )
       let device = DeviceDTO.testDevice(publicKey: publicKey, isActive: false).copy {
         let ble = ConnectionMethod.bluetooth(peripheralUUID: $0.id, displayName: nil)

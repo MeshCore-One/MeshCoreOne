@@ -14,6 +14,16 @@ enum DevicePairingFactory {
     if ProcessInfo.processInfo.isiOSAppOnMac {
       return BluetoothScanPairingService()
     }
-    return AccessorySetupPairingService(accessorySetupKit: AccessorySetupKitService())
+    #if canImport(UIKit) && !targetEnvironment(simulator)
+      return AccessorySetupPairingService(
+        accessorySetupKit: AccessorySetupKitService(),
+        requiresActiveSession: true
+      )
+    #else
+      return AccessorySetupPairingService(
+        accessorySetupKit: AccessorySetupKitService(),
+        requiresActiveSession: false
+      )
+    #endif
   }
 }

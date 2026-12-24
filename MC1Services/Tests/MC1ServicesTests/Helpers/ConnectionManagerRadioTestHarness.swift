@@ -34,7 +34,7 @@ final class ConnectionManagerRadioTestHarness {
     let defaults = try #require(UserDefaults(suiteName: suite))
     manager = ConnectionManager(
       modelContainer: store, defaults: defaults, stateMachine: stateMachine, transport: ble,
-      pairing: AccessorySetupPairingService(accessorySetupKit: pairing),
+      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false),
       reconnectionClock: clock, makeWiFiTransport: { wifi }
     )
   }

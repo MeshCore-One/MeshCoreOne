@@ -20,7 +20,7 @@ struct ChannelServiceTests {
     // in both @testable-imported MeshCore and MC1Services modules.
     let vectors: [(passphrase: String, hex: String)] = [
       ("#test", "9cd8fcf22a47333b591d96a2b848b73f"),
-      ("#avion-testing2", "3976fbac9120f147576900ac90d41dd2")
+      ("#mesh-testing2", "3166d5bf610457faeb2b1ee5dc48fe2b")
     ]
     for vector in vectors {
       let actual = ChannelService.hashSecret(vector.passphrase)

@@ -1,6 +1,8 @@
 @preconcurrency import CoreBluetooth
 import Foundation
 @testable import MC1Services
+import MeshCore
+import os
 import Testing
 
 /// Covers the `.withoutResponse` readiness continuation and capability capture.
@@ -208,5 +210,105 @@ struct BLEStateMachineWriteWithoutResponseTests {
     await sm.captureWriteWithoutResponseCapability(from: characteristic)
 
     #expect(await sm.supportsWriteWithoutResponse == false)
+  }
+
+  // MARK: - notifyingSubmitted, length bounds, and FIFO waiters
+
+  @Test
+  func `sendWithoutResponse invokes notifyingSubmitted synchronously on ATT write command`() async throws {
+    let harness = BLETransportHarness(supportsWriteWithoutResponse: true)
+    let machine = BLEStateMachine(centralManager: harness.central)
+    _ = try await harness.connect(machine)
+    let binding = SessionTransportBinding()
+    await machine.setSessionBinding(binding)
+    let bleTransport = iOSBLETransport(stateMachine: machine)
+    let boundTransport = await bleTransport.makeSessionTransport(deviceID: harness.deviceID, binding: binding)
+
+    let observed = OSAllocatedUnfairLock(initialState: (callbacks: 0, payloadsBeforeCallback: -1))
+    harness.isReadyToWrite = false
+    let sendTask = Task {
+      try await boundTransport.sendWithoutResponse(Data([0x1F, 0x01])) {
+        observed.withLock {
+          $0.callbacks += 1
+          $0.payloadsBeforeCallback = harness.writePayloads.count
+        }
+      }
+    }
+    try #require(await harness.awaitCondition { await machine.isAwaitingWriteWithoutResponseReady })
+    #expect(observed.withLock { $0.callbacks } == 0)
+
+    harness.isReadyToWrite = true
+    await machine.handlePeripheralReadyForWriteWithoutResponse(harness.peripheral)
+    try await sendTask.value
+
+    let snapshot = observed.withLock { $0 }
+    #expect(snapshot.callbacks == 1)
+    #expect(snapshot.payloadsBeforeCallback == 0)
+    #expect(harness.writePayloads == [Data([0x1F, 0x01])])
+    await machine.shutdown()
+  }
+
+  @Test
+  func `sendWithoutResponse invokes notifyingSubmitted on ESP32 write-with-response fallback and skips when revoked`() async throws {
+    let harness = BLETransportHarness(supportsWriteWithoutResponse: false)
+    let machine = BLEStateMachine(centralManager: harness.central)
+    _ = try await harness.connect(machine)
+    let binding = SessionTransportBinding()
+    await machine.setSessionBinding(binding)
+    let bleTransport = iOSBLETransport(stateMachine: machine)
+    let boundTransport = await bleTransport.makeSessionTransport(deviceID: harness.deviceID, binding: binding)
+
+    let callbackCount = OSAllocatedUnfairLock(initialState: 0)
+    let task = Task {
+      try await boundTransport.sendWithoutResponse(Data([0x1F, 0x02])) {
+        callbackCount.withLock { $0 += 1 }
+      }
+    }
+    try #require(await harness.awaitCondition { harness.writePayloads == [Data([0x1F, 0x02])] })
+    #expect(callbackCount.withLock { $0 } == 1)
+    await harness.acknowledge(machine)
+    try await task.value
+
+    binding.revoke()
+    let skippedCallbacks = OSAllocatedUnfairLock(initialState: 0)
+    await #expect(throws: CancellationError.self) {
+      try await boundTransport.sendWithoutResponse(Data([0x1F, 0x03])) {
+        skippedCallbacks.withLock { $0 += 1 }
+      }
+    }
+    #expect(skippedCallbacks.withLock { $0 } == 0)
+    #expect(harness.writePayloads == [Data([0x1F, 0x02])])
+    await machine.shutdown()
+  }
+
+  @Test
+  func `sendWithoutResponse rejects oversized payload and preserves FIFO waiters`() async throws {
+    let harness = BLETransportHarness(supportsWriteWithoutResponse: true)
+    harness.maxWriteWithoutResponseLength = 4
+    let machine = BLEStateMachine(centralManager: harness.central)
+    _ = try await harness.connect(machine)
+
+    await #expect {
+      try await machine.sendWithoutResponse(Data([1, 2, 3, 4, 5]))
+    } throws: { error in
+      if case let .dataTooLarge(maxSize, actualSize) = error as? MeshCoreError {
+        return maxSize == 4 && actualSize == 5
+      }
+      return false
+    }
+
+    harness.isReadyToWrite = false
+    let first = Task { try await machine.sendWithoutResponse(Data([0x01])) }
+    try #require(await harness.awaitCondition { await machine.writeWithoutResponseWaiterCount == 1 })
+    let second = Task { try await machine.sendWithoutResponse(Data([0x02])) }
+    try #require(await harness.awaitCondition { await machine.writeWithoutResponseWaiterCount == 2 })
+
+    harness.isReadyToWrite = true
+    await machine.handlePeripheralReadyForWriteWithoutResponse(harness.peripheral)
+    try await first.value
+    try await second.value
+
+    #expect(harness.writePayloads == [Data([0x01]), Data([0x02])])
+    await machine.shutdown()
   }
 }

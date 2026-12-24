@@ -13,11 +13,16 @@ import os
 @MainActor
 final class AccessorySetupPairingService: DevicePairingService {
   private let accessorySetupKit: any AccessorySetupKitServicing
+  private let requiresActiveSession: Bool
   private let logger = PersistentLogger(subsystem: "com.mc1", category: "AccessorySetupPairing")
   weak var delegate: (any DevicePairingDelegate)?
 
-  init(accessorySetupKit: any AccessorySetupKitServicing) {
+  init(
+    accessorySetupKit: any AccessorySetupKitServicing,
+    requiresActiveSession: Bool = true
+  ) {
     self.accessorySetupKit = accessorySetupKit
+    self.requiresActiveSession = requiresActiveSession
     self.accessorySetupKit.delegate = self
   }
 
@@ -67,6 +72,12 @@ final class AccessorySetupPairingService: DevicePairingService {
   }
 
   func removeDevice(_ id: UUID) async throws {
+    if requiresActiveSession, !accessorySetupKit.isSessionActive {
+      try await accessorySetupKit.activateSession()
+      guard accessorySetupKit.isSessionActive else {
+        throw AccessorySetupKitError.sessionNotActive
+      }
+    }
     guard let accessory = accessorySetupKit.accessory(for: id) else { return }
     do {
       try await accessorySetupKit.removeAccessory(accessory)
