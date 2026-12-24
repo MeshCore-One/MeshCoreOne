@@ -1,0 +1,374 @@
+{
+  "cliResponseVectors" : [
+    {
+      "parsedKind" : "ok",
+      "text" : "> OK",
+      "value" : null
+    },
+    {
+      "parsedKind" : "ok",
+      "text" : "OK - clock set: 12:00",
+      "value" : null
+    },
+    {
+      "parsedKind" : "error",
+      "text" : "ERR: bad param",
+      "value" : "ERR: bad param"
+    },
+    {
+      "parsedKind" : "unknownCommand",
+      "text" : "> Error: unknown command",
+      "value" : "Error: unknown command"
+    },
+    {
+      "parsedKind" : "version",
+      "query" : "ver",
+      "text" : "MeshCore v1.11.0 (2025-04-18)",
+      "value" : "MeshCore v1.11.0 (2025-04-18)"
+    },
+    {
+      "parsedKind" : "deviceTime",
+      "query" : "clock",
+      "text" : "06:40 - 18/4/2025 UTC",
+      "value" : "06:40 - 18/4/2025 UTC"
+    },
+    {
+      "parsedKind" : "name",
+      "query" : "get name",
+      "text" : "06:40 - 18/4/2025 UTC",
+      "value" : "06:40 - 18/4/2025 UTC"
+    },
+    {
+      "parsedKind" : "radio",
+      "query" : "get radio",
+      "text" : "915.000,250.0,10,5",
+      "value" : [
+        915,
+        250,
+        10,
+        5
+      ]
+    },
+    {
+      "parsedKind" : "txPower",
+      "query" : "get tx",
+      "text" : "22 dBm",
+      "value" : 22
+    },
+    {
+      "parsedKind" : "repeatMode",
+      "query" : "get repeat",
+      "text" : "on",
+      "value" : true
+    },
+    {
+      "parsedKind" : "repeatMode",
+      "query" : "get repeat",
+      "text" : "off",
+      "value" : false
+    },
+    {
+      "parsedKind" : "advertInterval",
+      "query" : "get advert.interval",
+      "text" : "15",
+      "value" : 15
+    },
+    {
+      "parsedKind" : "floodAdvertInterval",
+      "query" : "get flood.advert.interval",
+      "text" : "12",
+      "value" : 12
+    },
+    {
+      "parsedKind" : "floodMax",
+      "query" : "get flood.max",
+      "text" : "4",
+      "value" : 4
+    },
+    {
+      "parsedKind" : "latitude",
+      "query" : "get lat",
+      "text" : "47.6062",
+      "value" : 47.6062
+    },
+    {
+      "parsedKind" : "longitude",
+      "query" : "get lon",
+      "text" : "-122.3321",
+      "value" : -122.3321
+    },
+    {
+      "parsedKind" : "ownerInfo",
+      "query" : "get owner.info",
+      "text" : "Node Owner Info",
+      "value" : "Node Owner Info"
+    },
+    {
+      "parsedKind" : "raw",
+      "text" : "unstructured text",
+      "value" : "unstructured text"
+    }
+  ],
+  "remoteCliSlotTraces" : [
+    {
+      "ownerId" : "00000000-0000-4000-8000-00000000000A",
+      "step" : "init",
+      "waiterCount" : 0
+    },
+    {
+      "ownerId" : "00000000-0000-4000-8000-00000000000A",
+      "step" : "enqueued_b_c",
+      "waiterCount" : 2
+    },
+    {
+      "event" : "removed_b:true",
+      "ownerId" : "00000000-0000-4000-8000-00000000000A",
+      "step" : "cancelled_b",
+      "waiterCount" : 1
+    },
+    {
+      "ownerId" : "00000000-0000-4000-8000-00000000000A",
+      "pendingRequestId" : "00000000-0000-4000-8000-000000000101",
+      "step" : "begin_exchange",
+      "waiterCount" : 1
+    },
+    {
+      "event" : "reply:1.11.0",
+      "ownerId" : "00000000-0000-4000-8000-00000000000A",
+      "step" : "claimed_completion",
+      "waiterCount" : 1
+    },
+    {
+      "ownerId" : "00000000-0000-4000-8000-00000000000C",
+      "step" : "advanced_to_c",
+      "waiterCount" : 0
+    }
+  ],
+  "routeRepairTraces" : [
+    {
+      "deferredCount" : 0,
+      "finalResult" : "9",
+      "name" : "timeout_activates_partitioned_cooldown_and_expiry",
+      "radioWrites" : [
+        "appStart",
+        "getContactByKey",
+        "resetPath",
+        "getContactByKey",
+        "getContactByKey",
+        "updateContact(len=1,path=cd)",
+        "getContactByKey",
+        "resetPath",
+        "getContactByKey",
+        "resetPath"
+      ],
+      "steps" : [
+        "radioA_first:timeout",
+        "radioA_during_cooldown:unavailable",
+        "radioB_not_blocked:7",
+        "radioA_after_120s:9"
+      ],
+      "storedOutPathHex" : "",
+      "storedOutPathLength" : 255
+    },
+    {
+      "deferredCount" : 0,
+      "finalResult" : "adopted",
+      "name" : "learned_direct_path_adopted_instead_of_clobbered",
+      "radioWrites" : [
+        "appStart",
+        "getContactByKey",
+        "resetPath",
+        "getContactByKey"
+      ],
+      "steps" : [
+        "failed_after_learned_2_hop"
+      ],
+      "storedOutPathHex" : "2233",
+      "storedOutPathLength" : 2
+    },
+    {
+      "deferredCount" : 1,
+      "finalResult" : "restored:true",
+      "name" : "link_drop_defers_restore_and_applies_on_reconnect",
+      "radioWrites" : [
+        "appStart",
+        "getContactByKey",
+        "resetPath",
+        "getContactByKey->notConnected",
+        "getContactByKey",
+        "getContactByKey",
+        "updateContact(len=1,path=ab)"
+      ],
+      "steps" : [
+        "deferred:1",
+        "applied:true"
+      ],
+      "storedOutPathHex" : "ab",
+      "storedOutPathLength" : 1
+    }
+  ],
+  "schemaVersion" : 1,
+  "sourceCommit" : "07c308580",
+  "timeoutPolicyConstantsMs" : {
+    "binaryMaximum" : 45000,
+    "cliMaximum" : 40000,
+    "defaultCLITimeout" : 10000,
+    "failedRepairWindow" : 120000,
+    "fireAndForgetCLI" : 2000,
+    "loginFloodFloor" : 40000,
+    "loginMinimumDirect" : 5000,
+    "loginPerHopDirect" : 5000,
+    "pollInterval" : 500,
+    "reciprocalPathSettle" : 2000,
+    "roomSyncDefaultMs" : 20000,
+    "roomSyncGraceMs" : 8000,
+    "roomSyncMaxMs" : 40000,
+    "roomSyncMinMs" : 10000
+  },
+  "timeoutPolicyVectors" : [
+    {
+      "kind" : "firmwareRoundTrip",
+      "resultMs" : 0,
+      "route" : 0,
+      "suggestedTimeoutMs" : 0
+    },
+    {
+      "kind" : "roomSyncPathDiscovery",
+      "resultMs" : 20000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 0
+    },
+    {
+      "kind" : "firmwareRoundTrip",
+      "resultMs" : 1000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 500
+    },
+    {
+      "kind" : "roomSyncPathDiscovery",
+      "resultMs" : 10000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 500
+    },
+    {
+      "kind" : "firmwareRoundTrip",
+      "resultMs" : 6000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 3000
+    },
+    {
+      "kind" : "roomSyncPathDiscovery",
+      "resultMs" : 11600,
+      "route" : 0,
+      "suggestedTimeoutMs" : 3000
+    },
+    {
+      "kind" : "firmwareRoundTrip",
+      "resultMs" : 50000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 25000
+    },
+    {
+      "kind" : "roomSyncPathDiscovery",
+      "resultMs" : 38000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 25000
+    },
+    {
+      "kind" : "loginTimeout",
+      "pathLength" : 0,
+      "resultMs" : 5000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 1000
+    },
+    {
+      "kind" : "loginTimeout",
+      "pathLength" : 1,
+      "resultMs" : 10000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 2000
+    },
+    {
+      "kind" : "loginTimeout",
+      "pathLength" : 3,
+      "resultMs" : 30000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 12000
+    },
+    {
+      "kind" : "loginTimeout",
+      "pathLength" : 66,
+      "resultMs" : 15000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 4000
+    },
+    {
+      "kind" : "loginTimeout",
+      "pathLength" : 132,
+      "resultMs" : 25000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 5000
+    },
+    {
+      "kind" : "loginTimeout",
+      "pathLength" : 1,
+      "resultMs" : 40000,
+      "route" : 1,
+      "suggestedTimeoutMs" : 4000
+    },
+    {
+      "kind" : "loginTimeout",
+      "pathLength" : 255,
+      "resultMs" : 40000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 1000
+    },
+    {
+      "kind" : "loginTimeout",
+      "pathLength" : 10,
+      "resultMs" : 40000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 1000
+    },
+    {
+      "allowFirmwareExpansion" : true,
+      "kind" : "cliTimeout",
+      "requestedTimeoutMs" : 10000,
+      "resultMs" : 10000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 2000
+    },
+    {
+      "allowFirmwareExpansion" : true,
+      "kind" : "cliTimeout",
+      "requestedTimeoutMs" : 10000,
+      "resultMs" : 16000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 8000
+    },
+    {
+      "allowFirmwareExpansion" : true,
+      "kind" : "cliTimeout",
+      "requestedTimeoutMs" : 10000,
+      "resultMs" : 40000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 25000
+    },
+    {
+      "allowFirmwareExpansion" : false,
+      "kind" : "cliTimeout",
+      "requestedTimeoutMs" : 10000,
+      "resultMs" : 10000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 25000
+    },
+    {
+      "allowFirmwareExpansion" : false,
+      "kind" : "cliTimeout",
+      "requestedTimeoutMs" : 50000,
+      "resultMs" : 40000,
+      "route" : 0,
+      "suggestedTimeoutMs" : 25000
+    }
+  ]
+}

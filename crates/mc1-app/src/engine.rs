@@ -1,0 +1,1025 @@
+use crate::error::{AppRes, Cx, Fx, OpError, StepError};
+use crate::identity::IdentitySwitchoverState;
+use crate::link_dispatch::CommandTag;
+use crate::live_discovery::LiveDiscoveryState;
+use crate::radio_link::{CommandHandle, RadioLink};
+use crate::remote_admin::emit_admin_abort;
+use crate::remote_cli::emit_cli_done;
+use crate::remote_login::{LoginPasswordPersistence, RemoteLoginRequest, RemoteLoginTarget};
+use crate::remote_ops::RemoteOpsState;
+use crate::room_server::{RoomServerState, emit_room_refresh};
+use crate::rx_log::RxLogState;
+use crate::secret_store::{LoginPasswordSource, NoopSecretStore, RemoteOpId, SecretStore};
+use crate::send_queue::SendQueueState;
+use crate::settings::SettingsOpsState;
+use crate::sync::SyncState;
+use crate::sync_inbound_extras::{PendingChannelReaction, PendingDmReaction};
+use crate::types::{
+    ConnectionPhase, EngineClock, EngineConnectionState, EngineEffect, EngineInput,
+};
+use crate::watchlist::WatchlistRunState;
+use mc1_codecs::{DeviceId, LinkGeneration, MonotonicMillis, PublicKey, RadioId};
+use mc1_store::backup::dto::ConnectionMethodDto;
+use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::db::SqliteStore;
+use meshcore::{DeviceCapabilities, ExpandedPrivateKey, SelfInfo};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
+
+#[derive(Debug)]
+pub(crate) enum HandshakeState {
+    DeviceInfo,
+    SelfInfo(DeviceCapabilities),
+    FloodScopeReset {
+        caps: DeviceCapabilities,
+        self_info: SelfInfo,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HandshakeStep {
+    QueryDevice,
+    Start,
+    FloodScopeReset,
+}
+
+pub(crate) enum ConnectionLifecycle {
+    Handshaking(HandshakeState),
+    Syncing,
+    Ready,
+    Switchover(Box<IdentitySwitchoverState>),
+    PostSwitchoverImport,
+}
+
+pub struct ActiveConnection {
+    pub(crate) generation: LinkGeneration,
+    pub(crate) lifecycle: ConnectionLifecycle,
+    pub(crate) transport_id: DeviceId,
+    pub(crate) connection_method: Option<ConnectionMethodDto>,
+    pub(crate) utc_offset_secs: Option<i32>,
+    pub(crate) initial_force_full_sync: bool,
+    pub(crate) device_id: Option<DeviceId>,
+    pub(crate) radio_id: Option<RadioId>,
+    pub(crate) public_key: Option<PublicKey>,
+    pub(crate) firmware_version: u8,
+    pub(crate) firmware_version_string: String,
+    pub(crate) max_contacts: u16,
+    pub(crate) max_channels: u8,
+    pub(crate) client_repeat: bool,
+    pub(crate) erase_in_progress: bool,
+    pub(crate) awaiting_factory_reset: Option<(UuidBytes, CommandHandle, bool)>,
+    pub(crate) wifi_reboot_pending: bool,
+    pub(crate) manufacturer_name: String,
+    pub(crate) link: RadioLink<CommandTag>,
+    pub(crate) radio_private_key: Option<ExpandedPrivateKey>,
+    pub(crate) private_key_export_unsupported: bool,
+    pub(crate) active_trace_tags: VecDeque<u32>,
+    pub(crate) sync: SyncState,
+    pub(crate) live_discovery: LiveDiscoveryState,
+    pub(crate) rx_log: RxLogState,
+    pub(crate) send_queue: SendQueueState,
+    pub(crate) remote_ops: RemoteOpsState,
+    pub(crate) rooms: RoomServerState,
+    pub(crate) watchlist: WatchlistRunState,
+    pub(crate) settings: SettingsOpsState,
+}
+
+impl ActiveConnection {
+    pub(crate) fn new(
+        generation: LinkGeneration,
+        transport_id: DeviceId,
+        connection_method: Option<ConnectionMethodDto>,
+        utc_offset_secs: Option<i32>,
+        initial_force_full_sync: bool,
+        link: RadioLink<CommandTag>,
+    ) -> Self {
+        Self {
+            generation,
+            lifecycle: ConnectionLifecycle::Handshaking(HandshakeState::DeviceInfo),
+            transport_id,
+            connection_method,
+            utc_offset_secs,
+            initial_force_full_sync,
+            device_id: None,
+            radio_id: None,
+            public_key: None,
+            firmware_version: 0,
+            firmware_version_string: String::new(),
+            max_contacts: 0,
+            max_channels: 0,
+            client_repeat: false,
+            erase_in_progress: false,
+            awaiting_factory_reset: None,
+            wifi_reboot_pending: false,
+            manufacturer_name: String::new(),
+            link,
+            radio_private_key: None,
+            private_key_export_unsupported: false,
+            active_trace_tags: VecDeque::new(),
+            sync: SyncState::default(),
+            live_discovery: LiveDiscoveryState::default(),
+            rx_log: RxLogState::default(),
+            send_queue: SendQueueState::default(),
+            remote_ops: RemoteOpsState::default(),
+            rooms: RoomServerState::default(),
+            watchlist: WatchlistRunState::default(),
+            settings: SettingsOpsState::default(),
+        }
+    }
+
+    pub fn generation(&self) -> LinkGeneration {
+        self.generation
+    }
+
+    pub fn phase(&self) -> ConnectionPhase {
+        match self.lifecycle {
+            ConnectionLifecycle::Handshaking(_) => ConnectionPhase::Handshaking,
+            ConnectionLifecycle::Syncing => ConnectionPhase::Syncing,
+            ConnectionLifecycle::Ready => ConnectionPhase::Ready,
+            ConnectionLifecycle::Switchover(_) | ConnectionLifecycle::PostSwitchoverImport => {
+                ConnectionPhase::Retiring
+            }
+        }
+    }
+
+    pub fn device_id(&self) -> Option<DeviceId> {
+        self.device_id
+    }
+
+    pub fn radio_id(&self) -> Option<RadioId> {
+        self.radio_id
+    }
+
+    pub fn public_key(&self) -> Option<PublicKey> {
+        self.public_key
+    }
+
+    pub fn self_info(&self) -> Option<&meshcore::SelfInfo> {
+        self.link.self_info()
+    }
+
+    pub(crate) fn node_name(&self) -> &str {
+        self.link.self_info().map_or("", |i| i.name.as_str())
+    }
+
+    pub(crate) fn is_retiring(&self) -> bool {
+        matches!(
+            self.lifecycle,
+            ConnectionLifecycle::Switchover(_) | ConnectionLifecycle::PostSwitchoverImport
+        )
+    }
+}
+
+pub struct AppEngine {
+    pub(crate) store: Arc<SqliteStore>,
+    pub(crate) secret_store: Arc<dyn SecretStore>,
+    pub(crate) remote_flood_fallback_enabled: bool,
+    pub(crate) connected_sessions: BTreeSet<UuidBytes>,
+    pub(crate) watchlist_firmware_checked: BTreeMap<(RadioId, UuidBytes), u32>,
+    pub(crate) swept_blocked_names: BTreeMap<RadioId, BTreeSet<String>>,
+    pub(crate) pending_reactions: BTreeMap<RadioId, VecDeque<PendingChannelReaction>>,
+    pub(crate) pending_dm_reactions: BTreeMap<RadioId, VecDeque<PendingDmReaction>>,
+    pub(crate) region_rate_limits: crate::region_discovery::RegionRateLimits,
+    pub(crate) next_generation: u64,
+    pub(crate) is_in_foreground: bool,
+    pub(crate) text_rules_preference: Option<mc1_store::store::TextRulesPreference>,
+    pub(crate) active: Option<ActiveConnection>,
+}
+
+impl AppEngine {
+    pub fn new(store: Arc<SqliteStore>) -> Self {
+        Self::with_secret_store(store, Arc::new(NoopSecretStore))
+    }
+
+    pub fn with_secret_store(store: Arc<SqliteStore>, secret_store: Arc<dyn SecretStore>) -> Self {
+        Self {
+            store,
+            secret_store,
+            remote_flood_fallback_enabled: true,
+            connected_sessions: BTreeSet::new(),
+            watchlist_firmware_checked: BTreeMap::new(),
+            swept_blocked_names: BTreeMap::new(),
+            pending_reactions: BTreeMap::new(),
+            pending_dm_reactions: BTreeMap::new(),
+            region_rate_limits: crate::region_discovery::RegionRateLimits::default(),
+            next_generation: 1,
+            is_in_foreground: true,
+            text_rules_preference: None,
+            active: None,
+        }
+    }
+
+    pub(crate) fn has_active_failed_route_repair(
+        &mut self,
+        radio_id: RadioId,
+        public_key: PublicKey,
+        now: MonotonicMillis,
+    ) -> bool {
+        self.active.as_mut().is_some_and(|a| {
+            a.radio_id == Some(radio_id) && a.link.has_active_failed_repair(public_key.0, now)
+        })
+    }
+
+    pub(crate) fn record_failed_route_repair(
+        &mut self,
+        radio_id: RadioId,
+        public_key: PublicKey,
+        now: MonotonicMillis,
+    ) {
+        if let Some(a) = self.active.as_mut()
+            && a.radio_id == Some(radio_id)
+        {
+            a.link.record_failed_repair(public_key.0, now);
+        }
+    }
+
+    pub fn is_session_connected(&self, session_id: UuidBytes) -> bool {
+        self.connected_sessions.contains(&session_id)
+    }
+
+    pub fn connected_sessions(&self) -> &BTreeSet<UuidBytes> {
+        &self.connected_sessions
+    }
+
+    pub fn mark_session_disconnected(&mut self, session_id: UuidBytes) -> bool {
+        self.connected_sessions.remove(&session_id)
+    }
+
+    pub fn mark_session_connected(&mut self, session_id: UuidBytes) -> bool {
+        self.connected_sessions.insert(session_id)
+    }
+
+    pub fn disconnect_all_sessions_for_radio(&mut self, radio_id: RadioId) -> AppRes {
+        if self.connected_sessions.is_empty() {
+            return Ok(());
+        }
+        for s in self.store.fetch_remote_node_sessions(radio_id.0)? {
+            self.connected_sessions.remove(&s.id);
+        }
+        let remaining: Vec<_> = self.connected_sessions.iter().copied().collect();
+        for id in remaining {
+            if self.store.fetch_remote_node_session_by_id(id)?.is_none() {
+                self.connected_sessions.remove(&id);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn has_active_op(&self, op_id: RemoteOpId) -> bool {
+        self.active.as_ref().is_some_and(|a| {
+            a.remote_ops.active_logins.contains_key(&op_id)
+                || a.remote_ops.active_admins.contains_key(&op_id)
+                || a.remote_ops.cli.values().any(|p| {
+                    p.active.as_ref().is_some_and(|e| e.op.op_id == op_id)
+                        || p.queued.iter().any(|q| q.op_id == op_id)
+                })
+                || a.rooms.manual_refreshes.contains_key(&op_id)
+                || a.settings
+                    .active
+                    .as_ref()
+                    .is_some_and(|o| o.op_id == Some(op_id))
+                || a.settings.queue.iter().any(|(id, _)| *id == Some(op_id))
+                || a.settings.region_discovery.op_id() == Some(op_id)
+                || a.settings
+                    .node_config
+                    .active
+                    .as_ref()
+                    .is_some_and(|o| o.op_id() == op_id)
+                || a.settings.local_ops.contains_key(&op_id)
+        })
+    }
+
+    fn cancel_handle_and_drain(
+        &mut self,
+        handle: Option<CommandHandle>,
+        clock: EngineClock,
+        fx: &mut Fx,
+        after: impl FnOnce(&mut Self, &mut Cx) -> AppRes,
+    ) -> AppRes {
+        self.with_sq(clock, fx, |this, cx| {
+            if let Some(h) = handle {
+                this.cancel_session_handle_into(h, cx.clock, cx.sq);
+            }
+            after(this, cx)
+        })
+    }
+
+    pub(crate) fn handle_cancel_engine_op(
+        &mut self,
+        op_id: RemoteOpId,
+        clock: EngineClock,
+        fx: &mut Fx,
+    ) -> AppRes {
+        let Some(a) = self.active.as_mut() else {
+            return Ok(());
+        };
+        if let Some(op) = a.remote_ops.active_logins.remove(&op_id) {
+            return self.with_sq(clock, fx, |this, cx| {
+                this.abort_login_list(vec![op], OpError::Cancelled, true, cx)
+            });
+        }
+        if let Some(op) = a.remote_ops.active_admins.remove(&op_id) {
+            return self.cancel_handle_and_drain(op.active_session_handle(), clock, fx, |_, cx| {
+                emit_admin_abort(cx.fx, &op, OpError::Cancelled);
+                Ok(())
+            });
+        }
+        for peer in a.remote_ops.cli.values_mut() {
+            if let Some(pos) = peer.queued.iter().position(|q| q.op_id == op_id)
+                && let Some(q) = peer.queued.remove(pos)
+            {
+                return emit_cli_done(fx, q.op_id, q.public_key, Err(OpError::Cancelled));
+            }
+            if let Some(ex) = peer.active.take_if(|ex| ex.op.op_id == op_id) {
+                let p6 = ex.op.prefix6();
+                let phase = ex.region_load_phase;
+                return self.cancel_handle_and_drain(
+                    ex.active_session_handle(),
+                    clock,
+                    fx,
+                    |this, cx| {
+                        this.clear_region_load_if_active(p6, phase);
+                        this.finish_cli_slot_and_advance(&ex.op, Err(OpError::Cancelled), cx)
+                    },
+                );
+            }
+        }
+        if let Some((sid, handle)) = a.rooms.manual_refreshes.remove(&op_id) {
+            return self.cancel_handle_and_drain(Some(handle), clock, fx, |_, cx| {
+                emit_room_refresh(cx.fx, op_id, sid, Err(OpError::Cancelled))
+            });
+        }
+        if let Some(pos) = a
+            .settings
+            .queue
+            .iter()
+            .position(|(id, _)| *id == Some(op_id))
+        {
+            if let Some((_, task)) = a.settings.queue.remove(pos) {
+                task.emit_error(Some(op_id), OpError::Cancelled, fx);
+            }
+            return Ok(());
+        }
+        if let Some(active) = a.settings.active.take_if(|o| o.op_id == Some(op_id)) {
+            return self.cancel_handle_and_drain(Some(active.handle), clock, fx, |this, cx| {
+                if let crate::settings::LaneState::RadioWritingPathHash { mut plan, .. } =
+                    active.state
+                {
+                    plan.applied_preset_id = None;
+                    this.commit_radio_plan(plan, None, true, cx.fx)?;
+                    cx.fx.push(EngineEffect::Op(
+                        crate::types::OpCompletion::SettingsOpCompleted {
+                            op_id,
+                            result: Err(OpError::Cancelled),
+                        },
+                    ));
+                } else {
+                    active
+                        .state
+                        .emit_error(Some(op_id), OpError::Cancelled, cx.fx);
+                }
+                this.pump_radio_lane(cx)
+            });
+        }
+        if a.settings.region_discovery.op_id() == Some(op_id) {
+            return self.handle_cancel_region_discovery(clock, fx);
+        }
+        if a.settings
+            .node_config
+            .active
+            .as_ref()
+            .is_some_and(|op| op.op_id() == op_id)
+        {
+            return self.cancel_node_config_op(clock, fx);
+        }
+        if let Some((handle, op)) = a.settings.local_ops.remove(&op_id) {
+            return self.cancel_handle_and_drain(Some(handle), clock, fx, |_, cx| {
+                op.emit_error(op_id, OpError::Cancelled, cx.fx);
+                Ok(())
+            });
+        }
+        Ok(())
+    }
+
+    pub fn active(&self) -> Option<&ActiveConnection> {
+        self.active.as_ref()
+    }
+
+    pub fn next_deadline(&self) -> Option<MonotonicMillis> {
+        self.active.as_ref().and_then(|a| {
+            let synced_or_ready = matches!(
+                a.lifecycle,
+                ConnectionLifecycle::Syncing | ConnectionLifecycle::Ready
+            );
+            let can_run_delta =
+                matches!(a.lifecycle, ConnectionLifecycle::Ready) && a.sync.is_idle();
+            [
+                a.link.next_deadline(),
+                a.sync.next_deadline(synced_or_ready),
+                a.live_discovery
+                    .next_deadline(self.is_in_foreground, can_run_delta),
+                a.send_queue.next_deadline(),
+                a.remote_ops.next_deadline(),
+                a.rooms.next_deadline(self.is_in_foreground),
+                a.settings.next_deadline(),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+        })
+    }
+
+    pub fn step(&mut self, input: EngineInput, clock: EngineClock) -> Result<Fx, StepError> {
+        let mut effects = Vec::new();
+        match self.dispatch_step(input, clock, &mut effects) {
+            Ok(()) => Ok(effects),
+            Err(error) => Err(StepError { error, effects }),
+        }
+    }
+
+    fn dispatch_step(&mut self, input: EngineInput, clock: EngineClock, fx: &mut Fx) -> AppRes {
+        use EngineInput as I;
+        match input {
+            I::SimpleRadioCommand { op_id, op } => {
+                self.handle_simple_radio_command(op_id, op, clock, fx)?
+            }
+            I::TransportConnected {
+                transport_id,
+                connection_method,
+                utc_offset_secs,
+                force_full_sync,
+            } => self.handle_transport_connected(
+                transport_id,
+                connection_method,
+                utc_offset_secs,
+                force_full_sync,
+                clock,
+                fx,
+            )?,
+            I::TransportDisconnected { generation } => {
+                self.handle_transport_disconnected(generation, fx)?
+            }
+            I::InboundFrame { generation, bytes } => {
+                if let Some(eff) = self
+                    .active
+                    .as_mut()
+                    .filter(|a| a.generation == generation)
+                    .map(|a| a.link.handle_inbound_frame(&bytes, clock.monotonic))
+                {
+                    self.drain_link_effects(eff, clock, fx)?;
+                }
+            }
+            I::WriteCompleted {
+                generation,
+                write_id,
+                outcome,
+            } => {
+                if let Some(eff) = self
+                    .active
+                    .as_mut()
+                    .filter(|a| a.generation == generation)
+                    .map(|a| {
+                        a.link.handle_write_completed(
+                            write_id,
+                            outcome.to_write_result(),
+                            clock.monotonic,
+                        )
+                    })
+                {
+                    self.drain_link_effects(eff, clock, fx)?;
+                }
+            }
+            I::Tick => self.handle_tick(clock, fx)?,
+            I::AppDidEnterBackground => {
+                self.is_in_foreground = false;
+                self.with_sq(clock, fx, |this, cx| {
+                    this.stop_active_keep_alive_into(cx);
+                    Ok(())
+                })?;
+                fx.push(EngineEffect::Transport(
+                    crate::types::TransportDirective::PrepareForBackground,
+                ));
+            }
+            I::AppWillEnterForeground { utc_offset_secs } => {
+                self.is_in_foreground = true;
+                self.handle_foreground_sync_resume(utc_offset_secs, clock, fx)?;
+                if let Some(sid) = self.active.as_ref().and_then(|a| {
+                    (matches!(a.lifecycle, ConnectionLifecycle::Ready)
+                        && a.rooms.keep_alive.is_none())
+                    .then_some(a.rooms.active_room_session)
+                    .flatten()
+                }) {
+                    self.with_sq(clock, fx, |this, cx| {
+                        this.activate_room_keep_alive_into(sid, cx)
+                    })?;
+                }
+            }
+            I::DisconnectRequested { fail_pending_acks } => {
+                self.teardown_active_connection(true, fail_pending_acks, fx)?
+            }
+            I::ImportIdentityKey { private_key } => {
+                self.handle_import_identity_key(private_key, clock, fx)?
+            }
+            I::TriggerFullSync { force_full_sync } => {
+                self.handle_trigger_full_sync(force_full_sync, clock, fx)?
+            }
+            I::TriggerAdvertContactSync { full_refetch } => {
+                self.handle_trigger_advert_contact_sync(full_refetch, clock, fx)?
+            }
+            I::SetActiveConversation {
+                contact_id,
+                channel_index,
+            } => {
+                if let Some(a) = self.active.as_mut() {
+                    a.sync.active_conversation_contact = contact_id;
+                    a.sync.active_conversation_channel = channel_index;
+                }
+            }
+            I::SetTextRulesPreference(pref) => {
+                self.text_rules_preference =
+                    pref.map(mc1_store::store::TextRulesPreference::normalized);
+            }
+            I::RefreshBlockedNames => self.handle_refresh_blocked_names()?,
+            I::UpdateKnownRegions { regions } => self.handle_update_known_regions(regions, fx)?,
+            I::EnqueueDirectMessage {
+                message_id,
+                contact_id,
+                text,
+                text_type,
+                reply_to_id,
+                is_resend,
+                is_single_attempt,
+            } => {
+                self.handle_dm_stage_request(
+                    crate::send_queue::DmStageRequest {
+                        message_id,
+                        contact_id,
+                        is_resend,
+                        is_single_attempt,
+                        mode: crate::send_queue::DmStageMode::Enqueue {
+                            text,
+                            text_type,
+                            reply_to_id,
+                        },
+                    },
+                    clock,
+                    fx,
+                )?;
+            }
+            I::StageDirectMessageRetry {
+                message_id,
+                contact_id,
+                is_resend,
+                is_single_attempt,
+                refreshed_text,
+            } => {
+                self.handle_dm_stage_request(
+                    crate::send_queue::DmStageRequest {
+                        message_id,
+                        contact_id,
+                        is_resend,
+                        is_single_attempt,
+                        mode: crate::send_queue::DmStageMode::Retry { refreshed_text },
+                    },
+                    clock,
+                    fx,
+                )?;
+            }
+            I::EnqueueChannelMessage {
+                message_id,
+                channel_index,
+                text,
+                text_type,
+                is_resend,
+                force_group_text,
+            } => {
+                self.handle_enqueue_channel_message(
+                    crate::send_queue::EnqueueChannelMessageRequest {
+                        message_id,
+                        channel_index,
+                        text,
+                        text_type,
+                        is_resend,
+                        force_group_text,
+                    },
+                    clock,
+                    fx,
+                )?;
+            }
+            I::EnqueueReaction {
+                message_id,
+                target_message_id,
+                emoji,
+                contact_id,
+                channel_index,
+                sender_name,
+            } => {
+                self.handle_enqueue_reaction(
+                    message_id,
+                    target_message_id,
+                    emoji,
+                    contact_id,
+                    channel_index,
+                    sender_name,
+                    clock,
+                    fx,
+                )?;
+            }
+            I::BeginRadioErase {
+                device_id,
+                radio_id,
+                is_factory_reset,
+            } => self.handle_begin_radio_erase(device_id, radio_id, is_factory_reset, clock, fx)?,
+            I::PairingRemoved { radio_id, outcome } => {
+                self.handle_pairing_removed(radio_id, outcome, clock, fx)?
+            }
+            I::ResumePendingRadioErases { pairing_ready } => {
+                self.handle_resume_pending_radio_erases(pairing_ready, fx)?
+            }
+            I::BackupImportCommitted => {
+                self.swept_blocked_names.clear();
+            }
+            I::ProtectedDataWillBecomeUnavailable => self.handle_device_locked(clock, fx)?,
+            I::SetRemoteFloodFallbackEnabled(enabled) => {
+                self.remote_flood_fallback_enabled = enabled
+            }
+            I::LoginRemoteNode {
+                op_id,
+                public_key,
+                role,
+                name,
+                password,
+                password_persistence,
+                require_admin,
+                priority,
+                use_flood_override,
+            } => {
+                self.handle_remote_login(
+                    RemoteLoginRequest {
+                        op_id,
+                        target: RemoteLoginTarget::PublicKey {
+                            public_key,
+                            role,
+                            name,
+                            require_admin,
+                            priority,
+                        },
+                        password,
+                        persistence: password_persistence,
+                        use_flood_override,
+                    },
+                    clock,
+                    fx,
+                )?;
+            }
+            I::ConnectSensor {
+                op_id,
+                contact_id,
+                password,
+                password_persistence,
+                require_admin,
+                use_flood_override,
+            } => {
+                self.handle_remote_login(
+                    RemoteLoginRequest {
+                        op_id,
+                        target: RemoteLoginTarget::Contact {
+                            contact_id,
+                            role: mc1_store::store::rooms::REMOTE_NODE_ROLE_SENSOR,
+                            require_admin,
+                        },
+                        password,
+                        persistence: password_persistence,
+                        use_flood_override,
+                    },
+                    clock,
+                    fx,
+                )?;
+            }
+            I::LogoutRemoteNode { session_id } => {
+                self.handle_logout_remote_node(session_id, clock, fx)?
+            }
+            I::RemoveRemoteNodeSession { session_id } => {
+                self.handle_remove_remote_node_session(session_id, clock, fx)?
+            }
+            I::SendRemoteCliCommand {
+                op_id,
+                session_id,
+                command,
+                timeout_ms,
+                accepts_any_response,
+            } => {
+                self.handle_send_remote_cli_command(
+                    op_id,
+                    session_id,
+                    command,
+                    timeout_ms,
+                    accepts_any_response,
+                    clock,
+                    fx,
+                )?;
+            }
+            I::SendContactCliCommand {
+                op_id,
+                contact_id,
+                command,
+                timeout_ms,
+            } => self.handle_send_contact_cli_command(
+                op_id, contact_id, command, timeout_ms, clock, fx,
+            )?,
+            I::BinaryQuery {
+                op_id,
+                public_key,
+                request,
+                allow_flood_fallback,
+            } => self.handle_binary_query_request(
+                op_id,
+                public_key,
+                request,
+                allow_flood_fallback,
+                clock,
+                fx,
+            )?,
+            I::FetchAllRemoteNeighbours {
+                op_id,
+                public_key,
+                order_by,
+                pubkey_prefix_length,
+                priority,
+                allow_flood_fallback,
+            } => {
+                self.handle_fetch_all_remote_neighbours(
+                    op_id,
+                    public_key,
+                    order_by,
+                    pubkey_prefix_length,
+                    priority,
+                    allow_flood_fallback,
+                    clock,
+                    fx,
+                )?;
+            }
+            I::DiscoverContactPath {
+                op_id,
+                contact_id,
+                priority,
+            } => self.handle_discover_contact_path(op_id, contact_id, priority, clock, fx)?,
+            I::ContactMutation {
+                op_id,
+                contact_id,
+                action,
+            } => self.handle_contact_mutation(op_id, contact_id, action, clock, fx)?,
+            I::JoinRoom {
+                op_id,
+                contact_id,
+                password,
+                password_persistence,
+                use_flood_override,
+            } => self.handle_remote_login(
+                RemoteLoginRequest {
+                    op_id,
+                    target: RemoteLoginTarget::Contact {
+                        contact_id,
+                        role: mc1_store::store::rooms::REMOTE_NODE_ROLE_ROOM_SERVER,
+                        require_admin: false,
+                    },
+                    password,
+                    persistence: password_persistence,
+                    use_flood_override,
+                },
+                clock,
+                fx,
+            )?,
+            I::ReconnectRoom {
+                op_id,
+                session_id,
+                use_flood_override,
+            } => self.handle_remote_login(
+                RemoteLoginRequest {
+                    op_id,
+                    target: RemoteLoginTarget::Session {
+                        session_id,
+                        expected_role: mc1_store::store::rooms::REMOTE_NODE_ROLE_ROOM_SERVER,
+                    },
+                    password: LoginPasswordSource::StoredOrEmpty,
+                    persistence: LoginPasswordPersistence::PreserveStored,
+                    use_flood_override,
+                },
+                clock,
+                fx,
+            )?,
+            I::LeaveRoom { op_id, session_id } => {
+                self.handle_leave_room(op_id, session_id, clock, fx)?
+            }
+            I::SendRoomMessage {
+                op_id,
+                session_id,
+                message_id,
+                text,
+            } => self.stage_room_post(op_id, message_id, Some((session_id, text)), clock, fx)?,
+            I::RetryRoomMessage { op_id, message_id } => {
+                self.stage_room_post(op_id, message_id, None, clock, fx)?
+            }
+            I::SetActiveRoomSession { session_id } => {
+                self.handle_set_active_room_session(session_id, clock, fx)?
+            }
+            I::RefreshRoomMessages { op_id, session_id } => {
+                self.handle_refresh_room_messages(op_id, session_id, clock, fx)?
+            }
+            I::ClearWatchlistFailure {
+                radio_id,
+                contact_id,
+            } => self.clear_watchlist_failure(radio_id, contact_id, fx)?,
+            I::StartWatchlistRefresh { scope } => {
+                self.handle_start_watchlist_refresh(scope, clock, fx)?
+            }
+            I::CancelWatchlistRefresh => self.handle_cancel_watchlist_refresh(clock, fx)?,
+            I::Settings { op_id, command } => {
+                self.handle_settings_command(op_id, command, clock, fx)?
+            }
+            I::ExportNodeConfig { op_id, sections } => {
+                self.handle_export_node_config(op_id, sections, clock, fx)?
+            }
+            I::PreviewNodeConfigImport {
+                op_id,
+                config,
+                sections,
+            } => self.handle_preview_node_config_import(op_id, *config, sections, clock, fx)?,
+            I::ImportNodeConfig {
+                op_id,
+                config,
+                sections,
+            } => self.handle_import_node_config(op_id, *config, sections, clock, fx)?,
+            I::DiscoverRegions {
+                op_id,
+                known_regions,
+                tag,
+            } => self.handle_discover_regions(op_id, known_regions, tag, clock, fx)?,
+            I::CancelRegionDiscovery => self.handle_cancel_region_discovery(clock, fx)?,
+            I::SetChannel {
+                op_id,
+                channel_index,
+                name,
+                secret,
+            } => {
+                self.handle_channel_write(op_id, channel_index, Some((name, secret)), clock, fx)?
+            }
+            I::ClearChannel {
+                op_id,
+                channel_index,
+            } => self.handle_channel_write(op_id, channel_index, None, clock, fx)?,
+            I::AddContact { op_id, contact } => {
+                self.handle_add_contact(op_id, *contact, clock, fx)?
+            }
+            I::CancelEngineOp { op_id } => self.handle_cancel_engine_op(op_id, clock, fx)?,
+        }
+        Ok(())
+    }
+
+    pub(crate) fn disconnect_active_link_for_teardown(&mut self, fx: &mut Fx) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        if let Some((_, handle, dispatched)) = active.awaiting_factory_reset.as_mut()
+            && active.link.is_handle_dispatched(*handle)
+        {
+            *dispatched = true;
+        }
+        for (handle, op) in active.settings.local_ops.values_mut() {
+            if let crate::settings::LocalRadioOp::PowerOff { dispatched } = op
+                && active.link.is_handle_dispatched(*handle)
+            {
+                *dispatched = true;
+            }
+        }
+        let generation = active.generation;
+        for write_id in active.link.on_transport_disconnected() {
+            fx.push(EngineEffect::Transport(
+                crate::types::TransportDirective::CancelWrite {
+                    generation,
+                    write_id,
+                },
+            ));
+        }
+    }
+
+    fn handle_transport_disconnected(&mut self, generation: LinkGeneration, fx: &mut Fx) -> AppRes {
+        let matches_active = self
+            .active
+            .as_ref()
+            .is_some_and(|a| a.generation == generation);
+        if !matches_active {
+            return Ok(());
+        }
+        self.disconnect_active_link_for_teardown(fx);
+        self.teardown_active_connection(false, false, fx)
+    }
+
+    fn handle_tick(&mut self, clock: EngineClock, fx: &mut Fx) -> AppRes {
+        let link_due = self
+            .active
+            .as_ref()
+            .and_then(|a| a.link.next_deadline())
+            .is_some_and(|deadline| clock.monotonic >= deadline);
+        if link_due {
+            let link_effects = if let Some(active) = self.active.as_mut() {
+                active.link.handle_deadline_elapsed(clock.monotonic)
+            } else {
+                Vec::new()
+            };
+            self.drain_link_effects(link_effects, clock, fx)?;
+        }
+
+        self.fire_due_sync_timers(clock, fx)?;
+        self.fire_due_live_discovery_timers(clock, fx)?;
+        self.fire_due_send_queue_timers(clock, fx)?;
+        self.fire_due_remote_ops_timers(clock, fx)?;
+        self.fire_due_room_timers(clock, fx)?;
+        self.fire_due_settings_timers(clock, fx)?;
+        Ok(())
+    }
+
+    pub(crate) fn disconnect_non_room_sessions(&mut self, radio_id: RadioId) -> AppRes {
+        if self.connected_sessions.is_empty() {
+            return Ok(());
+        }
+        for s in self.store.fetch_remote_node_sessions(radio_id.0)? {
+            if s.role != mc1_store::store::rooms::REMOTE_NODE_ROLE_ROOM_SERVER {
+                self.connected_sessions.remove(&s.id);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn teardown_active_connection(
+        &mut self,
+        request_transport_close: bool,
+        fail_pending_acks: bool,
+        fx: &mut Fx,
+    ) -> AppRes {
+        self.teardown_settings_on_disconnect(fx);
+        let (disconnected_radio_id, failed_retry_room_messages) =
+            self.teardown_remote_ops(OpError::NotConnected, None, fx)?;
+        self.end_sync_activity_once(fx);
+
+        let Some(active) = self.active.take() else {
+            return Ok(());
+        };
+
+        let mut cancel_unsubmitted_factory_reset = None;
+        if let Some(rid) = active.radio_id
+            && let Some((pairing_id, handle, dispatched)) = active.awaiting_factory_reset
+        {
+            if dispatched || active.link.is_handle_dispatched(handle) {
+                fx.push(EngineEffect::Transport(
+                    crate::types::TransportDirective::RemovePairing {
+                        radio_id: rid,
+                        pairing_id,
+                    },
+                ));
+            } else {
+                cancel_unsubmitted_factory_reset = Some(rid);
+                fx.push(EngineEffect::Push(
+                    crate::types::PushEvent::RadioEraseDeferred { radio_id: rid },
+                ));
+            }
+        }
+        let tracked_acks = if fail_pending_acks {
+            active.send_queue.tracked_acks()
+        } else {
+            Vec::new()
+        };
+        let generation = active.generation;
+        drop(active);
+
+        if request_transport_close {
+            fx.push(EngineEffect::Transport(
+                crate::types::TransportDirective::TransportClose { generation },
+            ));
+        }
+        fx.push(EngineEffect::Push(
+            crate::types::PushEvent::ConnectionStateChanged(EngineConnectionState::Disconnected {
+                generation: Some(generation),
+            }),
+        ));
+        for message_id in failed_retry_room_messages {
+            let _ = self.store.update_room_message_status(
+                message_id,
+                mc1_store::store::messages::MESSAGE_STATUS_FAILED,
+                None,
+                None,
+            );
+        }
+        if let Some(rid) = disconnected_radio_id {
+            self.disconnect_non_room_sessions(rid)?;
+        }
+        if !tracked_acks.is_empty() {
+            self.fail_all_tracked_acks(tracked_acks, fx)?;
+        }
+        if let Some(rid) = cancel_unsubmitted_factory_reset {
+            self.store.cancel_radio_erase(rid.0)?;
+        }
+        let _ = self.store.clear_active_connection();
+        Ok(())
+    }
+}

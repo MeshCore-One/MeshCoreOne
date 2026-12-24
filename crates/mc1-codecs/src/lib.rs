@@ -1,0 +1,12 @@
+#![cfg_attr(not(feature = "uniffi"), forbid(unsafe_code))]
+
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();
+
+pub mod dedup;
+pub mod grapheme;
+pub mod identity;
+pub mod media;
+pub mod reactions;
+
+pub use {dedup::*, identity::*};

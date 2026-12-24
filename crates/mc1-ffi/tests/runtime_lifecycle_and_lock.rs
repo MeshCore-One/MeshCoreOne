@@ -1,0 +1,794 @@
+mod common;
+
+use common::*;
+use mc1_app::{
+    ConfigSections, LoginPasswordPersistence, LoginPasswordSource, OpError, SecretString,
+    WriteOutcome,
+};
+use mc1_ffi::custom_types::PublicKey32;
+use mc1_ffi::error::FfiError;
+use mc1_ffi::events::*;
+use mc1_ffi::generate_vanity_keypair;
+use mc1_ffi::logging::RedactingLayer;
+use mc1_ffi::mutations::FfiStoreMutation;
+use mc1_ffi::observer::{FfiEventBatch, Mc1EventObserver};
+use mc1_ffi::ops::*;
+use mc1_ffi::queries::{FfiContactListFilter, FfiContactQuery, FfiGlobalSearchScope};
+use mc1_ffi::runtime::{FfiCancelToken, Mc1Runtime};
+use meshcore::{CommandCode, ContactType, ResponseCode};
+use std::collections::VecDeque;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+fn id_sections() -> ConfigSections {
+    ConfigSections {
+        node_identity: true,
+        radio_settings: false,
+        position_settings: false,
+        other_settings: false,
+        channels: false,
+        contacts: false,
+    }
+}
+
+fn login_target(
+    key: PublicKey32,
+    role: u8,
+    name: &str,
+    pw: &str,
+    pers: LoginPasswordPersistence,
+) -> FfiRemoteLoginTarget {
+    FfiRemoteLoginTarget::Node {
+        public_key: key,
+        role,
+        name: name.into(),
+        password: LoginPasswordSource::Explicit(SecretString::new(pw)),
+        password_persistence: pers,
+        require_admin: true,
+        is_background: false,
+        use_flood_override: false,
+    }
+}
+
+#[test]
+fn observer_backpressure_coalesces_data_preserves_control_and_closes_without_deadlock() {
+    let env = TestEnv::open();
+    let r = env.connect([1; 16], [0xAA; 32], "Alpha", 4);
+    env.clear();
+    env.obs.pause();
+    env.mutate(
+        FfiStoreMutation::ClearRxLogEntries {
+            radio_id: r.radio_id,
+        },
+        2_000,
+        UNIX + 1,
+    );
+    assert!(env.obs.wait_paused());
+    for i in 0..300u64 {
+        env.mutate(
+            FfiStoreMutation::ClearRxLogEntries {
+                radio_id: r.radio_id,
+            },
+            2_100 + i,
+            UNIX + 2,
+        );
+    }
+    let _bat = env.spawn_op(|rt| async move { rt.get_battery(clk(2_500, UNIX + 3)).await });
+    env.obs.resume();
+    assert!(
+        env.obs
+            .wait_transport(|e| matches!(e, TransportDirective::SendFrame { .. }))
+            .is_some()
+    );
+    assert!(env.has_dirty(|s| s & DIRTY_RX != 0));
+    env.rt.shutdown();
+}
+
+#[test]
+fn handle_device_locked_cancels_secret_ops_once_and_recovers_on_unlock() {
+    let env = TestEnv::open();
+    let r = env.connect([2; 16], [0xBB; 32], "Beta", 4);
+    env.clear();
+
+    let apk = [0x91; 32];
+    env.add_contact(apk, ContactType::Chat, "Alice", vec![], 2_500, UNIX + 5);
+    let alice = env
+        .rt
+        .fetch_contact(FfiContactQuery::ByPublicKey {
+            radio_id: r.radio_id,
+            public_key: apk.to_vec(),
+        })
+        .unwrap()
+        .unwrap();
+    env.clear();
+
+    let pwd_h = env.spawn_op(|rt| async move {
+        rt.run_radio_cli_command("get wifi.pwd".into(), clk(3_020, UNIX + 10))
+            .await
+    });
+    let (g1, w1, _) = env.wait_send(None);
+    env.obs.drain_transport();
+    let exp_h = env.spawn_op(|rt| async move {
+        rt.export_node_config(id_sections(), clk(3_025, UNIX + 10))
+            .await
+    });
+    let alice_id = alice.contact.id;
+
+    env.rt.handle_device_locked(3_030, UNIX + 11).unwrap();
+    assert!(matches!(pwd_h.join().unwrap(), Err(FfiError::DeviceLocked)));
+    assert!(matches!(exp_h.join().unwrap(), Err(FfiError::DeviceLocked)));
+
+    assert!(matches!(
+        block_on(env.rt.login_remote(
+            login_target(
+                pk(0x33),
+                2,
+                "Repeater",
+                "topsecret",
+                LoginPasswordPersistence::StoreOrDelete { remember: true }
+            ),
+            None,
+            clk(3_040, UNIX + 12),
+        )),
+        Err(FfiError::DeviceLocked)
+    ));
+    assert!(matches!(
+        block_on(env.rt.read_radio_wifi_credentials(clk(3_040, UNIX + 12))),
+        Err(FfiError::DeviceLocked)
+    ));
+    assert!(matches!(
+        block_on(env.rt.apply_radio_write(
+            FfiRadioWrite::SaveWiFiCredentials {
+                ssid: Some("MeshNet".into()),
+                password: Some(SecretString::new("newpass")),
+            },
+            clk(3_040, UNIX + 12),
+        )),
+        Err(FfiError::DeviceLocked)
+    ));
+    assert!(matches!(
+        block_on(
+            env.rt
+                .export_node_config(id_sections(), clk(3_040, UNIX + 12))
+        ),
+        Err(FfiError::DeviceLocked)
+    ));
+    assert!(matches!(
+        block_on(env.rt.send_remote_cli(
+            FfiCliTarget::Contact {
+                contact_id: alice_id,
+            },
+            "set ro.password pw".into(),
+            None,
+            clk(3_040, UNIX + 12),
+        )),
+        Err(FfiError::DeviceLocked)
+    ));
+
+    env.rt.handle_device_locked(3_045, UNIX + 12).unwrap();
+    assert!(
+        env.obs
+            .wait_deadline_update(|d| d != FfiDeadlineUpdate::Unchanged)
+            .is_some()
+    );
+    let cancels: Vec<(u64, u64)> = env
+        .obs
+        .drain_transport()
+        .into_iter()
+        .filter_map(|e| match e {
+            TransportDirective::CancelWrite {
+                generation,
+                write_id,
+            } => Some((generation.0, write_id.0)),
+            _ => None,
+        })
+        .collect();
+    assert!(cancels.contains(&(g1, w1)));
+    let unique: std::collections::BTreeSet<_> = cancels.iter().copied().collect();
+    assert_eq!(cancels.len(), unique.len(), "duplicate CancelWrite emitted");
+    for (g, w) in cancels {
+        env.rt
+            .write_completed(
+                g,
+                w,
+                WriteOutcome::CancelledBeforeSubmit,
+                clk(3_046, UNIX + 12),
+            )
+            .unwrap();
+    }
+
+    let kc = FfiCancelToken::new();
+    kc.cancel();
+    assert!(matches!(
+        generate_vanity_keypair(pk(0x77), Some("DEAD".into()), kc),
+        Err(FfiError::Cancelled)
+    ));
+
+    env.rt.notify_protected_data_available();
+    env.clear();
+    let g = meshcore::generate_identity_seeded(&[0x63; 32], None, None).unwrap();
+    env.rt
+        .import_identity_key(
+            g.expanded_private_key.as_bytes().to_vec(),
+            clk(3_060, UNIX + 14),
+        )
+        .unwrap();
+    env.rt.handle_device_locked(3_070, UNIX + 14).unwrap();
+    assert!(
+        env.obs
+            .wait_transport(|e| matches!(e, TransportDirective::TransportClose { .. }))
+            .is_some()
+    );
+    assert!(env.has_ev(|e| matches!(
+        e,
+        PushEvent::ConnectionStateChanged(EngineConnectionState::Disconnected { .. })
+    )));
+    assert_eq!(
+        env.rt
+            .prepare_for_background(500, 3_080, UNIX + 14)
+            .unwrap()
+            .busy,
+        0
+    );
+
+    env.rt.notify_protected_data_available();
+    let r2 = env.connect([2; 16], [0xBB; 32], "Beta", 4);
+    assert!(r2.generation > r.generation && r2.radio_id == r.radio_id);
+    let wifi_h = env
+        .spawn_op(|rt| async move { rt.read_radio_wifi_credentials(clk(3_500, UNIX + 20)).await });
+    let _ = env
+        .obs
+        .wait_transport(|e| matches!(e, TransportDirective::SendFrame { .. }));
+    env.rt.shutdown();
+    let _ = wifi_h.join().unwrap();
+}
+
+#[test]
+fn four_slot_ro_pool_and_prepare_for_background_cancel_search_and_checkpoint() {
+    let env = TestEnv::open();
+    let r = env.connect([3; 16], [0xCC; 32], "Gamma", 4);
+    let scope = FfiGlobalSearchScope {
+        include_direct: true,
+        include_channels: true,
+        include_rooms: true,
+    };
+    let bar = Arc::new(Barrier::new(4));
+    let hs: Vec<_> = (0..3)
+        .map(|i| {
+            let (rt, rid, b) = (Arc::clone(&env.rt), r.radio_id, Arc::clone(&bar));
+            thread::spawn(move || {
+                b.wait();
+                if i == 0 {
+                    let _ = rt.fetch_devices().unwrap();
+                } else if i == 1 {
+                    let _ = rt.fetch_contacts(rid, FfiContactListFilter::All).unwrap();
+                } else {
+                    let _ = rt
+                        .search_global_messages(
+                            rid,
+                            "hello".into(),
+                            scope,
+                            false,
+                            50,
+                            FfiCancelToken::new(),
+                        )
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+    bar.wait();
+    env.rt.tick(clk(4_000, UNIX + 30)).unwrap();
+    for h in hs {
+        h.join().unwrap();
+    }
+    assert_eq!(
+        env.rt
+            .prepare_for_background(500, 4_100, UNIX + 31)
+            .unwrap()
+            .busy,
+        0
+    );
+    let c = FfiCancelToken::new();
+    c.cancel();
+    assert!(matches!(
+        env.rt
+            .search_global_messages(r.radio_id, "hello".into(), scope, false, 50, c),
+        Err(FfiError::Cancelled)
+    ));
+    env.rt.shutdown();
+}
+
+#[test]
+fn observer_panic_is_caught_and_dispatcher_keeps_delivering() {
+    struct PanicOnce(AtomicUsize, Mutex<Vec<u8>>, Condvar);
+    impl Mc1EventObserver for PanicOnce {
+        fn on_events(&self, b: FfiEventBatch) {
+            if self.0.fetch_add(1, Ordering::AcqRel) == 0 {
+                panic!("simulated fault");
+            }
+            self.1.lock().unwrap().push(b.dirty_scopes_bits);
+            self.2.notify_all();
+        }
+    }
+    let (_tmp, db, st) = temp_paths();
+    let obs = Arc::new(PanicOnce(
+        AtomicUsize::new(0),
+        Mutex::new(vec![]),
+        Condvar::new(),
+    ));
+    let rt = Mc1Runtime::open(db, st, Arc::clone(&obs) as _, TestSecretStore::new()).unwrap();
+    rt.apply_mutation(
+        FfiStoreMutation::ClearRxLogEntries { radio_id: id(0x11) },
+        100,
+        UNIX,
+    )
+    .unwrap();
+    let dl = Instant::now() + Duration::from_secs(2);
+    while obs.0.load(Ordering::Acquire) == 0 && Instant::now() < dl {
+        thread::yield_now();
+    }
+    assert_eq!(obs.0.load(Ordering::Acquire), 1);
+    rt.apply_mutation(
+        FfiStoreMutation::ClearRxLogEntries { radio_id: id(0x11) },
+        110,
+        UNIX + 1,
+    )
+    .unwrap();
+    let mut g = obs.1.lock().unwrap();
+    let dl = Instant::now() + Duration::from_secs(2);
+    while g.is_empty() {
+        let Some(rem) = dl.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        g = obs.2.wait_timeout(g, rem).unwrap().0;
+    }
+    assert!(g.iter().any(|&bits| (bits & DIRTY_RX) != 0));
+    drop(g);
+    rt.shutdown();
+}
+
+#[test]
+fn event_batch_isolates_transport_control_and_computes_dirty_scopes() {
+    let env = TestEnv::open();
+    assert!(
+        env.connect([0x44; 16], [0x99; 32], "LaneNode", 4)
+            .generation
+            >= 1
+    );
+    let bs = env.obs.batches();
+    assert!(!bs.is_empty());
+    assert!(
+        bs.iter()
+            .flat_map(|b| &b.transport_control)
+            .any(|e| matches!(e, TransportDirective::SendFrame { .. }))
+    );
+    assert!(
+        bs.iter()
+            .flat_map(|b| &b.events)
+            .any(|e| matches!(e, PushEvent::SyncCompleted { .. }))
+    );
+    let want = DIRTY_DEV | DIRTY_MSG | DIRTY_CONTACT;
+    assert!(bs.iter().any(|b| b.dirty_scopes_bits & want == want));
+    env.rt.shutdown();
+}
+
+#[test]
+fn op_future_resolves_strictly_after_observer_dirty_scopes_and_progress_callbacks() {
+    let env = TestEnv::open();
+    let radio = env.connect([0x81; 16], [0x82; 32], "ProgressNode", 4);
+    env.clear();
+    let rpk = [0x83; 32];
+    env.add_contact(
+        rpk,
+        ContactType::Repeater,
+        "Rep83",
+        vec![0x44],
+        2_100,
+        UNIX + 10,
+    );
+    env.secrets.insert(rpk, "pw");
+
+    struct RetryRecorder {
+        retried: AtomicBool,
+        order: Arc<Mutex<Vec<&'static str>>>,
+    }
+    impl FfiFloodRetryObserver for RetryRecorder {
+        fn on_retrying_via_flood(&self) {
+            self.order.lock().unwrap().push("flood_retry");
+            self.retried.store(true, Ordering::Release);
+        }
+    }
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let retried = Arc::new(RetryRecorder {
+        retried: AtomicBool::new(false),
+        order: Arc::clone(&order),
+    });
+
+    let mut login_fut = Box::pin(env.rt.login_remote(
+        FfiRemoteLoginTarget::Node {
+            public_key: rpk,
+            role: mc1_store::store::rooms::REMOTE_NODE_ROLE_REPEATER,
+            name: "Rep83".into(),
+            password: LoginPasswordSource::StoredOrEmpty,
+            password_persistence: LoginPasswordPersistence::PreserveStored,
+            require_admin: true,
+            is_background: false,
+            use_flood_override: false,
+        },
+        Some(Arc::clone(&retried) as _),
+        clk(2_110, UNIX + 10),
+    ));
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    assert!(login_fut.as_mut().poll(&mut cx).is_pending());
+
+    env.reply(
+        Some(CommandCode::SendLogin),
+        vec![msg_sent([1, 2, 3, 4], 6_000)],
+        2_115,
+        UNIX + 10,
+    );
+    let (mut now, mut got) = (2_115u64, None);
+    for _ in 0..4 {
+        now += 16_000;
+        env.rt.tick(clk(now, UNIX + 25)).unwrap();
+        let (g, w, b) = env.wait_send(None);
+        if b.first() == Some(&CommandCode::GetContactByKey.as_byte()) {
+            got = Some((g, w));
+            break;
+        }
+        ack_and_reply(
+            &env.rt,
+            g,
+            w,
+            vec![msg_sent([1, 2, 3, 5], 6_000)],
+            now + 5,
+            UNIX + 25,
+        );
+    }
+    let (gg, wg) = got.unwrap();
+    let rc = meshcore::MeshContact {
+        public_key: rpk,
+        contact_type: ContactType::Repeater,
+        flags: Default::default(),
+        out_path: meshcore::MeshPath::direct(1, vec![0x44]).unwrap(),
+        advertised_name: "Rep83".into(),
+        last_advertisement_secs: UNIX + 5,
+        latitude_e6: 0,
+        longitude_e6: 0,
+        last_modified_secs: UNIX + 5,
+    };
+    let cf = frames::contact_frame(&rc);
+    ack_and_reply(&env.rt, gg, wg, vec![cf], now + 10, UNIX + 25);
+    env.reply(
+        Some(CommandCode::ResetPath),
+        vec![ok_frame()],
+        now + 15,
+        UNIX + 25,
+    );
+    let dl = Instant::now() + Duration::from_secs(2);
+    while !retried.retried.load(Ordering::Acquire) && Instant::now() < dl {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        retried.retried.load(Ordering::Acquire),
+        "positive witness: flood retry callback fired"
+    );
+
+    env.reply(
+        Some(CommandCode::SendLogin),
+        vec![msg_sent([2, 3, 4, 5], 6_000)],
+        now + 20,
+        UNIX + 25,
+    );
+    env.clear();
+    env.obs.pause();
+
+    let mut login_ok = vec![ResponseCode::LoginSuccess.as_byte(), 1];
+    login_ok.extend_from_slice(&rpk[..6]);
+    env.rt
+        .inbound_frame(radio.generation, login_ok, clk(now + 25, UNIX + 25))
+        .unwrap();
+
+    assert!(env.obs.wait_paused());
+    thread::sleep(Duration::from_millis(30));
+    assert!(
+        login_fut.as_mut().poll(&mut cx).is_pending(),
+        "OpFuture must not resolve while EventDispatcher has not delivered the step's observer batch"
+    );
+
+    env.obs.resume();
+    let outcome = block_on(login_fut).expect("login succeeds after observer resumes");
+    assert!(outcome.is_admin);
+    order.lock().unwrap().push("op_resolved");
+
+    let batches = env.obs.batches();
+    assert!(
+        batches.iter().any(|b| {
+            (b.dirty_scopes_bits & DIRTY_ROOM) != 0
+                && b.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        PushEvent::RemoteSessionUpdated {
+                            session_id,
+                            is_connected: true,
+                            ..
+                        } if *session_id == outcome.session_id
+                    )
+                })
+        }),
+        "DirtyScopes::ROOMS and RemoteSessionUpdated must already be delivered when OpFuture returns"
+    );
+    assert_eq!(*order.lock().unwrap(), vec!["flood_retry", "op_resolved"]);
+    env.rt.shutdown();
+}
+
+#[test]
+fn mc1_log_redacts_unmarked_fields_including_numerics_and_preserves_public_and_tracing_messages() {
+    use mc1_app::{LogRedaction, mc1_log};
+    use tracing::Level;
+    use tracing_subscriber::prelude::*;
+
+    let ring = Arc::new(Mutex::new(VecDeque::new()));
+    let subscriber = tracing_subscriber::registry().with(RedactingLayer::new(Arc::clone(&ring)));
+    tracing::subscriber::with_default(subscriber, || {
+        let secret_pw = "hunter2-secret";
+        let pub_tag = "node-alpha";
+        let cmd = LogRedaction::cli_command("set wifi.pwd supersecret");
+        mc1_log!(
+            Level::INFO,
+            "radio login",
+            pub node = %pub_tag,
+            pub cli = %cmd,
+            password = %secret_pw,
+            ble_pin = 654321_u64,
+            lat = 37.7749_f64,
+            offset = -42_i64,
+            message = "secret-body",
+            pub attempt = 3_u64,
+            pub ok = true
+        );
+        static CALLSITE: tracing::callsite::DefaultCallsite =
+            tracing::callsite::DefaultCallsite::new(&META);
+        static META: tracing::Metadata<'static> = tracing::Metadata::new(
+            "test_warn",
+            "third_party",
+            Level::WARN,
+            None,
+            None,
+            None,
+            tracing::field::FieldSet::new(
+                &["message", "secret_num"],
+                tracing::callsite::Identifier(&CALLSITE),
+            ),
+            tracing::metadata::Kind::EVENT,
+        );
+        let fields = META.fields();
+        let msg = format_args!("standard warning message");
+        let secret_num = 999999_u64;
+        let f_msg = fields.field("message").unwrap();
+        let f_secret = fields.field("secret_num").unwrap();
+        let values: [(&tracing::field::Field, Option<&dyn tracing::Value>); 2] =
+            [(&f_msg, Some(&msg)), (&f_secret, Some(&secret_num))];
+        let value_set = fields.value_set(&values);
+        tracing::Event::dispatch(&META, &value_set);
+    });
+    let entries = ring.lock().expect("ring lock");
+    assert_eq!(entries.len(), 2);
+    let line = &entries[0];
+    assert!(
+        line.contains("[INFO]") && line.contains("radio login") && line.contains("node=node-alpha")
+    );
+    assert!(line.contains("cli=set wifi.pwd [REDACTED]") && line.contains("password=<private>"));
+    assert!(
+        line.contains("ble_pin=<private>")
+            && line.contains("lat=<private>")
+            && line.contains("offset=<private>")
+            && line.contains("message=<private>")
+    );
+    assert!(line.contains("attempt=3") && line.contains("ok=true"));
+    assert!(
+        !line.contains("hunter2-secret")
+            && !line.contains("supersecret")
+            && !line.contains("654321")
+            && !line.contains("37.7749")
+            && !line.contains("-42")
+            && !line.contains("secret-body")
+    );
+    let warn_line = &entries[1];
+    assert!(warn_line.contains("[WARN]") && warn_line.contains("standard warning message"));
+    assert!(warn_line.contains("secret_num=<private>") && !warn_line.contains("999999"));
+}
+
+#[test]
+fn clear_diagnostics_log_ring_scrubs_global_ring() {
+    use mc1_app::mc1_log;
+    use tracing::Level;
+
+    mc1_ffi::init_logging();
+    let env = TestEnv::open();
+    mc1_log!(Level::WARN, "ring clear probe", pub tag = "probe-613");
+    let before = mc1_ffi::diagnostics_log_snapshot();
+    assert!(before.iter().any(|l| l.contains("[WARN]")
+        && l.contains("ring clear probe")
+        && l.contains("tag=probe-613")));
+    env.rt.clear_diagnostics_log_ring();
+    let after = mc1_ffi::diagnostics_log_snapshot();
+    assert!(
+        after.iter().all(|l| !l.contains("probe-613")),
+        "expected ring to be cleared of pre-clear probe entries"
+    );
+    env.rt.shutdown();
+}
+
+#[test]
+fn op_error_consolidates_overlapping_variants_onto_canonical_ffi_errors() {
+    assert!(matches!(
+        FfiError::from(OpError::DeviceLocked),
+        FfiError::DeviceLocked
+    ));
+    assert!(matches!(
+        FfiError::from(OpError::NotConnected),
+        FfiError::NotConnected
+    ));
+    assert!(matches!(
+        FfiError::from(OpError::Cancelled),
+        FfiError::Cancelled
+    ));
+    assert!(matches!(
+        FfiError::from(OpError::StorageError("disk full".into())),
+        FfiError::Storage { ref detail } if detail == "disk full"
+    ));
+    assert_eq!(
+        FfiError::from(OpError::DeviceError { code: 7 }).to_string(),
+        "operation failed: device error 7"
+    );
+}
+
+#[test]
+fn closed_runtime_rejects_queries_and_backup_operations() {
+    let env = TestEnv::open();
+    let rid = [0x55; 16];
+    let cancel = mc1_ffi::runtime::FfiCancelToken::new();
+    assert!(env.rt.fetch_devices().is_ok());
+
+    env.rt.shutdown();
+
+    assert!(matches!(env.rt.fetch_devices(), Err(FfiError::Closed)));
+    assert!(matches!(
+        env.rt.fetch_contacts(rid, FfiContactListFilter::All),
+        Err(FfiError::Closed)
+    ));
+    assert!(matches!(
+        env.rt.search_global_messages(
+            rid,
+            "hi".into(),
+            FfiGlobalSearchScope {
+                include_direct: true,
+                include_channels: true,
+                include_rooms: true,
+            },
+            false,
+            10,
+            Arc::clone(&cancel),
+        ),
+        Err(FfiError::Closed)
+    ));
+    assert!(matches!(
+        env.rt.prepare_channel_message(rid, "hi".into(), false),
+        Err(FfiError::Closed)
+    ));
+    assert!(matches!(
+        env.rt
+            .stage_backup_from_path("/nonexistent.mc1backup".into(), cancel),
+        Err(FfiError::Closed)
+    ));
+}
+
+#[test]
+fn secret_cli_commands_are_lock_gated_and_narrow_mesh_events_replace_broadcast() {
+    use mc1_app::{SecretString, SettingsCommand};
+
+    for cmd in [
+        "get wifi.pwd",
+        "set wifi.pwd secret",
+        "get prv.key",
+        "set pin 123456",
+        "set password admin",
+        "set bridge.secret s3cr3t",
+    ] {
+        assert!(
+            SettingsCommand::RunRadioCli {
+                command: SecretString::new(cmd),
+            }
+            .is_secret(),
+            "expected secret classification for {cmd}"
+        );
+    }
+    assert!(
+        !SettingsCommand::RunRadioCli {
+            command: SecretString::new("get name"),
+        }
+        .is_secret()
+    );
+
+    let env = TestEnv::open();
+    let r = env.connect([0x88; 16], [0x89; 32], "SecretNode", 4);
+    env.clear();
+
+    let bat_frame = vec![ResponseCode::Battery.as_byte(), 0x10, 0x0E];
+    env.rt
+        .inbound_frame(r.generation, bat_frame, clk(3_000, UNIX + 20))
+        .unwrap();
+    assert!(matches!(
+        env.wait_ev(|e| matches!(e, PushEvent::MeshBattery(_))),
+        PushEvent::MeshBattery(info) if info.level_mv == 0x0E10
+    ));
+
+    env.rt.handle_device_locked(3_010, UNIX + 21).unwrap();
+    for cmd in ["get prv.key", "set pin 123456", "set bridge.secret s"] {
+        assert!(matches!(
+            block_on(
+                env.rt
+                    .run_radio_cli_command(cmd.into(), clk(3_020, UNIX + 22))
+            ),
+            Err(FfiError::DeviceLocked)
+        ));
+    }
+    env.rt.shutdown();
+}
+
+#[test]
+fn secret_completion_queued_behind_paused_observer_redacts_on_device_lock() {
+    let env = TestEnv::open();
+    let r = env.connect([0x8A; 16], [0x8B; 32], "PausedSecretNode", 4);
+    env.clear();
+
+    let mut pwd_fut = Box::pin(
+        env.rt
+            .run_radio_cli_command("get wifi.pwd".into(), clk(4_000, UNIX + 30)),
+    );
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    assert!(pwd_fut.as_mut().poll(&mut cx).is_pending());
+
+    let (g1, write_id, _) = env.wait_send(None);
+    env.rt
+        .write_completed(g1, write_id, WriteOutcome::Acked, clk(4_005, UNIX + 30))
+        .unwrap();
+
+    env.obs.pause();
+    let bat_frame = vec![ResponseCode::Battery.as_byte(), 0x10, 0x0E];
+    env.rt
+        .inbound_frame(r.generation, bat_frame, clk(4_010, UNIX + 30))
+        .unwrap();
+    assert!(env.obs.wait_paused());
+
+    let mut cli_reply = vec![ResponseCode::CliReply.as_byte()];
+    cli_reply.extend_from_slice(b"s3cr3t-wifi-pwd");
+    env.rt
+        .inbound_frame(r.generation, cli_reply.clone(), clk(4_015, UNIX + 30))
+        .unwrap();
+    assert!(pwd_fut.as_mut().poll(&mut cx).is_pending());
+
+    env.rt.handle_device_locked(4_020, UNIX + 31).unwrap();
+    env.obs.resume();
+    assert!(matches!(block_on(pwd_fut), Err(FfiError::DeviceLocked)));
+
+    env.rt.notify_protected_data_available();
+    env.clear();
+    let mut unlocked_fut = Box::pin(
+        env.rt
+            .run_radio_cli_command("get wifi.pwd".into(), clk(4_030, UNIX + 32)),
+    );
+    assert!(unlocked_fut.as_mut().poll(&mut cx).is_pending());
+    let (g2, w2, _) = env.wait_send(None);
+    ack_and_reply(&env.rt, g2, w2, vec![cli_reply], 4_035, UNIX + 32);
+    assert_eq!(block_on(unlocked_fut).unwrap(), "s3cr3t-wifi-pwd");
+
+    env.rt.shutdown();
+}

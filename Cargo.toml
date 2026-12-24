@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/meshcore",
+  "crates/mc1-codecs",
+  "crates/mc1-store",
+  "crates/mc1-app",
+  "crates/mc1-cli",
+  "crates/mc1-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+meshcore = { path = "crates/meshcore" }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+debug = "line-tables-only"
+strip = "none"
+split-debuginfo = "off"
+
+[profile.release.package.curve25519-dalek]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.aes]
+opt-level = 3
+
+[profile.release.package.meshcore]
+opt-level = 3
+
+[profile.test]
+opt-level = 1
+
+[profile.test.package."*"]
+opt-level = 2

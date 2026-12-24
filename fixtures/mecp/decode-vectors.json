@@ -1,0 +1,178 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "6a072090f",
+  "cases": [
+    { "name": "empty", "input": "", "expected": null },
+    { "name": "barePrefix", "input": "MECP/", "expected": null },
+    { "name": "badSeverity", "input": "MECP/5/M01", "expected": null },
+    { "name": "lowercasePrefix", "input": "mecp/0/M01", "expected": null },
+    { "name": "missingSlashAfterSeverity", "input": "MECP/0", "expected": null },
+    { "name": "badSlashChar", "input": "MECP/0XM01", "expected": null },
+    { "name": "missingCodes", "input": "MECP/0/", "expected": null },
+    { "name": "twoDigitSeverity", "input": "MECP/01/M01", "expected": null },
+    { "name": "lowercaseFirstCode", "input": "MECP/1/t05 x", "expected": null },
+    { "name": "fourCharCode", "input": "MECP/0/M011", "expected": null },
+    { "name": "doubleSpaceAfterCode", "input": "MECP/0/M01  M02", "expected": null },
+    { "name": "tabAfterCode", "input": "MECP/0/M01\tM02", "expected": null },
+    { "name": "nbspAfterCode", "input": "MECP/0/M01\u00a0help", "expected": null },
+    { "name": "doubleSpaceBeforeNumber", "input": "MECP/1/R03  15", "expected": null },
+    { "name": "trailingSpaceAfterCode", "input": "MECP/1/T05 ", "expected": null },
+    { "name": "trailingSpaceAfterFreetext", "input": "MECP/1/T05 help ", "expected": null },
+    { "name": "trailingTabAfterFreetext", "input": "MECP/1/T05 help\t", "expected": null },
+    { "name": "doubleLF", "input": "MECP/2/B03\n\n", "expected": null },
+    { "name": "lfThenCr", "input": "MECP/2/B03\n\r", "expected": null },
+    { "name": "doubleCRLF", "input": "MECP/2/B03\r\n\r\n", "expected": null },
+    { "name": "embeddedLF", "input": "MECP/3/L01 a\nb", "expected": null },
+    { "name": "embeddedCR", "input": "MECP/3/L01 a\rb", "expected": null },
+    { "name": "embeddedCRLF", "input": "MECP/3/L01 a\r\nb", "expected": null },
+    { "name": "embeddedFF", "input": "MECP/3/L01 a\u000cb", "expected": null },
+    { "name": "embeddedNEL", "input": "MECP/3/L01 a\u0085b", "expected": null },
+    { "name": "embeddedLineSep", "input": "MECP/3/L01 a\u2028b", "expected": null },
+    { "name": "embeddedParaSep", "input": "MECP/3/L01 a\u2029b", "expected": null },
+    {
+      "name": "codesStopAtNonCode",
+      "input": "MECP/1/M09 12pax T03",
+      "expected": { "severity": 1, "codes": ["M09"], "freetext": "12pax T03", "personCount": 12, "timestampHHMM": null, "eta": null, "displayTail": "T03" }
+    },
+    {
+      "name": "drillCode",
+      "input": "MECP/0/D01 M01",
+      "expected": { "severity": 0, "codes": ["D01", "M01"], "freetext": null, "personCount": null, "timestampHHMM": null, "eta": null, "displayTail": null }
+    },
+    {
+      "name": "beaconCode",
+      "input": "MECP/0/B01 M01",
+      "expected": { "severity": 0, "codes": ["B01", "M01"], "freetext": null, "personCount": null, "timestampHHMM": null, "eta": null, "displayTail": null }
+    },
+    {
+      "name": "gluedCodeWordStartsFreetext",
+      "input": "MECP/1/T05 T05x",
+      "expected": { "severity": 1, "codes": ["T05"], "freetext": "T05x", "personCount": null, "timestampHHMM": null, "eta": null, "displayTail": "T05x" }
+    },
+    {
+      "name": "doubleSpaceAfterCodeStartsFreetext",
+      "input": "MECP/1/T05 T05  x",
+      "expected": { "severity": 1, "codes": ["T05"], "freetext": "T05  x", "personCount": null, "timestampHHMM": null, "eta": null, "displayTail": "T05  x" }
+    },
+    {
+      "name": "freetextKeptVerbatim",
+      "input": "MECP/3/L01 see  you\tthere",
+      "expected": { "severity": 3, "codes": ["L01"], "freetext": "see  you\tthere", "personCount": null, "timestampHHMM": null, "eta": null, "displayTail": "see  you\tthere" }
+    },
+    {
+      "name": "trailingCRLF",
+      "input": "MECP/3/L01 see you\r\n",
+      "expected": { "severity": 3, "codes": ["L01"], "freetext": "see you", "personCount": null, "timestampHHMM": null, "eta": null, "displayTail": "see you" }
+    },
+    {
+      "name": "trailingCR",
+      "input": "MECP/2/B03\r",
+      "expected": { "severity": 2, "codes": ["B03"], "freetext": null, "personCount": null, "timestampHHMM": null, "eta": null, "displayTail": null }
+    },
+    {
+      "name": "r03BareEtaClearsTail",
+      "input": "MECP/1/R03 15",
+      "expected": { "severity": 1, "codes": ["R03"], "freetext": "15", "personCount": null, "timestampHHMM": null, "eta": 15, "displayTail": null }
+    },
+    {
+      "name": "r03BareEtaKeepsWord",
+      "input": "MECP/1/R03 15 near",
+      "expected": { "severity": 1, "codes": ["R03"], "freetext": "15 near", "personCount": null, "timestampHHMM": null, "eta": 15, "displayTail": "near" }
+    },
+    {
+      "name": "r03HoursMinutesSpaced",
+      "input": "MECP/2/R03 1h 30min",
+      "expected": { "severity": 2, "codes": ["R03"], "freetext": "1h 30min", "personCount": null, "timestampHHMM": null, "eta": 90, "displayTail": null }
+    },
+    {
+      "name": "r03EtaPrefix",
+      "input": "MECP/2/R03 on way, eta 1h",
+      "expected": { "severity": 2, "codes": ["R03"], "freetext": "on way, eta 1h", "personCount": null, "timestampHHMM": null, "eta": 60, "displayTail": "on way," }
+    },
+    {
+      "name": "r03UnboundedXetaRetries",
+      "input": "MECP/2/R03 xeta 45min",
+      "expected": { "severity": 2, "codes": ["R03"], "freetext": "xeta 45min", "personCount": null, "timestampHHMM": null, "eta": 45, "displayTail": "xeta" }
+    },
+    {
+      "name": "r03ColonClockNotEta",
+      "input": "MECP/2/R03 14:300",
+      "expected": { "severity": 2, "codes": ["R03"], "freetext": "14:300", "personCount": null, "timestampHHMM": null, "eta": null, "displayTail": "14:300" }
+    },
+    {
+      "name": "paxBoundariesAndTypoQuotes",
+      "input": "MECP/1/S01 \u201c4pax\u201d",
+      "expected": { "severity": 1, "codes": ["S01"], "freetext": "\u201c4pax\u201d", "personCount": 4, "timestampHHMM": null, "eta": null, "displayTail": "\u201c\u201d" }
+    },
+    {
+      "name": "paxAfterRejectedCandidate",
+      "input": "MECP/1/S01 4paxy 2pax",
+      "expected": { "severity": 1, "codes": ["S01"], "freetext": "4paxy 2pax", "personCount": 2, "timestampHHMM": null, "eta": null, "displayTail": "4paxy" }
+    },
+    {
+      "name": "leadingSpacedPaxNotR03Eta",
+      "input": "MECP/2/R03 04 pax water",
+      "expected": { "severity": 2, "codes": ["R03"], "freetext": "04 pax water", "personCount": 4, "timestampHHMM": null, "eta": null, "displayTail": "water" }
+    },
+    {
+      "name": "r03SeparateBareEtaAndPax",
+      "input": "MECP/2/R03 45 4pax",
+      "expected": { "severity": 2, "codes": ["R03"], "freetext": "45 4pax", "personCount": 4, "timestampHHMM": null, "eta": 45, "displayTail": null }
+    },
+    {
+      "name": "decimalPaxResumes",
+      "input": "MECP/1/S01 1.5 pax 2 pax",
+      "expected": { "severity": 1, "codes": ["S01"], "freetext": "1.5 pax 2 pax", "personCount": 2, "timestampHHMM": null, "eta": null, "displayTail": "1.5 pax" }
+    },
+    {
+      "name": "colonClockMinutesPaxLongerHour",
+      "input": "MECP/1/S01 006:30pax",
+      "expected": { "severity": 1, "codes": ["S01"], "freetext": "006:30pax", "personCount": 30, "timestampHHMM": null, "eta": null, "displayTail": "006:" }
+    },
+    {
+      "name": "colonClockClaimedPreventsPax",
+      "input": "MECP/1/S01 @6:30 pax 2 pax",
+      "expected": { "severity": 1, "codes": ["S01"], "freetext": "@6:30 pax 2 pax", "personCount": 2, "timestampHHMM": "0630", "eta": null, "displayTail": "pax" }
+    },
+    {
+      "name": "colonClockInvalidHour24",
+      "input": "MECP/1/S01 @24:30pax",
+      "expected": { "severity": 1, "codes": ["S01"], "freetext": "@24:30pax", "personCount": 30, "timestampHHMM": null, "eta": null, "displayTail": "@24:" }
+    },
+    {
+      "name": "colonNonTimestampId",
+      "input": "MECP/1/S01 id:30pax",
+      "expected": { "severity": 1, "codes": ["S01"], "freetext": "id:30pax", "personCount": 30, "timestampHHMM": null, "eta": null, "displayTail": "id:" }
+    },
+    {
+      "name": "overlapTimestampBlocksDuration",
+      "input": "MECP/2/R03 @14:30 min",
+      "expected": { "severity": 2, "codes": ["R03"], "freetext": "@14:30 min", "personCount": null, "timestampHHMM": "1430", "eta": null, "displayTail": "min" }
+    },
+    {
+      "name": "coordinatesNotPax",
+      "input": "MECP/0/S01 47.3769,8.5417 pax",
+      "expected": { "severity": 0, "codes": ["S01"], "freetext": "47.3769,8.5417 pax", "personCount": null, "timestampHHMM": null, "eta": null, "displayTail": "47.3769,8.5417 pax" }
+    },
+    {
+      "name": "appDesignatorClaimsEtaWord",
+      "input": "MECP/2/U04 R03 eta 45",
+      "expected": { "severity": 2, "codes": ["U04", "R03"], "freetext": "eta 45", "personCount": null, "timestampHHMM": null, "eta": null, "displayTail": "eta 45" }
+    },
+    {
+      "name": "tabCollapsedToEmptyTail",
+      "input": "MECP/1/S01 4pax\t@1430",
+      "expected": { "severity": 1, "codes": ["S01"], "freetext": "4pax\t@1430", "personCount": 4, "timestampHHMM": "1430", "eta": null, "displayTail": null }
+    },
+    {
+      "name": "timestampPunctuatedAndHandle",
+      "input": "MECP/0/M01 @1430 @en",
+      "expected": { "severity": 0, "codes": ["M01"], "freetext": "@1430 @en", "personCount": null, "timestampHHMM": "1430", "eta": null, "displayTail": "@en" }
+    },
+    {
+      "name": "timestampPunctuatedTail",
+      "input": "MECP/1/M01 arrived @1430.",
+      "expected": { "severity": 1, "codes": ["M01"], "freetext": "arrived @1430.", "personCount": null, "timestampHHMM": "1430", "eta": null, "displayTail": "arrived ." }
+    }
+  ]
+}

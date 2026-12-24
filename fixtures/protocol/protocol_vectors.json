@@ -1,0 +1,1032 @@
+{
+  "builders" : {
+    "appStart" : "01032020202020204d4331",
+    "binaryRequestStatus" : "32030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc01",
+    "deviceQuery" : "1603",
+    "exportContactPeer" : "11030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+    "exportContactSelf" : "11",
+    "exportPrivateKey" : "17",
+    "factoryReset" : "337265736574",
+    "getAdvertPath" : "2a00030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+    "getAutoAddConfig" : "3b",
+    "getBattery" : "14",
+    "getChannel" : "1f02",
+    "getContactByKey" : "1e030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+    "getContactsAll" : "04",
+    "getContactsSince" : "0400f15365",
+    "getCustomVars" : "28",
+    "getDefaultFloodScope" : "40",
+    "getMessage" : "0a",
+    "getRepeatFreq" : "3c",
+    "getSelfTelemetry" : "27000000",
+    "getStatsCore" : "3800",
+    "getStatsPackets" : "3802",
+    "getStatsRadio" : "3801",
+    "getTime" : "05",
+    "getTuningParams" : "2b",
+    "hasConnection" : "1c030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+    "importPrivateKey" : "1801060b10151a1f24292e33383d42474c51565b60656a6f74797e83888d92979ca1a6abb0b5babfc4c9ced3d8dde2e7ecf1f6fb00050a0f14191e23282d32373c",
+    "reboot" : "137265626f6f74",
+    "removeContact" : "0f030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+    "resetPath" : "0d030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+    "runCliCommand" : "42766572",
+    "sendAdvertisementFlood" : "0701",
+    "sendAdvertisementLocal" : "07",
+    "sendAnonReq" : "39030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc010111",
+    "sendChannelData" : "3e0101110201aabbcc",
+    "sendChannelMessage" : "03000000f1536550696e67",
+    "sendCommand" : "02010000f15365030a11181f26737461747573",
+    "sendControlData" : "3780dead",
+    "sendLogin" : "1a030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc736563726574",
+    "sendLogout" : "1d030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+    "sendMessage" : "02000100f15365030a11181f2648656c6c6f206d657368",
+    "sendNodeDiscoverRequest" : "37810f0403020100f15365",
+    "sendPathDiscovery" : "3400030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+    "sendRawData" : "190111deadbeef",
+    "sendStatusRequest" : "1b030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+    "sendTrace" : "24443322118877665501aabb",
+    "setAutoAddConfig" : "3a0503",
+    "setChannel" : "2002236f7073000000000000000000000000000000000000000000000000000000008b3387e9c5cdea6ac9e5edbaa115cd72",
+    "setCoordinates" : "0e346640023807b4f800000000",
+    "setCustomVar" : "296b3a76",
+    "setDefaultFloodScope" : "3f236e6f72746800000000000000000000000000000000000000000000000000a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+    "setDevicePin" : "2540e20100",
+    "setFloodScope" : "3600a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+    "setFloodScopeUnscoped" : "3601",
+    "setName" : "08416c7068612d31",
+    "setOtherParams" : "2601060102",
+    "setPathHashMode" : "3d0002",
+    "setRadio" : "0bbde40d0024f40000070501",
+    "setTime" : "0600f15365",
+    "setTuning" : "15b0040000540100000000",
+    "setTxPower" : "0c16",
+    "shareContact" : "10030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+    "signData" : "2201020304",
+    "signFinish" : "23",
+    "signStart" : "21",
+    "updateContact" : "09030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc0101021122000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000052656c61792d310000000000000000000000000000000000000000000000000000f15365346640023807b4f8"
+  },
+  "channelCrypto" : [
+    {
+      "name" : "secret16Valid",
+      "payloadHex" : "444a88337e472a91d57b266ccff43c7274d57771b49f226a0473393db1c277bca2f9",
+      "secretHex" : "8b3387e9c5cdea6ac9e5edbaa115cd72",
+      "status" : "success",
+      "text" : "Hello MeshCore!",
+      "timestamp" : 1700000000,
+      "txtType" : 0
+    },
+    {
+      "name" : "secret32Valid",
+      "payloadHex" : "7c97b2226a838fdb37c64ea280a025aa8b0a",
+      "secretHex" : "8b3387e9c5cdea6ac9e5edbaa115cd72101112131415161718191a1b1c1d1e1f",
+      "status" : "success",
+      "text" : "Padded Key",
+      "timestamp" : 1700000123,
+      "txtType" : 2
+    },
+    {
+      "name" : "badMac",
+      "payloadHex" : "bb4a88337e472a91d57b266ccff43c7274d57771b49f226a0473393db1c277bca2f9",
+      "secretHex" : "8b3387e9c5cdea6ac9e5edbaa115cd72",
+      "status" : "hmacFailed"
+    },
+    {
+      "name" : "payloadTooShort",
+      "payloadHex" : "aaaaaaaaaaaaaaaaaaaa",
+      "secretHex" : "8b3387e9c5cdea6ac9e5edbaa115cd72",
+      "status" : "payloadTooShort"
+    }
+  ],
+  "directMessageCrypto" : [
+    {
+      "myPrivateKeyHex" : "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "name" : "plainValid",
+      "payloadHex" : "0102e4fe050b3232de8136fd639e2122a761298b",
+      "senderPublicKeyHex" : "392d174a38b3b1beafaf1fe824870841c5fa531bc6eafdb6402c124664488c1c",
+      "status" : "success",
+      "text" : "Hello DM",
+      "timestamp" : 1700000000,
+      "typeAttempt" : 1
+    },
+    {
+      "myPrivateKeyHex" : "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "name" : "signedValid",
+      "payloadHex" : "01029a08a840c82364aa96d1bfa2be2299487cf5c6f40316e4ae33a893448d8ff18ecacf",
+      "senderPublicKeyHex" : "392d174a38b3b1beafaf1fe824870841c5fa531bc6eafdb6402c124664488c1c",
+      "status" : "success",
+      "text" : "Signed DM",
+      "timestamp" : 1700000555,
+      "typeAttempt" : 9
+    },
+    {
+      "myPrivateKeyHex" : "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "name" : "macMismatch",
+      "payloadHex" : "01021bfe050b3232de8136fd639e2122a761298b",
+      "senderPublicKeyHex" : "392d174a38b3b1beafaf1fe824870841c5fa531bc6eafdb6402c124664488c1c",
+      "status" : "macMismatch"
+    },
+    {
+      "myPrivateKeyHex" : "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "name" : "invalidPayload",
+      "payloadHex" : "111111111111111111111111",
+      "senderPublicKeyHex" : "392d174a38b3b1beafaf1fe824870841c5fa531bc6eafdb6402c124664488c1c",
+      "status" : "invalidPayload"
+    },
+    {
+      "myPrivateKeyHex" : "0101010101010101",
+      "name" : "keyError",
+      "payloadHex" : "0102e4fe050b3232de8136fd639e2122a761298b",
+      "senderPublicKeyHex" : "392d174a38b3b1beafaf1fe824870841c5fa531bc6eafdb6402c124664488c1c",
+      "status" : "keyError"
+    }
+  ],
+  "inboundPackets" : {
+    "ackLegacyHex" : {
+      "expectedKind" : "acknowledgement",
+      "fields" : {
+        "codeHex" : "deadbeef"
+      },
+      "rawHex" : "82deadbeef"
+    },
+    "ackWithTripTimeHex" : {
+      "expectedKind" : "acknowledgement",
+      "fields" : {
+        "codeHex" : "deadbeef",
+        "tripTime" : 1234
+      },
+      "rawHex" : "82deadbeefd2040000"
+    },
+    "advertPathResponseHex" : {
+      "expectedKind" : "advertPathResponse",
+      "fields" : {
+        "pathHex" : "1122",
+        "pathLength" : 2,
+        "recvTimestamp" : 1700000500
+      },
+      "rawHex" : "16f4f25365021122"
+    },
+    "advertisementHex" : {
+      "expectedKind" : "advertisement",
+      "fields" : {
+        "publicKeyHex" : "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"
+      },
+      "rawHex" : "80030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"
+    },
+    "allowedRepeatFreqHex" : {
+      "expectedKind" : "allowedRepeatFreq",
+      "fields" : {
+        "ranges" : [
+          {
+            "lowerKHz" : 902000,
+            "upperKHz" : 928000
+          },
+          {
+            "lowerKHz" : 868000,
+            "upperKHz" : 869000
+          }
+        ]
+      },
+      "rawHex" : "1a70c30d0000290e00a03e0d0088420d00"
+    },
+    "autoAddConfigHex" : {
+      "expectedKind" : "autoAddConfig",
+      "fields" : {
+        "bitmask" : 5,
+        "maxHops" : 3
+      },
+      "rawHex" : "190503"
+    },
+    "batteryExtendedHex" : {
+      "expectedKind" : "battery",
+      "fields" : {
+        "level" : 3850,
+        "totalStorageKB" : 4096,
+        "usedStorageKB" : 512
+      },
+      "rawHex" : "0c0a0f0002000000100000"
+    },
+    "binaryResponseHex" : {
+      "expectedKind" : "binaryResponse",
+      "fields" : {
+        "dataHex" : "deadbe",
+        "tagHex" : "01020304"
+      },
+      "rawHex" : "8c0001020304deadbe"
+    },
+    "channelDataReceivedHex" : {
+      "expectedKind" : "channelDataReceived",
+      "fields" : {
+        "channelIndex" : 1,
+        "dataHex" : "cafeba",
+        "dataType" : 1027,
+        "pathLength" : 2,
+        "snr" : 5
+      },
+      "rawHex" : "1b1400000102030403cafeba"
+    },
+    "channelInfoHex" : {
+      "expectedKind" : "channelInfo",
+      "fields" : {
+        "index" : 2,
+        "name" : "#ops",
+        "secretHex" : "101112131415161718191a1b1c1d1e1f"
+      },
+      "rawHex" : "1202236f707300424300000000000000000000000000000000000000000000000000101112131415161718191a1b1c1d1e1f"
+    },
+    "channelMessageV1Hex" : {
+      "expectedKind" : "channelMessageReceived",
+      "fields" : {
+        "channelIndex" : 3,
+        "pathLength" : 0,
+        "senderTimestamp" : 1700000000,
+        "text" : "ChV1",
+        "textType" : 0
+      },
+      "rawHex" : "0803000000f1536543685631"
+    },
+    "channelMessageV3Hex" : {
+      "expectedKind" : "channelMessageReceived",
+      "fields" : {
+        "channelIndex" : 1,
+        "pathLength" : 2,
+        "senderTimestamp" : 1700000000,
+        "snr" : 5,
+        "text" : "Ping",
+        "textType" : 0
+      },
+      "rawHex" : "1114000001020000f1536550696e67"
+    },
+    "cliReplyHex" : {
+      "expectedKind" : "cliReply",
+      "fields" : {
+        "text" : "OK v1.15"
+      },
+      "rawHex" : "1d4f4b2076312e3135"
+    },
+    "contactDeletedHex" : {
+      "expectedKind" : "contactDeleted",
+      "fields" : {
+        "publicKeyHex" : "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"
+      },
+      "rawHex" : "8f030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"
+    },
+    "contactEndHex" : {
+      "expectedKind" : "contactsEnd",
+      "fields" : {
+        "lastModified" : 1700000999
+      },
+      "rawHex" : "04e7f45365"
+    },
+    "contactHex" : {
+      "expectedKind" : "contact",
+      "fields" : {
+        "advertisedName" : "Mountain-01",
+        "flags" : 1,
+        "lastAdvertisement" : 1700000100,
+        "lastModified" : 1700000200,
+        "latitude" : 47.6062,
+        "longitude" : -122.3321,
+        "outPathHex" : "aabb",
+        "outPathLength" : 2,
+        "publicKeyHex" : "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+        "typeRawValue" : 2
+      },
+      "rawHex" : "03030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc020102aabb00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004d6f756e7461696e2d303100000000000000000000000000000000000000000064f15365b869d6023c5cb5f8c8f15365"
+    },
+    "contactMessageV1Hex" : {
+      "expectedKind" : "contactMessageReceived",
+      "fields" : {
+        "pathLength" : 1,
+        "senderPublicKeyPrefixHex" : "010203040506",
+        "senderTimestamp" : 1700000000,
+        "text" : "Legacy",
+        "textType" : 0
+      },
+      "rawHex" : "07010203040506010000f153654c6567616379"
+    },
+    "contactMessageV3Hex" : {
+      "expectedKind" : "contactMessageReceived",
+      "fields" : {
+        "pathLength" : 2,
+        "senderPublicKeyPrefixHex" : "010203040506",
+        "senderTimestamp" : 1700000000,
+        "snr" : 5,
+        "text" : "Hi",
+        "textType" : 0
+      },
+      "rawHex" : "10140000010203040506020000f153654869"
+    },
+    "contactMessageV3SignedHex" : {
+      "expectedKind" : "contactMessageReceived",
+      "fields" : {
+        "pathLength" : 255,
+        "senderPublicKeyPrefixHex" : "010203040506",
+        "senderTimestamp" : 1700000000,
+        "signatureHex" : "cafebabe",
+        "snr" : -3,
+        "text" : "Signed",
+        "textType" : 2
+      },
+      "rawHex" : "10f40000010203040506ff0200f15365cafebabe5369676e6564"
+    },
+    "contactStartHex" : {
+      "expectedKind" : "contactsStart",
+      "fields" : {
+        "count" : 42
+      },
+      "rawHex" : "022a000000"
+    },
+    "contactURIHex" : {
+      "expectedKind" : "contactURI",
+      "fields" : {
+        "uri" : "meshcore:\/\/010203040506"
+      },
+      "rawHex" : "0b010203040506"
+    },
+    "contactsFullHex" : {
+      "expectedKind" : "contactsFull",
+      "fields" : {
+
+      },
+      "rawHex" : "90"
+    },
+    "controlDataHex" : {
+      "expectedKind" : "controlData",
+      "fields" : {
+        "pathLength" : 1,
+        "payloadHex" : "dead",
+        "payloadType" : 128,
+        "rssi" : -90,
+        "snr" : 4
+      },
+      "rawHex" : "8e10a60180dead"
+    },
+    "currentTimeHex" : {
+      "expectedKind" : "currentTime",
+      "fields" : {
+        "time" : 1700000777
+      },
+      "rawHex" : "0909f45365"
+    },
+    "customVarsHex" : {
+      "expectedKind" : "customVars",
+      "fields" : {
+        "vars" : {
+          "alpha" : "1",
+          "beta" : "two"
+        }
+      },
+      "rawHex" : "15616c7068613a312c626574613a74776f"
+    },
+    "defaultFloodScopeHex" : {
+      "expectedKind" : "defaultFloodScope",
+      "fields" : {
+        "name" : "#north",
+        "scopeKeyHex" : "101112131415161718191a1b1c1d1e1f"
+      },
+      "rawHex" : "1c236e6f72746800000000000000000000000000000000000000000000000000101112131415161718191a1b1c1d1e1f"
+    },
+    "deviceInfoHex" : {
+      "expectedKind" : "deviceInfo",
+      "fields" : {
+        "blePin" : 123456,
+        "clientRepeat" : true,
+        "firmwareBuild" : "2026-11-01",
+        "firmwareVersion" : 10,
+        "maxChannels" : 8,
+        "maxContacts" : 100,
+        "model" : "Heltec V3",
+        "pathHashMode" : 2,
+        "version" : "1.15.0"
+      },
+      "rawHex" : "0d0a320840e20100323032362d31312d3031000048656c74656320563300000000000000000000000000000000000000000000000000000000000000312e31352e3000000000000000000000000000000102"
+    },
+    "disabledHex" : {
+      "expectedKind" : "disabled",
+      "fields" : {
+        "reason" : "private_key_export_disabled"
+      },
+      "rawHex" : "0f"
+    },
+    "discoverResponseHex" : {
+      "expectedKind" : "discoverResponse",
+      "fields" : {
+        "nodeType" : 2,
+        "publicKeyHex" : "3031323334353637",
+        "rssi" : -90,
+        "snr" : 4,
+        "snrIn" : 3,
+        "tagHex" : "04030201"
+      },
+      "rawHex" : "8e10a600920c040302013031323334353637"
+    },
+    "errorWithCodeHex" : {
+      "expectedKind" : "error",
+      "fields" : {
+        "code" : 5
+      },
+      "rawHex" : "0105"
+    },
+    "logDataRawHex" : {
+      "expectedKind" : "logData",
+      "fields" : {
+        "payloadHex" : "ffc0",
+        "rssi" : -100,
+        "snr" : -5
+      },
+      "rawHex" : "88ec9cffc0"
+    },
+    "loginFailedHex" : {
+      "expectedKind" : "loginFailed",
+      "fields" : {
+        "publicKeyPrefixHex" : "010203040506"
+      },
+      "rawHex" : "8600010203040506"
+    },
+    "loginSuccessExtendedHex" : {
+      "expectedKind" : "loginSuccess",
+      "fields" : {
+        "firmwareLevel" : 14,
+        "isAdmin" : true,
+        "permissions" : 2,
+        "publicKeyPrefixHex" : "010203040506",
+        "serverTime" : 1700000000
+      },
+      "rawHex" : "850101020304050600f15365020e"
+    },
+    "loginSuccessLegacyHex" : {
+      "expectedKind" : "loginSuccess",
+      "fields" : {
+        "isAdmin" : false,
+        "permissions" : 0,
+        "publicKeyPrefixHex" : "010203040506"
+      },
+      "rawHex" : "8502010203040506"
+    },
+    "loginSuccessPreV7Hex" : {
+      "expectedKind" : "loginSuccess",
+      "fields" : {
+        "isAdmin" : true,
+        "permissions" : 3,
+        "publicKeyPrefixHex" : "010203040506",
+        "serverTime" : 1700000000
+      },
+      "rawHex" : "850101020304050600f15365"
+    },
+    "loginSuccessSensorAdminHex" : {
+      "expectedKind" : "loginSuccess",
+      "fields" : {
+        "firmwareLevel" : 2,
+        "isAdmin" : true,
+        "permissions" : 195,
+        "publicKeyPrefixHex" : "010203040506",
+        "serverTime" : 1700000000
+      },
+      "rawHex" : "850101020304050600f15365c302"
+    },
+    "messageSentHex" : {
+      "expectedKind" : "messageSent",
+      "fields" : {
+        "expectedAckHex" : "a1b2c3d4",
+        "route" : 1,
+        "suggestedTimeoutMs" : 5000
+      },
+      "rawHex" : "0601a1b2c3d488130000"
+    },
+    "messagesWaitingHex" : {
+      "expectedKind" : "messagesWaiting",
+      "fields" : {
+
+      },
+      "rawHex" : "83"
+    },
+    "newAdvertisementHex" : {
+      "expectedKind" : "newContact",
+      "fields" : {
+        "advertisedName" : "Mountain-01",
+        "publicKeyHex" : "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"
+      },
+      "rawHex" : "8a030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc020102aabb00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004d6f756e7461696e2d303100000000000000000000000000000000000000000064f15365b869d6023c5cb5f8c8f15365"
+    },
+    "noMoreMessagesHex" : {
+      "expectedKind" : "noMoreMessages",
+      "fields" : {
+
+      },
+      "rawHex" : "0a"
+    },
+    "okEmptyHex" : {
+      "expectedKind" : "ok",
+      "fields" : {
+
+      },
+      "rawHex" : "00"
+    },
+    "okWithValueHex" : {
+      "expectedKind" : "ok",
+      "fields" : {
+        "value" : 305419896
+      },
+      "rawHex" : "0078563412"
+    },
+    "parseFailureHex" : {
+      "expectedKind" : "parseFailure",
+      "fields" : {
+        "dataHex" : "fe0102",
+        "reason" : "Unknown response code: 0xFE"
+      },
+      "rawHex" : "fe0102"
+    },
+    "pathResponseHex" : {
+      "expectedKind" : "pathResponse",
+      "fields" : {
+        "inPathHex" : "cc",
+        "inPathLength" : 1,
+        "outPathHex" : "aabb",
+        "outPathLength" : 2,
+        "publicKeyPrefixHex" : "010203040506"
+      },
+      "rawHex" : "8d0001020304050602aabb01cc"
+    },
+    "pathUpdateHex" : {
+      "expectedKind" : "pathUpdate",
+      "fields" : {
+        "publicKeyHex" : "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"
+      },
+      "rawHex" : "81030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"
+    },
+    "privateKeyHex" : {
+      "expectedKind" : "privateKey",
+      "fields" : {
+        "privateKeyHex" : "0104070a0d101316191c1f2225282b2e3134373a3d404346494c4f5255585b5e6164676a6d707376797c7f8285888b8e9194979a9da0a3a6a9acafb2b5b8bbbe"
+      },
+      "rawHex" : "0e0104070a0d101316191c1f2225282b2e3134373a3d404346494c4f5255585b5e6164676a6d707376797c7f8285888b8e9194979a9da0a3a6a9acafb2b5b8bbbe"
+    },
+    "rawDataHex" : {
+      "expectedKind" : "rawData",
+      "fields" : {
+        "payloadHex" : "cafe",
+        "rssi" : -88,
+        "snr" : 4
+      },
+      "rawHex" : "8410a8ffcafe"
+    },
+    "rxLogDataHex" : {
+      "expectedKind" : "rxLogData",
+      "fields" : {
+        "packetPayloadHex" : "001122",
+        "pathLength" : 2,
+        "payloadType" : 5,
+        "routeType" : 1
+      },
+      "rawHex" : "8814b01502aabb001122"
+    },
+    "selfInfoHex" : {
+      "expectedKind" : "selfInfo",
+      "fields" : {
+        "advertisementLocationPolicy" : 1,
+        "advertisementType" : 1,
+        "latitude" : 37.7749,
+        "longitude" : -122.4194,
+        "manualAddContacts" : true,
+        "maxTxPower" : 30,
+        "multiAcks" : 2,
+        "name" : "Alpha-1",
+        "publicKeyHex" : "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+        "radioBandwidth" : 62.5,
+        "radioCodingRate" : 5,
+        "radioFrequency" : 910.525,
+        "radioSpreadingFactor" : 7,
+        "telemetryModeBase" : 2,
+        "telemetryModeEnvironment" : 1,
+        "telemetryModeLocation" : 1,
+        "txPower" : 22
+      },
+      "rawHex" : "0501161e030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc346640023807b4f802011601bde40d0024f400000705416c7068612d31"
+    },
+    "signStartHex" : {
+      "expectedKind" : "signStart",
+      "fields" : {
+        "maxLength" : 128
+      },
+      "rawHex" : "130080000000"
+    },
+    "signatureHex" : {
+      "expectedKind" : "signature",
+      "fields" : {
+        "signatureHex" : "aabbccdd"
+      },
+      "rawHex" : "14aabbccdd"
+    },
+    "statsCoreHex" : {
+      "expectedKind" : "statsCore",
+      "fields" : {
+        "batteryMV" : 3950,
+        "errors" : 4,
+        "queueLength" : 3,
+        "uptimeSeconds" : 7200
+      },
+      "rawHex" : "18006e0f201c0000040003"
+    },
+    "statsPacketsHex" : {
+      "expectedKind" : "statsPackets",
+      "fields" : {
+        "directRx" : 60,
+        "directTx" : 30,
+        "floodRx" : 40,
+        "floodTx" : 20,
+        "receiveErrors" : 2,
+        "received" : 100,
+        "sent" : 50
+      },
+      "rawHex" : "18026400000032000000140000001e000000280000003c00000002000000"
+    },
+    "statsRadioHex" : {
+      "expectedKind" : "statsRadio",
+      "fields" : {
+        "lastRSSI" : -86,
+        "lastSNR" : 6,
+        "noiseFloor" : -110,
+        "rxAirtimeSeconds" : 450,
+        "txAirtimeSeconds" : 120
+      },
+      "rawHex" : "180192ffaa1878000000c2010000"
+    },
+    "statusResponseHex" : {
+      "expectedKind" : "statusResponse",
+      "fields" : {
+        "airtime" : 360,
+        "battery" : 4120,
+        "lastRSSI" : -86,
+        "lastSNR" : 7,
+        "noiseFloor" : -110,
+        "packetsReceived" : 1200,
+        "packetsSent" : 800,
+        "publicKeyPrefixHex" : "010203040506",
+        "receiveErrors" : 3,
+        "rxAirtime" : 210,
+        "txQueueLength" : 2,
+        "uptime" : 86400
+      },
+      "rawHex" : "87000102030405061810020092ffaaffb00400002003000068010000805101002c010000f4010000c2010000ee0200000c001c0005000900d200000003000000"
+    },
+    "statusResponseRoom60bHex" : {
+      "expectedKind" : "statusResponseRoom60b",
+      "fields" : {
+        "airtime" : 360,
+        "battery" : 4120,
+        "lastRSSI" : -86,
+        "lastSNR" : 7,
+        "noiseFloor" : -110,
+        "packetsReceived" : 1200,
+        "packetsSent" : 800,
+        "postPushCount" : 5,
+        "postedCount" : 17,
+        "publicKeyPrefixHex" : "010203040506",
+        "txQueueLength" : 2,
+        "uptime" : 86400
+      },
+      "rawHex" : "87000102030405061810020092ffaaffb00400002003000068010000805101002c010000f4010000c2010000ee0200000c001c0005000900110005000000000000000000"
+    },
+    "telemetryResponseHex" : {
+      "expectedKind" : "telemetryResponse",
+      "fields" : {
+        "pointCount" : 1,
+        "publicKeyPrefixHex" : "010203040506",
+        "rawDataHex" : "016700ff"
+      },
+      "rawHex" : "8b00010203040506016700ff"
+    },
+    "traceDataHex" : {
+      "expectedKind" : "traceData",
+      "fields" : {
+        "authCode" : 1432778632,
+        "flags" : 0,
+        "path" : [
+          {
+            "hashHex" : "aa",
+            "snr" : 4
+          },
+          {
+            "hashHex" : "bb",
+            "snr" : -5
+          },
+          {
+            "hashHex" : null,
+            "snr" : 2
+          }
+        ],
+        "pathLength" : 2,
+        "tag" : 287454020
+      },
+      "rawHex" : "890002004433221188776655aabb10ec08"
+    },
+    "tuningParamsResponseHex" : {
+      "expectedKind" : "tuningParamsResponse",
+      "fields" : {
+        "airtimeFactor" : 0.34,
+        "rxDelayBase" : 1.2
+      },
+      "rawHex" : "17b004000054010000"
+    }
+  },
+  "lpp" : {
+    "pointCount" : 29,
+    "points" : [
+      {
+        "channel" : 1,
+        "kind" : "float",
+        "type" : 103,
+        "value" : {
+          "value" : 25.5
+        }
+      },
+      {
+        "channel" : 1,
+        "kind" : "float",
+        "type" : 103,
+        "value" : {
+          "value" : -10
+        }
+      },
+      {
+        "channel" : 2,
+        "kind" : "float",
+        "type" : 104,
+        "value" : {
+          "value" : 60.5
+        }
+      },
+      {
+        "channel" : 3,
+        "kind" : "float",
+        "type" : 116,
+        "value" : {
+          "value" : 3.72
+        }
+      },
+      {
+        "channel" : 4,
+        "kind" : "gps",
+        "type" : 136,
+        "value" : {
+          "altitude" : 10,
+          "latitude" : 37.7765,
+          "longitude" : -122.3898
+        }
+      },
+      {
+        "channel" : 5,
+        "kind" : "float",
+        "type" : 117,
+        "value" : {
+          "value" : -0.2
+        }
+      },
+      {
+        "channel" : 6,
+        "kind" : "float",
+        "type" : 117,
+        "value" : {
+          "value" : 0.5
+        }
+      },
+      {
+        "channel" : 7,
+        "kind" : "float",
+        "type" : 122,
+        "value" : {
+          "value" : -0.2
+        }
+      },
+      {
+        "channel" : 8,
+        "kind" : "float",
+        "type" : 2,
+        "value" : {
+          "value" : -1
+        }
+      },
+      {
+        "channel" : 9,
+        "kind" : "vector3",
+        "type" : 113,
+        "value" : {
+          "x" : 0.1,
+          "y" : -0.1,
+          "z" : 1
+        }
+      },
+      {
+        "channel" : 10,
+        "kind" : "vector3",
+        "type" : 134,
+        "value" : {
+          "x" : 1,
+          "y" : -1,
+          "z" : 5
+        }
+      },
+      {
+        "channel" : 11,
+        "kind" : "rgb",
+        "type" : 135,
+        "value" : {
+          "blue" : 255,
+          "green" : 128,
+          "red" : 16
+        }
+      },
+      {
+        "channel" : 12,
+        "kind" : "timestamp",
+        "type" : 133,
+        "value" : {
+          "epochSeconds" : 1700000000
+        }
+      },
+      {
+        "channel" : 13,
+        "kind" : "digital",
+        "type" : 0,
+        "value" : {
+          "flag" : true
+        }
+      },
+      {
+        "channel" : 14,
+        "kind" : "digital",
+        "type" : 1,
+        "value" : {
+          "flag" : false
+        }
+      },
+      {
+        "channel" : 15,
+        "kind" : "float",
+        "type" : 3,
+        "value" : {
+          "value" : 2.5
+        }
+      },
+      {
+        "channel" : 16,
+        "kind" : "integer",
+        "type" : 100,
+        "value" : {
+          "value" : 1234
+        }
+      },
+      {
+        "channel" : 17,
+        "kind" : "integer",
+        "type" : 101,
+        "value" : {
+          "value" : 800
+        }
+      },
+      {
+        "channel" : 18,
+        "kind" : "digital",
+        "type" : 102,
+        "value" : {
+          "flag" : true
+        }
+      },
+      {
+        "channel" : 19,
+        "kind" : "float",
+        "type" : 115,
+        "value" : {
+          "value" : 1013.2
+        }
+      },
+      {
+        "channel" : 20,
+        "kind" : "integer",
+        "type" : 118,
+        "value" : {
+          "value" : 100
+        }
+      },
+      {
+        "channel" : 21,
+        "kind" : "integer",
+        "type" : 120,
+        "value" : {
+          "value" : 75
+        }
+      },
+      {
+        "channel" : 22,
+        "kind" : "float",
+        "type" : 121,
+        "value" : {
+          "value" : 450
+        }
+      },
+      {
+        "channel" : 23,
+        "kind" : "integer",
+        "type" : 125,
+        "value" : {
+          "value" : 400
+        }
+      },
+      {
+        "channel" : 24,
+        "kind" : "integer",
+        "type" : 128,
+        "value" : {
+          "value" : 200
+        }
+      },
+      {
+        "channel" : 25,
+        "kind" : "float",
+        "type" : 130,
+        "value" : {
+          "value" : 1.5
+        }
+      },
+      {
+        "channel" : 26,
+        "kind" : "float",
+        "type" : 131,
+        "value" : {
+          "value" : 4.25
+        }
+      },
+      {
+        "channel" : 27,
+        "kind" : "integer",
+        "type" : 132,
+        "value" : {
+          "value" : 270
+        }
+      },
+      {
+        "channel" : 28,
+        "kind" : "digital",
+        "type" : 142,
+        "value" : {
+          "flag" : true
+        }
+      }
+    ],
+    "rawHex" : "016700ff0167ff9c02687903740174048805c3a5ed53260003e80575ff38067501f4077affff380802ff9c09710064ff9c03e80a860064ff9c01f40b871080ff0c856553f1000d00010e01000f0300fa1064000004d2116503201266011373279414760000006415784b167901c2177d0190188000c81982000005dc1a830000109a1b84010e1c8e01"
+  },
+  "mma" : {
+    "entries" : [
+      {
+        "avg" : 10,
+        "channel" : 1,
+        "max" : 25.5,
+        "min" : -10,
+        "type" : "Temperature"
+      },
+      {
+        "avg" : 0,
+        "channel" : 2,
+        "max" : 0.5,
+        "min" : -0.2,
+        "type" : "Current"
+      },
+      {
+        "avg" : 3.7,
+        "channel" : 3,
+        "max" : 4.2,
+        "min" : 3.2,
+        "type" : "Voltage"
+      },
+      {
+        "avg" : 0,
+        "channel" : 4,
+        "max" : 1,
+        "min" : -0.2,
+        "type" : "Load"
+      }
+    ],
+    "rawHex" : "0167ff9c00ff00640275ff3801f400000374014001a40172047affff380003e8000000"
+  },
+  "regionResolver" : {
+    "hashSeattleScopeKeyHex" : "ef627a9bbbb549347fdb76bf0cd3bc14",
+    "payloadHex" : "1122334455",
+    "payloadTypeBits" : 5,
+    "seattleScopeKeyHex" : "ef627a9bbbb549347fdb76bf0cd3bc14",
+    "transportCode" : 27156
+  },
+  "rxLog" : {
+    "packetHash" : "26320e0ae7028efb",
+    "packetPayloadHex" : "001122",
+    "pathLength" : 2,
+    "pathNodesHex" : "aabb",
+    "payloadType" : 5,
+    "payloadVersion" : 0,
+    "rawHex" : "1502aabb001122",
+    "routeType" : 1
+  },
+  "schemaVersion" : 2,
+  "sourceCommit" : "cd0f5d80fdab2c240a4d9ae9b981a4240184b945"
+}

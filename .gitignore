@@ -120,3 +120,9 @@ __pycache__
 
 # Local
 radio-dev.env
+
+# Rust
+/target/
+crates/mc1-ffi/contract-tests/swift/GeneratedSources/
+crates/mc1-ffi/contract-tests/kotlin/.gradle/
+crates/mc1-ffi/contract-tests/kotlin/build/

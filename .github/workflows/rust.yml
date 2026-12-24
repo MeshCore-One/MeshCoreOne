@@ -1,0 +1,91 @@
+name: Rust
+
+on:
+  pull_request:
+    branches:
+      - main
+      - dev
+
+  push:
+    branches:
+      - main
+      - dev
+      - feature/**
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust Check and Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy -p mc1-store -p mc1-ffi --features apple-swiftdata-migration --all-targets -- -D warnings
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@cargo-deny
+
+      - name: Cargo deny
+        run: |
+          cargo deny fetch advisories
+          cargo deny --offline check
+
+      - name: Crate boundary checks
+        run: |
+          if grep -rn --include='*.rs' -E '(^|[^a-zA-Z0-9_])event!\s*\(' crates/ | grep -v '^crates/mc1-store/src/lib.rs:'; then
+            echo "ERROR: direct tracing::event! outside mc1_log macro definition" >&2
+            exit 1
+          fi
+          if cargo tree -p mc1-codecs -e no-dev,no-build,no-proc-macro | grep -qE '\b(rusqlite|tokio|mc1-store|mc1-app|mc1-ffi)\b'; then
+            echo "ERROR: forbidden dependency in mc1-codecs" >&2
+            exit 1
+          fi
+          if cargo tree -p mc1-app --depth 1 -e no-dev,no-build,no-proc-macro | grep -qE '\brusqlite\b'; then
+            echo "ERROR: mc1-app must not depend on rusqlite directly (use mc1-store)" >&2
+            exit 1
+          fi
+          if cargo tree -p mc1-ffi --depth 1 -e no-dev,no-build,no-proc-macro | grep -qE '\brusqlite\b'; then
+            echo "ERROR: mc1-ffi must not depend on rusqlite directly (use mc1-store)" >&2
+            exit 1
+          fi
+          if cargo tree -p mc1-ffi -e no-dev,no-build,no-proc-macro | grep -qE '\b(tokio|btleplug|bluer|serial2|mc1-cli)\b'; then
+            echo "ERROR: forbidden dependency in mc1-ffi" >&2
+            exit 1
+          fi
+          if grep -rnE '\{[^}]*:[^}]*\?\}|\bdbg!\s*\(|\.to_debug_string\s*\(' crates/mc1-ffi/src --exclude=logging.rs; then
+            echo "ERROR: Debug-formatted payload/error leaked into mc1-ffi (use typed UniFFI enums/records)" >&2
+            exit 1
+          fi
+
+      - name: Unit and integration tests
+        run: |
+          cargo test --workspace
+          cargo test -p mc1-store -p mc1-ffi --features apple-swiftdata-migration
+
+      - name: DST smoke (when harness overlay present)
+        run: |
+          if [ -f harness/Cargo.toml ]; then
+            CARGO_TARGET_DIR=target cargo test --manifest-path harness/Cargo.toml --workspace --exclude mc1-dst
+            SIM_APP_SEEDS=32 CARGO_TARGET_DIR=target cargo test --release --manifest-path harness/Cargo.toml -p mc1-dst --test app_engine_suite phase3b3_32_seed_randomized_interleaving_crash_dst
+          fi

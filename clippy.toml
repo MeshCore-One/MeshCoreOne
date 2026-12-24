@@ -1,0 +1,18 @@
+enum-variant-size-threshold = 300
+
+disallowed-methods = [
+  { path = "slice::split_at", reason = "panics on out-of-bounds index; use split_at_checked" },
+  { path = "slice::split_at_mut", reason = "panics on out-of-bounds index; use split_at_mut_checked" },
+  { path = "str::split_at", reason = "panics on out-of-bounds or non-char boundary; use split_at_checked" },
+  { path = "str::split_at_mut", reason = "panics on out-of-bounds or non-char boundary; use split_at_mut_checked" },
+  { path = "alloc::vec::Vec::remove", reason = "panics on out-of-bounds index; bounds-check or use get" },
+  { path = "alloc::vec::Vec::swap_remove", reason = "panics on out-of-bounds index; bounds-check or use get" },
+]
+
+disallowed-macros = [
+  { path = "tracing::trace", reason = "use mc1_log macros for compile-time default-private redaction", allow-invalid = true },
+  { path = "tracing::debug", reason = "use mc1_log macros for compile-time default-private redaction", allow-invalid = true },
+  { path = "tracing::info", reason = "use mc1_log macros for compile-time default-private redaction", allow-invalid = true },
+  { path = "tracing::warn", reason = "use mc1_log macros for compile-time default-private redaction", allow-invalid = true },
+  { path = "tracing::error", reason = "use mc1_log macros for compile-time default-private redaction", allow-invalid = true },
+]

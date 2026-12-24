@@ -1,0 +1,133 @@
+{
+  "payload" : {
+    "adHocSupportVectors" : [
+      {
+        "firmwareVersion" : 12,
+        "firmwareVersionString" : "1.15.0",
+        "supportsAdHocRepeaterRequest" : false
+      },
+      {
+        "firmwareVersion" : 13,
+        "firmwareVersionString" : "1.15.0",
+        "supportsAdHocRepeaterRequest" : true
+      },
+      {
+        "firmwareVersion" : 11,
+        "firmwareVersionString" : "1.16.0",
+        "supportsAdHocRepeaterRequest" : true
+      },
+      {
+        "firmwareVersion" : 11,
+        "firmwareVersionString" : "v1.16.2",
+        "supportsAdHocRepeaterRequest" : true
+      },
+      {
+        "firmwareVersion" : 14,
+        "firmwareVersionString" : "1.18.0",
+        "supportsAdHocRepeaterRequest" : true
+      }
+    ],
+    "intentionalDivergences" : [
+      {
+        "id" : "swift-quirk-8.8",
+        "reference" : "thoughts/followups/2026-12-12-swift-reference-bugs-and-quirks.md#8.8",
+        "summary" : "Rust registers active_tag before sending SendNodeDiscoverRequest and separates any_table_full from all_repeaters_table_full."
+      },
+      {
+        "id" : "swift-quirk-8.9",
+        "reference" : "thoughts/followups/2026-12-12-swift-reference-bugs-and-quirks.md#8.9",
+        "summary" : "Rust removes ad-hoc temporary region-discovery repeaters via RemoveContact instead of ResetPath."
+      },
+      {
+        "id" : "swift-quirk-8.12",
+        "reference" : "thoughts/followups/2026-12-12-swift-reference-bugs-and-quirks.md#8.12",
+        "summary" : "Rust uses saturating_sub for available_slots (allowing 0-new-contact updates when over capacity), saturating u8/u32 conversions, and excludes ZephCore V-contact for both live and imported keys."
+      }
+    ],
+    "planSummary" : {
+      "channelWrites" : [
+        {
+          "index" : 1,
+          "name" : "OpsRenamed",
+          "secretHex" : "101112131415161718191a1b1c1d1e1f"
+        },
+        {
+          "index" : 1,
+          "name" : "OpsFinal",
+          "secretHex" : "101112131415161718191a1b1c1d1e1f"
+        },
+        {
+          "index" : 2,
+          "name" : "#alerts",
+          "secretHex" : "303132333435363738393a3b3c3d3e3f"
+        },
+        {
+          "index" : 3,
+          "name" : "SAR",
+          "secretHex" : "202122232425262728292a2b2c2d2e2f"
+        }
+      ],
+      "channelsOverwriteExisting" : true,
+      "contactRecords" : [
+        {
+          "lastModified" : 200,
+          "name" : "NewAlice",
+          "publicKeyHex" : "613b000000000000000000000000000000000000000000000000000000000061"
+        },
+        {
+          "lastModified" : 300,
+          "name" : "RepSecond",
+          "publicKeyHex" : "6238000000000000000000000000000000000000000000000000000000000062"
+        }
+      ],
+      "hasPrivateKey" : true,
+      "nodeName" : "RescueNode"
+    },
+    "regionTargetVectors" : [
+      {
+        "supportsAdHocRequest" : false,
+        "targetKeysHex" : [
+          "712b000000000000000000000000000000000000000000000000000000000071"
+        ],
+        "targetNames" : [
+          "ContactRep"
+        ]
+      },
+      {
+        "supportsAdHocRequest" : true,
+        "targetKeysHex" : [
+          "712b000000000000000000000000000000000000000000000000000000000071",
+          "7228000000000000000000000000000000000000000000000000000000000072"
+        ],
+        "targetNames" : [
+          "ContactRep",
+          "AdHocRep"
+        ]
+      }
+    ],
+    "sampleConfigJson" : "{\"channels\":[{\"name\":\"Public\",\"secret\":\"8b3387e9c5cdea6ac9e5edbaa115cd72\"},{\"name\":\"OpsRenamed\",\"secret\":\"101112131415161718191a1b1c1d1e1f\"},{\"name\":\"OpsFinal\",\"secret\":\"101112131415161718191a1b1c1d1e1f\"},{\"name\":\"#alerts\",\"secret\":\"303132333435363738393a3b3c3d3e3f\"},{\"name\":\"SAR\",\"secret\":\"202122232425262728292a2b2c2d2e2f\"}],\"contacts\":[{\"custom_name\":null,\"flags\":0,\"last_advert\":100,\"last_modified\":100,\"latitude\":\"45.0\",\"longitude\":\"-122.0\",\"name\":\"OldAlice\",\"out_path\":null,\"public_key\":\"613b000000000000000000000000000000000000000000000000000000000061\",\"type\":1},{\"custom_name\":null,\"flags\":0,\"last_advert\":200,\"last_modified\":200,\"latitude\":\"45.0\",\"longitude\":\"-122.0\",\"name\":\"NewAlice\",\"out_path\":null,\"public_key\":\"613b000000000000000000000000000000000000000000000000000000000061\",\"type\":1},{\"custom_name\":null,\"flags\":0,\"last_advert\":300,\"last_modified\":300,\"latitude\":\"45.1\",\"longitude\":\"-122.1\",\"name\":\"RepFirst\",\"out_path\":\"aabb\",\"public_key\":\"6238000000000000000000000000000000000000000000000000000000000062\",\"type\":2},{\"custom_name\":null,\"flags\":0,\"last_advert\":300,\"last_modified\":300,\"latitude\":\"45.1\",\"longitude\":\"-122.1\",\"name\":\"RepSecond\",\"out_path\":\"aabb\",\"public_key\":\"6238000000000000000000000000000000000000000000000000000000000062\",\"type\":2},{\"custom_name\":null,\"flags\":0,\"last_advert\":50,\"last_modified\":50,\"latitude\":\"0.0\",\"longitude\":\"0.0\",\"name\":\"UnchangedBob\",\"out_path\":null,\"public_key\":\"6339000000000000000000000000000000000000000000000000000000000063\",\"type\":1}],\"name\":\"RescueNode\",\"other_settings\":{\"advert_location_policy\":2,\"manual_add_contacts\":1},\"position_settings\":{\"latitude\":\"45.523064\",\"longitude\":\"-122.676483\"},\"private_key\":\"42424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242\",\"public_key\":\"114b000000000000000000000000000000000000000000000000000000000011\",\"radio_settings\":{\"bandwidth\":62500,\"coding_rate\":5,\"frequency\":910525,\"spreading_factor\":7,\"tx_power\":20}}",
+    "traceSnrVectors" : [
+      {
+        "expectedRemoteSnr" : -2.5,
+        "expectedTag" : 305419896,
+        "localSnr" : 6.25,
+        "rawHex" : "260208f67856341200000000"
+      },
+      {
+        "expectedTag" : 305419896,
+        "localSnr" : 3.5,
+        "rawHex" : "26007856341200000000"
+      },
+      {
+        "localSnr" : 1,
+        "rawHex" : "2601100102"
+      }
+    ]
+  },
+  "provenance" : {
+    "fixedEpoch" : 1700000000,
+    "schemaVersion" : 1,
+    "sourceCommit" : "8ba654c0b"
+  },
+  "scenario" : "node_config_and_region_discovery"
+}

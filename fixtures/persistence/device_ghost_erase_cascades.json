@@ -1,0 +1,1767 @@
+{
+  "scenario" : "device_ghost_erase_cascades",
+  "steps" : [
+    {
+      "name" : "seed_active_device_and_children",
+      "snapshot" : {
+        "blockedSenders" : [
+          "10000000-0000-4000-8000-000000030000:Spammer"
+        ],
+        "channels" : [
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000001",
+            "index" : 1,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "Ops",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "secretHex" : "0102030405060708090a0b0c0d0e0f10",
+            "unreadCount" : 1,
+            "unreadMentionCount" : 0
+          },
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000003",
+            "index" : 2,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "Regional",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "secretHex" : "030405060708090a0b0c0d0e0f101112",
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "contacts" : [
+          {
+            "avatarHex" : "ffd8ffe01122",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-0000000E0000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerShared",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "306a000000000000000000000000000000000000000000000000000000000030",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "ffd8ffe01122",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-000000070000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerShared",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "306a000000000000000000000000000000000000000000000000000000000030",
+            "radioID" : "10000000-0000-4000-8000-000000050000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "ffd8ffe03344",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-000000060000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerUnique",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "316b000000000000000000000000000000000000000000000000000000000031",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "typeRawValue" : 1,
+            "unreadCount" : 1,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "debugLogs" : [
+
+        ],
+        "devices" : [
+          {
+            "connectionMethods" : [
+              "ble:10000000-0000-4000-8000-000000010000:AlphaBLE",
+              "wifi:10.0.0.5:5000:AlphaWiFi"
+            ],
+            "id" : "10000000-0000-4000-8000-000000020000",
+            "isActive" : true,
+            "knownRegions" : [
+              "US-West"
+            ],
+            "lastConnectedEpoch" : 1800000000,
+            "lastContactSync" : 0,
+            "nodeName" : "AlphaRenamed",
+            "publicKeyHex" : "104a000000000000000000000000000000000000000000000000000000000010",
+            "radioID" : "10000000-0000-4000-8000-000000030000"
+          },
+          {
+            "connectionMethods" : [
+              "ble:10000000-0000-4000-8000-0000000D0000:BravoBLE"
+            ],
+            "id" : "10000000-0000-4000-8000-000000040000",
+            "isActive" : false,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "BravoRadio",
+            "publicKeyHex" : "207a000000000000000000000000000000000000000000000000000000000020",
+            "radioID" : "10000000-0000-4000-8000-000000050000"
+          }
+        ],
+        "discoveredNodes" : [
+
+        ],
+        "messages" : [
+          {
+            "contactID" : "10000000-0000-4000-8000-000000060000",
+            "createdEpoch" : 1700000010,
+            "deduplicationKey" : "",
+            "directionRaw" : 1,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000000080000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 0,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000010,
+            "statusRaw" : 0,
+            "text" : "Status report",
+            "timestamp" : 1700000010
+          },
+          {
+            "channelIndex" : 1,
+            "createdEpoch" : 1700000020,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000000090000",
+            "isRead" : false,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "reactionSummary" : "👍:1",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000020,
+            "statusRaw" : 3,
+            "text" : "Channel ping",
+            "timestamp" : 1700000020
+          }
+        ],
+        "pendingErases" : [
+
+        ],
+        "pendingSends" : [
+          {
+            "attemptCount" : 0,
+            "contactID" : "10000000-0000-4000-8000-000000060000",
+            "id" : "10000000-0000-4000-8000-0000000B0000",
+            "messageID" : "10000000-0000-4000-8000-000000080000",
+            "nextWireAttempt" : 0,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "sequence" : 1
+          }
+        ],
+        "reactions" : [
+          {
+            "channelIndex" : 1,
+            "emoji" : "👍",
+            "id" : "10000000-0000-4000-8000-0000000A0000",
+            "messageHash" : "ABCD1234",
+            "messageID" : "10000000-0000-4000-8000-000000090000",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "senderName" : "Alice"
+          }
+        ],
+        "recentlyBlocked" : [
+
+        ],
+        "repeats" : [
+
+        ],
+        "roomMessages" : [
+          {
+            "authorKeyPrefixHex" : "11223344",
+            "authorName" : "Alpha",
+            "deduplicationKey" : "1700000040-11223344-59F85264",
+            "id" : "10000000-0000-4000-8000-000000100000",
+            "sessionID" : "F0000000-0000-4000-8000-000000000002",
+            "statusRawValue" : 3,
+            "text" : "Room hello",
+            "timestamp" : 1700000040
+          }
+        ],
+        "rxLogs" : [
+
+        ],
+        "sessions" : [
+          {
+            "id" : "F0000000-0000-4000-8000-000000000002",
+            "isConnected" : false,
+            "isMuted" : false,
+            "isPinned" : false,
+            "lastSyncTimestamp" : 0,
+            "name" : "OpsRoom",
+            "publicKeyHex" : "401a000000000000000000000000000000000000000000000000000000000040",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "unreadCount" : 1
+          }
+        ],
+        "snapshots" : [
+
+        ],
+        "tracePaths" : [
+          {
+            "hashSize" : 1,
+            "id" : "F0000000-0000-4000-8000-000000000004",
+            "name" : "Ridge",
+            "pathHex" : "0102",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "roundTripsMs" : [
+              120
+            ],
+            "runCount" : 1
+          }
+        ]
+      },
+      "unreadCounts" : {
+        "channels" : 1,
+        "contacts" : 1,
+        "rooms" : 1
+      }
+    },
+    {
+      "name" : "remove_bluetooth_method_keeps_wifi",
+      "snapshot" : {
+        "blockedSenders" : [
+          "10000000-0000-4000-8000-000000030000:Spammer"
+        ],
+        "channels" : [
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000001",
+            "index" : 1,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "Ops",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "secretHex" : "0102030405060708090a0b0c0d0e0f10",
+            "unreadCount" : 1,
+            "unreadMentionCount" : 0
+          },
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000003",
+            "index" : 2,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "Regional",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "secretHex" : "030405060708090a0b0c0d0e0f101112",
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "contacts" : [
+          {
+            "avatarHex" : "ffd8ffe01122",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-0000000E0000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerShared",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "306a000000000000000000000000000000000000000000000000000000000030",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "ffd8ffe01122",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-000000070000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerShared",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "306a000000000000000000000000000000000000000000000000000000000030",
+            "radioID" : "10000000-0000-4000-8000-000000050000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "ffd8ffe03344",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-000000060000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerUnique",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "316b000000000000000000000000000000000000000000000000000000000031",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "typeRawValue" : 1,
+            "unreadCount" : 1,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "debugLogs" : [
+
+        ],
+        "devices" : [
+          {
+            "connectionMethods" : [
+              "wifi:10.0.0.5:5000:AlphaWiFi"
+            ],
+            "id" : "10000000-0000-4000-8000-000000020000",
+            "isActive" : true,
+            "knownRegions" : [
+              "US-West"
+            ],
+            "lastConnectedEpoch" : 1800000000,
+            "lastContactSync" : 0,
+            "nodeName" : "AlphaRenamed",
+            "publicKeyHex" : "104a000000000000000000000000000000000000000000000000000000000010",
+            "radioID" : "10000000-0000-4000-8000-000000030000"
+          },
+          {
+            "connectionMethods" : [
+              "ble:10000000-0000-4000-8000-0000000D0000:BravoBLE"
+            ],
+            "id" : "10000000-0000-4000-8000-000000040000",
+            "isActive" : false,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "BravoRadio",
+            "publicKeyHex" : "207a000000000000000000000000000000000000000000000000000000000020",
+            "radioID" : "10000000-0000-4000-8000-000000050000"
+          }
+        ],
+        "discoveredNodes" : [
+
+        ],
+        "messages" : [
+          {
+            "contactID" : "10000000-0000-4000-8000-000000060000",
+            "createdEpoch" : 1700000010,
+            "deduplicationKey" : "",
+            "directionRaw" : 1,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000000080000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 0,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000010,
+            "statusRaw" : 0,
+            "text" : "Status report",
+            "timestamp" : 1700000010
+          },
+          {
+            "channelIndex" : 1,
+            "createdEpoch" : 1700000020,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000000090000",
+            "isRead" : false,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "reactionSummary" : "👍:1",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000020,
+            "statusRaw" : 3,
+            "text" : "Channel ping",
+            "timestamp" : 1700000020
+          }
+        ],
+        "pendingErases" : [
+
+        ],
+        "pendingSends" : [
+          {
+            "attemptCount" : 0,
+            "contactID" : "10000000-0000-4000-8000-000000060000",
+            "id" : "10000000-0000-4000-8000-0000000B0000",
+            "messageID" : "10000000-0000-4000-8000-000000080000",
+            "nextWireAttempt" : 0,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "sequence" : 1
+          }
+        ],
+        "reactions" : [
+          {
+            "channelIndex" : 1,
+            "emoji" : "👍",
+            "id" : "10000000-0000-4000-8000-0000000A0000",
+            "messageHash" : "ABCD1234",
+            "messageID" : "10000000-0000-4000-8000-000000090000",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "senderName" : "Alice"
+          }
+        ],
+        "recentlyBlocked" : [
+
+        ],
+        "repeats" : [
+
+        ],
+        "roomMessages" : [
+          {
+            "authorKeyPrefixHex" : "11223344",
+            "authorName" : "Alpha",
+            "deduplicationKey" : "1700000040-11223344-59F85264",
+            "id" : "10000000-0000-4000-8000-000000100000",
+            "sessionID" : "F0000000-0000-4000-8000-000000000002",
+            "statusRawValue" : 3,
+            "text" : "Room hello",
+            "timestamp" : 1700000040
+          }
+        ],
+        "rxLogs" : [
+
+        ],
+        "sessions" : [
+          {
+            "id" : "F0000000-0000-4000-8000-000000000002",
+            "isConnected" : false,
+            "isMuted" : false,
+            "isPinned" : false,
+            "lastSyncTimestamp" : 0,
+            "name" : "OpsRoom",
+            "publicKeyHex" : "401a000000000000000000000000000000000000000000000000000000000040",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "unreadCount" : 1
+          }
+        ],
+        "snapshots" : [
+
+        ],
+        "tracePaths" : [
+          {
+            "hashSize" : 1,
+            "id" : "F0000000-0000-4000-8000-000000000004",
+            "name" : "Ridge",
+            "pathHex" : "0102",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "roundTripsMs" : [
+              120
+            ],
+            "runCount" : 1
+          }
+        ]
+      }
+    },
+    {
+      "name" : "demote_device_to_ghost",
+      "snapshot" : {
+        "blockedSenders" : [
+          "10000000-0000-4000-8000-000000030000:Spammer"
+        ],
+        "channels" : [
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000001",
+            "index" : 1,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "Ops",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "secretHex" : "0102030405060708090a0b0c0d0e0f10",
+            "unreadCount" : 1,
+            "unreadMentionCount" : 0
+          },
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000003",
+            "index" : 2,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "Regional",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "secretHex" : "030405060708090a0b0c0d0e0f101112",
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "contacts" : [
+          {
+            "avatarHex" : "ffd8ffe01122",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-0000000E0000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerShared",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "306a000000000000000000000000000000000000000000000000000000000030",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "ffd8ffe01122",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-000000070000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerShared",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "306a000000000000000000000000000000000000000000000000000000000030",
+            "radioID" : "10000000-0000-4000-8000-000000050000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "ffd8ffe03344",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-000000060000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerUnique",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "316b000000000000000000000000000000000000000000000000000000000031",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "typeRawValue" : 1,
+            "unreadCount" : 1,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "debugLogs" : [
+
+        ],
+        "devices" : [
+          {
+            "connectionMethods" : [
+
+            ],
+            "id" : "F0000000-0000-4000-8000-000000000005",
+            "isActive" : false,
+            "knownRegions" : [
+              "US-West"
+            ],
+            "lastConnectedEpoch" : 1800000000,
+            "lastContactSync" : 0,
+            "nodeName" : "AlphaRenamed",
+            "publicKeyHex" : "104a000000000000000000000000000000000000000000000000000000000010",
+            "radioID" : "10000000-0000-4000-8000-000000030000"
+          },
+          {
+            "connectionMethods" : [
+              "ble:10000000-0000-4000-8000-0000000D0000:BravoBLE"
+            ],
+            "id" : "10000000-0000-4000-8000-000000040000",
+            "isActive" : false,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "BravoRadio",
+            "publicKeyHex" : "207a000000000000000000000000000000000000000000000000000000000020",
+            "radioID" : "10000000-0000-4000-8000-000000050000"
+          }
+        ],
+        "discoveredNodes" : [
+
+        ],
+        "messages" : [
+          {
+            "contactID" : "10000000-0000-4000-8000-000000060000",
+            "createdEpoch" : 1700000010,
+            "deduplicationKey" : "",
+            "directionRaw" : 1,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000000080000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 0,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000010,
+            "statusRaw" : 0,
+            "text" : "Status report",
+            "timestamp" : 1700000010
+          },
+          {
+            "channelIndex" : 1,
+            "createdEpoch" : 1700000020,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000000090000",
+            "isRead" : false,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "reactionSummary" : "👍:1",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000020,
+            "statusRaw" : 3,
+            "text" : "Channel ping",
+            "timestamp" : 1700000020
+          }
+        ],
+        "pendingErases" : [
+
+        ],
+        "pendingSends" : [
+          {
+            "attemptCount" : 0,
+            "contactID" : "10000000-0000-4000-8000-000000060000",
+            "id" : "10000000-0000-4000-8000-0000000B0000",
+            "messageID" : "10000000-0000-4000-8000-000000080000",
+            "nextWireAttempt" : 0,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "sequence" : 1
+          }
+        ],
+        "reactions" : [
+          {
+            "channelIndex" : 1,
+            "emoji" : "👍",
+            "id" : "10000000-0000-4000-8000-0000000A0000",
+            "messageHash" : "ABCD1234",
+            "messageID" : "10000000-0000-4000-8000-000000090000",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "senderName" : "Alice"
+          }
+        ],
+        "recentlyBlocked" : [
+
+        ],
+        "repeats" : [
+
+        ],
+        "roomMessages" : [
+          {
+            "authorKeyPrefixHex" : "11223344",
+            "authorName" : "Alpha",
+            "deduplicationKey" : "1700000040-11223344-59F85264",
+            "id" : "10000000-0000-4000-8000-000000100000",
+            "sessionID" : "F0000000-0000-4000-8000-000000000002",
+            "statusRawValue" : 3,
+            "text" : "Room hello",
+            "timestamp" : 1700000040
+          }
+        ],
+        "rxLogs" : [
+
+        ],
+        "sessions" : [
+          {
+            "id" : "F0000000-0000-4000-8000-000000000002",
+            "isConnected" : false,
+            "isMuted" : false,
+            "isPinned" : false,
+            "lastSyncTimestamp" : 0,
+            "name" : "OpsRoom",
+            "publicKeyHex" : "401a000000000000000000000000000000000000000000000000000000000040",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "unreadCount" : 1
+          }
+        ],
+        "snapshots" : [
+
+        ],
+        "tracePaths" : [
+          {
+            "hashSize" : 1,
+            "id" : "F0000000-0000-4000-8000-000000000004",
+            "name" : "Ridge",
+            "pathHex" : "0102",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "roundTripsMs" : [
+              120
+            ],
+            "runCount" : 1
+          }
+        ]
+      }
+    },
+    {
+      "name" : "reconcile_ghost_identity_back_to_radio1",
+      "optUuidResult" : "10000000-0000-4000-8000-000000030000",
+      "snapshot" : {
+        "blockedSenders" : [
+          "10000000-0000-4000-8000-000000030000:Spammer"
+        ],
+        "channels" : [
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000001",
+            "index" : 1,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "Ops",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "secretHex" : "0102030405060708090a0b0c0d0e0f10",
+            "unreadCount" : 1,
+            "unreadMentionCount" : 0
+          },
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000003",
+            "index" : 2,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "Regional",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "secretHex" : "030405060708090a0b0c0d0e0f101112",
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "contacts" : [
+          {
+            "avatarHex" : "ffd8ffe01122",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-0000000E0000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerShared",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "306a000000000000000000000000000000000000000000000000000000000030",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "ffd8ffe01122",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-000000070000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerShared",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "306a000000000000000000000000000000000000000000000000000000000030",
+            "radioID" : "10000000-0000-4000-8000-000000050000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "ffd8ffe03344",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-000000060000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerUnique",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "316b000000000000000000000000000000000000000000000000000000000031",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "typeRawValue" : 1,
+            "unreadCount" : 1,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "debugLogs" : [
+
+        ],
+        "devices" : [
+          {
+            "connectionMethods" : [
+              "ble:10000000-0000-4000-8000-000000160000:AlphaBLE2"
+            ],
+            "id" : "10000000-0000-4000-8000-000000140000",
+            "isActive" : true,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "AlphaReborn",
+            "publicKeyHex" : "104a000000000000000000000000000000000000000000000000000000000010",
+            "radioID" : "10000000-0000-4000-8000-000000030000"
+          },
+          {
+            "connectionMethods" : [
+              "ble:10000000-0000-4000-8000-0000000D0000:BravoBLE"
+            ],
+            "id" : "10000000-0000-4000-8000-000000040000",
+            "isActive" : false,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "BravoRadio",
+            "publicKeyHex" : "207a000000000000000000000000000000000000000000000000000000000020",
+            "radioID" : "10000000-0000-4000-8000-000000050000"
+          }
+        ],
+        "discoveredNodes" : [
+
+        ],
+        "messages" : [
+          {
+            "contactID" : "10000000-0000-4000-8000-000000060000",
+            "createdEpoch" : 1700000010,
+            "deduplicationKey" : "",
+            "directionRaw" : 1,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000000080000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 0,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000010,
+            "statusRaw" : 0,
+            "text" : "Status report",
+            "timestamp" : 1700000010
+          },
+          {
+            "channelIndex" : 1,
+            "createdEpoch" : 1700000020,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000000090000",
+            "isRead" : false,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "reactionSummary" : "👍:1",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000020,
+            "statusRaw" : 3,
+            "text" : "Channel ping",
+            "timestamp" : 1700000020
+          }
+        ],
+        "pendingErases" : [
+
+        ],
+        "pendingSends" : [
+          {
+            "attemptCount" : 0,
+            "contactID" : "10000000-0000-4000-8000-000000060000",
+            "id" : "10000000-0000-4000-8000-0000000B0000",
+            "messageID" : "10000000-0000-4000-8000-000000080000",
+            "nextWireAttempt" : 0,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "sequence" : 1
+          }
+        ],
+        "reactions" : [
+          {
+            "channelIndex" : 1,
+            "emoji" : "👍",
+            "id" : "10000000-0000-4000-8000-0000000A0000",
+            "messageHash" : "ABCD1234",
+            "messageID" : "10000000-0000-4000-8000-000000090000",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "senderName" : "Alice"
+          }
+        ],
+        "recentlyBlocked" : [
+
+        ],
+        "repeats" : [
+
+        ],
+        "roomMessages" : [
+          {
+            "authorKeyPrefixHex" : "11223344",
+            "authorName" : "Alpha",
+            "deduplicationKey" : "1700000040-11223344-59F85264",
+            "id" : "10000000-0000-4000-8000-000000100000",
+            "sessionID" : "F0000000-0000-4000-8000-000000000002",
+            "statusRawValue" : 3,
+            "text" : "Room hello",
+            "timestamp" : 1700000040
+          }
+        ],
+        "rxLogs" : [
+
+        ],
+        "sessions" : [
+          {
+            "id" : "F0000000-0000-4000-8000-000000000002",
+            "isConnected" : false,
+            "isMuted" : false,
+            "isPinned" : false,
+            "lastSyncTimestamp" : 0,
+            "name" : "OpsRoom",
+            "publicKeyHex" : "401a000000000000000000000000000000000000000000000000000000000040",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "unreadCount" : 1
+          }
+        ],
+        "snapshots" : [
+
+        ],
+        "tracePaths" : [
+          {
+            "hashSize" : 1,
+            "id" : "F0000000-0000-4000-8000-000000000004",
+            "name" : "Ridge",
+            "pathHex" : "0102",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "roundTripsMs" : [
+              120
+            ],
+            "runCount" : 1
+          }
+        ]
+      }
+    },
+    {
+      "boolResult" : true,
+      "errorThrown" : "deviceNotFound",
+      "name" : "begin_radio_erase_blocks_receive_and_register",
+      "snapshot" : {
+        "blockedSenders" : [
+          "10000000-0000-4000-8000-000000030000:Spammer"
+        ],
+        "channels" : [
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000001",
+            "index" : 1,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "Ops",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "secretHex" : "0102030405060708090a0b0c0d0e0f10",
+            "unreadCount" : 1,
+            "unreadMentionCount" : 0
+          },
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000003",
+            "index" : 2,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "Regional",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "secretHex" : "030405060708090a0b0c0d0e0f101112",
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "contacts" : [
+          {
+            "avatarHex" : "ffd8ffe01122",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-0000000E0000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerShared",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "306a000000000000000000000000000000000000000000000000000000000030",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "ffd8ffe01122",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-000000070000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerShared",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "306a000000000000000000000000000000000000000000000000000000000030",
+            "radioID" : "10000000-0000-4000-8000-000000050000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "ffd8ffe03344",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-000000060000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerUnique",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "316b000000000000000000000000000000000000000000000000000000000031",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "typeRawValue" : 1,
+            "unreadCount" : 1,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "debugLogs" : [
+
+        ],
+        "devices" : [
+          {
+            "connectionMethods" : [
+              "ble:10000000-0000-4000-8000-000000160000:AlphaBLE2"
+            ],
+            "id" : "10000000-0000-4000-8000-000000140000",
+            "isActive" : true,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "AlphaReborn",
+            "publicKeyHex" : "104a000000000000000000000000000000000000000000000000000000000010",
+            "radioID" : "10000000-0000-4000-8000-000000030000"
+          },
+          {
+            "connectionMethods" : [
+              "ble:10000000-0000-4000-8000-0000000D0000:BravoBLE"
+            ],
+            "id" : "10000000-0000-4000-8000-000000040000",
+            "isActive" : false,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "BravoRadio",
+            "publicKeyHex" : "207a000000000000000000000000000000000000000000000000000000000020",
+            "radioID" : "10000000-0000-4000-8000-000000050000"
+          }
+        ],
+        "discoveredNodes" : [
+
+        ],
+        "messages" : [
+          {
+            "contactID" : "10000000-0000-4000-8000-000000060000",
+            "createdEpoch" : 1700000010,
+            "deduplicationKey" : "",
+            "directionRaw" : 1,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000000080000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 0,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000010,
+            "statusRaw" : 0,
+            "text" : "Status report",
+            "timestamp" : 1700000010
+          },
+          {
+            "channelIndex" : 1,
+            "createdEpoch" : 1700000020,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000000090000",
+            "isRead" : false,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "reactionSummary" : "👍:1",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000020,
+            "statusRaw" : 3,
+            "text" : "Channel ping",
+            "timestamp" : 1700000020
+          }
+        ],
+        "pendingErases" : [
+          {
+            "deviceID" : "10000000-0000-4000-8000-000000140000",
+            "isFactoryReset" : true,
+            "pairingID" : "10000000-0000-4000-8000-000000160000",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "radioName" : "AlphaReborn"
+          }
+        ],
+        "pendingSends" : [
+          {
+            "attemptCount" : 0,
+            "contactID" : "10000000-0000-4000-8000-000000060000",
+            "id" : "10000000-0000-4000-8000-0000000B0000",
+            "messageID" : "10000000-0000-4000-8000-000000080000",
+            "nextWireAttempt" : 0,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "sequence" : 1
+          }
+        ],
+        "reactions" : [
+          {
+            "channelIndex" : 1,
+            "emoji" : "👍",
+            "id" : "10000000-0000-4000-8000-0000000A0000",
+            "messageHash" : "ABCD1234",
+            "messageID" : "10000000-0000-4000-8000-000000090000",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "senderName" : "Alice"
+          }
+        ],
+        "recentlyBlocked" : [
+
+        ],
+        "repeats" : [
+
+        ],
+        "roomMessages" : [
+          {
+            "authorKeyPrefixHex" : "11223344",
+            "authorName" : "Alpha",
+            "deduplicationKey" : "1700000040-11223344-59F85264",
+            "id" : "10000000-0000-4000-8000-000000100000",
+            "sessionID" : "F0000000-0000-4000-8000-000000000002",
+            "statusRawValue" : 3,
+            "text" : "Room hello",
+            "timestamp" : 1700000040
+          }
+        ],
+        "rxLogs" : [
+
+        ],
+        "sessions" : [
+          {
+            "id" : "F0000000-0000-4000-8000-000000000002",
+            "isConnected" : false,
+            "isMuted" : false,
+            "isPinned" : false,
+            "lastSyncTimestamp" : 0,
+            "name" : "OpsRoom",
+            "publicKeyHex" : "401a000000000000000000000000000000000000000000000000000000000040",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "unreadCount" : 1
+          }
+        ],
+        "snapshots" : [
+
+        ],
+        "tracePaths" : [
+          {
+            "hashSize" : 1,
+            "id" : "F0000000-0000-4000-8000-000000000004",
+            "name" : "Ridge",
+            "pathHex" : "0102",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "roundTripsMs" : [
+              120
+            ],
+            "runCount" : 1
+          }
+        ]
+      }
+    },
+    {
+      "boolResult" : true,
+      "name" : "cancel_radio_erase_restores_scope",
+      "snapshot" : {
+        "blockedSenders" : [
+          "10000000-0000-4000-8000-000000030000:Spammer"
+        ],
+        "channels" : [
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000001",
+            "index" : 1,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "Ops",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "secretHex" : "0102030405060708090a0b0c0d0e0f10",
+            "unreadCount" : 1,
+            "unreadMentionCount" : 0
+          },
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000003",
+            "index" : 2,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "Regional",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "secretHex" : "030405060708090a0b0c0d0e0f101112",
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "contacts" : [
+          {
+            "avatarHex" : "ffd8ffe01122",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-0000000E0000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerShared",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "306a000000000000000000000000000000000000000000000000000000000030",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "ffd8ffe01122",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-000000070000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerShared",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "306a000000000000000000000000000000000000000000000000000000000030",
+            "radioID" : "10000000-0000-4000-8000-000000050000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "ffd8ffe03344",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-000000060000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerUnique",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "316b000000000000000000000000000000000000000000000000000000000031",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "typeRawValue" : 1,
+            "unreadCount" : 1,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "debugLogs" : [
+
+        ],
+        "devices" : [
+          {
+            "connectionMethods" : [
+              "ble:10000000-0000-4000-8000-000000160000:AlphaBLE2"
+            ],
+            "id" : "10000000-0000-4000-8000-000000140000",
+            "isActive" : true,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "AlphaReborn",
+            "publicKeyHex" : "104a000000000000000000000000000000000000000000000000000000000010",
+            "radioID" : "10000000-0000-4000-8000-000000030000"
+          },
+          {
+            "connectionMethods" : [
+              "ble:10000000-0000-4000-8000-0000000D0000:BravoBLE"
+            ],
+            "id" : "10000000-0000-4000-8000-000000040000",
+            "isActive" : false,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "BravoRadio",
+            "publicKeyHex" : "207a000000000000000000000000000000000000000000000000000000000020",
+            "radioID" : "10000000-0000-4000-8000-000000050000"
+          }
+        ],
+        "discoveredNodes" : [
+
+        ],
+        "messages" : [
+          {
+            "contactID" : "10000000-0000-4000-8000-000000060000",
+            "createdEpoch" : 1700000010,
+            "deduplicationKey" : "",
+            "directionRaw" : 1,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000000080000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 0,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000010,
+            "statusRaw" : 0,
+            "text" : "Status report",
+            "timestamp" : 1700000010
+          },
+          {
+            "channelIndex" : 1,
+            "createdEpoch" : 1700000020,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000000090000",
+            "isRead" : false,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "reactionSummary" : "👍:1",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000020,
+            "statusRaw" : 3,
+            "text" : "Channel ping",
+            "timestamp" : 1700000020
+          }
+        ],
+        "pendingErases" : [
+
+        ],
+        "pendingSends" : [
+          {
+            "attemptCount" : 0,
+            "contactID" : "10000000-0000-4000-8000-000000060000",
+            "id" : "10000000-0000-4000-8000-0000000B0000",
+            "messageID" : "10000000-0000-4000-8000-000000080000",
+            "nextWireAttempt" : 0,
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "sequence" : 1
+          }
+        ],
+        "reactions" : [
+          {
+            "channelIndex" : 1,
+            "emoji" : "👍",
+            "id" : "10000000-0000-4000-8000-0000000A0000",
+            "messageHash" : "ABCD1234",
+            "messageID" : "10000000-0000-4000-8000-000000090000",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "senderName" : "Alice"
+          }
+        ],
+        "recentlyBlocked" : [
+
+        ],
+        "repeats" : [
+
+        ],
+        "roomMessages" : [
+          {
+            "authorKeyPrefixHex" : "11223344",
+            "authorName" : "Alpha",
+            "deduplicationKey" : "1700000040-11223344-59F85264",
+            "id" : "10000000-0000-4000-8000-000000100000",
+            "sessionID" : "F0000000-0000-4000-8000-000000000002",
+            "statusRawValue" : 3,
+            "text" : "Room hello",
+            "timestamp" : 1700000040
+          }
+        ],
+        "rxLogs" : [
+
+        ],
+        "sessions" : [
+          {
+            "id" : "F0000000-0000-4000-8000-000000000002",
+            "isConnected" : false,
+            "isMuted" : false,
+            "isPinned" : false,
+            "lastSyncTimestamp" : 0,
+            "name" : "OpsRoom",
+            "publicKeyHex" : "401a000000000000000000000000000000000000000000000000000000000040",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "unreadCount" : 1
+          }
+        ],
+        "snapshots" : [
+
+        ],
+        "tracePaths" : [
+          {
+            "hashSize" : 1,
+            "id" : "F0000000-0000-4000-8000-000000000004",
+            "name" : "Ridge",
+            "pathHex" : "0102",
+            "radioID" : "10000000-0000-4000-8000-000000030000",
+            "roundTripsMs" : [
+              120
+            ],
+            "runCount" : 1
+          }
+        ]
+      }
+    },
+    {
+      "name" : "complete_radio_erase_cascades_keeping_shared_avatar",
+      "snapshot" : {
+        "blockedSenders" : [
+
+        ],
+        "channels" : [
+
+        ],
+        "contacts" : [
+          {
+            "avatarHex" : "ffd8ffe01122",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "10000000-0000-4000-8000-000000070000",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 100,
+            "lastHeardTimestamp" : 0,
+            "name" : "PeerShared",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "306a000000000000000000000000000000000000000000000000000000000030",
+            "radioID" : "10000000-0000-4000-8000-000000050000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "debugLogs" : [
+
+        ],
+        "devices" : [
+          {
+            "connectionMethods" : [
+              "ble:10000000-0000-4000-8000-0000000D0000:BravoBLE"
+            ],
+            "id" : "10000000-0000-4000-8000-000000040000",
+            "isActive" : false,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "BravoRadio",
+            "publicKeyHex" : "207a000000000000000000000000000000000000000000000000000000000020",
+            "radioID" : "10000000-0000-4000-8000-000000050000"
+          }
+        ],
+        "discoveredNodes" : [
+
+        ],
+        "messages" : [
+
+        ],
+        "pendingErases" : [
+
+        ],
+        "pendingSends" : [
+
+        ],
+        "reactions" : [
+
+        ],
+        "recentlyBlocked" : [
+
+        ],
+        "repeats" : [
+
+        ],
+        "roomMessages" : [
+
+        ],
+        "rxLogs" : [
+
+        ],
+        "sessions" : [
+
+        ],
+        "snapshots" : [
+
+        ],
+        "tracePaths" : [
+
+        ]
+      }
+    },
+    {
+      "name" : "delete_device_data_keeps_device_wipes_children_and_orphan_avatar",
+      "snapshot" : {
+        "blockedSenders" : [
+
+        ],
+        "channels" : [
+
+        ],
+        "contacts" : [
+
+        ],
+        "debugLogs" : [
+
+        ],
+        "devices" : [
+          {
+            "connectionMethods" : [
+              "ble:10000000-0000-4000-8000-0000000D0000:BravoBLE"
+            ],
+            "id" : "10000000-0000-4000-8000-000000040000",
+            "isActive" : false,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "BravoRadio",
+            "publicKeyHex" : "207a000000000000000000000000000000000000000000000000000000000020",
+            "radioID" : "10000000-0000-4000-8000-000000050000"
+          }
+        ],
+        "discoveredNodes" : [
+
+        ],
+        "messages" : [
+
+        ],
+        "pendingErases" : [
+
+        ],
+        "pendingSends" : [
+
+        ],
+        "reactions" : [
+
+        ],
+        "recentlyBlocked" : [
+
+        ],
+        "repeats" : [
+
+        ],
+        "roomMessages" : [
+
+        ],
+        "rxLogs" : [
+
+        ],
+        "sessions" : [
+
+        ],
+        "snapshots" : [
+
+        ],
+        "tracePaths" : [
+
+        ]
+      }
+    },
+    {
+      "name" : "delete_device_and_data_removes_device",
+      "snapshot" : {
+        "blockedSenders" : [
+
+        ],
+        "channels" : [
+
+        ],
+        "contacts" : [
+
+        ],
+        "debugLogs" : [
+
+        ],
+        "devices" : [
+
+        ],
+        "discoveredNodes" : [
+
+        ],
+        "messages" : [
+
+        ],
+        "pendingErases" : [
+
+        ],
+        "pendingSends" : [
+
+        ],
+        "reactions" : [
+
+        ],
+        "recentlyBlocked" : [
+
+        ],
+        "repeats" : [
+
+        ],
+        "roomMessages" : [
+
+        ],
+        "rxLogs" : [
+
+        ],
+        "sessions" : [
+
+        ],
+        "snapshots" : [
+
+        ],
+        "tracePaths" : [
+
+        ]
+      }
+    }
+  ]
+}

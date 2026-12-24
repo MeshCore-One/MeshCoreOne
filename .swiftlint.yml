@@ -5,6 +5,9 @@ excluded:
   - .worktrees
   - build
   - tmp
+  - target
+  - crates/mc1-ffi/contract-tests/swift/.build
+  - crates/mc1-ffi/contract-tests/swift/GeneratedSources
   - MC1.xcodeproj
   - MC1/Resources/Generated
   - MeshCore/.build

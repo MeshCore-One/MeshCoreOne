@@ -1,0 +1,73 @@
+#![cfg_attr(not(feature = "uniffi"), forbid(unsafe_code))]
+
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();
+
+pub mod backup;
+pub mod backup_mapping;
+pub mod channel_slots;
+pub mod codec;
+pub mod db;
+pub mod error;
+pub mod log;
+#[cfg(feature = "apple-swiftdata-migration")]
+pub mod migration;
+pub mod store;
+pub mod text_rules;
+
+pub use tracing as __tracing;
+
+pub use backup::{ImportResult, ImportedDeviceSummary};
+pub use backup_mapping::{
+    BackupDeviceCandidate, RadioIdMappingError, RadioIdMappingPlan, build_radio_id_mapping,
+    build_radio_id_mapping_with_minter, remap_radio_id,
+};
+pub use channel_slots::{
+    ChannelBatchSyncPlan, ChannelFloodScope, ChannelSlotDeletion, ChannelSlotUpsert,
+    PersistedChannelSlot, diff_channel_slots,
+};
+pub use error::{
+    BackupError, MAX_BACKUP_COMPRESSED_BYTES, MAX_BACKUP_UNCOMPRESSED_BYTES,
+    MAX_SUPPORTED_BACKUP_VERSION, StorageError,
+};
+pub use log::LogRedaction;
+pub use text_rules::TextRulesOverride;
+
+#[macro_export]
+#[doc(hidden)]
+macro_rules! __mc1_log_emit {
+    ($level:expr, $msg:literal, [], [$($out:tt)*]) => {{
+        const {
+            assert!(
+                !$crate::log::contains_braces($msg),
+                "mc1_log template literal must not contain format braces"
+            );
+        };
+        $crate::__tracing::event!($level, $($out)* public.msg = ($msg as &'static str))
+    }};
+    ($level:expr, $msg:literal, [pub $k:ident = % $v:expr $(, $($rest:tt)*)?], [$($out:tt)*]) => {
+        $crate::__mc1_log_emit!($level, $msg, [$($($rest)*)?], [$($out)* public.$k = %$v,])
+    };
+    ($level:expr, $msg:literal, [pub $k:ident = ? $v:expr $(, $($rest:tt)*)?], [$($out:tt)*]) => {
+        $crate::__mc1_log_emit!($level, $msg, [$($($rest)*)?], [$($out)* public.$k = ?$v,])
+    };
+    ($level:expr, $msg:literal, [pub $k:ident = $v:expr $(, $($rest:tt)*)?], [$($out:tt)*]) => {
+        $crate::__mc1_log_emit!($level, $msg, [$($($rest)*)?], [$($out)* public.$k = $v,])
+    };
+    ($level:expr, $msg:literal, [$k:ident = % $v:expr $(, $($rest:tt)*)?], [$($out:tt)*]) => {
+        $crate::__mc1_log_emit!($level, $msg, [$($($rest)*)?], [$($out)* $k = %$v,])
+    };
+    ($level:expr, $msg:literal, [$k:ident = ? $v:expr $(, $($rest:tt)*)?], [$($out:tt)*]) => {
+        $crate::__mc1_log_emit!($level, $msg, [$($($rest)*)?], [$($out)* $k = ?$v,])
+    };
+    ($level:expr, $msg:literal, [$k:ident = $v:expr $(, $($rest:tt)*)?], [$($out:tt)*]) => {
+        $crate::__mc1_log_emit!($level, $msg, [$($($rest)*)?], [$($out)* $k = $v,])
+    };
+}
+
+#[macro_export]
+macro_rules! mc1_log {
+    ($level:expr, $msg:literal $(, $($fields:tt)*)?) => {
+        $crate::__mc1_log_emit!($level, $msg, [$($($fields)*)?], [])
+    };
+}

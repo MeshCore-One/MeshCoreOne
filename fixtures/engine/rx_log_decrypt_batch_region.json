@@ -1,0 +1,44 @@
+{
+  "payload" : {
+    "chMsgTimestamp" : 1700000050,
+    "chPayloadHex" : "8ab703b6d7c615f6e6c93d7dfdab3ccf22c1d7212de5346c7890fd3115ee837cd89e12",
+    "chTransportCodeHex" : "11840000",
+    "channelMessageRegionAfterBackfill" : "cascade",
+    "channelSecretHex" : "3132333435363738393a3b3c3d3e3f40",
+    "countAfterFlush" : 3,
+    "countBeforeFlush" : 3,
+    "dmPayloadHex" : "7725185c075f97b8b358185b4999082e9998a25aaad292cdc28c3cd7f299560252694d61",
+    "dmTimestamp" : 1700000060,
+    "entries" : [
+      {
+        "channelIndex" : 1,
+        "decryptStatus" : "success",
+        "label" : "channel_success",
+        "senderTimestamp" : 1700000050
+      },
+      {
+        "decryptStatus" : "success",
+        "label" : "dm_success",
+        "senderTimestamp" : 1700000060
+      },
+      {
+        "decryptStatus" : "pending",
+        "label" : "channel_short_pending"
+      }
+    ],
+    "prunedCountAfter1105Inserts" : 1000,
+    "rawChHex" : "141184000001aa8ab703b6d7c615f6e6c93d7dfdab3ccf22c1d7212de5346c7890fd3115ee837cd89e12",
+    "rawDmHex" : "0a007725185c075f97b8b358185b4999082e9998a25aaad292cdc28c3cd7f299560252694d61",
+    "rawShortHex" : "15008a0102",
+    "recipientExpandedKeyHex" : "30dbf67498dbee33cb5d3bc53761476e5dc6f3a973875ab45bc2538aff29a9454a9a85c0345ee658f8b7094725d0531d9f68e03e333e8659d116b42174fc384c",
+    "rxEntryRegionAfterBackfill" : "cascade",
+    "senderEd25519PubKeyHex" : "2543b92ff1095511476adc8369db6ddc933665a11978dda1404ee1066ca9559d",
+    "shortPayloadHex" : "8a0102"
+  },
+  "provenance" : {
+    "fixedEpoch" : 1700000000,
+    "schemaVersion" : 1,
+    "sourceCommit" : "6b54863d4"
+  },
+  "scenario" : "rx_log_decrypt_batch_region"
+}

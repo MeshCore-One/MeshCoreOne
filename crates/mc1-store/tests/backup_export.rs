@@ -1,0 +1,716 @@
+#![forbid(unsafe_code)]
+
+mod common;
+
+use mc1_store::BackupError;
+use mc1_store::backup::export::{ExportMetadata, export_backup, export_backup_to_path};
+use mc1_store::backup::preferences::BackupUserDefaultsDto;
+use mc1_store::backup::stage::{BackupSource, stage_backup};
+use mc1_store::db::{SqliteStore, StoragePaths};
+use rusqlite::{Connection, Transaction, params};
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use std::fmt;
+use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier};
+use std::time::Duration;
+use tempfile::TempDir;
+
+fn id_b(tag: u8) -> [u8; 16] {
+    [tag, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, tag]
+}
+
+fn meta(user_defaults: Option<BackupUserDefaultsDto>) -> ExportMetadata {
+    ExportMetadata {
+        export_date: 1_750_000_000.0,
+        app_version: "1.0".to_owned(),
+        app_build: "1".to_owned(),
+        user_defaults,
+    }
+}
+
+struct BarrierWriter(Option<Arc<Barrier>>);
+impl Write for BarrierWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(b) = self.0.take() {
+            b.wait();
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct OrderCheck;
+impl<'de> DeserializeSeed<'de> for OrderCheck {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_any(self)
+    }
+}
+impl<'de> Visitor<'de> for OrderCheck {
+    type Value = ();
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("any json")
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_str<E>(self, _: &str) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while seq.next_element_seed(OrderCheck)?.is_some() {}
+        Ok(())
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let mut prev: Option<String> = None;
+        while let Some(key) = map.next_key::<String>()? {
+            if let Some(p) = &prev {
+                assert!(*p < key, "key order violated: {p:?} before {key:?}");
+            }
+            prev = Some(key);
+            map.next_value_seed(OrderCheck)?;
+        }
+        Ok(())
+    }
+}
+
+fn seed_radio_tx(tx: &Transaction<'_>, radio_id: &[u8; 16], pk_byte: u8) {
+    tx.execute(
+        "INSERT OR IGNORE INTO radios (device_id, radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, is_active) VALUES (?1,?2,?3,'R',10,'1.0','M','2026',100,8,915000,250000,10,5,20,20,0.0,0.0,0,0,2,2,0,0,0,1.0,0,0);",
+        params![&radio_id[..], &radio_id[..], &[pk_byte; 32][..]],
+    )
+    .unwrap();
+}
+
+fn insert_msgs(
+    tx: &Transaction<'_>,
+    tag: u8,
+    radio_id: &[u8; 16],
+    range: std::ops::Range<u32>,
+    text: &str,
+) {
+    seed_radio_tx(tx, radio_id, tag);
+    let mut stmt = tx
+        .prepare(
+            "INSERT INTO messages (id, radio_id, text, timestamp, created_at, sort_date,
+             direction_raw_value, status_raw_value, text_type_raw_value, path_length, is_read)
+             VALUES (?1,?2,?3,?4,1.0,1.0,0,2,0,0,1)",
+        )
+        .unwrap();
+    for i in range {
+        let mut mid = id_b(tag);
+        mid[12..16].copy_from_slice(&i.to_be_bytes());
+        stmt.execute(params![&mid[..], &radio_id[..], format!("{text}-{i}"), i])
+            .unwrap();
+    }
+}
+
+#[test]
+fn export_snapshot_consistency_under_concurrent_writes_and_background_cancel() {
+    let tmp = TempDir::new().expect("tempdir");
+    let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(tmp.path())).unwrap());
+    let radio_id = id_b(1);
+    store
+        .with_write_tx(|tx| {
+            insert_msgs(tx, 50, &radio_id, 0..3_000, "msg");
+            Ok(())
+        })
+        .unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let (w_store, w_stop) = (Arc::clone(&store), Arc::clone(&stop));
+    let writer = std::thread::spawn(move || {
+        let mut seq = 10_000u32;
+        while !w_stop.load(Ordering::Acquire) {
+            w_store
+                .with_write_tx(|tx| {
+                    insert_msgs(tx, 60, &radio_id, seq..seq + 1, "conc");
+                    Ok(())
+                })
+                .unwrap();
+            seq += 1;
+        }
+    });
+
+    let cancel = AtomicBool::new(false);
+    let m = meta(None);
+    for idx in 0..4 {
+        let out = tmp.path().join(format!("snap-{idx}.mc1backup"));
+        export_backup_to_path(&store, &out, &m, &cancel).unwrap();
+        let staged = stage_backup(BackupSource::Path(out), tmp.path(), &cancel).unwrap();
+        assert!(staged.manifest.message_count >= 3_000);
+    }
+    stop.store(true, Ordering::Release);
+    writer.join().unwrap();
+
+    assert!(matches!(
+        export_backup(&store, io::sink(), &m, &AtomicBool::new(true)),
+        Err(BackupError::Cancelled)
+    ));
+
+    store
+        .with_write_tx(|tx| {
+            insert_msgs(tx, 51, &radio_id, 3_000..25_000, "payload-large-chunk");
+            Ok(())
+        })
+        .unwrap();
+
+    let barrier = Arc::new(Barrier::new(2));
+    let (e_barrier, e_store) = (Arc::clone(&barrier), Arc::clone(&store));
+    let exporter = std::thread::spawn(move || {
+        export_backup(
+            &e_store,
+            BarrierWriter(Some(e_barrier)),
+            &meta(None),
+            &AtomicBool::new(false),
+        )
+    });
+    barrier.wait();
+    store
+        .prepare_for_background(Duration::from_secs(2))
+        .unwrap();
+    assert!(matches!(
+        exporter.join().unwrap(),
+        Err(BackupError::Cancelled)
+    ));
+}
+
+#[test]
+fn export_redacts_backfills_orders_keys_and_roundtrips() {
+    let tmp = TempDir::new().unwrap();
+    let store = SqliteStore::open(StoragePaths::with_single_dir(tmp.path())).unwrap();
+    let rid = id_b(1);
+    let cpk = [5u8; 32];
+
+    store
+        .with_write(|conn| {
+            conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT INTO radios (device_id, radio_id, public_key, node_name, firmware_version, firmware_version_string,
+                 manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor,
+                 coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, client_repeat, path_hash_mode,
+                 manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env,
+                 advert_location_policy, last_connected, last_contact_sync, is_active, applied_radio_preset_id)
+                 VALUES (?1,?2,?3,'MyRadio',10,'1.0','Maker','2026',100,8,906875,62500,8,6,22,22,37.5,-122.4,123456,1,2,0,2,2,1,1,1,100.0,10,1,'preset-1')",
+                params![&id_b(2)[..], &rid[..], &[3u8; 32][..]],
+            )?;
+            tx.execute(
+                "INSERT INTO radio_endpoints (radio_id, transport_kind, peripheral_uuid, display_name)
+                 VALUES (?1, 'bluetooth', ?2, 'BT')",
+                params![&rid[..], &id_b(1)[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO radio_endpoints (radio_id, transport_kind, host, port, display_name)
+                 VALUES (?1, 'wifi', '10.0.0.2', 5000, 'LAN')",
+                params![&rid[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path,
+                 last_advert_timestamp, latitude, longitude, last_modified, last_heard_timestamp, is_blocked, unread_count)
+                 VALUES (?1,?2,?3,'Alice',1,0,0,X'',10,0.0,0.0,20,25,0,0)",
+                params![&id_b(4)[..], &rid[..], &cpk[..]],
+            )?;
+            tx.execute("INSERT INTO contact_avatars (public_key, image_data, updated_at) VALUES (?1,X'01020304',50.0)", [&cpk[..]])?;
+            tx.execute("INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled, unread_count) VALUES (?1,?2,1,'Ops',X'000102030405060708090A0B0C0D0E0F',1,0)", params![&id_b(6)[..], &rid[..]])?;
+            tx.execute(
+                "INSERT INTO messages (id, radio_id, contact_id, channel_index, text, timestamp, created_at, sort_date,
+                 direction_raw_value, status_raw_value, text_type_raw_value, path_length, is_read, sender_timestamp)
+                 VALUES (?1,?2,?3,NULL,'hello',1000,10.0,10.0,0,2,0,0,1,1000)",
+                params![&id_b(7)[..], &rid[..], &id_b(4)[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO messages (id, radio_id, contact_id, channel_index, text, timestamp, created_at, sort_date,
+                 direction_raw_value, status_raw_value, text_type_raw_value, path_length, is_read)
+                 VALUES (?1,?2,?3,NULL,'reply',1001,11.0,11.0,1,2,0,0,1)",
+                params![&id_b(8)[..], &rid[..], &id_b(4)[..]],
+            )?;
+            tx.execute("INSERT INTO message_repeats (id, message_id, received_at, path_nodes, path_length) VALUES (?1,?2,12.0,X'AA',1)", params![&id_b(9)[..], &id_b(7)[..]])?;
+            tx.execute("INSERT INTO reactions (id, message_id, emoji, sender_name, message_hash, raw_text, received_at, radio_id) VALUES (?1,?2,'👍','Alice','deadbeef','👍',13.0,?3)", params![&id_b(11)[..], &id_b(7)[..], &rid[..]])?;
+            tx.execute(
+                "INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value, latitude, longitude,
+                 permission_level_raw_value, unread_count, neighbor_count, last_sync_timestamp)
+                 VALUES (?1,?2,?3,'RoomA',3,0.0,0.0,1,0,0,0)",
+                params![&id_b(12)[..], &rid[..], &[13u8; 32][..]],
+            )?;
+            tx.execute("INSERT INTO room_messages (id, session_id, author_key_prefix, text, timestamp, created_at, is_from_self, deduplication_key) VALUES (?1,?2,X'01020304','valid',500,5.0,0,'rk-1'), (?3,?4,X'01020304','orphan',501,6.0,0,'rk-2')", params![&id_b(14)[..], &id_b(12)[..], &id_b(15)[..], &id_b(99)[..]])?;
+            tx.execute("INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_size, created_date) VALUES (?1,?2,'T1',X'0102',1,1.0)", params![&id_b(16)[..], &rid[..]])?;
+            tx.execute("INSERT INTO trace_path_runs (id, saved_path_id, date, success, round_trip_ms, hops_data) VALUES (?1,?2,2.0,1,40,?3)", params![&id_b(17)[..], &id_b(16)[..], &b"[1.5,-2.0]"[..]])?;
+            tx.execute("INSERT INTO blocked_channel_senders (id, name, radio_id, date_blocked) VALUES (?1,'Spam',?2,3.0)", params![&id_b(18)[..], &rid[..]])?;
+            tx.execute("INSERT INTO node_status_snapshots (id, timestamp, node_public_key, self_radio_id) VALUES (?1,4.0,?2,NULL)", params![&id_b(19)[..], &[20u8; 32][..]])?;
+            tx.execute("INSERT INTO discovered_nodes (id, radio_id, public_key, name, type_raw_value, last_heard, last_advert_timestamp, latitude, longitude, out_path_length, out_path) VALUES (?1,?2,?3,'Disc',1,5.0,5,0.0,0.0,0,X'')", params![&id_b(21)[..], &rid[..], &[22u8; 32][..]])?;
+            tx.commit()?;
+            conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+            Ok(())
+        })
+        .unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let m = meta(Some(BackupUserDefaultsDto::default()));
+    let out_v1 = tmp.path().join("v1.mc1backup");
+    let v1_exported = export_backup_to_path(&store, &out_v1, &m, &cancel).unwrap();
+    assert_eq!(v1_exported.version, 1);
+    assert_eq!(v1_exported.manifest.room_message_count, 1);
+
+    let mut raw_json = Vec::new();
+    flate2::read::DeflateDecoder::new(std::fs::read(&out_v1).unwrap().as_slice())
+        .read_to_end(&mut raw_json)
+        .unwrap();
+    OrderCheck
+        .deserialize(&mut serde_json::Deserializer::from_slice(&raw_json))
+        .expect("sorted keys");
+
+    let staged = stage_backup(BackupSource::Path(out_v1), tmp.path(), &cancel).unwrap();
+    assert_eq!(staged.version, 1);
+    let sc = Connection::open(staged.staging_path().unwrap()).unwrap();
+    let (dev_id, pin, freq, repeat, active, preset, meth): (Vec<u8>, i64, i64, i64, i64, Option<String>, String) = sc
+        .query_row("SELECT id, ble_pin, frequency, client_repeat, is_active, applied_radio_preset_id, connection_methods_json FROM devices", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+        })
+        .unwrap();
+    assert_ne!(dev_id, id_b(2));
+    assert_eq!(
+        (pin, freq, repeat, active, preset),
+        (0, 915_000, 0, 1, None)
+    );
+    assert!(!meth.contains("bluetooth") && meth.contains("wifi"));
+    assert_eq!(
+        sc.query_row::<Option<Vec<u8>>, _, _>("SELECT avatar_image_data FROM contacts", [], |r| r
+            .get(0))
+            .unwrap(),
+        Some(vec![1, 2, 3, 4])
+    );
+    let exported_val: serde_json::Value = serde_json::from_slice(&raw_json).unwrap();
+    assert_eq!(exported_val["messages"][0]["linkPreviewFetched"], false);
+    let in_dk: Option<String> = sc
+        .query_row(
+            "SELECT deduplication_key FROM messages WHERE direction_raw_value = 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(in_dk.is_some());
+    assert_eq!(
+        sc.query_row::<Option<String>, _, _>(
+            "SELECT deduplication_key FROM messages WHERE direction_raw_value = 1",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap(),
+        None
+    );
+
+    store
+        .with_write_tx(|tx| {
+            tx.execute("DELETE FROM node_status_snapshots", [])?;
+            tx.execute("INSERT INTO node_status_snapshots (id, timestamp, node_public_key, self_radio_id) VALUES (?1,5.0,?2,?3)", params![&id_b(29)[..], &[30u8; 32][..], &rid[..]])?;
+            Ok(())
+        })
+        .unwrap();
+    let out_v2 = tmp.path().join("v2.mc1backup");
+    let v2_exported = export_backup_to_path(&store, &out_v2, &m, &cancel).unwrap();
+    assert_eq!(v2_exported.version, 2);
+    assert_eq!(
+        stage_backup(BackupSource::Path(out_v2), tmp.path(), &cancel)
+            .unwrap()
+            .version,
+        2
+    );
+}
+
+#[test]
+fn export_preserves_route_type_firmware_version_out_path_and_flood_scope_modes() {
+    let tmp = TempDir::new().unwrap();
+    let store = SqliteStore::open(StoragePaths::with_single_dir(tmp.path())).unwrap();
+    let rid = id_b(40);
+
+    store
+        .with_write_tx(|tx| {
+            seed_radio_tx(tx, &rid, 0x40);
+            tx.execute(
+                "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path,
+                 last_advert_timestamp, latitude, longitude, last_modified, last_heard_timestamp, is_blocked,
+                 unread_count, is_my_node, my_node_firmware_version)
+                 VALUES (?1,?2,?3,'MyNode',1,0,255,X'',10,0.0,0.0,20,25,0,0,1,''),
+                        (?4,?2,?5,'Peer',1,0,0,X'',10,0.0,0.0,20,25,0,0,0,NULL)",
+                params![&id_b(41)[..], &rid[..], &[0x41u8; 32][..], &id_b(42)[..], &[0x42u8; 32][..]],
+            )?;
+            tx.execute(
+                "INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled, unread_count, region_scope, flood_scope_mode_raw_value)
+                 VALUES (?1,?2,0,'Public',X'000102030405060708090A0B0C0D0E0F',1,0,NULL,'inherit'),
+                        (?3,?2,1,'AllReg',X'101112131415161718191A1B1C1D1E1F',1,0,NULL,'allRegions'),
+                        (?4,?2,2,'BayOps',X'202122232425262728292A2B2C2D2E2F',1,0,'bay','specific')",
+                params![&id_b(43)[..], &rid[..], &id_b(44)[..], &id_b(45)[..]],
+            )?;
+            for (offset, rt) in [None, Some(0i64), Some(1), Some(2), Some(3)]
+                .into_iter()
+                .enumerate()
+            {
+                let mid = id_b(50 + offset as u8);
+                tx.execute(
+                    "INSERT INTO messages (id, radio_id, contact_id, text, timestamp, created_at, sort_date,
+                     direction_raw_value, status_raw_value, text_type_raw_value, path_length, is_read, route_type_raw_value)
+                     VALUES (?1,?2,?3,?4,?5,10.0,10.0,0,2,0,0,1,?6)",
+                    params![&mid[..], &rid[..], &id_b(41)[..], format!("m-{offset}"), 100 + offset as u32, rt],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let out = tmp.path().join("sentinels.mc1backup");
+    export_backup_to_path(&store, &out, &meta(None), &cancel).unwrap();
+
+    let mut raw_json = Vec::new();
+    flate2::read::DeflateDecoder::new(std::fs::read(&out).unwrap().as_slice())
+        .read_to_end(&mut raw_json)
+        .unwrap();
+    let env: serde_json::Value = serde_json::from_slice(&raw_json).unwrap();
+
+    let contacts = env["contacts"].as_array().unwrap();
+    let my_node = contacts.iter().find(|c| c["name"] == "MyNode").unwrap();
+    let peer = contacts.iter().find(|c| c["name"] == "Peer").unwrap();
+    assert_eq!(my_node["outPathLength"], 255);
+    assert_eq!(my_node["myNodeFirmwareVersion"], "");
+    assert_eq!(peer["outPathLength"], 0);
+    assert!(
+        !peer
+            .as_object()
+            .unwrap()
+            .contains_key("myNodeFirmwareVersion")
+    );
+
+    let channels = env["channels"].as_array().unwrap();
+    for (idx, expected_mode, expected_region) in [
+        (0u64, "inherit", None),
+        (1, "allRegions", None),
+        (2, "specific", Some("bay")),
+    ] {
+        let ch = channels.iter().find(|c| c["index"] == idx).unwrap();
+        assert_eq!(ch["floodScopeModeRawValue"], expected_mode);
+        assert_eq!(
+            ch.get("regionScope").and_then(|v| v.as_str()),
+            expected_region
+        );
+    }
+
+    let messages = env["messages"].as_array().unwrap();
+    let m0 = messages.iter().find(|m| m["text"] == "m-0").unwrap();
+    assert!(!m0.as_object().unwrap().contains_key("routeType"));
+    for rt in 0..=3u64 {
+        let msg = messages
+            .iter()
+            .find(|m| m["text"] == format!("m-{}", rt + 1))
+            .unwrap();
+        assert_eq!(msg["routeType"], rt);
+    }
+
+    let staged = stage_backup(BackupSource::Path(out), tmp.path(), &cancel).unwrap();
+    let sc = Connection::open(staged.staging_path().unwrap()).unwrap();
+    assert_eq!(
+        sc.query_row::<(i64, Option<String>), _, _>(
+            "SELECT out_path_length, my_node_firmware_version FROM contacts WHERE id = ?1",
+            [&id_b(41)[..]],
+            |r| Ok((r.get(0)?, r.get(1)?))
+        )
+        .unwrap(),
+        (255, Some(String::new()))
+    );
+    assert_eq!(
+        sc.query_row::<(i64, Option<String>), _, _>(
+            "SELECT out_path_length, my_node_firmware_version FROM contacts WHERE id = ?1",
+            [&id_b(42)[..]],
+            |r| Ok((r.get(0)?, r.get(1)?))
+        )
+        .unwrap(),
+        (0, None)
+    );
+    for (id, expected_mode, expected_region) in [
+        (id_b(43), "inherit", None),
+        (id_b(44), "allRegions", None),
+        (id_b(45), "specific", Some("bay".to_owned())),
+    ] {
+        assert_eq!(
+            sc.query_row::<(String, Option<String>), _, _>(
+                "SELECT flood_scope_mode_raw_value, region_scope FROM channels WHERE id = ?1",
+                [&id[..]],
+                |r| Ok((r.get(0)?, r.get(1)?))
+            )
+            .unwrap(),
+            (expected_mode.to_owned(), expected_region)
+        );
+    }
+    for (offset, expected_rt) in [None, Some(0i64), Some(1), Some(2), Some(3)]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(
+            sc.query_row::<Option<i64>, _, _>(
+                "SELECT route_type_raw_value FROM messages WHERE id = ?1",
+                [&id_b(50 + offset as u8)[..]],
+                |r| r.get(0)
+            )
+            .unwrap(),
+            expected_rt
+        );
+    }
+}
+
+#[test]
+fn watchlist_failures_are_installation_local_and_omitted_from_mc1backup() {
+    use mc1_store::store::WatchlistFailureKind;
+
+    let tmp = TempDir::new().unwrap();
+    let store = SqliteStore::open(StoragePaths::with_single_dir(tmp.path())).unwrap();
+    let radio_id = id_b(60);
+    let dev_id = id_b(61);
+    let contact_id = id_b(62);
+    store
+        .with_write_tx(|tx| {
+            tx.execute(
+                "INSERT INTO radios (device_id, radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, client_repeat, path_hash_mode, manual_add_contacts, auto_add_config, auto_add_max_hops, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, is_active)
+                 VALUES (?1,?2,?3,'BackupNode',11,'1.14','MC','2026',100,8,915000,250000,10,5,20,22,0,0,0,0,0,0,0,0,0,0,0,0,0,1.0,0,1)",
+                params![&dev_id[..], &radio_id[..], vec![0x61u8; 32]],
+            )?;
+            tx.execute(
+                "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, is_blocked, unread_count, is_my_node)
+                 VALUES (?1,?2,?3,'RepWatch',2,0,255,X'',0,0,0,0,0,0,1)",
+                params![&contact_id[..], &radio_id[..], vec![0x62u8; 32]],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let saved = store
+        .save_watchlist_failure(
+            radio_id,
+            contact_id,
+            WatchlistFailureKind::NoReply,
+            1_700_000_555,
+        )
+        .unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].contact_id, contact_id);
+    assert_eq!(saved[0].kind, WatchlistFailureKind::NoReply);
+    assert_eq!(saved[0].failed_at_unix, 1_700_000_555);
+
+    let cancel = AtomicBool::new(false);
+    let backup_path = tmp.path().join("no-wl.mc1backup");
+    let exported = export_backup_to_path(&store, &backup_path, &meta(None), &cancel).unwrap();
+    assert_eq!(exported.version, 1);
+    assert_eq!(exported.manifest.device_count, 1);
+    assert_eq!(exported.manifest.contact_count, 1);
+
+    let compressed = std::fs::read(&backup_path).unwrap();
+    let mut raw_json = String::new();
+    flate2::read::DeflateDecoder::new(&compressed[..])
+        .read_to_string(&mut raw_json)
+        .unwrap();
+    assert!(
+        !raw_json.contains("watchlist_failures") && !raw_json.contains("1700000555"),
+        "installation-local watchlist_failures must never be serialized into .mc1backup"
+    );
+
+    let dst_tmp = TempDir::new().unwrap();
+    let dst_paths = StoragePaths::with_single_dir(dst_tmp.path());
+    let dst_store = SqliteStore::open(dst_paths).unwrap();
+    let staged = stage_backup(BackupSource::Path(backup_path), dst_tmp.path(), &cancel).unwrap();
+    assert_eq!(staged.manifest.contact_count, 1);
+    let _ = mc1_store::backup::commit::commit_staged_backup(
+        &dst_store,
+        staged,
+        1_700_001_000,
+        None,
+        &cancel,
+    )
+    .unwrap();
+    let imported_rid = dst_store.fetch_devices().unwrap()[0].radio_id;
+    assert_eq!(
+        dst_store
+            .fetch_contacts_without_avatars(imported_rid)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        dst_store
+            .fetch_watchlist_failures(imported_rid)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn concurrent_exports_to_same_directory_and_path_never_collide_on_tmp_file() {
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(tmp.path())).unwrap());
+    let radio_id = id_b(70);
+    store
+        .with_write_tx(|tx| {
+            insert_msgs(tx, 71, &radio_id, 0..1_000, "concurrent-export");
+            Ok(())
+        })
+        .unwrap();
+
+    let threads = 6usize;
+    let barrier = Arc::new(Barrier::new(threads));
+    let shared_target = tmp.path().join("same-name.mc1backup");
+    let mut handles = Vec::with_capacity(threads);
+    for t in 0..threads {
+        let store = Arc::clone(&store);
+        let barrier = Arc::clone(&barrier);
+        let target = if t < 3 {
+            shared_target.clone()
+        } else {
+            tmp.path().join(format!("same-stem-{t}.mc1backup"))
+        };
+        handles.push(std::thread::spawn(move || {
+            let cancel = AtomicBool::new(false);
+            barrier.wait();
+            export_backup_to_path(&store, &target, &meta(None), &cancel).unwrap()
+        }));
+    }
+    for h in handles {
+        let res = h.join().unwrap();
+        assert_eq!(res.manifest.message_count, 1_000);
+    }
+
+    let cancel = AtomicBool::new(false);
+    for path in [
+        shared_target,
+        tmp.path().join("same-stem-3.mc1backup"),
+        tmp.path().join("same-stem-4.mc1backup"),
+        tmp.path().join("same-stem-5.mc1backup"),
+    ] {
+        let staged = stage_backup(BackupSource::Path(path), tmp.path(), &cancel)
+            .expect("each concurrent export must produce a valid backup");
+        assert_eq!(staged.manifest.message_count, 1_000);
+    }
+
+    let leftover_tmps: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(".tmp")))
+        .collect();
+    assert!(
+        leftover_tmps.is_empty(),
+        "leftover tmp files: {leftover_tmps:?}"
+    );
+
+    let orphan_tmp = tmp.path().join("crashed.mc1backup.12345-99.mc1backup.tmp");
+    std::fs::write(&orphan_tmp, b"partial").unwrap();
+    assert!(orphan_tmp.exists());
+    let swept =
+        mc1_store::db::sweep_orphan_staging_files(&StoragePaths::with_single_dir(tmp.path()))
+            .unwrap();
+    assert_eq!(swept, 1);
+    assert!(!orphan_tmp.exists());
+}
+
+#[test]
+fn trace_path_run_end_snr_round_trips_and_decodes_legacy_json() {
+    use mc1_store::backup::{commit::commit_staged_backup, dto::TracePathRunDto};
+
+    let legacy_json = r#"{"date":100.0,"hopsSNR":[5.5,-1.0],"id":"00000000-0000-4000-8000-000000000001","roundTripMs":120,"success":true}"#;
+    let decoded_legacy: TracePathRunDto = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(decoded_legacy.end_snr, None);
+    assert_eq!(decoded_legacy.hops_snr, vec![5.5, -1.0]);
+    let reencoded_legacy = serde_json::to_string(&decoded_legacy).unwrap();
+    assert!(
+        !reencoded_legacy.contains("endSNR"),
+        "None end_snr must be omitted for legacy JSON compatibility: {reencoded_legacy}"
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let src_dir = tmp.path().join("src");
+    let dst_dir = tmp.path().join("dst");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&dst_dir).unwrap();
+    let src_store = SqliteStore::open(StoragePaths::with_single_dir(&src_dir)).unwrap();
+    let rid = id_b(51);
+    let dev_id = id_b(52);
+    let path_id = id_b(53);
+    let run_some_id = id_b(54);
+    let run_none_id = id_b(55);
+    src_store
+        .with_write_tx(|tx| {
+            tx.execute(
+                "INSERT INTO radios (radio_id, device_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, is_active) VALUES (?1,?2,?3,'R',10,'1','M','d',10,8,915000,250000,10,5,20,20,0.0,0.0,0,0,2,2,0,0,0,1.0,1,1)",
+                params![&rid[..], &dev_id[..], &[0x55u8; 32][..]],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    src_store
+        .create_saved_trace_path_with_id(
+            path_id,
+            rid,
+            "EndSnrPath",
+            &[0x11, 0x22],
+            1,
+            100.0,
+            Some(&TracePathRunDto {
+                id: run_some_id,
+                date: 101.0,
+                success: true,
+                round_trip_ms: 140,
+                hops_snr: vec![6.25, 3.5],
+                end_snr: Some(-4.25),
+            }),
+        )
+        .unwrap();
+    src_store
+        .append_trace_path_run(
+            path_id,
+            &TracePathRunDto {
+                id: run_none_id,
+                date: 102.0,
+                success: true,
+                round_trip_ms: 150,
+                hops_snr: vec![2.0],
+                end_snr: None,
+            },
+        )
+        .unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let backup_path = tmp.path().join("end-snr.mc1backup");
+    export_backup_to_path(&src_store, &backup_path, &meta(None), &cancel).unwrap();
+
+    let mut raw_json = Vec::new();
+    flate2::read::DeflateDecoder::new(std::fs::read(&backup_path).unwrap().as_slice())
+        .read_to_end(&mut raw_json)
+        .unwrap();
+    OrderCheck
+        .deserialize(&mut serde_json::Deserializer::from_slice(&raw_json))
+        .expect("exported JSON keys must remain alphabetically sorted");
+
+    let staged = stage_backup(BackupSource::Path(backup_path), tmp.path(), &cancel).unwrap();
+    let dst_store = SqliteStore::open(StoragePaths::with_single_dir(&dst_dir)).unwrap();
+    commit_staged_backup(&dst_store, staged, 1_750_000_000, None, &cancel).unwrap();
+
+    let restored = dst_store.fetch_saved_trace_path(path_id).unwrap().unwrap();
+    assert_eq!(restored.runs.len(), 2);
+    assert_eq!(restored.runs[0].id, run_some_id);
+    assert_eq!(restored.runs[0].hops_snr, vec![6.25, 3.5]);
+    assert_eq!(restored.runs[0].end_snr, Some(-4.25));
+    assert_eq!(restored.runs[1].id, run_none_id);
+    assert_eq!(restored.runs[1].hops_snr, vec![2.0]);
+    assert_eq!(restored.runs[1].end_snr, None);
+}

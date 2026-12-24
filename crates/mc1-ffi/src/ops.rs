@@ -1,0 +1,1327 @@
+use crate::custom_types::{PublicKey32, UuidBytes};
+use crate::error::{FfiError, parse_key64};
+use crate::runtime::{Mc1Runtime, OpFuture};
+use mc1_app::{
+    BinaryQueryRequest as Bq, ConfigImportStep, ConfigSections, ContactMutationAction,
+    DecodedTelemetry, DeviceGpsState, EngineClock, EngineInput as Ei, LoginPasswordPersistence,
+    LoginPasswordSource, MeshRequestPriority, NodeConfig, OpCompletion as Ef, OpError,
+    OtherParamsIntent, PairingOutcome, PrivateKeyBytes, RadioCommandOutput as Ro,
+    RadioWiFiCredentials, RadioWiFiStatus, RegionDiscoveryOutcome, RemoteAdminOutput as Ao,
+    RemoteLoginOutcome, RemoteNeighboursResult, RemoteOpId, SecretString, SettingsCommand as Sc,
+    SettingsOutput as So, SimpleRadioOp as Sr, WatchlistRefreshScope, WriteId, WriteOutcome,
+};
+use mc1_codecs::{DeviceId, LinkGeneration, PublicKey, RadioId};
+use mc1_store::store::TextRulesPreference;
+use meshcore::{
+    AutoAddConfig, BatteryInfo, ContactType, DeviceCapabilities, MeshContact, MessageSentInfo,
+    OwnerInfoResponse, PathInfo, RadioStats, SelfInfo, StatusResponse,
+};
+use std::collections::HashMap;
+use std::sync::Arc;
+use zeroize::{Zeroize, Zeroizing};
+
+#[uniffi::export(with_foreign)]
+pub trait FfiFloodRetryObserver: Send + Sync {
+    fn on_retrying_via_flood(&self);
+}
+
+#[uniffi::export(with_foreign)]
+pub trait FfiConfigImportProgressObserver: Send + Sync {
+    fn on_progress(&self, step: ConfigImportStep, current: u32, total: u32);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSessionAction {
+    RequestDisconnect {
+        fail_pending_acks: bool,
+    },
+    SetRemoteFloodFallbackEnabled {
+        enabled: bool,
+    },
+    ResumePendingRadioErases {
+        pairing_ready: bool,
+    },
+    TriggerFullSync {
+        force_full_sync: bool,
+    },
+    SetActiveConversation {
+        contact_id: Option<UuidBytes>,
+        channel_index: Option<u8>,
+    },
+    SetActiveRoomSession {
+        session_id: Option<UuidBytes>,
+    },
+    SetTextRulesPreference {
+        preference: Option<TextRulesPreference>,
+    },
+    BeginRadioErase {
+        device_id: UuidBytes,
+        radio_id: UuidBytes,
+        is_factory_reset: bool,
+    },
+    ReportPairingRemoved {
+        radio_id: UuidBytes,
+        outcome: PairingOutcome,
+    },
+    LogoutRemoteNode {
+        session_id: UuidBytes,
+    },
+    RemoveRemoteNodeSession {
+        session_id: UuidBytes,
+    },
+    ClearWatchlistFailure {
+        radio_id: UuidBytes,
+        contact_id: UuidBytes,
+    },
+    StartWatchlistRefresh {
+        scope: WatchlistRefreshScope,
+    },
+    CancelWatchlistRefresh,
+    EnqueueDirectMessage {
+        message_id: UuidBytes,
+        contact_id: UuidBytes,
+        text: String,
+        text_type: u8,
+        reply_to_id: Option<UuidBytes>,
+        is_resend: bool,
+        is_single_attempt: bool,
+    },
+    StageDirectMessageRetry {
+        message_id: UuidBytes,
+        contact_id: UuidBytes,
+        is_resend: bool,
+        is_single_attempt: bool,
+        refreshed_text: Option<String>,
+    },
+    EnqueueChannelMessage {
+        message_id: UuidBytes,
+        channel_index: u8,
+        text: String,
+        text_type: u8,
+        is_resend: bool,
+        force_group_text: bool,
+    },
+    EnqueueReaction {
+        message_id: Option<UuidBytes>,
+        target_message_id: UuidBytes,
+        emoji: String,
+        contact_id: Option<UuidBytes>,
+        channel_index: Option<u8>,
+        sender_name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum FfiRadioWrite {
+    PowerOff,
+    SetTime {
+        unix_secs: u32,
+    },
+    SetDevicePin {
+        pin: u32,
+    },
+    SetTxPower {
+        power: i8,
+    },
+    SendAdvertisement {
+        flood: bool,
+    },
+    SetNodeName {
+        name: String,
+    },
+    SetCustomVar {
+        key: String,
+        value: String,
+    },
+    SetChannel {
+        channel_index: u8,
+        name: String,
+        secret_16: UuidBytes,
+    },
+    ClearChannel {
+        channel_index: u8,
+    },
+    AddContact {
+        contact: MeshContact,
+    },
+    ShareContact {
+        public_key: PublicKey32,
+    },
+    SetLocation {
+        latitude: f64,
+        longitude: f64,
+        manual: bool,
+    },
+    SetLatitude {
+        latitude: f64,
+    },
+    SetLongitude {
+        longitude: f64,
+    },
+    ApplyRadioPreset {
+        preset_id: String,
+    },
+    SetRadioParams {
+        frequency_khz: u32,
+        bandwidth_hz: u32,
+        spreading_factor: u8,
+        coding_rate: u8,
+        client_repeat: Option<bool>,
+        applied_radio_preset_id: Option<String>,
+        preserve_live_repeat: bool,
+    },
+    SetRadioFrequency {
+        frequency_khz: u32,
+        client_repeat: Option<bool>,
+    },
+    ApplyOtherParams {
+        intent: OtherParamsIntent,
+    },
+    SetWiFiEnabled {
+        enabled: bool,
+    },
+    ClearWiFi,
+    Reboot,
+    SaveWiFiCredentials {
+        ssid: Option<String>,
+        password: Option<SecretString>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiRemoteLoginTarget {
+    Node {
+        public_key: PublicKey32,
+        role: u8,
+        name: String,
+        password: LoginPasswordSource,
+        password_persistence: LoginPasswordPersistence,
+        require_admin: bool,
+        is_background: bool,
+        use_flood_override: bool,
+    },
+    Sensor {
+        contact_id: UuidBytes,
+        password: LoginPasswordSource,
+        password_persistence: LoginPasswordPersistence,
+        require_admin: bool,
+        use_flood_override: bool,
+    },
+    JoinRoom {
+        contact_id: UuidBytes,
+        password: LoginPasswordSource,
+        password_persistence: LoginPasswordPersistence,
+        use_flood_override: bool,
+    },
+    ReconnectRoom {
+        session_id: UuidBytes,
+        use_flood_override: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRemoteTarget {
+    pub public_key: PublicKey32,
+    pub is_background: bool,
+    pub allow_flood_fallback: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiNeighboursPage {
+    pub count: u8,
+    pub offset: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiCliTarget {
+    Session {
+        session_id: UuidBytes,
+        accepts_any_response: bool,
+    },
+    Contact {
+        contact_id: UuidBytes,
+    },
+}
+
+fn bad_arg(msg: impl Into<String>) -> FfiError {
+    FfiError::InvalidArgument { detail: msg.into() }
+}
+
+fn bad_resp() -> FfiError {
+    FfiError::Op {
+        error: OpError::InvalidResponse,
+    }
+}
+
+fn prio(bg: bool) -> MeshRequestPriority {
+    if bg {
+        MeshRequestPriority::Background
+    } else {
+        MeshRequestPriority::Interactive
+    }
+}
+
+fn parse_cfg(json: String) -> Result<Box<NodeConfig>, FfiError> {
+    serde_json::from_str(&Zeroizing::new(json))
+        .map(Box::new)
+        .map_err(|e| bad_arg(format!("invalid node config json: {e}")))
+}
+
+fn out_unit(e: Ef) -> Result<(), FfiError> {
+    match e {
+        Ef::RadioCommandCompleted { result, .. } => result.map(|_| ()).map_err(Into::into),
+        Ef::SettingsOpCompleted { result, .. } => result.map(|_| ()).map_err(Into::into),
+        Ef::ContactMutationCompleted { result, .. }
+        | Ef::RoomLeft { result, .. }
+        | Ef::RoomRefreshCompleted { result, .. }
+        | Ef::NodeConfigImported { result, .. } => Ok(result?),
+        Ef::RoomSendAccepted { .. } => Ok(()),
+        Ef::RoomSendRejected { error, .. } => Err(error.into()),
+        _ => Err(bad_resp()),
+    }
+}
+
+fn out_cli(e: Ef) -> Result<String, FfiError> {
+    match e {
+        Ef::RadioCliCompleted { result, .. } | Ef::RemoteCliCompleted { result, .. } => Ok(result?),
+        _ => Err(bad_resp()),
+    }
+}
+
+impl FfiSessionAction {
+    fn into_input(self) -> Ei {
+        match self {
+            Self::RequestDisconnect { fail_pending_acks } => {
+                Ei::DisconnectRequested { fail_pending_acks }
+            }
+            Self::SetRemoteFloodFallbackEnabled { enabled } => {
+                Ei::SetRemoteFloodFallbackEnabled(enabled)
+            }
+            Self::ResumePendingRadioErases { pairing_ready } => {
+                Ei::ResumePendingRadioErases { pairing_ready }
+            }
+            Self::TriggerFullSync { force_full_sync } => Ei::TriggerFullSync { force_full_sync },
+            Self::SetActiveConversation {
+                contact_id,
+                channel_index,
+            } => Ei::SetActiveConversation {
+                contact_id,
+                channel_index,
+            },
+            Self::SetActiveRoomSession { session_id } => Ei::SetActiveRoomSession { session_id },
+            Self::SetTextRulesPreference { preference } => Ei::SetTextRulesPreference(preference),
+            Self::BeginRadioErase {
+                device_id,
+                radio_id,
+                is_factory_reset,
+            } => Ei::BeginRadioErase {
+                device_id: DeviceId(device_id),
+                radio_id: RadioId(radio_id),
+                is_factory_reset,
+            },
+            Self::ReportPairingRemoved { radio_id, outcome } => Ei::PairingRemoved {
+                radio_id: RadioId(radio_id),
+                outcome,
+            },
+            Self::LogoutRemoteNode { session_id } => Ei::LogoutRemoteNode { session_id },
+            Self::RemoveRemoteNodeSession { session_id } => {
+                Ei::RemoveRemoteNodeSession { session_id }
+            }
+            Self::ClearWatchlistFailure {
+                radio_id,
+                contact_id,
+            } => Ei::ClearWatchlistFailure {
+                radio_id: RadioId(radio_id),
+                contact_id,
+            },
+            Self::StartWatchlistRefresh { scope } => Ei::StartWatchlistRefresh { scope },
+            Self::CancelWatchlistRefresh => Ei::CancelWatchlistRefresh,
+            Self::EnqueueDirectMessage {
+                message_id,
+                contact_id,
+                text,
+                text_type,
+                reply_to_id,
+                is_resend,
+                is_single_attempt,
+            } => Ei::EnqueueDirectMessage {
+                message_id,
+                contact_id,
+                text,
+                text_type,
+                reply_to_id,
+                is_resend,
+                is_single_attempt,
+            },
+            Self::StageDirectMessageRetry {
+                message_id,
+                contact_id,
+                is_resend,
+                is_single_attempt,
+                refreshed_text,
+            } => Ei::StageDirectMessageRetry {
+                message_id,
+                contact_id,
+                is_resend,
+                is_single_attempt,
+                refreshed_text,
+            },
+            Self::EnqueueChannelMessage {
+                message_id,
+                channel_index,
+                text,
+                text_type,
+                is_resend,
+                force_group_text,
+            } => Ei::EnqueueChannelMessage {
+                message_id,
+                channel_index,
+                text,
+                text_type,
+                is_resend,
+                force_group_text,
+            },
+            Self::EnqueueReaction {
+                message_id,
+                target_message_id,
+                emoji,
+                contact_id,
+                channel_index,
+                sender_name,
+            } => Ei::EnqueueReaction {
+                message_id,
+                target_message_id,
+                emoji,
+                contact_id,
+                channel_index,
+                sender_name,
+            },
+        }
+    }
+}
+
+impl FfiRadioWrite {
+    fn into_input(self, op_id: RemoteOpId) -> Result<Ei, FfiError> {
+        let simple = |op| Ok(Ei::SimpleRadioCommand { op_id, op });
+        let command = match self {
+            Self::PowerOff => Sc::PowerOffRadio,
+            Self::Reboot => Sc::RebootRadio,
+            Self::SetTxPower { power } => Sc::SetTxPower { power },
+            Self::SetNodeName { name } => Sc::SetNodeName { name },
+            Self::SetLatitude { latitude } => Sc::SetLocation {
+                latitude: Some(latitude),
+                longitude: None,
+                disable_gps: true,
+            },
+            Self::SetLongitude { longitude } => Sc::SetLocation {
+                latitude: None,
+                longitude: Some(longitude),
+                disable_gps: true,
+            },
+            Self::ApplyRadioPreset { preset_id } => Sc::ApplyRadioPreset { preset_id },
+            Self::SetRadioParams {
+                frequency_khz,
+                bandwidth_hz,
+                spreading_factor,
+                coding_rate,
+                client_repeat,
+                applied_radio_preset_id,
+                preserve_live_repeat,
+            } => Sc::SetRadioParams {
+                frequency_khz,
+                bandwidth_hz: Some(bandwidth_hz),
+                spreading_factor: Some(spreading_factor),
+                coding_rate: Some(coding_rate),
+                client_repeat,
+                applied_radio_preset_id,
+                preserve_live_repeat,
+            },
+            Self::SetRadioFrequency {
+                frequency_khz,
+                client_repeat,
+            } => Sc::SetRadioParams {
+                frequency_khz,
+                bandwidth_hz: None,
+                spreading_factor: None,
+                coding_rate: None,
+                client_repeat,
+                applied_radio_preset_id: None,
+                preserve_live_repeat: false,
+            },
+            Self::ApplyOtherParams { intent } => Sc::ApplyOtherParams { intent },
+            Self::SetWiFiEnabled { enabled } => Sc::SetWiFiEnabled { enabled },
+            Self::ClearWiFi => Sc::ClearWiFi,
+            Self::SetLocation {
+                latitude,
+                longitude,
+                manual,
+            } => Sc::SetLocation {
+                latitude: Some(latitude),
+                longitude: Some(longitude),
+                disable_gps: manual,
+            },
+            Self::SaveWiFiCredentials { ssid, password } => {
+                Sc::SaveWiFiCredentials { ssid, password }
+            }
+            Self::SetTime { unix_secs } => return simple(Sr::SetTime { unix_secs }),
+            Self::SetDevicePin { pin } => {
+                return simple(Sr::SetDevicePin {
+                    pin: meshcore::Secret::new(pin),
+                });
+            }
+            Self::SendAdvertisement { flood } => return simple(Sr::SendAdvertisement { flood }),
+            Self::SetCustomVar { key, value } => {
+                return simple(Sr::SetCustomVar {
+                    key,
+                    value: meshcore::Secret::new(value),
+                });
+            }
+            Self::ShareContact { public_key } => {
+                return simple(Sr::ShareContact {
+                    public_key: PublicKey(public_key),
+                });
+            }
+            Self::SetChannel {
+                channel_index,
+                name,
+                secret_16,
+            } => {
+                return Ok(Ei::SetChannel {
+                    op_id,
+                    channel_index,
+                    name,
+                    secret: meshcore::Secret::new(secret_16),
+                });
+            }
+            Self::ClearChannel { channel_index } => {
+                return Ok(Ei::ClearChannel {
+                    op_id,
+                    channel_index,
+                });
+            }
+            Self::AddContact { contact } => {
+                if matches!(
+                    contact.contact_type,
+                    ContactType::None | ContactType::Unknown(_)
+                ) {
+                    return Err(bad_arg(format!(
+                        "invalid contact type raw value: {}",
+                        contact.contact_type.as_byte()
+                    )));
+                }
+                contact
+                    .out_path
+                    .validate()
+                    .map_err(|e| bad_arg(e.to_string()))?;
+                return Ok(Ei::AddContact {
+                    op_id,
+                    contact: Box::new(contact),
+                });
+            }
+        };
+        Ok(Ei::Settings { op_id, command })
+    }
+}
+
+impl FfiRemoteLoginTarget {
+    fn into_input(self, op_id: RemoteOpId) -> Ei {
+        match self {
+            Self::ReconnectRoom {
+                session_id,
+                use_flood_override,
+            } => Ei::ReconnectRoom {
+                op_id,
+                session_id,
+                use_flood_override,
+            },
+            Self::Node {
+                public_key,
+                role,
+                name,
+                password,
+                password_persistence,
+                require_admin,
+                is_background,
+                use_flood_override,
+            } => Ei::LoginRemoteNode {
+                op_id,
+                public_key: PublicKey(public_key),
+                role,
+                name,
+                password,
+                password_persistence,
+                require_admin,
+                priority: prio(is_background),
+                use_flood_override,
+            },
+            Self::Sensor {
+                contact_id,
+                password,
+                password_persistence,
+                require_admin,
+                use_flood_override,
+            } => Ei::ConnectSensor {
+                op_id,
+                contact_id,
+                password,
+                password_persistence,
+                require_admin,
+                use_flood_override,
+            },
+            Self::JoinRoom {
+                contact_id,
+                password,
+                password_persistence,
+                use_flood_override,
+            } => Ei::JoinRoom {
+                op_id,
+                contact_id,
+                password,
+                password_persistence,
+                use_flood_override,
+            },
+        }
+    }
+}
+
+impl Mc1Runtime {
+    fn run_op<T: Send + 'static>(
+        &self,
+        clock: EngineClock,
+        mk: impl FnOnce(RemoteOpId) -> Ei,
+        extract: impl FnOnce(Ef) -> Result<T, FfiError> + Send + 'static,
+    ) -> OpFuture<T> {
+        let id = self.alloc_op_id();
+        self.start_op(id, mk(id), clock, None, None, extract)
+    }
+
+    fn run_radio<T: Send + 'static>(
+        &self,
+        clock: EngineClock,
+        op: Sr,
+        extract: impl FnOnce(Ro) -> Result<T, FfiError> + Send + 'static,
+    ) -> OpFuture<T> {
+        self.run_op(
+            clock,
+            |op_id| Ei::SimpleRadioCommand { op_id, op },
+            move |e| match e {
+                Ef::RadioCommandCompleted { result, .. } => extract(result?),
+                _ => Err(bad_resp()),
+            },
+        )
+    }
+
+    fn run_settings<T: Send + 'static>(
+        &self,
+        clock: EngineClock,
+        command: Sc,
+        extract: impl FnOnce(So) -> Result<T, FfiError> + Send + 'static,
+    ) -> OpFuture<T> {
+        self.run_op(
+            clock,
+            |op_id| Ei::Settings { op_id, command },
+            move |e| match e {
+                Ef::SettingsOpCompleted { result, .. } => extract(result?),
+                _ => Err(bad_resp()),
+            },
+        )
+    }
+
+    fn run_remote_admin<T: Send + 'static>(
+        &self,
+        clock: EngineClock,
+        mk: impl FnOnce(RemoteOpId) -> Ei,
+        extract: impl FnOnce(Ao) -> Result<T, FfiError> + Send + 'static,
+    ) -> OpFuture<T> {
+        self.run_op(clock, mk, move |e| match e {
+            Ef::RemoteAdminCompleted { result, .. } => extract(result?),
+            _ => Err(bad_resp()),
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[uniffi::export]
+impl Mc1Runtime {
+    pub fn transport_disconnected(
+        &self,
+        generation: u64,
+        clock: EngineClock,
+    ) -> Result<(), FfiError> {
+        self.step_sync(
+            Ei::TransportDisconnected {
+                generation: LinkGeneration(generation),
+            },
+            clock,
+        )
+    }
+
+    pub fn inbound_frame(
+        &self,
+        generation: u64,
+        bytes: Vec<u8>,
+        clock: EngineClock,
+    ) -> Result<(), FfiError> {
+        self.step_sync(
+            Ei::InboundFrame {
+                generation: LinkGeneration(generation),
+                bytes,
+            },
+            clock,
+        )
+    }
+
+    pub fn write_completed(
+        &self,
+        generation: u64,
+        write_id: u64,
+        outcome: WriteOutcome,
+        clock: EngineClock,
+    ) -> Result<(), FfiError> {
+        self.step_sync(
+            Ei::WriteCompleted {
+                generation: LinkGeneration(generation),
+                write_id: WriteId(write_id),
+                outcome,
+            },
+            clock,
+        )
+    }
+
+    pub fn tick(&self, clock: EngineClock) -> Result<(), FfiError> {
+        self.step_sync(Ei::Tick, clock)
+    }
+
+    pub fn app_will_enter_foreground(
+        &self,
+        utc_offset_secs: Option<i32>,
+        clock: EngineClock,
+    ) -> Result<(), FfiError> {
+        self.step_sync(Ei::AppWillEnterForeground { utc_offset_secs }, clock)
+    }
+
+    pub fn import_identity_key(
+        &self,
+        mut private_key_64: Vec<u8>,
+        clock: EngineClock,
+    ) -> Result<(), FfiError> {
+        let parsed = parse_key64(&private_key_64, "private_key_64");
+        private_key_64.zeroize();
+        self.step_sync(
+            Ei::ImportIdentityKey {
+                private_key: PrivateKeyBytes(parsed?),
+            },
+            clock,
+        )
+    }
+
+    pub fn dispatch_session_action(
+        &self,
+        action: FfiSessionAction,
+        clock: EngineClock,
+    ) -> Result<(), FfiError> {
+        self.step_sync(action.into_input(), clock)
+    }
+
+    pub async fn get_battery(&self, clock: EngineClock) -> Result<BatteryInfo, FfiError> {
+        self.run_radio(clock, Sr::GetBattery, |r| match r {
+            Ro::Battery(b) => Ok(b),
+            _ => Err(bad_resp()),
+        })
+        .await
+    }
+
+    pub async fn get_stats_radio(&self, clock: EngineClock) -> Result<RadioStats, FfiError> {
+        self.run_radio(clock, Sr::GetStatsRadio, |r| match r {
+            Ro::RadioStats(s) => Ok(s),
+            _ => Err(bad_resp()),
+        })
+        .await
+    }
+
+    pub async fn get_time(&self, clock: EngineClock) -> Result<u32, FfiError> {
+        self.run_radio(clock, Sr::GetTime, |r| match r {
+            Ro::CurrentTime(t) => Ok(t),
+            _ => Err(bad_resp()),
+        })
+        .await
+    }
+
+    pub async fn query_device(&self, clock: EngineClock) -> Result<DeviceCapabilities, FfiError> {
+        self.run_radio(clock, Sr::QueryDevice, |r| match r {
+            Ro::DeviceCapabilities(c) => Ok(c),
+            _ => Err(bad_resp()),
+        })
+        .await
+    }
+
+    pub async fn get_self_telemetry(
+        &self,
+        clock: EngineClock,
+    ) -> Result<DecodedTelemetry, FfiError> {
+        self.run_radio(clock, Sr::GetSelfTelemetry, |r| match r {
+            Ro::Telemetry { raw, points } => Ok(DecodedTelemetry { raw, points }),
+            _ => Err(bad_resp()),
+        })
+        .await
+    }
+
+    pub async fn get_custom_vars(
+        &self,
+        clock: EngineClock,
+    ) -> Result<HashMap<String, String>, FfiError> {
+        self.run_radio(clock, Sr::GetCustomVars, |r| match r {
+            Ro::CustomVars(v) => Ok(v.into_iter().collect()),
+            _ => Err(bad_resp()),
+        })
+        .await
+    }
+
+    pub async fn refresh_device_info(&self, clock: EngineClock) -> Result<SelfInfo, FfiError> {
+        self.run_settings(clock, Sc::RefreshDeviceInfo, |r| match r {
+            So::SelfInfo(i) => Ok(i),
+            _ => Err(bad_resp()),
+        })
+        .await
+    }
+
+    pub async fn get_default_flood_scope(
+        &self,
+        clock: EngineClock,
+    ) -> Result<Option<String>, FfiError> {
+        self.run_settings(clock, Sc::GetDefaultFloodScope, |r| match r {
+            So::DefaultFloodScope(n) => Ok(n),
+            _ => Err(bad_resp()),
+        })
+        .await
+    }
+
+    pub async fn set_default_flood_scope(
+        &self,
+        name: Option<String>,
+        clock: EngineClock,
+    ) -> Result<Option<String>, FfiError> {
+        self.run_settings(clock, Sc::SetDefaultFloodScope { name }, |r| match r {
+            So::DefaultFloodScope(n) => Ok(n),
+            _ => Err(bad_resp()),
+        })
+        .await
+    }
+
+    pub async fn set_path_hash_mode(&self, mode: u8, clock: EngineClock) -> Result<u8, FfiError> {
+        self.run_settings(clock, Sc::SetPathHashMode { mode }, |r| match r {
+            So::PathHashMode(m) => Ok(m),
+            _ => Err(bad_resp()),
+        })
+        .await
+    }
+
+    pub async fn set_device_gps_enabled(
+        &self,
+        enabled: bool,
+        clock: EngineClock,
+    ) -> Result<DeviceGpsState, FfiError> {
+        self.run_settings(clock, Sc::SetDeviceGpsEnabled { enabled }, |r| match r {
+            So::DeviceGpsState(s) => Ok(s),
+            _ => Err(bad_resp()),
+        })
+        .await
+    }
+
+    pub async fn set_auto_add_config(
+        &self,
+        config: AutoAddConfig,
+        clock: EngineClock,
+    ) -> Result<AutoAddConfig, FfiError> {
+        self.run_settings(clock, Sc::SetAutoAddConfig { config }, |r| match r {
+            So::AutoAddConfig(c) => Ok(c),
+            _ => Err(bad_resp()),
+        })
+        .await
+    }
+
+    pub async fn run_radio_cli_command(
+        &self,
+        command: String,
+        clock: EngineClock,
+    ) -> Result<String, FfiError> {
+        self.run_op(
+            clock,
+            |op_id| Ei::Settings {
+                op_id,
+                command: Sc::RunRadioCli {
+                    command: SecretString::new(command),
+                },
+            },
+            out_cli,
+        )
+        .await
+    }
+
+    pub async fn send_trace(
+        &self,
+        tag: u32,
+        auth_code: u32,
+        flags: u8,
+        path: Vec<u8>,
+        clock: EngineClock,
+    ) -> Result<MessageSentInfo, FfiError> {
+        self.run_radio(
+            clock,
+            Sr::SendTrace {
+                tag,
+                auth_code,
+                flags,
+                path,
+            },
+            |r| match r {
+                Ro::TraceQueued(i) => Ok(i),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    pub async fn send_node_discover_request(
+        &self,
+        filter: u8,
+        prefix_only: bool,
+        tag: u32,
+        since_secs: Option<u32>,
+        clock: EngineClock,
+    ) -> Result<u32, FfiError> {
+        self.run_radio(
+            clock,
+            Sr::SendNodeDiscoverRequest {
+                filter,
+                prefix_only,
+                tag,
+                since_secs,
+            },
+            |r| match r {
+                Ro::NodeDiscoverTag(t) => Ok(t),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    pub async fn apply_radio_write(
+        &self,
+        write: FfiRadioWrite,
+        clock: EngineClock,
+    ) -> Result<(), FfiError> {
+        let id = self.alloc_op_id();
+        self.start_op(id, write.into_input(id)?, clock, None, None, out_unit)
+            .await
+    }
+
+    pub async fn read_radio_wifi_status(
+        &self,
+        clock: EngineClock,
+    ) -> Result<RadioWiFiStatus, FfiError> {
+        self.run_op(
+            clock,
+            |op_id| Ei::Settings {
+                op_id,
+                command: Sc::ReadWiFiStatus,
+            },
+            |e| match e {
+                Ef::RadioWiFiStatusRead { result, .. } => Ok(result?),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    pub async fn read_radio_wifi_credentials(
+        &self,
+        clock: EngineClock,
+    ) -> Result<RadioWiFiCredentials, FfiError> {
+        self.run_op(
+            clock,
+            |op_id| Ei::Settings {
+                op_id,
+                command: Sc::ReadWiFiCredentials,
+            },
+            |e| match e {
+                Ef::RadioWiFiCredentialsRead { result, .. } => Ok(result?),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    pub async fn export_node_config(
+        &self,
+        sections: ConfigSections,
+        clock: EngineClock,
+    ) -> Result<String, FfiError> {
+        self.run_op(
+            clock,
+            |op_id| Ei::ExportNodeConfig { op_id, sections },
+            |e| match e {
+                Ef::NodeConfigExported { result, .. } => {
+                    serde_json::to_string(&result?).map_err(|_| bad_resp())
+                }
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    pub async fn preview_node_config_import(
+        &self,
+        node_config_json: String,
+        sections: ConfigSections,
+        clock: EngineClock,
+    ) -> Result<bool, FfiError> {
+        let config = parse_cfg(node_config_json)?;
+        self.run_op(
+            clock,
+            |op_id| Ei::PreviewNodeConfigImport {
+                op_id,
+                config,
+                sections,
+            },
+            |e| match e {
+                Ef::NodeConfigImportPreviewed { result, .. } => {
+                    Ok(result?.channels_overwrite_existing)
+                }
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    pub async fn import_node_config(
+        &self,
+        node_config_json: String,
+        sections: ConfigSections,
+        progress: Option<Arc<dyn FfiConfigImportProgressObserver>>,
+        clock: EngineClock,
+    ) -> Result<(), FfiError> {
+        let (op_id, config) = (self.alloc_op_id(), parse_cfg(node_config_json)?);
+        self.start_op(
+            op_id,
+            Ei::ImportNodeConfig {
+                op_id,
+                config,
+                sections,
+            },
+            clock,
+            None,
+            progress,
+            out_unit,
+        )
+        .await
+    }
+
+    pub async fn discover_regions(
+        &self,
+        known_regions: Vec<String>,
+        tag: u32,
+        clock: EngineClock,
+    ) -> Result<RegionDiscoveryOutcome, FfiError> {
+        self.run_op(
+            clock,
+            |op_id| Ei::DiscoverRegions {
+                op_id,
+                known_regions,
+                tag,
+            },
+            |e| match e {
+                Ef::RegionDiscoveryCompleted { outcome, .. } => Ok(outcome),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    pub async fn login_remote(
+        &self,
+        target: FfiRemoteLoginTarget,
+        on_flood_retry: Option<Arc<dyn FfiFloodRetryObserver>>,
+        clock: EngineClock,
+    ) -> Result<RemoteLoginOutcome, FfiError> {
+        let id = self.alloc_op_id();
+        self.start_op(
+            id,
+            target.into_input(id),
+            clock,
+            on_flood_retry,
+            None,
+            |e| match e {
+                Ef::RemoteLoginCompleted { result, .. } => Ok(result?),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    pub async fn send_remote_cli(
+        &self,
+        target: FfiCliTarget,
+        command: String,
+        timeout_ms: Option<u64>,
+        clock: EngineClock,
+    ) -> Result<String, FfiError> {
+        let command = SecretString::new(command);
+        self.run_op(
+            clock,
+            |op_id| match target {
+                FfiCliTarget::Session {
+                    session_id,
+                    accepts_any_response,
+                } => Ei::SendRemoteCliCommand {
+                    op_id,
+                    session_id,
+                    command,
+                    timeout_ms,
+                    accepts_any_response,
+                },
+                FfiCliTarget::Contact { contact_id } => Ei::SendContactCliCommand {
+                    op_id,
+                    contact_id,
+                    command,
+                    timeout_ms,
+                },
+            },
+            out_cli,
+        )
+        .await
+    }
+
+    pub async fn request_remote_status(
+        &self,
+        target: FfiRemoteTarget,
+        contact_type_raw: Option<u8>,
+        clock: EngineClock,
+    ) -> Result<StatusResponse, FfiError> {
+        let ct = contact_type_raw
+            .map(|r| {
+                ContactType::from_known_byte(r)
+                    .ok_or_else(|| bad_arg(format!("invalid contact type raw value: {r}")))
+            })
+            .transpose()?;
+        self.run_remote_admin(
+            clock,
+            |op_id| Ei::BinaryQuery {
+                op_id,
+                public_key: PublicKey(target.public_key),
+                request: Bq::Status {
+                    contact_type: ct,
+                    priority: prio(target.is_background),
+                },
+                allow_flood_fallback: target.allow_flood_fallback,
+            },
+            |r| match r {
+                Ao::Status(s) => Ok(s),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    pub async fn request_remote_telemetry(
+        &self,
+        target: FfiRemoteTarget,
+        clock: EngineClock,
+    ) -> Result<DecodedTelemetry, FfiError> {
+        self.run_remote_admin(
+            clock,
+            |op_id| Ei::BinaryQuery {
+                op_id,
+                public_key: PublicKey(target.public_key),
+                request: Bq::Telemetry {
+                    priority: prio(target.is_background),
+                },
+                allow_flood_fallback: target.allow_flood_fallback,
+            },
+            |r| match r {
+                Ao::Telemetry { raw, points } => Ok(DecodedTelemetry { raw, points }),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    pub async fn request_remote_owner_info(
+        &self,
+        target: FfiRemoteTarget,
+        clock: EngineClock,
+    ) -> Result<OwnerInfoResponse, FfiError> {
+        self.run_remote_admin(
+            clock,
+            |op_id| Ei::BinaryQuery {
+                op_id,
+                public_key: PublicKey(target.public_key),
+                request: Bq::OwnerInfo {
+                    priority: prio(target.is_background),
+                },
+                allow_flood_fallback: target.allow_flood_fallback,
+            },
+            |r| match r {
+                Ao::OwnerInfo(i) => Ok(i),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    pub async fn request_remote_neighbours(
+        &self,
+        target: FfiRemoteTarget,
+        page: Option<FfiNeighboursPage>,
+        order_by: u8,
+        pubkey_prefix_length: u8,
+        clock: EngineClock,
+    ) -> Result<RemoteNeighboursResult, FfiError> {
+        let (public_key, priority, allow_flood_fallback) = (
+            PublicKey(target.public_key),
+            prio(target.is_background),
+            target.allow_flood_fallback,
+        );
+        self.run_remote_admin(
+            clock,
+            |op_id| match page {
+                Some(p) => Ei::BinaryQuery {
+                    op_id,
+                    public_key,
+                    request: Bq::Neighbours {
+                        count: p.count,
+                        offset: p.offset,
+                        order_by,
+                        pubkey_prefix_length,
+                        priority,
+                    },
+                    allow_flood_fallback,
+                },
+                None => Ei::FetchAllRemoteNeighbours {
+                    op_id,
+                    public_key,
+                    order_by,
+                    pubkey_prefix_length,
+                    priority,
+                    allow_flood_fallback,
+                },
+            },
+            |r| match r {
+                Ao::Neighbours(n) => Ok(RemoteNeighboursResult {
+                    public_key_prefix: n.public_key_prefix.to_vec(),
+                    tag: n.tag.to_vec(),
+                    total_count: n.total_count,
+                    neighbours: n.neighbours,
+                    pages_fetched: 1,
+                }),
+                Ao::AllNeighbours {
+                    total_count,
+                    neighbours,
+                    pages_fetched,
+                } => Ok(RemoteNeighboursResult {
+                    public_key_prefix: Vec::new(),
+                    tag: Vec::new(),
+                    total_count,
+                    neighbours,
+                    pages_fetched: u32::try_from(pages_fetched).unwrap_or(u32::MAX),
+                }),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    pub async fn leave_room(
+        &self,
+        session_id: UuidBytes,
+        clock: EngineClock,
+    ) -> Result<(), FfiError> {
+        self.run_op(clock, |op_id| Ei::LeaveRoom { op_id, session_id }, out_unit)
+            .await
+    }
+
+    pub async fn refresh_room_messages(
+        &self,
+        session_id: UuidBytes,
+        clock: EngineClock,
+    ) -> Result<(), FfiError> {
+        self.run_op(
+            clock,
+            |op_id| Ei::RefreshRoomMessages { op_id, session_id },
+            out_unit,
+        )
+        .await
+    }
+
+    pub async fn send_room_message(
+        &self,
+        session_id: UuidBytes,
+        message_id: UuidBytes,
+        text: String,
+        clock: EngineClock,
+    ) -> Result<(), FfiError> {
+        self.run_op(
+            clock,
+            |op_id| Ei::SendRoomMessage {
+                op_id,
+                session_id,
+                message_id,
+                text,
+            },
+            out_unit,
+        )
+        .await
+    }
+
+    pub async fn retry_room_message(
+        &self,
+        message_id: UuidBytes,
+        clock: EngineClock,
+    ) -> Result<(), FfiError> {
+        self.run_op(
+            clock,
+            |op_id| Ei::RetryRoomMessage { op_id, message_id },
+            out_unit,
+        )
+        .await
+    }
+
+    pub async fn discover_contact_path(
+        &self,
+        contact_id: UuidBytes,
+        is_background: bool,
+        clock: EngineClock,
+    ) -> Result<PathInfo, FfiError> {
+        self.run_remote_admin(
+            clock,
+            |op_id| Ei::DiscoverContactPath {
+                op_id,
+                contact_id,
+                priority: prio(is_background),
+            },
+            |r| match r {
+                Ao::PathDiscovered(p) => Ok(p),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    pub async fn mutate_contact(
+        &self,
+        contact_id: UuidBytes,
+        action: ContactMutationAction,
+        clock: EngineClock,
+    ) -> Result<(), FfiError> {
+        self.run_op(
+            clock,
+            |op_id| Ei::ContactMutation {
+                op_id,
+                contact_id,
+                action,
+            },
+            out_unit,
+        )
+        .await
+    }
+}

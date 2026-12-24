@@ -1,0 +1,38 @@
+{
+  "payload" : {
+    "firstTimePair" : {
+      "deviceID" : "20000000-0000-4000-8000-000000010000",
+      "isActive" : true,
+      "publicKeyHex" : "114b000000000000000000000000000000000000000000000000000000000011",
+      "radioID" : "20000000-0000-4000-8000-000000020000",
+      "textRulesBackfilled" : true
+    },
+    "importSteps" : [
+      {
+        "name" : "stale_source_guard_rejected",
+        "remainingDeviceCount" : 2,
+        "staleVContactDropped" : false
+      },
+      {
+        "name" : "ghost_adoption_and_stale_vcontact_drop",
+        "remainingDeviceCount" : 1,
+        "returnedPublicKeyHex" : "2278000000000000000000000000000000000000000000000000000000000022",
+        "returnedRadioID" : "20000000-0000-4000-8000-000000040000",
+        "staleVContactDropped" : true
+      },
+      {
+        "name" : "in_place_rotation",
+        "remainingDeviceCount" : 1,
+        "returnedPublicKeyHex" : "3369000000000000000000000000000000000000000000000000000000000033",
+        "returnedRadioID" : "20000000-0000-4000-8000-000000040000",
+        "staleVContactDropped" : false
+      }
+    ]
+  },
+  "provenance" : {
+    "fixedEpoch" : 1700000000,
+    "schemaVersion" : 1,
+    "sourceCommit" : "6b54863d4"
+  },
+  "scenario" : "identity_reconciliation"
+}

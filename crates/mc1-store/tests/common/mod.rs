@@ -1,0 +1,244 @@
+#![allow(dead_code)]
+
+pub mod persistence_seeds;
+
+use flate2::Compression;
+use flate2::read::DeflateDecoder;
+use flate2::write::DeflateEncoder;
+use mc1_store::backup::dto::ConnectionMethodDto;
+use mc1_store::backup::export::{ExportMetadata, export_backup};
+use mc1_store::backup::stage::{BackupLimits, stage_backup_reader_with_limits};
+use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::db::SqliteStore;
+use rusqlite::{Row, TransactionBehavior, params};
+use serde_json::{Map, Value};
+use std::collections::HashSet;
+use std::io::{Cursor, Read, Write};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
+pub fn deflate_bytes(raw: &[u8]) -> Vec<u8> {
+    let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(raw).expect("deflate write");
+    enc.finish().expect("deflate finish")
+}
+
+fn blob16(r: &Row<'_>, idx: usize) -> rusqlite::Result<UuidBytes> {
+    let v: Vec<u8> = r.get(idx)?;
+    Ok(v.try_into().expect("uuid16"))
+}
+
+pub fn seed_unredacted_snapshot(store: &SqliteStore, snapshot: &Value, staging_dir: &Path) {
+    let raw = serde_json::to_vec(snapshot).expect("serialize snapshot");
+    let cancel = AtomicBool::new(false);
+    let staged = stage_backup_reader_with_limits(
+        Cursor::new(deflate_bytes(&raw)),
+        staging_dir,
+        &cancel,
+        BackupLimits::default(),
+    )
+    .expect("stage preExistingSnapshot");
+    let path_str = staged
+        .staging_path()
+        .expect("path")
+        .to_str()
+        .expect("utf8 path")
+        .to_owned();
+
+    store
+        .with_write(|conn| {
+            conn.execute("ATTACH DATABASE ?1 AS seed_src;", [&path_str])?;
+            let res = {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                tx.execute_batch(
+                    "
+                    INSERT INTO main.radios (
+                        device_id, radio_id, public_key, node_name, firmware_version, firmware_version_string,
+                        manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth,
+                        spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin,
+                        client_repeat, path_hash_mode, default_flood_scope_name, pre_repeat_frequency,
+                        pre_repeat_bandwidth, pre_repeat_spreading_factor, pre_repeat_coding_rate,
+                        manual_add_contacts, auto_add_config, auto_add_max_hops, multi_acks, telemetry_mode_base,
+                        telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected,
+                        last_contact_sync, is_active, ocv_preset, applied_radio_preset_id, custom_ocv_array_string
+                    ) SELECT id, radio_id, public_key, node_name, firmware_version, firmware_version_string,
+                             manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth,
+                             spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin,
+                             client_repeat, path_hash_mode, default_flood_scope_name, pre_repeat_frequency,
+                             pre_repeat_bandwidth, pre_repeat_spreading_factor, pre_repeat_coding_rate,
+                             manual_add_contacts, auto_add_config, auto_add_max_hops, multi_acks, telemetry_mode_base,
+                             telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected,
+                             last_contact_sync, is_active, ocv_preset, applied_radio_preset_id, custom_ocv_array_string
+                      FROM seed_src.devices;
+                    ",
+                )?;
+                {
+                    let mut dev_meta = tx.prepare(
+                        "SELECT radio_id, connection_methods_json, known_regions_json FROM seed_src.devices;",
+                    )?;
+                    let mut ep_ins = tx.prepare(
+                        "INSERT OR IGNORE INTO main.radio_endpoints (radio_id, transport_kind, peripheral_uuid, host, port, display_name)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6);",
+                    )?;
+                    let mut reg_ins = tx.prepare(
+                        "INSERT OR IGNORE INTO main.radio_regions (radio_id, name) VALUES (?1, ?2);",
+                    )?;
+                    let mut rows = dev_meta.query([])?;
+                    while let Some(r) = rows.next()? {
+                        let rid = blob16(r, 0)?;
+                        let methods: Vec<ConnectionMethodDto> =
+                            serde_json::from_str(&r.get::<_, String>(1)?).expect("methods");
+                        let regions: Vec<String> =
+                            serde_json::from_str(&r.get::<_, String>(2)?).expect("regions");
+                        for m in methods {
+                            match m {
+                                ConnectionMethodDto::Bluetooth {
+                                    display_name,
+                                    peripheral_uuid,
+                                } => {
+                                    ep_ins.execute(params![
+                                        &rid[..],
+                                        "bluetooth",
+                                        &peripheral_uuid[..],
+                                        Option::<&str>::None,
+                                        Option::<u16>::None,
+                                        display_name.as_deref(),
+                                    ])?;
+                                }
+                                ConnectionMethodDto::Wifi {
+                                    display_name,
+                                    host,
+                                    port,
+                                } => {
+                                    ep_ins.execute(params![
+                                        &rid[..],
+                                        "wifi",
+                                        Option::<&[u8]>::None,
+                                        host.as_str(),
+                                        port,
+                                        display_name.as_deref(),
+                                    ])?;
+                                }
+                            }
+                        }
+                        for reg in regions {
+                            reg_ins.execute(params![&rid[..], reg.as_str()])?;
+                        }
+                    }
+                }
+                tx.execute_batch(
+                    "
+                    INSERT INTO main.contacts (
+                        id, radio_id, public_key, name, type_raw_value,
+                        flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude,
+                        last_modified, last_heard_timestamp, nickname, is_blocked, is_muted,
+                        is_pinned, last_message_date, unread_count, unread_mention_count, ocv_preset,
+                        custom_ocv_array_string, is_my_node, my_node_firmware_version
+                    ) SELECT id, radio_id, public_key, name, type_raw_value,
+                             flags | CASE WHEN is_favorite != 0 THEN 1 ELSE 0 END,
+                             out_path_length, out_path, last_advert_timestamp, latitude, longitude,
+                             last_modified, COALESCE(last_heard_timestamp, 0), nickname, is_blocked, is_muted,
+                             is_pinned, last_message_date, unread_count, unread_mention_count,
+                             ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version
+                      FROM seed_src.contacts;
+                    INSERT OR IGNORE INTO main.contact_avatars (public_key, image_data, updated_at)
+                      SELECT public_key, avatar_image_data, 0.0 FROM seed_src.contacts
+                      WHERE avatar_image_data IS NOT NULL AND LENGTH(avatar_image_data) > 0;
+                    INSERT INTO main.channels (
+                        id, radio_id, channel_index, name, secret,
+                        is_enabled, last_message_date, unread_count, unread_mention_count,
+                        notification_level, is_pinned, region_scope, flood_scope_mode_raw_value
+                    ) SELECT id, radio_id, channel_index, name, secret, is_enabled,
+                             last_message_date, unread_count, unread_mention_count, notification_level,
+                             is_pinned, region_scope, flood_scope_mode_raw_value
+                      FROM seed_src.channels;
+                    INSERT INTO main.remote_node_sessions (
+                        id, radio_id, public_key, name, role_raw_value,
+                        latitude, longitude, permission_level_raw_value, last_connected_date,
+                        last_battery_millivolts, last_uptime_seconds, last_noise_floor, unread_count,
+                        notification_level, is_pinned, last_rx_airtime_seconds, neighbor_count,
+                        last_sync_timestamp, last_message_date
+                    ) SELECT id, radio_id, public_key, name, role_raw_value,
+                             latitude, longitude, permission_level_raw_value, last_connected_date,
+                             last_battery_millivolts, last_uptime_seconds, last_noise_floor, unread_count,
+                             notification_level, is_pinned, last_rx_airtime_seconds, neighbor_count,
+                             last_sync_timestamp, last_message_date
+                      FROM seed_src.remote_node_sessions;
+                    INSERT INTO main.messages (
+                        id, radio_id, contact_id, channel_index, text, timestamp, created_at, sort_date,
+                        direction_raw_value, status_raw_value, text_type_raw_value, ack_code, path_length, snr,
+                        rssi, path_nodes, sender_key_prefix, sender_node_name, is_read, reply_to_id,
+                        round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts,
+                        deduplication_key, link_preview_url, link_preview_title, contains_self_mention,
+                        mention_seen, failure_seen, timestamp_corrected, sender_timestamp, reaction_summary,
+                        reaction_target_message_id, reaction_sender_name, route_type_raw_value, region_scope,
+                        region_scope_matches_json, transport_raw_value
+                    ) SELECT id, radio_id, contact_id, channel_index, text, timestamp, created_at, sort_date,
+                             direction_raw_value, status_raw_value, text_type_raw_value, ack_code, path_length, snr,
+                             rssi, path_nodes, sender_key_prefix, sender_node_name, is_read, reply_to_id,
+                             round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts,
+                             deduplication_key, link_preview_url, link_preview_title, contains_self_mention,
+                             mention_seen, failure_seen, timestamp_corrected, sender_timestamp, reaction_summary,
+                             reaction_target_message_id, reaction_sender_name, route_type_raw_value, region_scope,
+                             region_scope_matches_json, transport_raw_value
+                      FROM seed_src.messages;
+                    INSERT INTO main.message_repeats SELECT * FROM seed_src.message_repeats;
+                    INSERT INTO main.reactions SELECT * FROM seed_src.reactions;
+                    INSERT INTO main.room_messages SELECT * FROM seed_src.room_messages;
+                    INSERT INTO main.saved_trace_paths SELECT * FROM seed_src.saved_trace_paths;
+                    INSERT INTO main.trace_path_runs SELECT * FROM seed_src.trace_path_runs;
+                    INSERT INTO main.blocked_channel_senders SELECT * FROM seed_src.blocked_channel_senders;
+                    INSERT INTO main.node_status_snapshots SELECT * FROM seed_src.node_status_snapshots;
+                    INSERT INTO main.discovered_nodes SELECT * FROM seed_src.discovered_nodes;
+                    ",
+                )?;
+                tx.commit()?;
+                Ok(())
+            };
+            let _ = conn.execute_batch("DETACH DATABASE seed_src;");
+            res
+        })
+        .expect("seed snapshot");
+}
+
+pub fn read_unredacted_post_commit_snapshot(store: &SqliteStore) -> Map<String, Value> {
+    let mut deflated = Vec::new();
+    let cancel = AtomicBool::new(false);
+    let meta = ExportMetadata {
+        export_date: 0.0,
+        app_version: "snapshot".to_owned(),
+        app_build: "0".to_owned(),
+        user_defaults: None,
+    };
+    export_backup(store, &mut deflated, &meta, &cancel).expect("export post-commit");
+    let mut raw = Vec::new();
+    DeflateDecoder::new(deflated.as_slice())
+        .read_to_end(&mut raw)
+        .expect("inflate post-commit");
+    let mut obj: Map<String, Value> = serde_json::from_slice(&raw).expect("parse post-commit");
+
+    let unredacted_devices: Vec<Value> = store
+        .fetch_devices()
+        .expect("read unredacted devices")
+        .into_iter()
+        .map(|d| serde_json::to_value(d).expect("dev json"))
+        .collect();
+
+    obj.insert("devices".to_owned(), Value::Array(unredacted_devices));
+    obj
+}
+
+pub fn pre_existing_ids(snapshot: Option<&Value>, field: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    if let Some(arr) = snapshot
+        .and_then(|s| s.get(field))
+        .and_then(Value::as_array)
+    {
+        for item in arr {
+            if let Some(id) = item.get("id").and_then(Value::as_str) {
+                out.insert(id.to_owned());
+            }
+        }
+    }
+    out
+}

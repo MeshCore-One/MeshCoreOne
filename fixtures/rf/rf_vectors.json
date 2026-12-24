@@ -1,0 +1,2173 @@
+{
+  "geometry" : [
+    {
+      "distanceMeters" : 13429.62533402681,
+      "from" : {
+        "latitude" : 37.774900000000002,
+        "longitude" : -122.4194
+      },
+      "interpolations" : [
+        {
+          "coordinate" : {
+            "latitude" : 37.774900000000002,
+            "longitude" : -122.4194
+          },
+          "fraction" : 0
+        },
+        {
+          "coordinate" : {
+            "latitude" : 37.78229239980589,
+            "longitude" : -122.38236109761509
+          },
+          "fraction" : 0.25
+        },
+        {
+          "coordinate" : {
+            "latitude" : 37.789673203341913,
+            "longitude" : -122.34531479136206
+          },
+          "fraction" : 0.5
+        },
+        {
+          "coordinate" : {
+            "latitude" : 37.797042405205588,
+            "longitude" : -122.30826108942303
+          },
+          "fraction" : 0.75
+        },
+        {
+          "coordinate" : {
+            "latitude" : 37.804400000000001,
+            "longitude" : -122.27119999999999
+          },
+          "fraction" : 1
+        }
+      ],
+      "label" : "sf-to-oakland",
+      "to" : {
+        "latitude" : 37.804400000000001,
+        "longitude" : -122.27119999999999
+      }
+    },
+    {
+      "distanceMeters" : 390504.07483206887,
+      "from" : {
+        "latitude" : 70,
+        "longitude" : 179.90000000000001
+      },
+      "interpolations" : [
+        {
+          "coordinate" : {
+            "latitude" : 70,
+            "longitude" : 179.90000000000001
+          },
+          "fraction" : 0
+        },
+        {
+          "coordinate" : {
+            "latitude" : 70.12465331907012,
+            "longitude" : -179.1371590686868
+          },
+          "fraction" : 0.10000000000000001
+        },
+        {
+          "coordinate" : {
+            "latitude" : 70.56997033798531,
+            "longitude" : -175.17477484316373
+          },
+          "fraction" : 0.5
+        },
+        {
+          "coordinate" : {
+            "latitude" : 70.925688601334599,
+            "longitude" : -171.05230308248878
+          },
+          "fraction" : 0.90000000000000002
+        },
+        {
+          "coordinate" : {
+            "latitude" : 71,
+            "longitude" : -170
+          },
+          "fraction" : 1
+        }
+      ],
+      "label" : "trans-dateline",
+      "to" : {
+        "latitude" : 71,
+        "longitude" : -170
+      }
+    },
+    {
+      "distanceMeters" : 20015086.796020571,
+      "from" : {
+        "latitude" : 0,
+        "longitude" : 0
+      },
+      "interpolations" : [
+        {
+          "coordinate" : {
+            "latitude" : 0,
+            "longitude" : 89.999999573113186
+          },
+          "fraction" : 0.5
+        }
+      ],
+      "label" : "near-antipodal",
+      "to" : {
+        "latitude" : 0,
+        "longitude" : 179.999999
+      }
+    },
+    {
+      "distanceMeters" : 20015086.796020571,
+      "from" : {
+        "latitude" : -13.897916096021859,
+        "longitude" : -174.63650050114734
+      },
+      "interpolations" : [
+        {
+          "coordinate" : null,
+          "fraction" : 0
+        },
+        {
+          "coordinate" : null,
+          "fraction" : 0.5
+        },
+        {
+          "coordinate" : null,
+          "fraction" : 1
+        }
+      ],
+      "label" : "exact-antipodal",
+      "to" : {
+        "latitude" : 13.897916096021859,
+        "longitude" : 5.3634994988526614
+      }
+    },
+    {
+      "distanceMeters" : 0,
+      "from" : {
+        "latitude" : 37.5,
+        "longitude" : -122.09999999999999
+      },
+      "interpolations" : [
+        {
+          "coordinate" : {
+            "latitude" : 37.5,
+            "longitude" : -122.09999999999999
+          },
+          "fraction" : 0
+        },
+        {
+          "coordinate" : {
+            "latitude" : 37.5,
+            "longitude" : -122.09999999999999
+          },
+          "fraction" : 0.5
+        },
+        {
+          "coordinate" : {
+            "latitude" : 37.5,
+            "longitude" : -122.09999999999999
+          },
+          "fraction" : 1
+        }
+      ],
+      "label" : "coincident",
+      "to" : {
+        "latitude" : 37.5,
+        "longitude" : -122.09999999999999
+      }
+    },
+    {
+      "distanceMeters" : 10007543.398010284,
+      "from" : {
+        "latitude" : 90,
+        "longitude" : 0
+      },
+      "interpolations" : [
+        {
+          "coordinate" : {
+            "latitude" : 45,
+            "longitude" : 0
+          },
+          "fraction" : 0.5
+        }
+      ],
+      "label" : "north-pole-to-equator",
+      "to" : {
+        "latitude" : 0,
+        "longitude" : 0
+      }
+    },
+    {
+      "distanceMeters" : "NaN",
+      "from" : {
+        "latitude" : 91,
+        "longitude" : 0
+      },
+      "interpolations" : [
+        {
+          "coordinate" : null,
+          "fraction" : 0.5
+        }
+      ],
+      "label" : "invalid-lat",
+      "to" : {
+        "latitude" : 0,
+        "longitude" : 0
+      }
+    },
+    {
+      "distanceMeters" : "NaN",
+      "from" : {
+        "latitude" : 0,
+        "longitude" : 0
+      },
+      "interpolations" : [
+        {
+          "coordinate" : null,
+          "fraction" : 0.5
+        }
+      ],
+      "label" : "invalid-lon",
+      "to" : {
+        "latitude" : 0,
+        "longitude" : -181
+      }
+    },
+    {
+      "distanceMeters" : 141936.27980150367,
+      "from" : {
+        "latitude" : 37,
+        "longitude" : -122
+      },
+      "interpolations" : [
+        {
+          "coordinate" : null,
+          "fraction" : -0.10000000000000001
+        },
+        {
+          "coordinate" : null,
+          "fraction" : 1.1000000000000001
+        }
+      ],
+      "label" : "out-of-range-fraction",
+      "to" : {
+        "latitude" : 38,
+        "longitude" : -121
+      }
+    }
+  ],
+  "pathAnalyses" : [
+    {
+      "clearanceStatus" : "Clear",
+      "distanceKm" : 6,
+      "distanceMeters" : 6000,
+      "freeSpacePathLoss" : 107.19385285409474,
+      "frequencyMHz" : 910,
+      "isSegment" : false,
+      "isValid" : true,
+      "label" : "flat-6km",
+      "obstructionPoints" : [
+
+      ],
+      "peakDiffractionLoss" : 0,
+      "peakObstructionPerRegion" : [
+
+      ],
+      "pointAHeightMeters" : 50,
+      "pointBHeightMeters" : 50,
+      "refractionK" : 1,
+      "samples" : [
+        {
+          "distanceFromAMeters" : 0,
+          "elevation" : 0,
+          "latitude" : 37.774900000000002,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 300,
+          "elevation" : 0,
+          "latitude" : 37.775400000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 600,
+          "elevation" : 0,
+          "latitude" : 37.7759,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 900,
+          "elevation" : 0,
+          "latitude" : 37.776400000000002,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 1200,
+          "elevation" : 0,
+          "latitude" : 37.776900000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 1500,
+          "elevation" : 0,
+          "latitude" : 37.7774,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 1800,
+          "elevation" : 0,
+          "latitude" : 37.777900000000002,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 2100,
+          "elevation" : 0,
+          "latitude" : 37.778400000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 2400,
+          "elevation" : 0,
+          "latitude" : 37.7789,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 2700,
+          "elevation" : 0,
+          "latitude" : 37.779400000000003,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 3000,
+          "elevation" : 0,
+          "latitude" : 37.779900000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 3300.0000000000005,
+          "elevation" : 0,
+          "latitude" : 37.7804,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 3600,
+          "elevation" : 0,
+          "latitude" : 37.780900000000003,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 3900,
+          "elevation" : 0,
+          "latitude" : 37.781400000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 4200,
+          "elevation" : 0,
+          "latitude" : 37.7819,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 4500,
+          "elevation" : 0,
+          "latitude" : 37.782400000000003,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 4800,
+          "elevation" : 0,
+          "latitude" : 37.782900000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 5100,
+          "elevation" : 0,
+          "latitude" : 37.7834,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 5400,
+          "elevation" : 0,
+          "latitude" : 37.783900000000003,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 5700,
+          "elevation" : 0,
+          "latitude" : 37.784400000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 6000,
+          "elevation" : 0,
+          "latitude" : 37.7849,
+          "longitude" : -122.4194
+        }
+      ],
+      "totalPathLoss" : 107.19385285409474,
+      "worstClearancePercent" : 221.7460578709339,
+      "worstObstructionPoint" : null
+    },
+    {
+      "clearanceStatus" : "Blocked",
+      "distanceKm" : 6,
+      "distanceMeters" : 6000,
+      "freeSpacePathLoss" : 107.19385285409474,
+      "frequencyMHz" : 910,
+      "isSegment" : false,
+      "isValid" : true,
+      "label" : "mountain-100m-6km",
+      "obstructionPoints" : [
+        {
+          "distanceFromAMeters" : 1200,
+          "fresnelClearancePercent" : 53.688953591342589,
+          "obstructionHeightMeters" : -9.5479516559409845
+        },
+        {
+          "distanceFromAMeters" : 1500,
+          "fresnelClearancePercent" : -2.7516947520260144,
+          "obstructionHeightMeters" : 0.52974415319415868
+        },
+        {
+          "distanceFromAMeters" : 1800,
+          "fresnelClearancePercent" : -51.99443882042695,
+          "obstructionHeightMeters" : 10.593313451577458
+        },
+        {
+          "distanceFromAMeters" : 2100,
+          "fresnelClearancePercent" : -97.344563762201602,
+          "obstructionHeightMeters" : 20.642756239208921
+        },
+        {
+          "distanceFromAMeters" : 2400,
+          "fresnelClearancePercent" : -140.85010281353826,
+          "obstructionHeightMeters" : 30.67807251608852
+        },
+        {
+          "distanceFromAMeters" : 2700,
+          "fresnelClearancePercent" : -184.00670779919389,
+          "obstructionHeightMeters" : 40.699262282216296
+        },
+        {
+          "distanceFromAMeters" : 3000,
+          "fresnelClearancePercent" : -228.10082469417358,
+          "obstructionHeightMeters" : 50.706325537592221
+        },
+        {
+          "distanceFromAMeters" : 3300.0000000000005,
+          "fresnelClearancePercent" : -184.00670779919389,
+          "obstructionHeightMeters" : 40.699262282216296
+        },
+        {
+          "distanceFromAMeters" : 3600,
+          "fresnelClearancePercent" : -140.85010281353826,
+          "obstructionHeightMeters" : 30.67807251608852
+        },
+        {
+          "distanceFromAMeters" : 3900,
+          "fresnelClearancePercent" : -97.344563762201631,
+          "obstructionHeightMeters" : 20.642756239208921
+        },
+        {
+          "distanceFromAMeters" : 4200,
+          "fresnelClearancePercent" : -51.99443882042695,
+          "obstructionHeightMeters" : 10.593313451577458
+        },
+        {
+          "distanceFromAMeters" : 4500,
+          "fresnelClearancePercent" : -2.7516947520260144,
+          "obstructionHeightMeters" : 0.52974415319415868
+        },
+        {
+          "distanceFromAMeters" : 4800,
+          "fresnelClearancePercent" : 53.688953591342589,
+          "obstructionHeightMeters" : -9.5479516559409845
+        }
+      ],
+      "peakDiffractionLoss" : 23.034080243532884,
+      "peakObstructionPerRegion" : [
+        {
+          "distanceFromAMeters" : 3000,
+          "fresnelClearancePercent" : -228.10082469417358,
+          "obstructionHeightMeters" : 50.706325537592221
+        }
+      ],
+      "pointAHeightMeters" : 50,
+      "pointBHeightMeters" : 50,
+      "refractionK" : 1,
+      "samples" : [
+        {
+          "distanceFromAMeters" : 0,
+          "elevation" : 0,
+          "latitude" : 37.774900000000002,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 300,
+          "elevation" : 9.9999999999999982,
+          "latitude" : 37.775400000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 600,
+          "elevation" : 19.999999999999996,
+          "latitude" : 37.7759,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 900,
+          "elevation" : 30.000000000000004,
+          "latitude" : 37.776400000000002,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 1200,
+          "elevation" : 40,
+          "latitude" : 37.776900000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 1500,
+          "elevation" : 50,
+          "latitude" : 37.7774,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 1800,
+          "elevation" : 60,
+          "latitude" : 37.777900000000002,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 2100,
+          "elevation" : 70,
+          "latitude" : 37.778400000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 2400,
+          "elevation" : 80,
+          "latitude" : 37.7789,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 2700,
+          "elevation" : 90,
+          "latitude" : 37.779400000000003,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 3000,
+          "elevation" : 100,
+          "latitude" : 37.779900000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 3300.0000000000005,
+          "elevation" : 90,
+          "latitude" : 37.7804,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 3600,
+          "elevation" : 80,
+          "latitude" : 37.780900000000003,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 3900,
+          "elevation" : 70,
+          "latitude" : 37.781400000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 4200,
+          "elevation" : 60,
+          "latitude" : 37.7819,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 4500,
+          "elevation" : 50,
+          "latitude" : 37.782400000000003,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 4800,
+          "elevation" : 40,
+          "latitude" : 37.782900000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 5100,
+          "elevation" : 30.000000000000004,
+          "latitude" : 37.7834,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 5400,
+          "elevation" : 19.999999999999996,
+          "latitude" : 37.783900000000003,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 5700,
+          "elevation" : 9.9999999999999982,
+          "latitude" : 37.784400000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 6000,
+          "elevation" : 0,
+          "latitude" : 37.7849,
+          "longitude" : -122.4194
+        }
+      ],
+      "totalPathLoss" : 130.22793309762761,
+      "worstClearancePercent" : -228.10082469417358,
+      "worstObstructionPoint" : {
+        "distanceFromAMeters" : 3000,
+        "fresnelClearancePercent" : -228.10082469417358,
+        "obstructionHeightMeters" : 50.706325537592221
+      }
+    },
+    {
+      "clearanceStatus" : "Blocked",
+      "distanceKm" : 6,
+      "distanceMeters" : 6000,
+      "freeSpacePathLoss" : 106.78341951120269,
+      "frequencyMHz" : 868,
+      "isSegment" : false,
+      "isValid" : true,
+      "label" : "hill-45m-asymmetric",
+      "obstructionPoints" : [
+        {
+          "distanceFromAMeters" : 1200,
+          "fresnelClearancePercent" : 42.067734964659884,
+          "obstructionHeightMeters" : -7.6601140270232939
+        },
+        {
+          "distanceFromAMeters" : 1500,
+          "fresnelClearancePercent" : 10.662110360916317,
+          "obstructionHeightMeters" : -2.1016961254179236
+        },
+        {
+          "distanceFromAMeters" : 1800,
+          "fresnelClearancePercent" : -16.519319659714863,
+          "obstructionHeightMeters" : 3.4461003395319239
+        },
+        {
+          "distanceFromAMeters" : 2100,
+          "fresnelClearancePercent" : -41.373084283629794,
+          "obstructionHeightMeters" : 8.9832753678262485
+        },
+        {
+          "distanceFromAMeters" : 2400,
+          "fresnelClearancePercent" : -65.062471725455268,
+          "obstructionHeightMeters" : 14.509828959465054
+        },
+        {
+          "distanceFromAMeters" : 2700,
+          "fresnelClearancePercent" : -88.425050292808606,
+          "obstructionHeightMeters" : 20.025761114448343
+        },
+        {
+          "distanceFromAMeters" : 3000,
+          "fresnelClearancePercent" : -112.16902092433065,
+          "obstructionHeightMeters" : 25.531071832776099
+        },
+        {
+          "distanceFromAMeters" : 3300.0000000000005,
+          "fresnelClearancePercent" : -97.256180334503853,
+          "obstructionHeightMeters" : 22.025761114448343
+        },
+        {
+          "distanceFromAMeters" : 3600,
+          "fresnelClearancePercent" : -82.998581629221903,
+          "obstructionHeightMeters" : 18.509828959465054
+        },
+        {
+          "distanceFromAMeters" : 3900,
+          "fresnelClearancePercent" : -69.006491424954788,
+          "obstructionHeightMeters" : 14.983275367826248
+        },
+        {
+          "distanceFromAMeters" : 4200,
+          "fresnelClearancePercent" : -54.868335723382103,
+          "obstructionHeightMeters" : 11.446100339531924
+        },
+        {
+          "distanceFromAMeters" : 4500,
+          "fresnelClearancePercent" : -40.068869403326005,
+          "obstructionHeightMeters" : 7.8983038745820764
+        },
+        {
+          "distanceFromAMeters" : 4800,
+          "fresnelClearancePercent" : -23.833740887402328,
+          "obstructionHeightMeters" : 4.3398859729767061
+        },
+        {
+          "distanceFromAMeters" : 5100,
+          "fresnelClearancePercent" : -4.7422754323986034,
+          "obstructionHeightMeters" : 0.77084663471581294
+        },
+        {
+          "distanceFromAMeters" : 5400,
+          "fresnelClearancePercent" : 20.5672219148179,
+          "obstructionHeightMeters" : -2.8088141402006048
+        }
+      ],
+      "peakDiffractionLoss" : 17.211410686784944,
+      "peakObstructionPerRegion" : [
+        {
+          "distanceFromAMeters" : 3000,
+          "fresnelClearancePercent" : -112.16902092433065,
+          "obstructionHeightMeters" : 25.531071832776099
+        }
+      ],
+      "pointAHeightMeters" : 30,
+      "pointBHeightMeters" : 10,
+      "refractionK" : 1.3300000000000001,
+      "samples" : [
+        {
+          "distanceFromAMeters" : 0,
+          "elevation" : 0,
+          "latitude" : 37.774900000000002,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 300,
+          "elevation" : 4.4999999999999991,
+          "latitude" : 37.775400000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 600,
+          "elevation" : 8.9999999999999982,
+          "latitude" : 37.7759,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 900,
+          "elevation" : 13.500000000000002,
+          "latitude" : 37.776400000000002,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 1200,
+          "elevation" : 18,
+          "latitude" : 37.776900000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 1500,
+          "elevation" : 22.5,
+          "latitude" : 37.7774,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 1800,
+          "elevation" : 27,
+          "latitude" : 37.777900000000002,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 2100,
+          "elevation" : 31.499999999999996,
+          "latitude" : 37.778400000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 2400,
+          "elevation" : 36,
+          "latitude" : 37.7789,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 2700,
+          "elevation" : 40.5,
+          "latitude" : 37.779400000000003,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 3000,
+          "elevation" : 45,
+          "latitude" : 37.779900000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 3300.0000000000005,
+          "elevation" : 40.5,
+          "latitude" : 37.7804,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 3600,
+          "elevation" : 36,
+          "latitude" : 37.780900000000003,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 3900,
+          "elevation" : 31.499999999999996,
+          "latitude" : 37.781400000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 4200,
+          "elevation" : 27,
+          "latitude" : 37.7819,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 4500,
+          "elevation" : 22.5,
+          "latitude" : 37.782400000000003,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 4800,
+          "elevation" : 18,
+          "latitude" : 37.782900000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 5100,
+          "elevation" : 13.500000000000002,
+          "latitude" : 37.7834,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 5400,
+          "elevation" : 8.9999999999999982,
+          "latitude" : 37.783900000000003,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 5700,
+          "elevation" : 4.4999999999999991,
+          "latitude" : 37.784400000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 6000,
+          "elevation" : 0,
+          "latitude" : 37.7849,
+          "longitude" : -122.4194
+        }
+      ],
+      "totalPathLoss" : 123.99483019798764,
+      "worstClearancePercent" : -112.16902092433065,
+      "worstObstructionPoint" : {
+        "distanceFromAMeters" : 3000,
+        "fresnelClearancePercent" : -112.16902092433065,
+        "obstructionHeightMeters" : 25.531071832776099
+      }
+    },
+    {
+      "clearanceStatus" : "Blocked",
+      "distanceKm" : 10,
+      "distanceMeters" : 10000,
+      "freeSpacePathLoss" : 111.59256395353627,
+      "frequencyMHz" : 906,
+      "isSegment" : false,
+      "isValid" : true,
+      "label" : "rolling-10km-multi-region",
+      "obstructionPoints" : [
+        {
+          "distanceFromAMeters" : 500,
+          "fresnelClearancePercent" : 49.731277416713617,
+          "obstructionHeightMeters" : -6.2348020893221872
+        },
+        {
+          "distanceFromAMeters" : 1500,
+          "fresnelClearancePercent" : 46.363250279481342,
+          "obstructionHeightMeters" : -9.5230314682839889
+        },
+        {
+          "distanceFromAMeters" : 1750,
+          "fresnelClearancePercent" : 10.937259627947562,
+          "obstructionHeightMeters" : -2.3905661888430814
+        },
+        {
+          "distanceFromAMeters" : 2000,
+          "fresnelClearancePercent" : -28.872566186110415,
+          "obstructionHeightMeters" : 6.6434187751268894
+        },
+        {
+          "distanceFromAMeters" : 2250,
+          "fresnelClearancePercent" : -60.784771187496311,
+          "obstructionHeightMeters" : 14.601018430192568
+        },
+        {
+          "distanceFromAMeters" : 2500,
+          "fresnelClearancePercent" : -73.798767267737205,
+          "obstructionHeightMeters" : 18.382136897236393
+        },
+        {
+          "distanceFromAMeters" : 2750,
+          "fresnelClearancePercent" : -61.504590360615005,
+          "obstructionHeightMeters" : 15.797527976117806
+        },
+        {
+          "distanceFromAMeters" : 3000,
+          "fresnelClearancePercent" : -24.015236981060852,
+          "obstructionHeightMeters" : 6.3305694350133024
+        },
+        {
+          "distanceFromAMeters" : 3250,
+          "fresnelClearancePercent" : 31.994420519251136,
+          "obstructionHeightMeters" : -8.6201350164312487
+        },
+        {
+          "distanceFromAMeters" : 7500,
+          "fresnelClearancePercent" : 0.13860180113872314,
+          "obstructionHeightMeters" : -0.034523575082118896
+        },
+        {
+          "distanceFromAMeters" : 7750,
+          "fresnelClearancePercent" : -69.883537102690212,
+          "obstructionHeightMeters" : 16.786619300679718
+        },
+        {
+          "distanceFromAMeters" : 8000,
+          "fresnelClearancePercent" : -128.06696173016655,
+          "obstructionHeightMeters" : 29.467503946391048
+        },
+        {
+          "distanceFromAMeters" : 8250,
+          "fresnelClearancePercent" : -162.54124856959081,
+          "obstructionHeightMeters" : 35.526779681622969
+        },
+        {
+          "distanceFromAMeters" : 8500,
+          "fresnelClearancePercent" : -166.65278266083646,
+          "obstructionHeightMeters" : 34.230552948497717
+        },
+        {
+          "distanceFromAMeters" : 8750,
+          "fresnelClearancePercent" : -140.73187293720017,
+          "obstructionHeightMeters" : 26.773044088887332
+        },
+        {
+          "distanceFromAMeters" : 9000,
+          "fresnelClearancePercent" : -91.898878114884241,
+          "obstructionHeightMeters" : 15.859070034149426
+        },
+        {
+          "distanceFromAMeters" : 9250,
+          "fresnelClearancePercent" : -31.841111992847342,
+          "obstructionHeightMeters" : 4.8243185544384062
+        },
+        {
+          "distanceFromAMeters" : 9500,
+          "fresnelClearancePercent" : 27.304476963925389,
+          "obstructionHeightMeters" : -3.4231577965724682
+        }
+      ],
+      "peakDiffractionLoss" : 20.388551277139328,
+      "peakObstructionPerRegion" : [
+        {
+          "distanceFromAMeters" : 500,
+          "fresnelClearancePercent" : 49.731277416713617,
+          "obstructionHeightMeters" : -6.2348020893221872
+        },
+        {
+          "distanceFromAMeters" : 2500,
+          "fresnelClearancePercent" : -73.798767267737205,
+          "obstructionHeightMeters" : 18.382136897236393
+        },
+        {
+          "distanceFromAMeters" : 8500,
+          "fresnelClearancePercent" : -166.65278266083646,
+          "obstructionHeightMeters" : 34.230552948497717
+        }
+      ],
+      "pointAHeightMeters" : 12,
+      "pointBHeightMeters" : 7,
+      "refractionK" : 1.3300000000000001,
+      "samples" : [
+        {
+          "distanceFromAMeters" : 0,
+          "elevation" : 138,
+          "latitude" : 37,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 250,
+          "elevation" : 142.91418411818287,
+          "latitude" : 37.001249999999999,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 500,
+          "elevation" : 142.5765676298079,
+          "latitude" : 37.002499999999998,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 750,
+          "elevation" : 139.10672721881559,
+          "latitude" : 37.003749999999997,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 1000,
+          "elevation" : 135.42347345392508,
+          "latitude" : 37.005000000000003,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 1250,
+          "elevation" : 134.21523115968463,
+          "latitude" : 37.006250000000001,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 1500,
+          "elevation" : 136.99958966123558,
+          "latitude" : 37.0075,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 1750,
+          "elevation" : 143.57830778746748,
+          "latitude" : 37.008749999999999,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 2000,
+          "elevation" : 152.06592159590588,
+          "latitude" : 37.009999999999998,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 2250,
+          "elevation" : 159.48452609311744,
+          "latitude" : 37.011249999999997,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 2500,
+          "elevation" : 162.7340253999846,
+          "latitude" : 37.012500000000003,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 2750,
+          "elevation" : 159.62517331636678,
+          "latitude" : 37.013750000000002,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 3000,
+          "elevation" : 149.6413476104405,
+          "latitude" : 37.015000000000001,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 3250,
+          "elevation" : 134.18115199185158,
+          "latitude" : 37.016249999999999,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 3500,
+          "elevation" : 116.19996734338892,
+          "latitude" : 37.017499999999998,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 3750,
+          "elevation" : 99.361129045340405,
+          "latitude" : 37.018749999999997,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 4000,
+          "elevation" : 86.964599299405208,
+          "latitude" : 37.020000000000003,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 4250,
+          "elevation" : 80.992303054699534,
+          "latitude" : 37.021250000000002,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 4500,
+          "elevation" : 81.571785551737335,
+          "latitude" : 37.022500000000001,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 4750,
+          "elevation" : 87.025592098030032,
+          "latitude" : 37.02375,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 5000,
+          "elevation" : 94.485931539275711,
+          "latitude" : 37.024999999999999,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 5250,
+          "elevation" : 100.87314882688221,
+          "latitude" : 37.026249999999997,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 5500,
+          "elevation" : 103.92048438080752,
+          "latitude" : 37.027500000000003,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 5750,
+          "elevation" : 102.91381299377289,
+          "latitude" : 37.028750000000002,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 6000,
+          "elevation" : 98.907910738623301,
+          "latitude" : 37.030000000000001,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 6250,
+          "elevation" : 94.350370970344628,
+          "latitude" : 37.03125,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 6500,
+          "elevation" : 92.235981590126883,
+          "latitude" : 37.032499999999999,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 6750,
+          "elevation" : 95.066474877808574,
+          "latitude" : 37.033749999999998,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 7000,
+          "elevation" : 103.95409611563589,
+          "latitude" : 37.034999999999997,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 7250,
+          "elevation" : 118.16192673933119,
+          "latitude" : 37.036250000000003,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 7500,
+          "elevation" : 135.23394123639625,
+          "latitude" : 37.037500000000001,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 7750,
+          "elevation" : 151.67836090320779,
+          "latitude" : 37.03875,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 8000,
+          "elevation" : 163.98989833764622,
+          "latitude" : 37.039999999999999,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 8250,
+          "elevation" : 169.68720285928271,
+          "latitude" : 37.041249999999998,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 8500,
+          "elevation" : 168.0363809102395,
+          "latitude" : 37.042499999999997,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 8750,
+          "elevation" : 160.23165283238862,
+          "latitude" : 37.043750000000003,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 9000,
+          "elevation" : 148.97783555708762,
+          "latitude" : 37.045000000000002,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 9250,
+          "elevation" : 137.61061685449093,
+          "latitude" : 37.046250000000001,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 9500,
+          "elevation" : 129.0380492782719,
+          "latitude" : 37.047499999999999,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 9750,
+          "elevation" : 124.84297463518675,
+          "latitude" : 37.048749999999998,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 10000,
+          "elevation" : 124.83315261746031,
+          "latitude" : 37.049999999999997,
+          "longitude" : -122
+        }
+      ],
+      "totalPathLoss" : 131.98111523067558,
+      "worstClearancePercent" : -166.65278266083646,
+      "worstObstructionPoint" : {
+        "distanceFromAMeters" : 8500,
+        "fresnelClearancePercent" : -166.65278266083646,
+        "obstructionHeightMeters" : 34.230552948497717
+      }
+    },
+    {
+      "clearanceStatus" : "Blocked",
+      "distanceKm" : 5.5,
+      "distanceMeters" : 5500,
+      "freeSpacePathLoss" : 106.39981774342114,
+      "frequencyMHz" : 906,
+      "isSegment" : false,
+      "isValid" : true,
+      "label" : "offset-origin-full-path",
+      "obstructionPoints" : [
+        {
+          "distanceFromAMeters" : 3000,
+          "fresnelClearancePercent" : -237.46607745211361,
+          "obstructionHeightMeters" : 50.442559860646753
+        }
+      ],
+      "peakDiffractionLoss" : 23.378032462699515,
+      "peakObstructionPerRegion" : [
+        {
+          "distanceFromAMeters" : 3000,
+          "fresnelClearancePercent" : -237.46607745211361,
+          "obstructionHeightMeters" : 50.442559860646753
+        }
+      ],
+      "pointAHeightMeters" : 20,
+      "pointBHeightMeters" : 20,
+      "refractionK" : 1.3300000000000001,
+      "samples" : [
+        {
+          "distanceFromAMeters" : 500,
+          "elevation" : 10,
+          "latitude" : 37,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 3000,
+          "elevation" : 80,
+          "latitude" : 37.009999999999998,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 5500,
+          "elevation" : 10,
+          "latitude" : 37.020000000000003,
+          "longitude" : -122
+        }
+      ],
+      "totalPathLoss" : 129.77785020612066,
+      "worstClearancePercent" : -237.46607745211361,
+      "worstObstructionPoint" : {
+        "distanceFromAMeters" : 3000,
+        "fresnelClearancePercent" : -237.46607745211361,
+        "obstructionHeightMeters" : 50.442559860646753
+      }
+    },
+    {
+      "clearanceStatus" : "Blocked",
+      "distanceKm" : 5,
+      "distanceMeters" : 5000,
+      "freeSpacePathLoss" : 105.57196404025665,
+      "frequencyMHz" : 906,
+      "isSegment" : true,
+      "isValid" : true,
+      "label" : "offset-origin-segment",
+      "obstructionPoints" : [
+        {
+          "distanceFromAMeters" : 3000,
+          "fresnelClearancePercent" : -247.66255221078382,
+          "obstructionHeightMeters" : 50.368799883872299
+        }
+      ],
+      "peakDiffractionLoss" : 23.738275282496765,
+      "peakObstructionPerRegion" : [
+        {
+          "distanceFromAMeters" : 3000,
+          "fresnelClearancePercent" : -247.66255221078382,
+          "obstructionHeightMeters" : 50.368799883872299
+        }
+      ],
+      "pointAHeightMeters" : 20,
+      "pointBHeightMeters" : 20,
+      "refractionK" : 1.3300000000000001,
+      "samples" : [
+        {
+          "distanceFromAMeters" : 500,
+          "elevation" : 10,
+          "latitude" : 37,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 3000,
+          "elevation" : 80,
+          "latitude" : 37.009999999999998,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 5500,
+          "elevation" : 10,
+          "latitude" : 37.020000000000003,
+          "longitude" : -122
+        }
+      ],
+      "totalPathLoss" : 129.3102393227534,
+      "worstClearancePercent" : -247.66255221078382,
+      "worstObstructionPoint" : {
+        "distanceFromAMeters" : 3000,
+        "fresnelClearancePercent" : -247.66255221078382,
+        "obstructionHeightMeters" : 50.368799883872299
+      }
+    },
+    {
+      "clearanceStatus" : "Blocked",
+      "distanceKm" : 5,
+      "distanceMeters" : 5000,
+      "freeSpacePathLoss" : 105.57196404025665,
+      "frequencyMHz" : 906,
+      "isSegment" : true,
+      "isValid" : true,
+      "label" : "rolling-segment-ar",
+      "obstructionPoints" : [
+        {
+          "distanceFromAMeters" : 500,
+          "fresnelClearancePercent" : 34.7405983689846,
+          "obstructionHeightMeters" : -4.2392575659256408
+        },
+        {
+          "distanceFromAMeters" : 750,
+          "fresnelClearancePercent" : 42.192736590236748,
+          "obstructionHeightMeters" : -6.1280745713009139
+        },
+        {
+          "distanceFromAMeters" : 1000,
+          "fresnelClearancePercent" : 50.630675331073917,
+          "obstructionHeightMeters" : -8.2376809282517911
+        },
+        {
+          "distanceFromAMeters" : 1250,
+          "fresnelClearancePercent" : 44.737852816215586,
+          "obstructionHeightMeters" : -7.8796518122300654
+        },
+        {
+          "distanceFromAMeters" : 1500,
+          "fresnelClearancePercent" : 18.972310409393824,
+          "obstructionHeightMeters" : -3.5363978980944069
+        },
+        {
+          "distanceFromAMeters" : 1750,
+          "fresnelClearancePercent" : -23.678483041761346,
+          "obstructionHeightMeters" : 4.5938396430447881
+        },
+        {
+          "distanceFromAMeters" : 2000,
+          "fresnelClearancePercent" : -73.396731940083214,
+          "obstructionHeightMeters" : 14.625596868713018
+        },
+        {
+          "distanceFromAMeters" : 2250,
+          "fresnelClearancePercent" : -116.53135248156433,
+          "obstructionHeightMeters" : 23.580968785476927
+        },
+        {
+          "distanceFromAMeters" : 2500,
+          "fresnelClearancePercent" : -139.44495806579053,
+          "obstructionHeightMeters" : 28.359859514219039
+        },
+        {
+          "distanceFromAMeters" : 2750,
+          "fresnelClearancePercent" : -132.30569921329999,
+          "obstructionHeightMeters" : 26.773022854798711
+        },
+        {
+          "distanceFromAMeters" : 3000,
+          "fresnelClearancePercent" : -91.855518694970712,
+          "obstructionHeightMeters" : 18.303836575392495
+        },
+        {
+          "distanceFromAMeters" : 3250,
+          "fresnelClearancePercent" : -22.426297763316068,
+          "obstructionHeightMeters" : 4.3509043856461744
+        }
+      ],
+      "peakDiffractionLoss" : 18.929132368423446,
+      "peakObstructionPerRegion" : [
+        {
+          "distanceFromAMeters" : 2500,
+          "fresnelClearancePercent" : -139.44495806579053,
+          "obstructionHeightMeters" : 28.359859514219039
+        }
+      ],
+      "pointAHeightMeters" : 12,
+      "pointBHeightMeters" : 25,
+      "refractionK" : 1.3300000000000001,
+      "samples" : [
+        {
+          "distanceFromAMeters" : 0,
+          "elevation" : 138,
+          "latitude" : 37,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 250,
+          "elevation" : 142.91418411818287,
+          "latitude" : 37.001249999999999,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 500,
+          "elevation" : 142.5765676298079,
+          "latitude" : 37.002499999999998,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 750,
+          "elevation" : 139.10672721881559,
+          "latitude" : 37.003749999999997,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 1000,
+          "elevation" : 135.42347345392508,
+          "latitude" : 37.005000000000003,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 1250,
+          "elevation" : 134.21523115968463,
+          "latitude" : 37.006250000000001,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 1500,
+          "elevation" : 136.99958966123558,
+          "latitude" : 37.0075,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 1750,
+          "elevation" : 143.57830778746748,
+          "latitude" : 37.008749999999999,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 2000,
+          "elevation" : 152.06592159590588,
+          "latitude" : 37.009999999999998,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 2250,
+          "elevation" : 159.48452609311744,
+          "latitude" : 37.011249999999997,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 2500,
+          "elevation" : 162.7340253999846,
+          "latitude" : 37.012500000000003,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 2750,
+          "elevation" : 159.62517331636678,
+          "latitude" : 37.013750000000002,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 3000,
+          "elevation" : 149.6413476104405,
+          "latitude" : 37.015000000000001,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 3250,
+          "elevation" : 134.18115199185158,
+          "latitude" : 37.016249999999999,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 3500,
+          "elevation" : 116.19996734338892,
+          "latitude" : 37.017499999999998,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 3750,
+          "elevation" : 99.361129045340405,
+          "latitude" : 37.018749999999997,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 4000,
+          "elevation" : 86.964599299405208,
+          "latitude" : 37.020000000000003,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 4250,
+          "elevation" : 80.992303054699534,
+          "latitude" : 37.021250000000002,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 4500,
+          "elevation" : 81.571785551737335,
+          "latitude" : 37.022500000000001,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 4750,
+          "elevation" : 87.025592098030032,
+          "latitude" : 37.02375,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 5000,
+          "elevation" : 94.485931539275711,
+          "latitude" : 37.024999999999999,
+          "longitude" : -122
+        }
+      ],
+      "totalPathLoss" : 124.5010964086801,
+      "worstClearancePercent" : -139.44495806579053,
+      "worstObstructionPoint" : {
+        "distanceFromAMeters" : 2500,
+        "fresnelClearancePercent" : -139.44495806579053,
+        "obstructionHeightMeters" : 28.359859514219039
+      }
+    },
+    {
+      "clearanceStatus" : "Blocked",
+      "distanceKm" : 5,
+      "distanceMeters" : 5000,
+      "freeSpacePathLoss" : 105.57196404025665,
+      "frequencyMHz" : 906,
+      "isSegment" : true,
+      "isValid" : true,
+      "label" : "rolling-segment-rb",
+      "obstructionPoints" : [
+        {
+          "distanceFromAMeters" : 7250,
+          "fresnelClearancePercent" : 32.196232580593957,
+          "obstructionHeightMeters" : -6.515142400094021
+        },
+        {
+          "distanceFromAMeters" : 7500,
+          "fresnelClearancePercent" : -48.890544494497618,
+          "obstructionHeightMeters" : 9.9431990419005274
+        },
+        {
+          "distanceFromAMeters" : 7750,
+          "fresnelClearancePercent" : -127.33205485048549,
+          "obstructionHeightMeters" : 25.766569655964119
+        },
+        {
+          "distanceFromAMeters" : 8000,
+          "fresnelClearancePercent" : -187.93655387900924,
+          "obstructionHeightMeters" : 37.449682039977162
+        },
+        {
+          "distanceFromAMeters" : 8250,
+          "fresnelClearancePercent" : -219.11961746223767,
+          "obstructionHeightMeters" : 42.51118551351081
+        },
+        {
+          "distanceFromAMeters" : 8500,
+          "fresnelClearancePercent" : -215.75992532858783,
+          "obstructionHeightMeters" : 40.217186518687299
+        },
+        {
+          "distanceFromAMeters" : 8750,
+          "fresnelClearancePercent" : -180.3327713827417,
+          "obstructionHeightMeters" : 31.761905397378683
+        },
+        {
+          "distanceFromAMeters" : 9000,
+          "fresnelClearancePercent" : -122.00362801750997,
+          "obstructionHeightMeters" : 19.85015908094249
+        },
+        {
+          "distanceFromAMeters" : 9250,
+          "fresnelClearancePercent" : -53.825622518400117,
+          "obstructionHeightMeters" : 7.817635339533183
+        },
+        {
+          "distanceFromAMeters" : 9500,
+          "fresnelClearancePercent" : 11.699251243491474,
+          "obstructionHeightMeters" : -1.4276132731759219
+        }
+      ],
+      "peakDiffractionLoss" : 22.691581763255218,
+      "peakObstructionPerRegion" : [
+        {
+          "distanceFromAMeters" : 8250,
+          "fresnelClearancePercent" : -219.11961746223767,
+          "obstructionHeightMeters" : 42.51118551351081
+        }
+      ],
+      "pointAHeightMeters" : 25,
+      "pointBHeightMeters" : 7,
+      "refractionK" : 1.3300000000000001,
+      "samples" : [
+        {
+          "distanceFromAMeters" : 5000,
+          "elevation" : 94.485931539275711,
+          "latitude" : 37.024999999999999,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 5250,
+          "elevation" : 100.87314882688221,
+          "latitude" : 37.026249999999997,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 5500,
+          "elevation" : 103.92048438080752,
+          "latitude" : 37.027500000000003,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 5750,
+          "elevation" : 102.91381299377289,
+          "latitude" : 37.028750000000002,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 6000,
+          "elevation" : 98.907910738623301,
+          "latitude" : 37.030000000000001,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 6250,
+          "elevation" : 94.350370970344628,
+          "latitude" : 37.03125,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 6500,
+          "elevation" : 92.235981590126883,
+          "latitude" : 37.032499999999999,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 6750,
+          "elevation" : 95.066474877808574,
+          "latitude" : 37.033749999999998,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 7000,
+          "elevation" : 103.95409611563589,
+          "latitude" : 37.034999999999997,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 7250,
+          "elevation" : 118.16192673933119,
+          "latitude" : 37.036250000000003,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 7500,
+          "elevation" : 135.23394123639625,
+          "latitude" : 37.037500000000001,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 7750,
+          "elevation" : 151.67836090320779,
+          "latitude" : 37.03875,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 8000,
+          "elevation" : 163.98989833764622,
+          "latitude" : 37.039999999999999,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 8250,
+          "elevation" : 169.68720285928271,
+          "latitude" : 37.041249999999998,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 8500,
+          "elevation" : 168.0363809102395,
+          "latitude" : 37.042499999999997,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 8750,
+          "elevation" : 160.23165283238862,
+          "latitude" : 37.043750000000003,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 9000,
+          "elevation" : 148.97783555708762,
+          "latitude" : 37.045000000000002,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 9250,
+          "elevation" : 137.61061685449093,
+          "latitude" : 37.046250000000001,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 9500,
+          "elevation" : 129.0380492782719,
+          "latitude" : 37.047499999999999,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 9750,
+          "elevation" : 124.84297463518675,
+          "latitude" : 37.048749999999998,
+          "longitude" : -122
+        },
+        {
+          "distanceFromAMeters" : 10000,
+          "elevation" : 124.83315261746031,
+          "latitude" : 37.049999999999997,
+          "longitude" : -122
+        }
+      ],
+      "totalPathLoss" : 128.26354580351187,
+      "worstClearancePercent" : -219.11961746223767,
+      "worstObstructionPoint" : {
+        "distanceFromAMeters" : 8250,
+        "fresnelClearancePercent" : -219.11961746223767,
+        "obstructionHeightMeters" : 42.51118551351081
+      }
+    },
+    {
+      "clearanceStatus" : "Blocked",
+      "distanceKm" : 0,
+      "distanceMeters" : 0,
+      "freeSpacePathLoss" : 0,
+      "frequencyMHz" : 910,
+      "isSegment" : false,
+      "isValid" : false,
+      "label" : "empty-profile",
+      "obstructionPoints" : [
+
+      ],
+      "peakDiffractionLoss" : 0,
+      "peakObstructionPerRegion" : [
+
+      ],
+      "pointAHeightMeters" : 50,
+      "pointBHeightMeters" : 50,
+      "refractionK" : 1,
+      "samples" : [
+
+      ],
+      "totalPathLoss" : 0,
+      "worstClearancePercent" : 0,
+      "worstObstructionPoint" : null
+    },
+    {
+      "clearanceStatus" : "Blocked",
+      "distanceKm" : 0,
+      "distanceMeters" : 0,
+      "freeSpacePathLoss" : 0,
+      "frequencyMHz" : 906,
+      "isSegment" : false,
+      "isValid" : false,
+      "label" : "two-samples-only",
+      "obstructionPoints" : [
+
+      ],
+      "peakDiffractionLoss" : 0,
+      "peakObstructionPerRegion" : [
+
+      ],
+      "pointAHeightMeters" : 10,
+      "pointBHeightMeters" : 10,
+      "refractionK" : 1,
+      "samples" : [
+        {
+          "distanceFromAMeters" : 0,
+          "elevation" : 0,
+          "latitude" : 37.774900000000002,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 10000,
+          "elevation" : 0,
+          "latitude" : 37.7849,
+          "longitude" : -122.4194
+        }
+      ],
+      "totalPathLoss" : 0,
+      "worstClearancePercent" : 0,
+      "worstObstructionPoint" : null
+    },
+    {
+      "clearanceStatus" : "Blocked",
+      "distanceKm" : 0,
+      "distanceMeters" : 0,
+      "freeSpacePathLoss" : 0,
+      "frequencyMHz" : 910,
+      "isSegment" : true,
+      "isValid" : false,
+      "label" : "zero-length-segment",
+      "obstructionPoints" : [
+
+      ],
+      "peakDiffractionLoss" : 0,
+      "peakObstructionPerRegion" : [
+
+      ],
+      "pointAHeightMeters" : 50,
+      "pointBHeightMeters" : 50,
+      "refractionK" : 1,
+      "samples" : [
+        {
+          "distanceFromAMeters" : 0,
+          "elevation" : 0,
+          "latitude" : 37.774900000000002,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 0,
+          "elevation" : 0,
+          "latitude" : 37.779900000000005,
+          "longitude" : -122.4194
+        },
+        {
+          "distanceFromAMeters" : 0,
+          "elevation" : 0,
+          "latitude" : 37.7849,
+          "longitude" : -122.4194
+        }
+      ],
+      "totalPathLoss" : 0,
+      "worstClearancePercent" : 0,
+      "worstObstructionPoint" : null
+    }
+  ],
+  "relayAnalysis" : {
+    "overallStatus" : "Blocked",
+    "totalDistanceKm" : 10,
+    "totalDistanceMeters" : 10000
+  },
+  "scalars" : {
+    "diffractionLoss" : [
+      {
+        "distanceToAMeters" : 3000,
+        "distanceToBMeters" : 3000,
+        "frequencyMHz" : 910,
+        "obstructionHeightMeters" : -50,
+        "result" : 0
+      },
+      {
+        "distanceToAMeters" : 3000,
+        "distanceToBMeters" : 3000,
+        "frequencyMHz" : 910,
+        "obstructionHeightMeters" : -13,
+        "result" : 0
+      },
+      {
+        "distanceToAMeters" : 3000,
+        "distanceToBMeters" : 3000,
+        "frequencyMHz" : 910,
+        "obstructionHeightMeters" : -12,
+        "result" : 0.11262501417614423
+      },
+      {
+        "distanceToAMeters" : 3000,
+        "distanceToBMeters" : 3000,
+        "frequencyMHz" : 910,
+        "obstructionHeightMeters" : 0,
+        "result" : 6.0328522085636056
+      },
+      {
+        "distanceToAMeters" : 3000,
+        "distanceToBMeters" : 3000,
+        "frequencyMHz" : 910,
+        "obstructionHeightMeters" : 15.699999999999999,
+        "result" : 13.917991575070067
+      },
+      {
+        "distanceToAMeters" : 3000,
+        "distanceToBMeters" : 3000,
+        "frequencyMHz" : 910,
+        "obstructionHeightMeters" : 50,
+        "result" : 22.914373035416446
+      },
+      {
+        "distanceToAMeters" : 0,
+        "distanceToBMeters" : 3000,
+        "frequencyMHz" : 910,
+        "obstructionHeightMeters" : 10,
+        "result" : 0
+      },
+      {
+        "distanceToAMeters" : 3000,
+        "distanceToBMeters" : 3000,
+        "frequencyMHz" : 0,
+        "obstructionHeightMeters" : 10,
+        "result" : 0
+      }
+    ],
+    "earthBulge" : [
+      {
+        "distanceToAMeters" : 3000,
+        "distanceToBMeters" : 3000,
+        "refractionK" : 0.25,
+        "result" : 2.8253021503688589
+      },
+      {
+        "distanceToAMeters" : 3000,
+        "distanceToBMeters" : 3000,
+        "refractionK" : 1,
+        "result" : 0.70632553759221473
+      },
+      {
+        "distanceToAMeters" : 3000,
+        "distanceToBMeters" : 3000,
+        "refractionK" : 1.3300000000000001,
+        "result" : 0.53107183277610126
+      },
+      {
+        "distanceToAMeters" : 3000,
+        "distanceToBMeters" : 3000,
+        "refractionK" : 4,
+        "result" : 0.17658138439805368
+      },
+      {
+        "distanceToAMeters" : 2000,
+        "distanceToBMeters" : 4000,
+        "refractionK" : 1,
+        "result" : 0.62784492230419087
+      },
+      {
+        "distanceToAMeters" : 0,
+        "distanceToBMeters" : 100,
+        "refractionK" : 1,
+        "result" : 0
+      },
+      {
+        "distanceToAMeters" : 100,
+        "distanceToBMeters" : 0,
+        "refractionK" : 1,
+        "result" : 0
+      },
+      {
+        "distanceToAMeters" : 100,
+        "distanceToBMeters" : 100,
+        "refractionK" : 0,
+        "result" : 0
+      },
+      {
+        "distanceToAMeters" : 100,
+        "distanceToBMeters" : 100,
+        "refractionK" : -1,
+        "result" : 0
+      }
+    ],
+    "fresnelRadius" : [
+      {
+        "distanceToAMeters" : 3000,
+        "distanceToBMeters" : 3000,
+        "frequencyMHz" : 910,
+        "result" : 22.229786150741358
+      },
+      {
+        "distanceToAMeters" : 1500,
+        "distanceToBMeters" : 4500,
+        "frequencyMHz" : 910,
+        "result" : 19.251559527237507
+      },
+      {
+        "distanceToAMeters" : 2000,
+        "distanceToBMeters" : 4000,
+        "frequencyMHz" : 868,
+        "result" : 21.459512766417671
+      },
+      {
+        "distanceToAMeters" : 5000,
+        "distanceToBMeters" : 5000,
+        "frequencyMHz" : 433,
+        "result" : 41.604126444169552
+      },
+      {
+        "distanceToAMeters" : 100,
+        "distanceToBMeters" : 100,
+        "frequencyMHz" : 0,
+        "result" : 0
+      },
+      {
+        "distanceToAMeters" : 0,
+        "distanceToBMeters" : 100,
+        "frequencyMHz" : 910,
+        "result" : 0
+      },
+      {
+        "distanceToAMeters" : 100,
+        "distanceToBMeters" : 0,
+        "frequencyMHz" : 910,
+        "result" : 0
+      },
+      {
+        "distanceToAMeters" : 100,
+        "distanceToBMeters" : 100,
+        "frequencyMHz" : -100,
+        "result" : 0
+      },
+      {
+        "distanceToAMeters" : 500,
+        "distanceToBMeters" : 500,
+        "frequencyMHz" : 1.7976931348623157e+308,
+        "result" : 0
+      }
+    ],
+    "pathLoss" : [
+      {
+        "distanceMeters" : 1000,
+        "frequencyMHz" : 400,
+        "result" : 84.491199826559253
+      },
+      {
+        "distanceMeters" : 1000,
+        "frequencyMHz" : 900,
+        "result" : 91.534850188786507
+      },
+      {
+        "distanceMeters" : 2000,
+        "frequencyMHz" : 910,
+        "result" : 97.651427759701491
+      },
+      {
+        "distanceMeters" : 6000,
+        "frequencyMHz" : 910,
+        "result" : 107.19385285409474
+      },
+      {
+        "distanceMeters" : 1000,
+        "frequencyMHz" : 2400,
+        "result" : 100.05422483423212
+      },
+      {
+        "distanceMeters" : 0,
+        "frequencyMHz" : 910,
+        "result" : 0
+      },
+      {
+        "distanceMeters" : 1000,
+        "frequencyMHz" : 0,
+        "result" : 0
+      },
+      {
+        "distanceMeters" : -100,
+        "frequencyMHz" : 910,
+        "result" : 0
+      },
+      {
+        "distanceMeters" : 1000,
+        "frequencyMHz" : -910,
+        "result" : 0
+      },
+      {
+        "distanceMeters" : 1000,
+        "frequencyMHz" : "Inf",
+        "result" : 0
+      }
+    ],
+    "wavelength" : [
+      {
+        "frequencyMHz" : 400,
+        "result" : 0.74948114499999996
+      },
+      {
+        "frequencyMHz" : 433,
+        "result" : 0.69236133487297924
+      },
+      {
+        "frequencyMHz" : 868,
+        "result" : 0.34538301612903227
+      },
+      {
+        "frequencyMHz" : 906,
+        "result" : 0.33089675275938191
+      },
+      {
+        "frequencyMHz" : 910,
+        "result" : 0.32944226153846151
+      },
+      {
+        "frequencyMHz" : 915,
+        "result" : 0.32764203060109287
+      },
+      {
+        "frequencyMHz" : 2400,
+        "result" : 0.12491352416666666
+      },
+      {
+        "frequencyMHz" : 0,
+        "result" : 0
+      },
+      {
+        "frequencyMHz" : -100,
+        "result" : 0
+      },
+      {
+        "frequencyMHz" : "Inf",
+        "result" : 0
+      },
+      {
+        "frequencyMHz" : 1.7976931348623157e+308,
+        "result" : 0
+      },
+      {
+        "frequencyMHz" : 4.9406564584124654e-324,
+        "result" : 0
+      }
+    ]
+  },
+  "schemaVersion" : 1,
+  "sourceCommit" : "6a072090f"
+}

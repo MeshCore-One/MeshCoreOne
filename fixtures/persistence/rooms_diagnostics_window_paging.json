@@ -1,0 +1,768 @@
+{
+  "scenario" : "rooms_diagnostics_window_paging",
+  "steps" : [
+    {
+      "centeredWindow" : {
+        "hasMoreNewer" : true,
+        "hasMoreOlder" : true,
+        "messageIDs" : [
+          "10000000-0000-4000-8000-000001370000",
+          "10000000-0000-4000-8000-000001380000",
+          "10000000-0000-4000-8000-000001390000",
+          "10000000-0000-4000-8000-0000013A0000",
+          "10000000-0000-4000-8000-000001400000"
+        ],
+        "newestID" : "10000000-0000-4000-8000-000001400000",
+        "oldestID" : "10000000-0000-4000-8000-000001370000"
+      },
+      "dmWindowHasMore" : true,
+      "dmWindowMessageIDs" : [
+        "10000000-0000-4000-8000-000001390000",
+        "10000000-0000-4000-8000-0000013A0000",
+        "10000000-0000-4000-8000-000001400000",
+        "10000000-0000-4000-8000-0000013B0000",
+        "10000000-0000-4000-8000-0000013C0000",
+        "10000000-0000-4000-8000-0000013D0000"
+      ],
+      "name" : "rooms_diagnostics_window_populated",
+      "newerPage" : {
+        "hasMoreNewer" : false,
+        "hasMoreOlder" : true,
+        "messageIDs" : [
+          "10000000-0000-4000-8000-0000013B0000",
+          "10000000-0000-4000-8000-0000013C0000"
+        ],
+        "oldestID" : "10000000-0000-4000-8000-0000013C0000"
+      },
+      "olderPage" : {
+        "hasMoreNewer" : false,
+        "hasMoreOlder" : false,
+        "messageIDs" : [
+          "10000000-0000-4000-8000-000001360000"
+        ],
+        "oldestID" : "10000000-0000-4000-8000-000001360000"
+      },
+      "reactionCenteredIsNil" : true,
+      "snapshot" : {
+        "blockedSenders" : [
+
+        ],
+        "channels" : [
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000007",
+            "index" : 0,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "Ops",
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "secretHex" : "1e1f202122232425262728292a2b2c2d",
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "contacts" : [
+          {
+            "flags" : 0,
+            "hasAvatarData" : false,
+            "id" : "F0000000-0000-4000-8000-000000000001",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 1700000050,
+            "lastHeardTimestamp" : 0,
+            "name" : "Alice",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "81db000000000000000000000000000000000000000000000000000000000081",
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "debugLogs" : [
+          {
+            "category" : "Sync",
+            "id" : "10000000-0000-4000-8000-0000016D0000",
+            "levelRaw" : 1,
+            "messageGraphemeCount" : 5,
+            "messagePrefix" : "log-5",
+            "timestampEpoch" : 1700000245
+          },
+          {
+            "category" : "Overflow",
+            "id" : "10000000-0000-4000-8000-0000016E0000",
+            "levelRaw" : 3,
+            "messageGraphemeCount" : 4000,
+            "messagePrefix" : "👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀",
+            "timestampEpoch" : 1700000250
+          }
+        ],
+        "devices" : [
+          {
+            "connectionMethods" : [
+
+            ],
+            "id" : "10000000-0000-4000-8000-0000012C0000",
+            "isActive" : true,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "DiagRadio",
+            "publicKeyHex" : "80da000000000000000000000000000000000000000000000000000000000080",
+            "radioID" : "10000000-0000-4000-8000-0000012D0000"
+          }
+        ],
+        "discoveredNodes" : [
+
+        ],
+        "messages" : [
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000300,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000001360000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000300,
+            "statusRaw" : 3,
+            "text" : "DM window item 0 ridge",
+            "timestamp" : 1700000300
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000310,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000001370000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000310,
+            "statusRaw" : 3,
+            "text" : "DM window item 1 ridge",
+            "timestamp" : 1700000310
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000320,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000001380000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000320,
+            "statusRaw" : 3,
+            "text" : "DM window item 2 ridge",
+            "timestamp" : 1700000320
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000330,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000001390000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000330,
+            "statusRaw" : 3,
+            "text" : "DM window item 3 ridge",
+            "timestamp" : 1700000330
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000330,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-0000013A0000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000330,
+            "statusRaw" : 3,
+            "text" : "DM window item 4 ridge",
+            "timestamp" : 1700000330
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000335,
+            "deduplicationKey" : "",
+            "directionRaw" : 1,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000001400000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 0,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "reactionSenderName" : "DiagRadio",
+            "reactionTargetMessageID" : "10000000-0000-4000-8000-000001390000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000335,
+            "statusRaw" : 0,
+            "text" : "👍\n7gph9bcm",
+            "timestamp" : 1700000335
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000350,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-0000013B0000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000350,
+            "statusRaw" : 3,
+            "text" : "DM window item 5 ridge",
+            "timestamp" : 1700000350
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000360,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-0000013C0000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000360,
+            "statusRaw" : 3,
+            "text" : "DM window item 6 ridge",
+            "timestamp" : 1700000360
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000370,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-0000013D0000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000370,
+            "statusRaw" : 3,
+            "text" : "DM window item 7 ridge",
+            "timestamp" : 1700000370
+          }
+        ],
+        "pendingErases" : [
+
+        ],
+        "pendingSends" : [
+
+        ],
+        "reactions" : [
+
+        ],
+        "recentlyBlocked" : [
+
+        ],
+        "repeats" : [
+
+        ],
+        "roomMessages" : [
+          {
+            "authorKeyPrefixHex" : "81db0000",
+            "authorName" : "Alice",
+            "deduplicationKey" : "1700000200-81DB0000-9EFD891D",
+            "id" : "10000000-0000-4000-8000-0000014A0000",
+            "sessionID" : "F0000000-0000-4000-8000-000000000002",
+            "statusRawValue" : 3,
+            "text" : "Room alert 0 ridge",
+            "timestamp" : 1700000200
+          },
+          {
+            "authorKeyPrefixHex" : "81db0000",
+            "authorName" : "Alice",
+            "deduplicationKey" : "1700000210-81DB0000-C6D99257",
+            "id" : "10000000-0000-4000-8000-0000014B0000",
+            "sessionID" : "F0000000-0000-4000-8000-000000000002",
+            "statusRawValue" : 3,
+            "text" : "Room alert 1 ridge",
+            "timestamp" : 1700000210
+          },
+          {
+            "authorKeyPrefixHex" : "81db0000",
+            "authorName" : "Alice",
+            "deduplicationKey" : "1700000220-81DB0000-94A47673",
+            "id" : "10000000-0000-4000-8000-0000014C0000",
+            "sessionID" : "F0000000-0000-4000-8000-000000000002",
+            "statusRawValue" : 3,
+            "text" : "Room alert 2 ridge",
+            "timestamp" : 1700000220
+          },
+          {
+            "authorKeyPrefixHex" : "81db0000",
+            "authorName" : "Alice",
+            "deduplicationKey" : "1700000230-81DB0000-FE30D9FC",
+            "id" : "10000000-0000-4000-8000-0000014D0000",
+            "sessionID" : "F0000000-0000-4000-8000-000000000002",
+            "statusRawValue" : 3,
+            "text" : "Room alert 3 ridge",
+            "timestamp" : 1700000230
+          }
+        ],
+        "rxLogs" : [
+          {
+            "channelIndex" : 0,
+            "id" : "10000000-0000-4000-8000-000001620000",
+            "packetHash" : "ab99e2b79ecf8bc7",
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "receivedEpoch" : 1700000234,
+            "regionScope" : "PNW"
+          },
+          {
+            "channelIndex" : 0,
+            "id" : "10000000-0000-4000-8000-000001610000",
+            "packetHash" : "c9ab468ac503edbe",
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "receivedEpoch" : 1700000233
+          }
+        ],
+        "sessions" : [
+          {
+            "id" : "F0000000-0000-4000-8000-000000000002",
+            "isConnected" : false,
+            "isMuted" : false,
+            "isPinned" : false,
+            "lastSyncTimestamp" : 1700000230,
+            "name" : "OpsRoom",
+            "publicKeyHex" : "82d8000000000000000000000000000000000000000000000000000000000082",
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "unreadCount" : 4
+          }
+        ],
+        "snapshots" : [
+          {
+            "hasLocation" : false,
+            "id" : "F0000000-0000-4000-8000-000000000004",
+            "nodePublicKeyHex" : "80da000000000000000000000000000000000000000000000000000000000080",
+            "selfRadioID" : "10000000-0000-4000-8000-0000012D0000",
+            "telemetryCount" : 1,
+            "timestampEpoch" : 1800000000
+          },
+          {
+            "hasLocation" : true,
+            "id" : "F0000000-0000-4000-8000-000000000005",
+            "nodePublicKeyHex" : "80da000000000000000000000000000000000000000000000000000000000080",
+            "selfRadioID" : "10000000-0000-4000-8000-0000012D0000",
+            "telemetryCount" : 1,
+            "timestampEpoch" : 1800000000
+          },
+          {
+            "batteryMillivolts" : 3700,
+            "hasLocation" : false,
+            "id" : "F0000000-0000-4000-8000-000000000003",
+            "lastSNR" : 4.5,
+            "nodePublicKeyHex" : "81db000000000000000000000000000000000000000000000000000000000081",
+            "telemetryCount" : 1,
+            "timestampEpoch" : 1800000000
+          }
+        ],
+        "tracePaths" : [
+          {
+            "hashSize" : 1,
+            "id" : "F0000000-0000-4000-8000-000000000008",
+            "name" : "Summit",
+            "pathHex" : "1122",
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "roundTripsMs" : [
+              85,
+              0
+            ],
+            "runCount" : 2
+          }
+        ]
+      }
+    },
+    {
+      "name" : "after_delete_remote_node_session",
+      "snapshot" : {
+        "blockedSenders" : [
+
+        ],
+        "channels" : [
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000007",
+            "index" : 0,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "Ops",
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "secretHex" : "1e1f202122232425262728292a2b2c2d",
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "contacts" : [
+          {
+            "flags" : 0,
+            "hasAvatarData" : false,
+            "id" : "F0000000-0000-4000-8000-000000000001",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 1700000050,
+            "lastHeardTimestamp" : 0,
+            "name" : "Alice",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "81db000000000000000000000000000000000000000000000000000000000081",
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "debugLogs" : [
+          {
+            "category" : "Sync",
+            "id" : "10000000-0000-4000-8000-0000016D0000",
+            "levelRaw" : 1,
+            "messageGraphemeCount" : 5,
+            "messagePrefix" : "log-5",
+            "timestampEpoch" : 1700000245
+          },
+          {
+            "category" : "Overflow",
+            "id" : "10000000-0000-4000-8000-0000016E0000",
+            "levelRaw" : 3,
+            "messageGraphemeCount" : 4000,
+            "messagePrefix" : "👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀",
+            "timestampEpoch" : 1700000250
+          }
+        ],
+        "devices" : [
+          {
+            "connectionMethods" : [
+
+            ],
+            "id" : "10000000-0000-4000-8000-0000012C0000",
+            "isActive" : true,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "DiagRadio",
+            "publicKeyHex" : "80da000000000000000000000000000000000000000000000000000000000080",
+            "radioID" : "10000000-0000-4000-8000-0000012D0000"
+          }
+        ],
+        "discoveredNodes" : [
+
+        ],
+        "messages" : [
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000300,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000001360000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000300,
+            "statusRaw" : 3,
+            "text" : "DM window item 0 ridge",
+            "timestamp" : 1700000300
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000310,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000001370000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000310,
+            "statusRaw" : 3,
+            "text" : "DM window item 1 ridge",
+            "timestamp" : 1700000310
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000320,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000001380000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000320,
+            "statusRaw" : 3,
+            "text" : "DM window item 2 ridge",
+            "timestamp" : 1700000320
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000330,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000001390000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000330,
+            "statusRaw" : 3,
+            "text" : "DM window item 3 ridge",
+            "timestamp" : 1700000330
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000330,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-0000013A0000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000330,
+            "statusRaw" : 3,
+            "text" : "DM window item 4 ridge",
+            "timestamp" : 1700000330
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000335,
+            "deduplicationKey" : "",
+            "directionRaw" : 1,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-000001400000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 0,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "reactionSenderName" : "DiagRadio",
+            "reactionTargetMessageID" : "10000000-0000-4000-8000-000001390000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000335,
+            "statusRaw" : 0,
+            "text" : "👍\n7gph9bcm",
+            "timestamp" : 1700000335
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000350,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-0000013B0000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000350,
+            "statusRaw" : 3,
+            "text" : "DM window item 5 ridge",
+            "timestamp" : 1700000350
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000360,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-0000013C0000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000360,
+            "statusRaw" : 3,
+            "text" : "DM window item 6 ridge",
+            "timestamp" : 1700000360
+          },
+          {
+            "contactID" : "F0000000-0000-4000-8000-000000000001",
+            "createdEpoch" : 1700000370,
+            "deduplicationKey" : "",
+            "directionRaw" : 0,
+            "failureSeen" : false,
+            "heardRepeats" : 0,
+            "id" : "10000000-0000-4000-8000-0000013D0000",
+            "isRead" : true,
+            "mentionSeen" : false,
+            "pathLength" : 1,
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "retryAttempt" : 0,
+            "sendCount" : 1,
+            "sortEpoch" : 1700000370,
+            "statusRaw" : 3,
+            "text" : "DM window item 7 ridge",
+            "timestamp" : 1700000370
+          }
+        ],
+        "pendingErases" : [
+
+        ],
+        "pendingSends" : [
+
+        ],
+        "reactions" : [
+
+        ],
+        "recentlyBlocked" : [
+
+        ],
+        "repeats" : [
+
+        ],
+        "roomMessages" : [
+
+        ],
+        "rxLogs" : [
+          {
+            "channelIndex" : 0,
+            "id" : "10000000-0000-4000-8000-000001620000",
+            "packetHash" : "ab99e2b79ecf8bc7",
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "receivedEpoch" : 1700000234,
+            "regionScope" : "PNW"
+          },
+          {
+            "channelIndex" : 0,
+            "id" : "10000000-0000-4000-8000-000001610000",
+            "packetHash" : "c9ab468ac503edbe",
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "receivedEpoch" : 1700000233
+          }
+        ],
+        "sessions" : [
+
+        ],
+        "snapshots" : [
+          {
+            "hasLocation" : false,
+            "id" : "F0000000-0000-4000-8000-000000000004",
+            "nodePublicKeyHex" : "80da000000000000000000000000000000000000000000000000000000000080",
+            "selfRadioID" : "10000000-0000-4000-8000-0000012D0000",
+            "telemetryCount" : 1,
+            "timestampEpoch" : 1800000000
+          },
+          {
+            "hasLocation" : true,
+            "id" : "F0000000-0000-4000-8000-000000000005",
+            "nodePublicKeyHex" : "80da000000000000000000000000000000000000000000000000000000000080",
+            "selfRadioID" : "10000000-0000-4000-8000-0000012D0000",
+            "telemetryCount" : 1,
+            "timestampEpoch" : 1800000000
+          },
+          {
+            "batteryMillivolts" : 3700,
+            "hasLocation" : false,
+            "id" : "F0000000-0000-4000-8000-000000000003",
+            "lastSNR" : 4.5,
+            "nodePublicKeyHex" : "81db000000000000000000000000000000000000000000000000000000000081",
+            "telemetryCount" : 1,
+            "timestampEpoch" : 1800000000
+          }
+        ],
+        "tracePaths" : [
+          {
+            "hashSize" : 1,
+            "id" : "F0000000-0000-4000-8000-000000000008",
+            "name" : "Summit",
+            "pathHex" : "1122",
+            "radioID" : "10000000-0000-4000-8000-0000012D0000",
+            "roundTripsMs" : [
+              85,
+              0
+            ],
+            "runCount" : 2
+          }
+        ]
+      }
+    }
+  ]
+}

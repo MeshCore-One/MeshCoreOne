@@ -72,7 +72,7 @@ XCSIFT_WITH_HEARTBEAT = { \
 	}
 
 .DEFAULT_GOAL := help
-.PHONY: help generate test test-packages test-meshcore test-services test-app test-store mecp-sync
+.PHONY: help generate test test-packages test-meshcore test-services test-app test-store mecp-sync rust-check rust-ios rust-android rust-host-kotlin rust-ffi-test-swift rust-ffi-test-kotlin
 # Package suites run on the host. The app and StoreKit passes use separate simulator OSes.
 # .NOTPARALLEL keeps `make -j` from colliding on shared builds and simulators.
 .NOTPARALLEL:
@@ -139,3 +139,115 @@ test-store: generate ## Run every StoreKit/IAP SKTestSession suite on iOS 18.x
 
 # Optional branch-local targets (e.g. Android port parity/bridge helpers on multiplatform).
 -include multiplatform/Makefile
+
+CARGO_HOME_DIR := $(shell printf '%s' "$${CARGO_HOME:-$$HOME/.cargo}")
+WS_ROOT := $(CURDIR)
+ANDROID_NDK_HOME ?= $(HOME)/Library/Android/sdk/ndk/30.0.16248370
+NDK_LLVM_BIN := $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/darwin-x86_64/bin
+
+rust-check: ## Format, clippy, cargo-deny, cargo tree boundaries, and unit tests
+	cargo fmt --all -- --check
+	cargo clippy --workspace --all-targets -- -D warnings
+	cargo clippy -p mc1-store -p mc1-ffi --features apple-swiftdata-migration --all-targets -- -D warnings
+	@if grep -rn --include='*.rs' -E '(^|[^a-zA-Z0-9_])event!\s*\(' crates/ | grep -v '^crates/mc1-store/src/lib.rs:'; then \
+		echo "ERROR: direct tracing::event! outside mc1_log macro definition" >&2; exit 1; \
+	fi
+	cargo deny --offline check
+	@if cargo tree -p mc1-codecs -e no-dev,no-build,no-proc-macro | grep -qE '\b(rusqlite|tokio|mc1-store|mc1-app|mc1-ffi)\b'; then \
+		echo "ERROR: forbidden dependency in mc1-codecs" >&2; exit 1; \
+	fi
+	@if cargo tree -p mc1-app --depth 1 -e no-dev,no-build,no-proc-macro | grep -qE '\brusqlite\b'; then \
+		echo "ERROR: mc1-app must not depend on rusqlite directly (use mc1-store)" >&2; exit 1; \
+	fi
+	@if cargo tree -p mc1-ffi --depth 1 -e no-dev,no-build,no-proc-macro | grep -qE '\brusqlite\b'; then \
+		echo "ERROR: mc1-ffi must not depend on rusqlite directly (use mc1-store)" >&2; exit 1; \
+	fi
+	@if cargo tree -p mc1-ffi -e no-dev,no-build,no-proc-macro | grep -qE '\b(tokio|btleplug|bluer|serial2|mc1-cli)\b'; then \
+		echo "ERROR: forbidden dependency in mc1-ffi" >&2; exit 1; \
+	fi
+	@if grep -rnE '\{[^}]*:[^}]*\?\}|\bdbg!\s*\(|\.to_debug_string\s*\(' crates/mc1-ffi/src --exclude=logging.rs; then \
+		echo "ERROR: Debug-formatted payload/error leaked into mc1-ffi (use typed UniFFI enums/records)" >&2; exit 1; \
+	fi
+	cargo test --workspace
+	cargo test -p mc1-store -p mc1-ffi --features apple-swiftdata-migration
+
+rust-ios: ## Build Apple staticlibs, verify hidden sqlite3_* symbols, generate Swift bindings, and create XCFramework
+	IPHONEOS_DEPLOYMENT_TARGET=18.0 \
+	CFLAGS_aarch64_apple_ios="-fvisibility=hidden -ffile-prefix-map=$(CARGO_HOME_DIR)=/cargo -ffile-prefix-map=$(WS_ROOT)=/workspace" \
+	CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS="--remap-path-prefix $(WS_ROOT)=/workspace --remap-path-prefix $(CARGO_HOME_DIR)/registry/src=/cargo/registry/src" \
+	cargo rustc -p mc1-ffi --features apple-swiftdata-migration --release --lib --target aarch64-apple-ios --crate-type staticlib
+	IPHONEOS_DEPLOYMENT_TARGET=18.0 \
+	CFLAGS_aarch64_apple_ios_sim="-fvisibility=hidden -ffile-prefix-map=$(CARGO_HOME_DIR)=/cargo -ffile-prefix-map=$(WS_ROOT)=/workspace" \
+	CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUSTFLAGS="--remap-path-prefix $(WS_ROOT)=/workspace --remap-path-prefix $(CARGO_HOME_DIR)/registry/src=/cargo/registry/src" \
+	cargo rustc -p mc1-ffi --features apple-swiftdata-migration --release --lib --target aarch64-apple-ios-sim --crate-type staticlib
+	MACOSX_DEPLOYMENT_TARGET=15.0 \
+	CFLAGS_aarch64_apple_darwin="-fvisibility=hidden -ffile-prefix-map=$(CARGO_HOME_DIR)=/cargo -ffile-prefix-map=$(WS_ROOT)=/workspace" \
+	CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="--remap-path-prefix $(WS_ROOT)=/workspace --remap-path-prefix $(CARGO_HOME_DIR)/registry/src=/cargo/registry/src" \
+	cargo rustc -p mc1-ffi --features apple-swiftdata-migration --release --lib --target aarch64-apple-darwin --crate-type staticlib
+	@for triple in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin; do \
+		if nm -gUm "target/$$triple/release/libmc1_ffi.a" | grep -q ' external .*sqlite3_'; then \
+			echo "ERROR: public external sqlite3_* symbol leaked in $$triple" >&2; exit 1; \
+		fi; \
+	done
+	rm -rf target/ios/bindings target/ios/headers
+	mkdir -p target/ios/bindings target/ios/headers
+	cargo run -p mc1-ffi --features bindgen-cli --bin uniffi-bindgen -- generate --library target/aarch64-apple-darwin/release/libmc1_ffi.a --language swift --out-dir target/ios/bindings
+	cp target/ios/bindings/*.h target/ios/headers/
+	cat target/ios/bindings/*.modulemap > target/ios/headers/module.modulemap
+	rm -rf target/ios/MC1FFI.xcframework
+	xcodebuild -create-xcframework \
+		-library target/aarch64-apple-ios/release/libmc1_ffi.a -headers target/ios/headers \
+		-library target/aarch64-apple-ios-sim/release/libmc1_ffi.a -headers target/ios/headers \
+		-library target/aarch64-apple-darwin/release/libmc1_ffi.a -headers target/ios/headers \
+		-output target/ios/MC1FFI.xcframework
+	$(if $(POST_RUST_IOS),$(POST_RUST_IOS))
+
+rust-android: ## Build Android cdylibs, verify hidden sqlite3_* & 16KB ELF alignment, strip, and generate Kotlin bindings
+	ANDROID_NDK_HOME="$(ANDROID_NDK_HOME)" \
+	CFLAGS_aarch64_linux_android="-fvisibility=hidden -ffile-prefix-map=$(CARGO_HOME_DIR)=/cargo -ffile-prefix-map=$(WS_ROOT)=/workspace" \
+	CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,--exclude-libs,ALL -C link-arg=-Wl,-z,max-page-size=16384 --remap-path-prefix $(WS_ROOT)=/workspace --remap-path-prefix $(CARGO_HOME_DIR)/registry/src=/cargo/registry/src" \
+	cargo ndk -t arm64-v8a -- rustc -p mc1-ffi --release --lib --crate-type cdylib
+	ANDROID_NDK_HOME="$(ANDROID_NDK_HOME)" \
+	CFLAGS_x86_64_linux_android="-fvisibility=hidden -ffile-prefix-map=$(CARGO_HOME_DIR)=/cargo -ffile-prefix-map=$(WS_ROOT)=/workspace" \
+	CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,--exclude-libs,ALL -C link-arg=-Wl,-z,max-page-size=16384 --remap-path-prefix $(WS_ROOT)=/workspace --remap-path-prefix $(CARGO_HOME_DIR)/registry/src=/cargo/registry/src" \
+	cargo ndk -t x86_64 -- rustc -p mc1-ffi --release --lib --crate-type cdylib
+	mkdir -p target/android/unstripped/arm64-v8a target/android/unstripped/x86_64 target/android/jniLibs/arm64-v8a target/android/jniLibs/x86_64 target/android/kotlin
+	cp target/aarch64-linux-android/release/libmc1_ffi.so target/android/unstripped/arm64-v8a/libmc1_ffi.so
+	cp target/x86_64-linux-android/release/libmc1_ffi.so target/android/unstripped/x86_64/libmc1_ffi.so
+	"$(NDK_LLVM_BIN)/llvm-strip" -o target/android/jniLibs/arm64-v8a/libmc1_ffi.so target/android/unstripped/arm64-v8a/libmc1_ffi.so
+	"$(NDK_LLVM_BIN)/llvm-strip" -o target/android/jniLibs/x86_64/libmc1_ffi.so target/android/unstripped/x86_64/libmc1_ffi.so
+	@for abi in arm64-v8a x86_64; do \
+		so="target/android/jniLibs/$$abi/libmc1_ffi.so"; \
+		if "$(NDK_LLVM_BIN)/llvm-nm" -D --defined-only "$$so" | grep -q 'sqlite3_'; then \
+			echo "ERROR: sqlite3_* symbol leaked in $$abi .dynsym" >&2; exit 1; \
+		fi; \
+		if ! "$(NDK_LLVM_BIN)/llvm-readelf" -l "$$so" | grep -iE 'LOAD|Alignment' | grep -qE '0x4000|16384'; then \
+			echo "ERROR: $$abi .so is not 16 KB page aligned" >&2; exit 1; \
+		fi; \
+	done
+	cargo run -p mc1-ffi --features bindgen-cli --bin uniffi-bindgen -- generate --library target/android/unstripped/arm64-v8a/libmc1_ffi.so --language kotlin --out-dir target/android/kotlin
+	$(if $(POST_RUST_ANDROID),$(POST_RUST_ANDROID))
+
+rust-ffi-test-swift: rust-ios ## Run Swift 6 strict-concurrency FFI binding contract tests against MC1FFI.xcframework
+	mkdir -p crates/mc1-ffi/contract-tests/swift/GeneratedSources tmp/swift-cache/modules tmp/swift-cache/spm tmp/swift-cache/tmp
+	@for f in target/ios/bindings/*.swift; do \
+		base="$$(basename "$$f")"; \
+		cmp -s "$$f" "crates/mc1-ffi/contract-tests/swift/GeneratedSources/$$base" \
+			|| cp "$$f" "crates/mc1-ffi/contract-tests/swift/GeneratedSources/$$base"; \
+	done
+	CLANG_MODULE_CACHE_PATH="$(WS_ROOT)/tmp/swift-cache/modules" \
+	SWIFT_MODULE_CACHE_PATH="$(WS_ROOT)/tmp/swift-cache/modules" \
+	TMPDIR="$(WS_ROOT)/tmp/swift-cache/tmp" \
+	$(SWIFT) test --disable-sandbox --cache-path "$(WS_ROOT)/tmp/swift-cache/spm" --package-path crates/mc1-ffi/contract-tests/swift
+
+rust-host-kotlin: ## Build host libmc1_ffi cdylib and regenerate host and multiplatform Kotlin UniFFI bindings
+	cargo rustc -p mc1-ffi --release --lib --crate-type cdylib
+	mkdir -p target/host-kotlin target/android/kotlin
+	cargo run -p mc1-ffi --features bindgen-cli --bin uniffi-bindgen -- generate --library target/release/libmc1_ffi.dylib --language kotlin --out-dir target/host-kotlin
+	cp -R target/host-kotlin/. target/android/kotlin/
+	$(if $(POST_RUST_HOST),$(POST_RUST_HOST))
+
+rust-ffi-test-kotlin: rust-host-kotlin ## Run Kotlin/JVM JNA FFI binding contract tests against host libmc1_ffi
+	gradle -p crates/mc1-ffi/contract-tests/kotlin test
+
+-include .agents/mk/kit.mk

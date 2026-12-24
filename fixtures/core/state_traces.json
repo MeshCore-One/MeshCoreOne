@@ -1,0 +1,1780 @@
+{
+  "channelSyncTraces" : {
+    "batchSyncCases" : [
+      {
+        "configured" : [
+          {
+            "name" : "PublicRenamed",
+            "secretHex" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "slot" : 0
+          },
+          {
+            "name" : "NewOps",
+            "secretHex" : "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+            "slot" : 1
+          },
+          {
+            "name" : "#local",
+            "secretHex" : "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+            "slot" : 4
+          }
+        ],
+        "expectedDeletedSlots" : [
+          2,
+          5
+        ],
+        "expectedInsertedSlots" : [
+          4
+        ],
+        "expectedOccupantChangedSlots" : [
+          1,
+          2,
+          5
+        ],
+        "expectedReassignedSlots" : [
+          1
+        ],
+        "expectedUpdatedSameSecretSlots" : [
+          0
+        ],
+        "expectedVacatedSlots" : [
+          2,
+          5
+        ],
+        "expectedWipedMessageSlots" : [
+          1,
+          2,
+          5,
+          6
+        ],
+        "name" : "mixed_same_reassigned_first_sighting_unconfigured_prune_and_unobserved",
+        "prior" : [
+          {
+            "id" : "00000000-0000-4000-8000-0000000000C0",
+            "name" : "Public",
+            "pinned" : true,
+            "secretHex" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "slot" : 0
+          },
+          {
+            "id" : "00000000-0000-4000-8000-0000000000C1",
+            "name" : "OldOps",
+            "pinned" : true,
+            "secretHex" : "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+            "slot" : 1
+          },
+          {
+            "id" : "00000000-0000-4000-8000-0000000000C2",
+            "name" : "OldSec",
+            "pinned" : false,
+            "secretHex" : "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+            "slot" : 2
+          },
+          {
+            "id" : "00000000-0000-4000-8000-0000000000C3",
+            "name" : "Untouched",
+            "pinned" : true,
+            "secretHex" : "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+            "slot" : 3
+          },
+          {
+            "id" : "00000000-0000-4000-8000-0000000000C5",
+            "name" : "OverCap",
+            "pinned" : false,
+            "secretHex" : "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+            "slot" : 5
+          }
+        ],
+        "pruneBeyond" : 5,
+        "unconfigured" : [
+          2,
+          6
+        ]
+      },
+      {
+        "configured" : [
+
+        ],
+        "expectedDeletedSlots" : [
+          0
+        ],
+        "expectedInsertedSlots" : [
+
+        ],
+        "expectedOccupantChangedSlots" : [
+          0
+        ],
+        "expectedReassignedSlots" : [
+
+        ],
+        "expectedUpdatedSameSecretSlots" : [
+
+        ],
+        "expectedVacatedSlots" : [
+          0
+        ],
+        "expectedWipedMessageSlots" : [
+          0,
+          7
+        ],
+        "name" : "clear_configured_vs_never_persisted",
+        "prior" : [
+          {
+            "id" : "00000000-0000-4000-8000-0000000000C0",
+            "name" : "Public",
+            "pinned" : false,
+            "secretHex" : "00000000000000000000000000000000",
+            "slot" : 0
+          }
+        ],
+        "pruneBeyond" : null,
+        "unconfigured" : [
+          0,
+          7
+        ]
+      }
+    ],
+    "epochObservation" : {
+      "concurrentMutationsAfterRead" : [
+        1,
+        3
+      ],
+      "expectedEmptyNameWithSecretSlots" : [
+        2
+      ],
+      "expectedKeptConfiguredSlots" : [
+        0,
+        2
+      ],
+      "expectedKeptUnconfiguredSlots" : [
+        4
+      ],
+      "initialReads" : [
+        {
+          "epoch" : 0,
+          "kind" : "configured",
+          "name" : "Public",
+          "secretHex" : "8B3387E9C5CDEA6AC9E5EDBAA115CD72",
+          "slot" : 0
+        },
+        {
+          "epoch" : 0,
+          "kind" : "configured",
+          "name" : "#mesh",
+          "secretHex" : "11111111111111111111111111111111",
+          "slot" : 1
+        },
+        {
+          "epoch" : 0,
+          "kind" : "configured",
+          "name" : "",
+          "secretHex" : "22222222222222222222222222222222",
+          "slot" : 2
+        },
+        {
+          "epoch" : 0,
+          "kind" : "unconfigured",
+          "name" : null,
+          "secretHex" : null,
+          "slot" : 3
+        },
+        {
+          "epoch" : 0,
+          "kind" : "unconfigured",
+          "name" : null,
+          "secretHex" : null,
+          "slot" : 4
+        }
+      ]
+    }
+  },
+  "ghostIdentityTraces" : [
+    {
+      "currentId" : "00000000-0000-4000-8000-000000000099",
+      "devices" : [
+
+      ],
+      "expectedPublicKeyHex" : null,
+      "expectedRadioId" : null,
+      "mode" : "reconcile",
+      "name" : "reconcile_current_missing",
+      "newPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "outcome" : {
+        "status" : "noChange"
+      },
+      "pendingEraseRadios" : [
+
+      ],
+      "selfInfoPublicKeyHex" : null
+    },
+    {
+      "currentId" : "00000000-0000-4000-8000-000000000010",
+      "devices" : [
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : null,
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000001"
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000010",
+          "isActive" : true,
+          "publicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000A0"
+        },
+        {
+          "connectionMethods" : [
+
+          ],
+          "id" : "00000000-0000-4000-8000-000000000011",
+          "isActive" : false,
+          "publicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000B0"
+        }
+      ],
+      "expectedPublicKeyHex" : null,
+      "expectedRadioId" : null,
+      "mode" : "reconcile",
+      "name" : "reconcile_current_radio_erase_pending",
+      "newPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "outcome" : {
+        "status" : "noChange"
+      },
+      "pendingEraseRadios" : [
+        "00000000-0000-4000-8000-0000000000A0"
+      ],
+      "selfInfoPublicKeyHex" : null
+    },
+    {
+      "currentId" : "00000000-0000-4000-8000-000000000010",
+      "devices" : [
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : null,
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000001"
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000010",
+          "isActive" : true,
+          "publicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000A0"
+        },
+        {
+          "connectionMethods" : [
+
+          ],
+          "id" : "00000000-0000-4000-8000-000000000011",
+          "isActive" : true,
+          "publicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000B0"
+        }
+      ],
+      "expectedPublicKeyHex" : null,
+      "expectedRadioId" : null,
+      "mode" : "reconcile",
+      "name" : "reconcile_matched_row_is_active_ignored",
+      "newPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "outcome" : {
+        "status" : "noChange"
+      },
+      "pendingEraseRadios" : [
+
+      ],
+      "selfInfoPublicKeyHex" : null
+    },
+    {
+      "currentId" : "00000000-0000-4000-8000-000000000010",
+      "devices" : [
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : null,
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000001"
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000010",
+          "isActive" : true,
+          "publicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000A0"
+        },
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : null,
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000002"
+            },
+            {
+              "displayName" : null,
+              "host" : "1.2.3.4",
+              "kind" : "wifi",
+              "port" : 5000
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000011",
+          "isActive" : false,
+          "publicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000B0"
+        }
+      ],
+      "expectedPublicKeyHex" : null,
+      "expectedRadioId" : null,
+      "mode" : "reconcile",
+      "name" : "reconcile_matched_row_has_bluetooth_rejected",
+      "newPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "outcome" : {
+        "status" : "noChange"
+      },
+      "pendingEraseRadios" : [
+
+      ],
+      "selfInfoPublicKeyHex" : null
+    },
+    {
+      "currentId" : "00000000-0000-4000-8000-000000000010",
+      "devices" : [
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : null,
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000001"
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000010",
+          "isActive" : true,
+          "publicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000A0"
+        },
+        {
+          "connectionMethods" : [
+
+          ],
+          "id" : "00000000-0000-4000-8000-000000000011",
+          "isActive" : false,
+          "publicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000E0"
+        }
+      ],
+      "expectedPublicKeyHex" : null,
+      "expectedRadioId" : null,
+      "mode" : "reconcile",
+      "name" : "reconcile_ghost_target_erase_pending_errors",
+      "newPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "outcome" : {
+        "status" : "errorTargetRadioErasePending"
+      },
+      "pendingEraseRadios" : [
+        "00000000-0000-4000-8000-0000000000E0"
+      ],
+      "selfInfoPublicKeyHex" : null
+    },
+    {
+      "currentId" : "00000000-0000-4000-8000-000000000010",
+      "devices" : [
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : "MyRadio",
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000001"
+            },
+            {
+              "displayName" : "DupBle",
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000002"
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000010",
+          "isActive" : true,
+          "publicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000A0"
+        },
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : "Home",
+              "host" : "192.168.1.50",
+              "kind" : "wifi",
+              "port" : 5000
+            },
+            {
+              "displayName" : "Backup",
+              "host" : "10.0.0.2",
+              "kind" : "wifi",
+              "port" : 5000
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000011",
+          "isActive" : false,
+          "publicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000B0"
+        }
+      ],
+      "expectedPublicKeyHex" : null,
+      "expectedRadioId" : null,
+      "mode" : "reconcile",
+      "name" : "reconcile_adopts_ghost_wifi_and_abandons_departing_radio",
+      "newPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "outcome" : {
+        "adoption" : {
+          "abandonedRadioId" : "00000000-0000-4000-8000-0000000000A0",
+          "deletedGhostId" : "00000000-0000-4000-8000-000000000011",
+          "newPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "newRadioId" : "00000000-0000-4000-8000-0000000000B0",
+          "reassignSelfTelemetryFrom" : "00000000-0000-4000-8000-0000000000A0",
+          "updatedConnectionMethods" : [
+            {
+              "displayName" : "Home",
+              "host" : "192.168.1.50",
+              "kind" : "wifi",
+              "port" : 5000
+            },
+            {
+              "displayName" : "MyRadio",
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000001"
+            }
+          ]
+        },
+        "status" : "adopted"
+      },
+      "pendingEraseRadios" : [
+
+      ],
+      "selfInfoPublicKeyHex" : null
+    },
+    {
+      "currentId" : "00000000-0000-4000-8000-000000000010",
+      "devices" : [
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : null,
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000001"
+            },
+            {
+              "displayName" : null,
+              "host" : "10.0.0.1",
+              "kind" : "wifi",
+              "port" : 5000
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000010",
+          "isActive" : true,
+          "publicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000A0"
+        },
+        {
+          "connectionMethods" : [
+
+          ],
+          "id" : "00000000-0000-4000-8000-000000000012",
+          "isActive" : false,
+          "publicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000A0"
+        },
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : null,
+              "host" : "192.168.1.50",
+              "kind" : "wifi",
+              "port" : 5000
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000011",
+          "isActive" : false,
+          "publicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000B0"
+        }
+      ],
+      "expectedPublicKeyHex" : null,
+      "expectedRadioId" : null,
+      "mode" : "reconcile",
+      "name" : "reconcile_sibling_on_departing_radio_prevents_abandonment_and_keeps_existing_wifi",
+      "newPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "outcome" : {
+        "adoption" : {
+          "abandonedRadioId" : null,
+          "deletedGhostId" : "00000000-0000-4000-8000-000000000011",
+          "newPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "newRadioId" : "00000000-0000-4000-8000-0000000000B0",
+          "reassignSelfTelemetryFrom" : "00000000-0000-4000-8000-0000000000A0",
+          "updatedConnectionMethods" : [
+            {
+              "displayName" : null,
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000001"
+            },
+            {
+              "displayName" : null,
+              "host" : "10.0.0.1",
+              "kind" : "wifi",
+              "port" : 5000
+            }
+          ]
+        },
+        "status" : "adopted"
+      },
+      "pendingEraseRadios" : [
+
+      ],
+      "selfInfoPublicKeyHex" : null
+    },
+    {
+      "currentId" : "00000000-0000-4000-8000-000000000010",
+      "devices" : [
+        {
+          "connectionMethods" : [
+
+          ],
+          "id" : "00000000-0000-4000-8000-000000000010",
+          "isActive" : true,
+          "publicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000A0"
+        },
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : null,
+              "host" : "192.168.1.50",
+              "kind" : "wifi",
+              "port" : 5000
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000011",
+          "isActive" : false,
+          "publicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000B0"
+        }
+      ],
+      "expectedPublicKeyHex" : null,
+      "expectedRadioId" : null,
+      "mode" : "reconcile",
+      "name" : "reconcile_empty_current_methods_stays_empty",
+      "newPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "outcome" : {
+        "adoption" : {
+          "abandonedRadioId" : "00000000-0000-4000-8000-0000000000A0",
+          "deletedGhostId" : "00000000-0000-4000-8000-000000000011",
+          "newPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "newRadioId" : "00000000-0000-4000-8000-0000000000B0",
+          "reassignSelfTelemetryFrom" : "00000000-0000-4000-8000-0000000000A0",
+          "updatedConnectionMethods" : [
+
+          ]
+        },
+        "status" : "adopted"
+      },
+      "pendingEraseRadios" : [
+
+      ],
+      "selfInfoPublicKeyHex" : null
+    },
+    {
+      "currentId" : "00000000-0000-4000-8000-000000000010",
+      "devices" : [
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : null,
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000001"
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000010",
+          "isActive" : true,
+          "publicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000A0"
+        },
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : null,
+              "host" : "10.0.0.9",
+              "kind" : "wifi",
+              "port" : 5000
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000011",
+          "isActive" : false,
+          "publicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000A0"
+        }
+      ],
+      "expectedPublicKeyHex" : null,
+      "expectedRadioId" : null,
+      "mode" : "reconcile",
+      "name" : "reconcile_same_radio_id_ghost_no_reassign_or_abandon",
+      "newPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "outcome" : {
+        "adoption" : {
+          "abandonedRadioId" : null,
+          "deletedGhostId" : "00000000-0000-4000-8000-000000000011",
+          "newPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "newRadioId" : "00000000-0000-4000-8000-0000000000A0",
+          "reassignSelfTelemetryFrom" : null,
+          "updatedConnectionMethods" : [
+            {
+              "displayName" : null,
+              "host" : "10.0.0.9",
+              "kind" : "wifi",
+              "port" : 5000
+            },
+            {
+              "displayName" : null,
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000001"
+            }
+          ]
+        },
+        "status" : "adopted"
+      },
+      "pendingEraseRadios" : [
+
+      ],
+      "selfInfoPublicKeyHex" : null
+    },
+    {
+      "currentId" : "00000000-0000-4000-8000-000000000010",
+      "devices" : [
+        {
+          "connectionMethods" : [
+
+          ],
+          "id" : "00000000-0000-4000-8000-000000000010",
+          "isActive" : true,
+          "publicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000A0"
+        }
+      ],
+      "expectedPublicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "expectedRadioId" : "00000000-0000-4000-8000-0000000000A0",
+      "mode" : "import",
+      "name" : "import_guard_rejected_empty_methods_or_mismatch",
+      "newPublicKeyHex" : null,
+      "outcome" : {
+        "status" : "guardRejected"
+      },
+      "pendingEraseRadios" : [
+
+      ],
+      "selfInfoPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "currentId" : "00000000-0000-4000-8000-000000000010",
+      "devices" : [
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : null,
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000001"
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000010",
+          "isActive" : true,
+          "publicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000A0"
+        }
+      ],
+      "expectedPublicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "expectedRadioId" : "00000000-0000-4000-8000-0000000000B0",
+      "mode" : "import",
+      "name" : "import_guard_rejected_wrong_expected_radio",
+      "newPublicKeyHex" : null,
+      "outcome" : {
+        "status" : "guardRejected"
+      },
+      "pendingEraseRadios" : [
+
+      ],
+      "selfInfoPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "currentId" : "00000000-0000-4000-8000-000000000010",
+      "devices" : [
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : null,
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000001"
+            },
+            {
+              "displayName" : null,
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000002"
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000010",
+          "isActive" : true,
+          "publicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000A0"
+        }
+      ],
+      "expectedPublicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "expectedRadioId" : "00000000-0000-4000-8000-0000000000A0",
+      "mode" : "import",
+      "name" : "import_no_ghost_updates_in_place_preserving_methods",
+      "newPublicKeyHex" : null,
+      "outcome" : {
+        "status" : "updatedInPlace",
+        "updatedConnectionMethods" : [
+          {
+            "displayName" : null,
+            "kind" : "bluetooth",
+            "peripheralId" : "00000000-0000-4000-8000-000000000001"
+          },
+          {
+            "displayName" : null,
+            "kind" : "bluetooth",
+            "peripheralId" : "00000000-0000-4000-8000-000000000002"
+          }
+        ],
+        "updatedPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "pendingEraseRadios" : [
+
+      ],
+      "selfInfoPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "currentId" : "00000000-0000-4000-8000-000000000010",
+      "devices" : [
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : null,
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000001"
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000010",
+          "isActive" : true,
+          "publicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000A0"
+        },
+        {
+          "connectionMethods" : [
+            {
+              "displayName" : "AP",
+              "host" : "192.168.4.1",
+              "kind" : "wifi",
+              "port" : 5001
+            }
+          ],
+          "id" : "00000000-0000-4000-8000-000000000011",
+          "isActive" : false,
+          "publicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-0000000000B0"
+        }
+      ],
+      "expectedPublicKeyHex" : "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "expectedRadioId" : "00000000-0000-4000-8000-0000000000A0",
+      "mode" : "import",
+      "name" : "import_with_ghost_adoption",
+      "newPublicKeyHex" : null,
+      "outcome" : {
+        "adoption" : {
+          "abandonedRadioId" : "00000000-0000-4000-8000-0000000000A0",
+          "deletedGhostId" : "00000000-0000-4000-8000-000000000011",
+          "newPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "newRadioId" : "00000000-0000-4000-8000-0000000000B0",
+          "reassignSelfTelemetryFrom" : "00000000-0000-4000-8000-0000000000A0",
+          "updatedConnectionMethods" : [
+            {
+              "displayName" : "AP",
+              "host" : "192.168.4.1",
+              "kind" : "wifi",
+              "port" : 5001
+            },
+            {
+              "displayName" : null,
+              "kind" : "bluetooth",
+              "peripheralId" : "00000000-0000-4000-8000-000000000001"
+            }
+          ]
+        },
+        "status" : "updatedWithGhostAdoption"
+      },
+      "pendingEraseRadios" : [
+
+      ],
+      "selfInfoPublicKeyHex" : "02AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }
+  ],
+  "radioIdMappingTraces" : [
+    {
+      "backupDevices" : [
+
+      ],
+      "expectedDuplicateCount" : 0,
+      "expectedMapping" : [
+
+      ],
+      "expectedUnmatchedIndices" : [
+
+      ],
+      "localByPublicKey" : [
+
+      ],
+      "localRadioIds" : [
+
+      ],
+      "name" : "empty_inputs"
+    },
+    {
+      "backupDevices" : [
+        {
+          "publicKeyHex" : "A1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-000000000010"
+        },
+        {
+          "publicKeyHex" : "B2AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-000000000010"
+        }
+      ],
+      "expectedDuplicateCount" : 1,
+      "expectedMapping" : [
+        {
+          "from" : "00000000-0000-4000-8000-000000000010",
+          "to" : "00000000-0000-4000-8000-000000000099"
+        }
+      ],
+      "expectedUnmatchedIndices" : [
+
+      ],
+      "localByPublicKey" : [
+        {
+          "publicKeyHex" : "B2AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-000000000099"
+        }
+      ],
+      "localRadioIds" : [
+        "00000000-0000-4000-8000-000000000099"
+      ],
+      "name" : "unmatched_colliding_radio_id_yields_to_later_key_match"
+    },
+    {
+      "backupDevices" : [
+        {
+          "publicKeyHex" : "C1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-000000000021"
+        },
+        {
+          "publicKeyHex" : "C2AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-000000000022"
+        }
+      ],
+      "expectedDuplicateCount" : 0,
+      "expectedMapping" : [
+        {
+          "from" : "00000000-0000-4000-8000-000000000021",
+          "to" : "00000000-0000-4000-8000-000000000021"
+        },
+        {
+          "from" : "00000000-0000-4000-8000-000000000022",
+          "to" : "00000000-0000-4000-8000-000000000022"
+        }
+      ],
+      "expectedUnmatchedIndices" : [
+        1
+      ],
+      "localByPublicKey" : [
+
+      ],
+      "localRadioIds" : [
+        "00000000-0000-4000-8000-000000000021"
+      ],
+      "name" : "unmatched_with_existing_local_radio_id_not_added_to_unmatched"
+    },
+    {
+      "backupDevices" : [
+        {
+          "publicKeyHex" : "D1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-000000000031"
+        },
+        {
+          "publicKeyHex" : "D1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-000000000032"
+        },
+        {
+          "publicKeyHex" : "D1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-000000000031"
+        }
+      ],
+      "expectedDuplicateCount" : 2,
+      "expectedMapping" : [
+        {
+          "from" : "00000000-0000-4000-8000-000000000031",
+          "to" : "00000000-0000-4000-8000-000000000080"
+        },
+        {
+          "from" : "00000000-0000-4000-8000-000000000032",
+          "to" : "00000000-0000-4000-8000-000000000080"
+        }
+      ],
+      "expectedUnmatchedIndices" : [
+
+      ],
+      "localByPublicKey" : [
+        {
+          "publicKeyHex" : "D1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-000000000080"
+        }
+      ],
+      "localRadioIds" : [
+        "00000000-0000-4000-8000-000000000080"
+      ],
+      "name" : "pass1_duplicate_pubkey_distinct_and_same_radio_id"
+    },
+    {
+      "backupDevices" : [
+        {
+          "publicKeyHex" : "E1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-000000000041"
+        },
+        {
+          "publicKeyHex" : "E1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-000000000042"
+        },
+        {
+          "publicKeyHex" : "E2AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "radioId" : "00000000-0000-4000-8000-000000000041"
+        }
+      ],
+      "expectedDuplicateCount" : 2,
+      "expectedMapping" : [
+        {
+          "from" : "00000000-0000-4000-8000-000000000041",
+          "to" : "00000000-0000-4000-8000-000000000041"
+        },
+        {
+          "from" : "00000000-0000-4000-8000-000000000042",
+          "to" : "00000000-0000-4000-8000-000000000041"
+        }
+      ],
+      "expectedUnmatchedIndices" : [
+        0
+      ],
+      "localByPublicKey" : [
+
+      ],
+      "localRadioIds" : [
+
+      ],
+      "name" : "pass2_duplicate_pubkey_and_distinct_pubkey_radio_id_collision"
+    }
+  ],
+  "reconnectTraces" : {
+    "errorClassifications" : [
+      {
+        "code" : 5,
+        "description" : "Insufficient auth",
+        "domain" : "CBATTErrorDomain",
+        "isDefinitiveAuthFailure" : true,
+        "isEncryptionTimedOut" : false,
+        "mappedError" : {
+          "kind" : "authenticationFailed"
+        }
+      },
+      {
+        "code" : 8,
+        "description" : "Insufficient authz",
+        "domain" : "CBATTErrorDomain",
+        "isDefinitiveAuthFailure" : true,
+        "isEncryptionTimedOut" : false,
+        "mappedError" : {
+          "kind" : "authenticationFailed"
+        }
+      },
+      {
+        "code" : 12,
+        "description" : "Key size",
+        "domain" : "CBATTErrorDomain",
+        "isDefinitiveAuthFailure" : true,
+        "isEncryptionTimedOut" : false,
+        "mappedError" : {
+          "kind" : "authenticationFailed"
+        }
+      },
+      {
+        "code" : 15,
+        "description" : "Insufficient enc",
+        "domain" : "CBATTErrorDomain",
+        "isDefinitiveAuthFailure" : true,
+        "isEncryptionTimedOut" : false,
+        "mappedError" : {
+          "kind" : "authenticationFailed"
+        }
+      },
+      {
+        "code" : 1,
+        "description" : "Invalid handle",
+        "domain" : "CBATTErrorDomain",
+        "isDefinitiveAuthFailure" : false,
+        "isEncryptionTimedOut" : false,
+        "mappedError" : {
+          "kind" : "connectionFailed",
+          "message" : "Invalid handle"
+        }
+      },
+      {
+        "code" : 14,
+        "description" : "Peer removed pairing",
+        "domain" : "CBErrorDomain",
+        "isDefinitiveAuthFailure" : true,
+        "isEncryptionTimedOut" : false,
+        "mappedError" : {
+          "kind" : "authenticationFailed"
+        }
+      },
+      {
+        "code" : 15,
+        "description" : "Encryption timed out",
+        "domain" : "CBErrorDomain",
+        "isDefinitiveAuthFailure" : false,
+        "isEncryptionTimedOut" : true,
+        "mappedError" : {
+          "kind" : "connectionFailed",
+          "message" : "Encryption timed out"
+        }
+      },
+      {
+        "code" : 6,
+        "description" : "Connection timed out",
+        "domain" : "CBErrorDomain",
+        "isDefinitiveAuthFailure" : false,
+        "isEncryptionTimedOut" : false,
+        "mappedError" : {
+          "kind" : "connectionFailed",
+          "message" : "Connection timed out"
+        }
+      },
+      {
+        "code" : 42,
+        "description" : "Radio busy",
+        "domain" : "CustomDomain",
+        "isDefinitiveAuthFailure" : false,
+        "isEncryptionTimedOut" : false,
+        "mappedError" : {
+          "kind" : "connectionFailed",
+          "message" : "Radio busy"
+        }
+      },
+      {
+        "code" : null,
+        "description" : null,
+        "domain" : null,
+        "isDefinitiveAuthFailure" : false,
+        "isEncryptionTimedOut" : false,
+        "mappedError" : {
+          "kind" : "connectionFailed",
+          "message" : "Unknown error"
+        }
+      }
+    ],
+    "scenarios" : [
+      {
+        "finalDiscoveryExtensions" : 0,
+        "finalEncryptionTimeouts" : 0,
+        "finalFailures" : 0,
+        "name" : "two_of_five_enc_timeouts_active_teardown",
+        "steps" : [
+          {
+            "appActive" : true,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700000000000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 1,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 6,
+            "description" : "Transient",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700000001000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 2,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700000002000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 3,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 6,
+            "description" : "Transient",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700000003000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 4,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 6,
+            "description" : "Final fail",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700000004000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "error" : {
+                "kind" : "connectionFailed",
+                "message" : "Final fail"
+              },
+              "kind" : "tearDown",
+              "reason" : {
+                "kind" : "retryBudgetExhausted"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "finalDiscoveryExtensions" : 0,
+        "finalEncryptionTimeouts" : 0,
+        "finalFailures" : 0,
+        "name" : "three_of_five_majority_grace_and_background_matrix",
+        "steps" : [
+          {
+            "atMillis" : 1700000000000,
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "op" : "recordBondVerification"
+          },
+          {
+            "appActive" : false,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700018000000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 1,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : false,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700018000000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 2,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : false,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700018000000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 3,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : false,
+            "code" : 6,
+            "description" : "Other",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700018000000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 4,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : false,
+            "code" : 6,
+            "description" : "Other",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700018000000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "kind" : "continueEpisodeAfterBudget",
+              "reason" : {
+                "kind" : "fringeEncryptionGraced",
+                "verifiedAgeMillis" : 18000000
+              }
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700021600000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 1,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700021600000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 2,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700021600000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 3,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 6,
+            "description" : "Other",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700021600000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 4,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 6,
+            "description" : "Other",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700021600000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "error" : {
+                "kind" : "authenticationFailed"
+              },
+              "kind" : "tearDown",
+              "reason" : {
+                "kind" : "bondSuspect",
+                "verifiedAgeMillis" : 21600000
+              }
+            }
+          },
+          {
+            "appActive" : false,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700021600000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 1,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : false,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700021600000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 2,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : false,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700021600000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 3,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : false,
+            "code" : 6,
+            "description" : "Other",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700021600000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 4,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : false,
+            "code" : 6,
+            "description" : "Other",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700021600000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "kind" : "continueEpisodeAfterBudget",
+              "reason" : {
+                "kind" : "backgroundHold"
+              }
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1699999995000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 1,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1699999995000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 2,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1699999995000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 3,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 6,
+            "description" : "Other",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1699999995000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 4,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 6,
+            "description" : "Other",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1699999995000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "kind" : "continueEpisodeAfterBudget",
+              "reason" : {
+                "kind" : "fringeEncryptionGraced",
+                "verifiedAgeMillis" : -5000
+              }
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000002",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700000000000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 1,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000002",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700000000000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 2,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000002",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700000000000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 3,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 6,
+            "description" : "Other",
+            "deviceId" : "00000000-0000-4000-8000-000000000002",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700000000000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 4,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 6,
+            "description" : "Other",
+            "deviceId" : "00000000-0000-4000-8000-000000000002",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700000000000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "error" : {
+                "kind" : "authenticationFailed"
+              },
+              "kind" : "tearDown",
+              "reason" : {
+                "kind" : "bondSuspect",
+                "verifiedAgeMillis" : null
+              }
+            }
+          }
+        ]
+      },
+      {
+        "finalDiscoveryExtensions" : 0,
+        "finalEncryptionTimeouts" : 0,
+        "finalFailures" : 1,
+        "name" : "definitive_auth_and_bookkeeping_resets",
+        "steps" : [
+          {
+            "appActive" : true,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700000000000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 1,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 15,
+            "description" : "Enc timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700000001000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 2,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 5,
+            "description" : "Auth fail",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBATTErrorDomain",
+            "nowMillis" : 1700000002000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "error" : {
+                "kind" : "authenticationFailed"
+              },
+              "kind" : "tearDown",
+              "reason" : {
+                "kind" : "definitiveBondFailure"
+              }
+            }
+          },
+          {
+            "appActive" : true,
+            "code" : 6,
+            "description" : "Timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700000003000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 1,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "op" : "linkReestablished"
+          },
+          {
+            "appActive" : true,
+            "code" : 6,
+            "description" : "Timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700000004000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 1,
+              "kind" : "retryPendingConnect"
+            }
+          },
+          {
+            "op" : "episodeBegan"
+          },
+          {
+            "appActive" : true,
+            "code" : 6,
+            "description" : "Timeout",
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "domain" : "CBErrorDomain",
+            "nowMillis" : 1700000005000,
+            "op" : "resolveConnectFailure",
+            "result" : {
+              "budget" : 5,
+              "failureCount" : 1,
+              "kind" : "retryPendingConnect"
+            }
+          }
+        ]
+      },
+      {
+        "finalDiscoveryExtensions" : 0,
+        "finalEncryptionTimeouts" : 0,
+        "finalFailures" : 0,
+        "name" : "bond_refresh_persistence_and_clear",
+        "steps" : [
+          {
+            "atMillis" : 1700000000000,
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "op" : "refreshBondVerification",
+            "outcome" : "noExistingVerification",
+            "persistIntervalMillis" : 60000
+          },
+          {
+            "atMillis" : 1700000000000,
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "op" : "recordBondVerification"
+          },
+          {
+            "atMillis" : 1700000059000,
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "op" : "refreshBondVerification",
+            "outcome" : "refreshedInMemory",
+            "persistIntervalMillis" : 60000,
+            "verifiedAtMillis" : 1700000059000
+          },
+          {
+            "atMillis" : 1700000060000,
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "op" : "refreshBondVerification",
+            "outcome" : "refreshedAndPersistDue",
+            "persistIntervalMillis" : 60000
+          },
+          {
+            "atMillis" : 1700000010000,
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "op" : "refreshBondVerification",
+            "outcome" : "refreshedAndPersistDue",
+            "persistIntervalMillis" : 60000
+          },
+          {
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "op" : "clearBondVerification"
+          },
+          {
+            "atMillis" : 1700000070000,
+            "deviceId" : "00000000-0000-4000-8000-000000000001",
+            "op" : "refreshBondVerification",
+            "outcome" : "noExistingVerification",
+            "persistIntervalMillis" : 60000
+          }
+        ]
+      },
+      {
+        "finalDiscoveryExtensions" : 1,
+        "finalEncryptionTimeouts" : 0,
+        "finalFailures" : 0,
+        "name" : "discovery_and_auto_reconnect_stalls",
+        "steps" : [
+          {
+            "op" : "resolveServiceDiscoveryStall",
+            "peripheralConnected" : false,
+            "result" : {
+              "error" : {
+                "kind" : "connectionTimeout"
+              },
+              "kind" : "tearDown"
+            }
+          },
+          {
+            "op" : "resolveAutoReconnectStall",
+            "peripheralConnected" : false,
+            "result" : {
+              "kind" : "waitForPendingConnect"
+            }
+          },
+          {
+            "op" : "resolveServiceDiscoveryStall",
+            "peripheralConnected" : true,
+            "result" : {
+              "budget" : 2,
+              "extensionCount" : 1,
+              "kind" : "extendDiscoveryWindow"
+            }
+          },
+          {
+            "op" : "resolveAutoReconnectStall",
+            "peripheralConnected" : true,
+            "result" : {
+              "budget" : 2,
+              "extensionCount" : 2,
+              "kind" : "extendDiscoveryWindow"
+            }
+          },
+          {
+            "op" : "resolveAutoReconnectStall",
+            "peripheralConnected" : true,
+            "result" : {
+              "error" : {
+                "kind" : "authenticationFailed"
+              },
+              "kind" : "tearDown"
+            }
+          },
+          {
+            "op" : "resolveServiceDiscoveryStall",
+            "peripheralConnected" : true,
+            "result" : {
+              "error" : {
+                "kind" : "authenticationFailed"
+              },
+              "kind" : "tearDown"
+            }
+          },
+          {
+            "op" : "generationAdvanced"
+          },
+          {
+            "op" : "resolveServiceDiscoveryStall",
+            "peripheralConnected" : true,
+            "result" : {
+              "budget" : 2,
+              "extensionCount" : 1,
+              "kind" : "extendDiscoveryWindow"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "schemaVersion" : 1,
+  "sourceCommit" : "07c308580"
+}

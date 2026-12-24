@@ -1,0 +1,320 @@
+pub use crate::db::ro_pool::{CheckpointReport, WalCheckpointMode, checkpoint_wal};
+use crate::db::{
+    OpenStoreGuard, StoragePaths, acquire_open_store_guard_with_vfs,
+    ro_pool::{DrainGuard, RoPool, RoPoolInner, RoSlotGuard},
+    schema::migrate_schema,
+    sweep_orphan_staging_files,
+};
+use crate::error::StorageError;
+use crate::store::discovered_nodes::PendingInboundHops;
+use rusqlite::{
+    Connection, OpenFlags, Params, Transaction, TransactionBehavior, functions::FunctionFlags,
+};
+use std::path::Path;
+use std::sync::{
+    Arc, Condvar, Mutex, Weak,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+use std::time::{Duration, Instant};
+
+pub const RO_POOL_SLOTS: usize = 4;
+pub const BUSY_TIMEOUT_MS: u64 = 5_000;
+
+pub(crate) struct WriterState {
+    pub(crate) conn: Connection,
+    pub(crate) pending_inbound_hops: PendingInboundHops,
+}
+
+pub struct SqliteStore {
+    paths: StoragePaths,
+    vfs_name: Option<String>,
+    pub(crate) writer: Mutex<WriterState>,
+    ro_pool: Arc<RoPool>,
+    next_token_id: AtomicU64,
+    cancel_tokens: Mutex<Vec<(u64, Weak<AtomicBool>)>>,
+    // Dropped last so writer and ro_pool finish closing SQLite/WAL handles before releasing the path guard.
+    _open_guard: OpenStoreGuard,
+}
+
+pub struct CancelTokenGuard<'a> {
+    store: &'a SqliteStore,
+    token_id: u64,
+}
+
+impl Drop for CancelTokenGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut tokens) = self.store.cancel_tokens.lock() {
+            tokens.retain(|(id, weak)| *id != self.token_id && weak.strong_count() > 0);
+        }
+    }
+}
+
+fn open_connection(
+    path: &Path,
+    flags: OpenFlags,
+    vfs_name: Option<&str>,
+) -> Result<Connection, StorageError> {
+    let conn = match vfs_name {
+        Some(vfs) => Connection::open_with_flags_and_vfs(path, flags, vfs)?,
+        None => Connection::open_with_flags(path, flags)?,
+    };
+    conn.create_scalar_function(
+        "unicode_lower",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let val: Option<String> = ctx.get(0)?;
+            Ok(val.map(|s| s.to_lowercase()))
+        },
+    )?;
+    Ok(conn)
+}
+
+impl SqliteStore {
+    pub fn open(paths: StoragePaths) -> Result<Self, StorageError> {
+        Self::open_with_vfs(paths, None)
+    }
+
+    pub fn open_with_vfs(
+        paths: StoragePaths,
+        vfs_name: Option<&str>,
+    ) -> Result<Self, StorageError> {
+        let _open_guard = acquire_open_store_guard_with_vfs(&paths, vfs_name)?;
+        if vfs_name.is_none() {
+            sweep_orphan_staging_files(&paths)?;
+        }
+
+        let writer_flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mut writer = open_connection(&paths.db_path(), writer_flags, vfs_name)?;
+        writer.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
+        writer.execute_batch(
+            "PRAGMA journal_mode = WAL;\nPRAGMA synchronous = NORMAL;\nPRAGMA foreign_keys = ON;",
+        )?;
+        migrate_schema(&mut writer)?;
+
+        // RO connections open only after writer WAL initialization and migration succeed.
+        let ro_flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mut ro_conns = Vec::with_capacity(RO_POOL_SLOTS);
+        for _ in 0..RO_POOL_SLOTS {
+            let ro = open_connection(&paths.db_path(), ro_flags, vfs_name)?;
+            ro.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
+            ro.execute_batch("PRAGMA query_only = ON;\nPRAGMA foreign_keys = ON;")?;
+            ro_conns.push(ro);
+        }
+
+        Ok(Self {
+            paths,
+            vfs_name: vfs_name.map(ToOwned::to_owned),
+            writer: Mutex::new(WriterState {
+                conn: writer,
+                pending_inbound_hops: PendingInboundHops::default(),
+            }),
+            ro_pool: Arc::new(RoPool {
+                state: Mutex::new(RoPoolInner {
+                    available: ro_conns,
+                    checked_out: 0,
+                    draining: false,
+                }),
+                slot_cv: Condvar::new(),
+                idle_cv: Condvar::new(),
+            }),
+            next_token_id: AtomicU64::new(1),
+            cancel_tokens: Mutex::new(Vec::new()),
+            _open_guard,
+        })
+    }
+
+    pub fn paths(&self) -> &StoragePaths {
+        &self.paths
+    }
+
+    pub fn vfs_name(&self) -> Option<&str> {
+        self.vfs_name.as_deref()
+    }
+
+    pub fn register_cancel_token(
+        &self,
+        token: &Arc<AtomicBool>,
+    ) -> Result<CancelTokenGuard<'_>, StorageError> {
+        let token_id = self.next_token_id.fetch_add(1, Ordering::Relaxed);
+        let mut tokens = self
+            .cancel_tokens
+            .lock()
+            .map_err(|_| StorageError::PoisonedLock)?;
+        tokens.retain(|(_, weak)| weak.strong_count() > 0);
+        tokens.push((token_id, Arc::downgrade(token)));
+        Ok(CancelTokenGuard {
+            store: self,
+            token_id,
+        })
+    }
+
+    pub fn try_with_write<T, E, F>(&self, f: F) -> Result<T, E>
+    where
+        E: From<StorageError>,
+        F: FnOnce(&mut Connection) -> Result<T, E>,
+    {
+        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let result = f(&mut writer.conn);
+        if !writer.conn.is_autocommit() {
+            let _ = writer.conn.execute_batch("ROLLBACK;");
+        }
+        result
+    }
+
+    pub fn with_write<T, F>(&self, f: F) -> Result<T, StorageError>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, StorageError>,
+    {
+        self.try_with_write(f)
+    }
+
+    pub fn with_write_tx<T, F>(&self, f: F) -> Result<T, StorageError>
+    where
+        F: FnOnce(&Transaction<'_>) -> Result<T, StorageError>,
+    {
+        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let tx = writer
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = f(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    pub(crate) fn exec_write(&self, sql: &str, params: impl Params) -> Result<usize, StorageError> {
+        self.with_write_tx(|tx| Ok(tx.execute(sql, params)?))
+    }
+
+    pub(crate) fn exec_write_checked(
+        &self,
+        sql: &str,
+        params: impl Params,
+        missing: StorageError,
+    ) -> Result<(), StorageError> {
+        self.with_write_tx(|tx| {
+            if tx.execute(sql, params)? == 0 {
+                return Err(missing);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn with_read<T, F>(&self, f: F) -> Result<T, StorageError>
+    where
+        F: FnOnce(&Connection) -> Result<T, StorageError>,
+    {
+        let mut slot = self.checkout_ro()?;
+        let conn = slot.conn.as_mut().ok_or(StorageError::PoisonedLock)?;
+        f(conn)
+    }
+
+    pub fn try_with_read_tx<T, E, F>(&self, f: F) -> Result<T, E>
+    where
+        E: From<StorageError>,
+        F: FnOnce(&Transaction<'_>) -> Result<T, E>,
+    {
+        let mut slot = self.checkout_ro()?;
+        let conn = slot.conn.as_mut().ok_or(StorageError::PoisonedLock)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(StorageError::from)?;
+        f(&tx)
+    }
+
+    pub fn with_read_tx<T, F>(&self, f: F) -> Result<T, StorageError>
+    where
+        F: FnOnce(&Transaction<'_>) -> Result<T, StorageError>,
+    {
+        self.try_with_read_tx(f)
+    }
+
+    pub fn prepare_for_background(
+        &self,
+        timeout: Duration,
+    ) -> Result<CheckpointReport, StorageError> {
+        self.signal_cancel_tokens()?;
+
+        let _drain_guard = {
+            let mut inner = self
+                .ro_pool
+                .state
+                .lock()
+                .map_err(|_| StorageError::PoisonedLock)?;
+            inner.draining = true;
+            let deadline = Instant::now() + timeout;
+            while inner.checked_out > 0 {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    let active_readers = inner.checked_out;
+                    inner.draining = false;
+                    self.ro_pool.slot_cv.notify_all();
+                    return Err(StorageError::BackgroundDrainTimeout { active_readers });
+                }
+                let (next_inner, wait_result) = self
+                    .ro_pool
+                    .idle_cv
+                    .wait_timeout(inner, remaining)
+                    .map_err(|_| StorageError::PoisonedLock)?;
+                inner = next_inner;
+                if wait_result.timed_out() && inner.checked_out > 0 {
+                    let active_readers = inner.checked_out;
+                    inner.draining = false;
+                    self.ro_pool.slot_cv.notify_all();
+                    return Err(StorageError::BackgroundDrainTimeout { active_readers });
+                }
+            }
+            DrainGuard {
+                pool: &self.ro_pool,
+            }
+        };
+
+        let writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        if !writer.conn.is_autocommit() {
+            return Err(StorageError::ActiveWriteTransaction);
+        }
+        checkpoint_wal(&writer.conn, WalCheckpointMode::Passive)
+    }
+
+    fn checkout_ro(&self) -> Result<RoSlotGuard<'_>, StorageError> {
+        let mut inner = self
+            .ro_pool
+            .state
+            .lock()
+            .map_err(|_| StorageError::PoisonedLock)?;
+        loop {
+            if !inner.draining
+                && let Some(conn) = inner.available.pop()
+            {
+                inner.checked_out += 1;
+                return Ok(RoSlotGuard {
+                    pool: &self.ro_pool,
+                    conn: Some(conn),
+                });
+            }
+            inner = self
+                .ro_pool
+                .slot_cv
+                .wait(inner)
+                .map_err(|_| StorageError::PoisonedLock)?;
+        }
+    }
+
+    pub fn signal_cancel_tokens(&self) -> Result<(), StorageError> {
+        let mut tokens = self
+            .cancel_tokens
+            .lock()
+            .map_err(|_| StorageError::PoisonedLock)?;
+        tokens.retain(|(_, weak)| {
+            if let Some(flag) = weak.upgrade() {
+                flag.store(true, Ordering::Release);
+                true
+            } else {
+                false
+            }
+        });
+        Ok(())
+    }
+}

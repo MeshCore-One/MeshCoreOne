@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "6a072090f",
+  "channelHash": [
+    {
+      "name": "secret16",
+      "secretHex": "8b3387e9c5cdea6ac9e5edbaa115cd72",
+      "expectedHash": 17
+    },
+    {
+      "name": "secret32ZeroPaddedUsesFirst16",
+      "secretHex": "8b3387e9c5cdea6ac9e5edbaa115cd7200000000000000000000000000000000",
+      "expectedHash": 17
+    },
+    {
+      "name": "secret32NonZeroHashesAll32",
+      "secretHex": "8b3387e9c5cdea6ac9e5edbaa115cd72101112131415161718191a1b1c1d1e1f",
+      "expectedHash": 102
+    }
+  ],
+  "groupDatagram": [
+    {
+      "name": "validPaddedBlock",
+      "plaintextHex": "030403cafeba00000000000000000000",
+      "expectedDataType": 1027,
+      "expectedDataHex": "cafeba"
+    },
+    {
+      "name": "shortHeader",
+      "plaintextHex": "0304",
+      "expectedDataType": null,
+      "expectedDataHex": null
+    },
+    {
+      "name": "overlongDeclaredLength",
+      "plaintextHex": "03041400000000000000000000000000",
+      "expectedDataType": null,
+      "expectedDataHex": null
+    }
+  ],
+  "invalidUtf8AndEmptyDivergence": {
+    "channelSecretHex": "8b3387e9c5cdea6ac9e5edbaa115cd72",
+    "myPrivateKeyHex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "senderPublicKeyHex": "392d174a38b3b1beafaf1fe824870841c5fa531bc6eafdb6402c124664488c1c",
+    "invalidUtf8ChannelPayloadHex": "b97b9c7a225011ff45a6864ba884a0fd9a56",
+    "invalidUtf8DmPayloadHex": "0102a9a5e48d1e8a2945eafac8f2baf335301254",
+    "emptyBodyChannelPayloadHex": "59f59798c26ab31a8076e58dc87df6f0ca38",
+    "emptyBodyDmPayloadHex": "010205e7f20804236ad88f20992e2f77ba01860c"
+  },
+  "adversarialCurvePoints": {
+    "ed25519SmallOrderHex": [
+      "0100000000000000000000000000000000000000000000000000000000000000",
+      "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "0000000000000000000000000000000000000000000000000000000000000000",
+      "0000000000000000000000000000000000000000000000000000000000000080",
+      "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+      "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+      "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+      "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85"
+    ],
+    "ed25519TwistNonCurveHex": [
+      "0200000000000000000000000000000000000000000000000000000000000000"
+    ],
+    "x25519LowOrderHex": [
+      "0000000000000000000000000000000000000000000000000000000000000000",
+      "0100000000000000000000000000000000000000000000000000000000000000",
+      "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"
+    ]
+  }
+}

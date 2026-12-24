@@ -1,0 +1,44 @@
+[package]
+name = "mc1-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["lib"]
+
+[features]
+default = []
+apple-swiftdata-migration = ["mc1-store/apple-swiftdata-migration"]
+bindgen-cli = ["uniffi/cli"]
+
+[dependencies]
+mc1-app = { path = "../mc1-app", features = ["uniffi"] }
+mc1-codecs = { path = "../mc1-codecs", features = ["uniffi"] }
+mc1-store = { path = "../mc1-store", features = ["uniffi"] }
+meshcore = { workspace = true, features = ["uniffi"] }
+serde = "1"
+serde_json = "1"
+thiserror = "2"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry"] }
+uniffi = { version = "0.31" }
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+aes = { version = "0.9", default-features = false }
+hmac = { version = "0.13", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+tempfile = "3"
+
+[build-dependencies]
+cc = "1"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["bindgen-cli"]

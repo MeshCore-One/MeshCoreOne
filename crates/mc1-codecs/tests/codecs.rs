@@ -1,0 +1,375 @@
+#![forbid(unsafe_code)]
+
+use mc1_codecs::grapheme::{graphemes, is_emoji_grapheme, truncate_graphemes};
+use mc1_codecs::media::{
+    Base91Error, ChannelMessagePreflightError, MAXIMUM_CHANNEL_DATA_BYTES, MCO_IMAGE_APP_DATA_TYPE,
+    MessageTransport, classify_channel_datagram_for_transport, clean_mesh_seq_name, decode_base91,
+    encode_base91, is_base91_text, max_channel_text_bytes, mesh_seq_data_field,
+    mesh_seq_raw_payload_from_text, prepare_channel_message,
+};
+use mc1_codecs::reactions::{
+    MCO_EMOJI_TABLE, compute_mco_reaction_hash, format_reaction_summary, generate_message_hash,
+    generate_untimed_hash, is_reaction_text, parse_channel_reaction, parse_dm_reaction,
+    parse_mco_reaction,
+};
+
+#[test]
+fn prepare_channel_message_enforces_fw11_165b_datagram_and_node_name_plain_budget() {
+    assert_eq!(max_channel_text_bytes("Alice"), 153);
+    assert_eq!(max_channel_text_bytes(&"X".repeat(40)), 127);
+
+    let exact_plain = "a".repeat(153);
+    let ok_plain = prepare_channel_message(&exact_plain, "Alice", 10, false).unwrap();
+    assert_eq!(ok_plain.canonical_text, exact_plain);
+    assert!(ok_plain.force_group_text);
+    assert_eq!(ok_plain.wire_byte_count, 153);
+    assert_eq!(ok_plain.max_wire_bytes, 153);
+
+    let over_plain = "a".repeat(154);
+    assert_eq!(
+        prepare_channel_message(&over_plain, "Alice", 10, false),
+        Err(ChannelMessagePreflightError::MessageTooLong {
+            max: 153,
+            actual: 154,
+        })
+    );
+
+    let small_im4 = format!("im4:{}", encode_base91(&[0x01; 8]));
+    assert_eq!(
+        prepare_channel_message(&small_im4, "Alice", 10, false),
+        Err(ChannelMessagePreflightError::ChannelDataUnsupported)
+    );
+    let ok_im4 = prepare_channel_message(&format!("  {small_im4}  "), "Alice", 11, false).unwrap();
+    assert_eq!(ok_im4.canonical_text, small_im4);
+    assert_eq!(ok_im4.sender_node_name.as_deref(), Some("Alice"));
+    assert!(!ok_im4.force_group_text);
+    assert_eq!(ok_im4.max_wire_bytes, MAXIMUM_CHANNEL_DATA_BYTES as u32);
+    assert_eq!(
+        prepare_channel_message(&small_im4, "", 11, false),
+        Err(ChannelMessagePreflightError::InvalidDatagramPayload)
+    );
+    let ok_im4_text = prepare_channel_message(&small_im4, "", 11, true).unwrap();
+    assert!(ok_im4_text.force_group_text);
+
+    let sample_im3 = "im3:g/5WjAL`NA";
+    let promoted = prepare_channel_message(sample_im3, "Alice", 11, false).unwrap();
+    assert!(promoted.canonical_text.starts_with("im4:"));
+    assert!(!promoted.force_group_text);
+    assert_eq!(promoted.sender_node_name.as_deref(), Some("Alice"));
+    assert_eq!(promoted.max_wire_bytes, MAXIMUM_CHANNEL_DATA_BYTES as u32);
+    assert_eq!(
+        prepare_channel_message(sample_im3, "", 11, false),
+        Err(ChannelMessagePreflightError::InvalidDatagramPayload)
+    );
+    let legacy_im3 = prepare_channel_message(sample_im3, "Alice", 10, false).unwrap();
+    assert_eq!(legacy_im3.canonical_text, sample_im3);
+    assert!(legacy_im3.force_group_text);
+    let forced_im3 = prepare_channel_message(sample_im3, "Alice", 11, true).unwrap();
+    assert_eq!(forced_im3.canonical_text, sample_im3);
+    assert!(forced_im3.force_group_text);
+
+    let oversized_im4 = format!("im4:{}", encode_base91(&[0x02; 160]));
+    assert!(matches!(
+        prepare_channel_message(&oversized_im4, "Alice", 11, false),
+        Err(ChannelMessagePreflightError::MessageTooLong {
+            max: MAXIMUM_CHANNEL_DATA_BYTES,
+            actual,
+        }) if actual > MAXIMUM_CHANNEL_DATA_BYTES
+    ));
+
+    let short_sq = "  sq1:#fKAyc7W0pXd1Em&+\"uJPY\"  ";
+    let modern_sq = prepare_channel_message(short_sq, "Alice", 11, false).unwrap();
+    assert_eq!(modern_sq.canonical_text, "sq1:#fKAyc7W0pXd1Em&+\"uJPY\"");
+    assert_eq!(modern_sq.sender_node_name.as_deref(), Some("Alice"));
+    assert!(!modern_sq.force_group_text);
+
+    let legacy_sq = prepare_channel_message(short_sq, "Alice", 10, false).unwrap();
+    assert_eq!(legacy_sq.canonical_text, "sq1:#fKAyc7W0pXd1Em&+\"uJPY\"");
+    assert_eq!(legacy_sq.sender_node_name, None);
+    assert!(legacy_sq.force_group_text);
+
+    let mut long_song_raw = decode_base91("#fKAyc7W0pXd1Em&+\"uJPY\"").unwrap();
+    long_song_raw[2] |= 0x10;
+    let long_title = vec![b'T'; 120];
+    long_song_raw.push(7);
+    long_song_raw.push(long_title.len() as u8);
+    long_song_raw.extend_from_slice(&long_title);
+    let long_sq = format!("sq1:{}", encode_base91(&long_song_raw));
+    assert!(long_sq.len() > max_channel_text_bytes("Alice"));
+    assert_eq!(
+        prepare_channel_message(&long_sq, "Alice", 10, false),
+        Err(ChannelMessagePreflightError::ChannelDataUnsupported)
+    );
+    assert!(prepare_channel_message(&long_sq, "Alice", 11, false).is_ok());
+
+    let mut huge_song_raw = decode_base91("#fKAyc7W0pXd1Em&+\"uJPY\"").unwrap();
+    huge_song_raw[2] |= 0x10;
+    let huge_title = vec![b'Z'; 150];
+    huge_song_raw.push(7);
+    huge_song_raw.push(0x80 | (huge_title.len() as u8 & 0x7F));
+    huge_song_raw.push((huge_title.len() >> 7) as u8);
+    huge_song_raw.extend_from_slice(&huge_title);
+    let huge_sq = format!("sq1:{}", encode_base91(&huge_song_raw));
+    assert!(matches!(
+        prepare_channel_message(&huge_sq, "Alice", 11, false),
+        Err(ChannelMessagePreflightError::MessageTooLong {
+            max: MAXIMUM_CHANNEL_DATA_BYTES,
+            actual,
+        }) if actual > MAXIMUM_CHANNEL_DATA_BYTES
+    ));
+}
+
+#[test]
+fn mesh_seq_v4_validates_ext_soft_drum_masks() {
+    let base = decode_base91("#fKAyc7W0pXd1Em&+\"uJPY\"").unwrap();
+    let byte_count =
+        ((usize::from(base[0] & 0x0F) * 4) * (usize::from((base[2] >> 5) & 3) + 1)).div_ceil(8);
+    assert!(byte_count >= 2);
+
+    let mut valid = base.clone();
+    valid[2] |= 0x10;
+    valid.push(4);
+    valid.push((2 + byte_count) as u8);
+    valid.push(0);
+    valid.push(0x01);
+    valid.extend(std::iter::repeat_n(0xAA, byte_count));
+    let valid_sq = format!("sq1:{}", encode_base91(&valid));
+    assert_eq!(mesh_seq_raw_payload_from_text(&valid_sq), Some(valid));
+
+    let mut valid_empty_mask = base.clone();
+    valid_empty_mask[2] |= 0x10;
+    valid_empty_mask.extend_from_slice(&[4, 2, 0, 0x00]);
+    let valid_empty_sq = format!("sq1:{}", encode_base91(&valid_empty_mask));
+    assert_eq!(
+        mesh_seq_raw_payload_from_text(&valid_empty_sq),
+        Some(valid_empty_mask)
+    );
+
+    let mut truncated_header = base.clone();
+    truncated_header[2] |= 0x10;
+    truncated_header.extend_from_slice(&[4, 1, 0]);
+    assert_eq!(
+        mesh_seq_raw_payload_from_text(&format!("sq1:{}", encode_base91(&truncated_header))),
+        None
+    );
+
+    let mut truncated_mask_bytes = base.clone();
+    truncated_mask_bytes[2] |= 0x10;
+    truncated_mask_bytes.push(4);
+    truncated_mask_bytes.push((2 + byte_count - 1) as u8);
+    truncated_mask_bytes.push(0);
+    truncated_mask_bytes.push(0x01);
+    truncated_mask_bytes.extend(std::iter::repeat_n(0xAA, byte_count - 1));
+    assert_eq!(
+        mesh_seq_raw_payload_from_text(&format!("sq1:{}", encode_base91(&truncated_mask_bytes))),
+        None
+    );
+
+    let mut trailing_after_valid = base;
+    trailing_after_valid[2] |= 0x10;
+    trailing_after_valid.extend_from_slice(&[4, 3, 0, 0x00, 1]);
+    assert_eq!(
+        mesh_seq_raw_payload_from_text(&format!("sq1:{}", encode_base91(&trailing_after_valid))),
+        None
+    );
+}
+
+#[test]
+fn base91_grapheme_emoji_and_reactions_invariants() {
+    assert!(!is_base91_text("") && is_base91_text("ABC!") && !is_base91_text("AB-C"));
+    for len in 0..=64 {
+        let data: Vec<u8> = (0..len).map(|i| ((i * 73) & 0xFF) as u8).collect();
+        let enc = encode_base91(&data);
+        assert_eq!(decode_base91(&enc).unwrap(), data);
+    }
+    assert_eq!(decode_base91("A-B"), Err(Base91Error::InvalidCharacter));
+
+    for &emoji in MCO_EMOJI_TABLE {
+        assert!(
+            is_emoji_grapheme(emoji),
+            "MCO_EMOJI_TABLE entry must classify as emoji: {emoji:?}"
+        );
+    }
+    assert!(
+        is_emoji_grapheme("⌚")
+            && is_emoji_grapheme("⌚\u{FE0F}")
+            && !is_emoji_grapheme("⌚\u{FE0E}")
+            && !is_emoji_grapheme("⌚\u{0301}")
+            && !is_emoji_grapheme("❤\u{FE0E}")
+            && !is_emoji_grapheme("♠")
+            && !is_emoji_grapheme("▶")
+            && !is_emoji_grapheme("✔")
+            && !is_emoji_grapheme("★")
+            && is_emoji_grapheme("❤️")
+            && is_emoji_grapheme("♠️")
+            && !is_emoji_grapheme("a\u{0301}")
+            && !is_emoji_grapheme("1\u{0301}")
+            && !is_emoji_grapheme("#\u{0301}")
+            && !is_emoji_grapheme("*\u{0301}")
+            && !is_emoji_grapheme("1\u{FE0F}")
+            && !is_emoji_grapheme("1\u{FE0E}")
+            && is_emoji_grapheme("1\u{20E3}")
+            && is_emoji_grapheme("1️⃣")
+            && is_emoji_grapheme("#️⃣")
+            && is_emoji_grapheme("*️⃣")
+            && is_emoji_grapheme("🀄")
+            && is_emoji_grapheme("🇺🇸")
+    );
+    assert_eq!(
+        graphemes("a\u{007F}\u{0301}b").collect::<Vec<_>>(),
+        vec!["a", "\u{007F}", "\u{0301}", "b"]
+    );
+    assert_eq!(graphemes("🇺🇸🇺🇸").collect::<Vec<_>>(), vec!["🇺🇸", "🇺🇸"]);
+    assert_eq!(graphemes("क\u{094D}ष").count(), 1);
+    assert_eq!(graphemes("क\u{093C}\u{094D}\u{200D}ष").count(), 1);
+    assert_eq!(graphemes("क\u{094D}\u{200C}ष").count(), 2);
+    assert_eq!(graphemes("❤️‍🔥").count(), 1);
+    assert_eq!(graphemes("👍🏻👩‍🚀").count(), 2);
+    assert_eq!(truncate_graphemes("👍🏻👩‍🚀abc", 2), "👍🏻👩‍🚀");
+
+    let valid_body = "#fKAyc7W0pXd1Em&+\"uJPY\"";
+    let valid_raw = decode_base91(valid_body).unwrap();
+    assert_eq!(
+        mesh_seq_raw_payload_from_text(&format!("\u{200B} sq1:\u{FEFF}{valid_body}\u{200D} ")),
+        Some(valid_raw.clone())
+    );
+    assert_eq!(
+        mesh_seq_raw_payload_from_text(&format!("sq1: {valid_body}")),
+        None
+    );
+    assert_eq!(mesh_seq_raw_payload_from_text("sq1:A"), None);
+    let invalid_song = format!("sq1:{}", encode_base91(&[0x41, 0x01, 0x02]));
+    assert_eq!(mesh_seq_raw_payload_from_text(&invalid_song), None);
+
+    let sq = format!("sq1:{valid_body}");
+    let sender = "  Alice \u{200B}  ";
+    let df = mesh_seq_data_field(&sq, sender, 1_700_000_000).unwrap();
+    assert_eq!(
+        (df[0] as usize, &df[1..1 + sender.len()]),
+        (sender.len(), sender.as_bytes())
+    );
+    let img_v4 = format!("  im4:{}  ", encode_base91(&[1, 2, 3]));
+    let transport =
+        MessageTransport::infer(Some(1), true, &img_v4, None, Some("Bob"), Some("out-ID"));
+    assert_eq!(
+        classify_channel_datagram_for_transport(transport, &img_v4, 100, None, Some("Bob"))
+            .map(|(t, _)| t),
+        Some(MCO_IMAGE_APP_DATA_TYPE)
+    );
+    assert_eq!(clean_mesh_seq_name("\u{FEFF}\u{200E}\u{001F}  "), "");
+
+    let hash = generate_message_hash("hello mesh", 1_700_000_000);
+    assert_eq!(hash.len(), 8);
+    assert_eq!(generate_untimed_hash(b"payload").len(), 8);
+
+    let dm_wire = format!("👍\n{hash}");
+    assert!(is_reaction_text(&dm_wire, true));
+    let dm = parse_dm_reaction(&dm_wire).unwrap();
+    assert_eq!(
+        (dm.emoji.as_str(), dm.message_hash.as_str()),
+        ("👍", hash.as_str())
+    );
+
+    let ch_wire = format!("@[Alice]🔥\n{hash}");
+    assert!(is_reaction_text(&ch_wire, false));
+    let ch = parse_channel_reaction(&ch_wire).unwrap();
+    assert_eq!(
+        (
+            ch.target_sender.as_str(),
+            ch.emoji.as_str(),
+            ch.message_hash.as_str()
+        ),
+        ("Alice", "🔥", hash.as_str())
+    );
+
+    let mco_hash = compute_mco_reaction_hash(1_700_000_000, Some("Alice"), "hello mesh");
+    let mco = parse_mco_reaction(&format!("r:{mco_hash}:00")).unwrap();
+    assert_eq!(
+        (mco.emoji.as_str(), mco.dart_hash.as_str()),
+        ("👍", mco_hash.as_str())
+    );
+    assert_eq!(
+        format_reaction_summary([("🔥", 20.0), ("👍", 10.0), ("🔥", 5.0)]).as_deref(),
+        Some("🔥:2,👍:1")
+    );
+}
+
+#[test]
+fn matches_derive_uuid_and_channel_dedup_vectors() {
+    use mc1_codecs::{
+        ContactId, DeviceId, PublicKey, channel_mco_image_dedup_key, channel_mesh_seq_dedup_key,
+        content_based_dedup_key, derive_device_id, derive_device_uuid_bytes, format_uuid_upper,
+        parse_uuid, room_message_dedup_key,
+    };
+    use meshcore::decode_hex;
+    use serde_json::Value;
+
+    let raw = include_str!("../../../fixtures/identity/derive-uuid.json");
+    let root: Value = serde_json::from_str(raw).unwrap();
+    let vectors = root["vectors"].as_array().unwrap();
+    assert!(!vectors.is_empty());
+
+    for entry in vectors {
+        let key_bytes = decode_hex(entry["publicKeyHex"].as_str().unwrap()).unwrap();
+        let expected_uuid = entry["uuid"].as_str().unwrap();
+
+        let uuid_bytes = derive_device_uuid_bytes(&key_bytes);
+        assert_eq!(format_uuid_upper(&uuid_bytes), expected_uuid);
+
+        let pk = PublicKey(key_bytes.try_into().unwrap());
+        assert_eq!(derive_device_id(&pk), DeviceId(uuid_bytes));
+    }
+
+    let sample = [
+        0x72, 0xCD, 0x6E, 0x84, 0x22, 0xC4, 0x07, 0xFB, 0x6D, 0x09, 0x86, 0x90, 0xF1, 0x13, 0x0B,
+        0x7D,
+    ];
+    let formatted = format_uuid_upper(&sample);
+    assert_eq!(formatted, "72CD6E84-22C4-07FB-6D09-8690F1130B7D");
+    assert_eq!(parse_uuid(&formatted), Some(sample));
+    assert_eq!(parse_uuid(&formatted.to_ascii_lowercase()), Some(sample));
+    assert_eq!(parse_uuid("72CD6E84-22C4-07FB-6D09-8690F1130B7"), None);
+    assert_eq!(parse_uuid("72CD6E84X22C4-07FB-6D09-8690F1130B7D"), None);
+    assert_eq!(parse_uuid("72CD6E84-22C4-07FB-6D09-8690F1130B7G"), None);
+
+    let dedup_raw = include_str!("../../../fixtures/channel/dedup-vectors.json");
+    let dedup_vectors: Value = serde_json::from_str(dedup_raw).unwrap();
+    for entry in dedup_vectors.as_array().unwrap() {
+        let label = entry["label"].as_str().unwrap();
+        let timestamp = u32::try_from(entry["timestamp"].as_u64().unwrap()).unwrap();
+        let author = decode_hex(entry["authorHex"].as_str().unwrap()).unwrap();
+        let text = entry["text"].as_str().unwrap();
+        let expected_key = entry["key"].as_str().unwrap();
+        assert_eq!(
+            room_message_dedup_key(timestamp, &author, text),
+            expected_key,
+            "{label}"
+        );
+    }
+
+    assert_eq!(
+        channel_mco_image_dedup_key(2, &[0xDE, 0xAD, 0xBE, 0xEF]),
+        "ch-2-mcoimg-deadbeef"
+    );
+    assert_eq!(
+        channel_mesh_seq_dedup_key(4, &[0x01, 0xAB]),
+        "ch-4-sq1-01ab"
+    );
+    assert_eq!(
+        content_based_dedup_key(None, Some(1), Some("Alice"), 1_702_500_000, "Hello world"),
+        "ch-1-1702500000-Alice-64EC88CA"
+    );
+    assert_eq!(
+        content_based_dedup_key(None, Some(1), None, 1_702_500_000, "Hello world"),
+        "ch-1-1702500000--64EC88CA"
+    );
+    let contact = ContactId(parse_uuid("72CD6E84-22C4-07FB-6D09-8690F1130B7D").unwrap());
+    assert_eq!(
+        content_based_dedup_key(Some(&contact), None, None, 1_702_500_000, "Hello world"),
+        "dm-72CD6E84-22C4-07FB-6D09-8690F1130B7D-1702500000-64EC88CA"
+    );
+    assert_eq!(
+        content_based_dedup_key(None, None, None, 1_702_500_000, "Hello world"),
+        "dm-unknown-1702500000-64EC88CA"
+    );
+}

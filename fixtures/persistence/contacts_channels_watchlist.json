@@ -1,0 +1,426 @@
+{
+  "scenario" : "contacts_channels_watchlist",
+  "steps" : [
+    {
+      "batterySnapshots" : [
+        {
+          "batteryMillivolts" : 3910,
+          "keyHex" : "6339000000000000000000000000000000000000000000000000000000000063",
+          "lastSNR" : 7.25
+        }
+      ],
+      "name" : "contacts_channels_watchlist_populated",
+      "snapshot" : {
+        "blockedSenders" : [
+          "10000000-0000-4000-8000-000000650000:Troll"
+        ],
+        "channels" : [
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000005",
+            "index" : 0,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "PublicRenamed",
+            "radioID" : "10000000-0000-4000-8000-000000650000",
+            "secretHex" : "636465666768696a6b6c6d6e6f707172",
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "floodScopeMode" : "specific",
+            "id" : "F0000000-0000-4000-8000-000000000007",
+            "index" : 1,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : true,
+            "name" : "Tactical",
+            "radioID" : "10000000-0000-4000-8000-000000650000",
+            "regionScope" : "PNW",
+            "secretHex" : "0d0e0f101112131415161718191a1b1c",
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "contacts" : [
+          {
+            "flags" : 0,
+            "hasAvatarData" : false,
+            "id" : "F0000000-0000-4000-8000-000000000006",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 1700000050,
+            "lastHeardTimestamp" : 0,
+            "name" : "VContact",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "2c8d10649b8e16f17dcc5485ba7d025380e0d40deae01324adc8e8ef896c47e4",
+            "radioID" : "10000000-0000-4000-8000-000000650000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "aabbccdd",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "F0000000-0000-4000-8000-000000000002",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 1700000050,
+            "lastHeardTimestamp" : 0,
+            "name" : "AliceOnR2",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "613b000000000000000000000000000000000000000000000000000000000061",
+            "radioID" : "10000000-0000-4000-8000-000000670000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "aabbccdd",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "F0000000-0000-4000-8000-000000000001",
+            "isBlocked" : false,
+            "isFavorite" : true,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 1700000080,
+            "lastHeardTimestamp" : 1700000080,
+            "name" : "AliceUpdated",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "613b000000000000000000000000000000000000000000000000000000000061",
+            "radioID" : "10000000-0000-4000-8000-000000650000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "1122",
+            "flags" : 1,
+            "hasAvatarData" : true,
+            "id" : "F0000000-0000-4000-8000-000000000003",
+            "isBlocked" : true,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 1700000040,
+            "lastHeardTimestamp" : 1700000040,
+            "name" : "Bob",
+            "nickname" : "Bobby",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "6238000000000000000000000000000000000000000000000000000000000062",
+            "radioID" : "10000000-0000-4000-8000-000000650000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "flags" : 0,
+            "hasAvatarData" : false,
+            "id" : "F0000000-0000-4000-8000-000000000004",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : true,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 1700000090,
+            "lastHeardTimestamp" : 1700000090,
+            "myNodeFirmwareVersion" : "v1.12",
+            "name" : "NorthRepeater",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "6339000000000000000000000000000000000000000000000000000000000063",
+            "radioID" : "10000000-0000-4000-8000-000000650000",
+            "typeRawValue" : 2,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "debugLogs" : [
+
+        ],
+        "devices" : [
+          {
+            "connectionMethods" : [
+
+            ],
+            "id" : "10000000-0000-4000-8000-000000640000",
+            "isActive" : true,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "Radio1",
+            "publicKeyHex" : "500a000000000000000000000000000000000000000000000000000000000050",
+            "radioID" : "10000000-0000-4000-8000-000000650000"
+          },
+          {
+            "connectionMethods" : [
+
+            ],
+            "id" : "10000000-0000-4000-8000-000000660000",
+            "isActive" : false,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "Radio2",
+            "publicKeyHex" : "510b000000000000000000000000000000000000000000000000000000000051",
+            "radioID" : "10000000-0000-4000-8000-000000670000"
+          }
+        ],
+        "discoveredNodes" : [
+          {
+            "id" : "F0000000-0000-4000-8000-000000000009",
+            "inboundHopAdvertTimestamp" : 1700000090,
+            "inboundHopCount" : 2,
+            "lastAdvertTimestamp" : 1700000090,
+            "name" : "NorthRepeater",
+            "publicKeyHex" : "6339000000000000000000000000000000000000000000000000000000000063",
+            "radioID" : "10000000-0000-4000-8000-000000650000"
+          }
+        ],
+        "messages" : [
+
+        ],
+        "pendingErases" : [
+
+        ],
+        "pendingSends" : [
+
+        ],
+        "reactions" : [
+
+        ],
+        "recentlyBlocked" : [
+          {
+            "body" : "blocked-ch1",
+            "conversationID" : "F0000000-0000-4000-8000-000000000008",
+            "radioID" : "10000000-0000-4000-8000-000000650000",
+            "sender" : "Spammer"
+          }
+        ],
+        "repeats" : [
+
+        ],
+        "roomMessages" : [
+
+        ],
+        "rxLogs" : [
+
+        ],
+        "sessions" : [
+
+        ],
+        "snapshots" : [
+          {
+            "batteryMillivolts" : 3910,
+            "hasLocation" : true,
+            "id" : "F0000000-0000-4000-8000-00000000000A",
+            "lastSNR" : 7.25,
+            "nodePublicKeyHex" : "6339000000000000000000000000000000000000000000000000000000000063",
+            "telemetryCount" : 1,
+            "timestampEpoch" : 1800000000
+          }
+        ],
+        "tracePaths" : [
+
+        ]
+      },
+      "telemetryBatterySnapshots" : [
+
+      ],
+      "vcontactErrorThrown" : "invalidData"
+    },
+    {
+      "name" : "after_delete_contacts_and_channel",
+      "snapshot" : {
+        "blockedSenders" : [
+          "10000000-0000-4000-8000-000000650000:Troll"
+        ],
+        "channels" : [
+          {
+            "floodScopeMode" : "inherit",
+            "id" : "F0000000-0000-4000-8000-000000000005",
+            "index" : 0,
+            "isEnabled" : true,
+            "isMuted" : false,
+            "isPinned" : false,
+            "name" : "PublicRenamed",
+            "radioID" : "10000000-0000-4000-8000-000000650000",
+            "secretHex" : "636465666768696a6b6c6d6e6f707172",
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "contacts" : [
+          {
+            "flags" : 0,
+            "hasAvatarData" : false,
+            "id" : "F0000000-0000-4000-8000-000000000006",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 1700000050,
+            "lastHeardTimestamp" : 0,
+            "name" : "VContact",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "2c8d10649b8e16f17dcc5485ba7d025380e0d40deae01324adc8e8ef896c47e4",
+            "radioID" : "10000000-0000-4000-8000-000000650000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "avatarHex" : "aabbccdd",
+            "flags" : 0,
+            "hasAvatarData" : true,
+            "id" : "F0000000-0000-4000-8000-000000000002",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : false,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 1700000050,
+            "lastHeardTimestamp" : 0,
+            "name" : "AliceOnR2",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "613b000000000000000000000000000000000000000000000000000000000061",
+            "radioID" : "10000000-0000-4000-8000-000000670000",
+            "typeRawValue" : 1,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          },
+          {
+            "flags" : 0,
+            "hasAvatarData" : false,
+            "id" : "F0000000-0000-4000-8000-000000000004",
+            "isBlocked" : false,
+            "isFavorite" : false,
+            "isMuted" : false,
+            "isMyNode" : true,
+            "isPinned" : false,
+            "lastAdvertTimestamp" : 1700000090,
+            "lastHeardTimestamp" : 1700000090,
+            "myNodeFirmwareVersion" : "v1.12",
+            "name" : "NorthRepeater",
+            "outPathHex" : "",
+            "outPathLength" : 255,
+            "publicKeyHex" : "6339000000000000000000000000000000000000000000000000000000000063",
+            "radioID" : "10000000-0000-4000-8000-000000650000",
+            "typeRawValue" : 2,
+            "unreadCount" : 0,
+            "unreadMentionCount" : 0
+          }
+        ],
+        "debugLogs" : [
+
+        ],
+        "devices" : [
+          {
+            "connectionMethods" : [
+
+            ],
+            "id" : "10000000-0000-4000-8000-000000640000",
+            "isActive" : true,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "Radio1",
+            "publicKeyHex" : "500a000000000000000000000000000000000000000000000000000000000050",
+            "radioID" : "10000000-0000-4000-8000-000000650000"
+          },
+          {
+            "connectionMethods" : [
+
+            ],
+            "id" : "10000000-0000-4000-8000-000000660000",
+            "isActive" : false,
+            "knownRegions" : [
+
+            ],
+            "lastConnectedEpoch" : 1700000000,
+            "lastContactSync" : 0,
+            "nodeName" : "Radio2",
+            "publicKeyHex" : "510b000000000000000000000000000000000000000000000000000000000051",
+            "radioID" : "10000000-0000-4000-8000-000000670000"
+          }
+        ],
+        "discoveredNodes" : [
+          {
+            "id" : "F0000000-0000-4000-8000-000000000009",
+            "inboundHopAdvertTimestamp" : 1700000090,
+            "inboundHopCount" : 2,
+            "lastAdvertTimestamp" : 1700000090,
+            "name" : "NorthRepeater",
+            "publicKeyHex" : "6339000000000000000000000000000000000000000000000000000000000063",
+            "radioID" : "10000000-0000-4000-8000-000000650000"
+          }
+        ],
+        "messages" : [
+
+        ],
+        "pendingErases" : [
+
+        ],
+        "pendingSends" : [
+
+        ],
+        "reactions" : [
+
+        ],
+        "recentlyBlocked" : [
+
+        ],
+        "repeats" : [
+
+        ],
+        "roomMessages" : [
+
+        ],
+        "rxLogs" : [
+
+        ],
+        "sessions" : [
+
+        ],
+        "snapshots" : [
+          {
+            "batteryMillivolts" : 3910,
+            "hasLocation" : true,
+            "id" : "F0000000-0000-4000-8000-00000000000A",
+            "lastSNR" : 7.25,
+            "nodePublicKeyHex" : "6339000000000000000000000000000000000000000000000000000000000063",
+            "telemetryCount" : 1,
+            "timestampEpoch" : 1800000000
+          }
+        ],
+        "tracePaths" : [
+
+        ]
+      }
+    }
+  ]
+}

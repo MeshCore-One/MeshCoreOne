@@ -1,0 +1,60 @@
+{
+  "payload" : {
+    "steps" : [
+      {
+        "name" : "after_begin_non_factory_erase_radio_a",
+        "pendingEraseCount" : 1,
+        "pendingIsFactoryReset" : [
+          false
+        ],
+        "radioAContactCount" : 1,
+        "radioADeviceExists" : true,
+        "radioBContactCount" : 1,
+        "radioBDeviceExists" : true,
+        "radioBIsActive" : true
+      },
+      {
+        "name" : "after_cancel_rollback_radio_a",
+        "pendingEraseCount" : 0,
+        "pendingIsFactoryReset" : [
+
+        ],
+        "radioAContactCount" : 1,
+        "radioADeviceExists" : true,
+        "radioBContactCount" : 1,
+        "radioBDeviceExists" : true,
+        "radioBIsActive" : true
+      },
+      {
+        "name" : "after_begin_factory_erase_radio_a",
+        "pendingEraseCount" : 1,
+        "pendingIsFactoryReset" : [
+          true
+        ],
+        "radioAContactCount" : 1,
+        "radioADeviceExists" : true,
+        "radioBContactCount" : 1,
+        "radioBDeviceExists" : true,
+        "radioBIsActive" : true
+      },
+      {
+        "name" : "after_complete_erase_radio_a_preserving_active_radio_b",
+        "pendingEraseCount" : 0,
+        "pendingIsFactoryReset" : [
+
+        ],
+        "radioAContactCount" : 0,
+        "radioADeviceExists" : false,
+        "radioBContactCount" : 1,
+        "radioBDeviceExists" : true,
+        "radioBIsActive" : true
+      }
+    ]
+  },
+  "provenance" : {
+    "fixedEpoch" : 1700000000,
+    "schemaVersion" : 1,
+    "sourceCommit" : "6b54863d4"
+  },
+  "scenario" : "pending_radio_erase"
+}
