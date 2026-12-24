@@ -2,7 +2,7 @@
 # Installs the Android SDK packages and NDK on Linux x86_64. Each step is skipped when already
 # installed, so a restored cache only pays for what is missing.
 #
-# Exports ANDROID_HOME and ANDROID_NDK_HOME to $GITHUB_ENV when set, otherwise prints them.
+# Exports ANDROID_HOME, ANDROID_SDK_ROOT, and ANDROID_NDK_HOME to $GITHUB_ENV when set, otherwise prints them.
 set -euo pipefail
 
 multiplatform_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -79,10 +79,11 @@ if [ "$needs_install" = true ]; then
     "$sdkmanager" --install "${packages[@]}" >/dev/null
 fi
 
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
 if [ "$skip_ndk" = false ]; then
-    env_vars=(ANDROID_HOME ANDROID_NDK_HOME)
+    env_vars=(ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME)
 else
-    env_vars=(ANDROID_HOME)
+    env_vars=(ANDROID_HOME ANDROID_SDK_ROOT)
 fi
 for name in "${env_vars[@]}"; do
     if [ -n "${GITHUB_ENV:-}" ]; then
