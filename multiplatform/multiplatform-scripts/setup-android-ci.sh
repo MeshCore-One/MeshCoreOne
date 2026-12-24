@@ -29,7 +29,7 @@ if [ -z "$compile_sdk" ] || [ -z "$ndk_version" ]; then
 fi
 
 # Google publishes only SHA-1 for the command-line tools.
-cmdline_tools_url="https://dl.google.com/android/repository/commandlinetools-linux-16118333_latest.zip"
+cmdline_tools_url="https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip"
 cmdline_tools_sha1=e025545c62a8e64c7559119566a569fb1dec5f60
 
 if [ "$(uname -m)" != x86_64 ]; then
