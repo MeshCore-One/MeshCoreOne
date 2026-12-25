@@ -567,6 +567,106 @@ struct ContactServiceTests {
     #expect(reset?.typeRawValue == unmodeledType)
   }
 
+  // MARK: - Always Flood
+
+  private func makeAlwaysFloodHarness(
+    outPathLength: UInt8,
+    alwaysFlood: Bool = false
+  ) async throws -> (ContactService, PersistenceStore, MockMeshCoreSession, UUID) {
+    let radioID = UUID()
+    let dataStore = try await PersistenceStore.createTestDataStore(radioID: radioID)
+    let contact = ContactDTO.testContact(
+      radioID: radioID,
+      publicKey: testPublicKey,
+      outPathLength: outPathLength,
+      outPath: outPathLength == 0xFF ? Data() : testOutPath
+    ).with(alwaysFlood: alwaysFlood)
+    try await dataStore.saveContact(contact)
+    let session = MockMeshCoreSession()
+    let service = ContactService(session: session, dataStore: dataStore, syncCoordinator: nil, cleanupCoordinator: nil)
+    return (service, dataStore, session, contact.id)
+  }
+
+  @Test
+  func `enabling always-flood saves it and resets a direct-routed contact`() async throws {
+    let (service, dataStore, session, contactID) = try await makeAlwaysFloodHarness(outPathLength: 2)
+
+    let saved = try await service.setContactAlwaysFlood(contactID, alwaysFlood: true)
+
+    #expect(saved.alwaysFlood)
+    #expect(saved.isFloodRouted)
+    #expect(await session.resetPathPublicKeys == [testPublicKey])
+    let stored = try await dataStore.fetchContact(id: contactID)
+    #expect(stored?.alwaysFlood == true)
+    #expect(stored?.isFloodRouted == true)
+  }
+
+  @Test
+  func `enabling always-flood on a flood-routed contact sends no reset`() async throws {
+    let (service, _, session, contactID) = try await makeAlwaysFloodHarness(outPathLength: 0xFF)
+
+    let saved = try await service.setContactAlwaysFlood(contactID, alwaysFlood: true)
+
+    #expect(saved.alwaysFlood)
+    #expect(await session.resetPathPublicKeys.isEmpty)
+  }
+
+  @Test
+  func `disabling always-flood keeps the current route`() async throws {
+    let (service, _, session, contactID) = try await makeAlwaysFloodHarness(outPathLength: 2, alwaysFlood: true)
+
+    let saved = try await service.setContactAlwaysFlood(contactID, alwaysFlood: false)
+
+    #expect(!saved.alwaysFlood)
+    #expect(!saved.isFloodRouted)
+    #expect(await session.resetPathPublicKeys.isEmpty)
+  }
+
+  @Test
+  func `a failed reset still saves always-flood for the next send to apply`() async throws {
+    let (service, dataStore, session, contactID) = try await makeAlwaysFloodHarness(outPathLength: 2)
+    await session.setStubbedResetPathError(MeshCoreError.notConnected)
+
+    let saved = try await service.setContactAlwaysFlood(contactID, alwaysFlood: true)
+
+    #expect(saved.alwaysFlood)
+    #expect(!saved.isFloodRouted)
+    #expect(try await dataStore.fetchContact(id: contactID)?.alwaysFlood == true)
+  }
+
+  @Test
+  func `always-flood on a missing contact throws contactNotFound`() async throws {
+    let (service, _, _, _) = try await makeAlwaysFloodHarness(outPathLength: 2)
+    let error = await #expect(throws: ContactServiceError.self) {
+      _ = try await service.setContactAlwaysFlood(UUID(), alwaysFlood: true)
+    }
+    guard case .contactNotFound = error else {
+      Issue.record("Expected contactNotFound, got \(String(describing: error))")
+      return
+    }
+  }
+
+  @Test
+  func `a save from a stale contact keeps the always-flood preference`() async throws {
+    let (_, dataStore, _, contactID) = try await makeAlwaysFloodHarness(outPathLength: 2, alwaysFlood: true)
+    let stored = try #require(try await dataStore.fetchContact(id: contactID))
+    // A save built from an older DTO must not clear the phone-local preference.
+    try await dataStore.saveContact(stored.with(alwaysFlood: false))
+    #expect(try await dataStore.fetchContact(id: contactID)?.alwaysFlood == true)
+  }
+
+  @Test
+  func `always-flood round-trips through Codable and defaults to false when absent`() throws {
+    let contact = ContactDTO.testContact().with(alwaysFlood: true)
+    let encoded = try JSONEncoder().encode(contact)
+    #expect(try JSONDecoder().decode(ContactDTO.self, from: encoded).alwaysFlood)
+
+    var legacy = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    legacy.removeValue(forKey: "alwaysFlood")
+    let legacyData = try JSONSerialization.data(withJSONObject: legacy)
+    #expect(try JSONDecoder().decode(ContactDTO.self, from: legacyData).alwaysFlood == false)
+  }
+
   // MARK: - Set Path
 
   @Test

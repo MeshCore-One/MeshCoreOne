@@ -473,6 +473,12 @@
 /* Location: ContactDetailView.swift - Purpose: Footer for path routing */
 "contacts.detail.pathFooter" = "Nachrichten werden über den gezeigten Pfad geleitet. Pfad zurücksetzen, um stattdessen Flood-Routing zu verwenden.";
 
+/* Location: ContactNetworkPathSection.swift - Purpose: Toggle that resets the route to flood before every direct message */
+"contacts.detail.alwaysFlood" = "Immer Flood-Routing verwenden";
+
+/* Location: ContactNetworkPathSection.swift - Purpose: Footer when Always Use Flood Routing is on */
+"contacts.detail.alwaysFloodFooter" = "Jede Nachricht wird per Flood-Routing gesendet. Das Funkgerät kann nach einer Zustellung trotzdem eine Route lernen; sie wird vor der nächsten Nachricht zurückgesetzt.";
+
 /* Location: ContactDetailView.swift - Purpose: Accessibility label for flood route */
 "contacts.detail.routeFlood" = "Route: Flood";
 

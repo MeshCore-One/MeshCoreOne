@@ -332,6 +332,14 @@ public extension PersistenceStore {
     return try makeContactDTO(from: contact)
   }
 
+  func updateContactAlwaysFlood(contactID: UUID, alwaysFlood: Bool) throws -> ContactDTO {
+    try ensureLegacyContactAvatarsMigrated()
+    let contact = try requiredContact(id: contactID)
+    contact.alwaysFlood = alwaysFlood
+    try modelContext.save()
+    return try makeContactDTO(from: contact)
+  }
+
   func updateContactTelemetryPermissions(contactID: UUID, telemetryBits: MeshCore.ContactFlags) throws -> ContactDTO {
     try ensureLegacyContactAvatarsMigrated()
     let contact = try requiredContact(id: contactID)

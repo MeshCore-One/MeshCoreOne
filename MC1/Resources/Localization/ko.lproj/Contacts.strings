@@ -473,6 +473,12 @@
 /* Location: ContactDetailView.swift - Purpose: Footer for path routing */
 "contacts.detail.pathFooter" = "메시지가 표시된 경로를 통해 전달됩니다. 대신 플러드 라우팅을 사용하려면 경로 재설정을 사용하십시오.";
 
+/* Location: ContactNetworkPathSection.swift - Purpose: Toggle that resets the route to flood before every direct message */
+"contacts.detail.alwaysFlood" = "항상 플러드 라우팅 사용";
+
+/* Location: ContactNetworkPathSection.swift - Purpose: Footer when Always Use Flood Routing is on */
+"contacts.detail.alwaysFloodFooter" = "모든 메시지가 플러드 라우팅으로 전송됩니다. 전달 후 라디오가 경로를 학습할 수 있지만, 다음 메시지 전에 초기화됩니다.";
+
 /* Location: ContactDetailView.swift - Purpose: Accessibility label for flood route */
 "contacts.detail.routeFlood" = "경로: 플러드";
 

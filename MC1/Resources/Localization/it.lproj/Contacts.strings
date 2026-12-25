@@ -473,6 +473,12 @@
 /* Location: ContactDetailView.swift - Purpose: Footer for path routing */
 "contacts.detail.pathFooter" = "I messaggi seguono il percorso mostrato. Reimposta percorso per usare l'instradamento flood.";
 
+/* Location: ContactNetworkPathSection.swift - Purpose: Toggle that resets the route to flood before every direct message */
+"contacts.detail.alwaysFlood" = "Usa sempre l'instradamento flood";
+
+/* Location: ContactNetworkPathSection.swift - Purpose: Footer when Always Use Flood Routing is on */
+"contacts.detail.alwaysFloodFooter" = "Ogni messaggio viene inviato con instradamento flood. La radio può comunque apprendere un percorso dopo una consegna; viene reimpostato prima del messaggio successivo.";
+
 /* Location: ContactDetailView.swift - Purpose: Accessibility label for flood route */
 "contacts.detail.routeFlood" = "Rotta: Flood";
 
