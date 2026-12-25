@@ -173,6 +173,14 @@ jobs:
           path: ~/mc1-android-tools
           key: android-sdk-${{ runner.os }}-${{ hashFiles('multiplatform/gradle/libs.versions.toml', 'multiplatform/multiplatform-scripts/setup-android-ci.sh') }}
 
+      - name: Cache Robolectric SDK jars
+        uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-sdk-${{ runner.os }}-${{ hashFiles('multiplatform/gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-sdk-${{ runner.os }}-
+
       - name: Install Android SDK
         run: bash multiplatform/multiplatform-scripts/setup-android-ci.sh --skip-ndk
 
@@ -194,6 +202,7 @@ jobs:
         working-directory: multiplatform
         run: |
           ./gradlew verifyHost verifyPlayDelta \
+            -Pmc1.robolectricRepoUrl=https://maven-central.storage-download.googleapis.com/maven2 \
             -Dorg.gradle.jvmargs="${GRADLE_CI_JVM_ARGS}" \
             -Dkotlin.daemon.jvmargs="${KOTLIN_CI_JVM_ARGS}" \
             --stacktrace

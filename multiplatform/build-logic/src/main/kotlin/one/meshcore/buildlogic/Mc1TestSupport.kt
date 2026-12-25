@@ -3,8 +3,10 @@ package one.meshcore.buildlogic
 import org.gradle.api.Project
 import org.gradle.api.file.Directory
 import org.gradle.api.provider.Provider
+import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.testing.Test
+import org.gradle.process.CommandLineArgumentProvider
 import java.time.Duration
 
 internal const val ROBOLECTRIC_MAX_PARALLEL_USAGES = 2
@@ -44,5 +46,19 @@ fun Test.configureMc1RobolectricTest(limiter: Provider<RobolectricTestLimiter>) 
     jvmArgs("--add-opens=java.base/jdk.internal.access=ALL-UNNAMED")
     // Keep UniFFI handle maps and JNA native dispatch in the parent classloader across Robolectric sandboxes.
     systemProperty("org.robolectric.packagesToNotAcquire", "uniffi.mc1_ffi,uniffi.mc1_codecs,uniffi.mc1_store,uniffi.mc1_app,uniffi.meshcore,com.sun.jna")
+    jvmArgumentProviders.add(
+        OptionalSystemPropertyArgProvider(
+            propertyName = "robolectric.dependency.repo.url",
+            propertyValue = project.providers.gradleProperty("mc1.robolectricRepoUrl"),
+        ),
+    )
     usesService(limiter)
+}
+
+private class OptionalSystemPropertyArgProvider(
+    @get:Internal val propertyName: String,
+    @get:Internal val propertyValue: Provider<String>,
+) : CommandLineArgumentProvider {
+    override fun asArguments(): Iterable<String> =
+        propertyValue.orNull?.takeIf { it.isNotBlank() }?.let { listOf("-D$propertyName=$it") } ?: emptyList()
 }
