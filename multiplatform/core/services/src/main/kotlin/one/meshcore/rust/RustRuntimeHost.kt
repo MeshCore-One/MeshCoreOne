@@ -220,12 +220,19 @@ class RustRuntimeHost private constructor(
             out
         }
 
-        fun publishBatch(events: List<PushEvent>) {
+        fun snapshotSubscribers(): List<Subscription> = synchronized(lock) {
+            if (closed || subscribers.isEmpty()) emptyList() else subscribers.toList()
+        }
+
+        fun publishBatch(targets: List<Subscription>, events: List<PushEvent>) {
+            if (targets.isEmpty()) return
             synchronized(lock) {
-                if (closed || subscribers.isEmpty()) return
-                for (sub in subscribers) {
-                    for (event in events) sub.queue.addLast(event)
-                    sub.signal.trySend(Unit)
+                if (closed) return
+                for (sub in targets) {
+                    if (sub in subscribers) {
+                        for (event in events) sub.queue.addLast(event)
+                        sub.signal.trySend(Unit)
+                    }
                 }
             }
         }
@@ -383,6 +390,9 @@ class RustRuntimeHost private constructor(
             val observer = object : Mc1EventObserver {
                 override fun onEvents(batch: FfiEventBatch) {
                     transportRelay.dispatch(batch.transportControl, batch.deadlineUpdate)
+                    // Snapshot subscribers before updating StateFlows so waiters woken by a transition
+                    // never receive events from that same batch.
+                    val targets = subscriberHub.snapshotSubscribers()
                     var dirtyBits = batch.dirtyScopesBits.toInt()
                     var nonRxEvents: MutableList<PushEvent>? = null
                     for (event in batch.events) {
@@ -401,7 +411,7 @@ class RustRuntimeHost private constructor(
                     if (dirtyBits != 0) {
                         dirtyEpochs.update { it.bump(dirtyBits.toUByte()) }
                     }
-                    nonRxEvents?.let(subscriberHub::publishBatch)
+                    nonRxEvents?.let { subscriberHub.publishBatch(targets, it) }
                 }
             }
             val secretStore = NodePasswordFfiSecretStore(passwordStore, secretStoreDispatcher)

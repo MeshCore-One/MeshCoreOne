@@ -1,5 +1,6 @@
 package one.meshcore.session
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -337,11 +338,20 @@ class RadioCoordinatorsTest {
         val clock = AdvancingTestClock()
         val firstProbeSent = CompletableDeferred<Unit>()
         val listenScheduled = CompletableDeferred<Unit>()
-        val scheduler = FastAdvancingScheduler(clock) { duration ->
-            if (firstProbeSent.isCompleted && duration.inWholeMilliseconds >= 14_000L) {
-                listenScheduled.complete(Unit)
-            }
-        }
+        val listenCancelled = CompletableDeferred<Unit>()
+        val scheduler = FastAdvancingScheduler(
+            clock = clock,
+            onDelayScheduled = { duration ->
+                if (firstProbeSent.isCompleted && duration.inWholeMilliseconds >= 14_000L) {
+                    listenScheduled.complete(Unit)
+                }
+            },
+            onDelayCancelled = { duration ->
+                if (listenScheduled.isCompleted && duration.inWholeMilliseconds >= 14_000L) {
+                    listenCancelled.complete(Unit)
+                }
+            },
+        )
         val rustRuntime = TestRustRuntime(
             prefix = "radio-coords-region-cancel-",
             clock = clock,
@@ -385,6 +395,9 @@ class RadioCoordinatorsTest {
                 listenScheduled.await()
             }
             firstRun.cancelAndJoin()
+            withTimeout(10_000L) {
+                listenCancelled.await()
+            }
             scheduler.allowAdvance()
 
             val secondResult = withTimeout(10_000L) {
@@ -782,6 +795,7 @@ class RadioCoordinatorsTest {
     private class FastAdvancingScheduler(
         private val clock: AdvancingTestClock,
         private val onDelayScheduled: (Duration) -> Unit = {},
+        private val onDelayCancelled: (Duration) -> Unit = {},
     ) : WakefulScheduler {
         private val advanceGate = CompletableDeferred<Unit>()
 
@@ -791,10 +805,15 @@ class RadioCoordinatorsTest {
 
         override suspend fun awaitDelay(duration: Duration) {
             onDelayScheduled(duration)
-            if (duration.inWholeMilliseconds !in 14_000L..16_000L) {
-                suspendCancellableCoroutine<Unit> {}
+            try {
+                if (duration.inWholeMilliseconds !in 14_000L..16_000L) {
+                    suspendCancellableCoroutine<Unit> {}
+                }
+                advanceGate.await()
+            } catch (cancelled: CancellationException) {
+                onDelayCancelled(duration)
+                throw cancelled
             }
-            advanceGate.await()
             clock.advanceMs(duration.inWholeMilliseconds)
         }
     }
