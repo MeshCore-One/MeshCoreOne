@@ -473,6 +473,9 @@
 /* Location: IntentError.swift - Persisting the message to the send queue failed, so it was never queued */
 "error.intent.sendFailed" = "Nie udało się dodać wiadomości do kolejki wysyłania. Spróbuj ponownie.";
 
+/* Location: ResetRouteIntent.swift - Spoken when a contact's route reset fails for a reason other than the connection */
+"error.intent.resetRouteFailed" = "Nie udało się zresetować ścieżki. Spróbuj ponownie.";
+
 /* Title of the radio-status Control Center control that opens the app; resolved in the app process */
 "Open MeshCore One" = "Otwórz MeshCore One";
 

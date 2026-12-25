@@ -1079,3 +1079,26 @@
 
 /* Location: SendAdvertIntent.swift - App Intents parameter summary shown in the shortcut editor; ${reach} is the framework parameter token */
 "Send a ${reach} advert" = "Envoyer une annonce ${reach}";
+
+// MARK: - Reset Route Intent
+
+/* Location: ContactTargetEntity.swift - App Intents: type name for a contact picked in a shortcut */
+"intent.entity.contact" = "Contact";
+
+/* Location: ResetRouteIntent.swift - App Intents: title of the reset route intent */
+"intent.resetRoute.title" = "Réinitialiser le chemin d'un contact";
+
+/* Location: MC1AppShortcutsProvider.swift - App Shortcuts: short title for the reset route shortcut */
+"intent.resetRoute.shortTitle" = "Réinitialiser le chemin";
+
+/* Location: ResetRouteIntent.swift - App Intents: description of the reset route intent */
+"intent.resetRoute.description" = "Réinitialise le chemin sortant d'un contact sur votre radio afin que les messages utilisent le routage par inondation jusqu'à ce qu'un nouveau chemin soit appris.";
+
+/* Location: ResetRouteIntent.swift - App Intents: title of the contact parameter */
+"intent.resetRoute.param.contact" = "Contact";
+
+/* Location: ResetRouteIntent.swift - Spoken after the route is reset; %@ is the contact name */
+"intent.resetRoute.dialog.reset" = "Chemin de %@ réinitialisé. Les messages utiliseront le routage par inondation jusqu'à ce qu'un nouveau chemin soit appris.";
+
+/* Location: ResetRouteIntent.swift - App Intents parameter summary shown in the shortcut editor; ${contact} is the framework parameter token */
+"Reset the route for ${contact}" = "Réinitialiser le chemin de ${contact}";
