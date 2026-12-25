@@ -367,21 +367,28 @@ class RustStoreAdaptersTest {
                     withContext(Dispatchers.Default) { withTimeout(timeoutMs) { block() } }
 
                 val link = TestMeshLink(publicKey = selfPk, nodeName = "RxBurstRadio")
+                val syncDone = CompletableDeferred<Unit>()
+                val syncWatcher = bridgeScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    host.events.first { it is PushEvent.SyncCompleted }
+                    syncDone.complete(Unit)
+                }
                 val gen = bridge.attachLink(link, deviceId, ConnectionMethod.Bluetooth(deviceId, "RxBurstRadio"))
                 val ready = realTimeAwait {
-                    host.connectionState.first {
+                    val state = host.connectionState.first {
                         it is EngineConnectionState.Ready && it.generation == gen
                     } as EngineConnectionState.Ready
+                    syncDone.await()
+                    state
                 }
+                syncWatcher.cancel()
                 val liveRadioId = ready.radioId.toMc1Uuid()
 
-                val latestEntries = MutableStateFlow<List<one.meshcore.tools.RxLogEntry>>(emptyList())
+                val latestEntries = MutableStateFlow<List<one.meshcore.tools.RxLogEntry>?>(null)
                 val obsJob = bridgeScope.launch(start = CoroutineStart.UNDISPATCHED) {
                     rxLogStore.observeByRadio(liveRadioId, limit = 400).collect { latestEntries.value = it }
                 }
                 realTimeAwait {
-                    while (countingIo.dispatches.get() == 0) kotlinx.coroutines.delay(5)
-                    kotlinx.coroutines.delay(50)
+                    latestEntries.first { it != null }
                 }
                 val ioFetchesAfterInitialLoad = countingIo.dispatches.get()
                 assertTrue(ioFetchesAfterInitialLoad >= 1, "Positive witness: initial SQLite fetch must run")
@@ -431,13 +438,18 @@ class RustStoreAdaptersTest {
                     )
                     host.runBlockingWrite { it.inboundFrame(gen, frame, host.currentClock()) }
                     if (i % 50 == 49) {
-                        withContext(Dispatchers.Default) { kotlinx.coroutines.delay(15) }
-                        runCurrent()
+                        val expected = i + 1
+                        realTimeAwait {
+                            while (latestPpm.value < expected) {
+                                runCurrent()
+                                kotlinx.coroutines.delay(2)
+                            }
+                        }
                     }
                 }
 
                 realTimeAwait {
-                    latestEntries.first { it.size >= burstCount }
+                    latestEntries.first { (it?.size ?: 0) >= burstCount }
                     while (sessionId !in removedSessions) kotlinx.coroutines.delay(5)
                     while (latestPpm.value < burstCount) {
                         runCurrent()

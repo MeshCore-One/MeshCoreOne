@@ -42,6 +42,7 @@ import one.meshcore.testing.persistence.seedDevice
 import one.meshcore.transport.LinkDropReason
 import one.meshcore.transport.MeshLink
 import one.meshcore.transport.TcpProbeResult
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -314,7 +315,7 @@ class AppStateStagedNavigationTest {
     @Test
     fun anAutoReconnectToTheSameRadioKeepsTheOpenConversation() = runBlocking {
         val nav = NavigationCoordinator(scope)
-        val links = mutableListOf<TestMeshLink>()
+        val links = CopyOnWriteArrayList<TestMeshLink>()
         val manager = manager(
             bleRetryDelays = fastBleRetryDelays,
             link = {

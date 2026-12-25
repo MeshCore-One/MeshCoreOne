@@ -142,7 +142,9 @@ class RoomConversationLiveUpdateTest {
         ).use { rig ->
             val session = rig.joinRoom()
             val vm = viewModel(rig, session)
-            awaitCondition { rig.link.requestStatusCalls.size == 1 && rig.time.waitingCount > 0 }
+            awaitCondition {
+                rig.link.requestStatusCalls.size == 1 && rig.time.hasWaiterAtLeast(KEEP_ALIVE_WAIT_THRESHOLD)
+            }
 
             assertEquals(1, rig.link.requestStatusCalls.size, "the first tick fires immediately")
             assertEquals(0, rig.link.keepAliveCallCount())
@@ -221,6 +223,7 @@ class RoomConversationLiveUpdateTest {
 
     private companion object {
         const val NOW = 1_720_000_000L
+        val KEEP_ALIVE_WAIT_THRESHOLD = 60.seconds
         val KEEP_ALIVE_STEP = 91.seconds
         val RELOAD_STEP = 100.milliseconds
     }
@@ -445,7 +448,10 @@ class RoomKeepAliveLifecycleTest {
 
                 live = second.services.roomServerService
                 servicesChanged.value = 1
-                awaitCondition { second.link.requestStatusCalls.size == 1 && second.time.waitingCount > 0 }
+                awaitCondition {
+                    second.link.requestStatusCalls.size == 1 &&
+                        second.time.hasWaiterAtLeast(KEEP_ALIVE_WAIT_THRESHOLD)
+                }
 
                 assertEquals(
                     1,
@@ -501,7 +507,9 @@ class RoomKeepAliveLifecycleTest {
             assertEquals(1, rig.link.requestStatusCalls.size, "background must stop the loop")
 
             viewModel.onEnterForeground()
-            awaitCondition { rig.link.requestStatusCalls.size == 2 && rig.time.waitingCount > 0 }
+            awaitCondition {
+                rig.link.requestStatusCalls.size == 2 && rig.time.hasWaiterAtLeast(KEEP_ALIVE_WAIT_THRESHOLD)
+            }
 
             assertEquals(2, rig.link.requestStatusCalls.size, "foreground must restart it")
             rig.time.advanceBy(KEEP_ALIVE_STEP)
@@ -548,7 +556,7 @@ class RoomKeepAliveLifecycleTest {
             awaitCondition {
                 viewModel.state.value.isConnected &&
                     rig.link.requestStatusCalls.size == 2 &&
-                    rig.time.waitingCount > 0
+                    rig.time.hasWaiterAtLeast(KEEP_ALIVE_WAIT_THRESHOLD)
             }
 
             assertTrue(viewModel.state.value.isConnected)
@@ -747,6 +755,7 @@ class RoomKeepAliveLifecycleTest {
     private companion object {
         const val NOW = 1_720_000_000L
 
+        val KEEP_ALIVE_WAIT_THRESHOLD = 60.seconds
         val KEEP_ALIVE_STEP = 91.seconds
     }
 }

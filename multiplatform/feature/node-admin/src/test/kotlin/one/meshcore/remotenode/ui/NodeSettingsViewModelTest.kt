@@ -991,6 +991,7 @@ class NodeSettingsApplyCommandsTest {
         assertFalse(vm.state.value.showRebootConfirm)
         assertTrue(vm.state.value.isMutating(RemoteMutation.REBOOT))
 
+        awaitCliResponseTimer(h.remote)
         h.advanceRustClock(3_500)
         awaitRust { !vm.state.value.isMutating(RemoteMutation.REBOOT) }
 
@@ -1619,6 +1620,7 @@ class NodeSettingsRangeBannerTest {
 
         first.confirmReboot()
         awaitCliCommand(h, "reboot")
+        awaitCliResponseTimer(h.remote)
         h.advanceRustClock(3_500)
         awaitRust { first.state.value.sessionEnded }
 
@@ -1676,6 +1678,7 @@ class NodeSettingsRangeBannerTest {
 
         vm.confirmReboot()
         awaitCliCommand(h, "reboot")
+        awaitCliResponseTimer(h.remote)
         h.advanceRustClock(3_500)
         awaitRust { !vm.state.value.isMutating(RemoteMutation.REBOOT) }
 

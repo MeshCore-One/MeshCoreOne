@@ -2,6 +2,7 @@ package one.meshcore.contact
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -111,7 +112,7 @@ class RustWatchlistCoordinatorTest {
             coordinator.loadReadings(listOf(repContact), radioId)
 
             val sawRefreshing = CompletableDeferred<Unit>()
-            val watchJob = scope.launch {
+            val watchJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 coordinator.state.first { it.refreshing }
                 sawRefreshing.complete(Unit)
             }

@@ -780,14 +780,24 @@ class AndroidRadioTransport(
     }
 
     private fun dispatchBridgeLinkDrop(attempt: ActiveRustAttempt, reason: LinkDropReason) {
-        if (!attempt.readySignal.isCompleted) {
-            val error = if (reason == LinkDropReason.BOND_LOST) {
-                BondLostException("Link dropped before Ready: bond lost")
+        dispatchAttemptDrop(attempt, reason, beforeReadyMessage = "Link dropped before Ready: $reason")
+    }
+
+    private fun dispatchAttemptDrop(attempt: ActiveRustAttempt, reason: LinkDropReason, beforeReadyMessage: String) {
+        val shouldLaunchLinkDrop = synchronized(eventLock) {
+            if (!attempt.readySignal.isCompleted) {
+                val error = if (reason == LinkDropReason.BOND_LOST) {
+                    BondLostException("$beforeReadyMessage: bond lost")
+                } else {
+                    MeshLinkConnectException(beforeReadyMessage)
+                }
+                attempt.readySignal.completeExceptionally(error)
+                false
             } else {
-                MeshLinkConnectException("Link dropped before Ready: $reason")
+                attempt.reachedReady && state.value.isLinkUp && attempt.dropDispatched.compareAndSet(false, true)
             }
-            attempt.readySignal.completeExceptionally(error)
-        } else if (attempt.reachedReady && state.value.isLinkUp && attempt.dropDispatched.compareAndSet(false, true)) {
+        }
+        if (shouldLaunchLinkDrop) {
             scope.launch {
                 handleLinkDrop(attempt.endpoint, reason, attempt.sessionGen, notifyRustDisconnect = false)
             }
@@ -880,11 +890,14 @@ class AndroidRadioTransport(
                     publicKeyOverride = event.publicKey,
                 )
                 if (isCurrentAttempt(attempt)) {
-                    attempt.reachedReady = true
                     markReady(attempt.endpoint.handle)
                     notifyDataChanged()
                     onDeviceSynced()
-                    attempt.readySignal.complete(Unit)
+                    synchronized(eventLock) {
+                        if (attempt.readySignal.complete(Unit)) {
+                            attempt.reachedReady = true
+                        }
+                    }
                 }
             }
             is EngineConnectionState.Disconnected -> {
@@ -892,27 +905,11 @@ class AndroidRadioTransport(
                     MeshBridgeException(BridgeErrorCode.CONNECTION_LOST, "Disconnected during identity import"),
                 )
                 val reason = attempt.reasonFor(event.generation)
-                if (!attempt.readySignal.isCompleted) {
-                    val error = if (reason == LinkDropReason.BOND_LOST) {
-                        BondLostException("Rust connection disconnected before Ready: bond lost")
-                    } else {
-                        MeshLinkConnectException("Rust connection disconnected before Ready")
-                    }
-                    attempt.readySignal.completeExceptionally(error)
-                } else if (
-                    attempt.reachedReady &&
-                    state.value.isLinkUp &&
-                    attempt.dropDispatched.compareAndSet(false, true)
-                ) {
-                    scope.launch {
-                        handleLinkDrop(
-                            attempt.endpoint,
-                            reason,
-                            attempt.sessionGen,
-                            notifyRustDisconnect = false,
-                        )
-                    }
-                }
+                dispatchAttemptDrop(
+                    attempt,
+                    reason,
+                    beforeReadyMessage = "Rust connection disconnected before Ready",
+                )
             }
         }
     }

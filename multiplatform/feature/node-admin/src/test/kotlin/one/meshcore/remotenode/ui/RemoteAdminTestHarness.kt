@@ -75,6 +75,15 @@ fun TestScope.awaitRust(timeoutMs: Long = DEFAULT_WAIT_TIMEOUT_MS, condition: ()
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
+fun TestScope.awaitCliResponseTimer(harness: RemoteAdminTestHarness) {
+    awaitRust {
+        !harness.link.hasPendingImmediatePushes &&
+            harness.scheduler.waitingCount.get() > 0 &&
+            harness.scheduler.latestDelayMs.get() != LOCAL_COMMAND_TIMEOUT_MS
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
 fun TestScope.expireRustTimeouts(
     harness: RemoteAdminTestHarness,
     maxSteps: Int = 6,
@@ -260,7 +269,7 @@ class RemoteAdminTestHarness private constructor(
                     val bridge = runtime.bridgeProvider.awaitBridge()
                     val syncComplete = kotlinx.coroutines.CompletableDeferred<Unit>()
                     val syncWatcherScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-                    val watcher = syncWatcherScope.launch {
+                    val watcher = syncWatcherScope.launch(start = CoroutineStart.UNDISPATCHED) {
                         runtime.host.events.collect { event ->
                             if (event is PushEvent.SyncCompleted) {
                                 syncComplete.complete(Unit)

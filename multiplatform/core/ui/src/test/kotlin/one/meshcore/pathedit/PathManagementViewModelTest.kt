@@ -3,6 +3,7 @@ package one.meshcore.pathedit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -471,11 +472,20 @@ class PathManagementViewModelTest {
             val vm = viewModel(h.service)
             vm.discoverPath(contact)
             awaitCondition { h.link.sentFrames.any { it.firstOrNull()?.toInt() == TestMeshLink.CMD_PATH_DISCOVERY } }
-            repeat(6) {
-                runCurrent()
-                if (!vm.state.value.isDiscovering) return@repeat
+            val deadline = System.nanoTime() + 5_000L * 1_000_000L
+            while (vm.state.value.isDiscovering && System.nanoTime() < deadline) {
+                awaitCondition {
+                    !vm.state.value.isDiscovering ||
+                        (
+                            !h.link.hasPendingImmediatePushes &&
+                                h.scheduler.waitingCount.get() > 0 &&
+                                h.scheduler.latestDelayMs.get() != LOCAL_COMMAND_TIMEOUT_MS
+                            )
+                }
+                if (!vm.state.value.isDiscovering) break
                 h.advanceClock(30_000L)
-                Thread.sleep(20L)
+                runCurrent()
+                Thread.sleep(5L)
             }
             awaitCondition { !vm.state.value.isDiscovering }
             assertEquals(PathDiscoveryResult.NoPathFound, vm.state.value.discoveryResult)
@@ -592,6 +602,7 @@ private const val CMD_UPDATE_CONTACT = 0x09
 private class PathRadioHarness(
     val runtime: TestRustRuntime,
     val clock: ControllableRustClock,
+    val scheduler: ControllableWakefulScheduler,
     val link: TestMeshLink,
     val service: ContactService,
 ) : AutoCloseable {
@@ -652,7 +663,7 @@ private suspend fun withPathHarness(
             val bridge = runtime.bridgeProvider.awaitBridge()
             val syncComplete = CompletableDeferred<Unit>()
             val watcherScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            val watcher = watcherScope.launch {
+            val watcher = watcherScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 runtime.host.events.collect { event ->
                     if (event is PushEvent.SyncCompleted) {
                         syncComplete.complete(Unit)
@@ -671,7 +682,7 @@ private suspend fun withPathHarness(
             }
         }
         val service = ContactService(store = runtime.contactStore, now = { 0L }, engine = runtime.host)
-        val harness = PathRadioHarness(runtime, clock, link, service)
+        val harness = PathRadioHarness(runtime, clock, scheduler, link, service)
         try {
             block(harness)
         } finally {
@@ -762,3 +773,4 @@ private fun pathDiscoveryResponseFrame(
     inPath
 
 private const val LOCALIZED_ERROR = "Localized error"
+private const val LOCAL_COMMAND_TIMEOUT_MS = 8_000L

@@ -128,7 +128,7 @@ class RustEngineBridgeTest {
         val bridge = RustEngineBridge(host, scheduler, clock, Dispatchers.IO, scope)
 
         val syncDone = CompletableDeferred<Unit>()
-        val eventAudit = launch(Dispatchers.IO) {
+        val eventAudit = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
             host.events.collect { ev ->
                 if (ev is PushEvent.SyncCompleted) {
                     syncDone.complete(Unit)
@@ -280,7 +280,7 @@ class RustEngineBridgeTest {
             scope = scope,
         )
         val syncDone = CompletableDeferred<Unit>()
-        val syncWatcher = launch(Dispatchers.IO) {
+        val syncWatcher = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
             host.events.first { it is PushEvent.SyncCompleted }
             syncDone.complete(Unit)
         }
@@ -395,8 +395,13 @@ class RustEngineBridgeTest {
             }
             assertIs<RadioConnectionState.Disconnected>(manager.state.value)
             assertFalse(droppingLink.isConnected)
-            assertIs<EngineConnectionState.Disconnected>(host.connectionState.value)
-            val droppedGen = host.connectionState.value.generationOrNull
+            val disconnectedAfterDrop = withTimeout(5_000L) {
+                host.connectionState.first {
+                    val gen = (it as? EngineConnectionState.Disconnected)?.generation
+                    gen != null && gen > readyGen
+                } as EngineConnectionState.Disconnected
+            }
+            val droppedGen = disconnectedAfterDrop.generation
             assertTrue(droppedGen != null && droppedGen > readyGen)
 
             assertFailsWith<FfiException.NotFound> {

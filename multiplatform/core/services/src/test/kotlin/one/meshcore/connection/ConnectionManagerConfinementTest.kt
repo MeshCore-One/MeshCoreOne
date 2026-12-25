@@ -859,6 +859,9 @@ class ConnectionManagerConfinementTest {
             transport.connectBle("AA:BB:CC:DD:EE:20")
             assertIs<RadioConnectionState.Ready>(transport.state.value)
             assertEquals(2, syncCount.get(), "Second clean connect must fire onDeviceSynced once more")
+            withTimeout(5_000L) {
+                while (occupantEvents.none { 1 in it }) delay(5)
+            }
             assertTrue(
                 occupantEvents.any { 1 in it },
                 "Early ChannelSlotOccupantsChanged emitted during sync must not be dropped: $occupantEvents",

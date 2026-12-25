@@ -65,6 +65,11 @@ internal class RoomVirtualTime(
 
     val waitingCount: Int get() = waiters.size
 
+    fun hasWaiterAtLeast(minDelay: Duration): Boolean {
+        val threshold = nowMs.get() + minDelay.inWholeMilliseconds
+        return waiters.any { it.wakeAtMs >= threshold }
+    }
+
     override fun monotonicMs(): ULong = nowMs.get().toULong()
 
     override fun unixSeconds(): UInt = unixSecs

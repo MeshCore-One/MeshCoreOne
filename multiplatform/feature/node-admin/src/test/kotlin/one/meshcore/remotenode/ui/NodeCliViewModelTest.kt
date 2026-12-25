@@ -160,6 +160,7 @@ class MismatchedCliPrefixTest {
                 awaitRust {
                     harness.link.sendCommandCalls.count { it.first.contentEquals(southKey) } >= expectedSouthCommands
                 }
+                awaitCliResponseTimer(harness)
                 harness.advanceRustClock(CLI_WAIT_MS)
                 expectedSouthCommands++
             }
