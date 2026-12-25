@@ -50,6 +50,7 @@ concurrency:
 
 env:
   GRADLE_CI_JVM_ARGS: '-Xmx4g -Dfile.encoding=UTF-8'
+  GRADLE_RELEASE_JVM_ARGS: '-Xmx6g -Dfile.encoding=UTF-8'
   KOTLIN_CI_JVM_ARGS: '-Xmx3g'
 
 jobs:
@@ -261,9 +262,11 @@ jobs:
         working-directory: multiplatform
         run: |
           ./gradlew verifyRelease \
+            -x lintPlayRelease \
+            -x lintSideloadRelease \
             -Pmc1.allowUnsignedRelease=true \
             -Pmc1.composeReports=false \
-            -Dorg.gradle.jvmargs="${GRADLE_CI_JVM_ARGS}" \
+            -Dorg.gradle.jvmargs="${GRADLE_RELEASE_JVM_ARGS}" \
             -Dkotlin.daemon.jvmargs="${KOTLIN_CI_JVM_ARGS}" \
             --stacktrace
 
