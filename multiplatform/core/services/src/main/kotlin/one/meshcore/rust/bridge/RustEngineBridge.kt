@@ -394,8 +394,13 @@ class RustEngineBridge(
             is InboundSignal.Dropped -> {
                 val gen = awaitGenerationOrNull(signal.holder)
                 if (clearLinkHolder(signal.holder) && gen != null) {
-                    reportDisconnectedOnce(signal.holder, gen)
-                    onLinkDropped?.invoke(signal.reason, gen)
+                    // Deliver the typed drop reason before Rust emits generic Disconnected,
+                    // still notifying Rust if the observer throws.
+                    try {
+                        onLinkDropped?.invoke(signal.reason, gen)
+                    } finally {
+                        reportDisconnectedOnce(signal.holder, gen)
+                    }
                 }
             }
         }

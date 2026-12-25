@@ -63,7 +63,9 @@ import one.meshcore.transport.withOptionalWakeLock
 import uniffi.mc1_app.EngineConnectionState
 import uniffi.mc1_app.PushEvent
 import uniffi.mc1_ffi.FfiSessionAction
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.Volatile
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -242,6 +244,12 @@ class AndroidRadioTransport(
         @Volatile var engineGen: ULong? = null
 
         @Volatile var reachedReady: Boolean = false
+
+        val dropDispatched = AtomicBoolean(false)
+        val bridgeDropReason = AtomicReference<Pair<ULong, LinkDropReason>?>(null)
+
+        fun reasonFor(gen: ULong?): LinkDropReason =
+            bridgeDropReason.get()?.takeIf { gen != null && it.first == gen }?.second ?: LinkDropReason.CONNECTION_LOST
     }
 
     private class SerializedOperation(val job: Job, val result: CompletableDeferred<Result<Unit>>) {
@@ -755,8 +763,10 @@ class AndroidRadioTransport(
         val attempt = synchronized(eventLock) { activeAttempt } ?: return
         val currentEngineGen = attempt.engineGen
         if (currentEngineGen == droppedGen) {
+            attempt.bridgeDropReason.compareAndSet(null, droppedGen to reason)
             dispatchBridgeLinkDrop(attempt, reason)
         } else if (currentEngineGen == null) {
+            attempt.bridgeDropReason.compareAndSet(null, droppedGen to reason)
             scope.launch {
                 val resolvedGen = try {
                     attempt.engineGenDeferred.await()
@@ -777,7 +787,7 @@ class AndroidRadioTransport(
                 MeshLinkConnectException("Link dropped before Ready: $reason")
             }
             attempt.readySignal.completeExceptionally(error)
-        } else if (attempt.reachedReady && state.value.isLinkUp) {
+        } else if (attempt.reachedReady && state.value.isLinkUp && attempt.dropDispatched.compareAndSet(false, true)) {
             scope.launch {
                 handleLinkDrop(attempt.endpoint, reason, attempt.sessionGen, notifyRustDisconnect = false)
             }
@@ -881,15 +891,23 @@ class AndroidRadioTransport(
                 identityImportDeferred?.completeExceptionally(
                     MeshBridgeException(BridgeErrorCode.CONNECTION_LOST, "Disconnected during identity import"),
                 )
+                val reason = attempt.reasonFor(event.generation)
                 if (!attempt.readySignal.isCompleted) {
-                    attempt.readySignal.completeExceptionally(
-                        MeshLinkConnectException("Rust connection disconnected before Ready"),
-                    )
-                } else if (attempt.reachedReady && state.value.isLinkUp) {
+                    val error = if (reason == LinkDropReason.BOND_LOST) {
+                        BondLostException("Rust connection disconnected before Ready: bond lost")
+                    } else {
+                        MeshLinkConnectException("Rust connection disconnected before Ready")
+                    }
+                    attempt.readySignal.completeExceptionally(error)
+                } else if (
+                    attempt.reachedReady &&
+                    state.value.isLinkUp &&
+                    attempt.dropDispatched.compareAndSet(false, true)
+                ) {
                     scope.launch {
                         handleLinkDrop(
                             attempt.endpoint,
-                            LinkDropReason.CONNECTION_LOST,
+                            reason,
                             attempt.sessionGen,
                             notifyRustDisconnect = false,
                         )
