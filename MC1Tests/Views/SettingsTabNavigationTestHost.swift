@@ -11,6 +11,7 @@ final class SettingsTabHarness {
 
   let appState: AppState
 
+  private let ownedContainer: TestRustContainer?
   private let defaults: UserDefaults
   private let suiteName: String
   let window: UIWindow
@@ -64,12 +65,14 @@ final class SettingsTabHarness {
 
   private init(
     appState: AppState,
+    ownedContainer: TestRustContainer?,
     defaults: UserDefaults,
     suiteName: String,
     window: UIWindow,
     controller: UIViewController
   ) {
     self.appState = appState
+    self.ownedContainer = ownedContainer
     self.defaults = defaults
     self.suiteName = suiteName
     self.window = window
@@ -88,14 +91,22 @@ final class SettingsTabHarness {
     defaults.set(false, forKey: AppStorageKey.useDefaultTranslationApp.rawValue)
     defaults.set(translationLanguageCode, forKey: AppStorageKey.translationTargetLanguage.rawValue)
 
-    let appState = injectedAppState ?? AppState(defaults: defaults)
+    let appState: AppState
+    let ownedContainer: TestRustContainer?
+    if let injectedAppState {
+      appState = injectedAppState
+      ownedContainer = nil
+    } else {
+      let container = try PersistenceStore.createContainer(inMemory: true)
+      appState = AppState(modelContainer: container, isPlaceholder: false, defaults: defaults)
+      ownedContainer = container
+    }
     appState.navigation.selectedSetting = nil
     appState.navigation.selectedTab = AppTab.chats.rawValue
     if connected {
       appState.connectionManager.setTestState(
         connectionState: .ready,
         services: .some(nil),
-        session: .some(nil),
         connectedDevice: .some(makeDevice(name: "Relay")),
         currentTransportType: .bluetooth
       )
@@ -116,6 +127,7 @@ final class SettingsTabHarness {
 
     let harness = SettingsTabHarness(
       appState: appState,
+      ownedContainer: ownedContainer,
       defaults: defaults,
       suiteName: suiteName,
       window: window,
@@ -133,6 +145,7 @@ final class SettingsTabHarness {
     window.isHidden = true
     window.windowScene = nil
     appState.shutdown()
+    ownedContainer?.shutdown()
     defaults.removePersistentDomain(forName: suiteName)
   }
 

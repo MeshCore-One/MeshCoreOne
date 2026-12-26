@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import SwiftUI
 import Testing
 import UIKit
@@ -124,12 +123,10 @@ struct LiveActivityManagerTests {
     var phase: ScenePhase = .background
     manager.scenePhaseProvider = { phase }
 
-    let device = DeviceDTO(
-      from: Device(
-        radioID: UUID(),
-        publicKey: Data(repeating: 0x11, count: 32),
-        nodeName: "TestRadio"
-      )
+    let device = DeviceDTO.testFixture(
+      radioID: UUID(),
+      publicKey: Data(repeating: 0x11, count: 32),
+      nodeName: "TestRadio"
     )
 
     var unreadLookups = 0

@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 public enum RemoteFloodFallback {
   public static let defaultEnabled = true

@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
 import Synchronization
 import Testing
 
@@ -22,7 +21,6 @@ struct RadioWiFiContractManagerProvenanceTests {
     let firmware = Firmware()
     let oldRequestID = env.manager.connectionRequestID
     var workers: [Task<Void, Never>] = []
-    var sessions: [MeshCoreSession] = []
     model.configure(
       settingsService: { env.manager.services?.settingsService },
       connectionState: { env.manager.connectionState },
@@ -55,8 +53,8 @@ struct RadioWiFiContractManagerProvenanceTests {
       let oldPasswordCommand = try #require(await env.bluetooth.cliCommands.last {
         ConnectionTestRadioTransport.splitCLICommand($0).command == "get wifi.pwd"
       })
-      let oldSession = try #require(env.manager.session)
-      sessions.append(oldSession)
+      let oldServices = try #require(env.manager.services)
+      let oldGeneration = try #require(env.manager.currentConnection?.generation)
       await env.bluetooth.simulateAutoReconnecting(deviceID: env.device.id)
       try await env.waitAdvancingClock("the previous session is withdrawn during automatic Bluetooth recovery") {
         env.manager.services == nil
@@ -64,10 +62,12 @@ struct RadioWiFiContractManagerProvenanceTests {
       await env.bluetooth.simulateReconnected()
       try await env.waitAdvancingClock("the same request finishes recovery with a new session") {
         env.manager.connectionState == .ready && env.manager.services != nil
-          && env.manager.session !== oldSession && env.manager.installedLink?.didCompleteSync == true
+          && env.manager.services !== oldServices
+          && env.manager.currentConnection?.generation != oldGeneration
+          && env.manager.installedLink?.didCompleteSync == true
       }
-      let recoveredSession = try #require(env.manager.session)
-      sessions.append(recoveredSession)
+      let recoveredServices = try #require(env.manager.services)
+      let recoveredGeneration = try #require(env.manager.currentConnection?.generation)
       let recoveryInitialization = await env.bluetooth.cliCommands.dropFirst(initialCLICommands.count + 2).map {
         ConnectionTestRadioTransport.splitCLICommand($0).command
       }
@@ -98,19 +98,19 @@ struct RadioWiFiContractManagerProvenanceTests {
             && env.manager.installedLink?.didCompleteSync == true
         }
         #expect(env.manager.services?.settingsService !== previousSettings)
-        #expect(env.manager.session !== recoveredSession)
+        #expect(env.manager.services !== recoveredServices)
+        #expect(env.manager.currentConnection?.generation != nil)
+        _ = recoveredGeneration
+        try await env.waitAdvancingClock("post-switchover CLI initialization settles") {
+          await env.bluetooth.cliCommands.count >= canonicalInitializationStart + initialCLICommands.count
+        }
         let canonicalInitialization = await env.bluetooth.cliCommands.dropFirst(canonicalInitializationStart).map {
           ConnectionTestRadioTransport.splitCLICommand($0).command
         }
         #expect(canonicalInitialization == initialCLICommands)
-        await recoveredSession.waitForQuiescence()
-        #expect(await recoveredSession.subscriberCountForTest == 0)
       }
       #expect(env.manager.connectionRequestID == oldRequestID)
-      #expect(env.manager.session !== oldSession)
-      try sessions.append(#require(env.manager.session))
-      await oldSession.waitForQuiescence()
-      #expect(await oldSession.subscriberCountForTest == 0)
+      #expect(env.manager.services !== oldServices)
       await env.bluetooth.holdCLIReplies(for: "get wifi.ssid")
       let fresh = Task { await model.noteSessionReadiness() }
       workers.append(fresh)
@@ -152,18 +152,18 @@ struct RadioWiFiContractManagerProvenanceTests {
       for worker in workers {
         await worker.value
       }
-      await close(model, env: env, sessions: sessions)
+      await close(model, env: env)
       throw error
     }
     importer.cancelImport()
     for worker in workers {
       await worker.value
     }
-    await close(model, env: env, sessions: sessions)
+    await close(model, env: env)
   }
 
   private func close(
-    _ model: RadioWiFiViewModel, env: ConnectionLinkSwitchHarness, sessions: [MeshCoreSession]
+    _ model: RadioWiFiViewModel, env: ConnectionLinkSwitchHarness
   ) async {
     model.configure(
       settingsService: { nil }, connectionState: { .disconnected },
@@ -171,13 +171,9 @@ struct RadioWiFiContractManagerProvenanceTests {
     )
     await model.noteSessionReadiness()
     await env.close()
-    for session in sessions {
-      await session.waitForQuiescence()
-      #expect(await session.subscriberCountForTest == 0)
-    }
     let passwordKnowledgeMatchesContract1 = model.passwordField.isEmpty
     #expect(passwordKnowledgeMatchesContract1)
-    #expect(env.manager.session == nil)
+    #expect(env.manager.currentConnection == nil)
   }
 
   private func waitUntil(

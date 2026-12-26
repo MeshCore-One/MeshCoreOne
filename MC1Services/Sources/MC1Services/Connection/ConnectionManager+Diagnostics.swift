@@ -20,7 +20,7 @@ extension ConnectionManager {
       + "link=\(link?.generation.uuidString ?? "none"), "
       + "binding=\(binding.map { String(describing: ObjectIdentifier($0)) } ?? "none"), "
       + "bindingActive=\(binding.map { String($0.isActive) } ?? "none"), "
-      + "session=\(resource.map { String(describing: ObjectIdentifier($0.session)) } ?? "none"), "
+      + "rustGen=\(resource.map { String($0.rustGeneration) } ?? "none"), "
       + "transport=\(transport.map { String(describing: $0) } ?? "none"), "
       + "device=\(deviceID.map { String($0.uuidString.prefix(8)) } ?? "none"), "
       + "physicalGeneration=\(origin.map { String($0.generation) } ?? "none"), "

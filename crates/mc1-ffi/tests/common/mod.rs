@@ -322,7 +322,7 @@ pub fn open_rt(
     st: String,
     obs: Arc<dyn Mc1EventObserver>,
 ) -> Result<Arc<Mc1Runtime>, FfiError> {
-    Mc1Runtime::open(db, st, obs, TestSecretStore::new())
+    Mc1Runtime::open(db, st, obs, TestSecretStore::new(), false)
 }
 
 pub struct TestEnv {
@@ -344,6 +344,7 @@ impl TestEnv {
             st.clone(),
             Arc::clone(&obs) as _,
             Arc::clone(&secrets) as _,
+            false,
         )
         .expect("open");
         Self {

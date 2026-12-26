@@ -27,3 +27,20 @@ extension AppBackupError {
     }
   }
 }
+
+extension RustBackupFailureReason {
+  var userFacingMessage: String {
+    switch self {
+    case .radioConnected:
+      L10n.Settings.Settings.Backup.Import.disabledWhenConnected
+    case .diskFull:
+      L10n.Settings.Settings.Backup.Error.diskFull
+    case .deviceLocked:
+      L10n.Settings.Settings.Backup.Error.deviceLocked
+    case .radioErasePending:
+      L10n.Settings.Settings.Backup.Error.radioErasePending
+    case let .storageError(detail):
+      detail
+    }
+  }
+}

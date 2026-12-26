@@ -2,7 +2,6 @@ import CoreLocation
 import Foundation
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
 
 /// Live Map test fixtures built from the real `RxLogEntryDTO` and DTO initializers.
 enum LiveMapFixtures {

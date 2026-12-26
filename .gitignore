@@ -123,5 +123,6 @@ radio-dev.env
 # Rust
 /target/
 crates/mc1-ffi/contract-tests/swift/GeneratedSources/
+MC1Services/Sources/MC1FFIBindings/GeneratedSources/
 crates/mc1-ffi/contract-tests/kotlin/.gradle/
 crates/mc1-ffi/contract-tests/kotlin/build/

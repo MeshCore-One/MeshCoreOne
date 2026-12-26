@@ -1,8 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
-import MeshCoreTestSupport
 import Testing
 
 @Suite("PathManagementViewModel Editing")
@@ -597,160 +595,174 @@ struct PathManagementViewModelEditingTests {
   @Test
   @MainActor
   func `saveEditedPath, setPath, and resetPath handle success, error, and re-entry`() async throws {
-    let radioID = UUID()
-    let transport = MockTransport()
-    let session = MeshCoreSession(transport: transport)
-    let startTask = Task { try await session.start() }
-    try await waitUntil("appStart sent") { await transport.sentData.count == 1 }
-    var selfInfo = Data([ResponseCode.selfInfo.rawValue, 1, 22, 22])
-    selfInfo.append(Data(repeating: 0x01, count: 32))
-    selfInfo.append(contentsOf: Data(repeating: 0, count: 12))
-    selfInfo.append(contentsOf: withUnsafeBytes(of: UInt32(915_000).littleEndian) { Array($0) })
-    selfInfo.append(contentsOf: withUnsafeBytes(of: UInt32(125_000).littleEndian) { Array($0) })
-    selfInfo.append(contentsOf: [7, 5])
-    selfInfo.append(contentsOf: "Test".utf8)
-    await transport.simulateReceive(selfInfo)
-    try await startTask.value
-    defer { Task { await session.stop() } }
-
-    let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
-    let services = ServiceContainer(session: session, dataStore: store, radioID: radioID)
-    let defaults = makeSuiteDefaults()
-    let vm = PathManagementViewModel(defaults: defaults)
-    var refreshCount = 0
-    vm.configure(
-      dataStore: { store },
-      contactService: { services.contactService },
-      connectedDevice: { nil },
-      onContactNeedsRefresh: { refreshCount += 1 }
-    )
+    let suite = "test.pathediting.ops.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
 
     let key = Data(repeating: 0xAB, count: 32)
-    let contact = ContactDTO.fixture(name: "Node", publicKey: key, radioID: radioID)
-    try await store.saveContact(contact)
+    let container = try TestRustContainer()
+    let transport = ConnectionTestRadioTransport()
+    await transport.setContact(MeshContact(
+      id: UUID().uuidString,
+      publicKey: key,
+      type: .repeater,
+      flags: [],
+      outPathLength: PacketBuilder.floodPathSentinel,
+      outPath: Data(),
+      advertisedName: "Node",
+      lastAdvertisement: Date(timeIntervalSince1970: 0),
+      latitude: 0,
+      longitude: 0,
+      lastModified: Date(timeIntervalSince1970: 0)
+    ))
+    let pairing = MockAccessorySetupKitService()
+    pairing.isSessionActive = false
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: transport,
+      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+    )
+    do {
+      _ = try await manager.connect(to: UUID())
+      let services = try #require(manager.services)
+      let radioID = try #require(manager.connectedDevice?.radioID)
+      let store = services.dataStore
+      let contact = try #require(await store.fetchContact(radioID: radioID, publicKey: key))
 
-    let hop1 = PathHop(hashBytes: Data([0x11]), publicKey: nil, resolvedName: nil)
-    let hop2 = PathHop(hashBytes: Data([0x22]), publicKey: nil, resolvedName: nil)
-    vm.editablePath = [hop1, hop2]
+      let vm = PathManagementViewModel(defaults: makeSuiteDefaults())
+      var refreshCount = 0
+      vm.configure(
+        dataStore: { store },
+        contactService: { services.contactService },
+        connectedDevice: { nil },
+        onContactNeedsRefresh: { refreshCount += 1 }
+      )
 
-    let failSaveTask = Task { await vm.saveEditedPath(for: contact) }
-    try await waitUntil("getContactByKey sent for failed save") {
-      await transport.sentData.contains { $0.first == CommandCode.getContactByKey.rawValue }
-    }
-    let secondSaveWhileBusy = await vm.saveEditedPath(for: contact)
-    #expect(!secondSaveWhileBusy)
-    #expect(vm.isSettingPath)
-    vm.removeRepeater(at: 0)
-    vm.moveRepeater(from: IndexSet(integer: 0), to: 2)
-    #expect(vm.editablePath == [hop1, hop2])
-    await transport.simulateReceive(Data([ResponseCode.error.rawValue]))
-    #expect(await failSaveTask.value == false)
-    #expect(!vm.isSettingPath)
-    #expect(vm.errorMessage != nil)
-    #expect(refreshCount == 0)
+      let hop1 = PathHop(hashBytes: Data([0x11]), publicKey: nil, resolvedName: nil)
+      let hop2 = PathHop(hashBytes: Data([0x22]), publicKey: nil, resolvedName: nil)
+      vm.editablePath = [hop1, hop2]
 
-    var contactPacket = Data([ResponseCode.contact.rawValue])
-    contactPacket.append(key)
-    contactPacket.append(ContactType.repeater.rawValue)
-    contactPacket.append(0)
-    contactPacket.append(PacketBuilder.floodPathSentinel)
-    contactPacket.append(Data(repeating: 0, count: PathEncoding.maxPathBytes))
-    contactPacket.append(contentsOf: Data("Node".utf8))
-    contactPacket.append(Data(repeating: 0, count: 32 - "Node".utf8.count))
-    contactPacket.append(Data(repeating: 0, count: 16))
+      await transport.rejectNext(.updateContact)
+      await transport.holdReplies(for: .updateContact)
+      let failSaveTask = Task { await vm.saveEditedPath(for: contact) }
+      try await waitUntil("updateContact held for failed save") {
+        await transport.heldReplyCount(for: .updateContact) == 1
+      }
+      let secondSaveWhileBusy = await vm.saveEditedPath(for: contact)
+      #expect(!secondSaveWhileBusy)
+      #expect(vm.isSettingPath)
+      vm.removeRepeater(at: 0)
+      vm.moveRepeater(from: IndexSet(integer: 0), to: 2)
+      #expect(vm.editablePath == [hop1, hop2])
+      await transport.releaseReplies(for: .updateContact)
+      #expect(await failSaveTask.value == false)
+      #expect(!vm.isSettingPath)
+      #expect(vm.errorMessage != nil)
+      #expect(refreshCount == 0)
 
-    let saveCountBefore = await transport.sentData.count
-    let saveTask = Task { await vm.saveEditedPath(for: contact) }
-    try await waitUntil("getContactByKey sent for save") {
-      await transport.sentData.count > saveCountBefore
-    }
-    await transport.simulateReceive(contactPacket)
-    try await waitUntil("updateContact sent for save") {
-      await transport.sentData.count > saveCountBefore + 1
-    }
-    await transport.simulateReceive(Data([ResponseCode.ok.rawValue]))
-    #expect(await saveTask.value == true)
-    #expect(vm.errorMessage == nil)
-    #expect(!vm.isSettingPath)
-    #expect(refreshCount == 1)
+      #expect(await vm.saveEditedPath(for: contact) == true)
+      #expect(vm.errorMessage == nil)
+      #expect(!vm.isSettingPath)
+      #expect(refreshCount == 1)
 
-    let setCountBefore = await transport.sentData.count
-    let setTask = Task { await vm.setPath(for: contact, path: Data(), pathLength: 0) }
-    try await waitUntil("getContactByKey sent for setPath") {
-      await transport.sentData.count > setCountBefore
-    }
-    await transport.simulateReceive(contactPacket)
-    try await waitUntil("updateContact sent for setPath") {
-      await transport.sentData.count > setCountBefore + 1
-    }
-    await transport.simulateReceive(Data([ResponseCode.ok.rawValue]))
-    #expect(await setTask.value == true)
-    #expect(refreshCount == 2)
+      #expect(await vm.setPath(for: contact, path: Data(), pathLength: 0) == true)
+      #expect(refreshCount == 2)
 
-    let resetCountBefore = await transport.sentData.count
-    let resetTask = Task { await vm.resetPath(for: contact) }
-    try await waitUntil("resetPath frame sent") {
-      await transport.sentData.count > resetCountBefore
+      #expect(await vm.resetPath(for: contact) == true)
+      #expect(refreshCount == 3)
+
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+    } catch {
+      await transport.releaseAllGates()
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+      throw error
     }
-    await transport.simulateReceive(Data([ResponseCode.ok.rawValue]))
-    #expect(await resetTask.value == true)
-    #expect(refreshCount == 3)
   }
 
   @Test
   @MainActor
   func `saveEditedPath, setPath, and resetPath handle session cancellation vs caller cancellation`() async throws {
-    let radioID = UUID()
-    let transport = MockTransport()
-    let session = MeshCoreSession(transport: transport)
-    let startTask = Task { try await session.start() }
-    try await waitUntil("appStart sent") { await transport.sentData.count == 1 }
-    var selfInfo = Data([ResponseCode.selfInfo.rawValue, 1, 22, 22])
-    selfInfo.append(Data(repeating: 0x01, count: 32))
-    selfInfo.append(contentsOf: Data(repeating: 0, count: 12))
-    selfInfo.append(contentsOf: withUnsafeBytes(of: UInt32(915_000).littleEndian) { Array($0) })
-    selfInfo.append(contentsOf: withUnsafeBytes(of: UInt32(125_000).littleEndian) { Array($0) })
-    selfInfo.append(contentsOf: [7, 5])
-    selfInfo.append(contentsOf: "Test".utf8)
-    await transport.simulateReceive(selfInfo)
-    try await startTask.value
-
-    let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
-    let services = ServiceContainer(session: session, dataStore: store, radioID: radioID)
-    let vm = PathManagementViewModel(defaults: makeSuiteDefaults())
-    vm.configure(
-      dataStore: { store },
-      contactService: { services.contactService },
-      connectedDevice: { nil },
-      onContactNeedsRefresh: {}
-    )
+    let suite = "test.pathediting.cancel.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
 
     let key = Data(repeating: 0xCD, count: 32)
-    let contact = ContactDTO.fixture(name: "Node", publicKey: key, radioID: radioID)
-    try await store.saveContact(contact)
-    vm.editablePath = [PathHop(hashBytes: Data([0x11]), publicKey: nil, resolvedName: nil)]
+    let container = try TestRustContainer()
+    let transport = ConnectionTestRadioTransport()
+    await transport.setContact(MeshContact(
+      id: UUID().uuidString,
+      publicKey: key,
+      type: .repeater,
+      flags: [],
+      outPathLength: PacketBuilder.floodPathSentinel,
+      outPath: Data(),
+      advertisedName: "Node",
+      lastAdvertisement: Date(timeIntervalSince1970: 0),
+      latitude: 0,
+      longitude: 0,
+      lastModified: Date(timeIntervalSince1970: 0)
+    ))
+    let pairing = MockAccessorySetupKitService()
+    pairing.isSessionActive = false
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: transport,
+      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+    )
+    do {
+      _ = try await manager.connect(to: UUID())
+      let services = try #require(manager.services)
+      let radioID = try #require(manager.connectedDevice?.radioID)
+      let store = services.dataStore
+      let contact = try #require(await store.fetchContact(radioID: radioID, publicKey: key))
 
-    let callerCancelledSave = Task { await vm.saveEditedPath(for: contact) }
-    try await waitUntil("getContactByKey sent for caller cancellation") {
-      await transport.sentData.contains { $0.first == CommandCode.getContactByKey.rawValue }
+      let vm = PathManagementViewModel(defaults: makeSuiteDefaults())
+      vm.configure(
+        dataStore: { store },
+        contactService: { services.contactService },
+        connectedDevice: { nil },
+        onContactNeedsRefresh: {}
+      )
+      vm.editablePath = [PathHop(hashBytes: Data([0x11]), publicKey: nil, resolvedName: nil)]
+
+      await transport.holdReplies(for: .updateContact)
+      let callerCancelledSave = Task { await vm.saveEditedPath(for: contact) }
+      try await waitUntil("updateContact held for caller cancellation") {
+        await transport.heldReplyCount(for: .updateContact) == 1
+      }
+      callerCancelledSave.cancel()
+      #expect(await callerCancelledSave.value == false)
+      #expect(vm.errorMessage == nil)
+      #expect(!vm.isSettingPath)
+      await transport.releaseReplies(for: .updateContact)
+
+      await transport.holdReplies(for: .resetPath)
+      let sessionStopReset = Task { await vm.resetPath(for: contact) }
+      try await waitUntil("resetPath held before disconnect") {
+        await transport.heldReplyCount(for: .resetPath) == 1
+      }
+      await transport.discardHeldReplies(for: .resetPath)
+      _ = await manager.disconnect(reason: .userInitiated)
+      #expect(await sessionStopReset.value == false)
+      #expect(vm.errorMessage != nil)
+      #expect(!vm.isSettingPath)
+
+      let setWhileStopped = await vm.setPath(for: contact, path: Data(), pathLength: 0)
+      #expect(!setWhileStopped)
+
+      container.shutdown()
+    } catch {
+      await transport.releaseAllGates()
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+      throw error
     }
-    callerCancelledSave.cancel()
-    #expect(await callerCancelledSave.value == false)
-    #expect(vm.errorMessage == nil)
-    #expect(!vm.isSettingPath)
-
-    let countBeforeReset = await transport.sentData.count
-    let sessionStopReset = Task { await vm.resetPath(for: contact) }
-    try await waitUntil("resetPath frame sent before session stop") {
-      await transport.sentData.count > countBeforeReset
-    }
-    await session.stop()
-    #expect(await sessionStopReset.value == false)
-    #expect(vm.errorMessage == L10n.Contacts.Contacts.Detail.Error.servicesUnavailable)
-    #expect(!vm.isSettingPath)
-
-    let setWhileStopped = await vm.setPath(for: contact, path: Data(), pathLength: 0)
-    #expect(!setWhileStopped)
   }
 
   // MARK: - Test helpers

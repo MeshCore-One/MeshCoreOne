@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 @MainActor
 final class ConnectionRequest {
@@ -38,7 +37,7 @@ final class ConnectionRequest {
   }
 
   let id = UUID()
-  let radioCLICorrelationScope = RadioCLICorrelationScope()
+  let radioCLICorrelationScope = RadioCLIPrefixScope()
   let admittedAt = CFAbsoluteTimeGetCurrent()
   let targets: [Target]
   let origin: Origin

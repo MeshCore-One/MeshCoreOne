@@ -8,16 +8,16 @@ struct NoiseFloorView: View {
   @State private var viewModel = NoiseFloorViewModel()
 
   private var isConnected: Bool {
-    appState.services?.session != nil
+    appState.services != nil
   }
 
   private var isWorkspaceActive: Bool {
     appState.navigation.isToolWorkspaceActive(.noiseFloor)
   }
 
-  private var activeSessionID: ObjectIdentifier? {
+  private var activeConnectionGeneration: UInt64? {
     isWorkspaceActive && scenePhase == .active
-      ? appState.services.map { ObjectIdentifier($0.session) }
+      ? appState.services?.connectionGeneration
       : nil
   }
 
@@ -32,9 +32,9 @@ struct NoiseFloorView: View {
       }
     }
     .navigationTitle(L10n.Tools.Tools.noiseFloor)
-    .task(id: activeSessionID) {
-      guard activeSessionID != nil else { return }
-      viewModel.configure(session: { [appState] in appState.services?.session })
+    .task(id: activeConnectionGeneration) {
+      guard activeConnectionGeneration != nil else { return }
+      viewModel.configure(services: { [appState] in appState.services })
       await viewModel.runPolling()
     }
   }

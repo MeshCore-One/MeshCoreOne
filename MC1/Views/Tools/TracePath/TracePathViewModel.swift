@@ -1,6 +1,5 @@
 import CoreLocation
 import MC1Services
-import MeshCore
 import os.log
 import SwiftUI
 import UIKit
@@ -275,7 +274,7 @@ final class TracePathViewModel {
     // Provider closures are re-evaluated at every use so a disconnect (or a
     // container rebuild) mid-trace is observed live, never a stale snapshot.
     var dataStore: @MainActor () -> PersistenceStore?
-    var session: @MainActor () -> MeshCoreSession?
+    var services: @MainActor () -> ServiceContainer?
     var advertisementService: @MainActor () -> AdvertisementService?
     var connectedDevice: @MainActor () -> DeviceDTO?
     var bestAvailableLocation: @MainActor () -> CLLocation?
@@ -283,7 +282,7 @@ final class TracePathViewModel {
 
   private var deps = Dependencies(
     dataStore: { nil },
-    session: { nil },
+    services: { nil },
     advertisementService: { nil },
     connectedDevice: { nil },
     bestAvailableLocation: { nil }
@@ -293,8 +292,8 @@ final class TracePathViewModel {
     deps.dataStore()
   }
 
-  private var session: MeshCoreSession? {
-    deps.session()
+  private var services: ServiceContainer? {
+    deps.services()
   }
 
   private var advertisementService: AdvertisementService? {
@@ -1007,23 +1006,28 @@ final class TracePathViewModel {
     #if DEBUG
       if sendTraceForTesting != nil { return true }
     #endif
-    return session != nil
+    return services != nil
   }
 
   private func isCurrent(_ ticket: Epoch.Ticket) -> Bool {
     ticket.isCurrent(in: executionEpoch) && !Task.isCancelled
   }
 
-  private func responseTimeoutSeconds(suggestedTimeoutMs: UInt32) -> Double {
+  private static let floodTimeoutSeconds = 30.0
+  private static let floodMinTimeoutSeconds = 5.0
+  private static let floodMaxTimeoutSeconds = 60.0
+  private static let floodGraceSeconds = 8.0
+  private static let floodSlackFactor = 1.2
+
+  func responseTimeoutSeconds(suggestedTimeoutMs: UInt32) -> Double {
     #if DEBUG
       if let responseTimeoutSecondsForTesting {
         return responseTimeoutSecondsForTesting
       }
     #endif
-    return FirmwareSuggestedTimeout.sanitizedSeconds(
-      suggestedTimeoutMs: suggestedTimeoutMs,
-      profile: .flood
-    )
+    guard suggestedTimeoutMs > 0 else { return Self.floodTimeoutSeconds }
+    let scaled = Double(suggestedTimeoutMs) / 1000.0 * Self.floodSlackFactor + Self.floodGraceSeconds
+    return min(max(scaled, Self.floodMinTimeoutSeconds), Self.floodMaxTimeoutSeconds)
   }
 
   private var unackedTimeoutSeconds: Double {
@@ -1032,7 +1036,7 @@ final class TracePathViewModel {
         return unackedTimeoutSecondsForTesting
       }
     #endif
-    return FirmwareSuggestedTimeout.Profile.flood.defaultSeconds
+    return Self.floodTimeoutSeconds
   }
 
   private func performSendTrace(tag: UInt32, flags: UInt8, path: Data) async throws -> MessageSentInfo {
@@ -1041,10 +1045,10 @@ final class TracePathViewModel {
         return try await sendTraceForTesting(tag, flags, path)
       }
     #endif
-    guard let session else {
+    guard let services else {
       throw CancellationError()
     }
-    return try await session.sendTrace(tag: tag, authCode: 0, flags: flags, path: path)
+    return try await services.sendTrace(tag: tag, authCode: 0, flags: flags, path: path)
   }
 
   private func armTimeout<C: Clock>(

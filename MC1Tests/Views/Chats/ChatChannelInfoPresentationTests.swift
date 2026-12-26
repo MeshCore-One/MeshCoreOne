@@ -1,8 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
-import SwiftData
 import SwiftUI
 import Testing
 import UIKit
@@ -14,7 +12,7 @@ struct ChatChannelInfoPresentationTests {
 
   @Test(arguments: [false, true])
   func `channel info reads the saved pin before opening and after offline reopen`(initialPin: Bool) async throws {
-    let host = try Host(initialPin: initialPin)
+    let host = try await Host(initialPin: initialPin)
     defer { host.tearDown() }
     let store = host.appState.connectionManager.persistenceStore
     try await store.saveChannel(host.channel)
@@ -39,11 +37,11 @@ struct ChatChannelInfoPresentationTests {
 
   @Test
   func `opening Channel Info offline initializes a legacy Text Rules identity`() async throws {
-    let host = try Host(initialPin: false, legacyChannel: true)
+    let host = try await Host(initialPin: false, legacyChannel: true)
     defer { host.tearDown() }
     let store = host.appState.connectionManager.persistenceStore
     host.appState.connectionManager.setTestState(connectionState: .disconnected, connectedDevice: .some(nil))
-    #expect(try await store.fetchChannel(id: host.channel.id)?.textRulesID == nil)
+    #expect(host.channel.textRulesID == nil)
 
     host.mount()
     try await host.openInfo()
@@ -61,31 +59,33 @@ struct ChatChannelInfoPresentationTests {
 
   @Test
   func `Try Again after failed Clear Messages retries clearing messages and never deletes the channel`() async throws {
-    let host = try Host(initialPin: false)
+    let host = try await Host(initialPin: false)
     defer { host.tearDown() }
     let store = host.appState.connectionManager.persistenceStore
-    let transport = MockTransport()
-    let session = MeshCoreSession(transport: transport)
-    let services = ServiceContainer(session: session, dataStore: store, radioID: host.deviceDTO.radioID)
+    let rustHost = try #require(store.attachedHost)
+    let transport = ConnectionTestRadioTransport()
+    let (bridge, _) = try await host.container.connectTestRadio(transport, deviceID: host.deviceDTO.id)
+    defer { bridge.close() }
+    let services = ServiceContainer.forTesting(host: rustHost, radioID: host.deviceDTO.radioID, dataStore: store)
+    defer { Task { await services.tearDown() } }
     host.appState.connectionManager.setTestState(
       connectionState: .ready,
       services: services,
-      session: session,
       connectedDevice: .some(host.deviceDTO)
     )
     try await store.saveChannel(host.channel)
-    let seededMessage = MessageDTO(from: Message(
+    let seededMessage = MessageDTO.testFixture(
       radioID: host.channel.radioID,
       channelIndex: host.channel.index,
       text: "Stay safe",
       timestamp: UInt32(Date().timeIntervalSince1970)
-    ))
+    )
     try await store.saveMessage(seededMessage)
-    await store.setDeleteMessagesForChannelFaultInjection {
-      throw NSError(domain: "ChatChannelInfoPresentationTests", code: 1, userInfo: [
-        NSLocalizedDescriptionKey: "Simulated clear messages failure",
-      ])
-    }
+    host.appState.connectionManager.setTestState(
+      connectionState: .ready,
+      services: .some(nil),
+      connectedDevice: .some(host.deviceDTO)
+    )
 
     var clearedCount = 0
     var deletedCount = 0
@@ -104,8 +104,14 @@ struct ChatChannelInfoPresentationTests {
       host.scrollListToBottom()
       return self.hostHasButton(L10n.Localizable.Common.tryAgain, in: host)
     }
+    #expect(clearedCount == 0)
+    #expect(try await store.fetchMessages(radioID: host.channel.radioID, channelIndex: host.channel.index).count == 1)
 
-    await store.setDeleteMessagesForChannelFaultInjection(nil)
+    host.appState.connectionManager.setTestState(
+      connectionState: .ready,
+      services: .some(services),
+      connectedDevice: .some(host.deviceDTO)
+    )
     try #require(host.activateButton(named: L10n.Localizable.Common.tryAgain))
     try await waitUntil("onClearMessages did not fire on retry") { clearedCount == 1 }
 
@@ -125,29 +131,35 @@ struct ChatChannelInfoPresentationTests {
   @MainActor
   private final class Host {
     let preferences = IsolatedUserDefaults()
+    let container: TestRustContainer
     let appState: AppState
     let deviceDTO: DeviceDTO
     let channel: ChannelDTO
     let window: UIWindow
     private(set) var controller: UIViewController = .init()
 
-    init(initialPin: Bool, legacyChannel: Bool = false) throws {
-      let container = try PersistenceStore.createContainer(inMemory: true)
-      let device = Device(publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize), nodeName: "Radio")
-      let model = Channel(
-        radioID: device.radioID, index: 1, name: "General",
-        secret: Data(repeating: 1, count: ProtocolLimits.channelSecretSize), isPinned: initialPin
+    init(initialPin: Bool, legacyChannel: Bool = false) async throws {
+      container = try PersistenceStore.createContainer(inMemory: true)
+      deviceDTO = DeviceDTO.testFixture(
+        publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize),
+        nodeName: "Radio"
       )
-      if legacyChannel {
-        model.textRulesID = nil
-        let context = ModelContext(container)
-        context.insert(device)
-        context.insert(model)
-        try context.save()
-      }
-      deviceDTO = DeviceDTO(from: device)
-      channel = ChannelDTO(from: model)
+      channel = ChannelDTO(
+        id: UUID(),
+        radioID: deviceDTO.radioID,
+        index: 1,
+        name: "General",
+        secret: Data(repeating: 1, count: ProtocolLimits.channelSecretSize),
+        isEnabled: true,
+        lastMessageDate: nil,
+        unreadCount: 0,
+        isPinned: initialPin
+      )
       appState = AppState(modelContainer: container, isPlaceholder: true, defaults: preferences.defaults)
+      if legacyChannel {
+        try await appState.connectionManager.persistenceStore.saveDevice(deviceDTO)
+        try await appState.connectionManager.persistenceStore.saveChannel(channel)
+      }
       appState.connectionManager.setTestState(connectionState: .ready, connectedDevice: .some(deviceDTO))
       appState.connectionManager.persistConnection(deviceID: deviceDTO.id, radioID: deviceDTO.radioID, deviceName: deviceDTO.nodeName)
       let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

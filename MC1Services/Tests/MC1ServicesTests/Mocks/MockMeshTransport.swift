@@ -1,6 +1,5 @@
 import Foundation
 @testable import MC1Services
-@testable import MeshCore
 
 /// Records pairing dispatch and source lifecycle events; session bytes are injected explicitly.
 public actor MockMeshTransport: iOSMeshTransport {

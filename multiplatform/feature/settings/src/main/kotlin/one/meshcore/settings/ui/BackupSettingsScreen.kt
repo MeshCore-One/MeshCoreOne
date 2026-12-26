@@ -585,9 +585,12 @@ internal fun backupErrorCopy(failure: BackupFailure): BackupErrorCopy = when (va
         listOf(error.found, error.maxSupported),
     )
     is AppBackupError.CorruptedManifest -> BackupErrorCopy(R.string.settings_backup_error_corrupted_manifest)
+    is AppBackupError.DiskFull -> BackupErrorCopy(R.string.settings_backup_error_disk_full)
+    is AppBackupError.DeviceLocked -> BackupErrorCopy(R.string.settings_backup_error_device_locked)
+    is AppBackupError.RadioErasePending -> BackupErrorCopy(R.string.settings_backup_error_radio_erase_pending)
     is AppBackupError.RadioConnected ->
         BackupErrorCopy(R.string.settings_backup_import_disabled_when_connected)
-    else -> error.message?.let { detail ->
+    else -> error.message?.takeIf { it.isNotBlank() }?.let { detail ->
         BackupErrorCopy(
             if (failure.isExport) {
                 R.string.settings_backup_error_export_failed
@@ -596,7 +599,13 @@ internal fun backupErrorCopy(failure: BackupFailure): BackupErrorCopy = when (va
             },
             listOf(detail),
         )
-    } ?: BackupErrorCopy(R.string.settings_backup_import_error_title)
+    } ?: BackupErrorCopy(
+        if (failure.isExport) {
+            R.string.settings_backup_export_error_title
+        } else {
+            R.string.settings_backup_import_error_title
+        },
+    )
 }
 
 internal fun backupImportFailureShowsSeparateDetail(failure: BackupFailure): Boolean =

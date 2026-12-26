@@ -311,6 +311,10 @@ impl AppEngine {
             }
             (S::PreReading, Ok(_)) => emit_cm_done(cx.fx, op_id, cid, Err(E::InvalidResponse)),
             (S::Writing, Ok(_)) => {
+                if let Some(a) = self.active.as_mut() {
+                    a.live_discovery
+                        .arm_contact_quiet_window(cx.clock.monotonic);
+                }
                 match m.action {
                     A::SetPath {
                         out_path_length,
@@ -361,6 +365,10 @@ impl AppEngine {
                 if matches!(m.action, A::RemoveContact)
                     && code == meshcore::ErrorCode::NotFound.as_byte() =>
             {
+                if let Some(a) = self.active.as_mut() {
+                    a.live_discovery
+                        .arm_contact_quiet_window(cx.clock.monotonic);
+                }
                 self.finish_remove_contact_locally(radio_id, public_key, cid, cx)?;
                 emit_cm_done(cx.fx, op_id, cid, Ok(()))
             }
@@ -419,9 +427,14 @@ impl AppEngine {
         cx: &mut Cx,
     ) {
         let cid = op.contact_id;
+        let is_writing = matches!(op.stage, ContactMutationStage::Writing);
         match self.enqueue_command_into(CommandTag::LocalRadioOp(op_id), cmd, cx.clock, cx.sq) {
             Ok(handle) => {
                 if let Some(a) = self.active.as_mut() {
+                    if is_writing {
+                        a.live_discovery
+                            .arm_contact_quiet_window(cx.clock.monotonic);
+                    }
                     a.settings
                         .local_ops
                         .insert(op_id, (handle, LocalRadioOp::ContactMutation(Box::new(op))));

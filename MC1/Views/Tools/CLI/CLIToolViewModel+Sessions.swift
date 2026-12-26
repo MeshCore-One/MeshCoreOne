@@ -138,26 +138,15 @@ extension CLIToolViewModel {
       return
     }
 
-    defer { stopCountdown() }
-
     do {
-      // Create or reuse session
-      let remoteSession = try await remoteNodeService.createSession(
-        radioID: radioID,
-        contact: contact
-      )
-
       guard !Task.isCancelled else { return }
 
-      // Login with countdown
-      let loginResult = try await remoteNodeService.login(
-        sessionID: remoteSession.id,
+      let (canonicalSessionID, loginResult) = try await remoteNodeService.loginContact(
+        radioID: radioID,
+        contact: contact,
         password: password,
         priority: .interactive,
-        pathLength: contact.outPathLength,
-        onTimeoutKnown: { [weak self] seconds in
-          await self?.startCountdown(seconds)
-        }
+        useFloodOverride: contact.outPathLength == ProtocolLimits.floodPathSentinel
       )
 
       guard !Task.isCancelled else { return }
@@ -180,7 +169,7 @@ extension CLIToolViewModel {
         return
       }
       let cliSession = CLISession.remote(
-        id: remoteSession.id,
+        id: canonicalSessionID,
         name: contact.name,
         pathLength: contact.outPathLength,
         remoteTarget: remoteTarget

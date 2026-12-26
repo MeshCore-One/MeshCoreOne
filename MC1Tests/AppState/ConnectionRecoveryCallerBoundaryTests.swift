@@ -2,7 +2,6 @@ import AccessorySetupKit
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Connection recovery caller boundaries")
@@ -18,28 +17,24 @@ struct ConnectionRecoveryCallerBoundaryTests {
         _ = try await env.manager.connect(to: env.deviceID)
         _ = try await env.manager.connectViaWiFi(host: "radio.local", port: 4242)
       }
-      let previousTimeReads = await env.ble.timeReads
-      // Only the session this caller publishes runs on the test clock, so its retirement drain can elapse at once.
-      let sessionClock = TestClock()
-      env.manager.enqueueSessionClockForTesting(sessionClock)
-      await env.ble.holdReplies(for: .getTime)
+      let previousSyncReads = await env.ble.sentCount(for: .getMessage)
+      await env.ble.holdReplies(for: .getMessage)
       if pairing {
         env.app.startDeviceScan()
       } else {
         switchWorker = Task { await env.app.beginLinkSwitch(to: .bluetooth, snapshotWiFiHost: "radio.local") }
       }
-      try await waitUntil("the app caller must publish BLE and reach its real clock tail") {
-        await env.ble.timeReads == previousTimeReads + 1
+      try await waitUntil("the app caller must publish BLE and reach post-publish sync") {
+        await env.ble.sentCount(for: .getMessage) == previousSyncReads + 1
+          && env.manager.currentConnection != nil
       }
       let first = try #require(env.manager.currentConnection)
       if !pairing { #expect(env.app.connectionLinkSwitch?.target == .bluetooth) }
       await env.ble.simulateAutoReconnecting(deviceID: env.deviceID)
       try await waitUntil("post-publication physical loss must retire the Link") { env.manager.currentConnection == nil }
-      await env.ble.releaseReplies(for: .getTime)
+      await env.ble.releaseReplies(for: .getMessage)
       try await waitUntil("the retired setup must release its barrier") {
-        // The released reply reaches no waiter once the binding is revoked, so the drain ends on its timeout.
-        if sessionClock.sleeperCount > 0 { sessionClock.advanceToNextSleep() }
-        return env.manager.connectionTeardownCount == 0
+        env.manager.connectionTeardownCount == 0
       }
       await env.ble.simulateReconnected()
       try await waitUntil("OS recovery must rebuild the same request") {
@@ -56,7 +51,7 @@ struct ConnectionRecoveryCallerBoundaryTests {
         #expect(env.app.connectionLinkSwitch?.target == nil, "same-radio Settings switch must settle after owned recovery")
       }
       #expect(!env.app.connectionUI.showingConnectionFailedAlert)
-      #expect(try await env.manager.session?.getTime() != nil)
+      #expect(try await env.manager.services?.settingsService.getTime() != nil)
     } catch {
       await env.ble.releaseAllGates()
       switchWorker?.cancel()
@@ -72,9 +67,11 @@ struct ConnectionRecoveryCallerBoundaryTests {
     let env = try Harness()
     var next: Task<ConnectionResult, Error>?
     do {
-      await env.ble.holdReplies(for: .getTime)
+      await env.ble.holdReplies(for: .getMessage)
       env.app.startDeviceScan()
-      try await waitUntil("pairing must reach the published clock tail") { await env.ble.timeReads == 1 }
+      try await waitUntil("pairing must reach post-publish sync") {
+        await env.ble.sentCount(for: .getMessage) == 1 && env.manager.currentConnection != nil
+      }
       let first = try #require(env.manager.currentConnection)
       next = Task { try await env.manager.connectViaWiFi(host: "replacement.local", port: 4242) }
       try await waitUntil("replacement must supersede the pairing request") { env.manager.connectionRequestID != first.requestID }
@@ -131,7 +128,7 @@ struct ConnectionRecoveryCallerBoundaryTests {
       await env.wifi.releaseConnect()
       await env.finishWorkers()
       let successor = try #require(env.manager.currentConnection)
-      let session = try #require(env.manager.session)
+      let services = try #require(env.manager.services)
       #expect(successor.requestID == successorID)
       #expect((successor.device.radioID == first.device.radioID) == sameRadio)
       #expect(env.app.connectionState == .ready)
@@ -141,7 +138,7 @@ struct ConnectionRecoveryCallerBoundaryTests {
       #expect(env.manager.currentConnection?.generation == successor.generation)
       #expect(env.manager.connectionRequestID == successorID)
       #expect(env.app.services === successor.services)
-      #expect(env.manager.session === session)
+      #expect(env.manager.services === services)
       #expect(env.app.connectedDevice?.radioID == successor.device.radioID)
       #expect(env.app.connectionState == .ready)
       #expect(env.manager.connectionActivity?.phase == .ready)
@@ -149,7 +146,7 @@ struct ConnectionRecoveryCallerBoundaryTests {
       #expect(await env.wifi.disconnectCount == disconnects)
       let expectedTime = Date(timeIntervalSince1970: 1_800_000_000)
       await env.wifi.setRadioTime(expectedTime)
-      #expect(try await session.getTime() == expectedTime)
+      #expect(try await services.settingsService.getTime() == expectedTime)
     }
   }
 
@@ -181,7 +178,7 @@ struct ConnectionRecoveryCallerBoundaryTests {
       #expect(env.app.connectionState == .disconnected)
       #expect(env.app.connectedDevice == nil)
       #expect(env.app.services == nil)
-      #expect(env.manager.session == nil)
+      #expect(env.manager.services == nil)
       #expect(env.manager.connectionActivity == nil)
       #expect(env.manager.connectionIntent == .userDisconnected)
       #expect(env.defaults.bool(forKey: PersistenceKeys.userExplicitlyDisconnected))
@@ -215,25 +212,23 @@ struct ConnectionRecoveryCallerBoundaryTests {
   @Test
   func `recovery status takes precedence over retired sync activity`() async throws {
     try await withHarness { env in
-      _ = try await env.manager.connect(to: env.deviceID)
-      await env.app.wireServicesIfConnected()
+      await env.ble.holdReplies(for: .getContacts)
+      let connectTask = Task { try await env.manager.connect(to: env.deviceID) }
+      try await waitUntil("connect must publish and start sync activity") {
+        env.manager.currentConnection != nil
+          && env.app.connectionUI.syncActivityCount >= 1
+          && env.app.statusPillState == .syncing
+      }
       let snapshot = try #require(env.manager.currentConnection)
-      let coordinator = snapshot.services.syncCoordinator
-      env.app.connectionUI.hideReadyToast()
-      await coordinator.beginResyncActivity()
-      #expect(env.app.connectionUI.syncActivityCount == 1)
-      #expect(env.app.statusPillState == .syncing)
 
       await env.ble.simulateAutoReconnecting(deviceID: env.deviceID)
       try await waitUntil("physical loss must retire the syncing Link") {
         env.manager.currentConnection == nil && env.manager.connectionTeardownCount == 0
       }
-      #expect(env.manager.connectionActivity?.requestID == snapshot.requestID)
-      #expect(env.manager.connectionActivity?.phase == .reconnecting)
-      #expect(env.app.statusPillState == .reconnecting)
-      await coordinator.endResyncActivity(succeeded: false)
+      await env.ble.releaseReplies(for: .getContacts)
+      _ = await connectTask.result
 
-      #expect(env.app.connectionUI.syncActivityCount == 1)
+      #expect(env.manager.connectionActivity?.requestID == snapshot.requestID)
       #expect(env.manager.connectionActivity?.phase == .reconnecting)
       #expect(env.app.statusPillState == .reconnecting)
     }

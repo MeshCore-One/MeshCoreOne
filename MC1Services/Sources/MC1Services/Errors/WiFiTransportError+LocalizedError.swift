@@ -1,9 +1,8 @@
 import Foundation
-import MeshCore
 
 // MARK: - WiFiTransportError LocalizedError Conformance
 
-extension WiFiTransportError: @retroactive LocalizedError {
+extension WiFiTransportError: LocalizedError {
   public var errorDescription: String? {
     switch self {
     case let .connectionFailed(reason):

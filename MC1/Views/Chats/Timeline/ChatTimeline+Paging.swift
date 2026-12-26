@@ -13,7 +13,6 @@ extension ChatTimeline {
   /// Returns `.unavailable` when no writer or data store is available.
   func open(
     _ conversation: ChatConversationType,
-    reactions: ReactionIndexing?,
     populateMode: ChatPopulateMode,
     includingSortDate: Date? = nil,
     pruneOffWindowCaches: Bool = false
@@ -41,12 +40,6 @@ extension ChatTimeline {
       }
       coordinator?.testPopulateFetchError = testPopulateFetchError
     #endif
-    let context = reactions.map { indexing in
-      ChatTimelinePopulator.ReactionIndexingContext(
-        reactionService: indexing.service,
-        scope: indexing.scope
-      )
-    }
     guard let coordinator else { return outcome }
     let isDM = if case .dm = conversation { true } else { false }
     do {
@@ -121,18 +114,6 @@ extension ChatTimeline {
       outcome = .cancelled
     } catch {
       outcome = .failed(error)
-    }
-    if case .loaded = outcome,
-       !coordinator.renderState.hasNewerMessages,
-       let context,
-       let dataStore = dataStoreProvider() {
-      await ChatTimelinePopulator.indexMessagesForReactions(
-        coordinator.messages,
-        scope: context.scope,
-        reactionService: context.reactionService,
-        dataStore: dataStore,
-        writer: writer
-      )
     }
     return outcome
   }

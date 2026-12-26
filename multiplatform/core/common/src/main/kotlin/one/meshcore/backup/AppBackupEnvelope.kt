@@ -18,6 +18,13 @@ sealed class AppBackupError(message: String) : Exception(message) {
 
     class CorruptedManifest : AppBackupError("Backup manifest counts do not match the envelope contents")
 
+    class DiskFull : AppBackupError("Not enough storage space is available on this device.")
+
+    class DeviceLocked : AppBackupError("Unlock the device before exporting or importing a backup.")
+
+    class RadioErasePending :
+        AppBackupError("Finish erasing the pending radio before exporting or importing a backup.")
+
     class RadioConnected : AppBackupError("Cannot import a backup while a radio is connected")
 }
 

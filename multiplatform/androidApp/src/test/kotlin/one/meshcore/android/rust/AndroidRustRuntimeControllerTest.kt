@@ -9,6 +9,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
@@ -46,6 +47,7 @@ import uniffi.mc1_app.LoginPasswordSource
 import uniffi.mc1_app.PairingOutcome
 import uniffi.mc1_app.PushEvent
 import uniffi.mc1_ffi.FfiDeviceQuery
+import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiRemoteLoginTarget
 import uniffi.mc1_ffi.FfiSessionAction
 import uniffi.mc1_ffi.diagnosticsLogSnapshot
@@ -63,6 +65,43 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
 
 class AndroidRustRuntimeControllerTest {
+    @Test
+    fun lifecycleSignalLoopSurvivesDiskFullAndProcessesSubsequentForegroundSignal() = runBlocking {
+        val signals = Channel<Boolean>(Channel.UNLIMITED)
+        val backgroundFailed = CompletableDeferred<Unit>()
+        val foregroundHandled = CompletableDeferred<Unit>()
+        val backgroundCalls = AtomicInteger(0)
+        val foregroundCalls = AtomicInteger(0)
+        val loopJob = launch(Dispatchers.Default) {
+            runLifecycleSignalLoop(
+                signals = signals,
+                onForeground = {
+                    foregroundCalls.incrementAndGet()
+                    foregroundHandled.complete(Unit)
+                },
+                onBackground = {
+                    backgroundCalls.incrementAndGet()
+                    backgroundFailed.complete(Unit)
+                    throw FfiException.DiskFull()
+                },
+            )
+        }
+        try {
+            signals.send(false)
+            withTimeout(TIMEOUT_MS) { backgroundFailed.await() }
+            assertEquals(1, backgroundCalls.get())
+            assertEquals(0, foregroundCalls.get())
+
+            signals.send(true)
+            withTimeout(TIMEOUT_MS) { foregroundHandled.await() }
+            assertEquals(1, foregroundCalls.get())
+            assertTrue("lifecycle loop must remain active after DiskFull", loopJob.isActive)
+        } finally {
+            signals.close()
+            loopJob.cancel()
+        }
+    }
+
     @Test
     fun removeCompanionPairingDisassociatesBeforeRemovedAndDefersOnFailure() = runBlocking {
         initLogging()

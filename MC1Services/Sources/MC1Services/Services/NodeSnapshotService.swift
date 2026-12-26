@@ -3,37 +3,11 @@ import OSLog
 
 /// Service for managing node status snapshots with throttled capture.
 public actor NodeSnapshotService {
-  private let dataStore: any NodeSnapshotPersisting
+  private let dataStore: RustDataStore
   private let logger = Logger(subsystem: "com.mc1", category: "NodeSnapshotService")
 
-  init(dataStore: any NodeSnapshotPersisting) {
+  public init(dataStore: RustDataStore) {
     self.dataStore = dataStore
-  }
-
-  /// Capture a status, telemetry, and/or neighbor reading for a node, enriching
-  /// the latest in-window snapshot or inserting a new one. Returns the snapshot
-  /// ID so callers can target later enrichment, or nil on persistence failure.
-  /// The throttle check and the write are atomic in the store, so concurrent
-  /// captures never duplicate an in-window row.
-  public func recordSnapshot(
-    nodePublicKey: Data,
-    status: NodeStatusMetrics? = nil,
-    telemetry: [TelemetrySnapshotEntry]? = nil,
-    neighbors: [NeighborSnapshotEntry]? = nil,
-    location: NodeLocationFix? = nil
-  ) async -> UUID? {
-    do {
-      return try await dataStore.recordNodeStatusSnapshot(
-        nodePublicKey: nodePublicKey,
-        status: status,
-        telemetry: telemetry,
-        neighbors: neighbors,
-        location: location
-      )
-    } catch {
-      logger.error("Failed to record snapshot: \(error)")
-      return nil
-    }
   }
 
   public func recordSelfTelemetry(
@@ -44,13 +18,17 @@ public actor NodeSnapshotService {
     location: NodeLocationFix?
   ) async -> UUID? {
     do {
-      return try await dataStore.recordSelfTelemetrySnapshot(
+      try await dataStore.recordSelfTelemetrySnapshot(
         deviceID: deviceID,
         radioID: radioID,
         nodePublicKey: nodePublicKey,
         telemetry: telemetry,
         location: location
       )
+      return try await dataStore.fetchSelfTelemetrySnapshots(
+        radioID: radioID,
+        nodePublicKey: nodePublicKey
+      ).last?.id
     } catch {
       logger.error("Failed to record self telemetry: \(error)")
       return nil

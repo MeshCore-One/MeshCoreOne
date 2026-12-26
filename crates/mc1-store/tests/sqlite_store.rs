@@ -505,3 +505,110 @@ fn open_v1_db_without_legacy_preview_blobs_table_with_migration_feature() {
     assert_eq!(summary.message.text, "cross-feature");
     assert!(!summary.has_legacy_preview_blobs);
 }
+
+#[test]
+fn mecp_candidates_never_evict_older_fts5_text_hits_and_is_disk_full_classifies_errors() {
+    use mc1_store::{BackupError, StorageError};
+    use rusqlite::params;
+    use std::io::{Error, ErrorKind};
+    use std::sync::atomic::AtomicBool;
+
+    let sqlite_full = StorageError::Sqlite(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+        None,
+    ));
+    let sqlite_busy = StorageError::Sqlite(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+        None,
+    ));
+    assert!(sqlite_full.is_disk_full());
+    assert!(!sqlite_busy.is_disk_full());
+    assert!(StorageError::Io(Error::from(ErrorKind::StorageFull)).is_disk_full());
+    assert!(!StorageError::Io(Error::from(ErrorKind::PermissionDenied)).is_disk_full());
+    assert!(
+        StorageError::Json(serde_json::Error::io(Error::from(ErrorKind::StorageFull)))
+            .is_disk_full()
+    );
+    assert!(
+        !StorageError::Json(serde_json::Error::io(Error::from(
+            ErrorKind::PermissionDenied
+        )))
+        .is_disk_full()
+    );
+    assert!(BackupError::Storage(sqlite_full).is_disk_full());
+    assert!(BackupError::Io(Error::from(ErrorKind::StorageFull)).is_disk_full());
+    assert!(
+        BackupError::Json(serde_json::Error::io(Error::from(ErrorKind::StorageFull)))
+            .is_disk_full()
+    );
+    assert!(
+        !BackupError::Json(serde_json::Error::io(Error::from(
+            ErrorKind::PermissionDenied
+        )))
+        .is_disk_full()
+    );
+    assert!(!BackupError::Storage(sqlite_busy).is_disk_full());
+    assert!(!BackupError::InvalidFile.is_disk_full());
+
+    let dir = tempdir().expect("tempdir");
+    let store = SqliteStore::open(StoragePaths::with_single_dir(dir.path())).expect("open store");
+    let (dev_id, rid, ch_id) = (u16_id(910), u16_id(911), u16_id(912));
+    store
+        .with_write_tx(|tx| {
+            tx.execute(
+                "INSERT INTO radios (device_id, radio_id, public_key, node_name, firmware_version,
+                 firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels,
+                 frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power,
+                 latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base,
+                 telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected,
+                 last_contact_sync, is_active)
+                 VALUES (?1,?2,?3,'Radio',14,'1.19','Heltec','2026',100,8,915000,250000,10,5,20,20,
+                         0.0,0.0,0,0,2,2,0,0,0,100.0,0,1);",
+                params![&dev_id[..], &rid[..], &[0x41u8; 32][..]],
+            )?;
+            tx.execute(
+                "INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled, unread_count)
+                 VALUES (?1,?2,0,'Public',?3,1,0);",
+                params![&ch_id[..], &rid[..], &[0x55u8; 16][..]],
+            )?;
+            let mut ins = tx.prepare(
+                "INSERT INTO messages (id, radio_id, channel_index, text, timestamp, created_at, sort_date,
+                 direction_raw_value, status_raw_value, text_type_raw_value, path_length, is_read)
+                 VALUES (?1,?2,0,?3,?4,?5,?5,0,3,0,0,1);",
+            )?;
+            for i in 0u32..5 {
+                let ts = 1_000 + i;
+                ins.execute(params![
+                    &u16_id(1_000 + i)[..],
+                    &rid[..],
+                    format!("Emergency dispatch {i}"),
+                    ts,
+                    f64::from(ts),
+                ])?;
+            }
+            for i in 0u32..250 {
+                let ts = 5_000 + i;
+                ins.execute(params![
+                    &u16_id(2_000 + i)[..],
+                    &rid[..],
+                    format!("MECP/1/HEARTBEAT/{i}"),
+                    ts,
+                    f64::from(ts),
+                ])?;
+            }
+            Ok(())
+        })
+        .expect("seed");
+
+    let cancel = AtomicBool::new(false);
+    let hits = store
+        .search_channel_messages(rid, 0, "emergency", true, 200, &cancel)
+        .expect("search");
+    assert_eq!(hits.len(), 205);
+    assert_eq!(
+        hits.iter()
+            .filter(|h| h.text.starts_with("Emergency dispatch"))
+            .count(),
+        5
+    );
+}

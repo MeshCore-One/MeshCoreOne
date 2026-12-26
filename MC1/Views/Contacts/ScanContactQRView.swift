@@ -227,7 +227,7 @@ struct ScanContactQRView: View {
         publicKey: contact.publicKey,
         type: contact.contactType,
         flags: 0,
-        outPathLength: PacketBuilder.floodPathSentinel,
+        outPathLength: ProtocolLimits.floodPathSentinel,
         outPath: Data(),
         name: contact.name,
         lastAdvertTimestamp: 0,

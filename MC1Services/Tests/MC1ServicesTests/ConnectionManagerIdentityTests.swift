@@ -1,0 +1,729 @@
+import Foundation
+import MC1FFIBindings
+@testable import MC1Services
+import Synchronization
+import Testing
+
+@Suite("ConnectionManager Three-Axis Identity & In-Place Switchover", .timeLimit(.minutes(1)))
+@MainActor
+struct ConnectionManagerIdentityTests {
+  @Test
+  func `three-axis Device identity preserves BLE peripheral ID and radioID across WiFi transport switches and isolates foreign radios`() async throws {
+    let keyA = Data(repeating: 0xA1, count: TestMeshLink.publicKeyLength)
+    try await ConnectionManagerTestHarness.withHarness(sameRadioOnWiFi: true, publicKey: keyA) { harness in
+      let manager = harness.manager
+
+      let bleResult = try await harness.connectBLE()
+      guard case let .operational(bleSnapshot) = bleResult else {
+        Issue.record("Expected operational BLE result, got \(bleResult)")
+        return
+      }
+
+      let deviceOnBLE = try #require(manager.connectedDevice)
+      #expect(deviceOnBLE.id == harness.peripheralID)
+      #expect(deviceOnBLE.publicKey == keyA)
+      let originalRadioID = deviceOnBLE.radioID
+
+      let publicChannel = try #require(
+        try await manager.persistenceStore.fetchChannel(radioID: originalRadioID, index: 0)
+      )
+      let admission = try await bleSnapshot.services.chatSendQueueService.enqueueChannelMessage(
+        text: "Partition witness",
+        to: publicChannel
+      )
+      guard case let .queued(seededMessage) = admission else {
+        Issue.record("Expected queued channel message admission")
+        return
+      }
+
+      let wifiResult = try await harness.connectWiFi(host: "10.0.0.15", port: 5000)
+      guard case let .operational(wifiSnapshot) = wifiResult else {
+        Issue.record("Expected operational WiFi result, got \(wifiResult)")
+        return
+      }
+
+      let deviceOnWiFi = try #require(manager.connectedDevice)
+      #expect(wifiSnapshot.generation != bleSnapshot.generation)
+      #expect(deviceOnWiFi.id == harness.peripheralID)
+      #expect(deviceOnWiFi.publicKey == keyA)
+      #expect(deviceOnWiFi.radioID == originalRadioID)
+      #expect(deviceOnWiFi.bluetoothPeripheralID == harness.peripheralID)
+      #expect(deviceOnWiFi.lastUsedConnectionMethod == .wifi(host: "10.0.0.15", port: 5000, displayName: nil))
+      #expect(await manager.wifiDeviceID(publicKey: keyA) == harness.peripheralID)
+      #expect(try await manager.persistenceStore.fetchDevices().count == 1)
+      #expect(
+        try await manager.persistenceStore.fetchMessages(radioID: originalRadioID, channelIndex: 0).map(\.id)
+          == [seededMessage.id]
+      )
+
+      let backToBLEResult = try await manager.connectViaBluetooth(peripheralID: harness.peripheralID)
+      guard case let .operational(returnSnapshot) = backToBLEResult else {
+        Issue.record("Expected operational return-to-BLE result, got \(backToBLEResult)")
+        return
+      }
+      #expect(returnSnapshot.generation != wifiSnapshot.generation)
+      #expect(returnSnapshot.device.id == harness.peripheralID)
+      #expect(returnSnapshot.device.publicKey == keyA)
+      #expect(returnSnapshot.device.radioID == originalRadioID)
+      #expect(returnSnapshot.device.lastUsedConnectionMethod == .bluetooth(peripheralUUID: harness.peripheralID, displayName: nil))
+    }
+
+    try await ConnectionManagerTestHarness.withHarness(sameRadioOnWiFi: false, publicKey: keyA) { harness in
+      let manager = harness.manager
+      let bleResult = try await harness.connectBLE()
+      guard case let .operational(bleSnapshot) = bleResult else {
+        Issue.record("Expected operational BLE result")
+        return
+      }
+      let radioA = try #require(manager.connectedDevice)
+      let channelA = try #require(try await manager.persistenceStore.fetchChannel(radioID: radioA.radioID, index: 0))
+      _ = try await bleSnapshot.services.chatSendQueueService.enqueueChannelMessage(text: "Alpha only", to: channelA)
+
+      _ = try await harness.connectWiFi(host: "10.0.0.88", port: 5000)
+      let radioB = try #require(manager.connectedDevice)
+      let expectedForeignID = DeviceIdentity.deriveUUID(from: harness.wifiResponder.publicKey)
+      #expect(radioB.id == expectedForeignID)
+      #expect(radioB.id != harness.peripheralID)
+      #expect(radioB.publicKey == harness.wifiResponder.publicKey)
+      #expect(radioB.radioID != radioA.radioID)
+      #expect(try await manager.persistenceStore.fetchMessages(radioID: radioB.radioID, channelIndex: 0).isEmpty)
+      #expect(try await manager.persistenceStore.fetchMessages(radioID: radioA.radioID, channelIndex: 0).count == 1)
+    }
+  }
+
+  @Test(arguments: [TransportType.bluetooth, .wifi])
+  func `importIdentity rotates publicKey in place while keeping connectedDevice non-nil and preserving Device ID and radioID`(
+    transportType: TransportType
+  ) async throws {
+    let initialKey = Data(repeating: 0x31, count: TestMeshLink.publicKeyLength)
+    let generated = try generateVanityKeypair(
+      seed32: Data(repeating: 0x63, count: TestMeshLink.publicKeyLength),
+      prefixHex: nil,
+      cancel: FfiCancelToken()
+    )
+    let targetPublicKey = Data(generated.publicKey)
+    let expandedPrivateKey = Data(generated.expandedPrivateKey)
+    #expect(targetPublicKey != initialKey)
+
+    try await ConnectionManagerTestHarness.withHarness(publicKey: initialKey) { harness in
+      let manager = harness.manager
+      let initialResult: ConnectionResult = if transportType == .bluetooth {
+        try await harness.connectBLE()
+      } else {
+        try await harness.connectWiFi()
+      }
+      guard case let .operational(initialSnapshot) = initialResult else {
+        Issue.record("Expected initial connection to become operational")
+        return
+      }
+
+      let initialDevice = try #require(manager.connectedDevice)
+      var readySnapshots: [ConnectionSnapshot] = []
+      var lostReceipts: [ConnectionLossReceipt] = []
+      let sawNilDeviceDuringSwitchover = Mutex(false)
+
+      manager.onConnectionReady = { snapshot in
+        if manager.connectedDevice == nil || manager.services == nil {
+          sawNilDeviceDuringSwitchover.withLock { $0 = true }
+        }
+        readySnapshots.append(snapshot)
+      }
+      manager.onConnectionBecameUsable = { _ in
+        if manager.connectedDevice == nil {
+          sawNilDeviceDuringSwitchover.withLock { $0 = true }
+        }
+      }
+      manager.onConnectionLost = { lostReceipts.append($0) }
+
+      let stateStream = manager.subscribeToConnectionState()
+      let observedSwitchoverStates = Mutex<[DeviceConnectionState]>([])
+      let monitor = Task { @MainActor in
+        for await state in stateStream {
+          observedSwitchoverStates.withLock { $0.append(state) }
+          if manager.connectedDevice == nil {
+            sawNilDeviceDuringSwitchover.withLock { $0 = true }
+          }
+        }
+      }
+      defer { monitor.cancel() }
+
+      harness.bleResponder.setImportIdentityOutcome(.accept(targetPublicKey: targetPublicKey))
+      try await manager.importIdentity(expandedPrivateKey)
+
+      try await waitUntil("switchover should settle at ready with rotated publicKey") {
+        manager.connectionState == .ready
+          && manager.connectedDevice?.publicKey == targetPublicKey
+          && readySnapshots.count == 1
+      }
+      await Task.yield()
+      try await waitUntil("queued push monitor state transitions should finish draining to ready") {
+        manager.connectionState == .ready
+      }
+
+      #expect(!sawNilDeviceDuringSwitchover.withLock { $0 })
+      #expect(lostReceipts.isEmpty)
+      #expect(readySnapshots.count == 1)
+      #expect(readySnapshots.first?.generation != initialSnapshot.generation)
+
+      let rotatedDevice = try #require(manager.connectedDevice)
+      #expect(manager.connectionState == .ready)
+      #expect(rotatedDevice.id == initialDevice.id)
+      #expect(rotatedDevice.radioID == initialDevice.radioID)
+      #expect(rotatedDevice.publicKey == targetPublicKey)
+      #expect(manager.lastConnectedDeviceID == initialDevice.id)
+      #expect(manager.lastConnectedRadioID == initialDevice.radioID)
+    }
+  }
+
+  @Test
+  func `importIdentity reconciles onto an existing Ghost partition while preserving live BLE peripheral ID and non-nil connectedDevice`() async throws {
+    let ghostIdentity = try generateVanityKeypair(
+      seed32: Data(repeating: 0x79, count: TestMeshLink.publicKeyLength),
+      prefixHex: nil,
+      cancel: FfiCancelToken()
+    )
+    let ghostPublicKey = Data(ghostIdentity.publicKey)
+    let ghostRadioID = UUID()
+    let ghostDeviceID = UUID()
+    let (seededRuntime, seededStore) = try TestRustSeed.open(
+      devices: [
+        TestRustSeed.Device(
+          id: ghostDeviceID,
+          radioID: ghostRadioID,
+          publicKey: ghostPublicKey,
+          nodeName: "HistoricalGhost",
+          isActive: false
+        )
+      ],
+      channels: [
+        TestRustSeed.Channel(
+          radioID: ghostRadioID,
+          index: 0,
+          name: "Public",
+          secret: TestMeshLink.publicChannelSecret
+        )
+      ],
+      messages: [
+        TestRustSeed.Message(
+          radioID: ghostRadioID,
+          channelIndex: 0,
+          text: "GhostHistory",
+          direction: .incoming,
+          status: .delivered
+        )
+      ]
+    )
+    try await seededStore.demoteDeviceToGhost(id: ghostDeviceID)
+
+    let freshKey = Data(repeating: 0x45, count: TestMeshLink.publicKeyLength)
+    try await ConnectionManagerTestHarness.withHarness(
+      runtime: seededRuntime,
+      publicKey: freshKey
+    ) { harness in
+      let manager = harness.manager
+      _ = try await harness.connectBLE()
+      let beforeSwitchover = try #require(manager.connectedDevice)
+      #expect(beforeSwitchover.id == harness.peripheralID)
+      #expect(beforeSwitchover.radioID != ghostRadioID)
+
+      var sawNilConnectedDevice = false
+      manager.onConnectionReady = { _ in
+        if manager.connectedDevice == nil { sawNilConnectedDevice = true }
+      }
+
+      harness.bleResponder.setImportIdentityOutcome(.accept(targetPublicKey: ghostPublicKey))
+      try await manager.importIdentity(Data(ghostIdentity.expandedPrivateKey))
+
+      try await waitUntil("ghost switchover should settle at ready") {
+        manager.connectionState == .ready && manager.connectedDevice?.radioID == ghostRadioID
+      }
+      await Task.yield()
+      try await waitUntil("ghost switchover push stream should settle at ready") {
+        manager.connectionState == .ready
+      }
+
+      #expect(!sawNilConnectedDevice)
+      let adopted = try #require(manager.connectedDevice)
+      #expect(manager.connectionState == .ready)
+      #expect(adopted.id == harness.peripheralID)
+      #expect(adopted.publicKey == ghostPublicKey)
+      #expect(adopted.radioID == ghostRadioID)
+      let messages = try await manager.persistenceStore.fetchMessages(radioID: adopted.radioID, channelIndex: 0)
+      #expect(messages.map(\.text) == ["GhostHistory"])
+    }
+  }
+
+  @Test
+  func `rejected importIdentity disconnects cleanly and updateDevice guards three-axis provenance and appliedRadioPresetID`() async throws {
+    let generated = try generateVanityKeypair(
+      seed32: Data(repeating: 0x88, count: TestMeshLink.publicKeyLength),
+      prefixHex: nil,
+      cancel: FfiCancelToken()
+    )
+    try await ConnectionManagerTestHarness.withHarness { harness in
+      let manager = harness.manager
+      _ = try await harness.connectBLE()
+      let source = try #require(manager.connectedDevice)
+
+      manager.updateDevice(with: source.copy { $0.id = UUID(); $0.nodeName = "WrongID" })
+      manager.updateDevice(with: source.copy { $0.radioID = UUID(); $0.nodeName = "WrongRadio" })
+      manager.updateDevice(with: source.copy {
+        $0.publicKey = Data(repeating: 0xEE, count: TestMeshLink.publicKeyLength)
+        $0.nodeName = "WrongKey"
+      })
+      #expect(manager.connectedDevice == source)
+
+      let brPreset = try #require(RadioPresets.all.first(where: { $0.id == "br" }))
+      let usPreset = try #require(RadioPresets.all.first(where: { $0.id == "us-ca" }))
+      manager.updateDevice(from: Self.selfInfo(for: brPreset, source: source), appliedRadioPresetID: "br")
+      #expect(manager.connectedDevice?.appliedRadioPresetID == "br")
+
+      manager.updateDevice(from: Self.selfInfo(for: usPreset, source: source), appliedRadioPresetID: nil)
+      #expect(manager.connectedDevice?.appliedRadioPresetID == nil)
+
+      manager.updateDevice(from: Self.selfInfo(for: brPreset, source: source), appliedRadioPresetID: "br")
+      manager.updateClientRepeat(true)
+      manager.updateDevice(from: Self.selfInfo(for: usPreset, source: source), appliedRadioPresetID: nil)
+      #expect(manager.connectedDevice?.appliedRadioPresetID == "br")
+
+      harness.bleResponder.setImportIdentityOutcome(.rejectError)
+      do {
+        try await manager.importIdentity(Data(generated.expandedPrivateKey))
+        Issue.record("Expected rejected importIdentity to throw MeshCoreError.deviceError")
+      } catch let MeshCoreError.deviceError(code) {
+        #expect(code == 0x01)
+      } catch {
+        Issue.record("Unexpected error from rejected importIdentity: \(error)")
+      }
+      #expect(manager.connectionState == .disconnected)
+      #expect(manager.connectedDevice == nil)
+      #expect(manager.connectionIntent == .none)
+    }
+  }
+
+  @Test
+  func `active-radio erase suppresses unplanned disconnected teardown and reconnection watchdog`() async throws {
+    let barrierDeviceID = UUID()
+    let barrierRadioID = UUID()
+    let (seededRuntime, _) = try TestRustSeed.open(
+      devices: [
+        TestRustSeed.Device(
+          id: barrierDeviceID,
+          radioID: barrierRadioID,
+          publicKey: Data(repeating: 0x5B, count: TestMeshLink.publicKeyLength),
+          nodeName: "BarrierRadio",
+          isActive: false
+        )
+      ]
+    )
+    try await ConnectionManagerTestHarness.withHarness(runtime: seededRuntime) { harness in
+      let manager = harness.manager
+      _ = try await harness.connectBLE()
+      let link = try #require(manager.installedLink)
+      let radioID = link.device.radioID
+      let generation = link.rustGeneration
+
+      var lostReceipts: [ConnectionLossReceipt] = []
+      manager.onConnectionLost = { lostReceipts.append($0) }
+
+      let (gateStream, gateContinuation) = AsyncStream<Void>.makeStream()
+      let heldErase = Task<ConnectionRemovalResult, Error> {
+        for await _ in gateStream { break }
+        return .superseded
+      }
+      manager.radioEraseTasks[radioID] = heldErase
+      manager.radioEraseTargets[radioID] = ConnectionManager.ActiveRadioEraseTarget(
+        radioID: radioID,
+        deviceID: link.device.id,
+        pairingID: link.device.id,
+        wifiMethod: nil,
+        generation: link.generation
+      )
+      defer {
+        gateContinuation.finish()
+        manager.radioEraseTasks[radioID] = nil
+        manager.radioEraseTargets[radioID] = nil
+      }
+
+      let pushEvents = harness.runtime.host.pushEvents()
+      let clock = harness.runtime.host.currentClock()
+      _ = try harness.runtime.host.runtime.transportDisconnected(generation: generation, clock: clock)
+
+      var sawDisconnectedPush = false
+      for await event in pushEvents {
+        if case let .connectionStateChanged(.disconnected(disconnectedGen)) = event,
+           disconnectedGen == generation {
+          sawDisconnectedPush = true
+          break
+        }
+      }
+      #expect(sawDisconnectedPush)
+
+      try await harness.runtime.host.dispatch(
+        .beginRadioErase(
+          deviceId: barrierDeviceID.ffiBytes,
+          radioId: barrierRadioID.ffiBytes,
+          isFactoryReset: false
+        )
+      )
+      try await harness.runtime.host.dispatch(
+        .reportPairingRemoved(radioId: barrierRadioID.ffiBytes, outcome: .failed)
+      )
+      try await waitUntil("push monitor should process post-disconnect barrier event") {
+        manager.radioCleanup[barrierRadioID]?.state == .failed
+      }
+
+      #expect(lostReceipts.isEmpty)
+      #expect(manager.installedLink === link)
+      #expect(manager.connectionState == .ready)
+      #expect(manager.reconnectionWatchdogTask == nil)
+    }
+  }
+
+  @Test
+  func `post-publish pre-promotion disconnect retires installedLink without leaking ServiceContainer or wedging syncing`() async throws {
+    try await ConnectionManagerTestHarness.withHarness(sameRadioOnWiFi: false) { harness in
+      let manager = harness.manager
+      let (syncGateStream, syncGateContinuation) = AsyncStream<Void>.makeStream()
+      let syncIntercepted = Mutex(false)
+      var publishedServices: ServiceContainer?
+
+      harness.wifiResponder.setCommandInterceptor { command, _ in
+        guard command == TestMeshLink.cmdGetContacts else { return nil }
+        syncIntercepted.withLock { $0 = true }
+        for await _ in syncGateStream { break }
+        return []
+      }
+
+      manager.onConnectionReady = { snapshot in
+        publishedServices = snapshot.services
+        #expect(snapshot.services.isAcceptingRuntimeWork)
+        #expect(manager.installedLink != nil)
+        #expect(manager.connectionState == .syncing)
+        if let rustGen = manager.installedLink?.rustGeneration {
+          let clock = harness.runtime.host.currentClock()
+          _ = try? harness.runtime.host.runtime.transportDisconnected(generation: rustGen, clock: clock)
+        }
+        syncGateContinuation.finish()
+      }
+
+      await #expect(throws: (any Error).self) {
+        _ = try await harness.connectWiFi(host: "10.0.0.42", port: 5000)
+      }
+
+      syncGateContinuation.finish()
+      let capturedServices = try #require(publishedServices)
+      #expect(syncIntercepted.withLock { $0 })
+      #expect(!capturedServices.isAcceptingRuntimeWork)
+      #expect(manager.installedLink == nil)
+      #expect(manager.connectionState == .disconnected)
+      #expect(manager.desiredRequest?.attempt == nil)
+    }
+  }
+
+  @Test
+  func `WiFi factory reset suppresses reconnect on TCP drop and returns removed disposition`() async throws {
+    try await ConnectionManagerTestHarness.withHarness(sameRadioOnWiFi: false) { harness in
+      let manager = harness.manager
+      _ = try await harness.connectWiFi(host: "10.0.0.77", port: 5000)
+      let connectedDevice = try #require(manager.connectedDevice)
+      let radioID = connectedDevice.radioID
+      let resetContext = try #require(manager.captureCurrentRemoval())
+
+      var autoReconnectCount = 0
+      var lostReceipts: [ConnectionLossReceipt] = []
+      manager.onAutoReconnectStarted = { _ in autoReconnectCount += 1 }
+      manager.onConnectionLost = { lostReceipts.append($0) }
+
+      let factoryResetDispatched = Mutex(false)
+      harness.wifiResponder.setCommandInterceptor { command, _ in
+        guard command == ConnectionManagerTestHarness.RadioResponder.cmdFactoryReset else { return nil }
+        factoryResetDispatched.withLock { $0 = true }
+        Task {
+          await harness.wifiTransport.simulateSocketDrop()
+        }
+        return []
+      }
+
+      let result = try await manager.factoryResetAndEraseRadio(resetContext)
+
+      #expect(factoryResetDispatched.withLock { $0 })
+      guard case let .removed(receipt) = result else {
+        Issue.record("Expected .removed disposition for WiFi factory reset, got \(result)")
+        return
+      }
+      #expect(autoReconnectCount == 0)
+      #expect(manager.wifiReconnectTask == nil)
+      #expect(manager.installedLink == nil)
+      #expect(manager.connectionState == .disconnected)
+      #expect(lostReceipts.map(\.id) == [receipt.id])
+      #expect(manager.radioCleanup[radioID]?.state == .completed)
+      #expect(try await manager.persistenceStore.fetchDevice(radioID: radioID) == nil)
+    }
+  }
+
+  @Test
+  func `BLE factory reset replays deferred autoReconnecting pre-dispatch and suppresses recovery post-dispatch`() async throws {
+    try await ConnectionManagerTestHarness.withHarness { harness in
+      let manager = harness.manager
+      _ = try await harness.connectBLE()
+      let source = try #require(manager.installedLink)
+      let radioID = source.device.radioID
+      let resetContext = try #require(manager.captureCurrentRemoval())
+
+      var autoReconnectCount = 0
+      manager.onAutoReconnectStarted = { _ in autoReconnectCount += 1 }
+
+      let batteryHeld = Mutex(false)
+      harness.bleResponder.setCommandInterceptor { command, _ in
+        guard command == CommandCode.getBattery.rawValue else { return nil }
+        batteryHeld.withLock { $0 = true }
+        return []
+      }
+
+      let batteryRead = Task { _ = try? await source.services.settingsService.getBattery() }
+      try await waitUntil("blocking getBattery should reach wire") {
+        batteryHeld.withLock { $0 }
+      }
+
+      let resetTask = Task {
+        try await manager.factoryResetAndEraseRadio(resetContext)
+      }
+      try await waitUntil("queued factory reset should persist pending erase before dispatch") {
+        await (try? manager.persistenceStore.fetchPendingRadioErases())?.isEmpty == false
+      }
+      #expect(
+        !harness.bleResponder.sentFrames.contains {
+          $0.first == ConnectionManagerTestHarness.RadioResponder.cmdFactoryReset
+        }
+      )
+
+      let disconnectsBefore = await harness.bleTransport.disconnectInvocations
+      await harness.bleTransport.simulateAutoReconnecting(deviceID: harness.peripheralID)
+
+      await #expect {
+        _ = try await resetTask.value
+      } throws: { error in
+        if case ConnectionError.notConnected = error { return true }
+        return false
+      }
+      await batteryRead.value
+
+      #expect(manager.radioCleanup[radioID] == nil)
+      #expect(manager.deferredBLERecovery == nil)
+      #expect(manager.reconnectionCoordinator.currentCycle?.requestID == source.requestID)
+      #expect(manager.installedLink == nil)
+      #expect(manager.connectionState == .connecting)
+      #expect(autoReconnectCount == 1)
+      #expect(await harness.bleTransport.disconnectInvocations == disconnectsBefore)
+      #expect(try await manager.persistenceStore.fetchPendingRadioErases().isEmpty)
+      #expect(try await manager.persistenceStore.fetchDevice(radioID: radioID) != nil)
+
+      harness.bleResponder.setCommandInterceptor(nil)
+      await harness.bleTransport.simulateReconnected(deviceID: harness.peripheralID)
+      try await waitUntil("deferred BLE recovery should rebuild same-request successor link") {
+        manager.connectionState == .ready && manager.installedLink?.generation != source.generation
+      }
+      let successor = try #require(manager.installedLink)
+      #expect(successor.requestID == source.requestID)
+      #expect(successor.device.radioID == radioID)
+    }
+
+    try await ConnectionManagerTestHarness.withHarness { harness in
+      let manager = harness.manager
+      _ = try await harness.connectBLE()
+      let radioID = try #require(manager.connectedDevice?.radioID)
+      let resetContext = try #require(manager.captureCurrentRemoval())
+
+      var autoReconnectCount = 0
+      var lostReceipts: [ConnectionLossReceipt] = []
+      manager.onAutoReconnectStarted = { _ in autoReconnectCount += 1 }
+      manager.onConnectionLost = { lostReceipts.append($0) }
+
+      let factoryResetDispatched = Mutex(false)
+      harness.bleResponder.setCommandInterceptor { command, _ in
+        guard command == ConnectionManagerTestHarness.RadioResponder.cmdFactoryReset else { return nil }
+        factoryResetDispatched.withLock { $0 = true }
+        Task {
+          await harness.bleTransport.simulateAutoReconnecting(deviceID: harness.peripheralID)
+        }
+        return []
+      }
+
+      let result = try await manager.factoryResetAndEraseRadio(resetContext)
+
+      #expect(factoryResetDispatched.withLock { $0 })
+      guard case let .removed(receipt) = result else {
+        Issue.record("Expected .removed disposition for post-dispatch BLE factory reset, got \(result)")
+        return
+      }
+      #expect(autoReconnectCount == 0)
+      #expect(manager.reconnectionCoordinator.currentCycle == nil)
+      #expect(manager.deferredBLERecovery == nil)
+      #expect(manager.installedLink == nil)
+      #expect(manager.connectionState == .disconnected)
+      #expect(lostReceipts.map(\.id) == [receipt.id])
+      #expect(manager.radioCleanup[radioID]?.state == .completed)
+      #expect(try await manager.persistenceStore.fetchDevice(radioID: radioID) == nil)
+    }
+  }
+
+  @Test
+  func `repeat identity rotation clears inFlightSwitchover and awaits prior switchover before validating installedLink`() async throws {
+    let initialKey = Data(repeating: 0x36, count: TestMeshLink.publicKeyLength)
+    let firstIdentity = try generateVanityKeypair(
+      seed32: Data(repeating: 0x68, count: TestMeshLink.publicKeyLength),
+      prefixHex: nil,
+      cancel: FfiCancelToken()
+    )
+    let secondIdentity = try generateVanityKeypair(
+      seed32: Data(repeating: 0x69, count: TestMeshLink.publicKeyLength),
+      prefixHex: nil,
+      cancel: FfiCancelToken()
+    )
+    let firstKey = Data(firstIdentity.publicKey)
+    let secondKey = Data(secondIdentity.publicKey)
+
+    try await ConnectionManagerTestHarness.withHarness(publicKey: initialKey) { harness in
+      let manager = harness.manager
+      _ = try await harness.connectBLE()
+      let initialDevice = try #require(manager.connectedDevice)
+      let initialGeneration = try #require(manager.installedLink?.rustGeneration)
+
+      harness.bleResponder.setImportIdentityOutcome(.accept(targetPublicKey: firstKey))
+      try await manager.importIdentity(Data(firstIdentity.expandedPrivateKey))
+      try await waitUntil("first identity rotation should settle at ready") {
+        manager.connectionState == .ready && manager.connectedDevice?.publicKey == firstKey
+      }
+      #expect(manager.inFlightSwitchover == nil)
+      #expect(manager.installedLink?.rustGeneration == initialGeneration)
+      #expect(manager.connectedDevice?.radioID == initialDevice.radioID)
+
+      harness.bleResponder.setImportIdentityOutcome(.accept(targetPublicKey: secondKey))
+      try await manager.importIdentity(Data(secondIdentity.expandedPrivateKey))
+      try await waitUntil("second same-radioID rotation should update publicKey and settle at ready") {
+        manager.connectionState == .ready && manager.connectedDevice?.publicKey == secondKey
+      }
+      #expect(manager.inFlightSwitchover == nil)
+      #expect(manager.installedLink?.rustGeneration == initialGeneration)
+      #expect(manager.connectedDevice?.id == initialDevice.id)
+      #expect(manager.connectedDevice?.radioID == initialDevice.radioID)
+
+      harness.bleResponder.clearSentFrames()
+      let (gateStream, gateContinuation) = AsyncStream<Void>.makeStream()
+      let switchoverID = UUID()
+      let switchoverTask = Task { @MainActor in
+        for await _ in gateStream { break }
+        _ = await manager.disconnect(reason: .userInitiated)
+        if manager.inFlightSwitchover?.id == switchoverID {
+          manager.inFlightSwitchover = nil
+        }
+      }
+      manager.inFlightSwitchover = ConnectionManager.InFlightSwitchover(
+        id: switchoverID,
+        rustGeneration: initialGeneration,
+        newDeviceID: initialDevice.id,
+        newRadioID: initialDevice.radioID,
+        newPublicKey: secondKey,
+        task: switchoverTask
+      )
+
+      let importTask = Task { @MainActor in
+        try await manager.importIdentity(Data(firstIdentity.expandedPrivateKey))
+      }
+      await Task { @MainActor in }.value
+      #expect(
+        harness.bleResponder.sentFrames.filter {
+          $0.first == ConnectionManagerTestHarness.RadioResponder.cmdImportPrivateKey
+        }.isEmpty
+      )
+
+      gateContinuation.finish()
+      await #expect {
+        try await importTask.value
+      } throws: { error in
+        if case ConnectionError.notConnected = error { return true }
+        return false
+      }
+      #expect(manager.inFlightSwitchover == nil)
+      #expect(
+        harness.bleResponder.sentFrames.filter {
+          $0.first == ConnectionManagerTestHarness.RadioResponder.cmdImportPrivateKey
+        }.isEmpty
+      )
+    }
+  }
+
+  @Test
+  func `importIdentity awaits single-flight switchover and preserves failed channel sync flag before ready`() async throws {
+    let initialKey = Data(repeating: 0x35, count: TestMeshLink.publicKeyLength)
+    let generated = try generateVanityKeypair(
+      seed32: Data(repeating: 0x67, count: TestMeshLink.publicKeyLength),
+      prefixHex: nil,
+      cancel: FfiCancelToken()
+    )
+    let targetPublicKey = Data(generated.publicKey)
+    let expandedPrivateKey = Data(generated.expandedPrivateKey)
+
+    try await ConnectionManagerTestHarness.withHarness(publicKey: initialKey) { harness in
+      let manager = harness.manager
+      _ = try await harness.connectBLE()
+      let initialDevice = try #require(manager.connectedDevice)
+      let failChannelsAfterImport = Mutex(false)
+
+      harness.bleResponder.setCommandInterceptor { command, _ in
+        if command == ConnectionManagerTestHarness.RadioResponder.cmdImportPrivateKey {
+          failChannelsAfterImport.withLock { $0 = true }
+          return nil
+        }
+        if command == 0x1F, failChannelsAfterImport.withLock({ $0 }) {
+          return [Data([TestMeshLink.respErr, 0x01])]
+        }
+        return nil
+      }
+
+      var readySnapshots: [ConnectionSnapshot] = []
+      var syncedCleanFlags: [Bool] = []
+      manager.onConnectionReady = { readySnapshots.append($0) }
+      manager.onDeviceSynced = { _, hasCleanRecipientData in
+        syncedCleanFlags.append(hasCleanRecipientData)
+      }
+
+      harness.bleResponder.setImportIdentityOutcome(.accept(targetPublicKey: targetPublicKey))
+      try await manager.importIdentity(expandedPrivateKey)
+
+      #expect(manager.connectedDevice?.radioID == initialDevice.radioID)
+      #expect(manager.connectedDevice?.publicKey == targetPublicKey)
+
+      try await waitUntil("post-switchover sync should settle at ready with unclean recipient flag") {
+        manager.connectionState == .ready && !syncedCleanFlags.isEmpty
+      }
+
+      #expect(failChannelsAfterImport.withLock { $0 })
+      #expect(readySnapshots.count == 1)
+      #expect(syncedCleanFlags == [false])
+    }
+  }
+
+  private static func selfInfo(for preset: RadioPreset, source: DeviceDTO) -> MC1Services.SelfInfo {
+    MC1Services.SelfInfo(
+      advertisementType: 1,
+      txPower: source.txPower,
+      maxTxPower: source.maxTxPower,
+      publicKey: source.publicKey,
+      latitude: source.latitude,
+      longitude: source.longitude,
+      multiAcks: source.multiAcks,
+      advertisementLocationPolicy: source.advertLocationPolicy,
+      telemetryModeEnvironment: source.telemetryModeEnv,
+      telemetryModeLocation: source.telemetryModeLoc,
+      telemetryModeBase: source.telemetryModeBase,
+      manualAddContacts: source.manualAddContacts,
+      radioFrequency: preset.frequencyMHz,
+      radioBandwidth: preset.bandwidthKHz,
+      radioSpreadingFactor: preset.spreadingFactor,
+      radioCodingRate: preset.codingRate,
+      name: source.nodeName
+    )
+  }
+}

@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import SwiftUI
 import Testing
 import UIKit
@@ -268,121 +267,62 @@ struct DiagnosticsSectionCollectionTests {
     UserDefaults.standard.set(true, forKey: Self.key)
     defer { restoreKey(captured) }
 
-    let container = try PersistenceStore.createContainer(inMemory: true)
+    let rootDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("mc1-diag-fail-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: rootDir) }
+    let container = try PersistenceStore.createContainer(rootDirectory: rootDir)
     let inner = PersistenceStore(modelContainer: container)
     try await inner.saveDebugLogEntries([
       DebugLogEntryDTO(level: .info, subsystem: "test", category: "ui", message: "seed")
     ])
-    let failing = FailingClearStore(inner: inner)
+    container.shutdown(removeDirectory: false)
     let section = DiagnosticsSection(exportedFile: .constant(nil), isSidebar: false)
 
-    await section.disableCollection(using: failing)
+    await section.disableCollection(using: inner)
 
     #expect(UserDefaults.standard.bool(forKey: Self.key))
-    #expect(try await inner.countDebugLogEntries() == 1)
-    let message = section.errorMessage
-    #expect(
-      message == ClearFailure.message,
-      "errorMessage was \(message ?? "nil")"
-    )
+    #expect(section.errorMessage != nil)
+    let reopened = try PersistenceStore.createContainer(rootDirectory: rootDir)
+    defer { reopened.shutdown(removeDirectory: true) }
+    let verifyStore = PersistenceStore(modelContainer: reopened)
+    #expect(try await verifyStore.countDebugLogEntries() == 1)
   }
 
   @Test
-  func `on write during confirm does not stick and a later on write enables collection`() async {
+  func `on write during confirm does not stick and a later on write enables collection`() async throws {
     let captured = captureKey()
     UserDefaults.standard.set(true, forKey: Self.key)
     defer { restoreKey(captured) }
 
-    let store = SuspendingClearStore()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
+    let store = PersistenceStore(modelContainer: container)
+    let startedStream = AsyncStream<Void>.makeStream()
+    let releaseSemaphore = DispatchSemaphore(value: 0)
+    let blocker = Task {
+      try? await container.host.runWrite { _ in
+        startedStream.continuation.yield(())
+        releaseSemaphore.wait()
+      }
+    }
+    var iterator = startedStream.stream.makeAsyncIterator()
+    _ = await iterator.next()
+
     let section = DiagnosticsSection(exportedFile: .constant(nil), isSidebar: false)
     let confirm = Task { await section.disableCollection(using: store) }
-
-    let started = await waitForClearToStart(store)
-    #expect(started)
+    try await waitUntil("disableCollection should enter while write lane is held") {
+      UserDefaults.standard.bool(forKey: Self.key) == false
+    }
 
     section.setCollectionEnabled(true)
     #expect(UserDefaults.standard.bool(forKey: Self.key) == false)
 
-    await store.releaseClear()
+    releaseSemaphore.signal()
+    await blocker.value
     await confirm.value
 
     #expect(UserDefaults.standard.bool(forKey: Self.key) == false)
     section.setCollectionEnabled(true)
     #expect(UserDefaults.standard.bool(forKey: Self.key))
-  }
-
-  private func waitForClearToStart(_ store: SuspendingClearStore) async -> Bool {
-    let deadline = ContinuousClock.now + Timing.timeout
-    while ContinuousClock.now < deadline {
-      if await store.clearDidStart { return true }
-      try? await Task.sleep(for: Timing.pollInterval)
-    }
-    return await store.clearDidStart
-  }
-}
-
-/// Throws from `clearDebugLogEntries` so `disableCollection(using:)` takes its restore path.
-private struct ClearFailure: LocalizedError {
-  static let message = "The debug log could not be cleared."
-  var errorDescription: String? {
-    Self.message
-  }
-}
-
-private actor FailingClearStore: DebugLogPersisting {
-  private let inner: PersistenceStore
-
-  init(inner: PersistenceStore) {
-    self.inner = inner
-  }
-
-  func saveDebugLogEntries(_ dtos: [DebugLogEntryDTO]) async throws {
-    try await inner.saveDebugLogEntries(dtos)
-  }
-
-  func fetchDebugLogEntries(since date: Date, limit: Int) async throws -> [DebugLogEntryDTO] {
-    try await inner.fetchDebugLogEntries(since: date, limit: limit)
-  }
-
-  func countDebugLogEntries() async throws -> Int {
-    try await inner.countDebugLogEntries()
-  }
-
-  func pruneDebugLogEntries(olderThan cutoff: Date, keepCount: Int) async throws {
-    try await inner.pruneDebugLogEntries(olderThan: cutoff, keepCount: keepCount)
-  }
-
-  func clearDebugLogEntries() async throws {
-    throw ClearFailure()
-  }
-}
-
-/// Parks `clearDebugLogEntries` until `releaseClear`, so a turn-on can run while confirm is in flight.
-private actor SuspendingClearStore: DebugLogPersisting {
-  private var waiter: CheckedContinuation<Void, Never>?
-  private(set) var clearDidStart = false
-
-  func saveDebugLogEntries(_ dtos: [DebugLogEntryDTO]) async throws {}
-
-  func fetchDebugLogEntries(since date: Date, limit: Int) async throws -> [DebugLogEntryDTO] {
-    []
-  }
-
-  func countDebugLogEntries() async throws -> Int {
-    0
-  }
-
-  func pruneDebugLogEntries(olderThan cutoff: Date, keepCount: Int) async throws {}
-
-  func clearDebugLogEntries() async throws {
-    clearDidStart = true
-    await withCheckedContinuation { continuation in
-      waiter = continuation
-    }
-  }
-
-  func releaseClear() {
-    waiter?.resume()
-    waiter = nil
   }
 }

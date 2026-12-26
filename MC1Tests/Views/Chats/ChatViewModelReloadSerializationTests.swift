@@ -25,7 +25,7 @@ struct ChatViewModelReloadSerializationTests {
     ContactDTO(
       id: id,
       radioID: radioID,
-      publicKey: Data(repeating: UInt8(truncatingIfNeeded: id.hashValue), count: 32),
+      publicKey: withUnsafeBytes(of: id.uuid) { Data($0) + Data($0) },
       name: name,
       typeRawValue: type.rawValue,
       flags: 0,

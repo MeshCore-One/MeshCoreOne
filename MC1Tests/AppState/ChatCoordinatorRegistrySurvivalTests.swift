@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 /// The registry on `AppState` keeps the same coordinator across disconnect
@@ -11,7 +10,8 @@ import Testing
 struct ChatCoordinatorRegistrySurvivalTests {
   @Test
   func `disconnect then reconnect wiring keeps the same coordinator instance`() async throws {
-    let appState = AppState()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true)
     defer { appState.shutdown() }
     appState.connectionManager.testLastConnectedDeviceID = UUID()
 
@@ -24,16 +24,16 @@ struct ChatCoordinatorRegistrySurvivalTests {
     #expect(appState.chatCoordinatorRegistry === registry)
     #expect(appState.chatCoordinatorRegistry?.existingCoordinator(for: conversationID) === original)
 
-    let services = try await ServiceContainer.forTesting(
-      session: MeshCoreSession(transport: MockTransport())
+    let services = ServiceContainer.forTesting(
+      host: container.host,
+      dataStore: appState.connectionManager.persistenceStore
     )
     appState.connectionManager.setTestState(
       connectionState: .ready,
       services: services,
-      session: services.session,
-      connectedDevice: DeviceDTO(from: Device(
+      connectedDevice: DeviceDTO.testFixture(
         radioID: UUID(), publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize), nodeName: "Fixture"
-      ))
+      )
     )
     await appState.wireServicesIfConnected()
 
@@ -46,7 +46,8 @@ struct ChatCoordinatorRegistrySurvivalTests {
     let suiteName = "test.loss-timeline.\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
-    let appState = AppState(defaults: defaults)
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
     defer { appState.shutdown() }
     let radioID = UUID()
     appState.connectionManager.persistConnection(deviceID: UUID(), radioID: radioID, deviceName: "Fixture")
@@ -106,7 +107,8 @@ struct ChatCoordinatorRegistrySurvivalTests {
     let suiteName = "test.registry-source.\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
-    let appState = AppState(defaults: defaults)
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
     defer { appState.shutdown() }
     let radioID = UUID()
     appState.connectionManager.persistConnection(deviceID: UUID(), radioID: radioID, deviceName: "Fixture")

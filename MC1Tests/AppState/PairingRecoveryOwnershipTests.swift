@@ -118,7 +118,7 @@ struct PairingRecoveryOwnershipTests {
       #expect(env.manager.isCurrent(successor))
       #expect(!env.manager.isPairingFlowActive)
       #expect(!env.app.connectionUI.showingConnectionFailedAlert)
-      #expect(try await env.manager.session?.getTime() != nil)
+      #expect(try await env.manager.services?.settingsService.getTime() != nil)
     }
   }
 
@@ -158,7 +158,7 @@ struct PairingRecoveryOwnershipTests {
       #expect(env.manager.connectedDevice?.radioID == env.device.radioID)
       #expect(!env.manager.isPairingFlowActive)
       #expect(!env.app.connectionUI.showingConnectionFailedAlert)
-      #expect(try await env.manager.session?.getTime() != nil)
+      #expect(try await env.manager.services?.settingsService.getTime() != nil)
     }
   }
 
@@ -300,9 +300,9 @@ struct PairingRecoveryOwnershipTests {
       let deviceID = UUID()
       var methods: [ConnectionMethod] = [.bluetooth(peripheralUUID: deviceID, displayName: "Radio")]
       if hasWiFi { methods.append(.wifi(host: "radio.local", port: 4242, displayName: nil)) }
-      device = DeviceDTO(from: Device(
+      device = DeviceDTO.testFixture(
         id: deviceID, radioID: UUID(), publicKey: ble.publicKey, nodeName: "Radio", connectionMethods: methods
-      ))
+      )
       if connected {
         picker.setPairedAccessories([ASAccessory(bluetoothIdentifier: deviceID, displayName: "Radio")])
       }

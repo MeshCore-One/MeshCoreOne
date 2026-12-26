@@ -30,17 +30,13 @@ extension ConnectionManager {
     let closeUnboundBLE = closePhysical && oldLink == nil && candidate == nil
       && (closeUnboundPhysical || previousRequest?.handedOff == true)
       && connectionTeardownCount == 0
+    let wasSimulator = oldLink?.target == .simulator
     oldLink?.resource.revoke()
     candidate?.revoke()
     previousRequest?.binding?.revoke()
     oldLink?.services.chatSendQueueService.beginRetirement()
     candidateServices?.chatSendQueueService.beginRetirement()
-    oldLink?.setupWorker?.cancel()
-    oldLink?.completionWorker?.cancel()
-    oldLink?.listenerRepairWorker?.cancel()
     stopWiFiHeartbeat()
-    cancelResyncLoop()
-    cancelChannelRetry()
     let workers = retiringWorkers
     retiringWorkers.removeAll()
     if !retainMembership {
@@ -57,20 +53,17 @@ extension ConnectionManager {
       #if DEBUG
         await self.testConnectionTeardownHandler?()
       #endif
+      if wasSimulator {
+        await self.simulatorMode.disconnect()
+      }
       if let oldLink {
-        let ids = await oldLink.services.remoteNodeService.handleLinkDisconnection(radioID: oldLink.device.radioID)
-        if retainMembership, self.membershipBatch?.radioID == oldLink.device.radioID {
-          self.membershipBatch?.sessionIDs.formUnion(ids)
-        }
-        oldLink.services.settingsService.radioWiFiState.noteLinkEnded(contextID: oldLink.services.settingsService.radioWiFiContextID)
+        oldLink.services.settingsService.radioWiFiState.noteLinkEnded(
+          contextID: oldLink.services.settingsService.radioWiFiContextID
+        )
         async let settingsRetired: Void = oldLink.services.settingsService.retireRadioWiFiOperations()
         await oldLink.resource.retire(closePhysical: closePhysical)
         await settingsRetired
-        await oldLink.setupWorker?.value
-        _ = await oldLink.completionWorker?.value
-        _ = await oldLink.listenerRepairWorker?.value
         await oldLink.services.tearDown()
-        await oldLink.services.syncCoordinator.onDisconnected(notificationService: oldLink.services.notificationService)
       }
       if let candidateServices, candidateServices !== oldLink?.services {
         async let settingsRetired: Void = candidateServices.settingsService.retireRadioWiFiOperations()
@@ -81,6 +74,8 @@ extension ConnectionManager {
         await candidateServices.tearDown()
       } else if let candidate, candidate !== oldLink?.resource {
         await candidate.retire(closePhysical: closePhysical)
+      } else if oldLink == nil, closeUnboundPhysical {
+        await self.engineBridge?.disconnectRequested(closePhysical: closePhysical)
       }
       for worker in workers {
         await worker.value
@@ -98,7 +93,26 @@ extension ConnectionManager {
     return ConnectionRetirement(worker: worker, receipt: receipt)
   }
 
-  func retireCandidate(_ request: ConnectionRequest, attempt: ConnectionAttempt, closePhysical: Bool) async {
+  func retireFailedAttempt(_ request: ConnectionRequest, attempt: ConnectionAttempt, closePhysical: Bool) async {
+    defer {
+      if request.attempt === attempt { request.attempt = nil }
+    }
+    if owns(request),
+       let published = attempt.publishedLink,
+       installedLink === published,
+       published.requestID == request.id {
+      if request.committedGeneration == published.generation {
+        request.committedGeneration = nil
+      }
+      let barrier = beginOwnedRetirement(
+        previousRequest: request,
+        phase: .connecting,
+        closePhysical: closePhysical,
+        retainMembership: true
+      )
+      await barrier.value
+      return
+    }
     let resource = attempt.resource
     let prepared = attempt.preparedServices
     let context = lifecycleContext(request: request, attempt: attempt, link: nil, resource: resource)
@@ -114,7 +128,6 @@ extension ConnectionManager {
     await settingsRetired
     await prepared?.tearDown()
     logLifecycle("candidateRetired", context: context, reason: retirementReason)
-    if request.attempt === attempt { request.attempt = nil }
   }
 
   func beginConnectionTeardown() {

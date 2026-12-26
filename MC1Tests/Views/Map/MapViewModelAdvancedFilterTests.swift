@@ -22,7 +22,7 @@ struct MapViewModelAdvancedFilterTests {
     key: UInt8,
     type: ContactType = .repeater,
     heardAgo: TimeInterval?,
-    outPathLength: UInt8 = PacketBuilder.floodPathSentinel,
+    outPathLength: UInt8 = ProtocolLimits.floodPathSentinel,
     isFavorite: Bool = false
   ) -> ContactDTO {
     let heardStamp = heardAgo.map { UInt32(now.addingTimeInterval(-$0).timeIntervalSince1970) }
@@ -68,7 +68,7 @@ struct MapViewModelAdvancedFilterTests {
       lastAdvertTimestamp: 0,
       latitude: 38,
       longitude: -122,
-      outPathLength: PacketBuilder.floodPathSentinel,
+      outPathLength: ProtocolLimits.floodPathSentinel,
       outPath: Data(),
       inboundHopCount: inboundHops,
       inboundHopAdvertTimestamp: nil

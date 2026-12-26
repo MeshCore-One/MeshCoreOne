@@ -24,7 +24,7 @@ public final class NotificationActionHandler {
 
   // MARK: - Dependencies
 
-  private let dataStore: any PersistenceStoreProtocol
+  private let dataStore: RustDataStore
   private let messageService: MessageService
   private let notificationService: NotificationService
   private let roomServerService: RoomServerService
@@ -43,7 +43,7 @@ public final class NotificationActionHandler {
   private var onSaveDraft: (@MainActor (UUID, String) -> Void)?
 
   public init(
-    dataStore: any PersistenceStoreProtocol,
+    dataStore: RustDataStore,
     messageService: MessageService,
     notificationService: NotificationService,
     roomServerService: RoomServerService,

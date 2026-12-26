@@ -108,7 +108,6 @@ struct ChatTimelineSearchJumpTests {
 
     let outcome = await timeline.open(
       conversation,
-      reactions: nil,
       populateMode: .refreshWindow,
       includingSortDate: targetDate
     )
@@ -148,7 +147,7 @@ struct ChatTimelineSearchJumpTests {
     var replacedWindows: [Set<UUID>] = []
     timeline.onWindowReplaced = { replacedWindows.append($0) }
 
-    _ = await timeline.open(conversation, reactions: nil, populateMode: .replace)
+    _ = await timeline.open(conversation, populateMode: .replace)
     await timeline.coordinator?.buildItemsTask?.value
 
     let deepTargetID = ids[99]
@@ -174,7 +173,7 @@ struct ChatTimelineSearchJumpTests {
     #expect(!newer.isEmpty)
     #expect(timeline.renderState.hasNewerMessages)
 
-    let tailOutcome = await timeline.returnToLiveTail(reactions: nil)
+    let tailOutcome = await timeline.returnToLiveTail()
     guard case .loaded = tailOutcome else {
       Issue.record("Expected loaded tail outcome")
       return
@@ -200,7 +199,7 @@ struct ChatTimelineSearchJumpTests {
 
     let conversation = ChatConversationType.dm(contact)
     let timeline = makeBoundTimeline(dataStore: store, conversationID: conversation.coordinatorID)
-    _ = await timeline.open(conversation, reactions: nil, populateMode: .replace)
+    _ = await timeline.open(conversation, populateMode: .replace)
 
     let outcome = await timeline.jumpToMessageForSearch(id: UUID())
     #expect(outcome == .messageNotFound)
@@ -228,13 +227,13 @@ struct ChatTimelineSearchJumpTests {
 
     let conversation = ChatConversationType.dm(contact)
     let timeline = makeBoundTimeline(dataStore: store, conversationID: conversation.coordinatorID)
-    _ = await timeline.open(conversation, reactions: nil, populateMode: .replace)
+    _ = await timeline.open(conversation, populateMode: .replace)
 
     let jumpOutcome = await timeline.jumpToMessageForSearch(id: ids[40])
     #expect(jumpOutcome == .loaded)
     #expect(timeline.renderState.hasNewerMessages)
 
-    var liveWhileDetached = makeDirectMessage(
+    let liveWhileDetached = makeDirectMessage(
       radioID: radioID,
       contactID: contact.id,
       timestamp: 1700,
@@ -309,7 +308,7 @@ struct ChatTimelineSearchJumpTests {
     }
     let attachedConversation = ChatConversationType.dm(attachedContact)
     let attachedTimeline = makeBoundTimeline(dataStore: attachedStore, conversationID: attachedConversation.coordinatorID)
-    _ = await attachedTimeline.open(attachedConversation, reactions: nil, populateMode: .replace)
+    _ = await attachedTimeline.open(attachedConversation, populateMode: .replace)
     #expect(!attachedTimeline.renderState.hasNewerMessages)
 
     let arrivalDuringAttachedJump = makeDirectMessage(
@@ -361,7 +360,7 @@ struct ChatTimelineSearchJumpTests {
     let timeline = makeBoundTimeline(dataStore: store, conversationID: conversation.coordinatorID)
     var replacedWindows: [Set<UUID>] = []
     timeline.onWindowReplaced = { replacedWindows.append($0) }
-    _ = await timeline.open(conversation, reactions: nil, populateMode: .replace)
+    _ = await timeline.open(conversation, populateMode: .replace)
 
     let targetID = ids[70]
     #expect(await timeline.jumpToMessageForSearch(id: targetID) == .loaded)
@@ -429,7 +428,7 @@ struct ChatTimelineSearchJumpTests {
 
     let conversation = ChatConversationType.dm(contact)
     let timeline = makeBoundTimeline(dataStore: store, conversationID: conversation.coordinatorID)
-    _ = await timeline.open(conversation, reactions: nil, populateMode: .replace)
+    _ = await timeline.open(conversation, populateMode: .replace)
 
     let coordinator = try #require(timeline.coordinator)
     let initialOldestCursor = coordinator.renderState.oldestCursor
@@ -495,7 +494,7 @@ struct ChatTimelineSearchJumpTests {
 
     let conversation = ChatConversationType.dm(contact)
     let timeline = makeBoundTimeline(dataStore: store, conversationID: conversation.coordinatorID)
-    _ = await timeline.open(conversation, reactions: nil, populateMode: .replace)
+    _ = await timeline.open(conversation, populateMode: .replace)
 
     let coordinator = try #require(timeline.coordinator)
     let visibleID = ids[150]

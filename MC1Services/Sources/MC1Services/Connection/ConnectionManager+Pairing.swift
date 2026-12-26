@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 // MARK: - Pairing
 
@@ -136,7 +135,7 @@ public extension ConnectionManager {
         existing = try await persistenceStore.fetchDevice(id: info.id)
       } catch {
         logger.warning(
-          "Skipping association \(info.id.uuidString.prefix(8)); device lookup failed: \(error.localizedDescription)"
+          "Skipping association \(info.id.uuidString.prefix(8)); device lookup failed: \(RustErrorBridge.describeError(error))"
         )
         continue
       }
@@ -321,73 +320,54 @@ public extension ConnectionManager {
 
     var removedCount = 0
     var totalCount = batchTargets.count
-    var deletedIDs: Set<UUID> = []
-    var didMutateRadio = false
-    await services.advertisementService.beginBulkContactMutation()
 
-    do {
-      for (index, target) in batchTargets.enumerated() {
-        if !shouldContinue() {
-          let remaining = batchTargets.count - index
-          totalCount -= remaining
-          deferredCount += remaining
-          break
-        }
-        try Task.checkCancellation()
-        guard self.services === services, connectedDevice?.radioID == radioID else {
-          break
-        }
-        guard let contact = try await dataStore.fetchContact(id: target.id), predicate(contact) else {
-          totalCount -= 1
-          continue
-        }
-        try Task.checkCancellation()
-        guard self.services === services, connectedDevice?.radioID == radioID else {
-          break
-        }
+    for (index, target) in batchTargets.enumerated() {
+      if !shouldContinue() {
+        let remaining = batchTargets.count - index
+        totalCount -= remaining
+        deferredCount += remaining
+        break
+      }
+      try Task.checkCancellation()
+      guard self.services === services, connectedDevice?.radioID == radioID else {
+        break
+      }
+      guard let contact = try await dataStore.fetchContact(id: target.id), predicate(contact) else {
+        totalCount -= 1
+        continue
+      }
+      try Task.checkCancellation()
+      guard self.services === services, connectedDevice?.radioID == radioID else {
+        break
+      }
 
+      do {
+        try await services.contactService.removeContact(
+          radioID: radioID, publicKey: contact.publicKey
+        )
+        removedCount += 1
+        onRemove?(contact)
+      } catch ContactServiceError.contactNotFound {
         do {
-          if let id = try await services.contactService.removeContact(
-            radioID: radioID, publicKey: contact.publicKey, deferDeletionUpdates: true
-          ) {
-            deletedIDs.insert(id)
-          }
-          didMutateRadio = true
+          try await services.contactService.removeLocalContact(
+            contactID: contact.id, publicKey: contact.publicKey
+          )
           removedCount += 1
-          onRemove?(contact)
-        } catch ContactServiceError.contactNotFound {
-          do {
-            if let id = try await services.contactService.removeLocalContact(
-              contactID: contact.id, publicKey: contact.publicKey, deferDeletionUpdates: true
-            ) {
-              deletedIDs.insert(id)
-            }
-            removedCount += 1
-            logger.info("Contact not found on device, cleaned up locally: \(contact.name)")
-          } catch is CancellationError {
-            try Task.checkCancellation()
-            break
-          } catch {
-            logger.warning("Failed to clean up local data for \(contact.name): \(error.localizedDescription)")
-          }
+          logger.info("Contact not found on device, cleaned up locally: \(contact.name)")
         } catch is CancellationError {
-          didMutateRadio = true
           try Task.checkCancellation()
           break
         } catch {
-          didMutateRadio = true
-          logger.warning("Failed to remove contact \(contact.name): \(error.localizedDescription)")
-          break
+          logger.warning("Failed to clean up local data for \(contact.name): \(RustErrorBridge.describeError(error))")
         }
-        await services.contactService.flushDeletionUpdatesIfNeeded(contactIDs: &deletedIDs, force: false)
+      } catch is CancellationError {
+        try Task.checkCancellation()
+        break
+      } catch {
+        logger.warning("Failed to remove contact \(contact.name): \(RustErrorBridge.describeError(error))")
+        break
       }
-    } catch {
-      await services.contactService.flushDeletionUpdatesIfNeeded(contactIDs: &deletedIDs, force: true)
-      await services.advertisementService.endBulkContactMutation(didMutateRadio: didMutateRadio)
-      throw error
     }
-    await services.contactService.flushDeletionUpdatesIfNeeded(contactIDs: &deletedIDs, force: true)
-    await services.advertisementService.endBulkContactMutation(didMutateRadio: didMutateRadio)
     try Task.checkCancellation()
     return RemoveUnfavoritedResult(removed: removedCount, total: totalCount, deferredCount: deferredCount)
   }
@@ -488,7 +468,7 @@ extension ConnectionManager: DevicePairingDelegate {
     )
     Task { @MainActor in
       if case let .failure(error) = await work.result {
-        self.logger.warning("Association removal failed: \(error.localizedDescription)")
+        self.logger.warning("Association removal failed: \(RustErrorBridge.describeError(error))")
       }
     }
   }

@@ -2226,3 +2226,626 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
         Some("us-narrow")
     );
 }
+
+#[test]
+fn wifi_pending_identity_import_receipt_reconciles_wifi_only_dual_ble_ghost_and_clears_stale() {
+    use mc1_store::backup::dto::ConnectionMethodDto;
+    use mc1_store::store::messages::{MESSAGE_DIRECTION_OUTGOING, MESSAGE_STATUS_SENT};
+    use meshcore::{DeviceCapabilities, OtherParamsConfig, SelfInfo};
+
+    let (_dir, store) = open_temp_store();
+    let mk_info = |pk: [u8; 32], name: &str| SelfInfo {
+        advertisement_type: ContactType::Chat,
+        tx_power: 20,
+        max_tx_power: 22,
+        public_key: pk,
+        latitude_e6: 0,
+        longitude_e6: 0,
+        other_params: OtherParamsConfig::default(),
+        radio_frequency_khz: 915_000,
+        radio_bandwidth_hz: 250_000,
+        radio_spreading_factor: 10,
+        radio_coding_rate: 5,
+        name: name.to_owned(),
+    };
+    let caps = DeviceCapabilities {
+        firmware_version: 14,
+        max_contacts: 100,
+        max_channels: 8,
+        ble_pin: 0,
+        firmware_build: "2026".to_owned(),
+        model: "M".to_owned(),
+        version: "1.19.0".to_owned(),
+        client_repeat: false,
+        path_hash_mode: 0,
+    };
+
+    let pk_w1 = seed_pubkey(0xC1, 1);
+    let pk_w2 = seed_pubkey(0xC2, 2);
+    let wifi_ep1 = ConnectionMethodDto::Wifi {
+        display_name: Some("WiFiOnly".to_owned()),
+        host: "10.0.1.10".to_owned(),
+        port: 5000,
+    };
+    let out_w1 = store
+        .connect_radio(
+            seed_uuid(960),
+            Some(wifi_ep1.clone()),
+            &mk_info(pk_w1, "WiFi1"),
+            &caps,
+            1_000.0,
+        )
+        .unwrap();
+    let (dev_w1, rid_w1) = (out_w1.device.id, out_w1.device.radio_id);
+    let peer_w1_pk = seed_pubkey(0xD1, 1);
+    let (peer_w1_id, _) = store
+        .save_contact_from_frame(
+            rid_w1,
+            &make_contact_frame(peer_w1_pk, "PeerW1", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
+    let msg_w1_id = seed_uuid(961);
+    store
+        .save_message(&make_msg(
+            msg_w1_id,
+            rid_w1,
+            Some(peer_w1_id),
+            None,
+            "survives-wifi-only-switchover",
+            1_001,
+            1_001.0,
+            MESSAGE_DIRECTION_OUTGOING,
+            MESSAGE_STATUS_SENT,
+        ))
+        .unwrap();
+
+    store.set_pending_identity_import(rid_w1, pk_w2).unwrap();
+    assert_eq!(
+        store.pending_identity_import().unwrap(),
+        Some((rid_w1, pk_w2))
+    );
+    let out_w2 = store
+        .connect_radio(
+            seed_uuid(962),
+            Some(wifi_ep1.clone()),
+            &mk_info(pk_w2, "WiFi1Rotated"),
+            &caps,
+            1_010.0,
+        )
+        .unwrap();
+    assert_eq!(out_w2.device.radio_id, rid_w1);
+    assert_eq!(out_w2.device.id, dev_w1);
+    assert_eq!(out_w2.device.public_key, pk_w2);
+    assert_eq!(out_w2.previous_radio_id, Some(rid_w1));
+    assert_eq!(out_w2.previous_public_key, Some(pk_w1));
+    assert_eq!(store.pending_identity_import().unwrap(), None);
+    assert_eq!(
+        store.fetch_message(msg_w1_id).unwrap().unwrap().text,
+        "survives-wifi-only-switchover"
+    );
+    assert!(
+        store
+            .fetch_contact_without_avatar_by_id(peer_w1_id)
+            .unwrap()
+            .is_some()
+    );
+
+    let ble_id = seed_uuid(963);
+    let pk_d1 = seed_pubkey(0xC3, 3);
+    let pk_d2 = seed_pubkey(0xC4, 4);
+    let ble_ep = ConnectionMethodDto::Bluetooth {
+        display_name: Some("DualBLE".to_owned()),
+        peripheral_uuid: ble_id,
+    };
+    let wifi_ep2 = ConnectionMethodDto::Wifi {
+        display_name: Some("DualLAN".to_owned()),
+        host: "10.0.1.20".to_owned(),
+        port: 5000,
+    };
+    let out_ble = store
+        .connect_radio(
+            ble_id,
+            Some(ble_ep.clone()),
+            &mk_info(pk_d1, "Dual"),
+            &caps,
+            2_000.0,
+        )
+        .unwrap();
+    let rid_dual = out_ble.device.radio_id;
+    let _ = store
+        .connect_radio(
+            seed_uuid(964),
+            Some(wifi_ep2.clone()),
+            &mk_info(pk_d1, "Dual"),
+            &caps,
+            2_005.0,
+        )
+        .unwrap();
+    store
+        .update_device_ocv_settings(ble_id, "custom", Some("4200,3700"))
+        .unwrap();
+    let peer_d_pk = seed_pubkey(0xD2, 2);
+    let (peer_d_id, _) = store
+        .save_contact_from_frame(
+            rid_dual,
+            &make_contact_frame(peer_d_pk, "PeerDual", ContactType::Chat, 0, 200),
+        )
+        .unwrap();
+    let msg_d_id = seed_uuid(965);
+    store
+        .save_message(&make_msg(
+            msg_d_id,
+            rid_dual,
+            Some(peer_d_id),
+            None,
+            "survives-dual-switchover",
+            2_006,
+            2_006.0,
+            MESSAGE_DIRECTION_OUTGOING,
+            MESSAGE_STATUS_SENT,
+        ))
+        .unwrap();
+
+    store.set_pending_identity_import(rid_dual, pk_d2).unwrap();
+    let out_dual_rot = store
+        .connect_radio(
+            seed_uuid(966),
+            Some(wifi_ep2.clone()),
+            &mk_info(pk_d2, "DualRotated"),
+            &caps,
+            2_015.0,
+        )
+        .unwrap();
+    assert_eq!(out_dual_rot.device.radio_id, rid_dual);
+    assert_eq!(out_dual_rot.device.id, ble_id);
+    assert_eq!(out_dual_rot.device.public_key, pk_d2);
+    assert!(out_dual_rot.device.connection_methods.contains(&ble_ep));
+    assert!(out_dual_rot.device.connection_methods.contains(&wifi_ep2));
+    assert_eq!(store.pending_identity_import().unwrap(), None);
+    assert_eq!(
+        store.fetch_message(msg_d_id).unwrap().unwrap().text,
+        "survives-dual-switchover"
+    );
+
+    let (ghost_dev_id, ghost_rid) = (seed_uuid(967), seed_uuid(968));
+    let pk_ghost = seed_pubkey(0xC5, 5);
+    let mut ghost = make_device(
+        ghost_dev_id,
+        ghost_rid,
+        pk_ghost.to_vec(),
+        "RestoredGhost",
+        false,
+        vec![],
+        vec!["#ghost-region".to_owned()],
+    );
+    ghost.ocv_preset = None;
+    ghost.custom_ocv_array_string = None;
+    store.save_device(&ghost).unwrap();
+    let ghost_peer_pk = seed_pubkey(0xD3, 3);
+    let (ghost_peer_id, _) = store
+        .save_contact_from_frame(
+            ghost_rid,
+            &make_contact_frame(ghost_peer_pk, "GhostPeer", ContactType::Chat, 0, 300),
+        )
+        .unwrap();
+    let ghost_msg_id = seed_uuid(969);
+    store
+        .save_message(&make_msg(
+            ghost_msg_id,
+            ghost_rid,
+            Some(ghost_peer_id),
+            None,
+            "ghost-history-survives",
+            2_021,
+            2_021.0,
+            MESSAGE_DIRECTION_OUTGOING,
+            MESSAGE_STATUS_SENT,
+        ))
+        .unwrap();
+
+    store
+        .set_pending_identity_import(rid_dual, pk_ghost)
+        .unwrap();
+    let out_adopted = store
+        .connect_radio(
+            seed_uuid(970),
+            Some(wifi_ep2.clone()),
+            &mk_info(pk_ghost, "DualAdoptedGhost"),
+            &caps,
+            2_030.0,
+        )
+        .unwrap();
+    assert_eq!(out_adopted.device.radio_id, ghost_rid);
+    assert_eq!(out_adopted.device.id, ble_id);
+    assert_eq!(out_adopted.previous_radio_id, Some(rid_dual));
+    assert_eq!(out_adopted.previous_public_key, Some(pk_d2));
+    assert!(out_adopted.device.connection_methods.contains(&ble_ep));
+    assert!(out_adopted.device.connection_methods.contains(&wifi_ep2));
+    assert_eq!(out_adopted.device.known_regions, vec!["#ghost-region"]);
+    assert_eq!(out_adopted.device.ocv_preset.as_deref(), Some("custom"));
+    assert!(store.fetch_device_by_radio_id(rid_dual).unwrap().is_none());
+    assert_eq!(store.pending_identity_import().unwrap(), None);
+    assert_eq!(
+        store.fetch_message(ghost_msg_id).unwrap().unwrap().text,
+        "ghost-history-survives"
+    );
+    assert!(
+        store
+            .fetch_contact_without_avatar_by_id(ghost_peer_id)
+            .unwrap()
+            .is_some()
+    );
+
+    let pk_stale = seed_pubkey(0xC6, 6);
+    store
+        .set_pending_identity_import(ghost_rid, pk_stale)
+        .unwrap();
+    assert_eq!(
+        store.pending_identity_import().unwrap(),
+        Some((ghost_rid, pk_stale))
+    );
+    let out_old_key = store
+        .connect_radio(
+            seed_uuid(971),
+            Some(wifi_ep2.clone()),
+            &mk_info(pk_ghost, "RebootedOldKey"),
+            &caps,
+            2_040.0,
+        )
+        .unwrap();
+    assert_eq!(out_old_key.device.radio_id, ghost_rid);
+    assert_eq!(out_old_key.device.id, ble_id);
+    assert_eq!(store.pending_identity_import().unwrap(), None);
+
+    store.set_pending_identity_import(rid_w1, pk_stale).unwrap();
+    assert!(store.delete_device(dev_w1).unwrap());
+    assert_eq!(store.pending_identity_import().unwrap(), None);
+}
+
+#[test]
+fn wifi_local_pairing_provenance_distinguishes_ghosts_and_enforces_pending_import_affinity() {
+    use mc1_store::backup::dto::ConnectionMethodDto;
+    use meshcore::{DeviceCapabilities, OtherParamsConfig, SelfInfo};
+
+    let (_dir, store) = open_temp_store();
+    let mk_info = |pk: [u8; 32], name: &str| SelfInfo {
+        advertisement_type: ContactType::Chat,
+        tx_power: 20,
+        max_tx_power: 22,
+        public_key: pk,
+        latitude_e6: 0,
+        longitude_e6: 0,
+        other_params: OtherParamsConfig::default(),
+        radio_frequency_khz: 915_000,
+        radio_bandwidth_hz: 250_000,
+        radio_spreading_factor: 10,
+        radio_coding_rate: 5,
+        name: name.to_owned(),
+    };
+    let caps = DeviceCapabilities {
+        firmware_version: 14,
+        max_contacts: 100,
+        max_channels: 8,
+        ble_pin: 0,
+        firmware_build: "2026".to_owned(),
+        model: "M".to_owned(),
+        version: "1.19.0".to_owned(),
+        client_repeat: false,
+        path_hash_mode: 0,
+    };
+
+    let pk_a = seed_pubkey(0xE1, 1);
+    let wifi_a = ConnectionMethodDto::Wifi {
+        display_name: Some("RadioA".to_owned()),
+        host: "10.0.2.10".to_owned(),
+        port: 5000,
+    };
+    let out_a = store
+        .connect_radio(
+            seed_uuid(980),
+            Some(wifi_a.clone()),
+            &mk_info(pk_a, "A"),
+            &caps,
+            1_000.0,
+        )
+        .unwrap();
+    let (dev_a, rid_a) = (out_a.device.id, out_a.device.radio_id);
+
+    let pk_b = seed_pubkey(0xE2, 2);
+    let wifi_b = ConnectionMethodDto::Wifi {
+        display_name: Some("RadioB".to_owned()),
+        host: "10.0.2.20".to_owned(),
+        port: 5000,
+    };
+    let out_b = store
+        .connect_radio(
+            seed_uuid(981),
+            Some(wifi_b.clone()),
+            &mk_info(pk_b, "B"),
+            &caps,
+            1_010.0,
+        )
+        .unwrap();
+    let (dev_b, rid_b) = (out_b.device.id, out_b.device.radio_id);
+
+    assert!(
+        !store
+            .fetch_device_by_radio_id(rid_a)
+            .unwrap()
+            .unwrap()
+            .is_active,
+        "positive witness: RadioA is now inactive while remaining locally paired over WiFi"
+    );
+
+    assert!(matches!(
+        store.validate_identity_import_target(dev_b, rid_b, pk_b, pk_a),
+        Err(StorageError::InvalidData(_))
+    ));
+    assert!(matches!(
+        store.import_connection_identity(
+            dev_b,
+            rid_b,
+            pk_b,
+            &mk_info(pk_a, "Collide"),
+            None,
+            Some(1_015.0)
+        ),
+        Err(StorageError::InvalidData(_))
+    ));
+    assert!(store.fetch_device_by_radio_id(rid_a).unwrap().is_some());
+    assert!(store.fetch_device_by_radio_id(rid_b).unwrap().is_some());
+
+    let (ghost_id, ghost_rid) = (seed_uuid(982), seed_uuid(983));
+    let pk_ghost = seed_pubkey(0xE3, 3);
+    store
+        .save_device(&make_device(
+            ghost_id,
+            ghost_rid,
+            pk_ghost.to_vec(),
+            "BackupWifiGhost",
+            false,
+            vec![ConnectionMethodDto::Wifi {
+                display_name: Some("GhostLAN".to_owned()),
+                host: "10.0.2.30".to_owned(),
+                port: 5000,
+            }],
+            vec![],
+        ))
+        .unwrap();
+    store
+        .validate_identity_import_target(dev_b, rid_b, pk_b, pk_ghost)
+        .expect("backup-restored WiFi ghost remains adoptable");
+
+    store.set_pending_identity_import(rid_b, pk_a).unwrap();
+    let other_wifi = ConnectionMethodDto::Wifi {
+        display_name: Some("OtherLAN".to_owned()),
+        host: "10.0.2.99".to_owned(),
+        port: 5000,
+    };
+    let out_unrelated = store
+        .connect_radio(
+            seed_uuid(984),
+            Some(other_wifi),
+            &mk_info(pk_a, "A-FromOtherHost"),
+            &caps,
+            1_020.0,
+        )
+        .unwrap();
+    assert_eq!(out_unrelated.device.radio_id, rid_a);
+    assert!(store.fetch_device_by_radio_id(rid_b).unwrap().is_some());
+    assert_eq!(
+        store.pending_identity_import().unwrap(),
+        Some((rid_b, pk_a)),
+        "unrelated WiFi host/port must preserve pending_identity_import"
+    );
+
+    let out_colliding_same_ep = store
+        .connect_radio(
+            seed_uuid(985),
+            Some(ConnectionMethodDto::Wifi {
+                display_name: Some("RadioB-CaseHost".to_owned()),
+                host: " 10.0.2.20 ".to_owned(),
+                port: 5000,
+            }),
+            &mk_info(pk_a, "A-OnBEndpoint"),
+            &caps,
+            1_025.0,
+        )
+        .unwrap();
+    assert_eq!(out_colliding_same_ep.device.radio_id, rid_a);
+    assert!(
+        store.fetch_device_by_radio_id(rid_b).unwrap().is_some(),
+        "colliding paired target must not cascade-delete source radio"
+    );
+    assert_eq!(
+        store.pending_identity_import().unwrap(),
+        None,
+        "matching endpoint clears colliding pending_identity_import to avoid lockout"
+    );
+
+    let pk_fresh = seed_pubkey(0xE4, 4);
+    store.set_pending_identity_import(rid_b, pk_fresh).unwrap();
+    let out_other_new = store
+        .connect_radio(
+            seed_uuid(986),
+            Some(ConnectionMethodDto::Wifi {
+                display_name: Some("DifferentPort".to_owned()),
+                host: "10.0.2.20".to_owned(),
+                port: 5001,
+            }),
+            &mk_info(pk_fresh, "OtherPortRadio"),
+            &caps,
+            1_030.0,
+        )
+        .unwrap();
+    assert_ne!(out_other_new.device.radio_id, rid_b);
+    assert_eq!(
+        store.pending_identity_import().unwrap(),
+        Some((rid_b, pk_fresh)),
+        "different port must not consume or clear pending_identity_import"
+    );
+
+    assert!(store.demote_device_to_ghost(dev_a).unwrap().is_some());
+    store
+        .validate_identity_import_target(dev_b, rid_b, pk_b, pk_a)
+        .expect("demoted WiFi radio clears local-pairing provenance and becomes adoptable");
+
+    assert!(matches!(
+        store.validate_identity_import_target(seed_uuid(989), rid_b, pk_b, pk_a),
+        Err(StorageError::DeviceNotFound)
+    ));
+    assert!(matches!(
+        store.validate_identity_import_target(dev_b, rid_a, pk_b, pk_a),
+        Err(StorageError::DeviceNotFound)
+    ));
+    assert!(matches!(
+        store.validate_identity_import_target(dev_b, rid_b, pk_a, pk_a),
+        Err(StorageError::DeviceNotFound)
+    ));
+    assert!(matches!(
+        store.validate_identity_import_target(dev_a, rid_a, pk_a, pk_fresh),
+        Err(StorageError::DeviceNotFound)
+    ));
+
+    let dev_a_dto = store.fetch_device_by_radio_id(rid_a).unwrap().unwrap();
+    store.begin_radio_erase(&dev_a_dto, false).unwrap();
+    assert!(matches!(
+        store.validate_identity_import_target(dev_b, rid_b, pk_b, pk_a),
+        Err(StorageError::RadioErasePending)
+    ));
+    store.cancel_radio_erase(rid_a).unwrap();
+
+    let dev_b_dto = store.fetch_device_by_radio_id(rid_b).unwrap().unwrap();
+    store.begin_radio_erase(&dev_b_dto, false).unwrap();
+    assert!(matches!(
+        store.validate_identity_import_target(dev_b, rid_b, pk_b, pk_a),
+        Err(StorageError::RadioErasePending)
+    ));
+}
+
+#[cfg(feature = "apple-swiftdata-migration")]
+#[test]
+fn migrated_wifi_devices_record_local_pairing_provenance_only_for_active_or_derived_ids() {
+    use mc1_store::backup::dto::ConnectionMethodDto;
+    use mc1_store::db::StoragePaths;
+    use mc1_store::db::pool::SqliteStore;
+    use mc1_store::migration::{DeviceMigrationRow, LocalMigrationWriter};
+    use std::sync::atomic::AtomicBool;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = StoragePaths::with_single_dir(dir.path());
+    let cancel = AtomicBool::new(false);
+
+    let pk_active = seed_pubkey(0xF1, 1);
+    let rid_active = seed_uuid(990);
+    let pk_derived = seed_pubkey(0xF2, 2);
+    let rid_derived = seed_uuid(991);
+    let pk_ghost = seed_pubkey(0xF3, 3);
+    let rid_ghost = seed_uuid(992);
+    let pk_ble = seed_pubkey(0xF4, 4);
+    let dev_ble = seed_uuid(993);
+    let rid_ble = seed_uuid(994);
+
+    let mk_row =
+        |id: [u8; 16], rid: [u8; 16], pk: [u8; 32], is_active: bool, methods| DeviceMigrationRow {
+            id,
+            radio_id: rid,
+            public_key: pk.to_vec(),
+            node_name: "Migrated".to_owned(),
+            firmware_version: 14,
+            firmware_version_string: "1.19.0".to_owned(),
+            manufacturer_name: "M".to_owned(),
+            build_date: "2026".to_owned(),
+            max_contacts: 100,
+            max_channels: 8,
+            frequency: 915_000,
+            bandwidth: 250_000,
+            spreading_factor: 10,
+            coding_rate: 5,
+            tx_power: 20,
+            max_tx_power: 22,
+            latitude: 0.0,
+            longitude: 0.0,
+            ble_pin: 0,
+            client_repeat: false,
+            path_hash_mode: 0,
+            default_flood_scope_name: None,
+            pre_repeat_frequency: None,
+            pre_repeat_bandwidth: None,
+            pre_repeat_spreading_factor: None,
+            pre_repeat_coding_rate: None,
+            manual_add_contacts: false,
+            auto_add_config: 0,
+            auto_add_max_hops: 0,
+            multi_acks: 0,
+            telemetry_mode_base: 0,
+            telemetry_mode_loc: 0,
+            telemetry_mode_env: 0,
+            advert_location_policy: 0,
+            last_connected: 1_000.0,
+            last_contact_sync: 0,
+            is_active,
+            ocv_preset: None,
+            applied_radio_preset_id: None,
+            custom_ocv_array_string: None,
+            connection_methods: methods,
+            known_regions: vec![],
+        };
+
+    let wifi = |host: &str| {
+        vec![ConnectionMethodDto::Wifi {
+            display_name: None,
+            host: host.to_owned(),
+            port: 5000,
+        }]
+    };
+    let mut writer = LocalMigrationWriter::create(&paths, 1_000.0).unwrap();
+    writer
+        .ingest_devices_batch(
+            &[
+                mk_row(
+                    seed_uuid(995),
+                    rid_active,
+                    pk_active,
+                    true,
+                    wifi("10.0.3.1"),
+                ),
+                mk_row(
+                    mc1_codecs::derive_device_uuid_bytes(&pk_derived),
+                    rid_derived,
+                    pk_derived,
+                    false,
+                    wifi("10.0.3.2"),
+                ),
+                mk_row(seed_uuid(996), rid_ghost, pk_ghost, false, wifi("10.0.3.3")),
+                mk_row(
+                    dev_ble,
+                    rid_ble,
+                    pk_ble,
+                    false,
+                    vec![ConnectionMethodDto::Bluetooth {
+                        display_name: None,
+                        peripheral_uuid: dev_ble,
+                    }],
+                ),
+            ],
+            &cancel,
+        )
+        .unwrap();
+    writer.finalize("test-fp", &cancel).unwrap();
+
+    let store = SqliteStore::open(paths).unwrap();
+    store.clear_active_connection().unwrap();
+
+    assert!(matches!(
+        store.validate_identity_import_target(dev_ble, rid_ble, pk_ble, pk_active),
+        Err(StorageError::InvalidData(_))
+    ));
+    assert!(matches!(
+        store.validate_identity_import_target(dev_ble, rid_ble, pk_ble, pk_derived),
+        Err(StorageError::InvalidData(_))
+    ));
+    store
+        .validate_identity_import_target(dev_ble, rid_ble, pk_ble, pk_ghost)
+        .expect("migrated backup-restored WiFi ghost with random device_id remains adoptable");
+}

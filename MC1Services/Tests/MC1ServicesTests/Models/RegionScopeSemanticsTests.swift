@@ -1,6 +1,5 @@
 import Foundation
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("RegionScopeSemantics")
@@ -59,23 +58,11 @@ struct RegionScopeSemanticsTests {
   }
 
   @Test
-  func `matchRegions multi-match never stores first-match as regionScope`() throws {
-    let scopeKey = try #require(TransportCodeRegionResolver.deriveScopeKey(regionName: "Germany"))
-    let payload = Data([0x01, 0x02, 0x03, 0x04])
-    let code = TransportCodeRegionResolver.calcTransportCode(
-      scopeKey: scopeKey,
-      payloadTypeBits: 5,
-      payload: payload
+  func `ambiguous match never stores first-match as regionScope`() {
+    let fields = RegionScopeSemantics.storageFields(
+      from: .ambiguous(["First", "Second", "First", " "])
     )
-    let match = TransportCodeRegionResolver.matchRegions(
-      scopeKeys: [("First", scopeKey), ("Second", scopeKey)],
-      expectedTransportCode0: code,
-      payloadTypeBits: 5,
-      payload: payload
-    )
-    let fields = RegionScopeSemantics.storageFields(from: match)
     #expect(fields.regionScope == nil)
-    #expect(fields.regionScopeMatches.count == 2)
-    #expect(Set(fields.regionScopeMatches) == Set(["First", "Second"]))
+    #expect(fields.regionScopeMatches == ["First", "Second"])
   }
 }

@@ -33,7 +33,7 @@ extension ChatViewModelReadStateTests {
     #expect(environment.viewModel.allConversations.isEmpty)
     #expect(environment.recorder.removed == ["matching"])
     #expect(environment.recorder.badges.isEmpty)
-    #expect(environment.sync.conversationsVersion == 0)
+    #expect(await environment.sync.observedConversationsVersion() == 0)
     #expect(environment.viewModel.errorMessage == nil)
   }
 
@@ -60,7 +60,7 @@ extension ChatViewModelReadStateTests {
     #expect(environment.viewModel.liveConversation(id: conversation.id)?.unreadCount == 4)
     #expect(environment.recorder.removed == (failSave ? [] : ["matching"]))
     #expect(environment.recorder.badges.isEmpty)
-    #expect(environment.sync.conversationsVersion == 0)
+    #expect(await environment.sync.observedConversationsVersion() == 0)
     #expect(environment.viewModel.errorMessage == nil)
   }
 
@@ -97,7 +97,7 @@ extension ChatViewModelReadStateTests {
 
     #expect(environment.viewModel.liveConversation(id: environment.contact.id)?.unreadCount == (replaceReload ? 0 : 4))
     #expect(environment.recorder.badges.isEmpty)
-    #expect(environment.sync.conversationsVersion == 1)
+    #expect(await environment.sync.observedConversationsVersion() == 1)
   }
 
   @Test
@@ -123,6 +123,6 @@ extension ChatViewModelReadStateTests {
 
     #expect(environment.recorder.badges.isEmpty)
     #expect(environment.viewModel.liveConversation(id: environment.contact.id)?.unreadCount == 0)
-    #expect(environment.sync.conversationsVersion == 1)
+    #expect(await environment.sync.observedConversationsVersion() == 1)
   }
 }

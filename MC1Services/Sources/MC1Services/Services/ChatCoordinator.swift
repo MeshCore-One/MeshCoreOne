@@ -160,7 +160,7 @@ public final class ChatCoordinator {
   /// construction by the registry. `@ObservationIgnored` — never read
   /// from a view body.
   @ObservationIgnored
-  let dataStore: PersistenceStore
+  let dataStore: RustDataStore
 
   /// Per-ID render-item rebuild hook invoked by `applyReloadedIDs` after a
   /// successful DTO refresh. The bound `ChatViewModel` rebuilds the
@@ -250,22 +250,21 @@ public final class ChatCoordinator {
 
   init(
     conversationID: ChatConversationID,
-    dataStore: PersistenceStore
+    dataStore: RustDataStore
   ) {
     self.conversationID = conversationID
     self.dataStore = dataStore
   }
 
   #if DEBUG
-    /// Test-only factory that builds a standalone coordinator backed by
-    /// an in-memory `PersistenceStore`. Lets unit tests exercise mutation
-    /// behaviour without bringing up a `ServiceContainer`.
     public static func makeForTesting(
       conversationID: ChatConversationID = .dm(radioID: UUID(), contactID: UUID())
     ) -> ChatCoordinator {
+      let rootURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mc1-chat-coordinator-tests-\(UUID().uuidString)", isDirectory: true)
       // swiftlint:disable:next force_try
-      let container = try! PersistenceStore.createContainer(inMemory: true)
-      let store = PersistenceStore(modelContainer: container)
+      let host = try! RustRuntimeHost.open(rootDirectory: rootURL)
+      let store = RustDataStore(host: host)
       return ChatCoordinator(conversationID: conversationID, dataStore: store)
     }
 

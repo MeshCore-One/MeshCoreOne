@@ -5,10 +5,6 @@ import OSLog
 extension NodeConfigImportViewModel {
   func prepareConfirmation() {
     guard !isPreparingConfirmation, !isApplying, !isParsing else { return }
-    if recovery != nil {
-      prepareRecoveryConfirmation()
-      return
-    }
     guard var input = state.input, let service = nodeConfigService,
           let snapshot = connectionManager?.currentConnection,
           connectedDevice?.id == snapshot.device.id else { return }
@@ -51,8 +47,6 @@ extension NodeConfigImportViewModel {
     guard let confirmation else { return }
     cancelConfirmation()
     switch confirmation {
-    case let .recovery(summary, input, key):
-      applyIdentityRecovery(summary, input: input, privateKey: key)
     case let .config(preview):
       guard inputID == preview.input.id, sections == preview.sections,
             connectionManager?.isCurrent(generation: preview.source.generation, requestID: preview.source.requestID) == true,
@@ -95,9 +89,7 @@ extension NodeConfigImportViewModel {
         await consumer.value
         guard case let .applying(current) = state, current.id == application.id else { return }
         state = .failed(current)
-        if let interrupted = error as? IdentityImportRecoveryRequired {
-          retainInterruptedInput(interrupted.recovery, application: current)
-        } else if error is CancellationError {
+        if error is CancellationError {
           errorMessage = Self.cancellationMessage(didApplyAnyWrite: didApplyAnyWrite)
         } else {
           errorMessage = Self.failureMessage(for: error, didApplyAnyWrite: didApplyAnyWrite)

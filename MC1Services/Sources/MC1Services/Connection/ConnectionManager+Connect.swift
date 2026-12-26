@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 public extension ConnectionManager {
   @discardableResult
@@ -47,7 +46,7 @@ public extension ConnectionManager {
       }
       if targets.contains(where: { $0.transportType == .bluetooth }) { startReconnectionWatchdog() }
     } catch {
-      logger.warning("Launch reconnect failed: \(error.localizedDescription)")
+      logger.warning("Launch reconnect failed: \(RustErrorBridge.describeError(error))")
     }
   }
 
@@ -83,6 +82,7 @@ public extension ConnectionManager {
       continuing: connectionIntent.wantsConnection ? previous : nil
     )
     desiredRequest = terminal
+    deferredBLERecovery = nil
     logLifecycle("disconnectAdmitted", context: lifecycleContext(request: terminal, attempt: nil, link: nil), reason: reason.rawValue)
     previous?.worker?.cancel()
     previous?.binding?.revoke()
@@ -95,52 +95,67 @@ public extension ConnectionManager {
     let barrier = beginOwnedRetirement(
       previousRequest: previous, phase: .disconnected, closePhysical: true, retainMembership: false, closeUnboundPhysical: true
     )
-    _ = enqueueMetadata { store in try await store.clearActiveConnection() }
     return (barrier, barrier.receipt)
   }
 
   internal func establishSimulator(_ request: ConnectionRequest) async throws -> ConnectionResult {
+    guard let host = rustHost, let bridge = engineBridge else {
+      throw ConnectionError.notConnected
+    }
     let attempt = ConnectionAttempt(target: .simulator)
     installAttempt(attempt, on: request, ownedByAdmissionWorker: true)
     do {
+      if case .disconnected = host.connectionPhase {} else {
+        await bridge.disconnectRequested(closePhysical: true)
+      }
       await simulatorMode.connect()
       try requireAttemptOwnership(request, attempt)
-      let physical = SimulatorMockTransport(respondsToCommands: true)
-      let binding = attempt.binding
-      let session = makeBoundSession(
-        transport: SessionBoundTransport(transport: physical, binding: binding),
-        scope: request.radioCLICorrelationScope
+      // Seed demo backup before attaching SimulatorMockTransport so commitStagedBackup runs while disconnected.
+      try await simulatorMode.seedRuntime(host)
+      try requireAttemptOwnership(request, attempt)
+      await pushRuntimePreferences(to: host, force: true)
+      try requireAttemptOwnership(request, attempt)
+
+      let resource = ConnectionResource(
+        binding: attempt.binding,
+        rustGeneration: 0,
+        bridge: bridge,
+        wifi: nil,
+        ble: nil
       )
-      let resource = ConnectionResource(binding: binding, transport: physical, session: session, wifi: nil, ble: nil)
       attempt.resource = resource
-      try await session.start()
+      publishPending(request, phase: .connecting)
+
+      let pushEvents = host.pushEvents()
+      let physical = SimulatorMockTransport(respondsToCommands: true)
+      let rustGeneration: UInt64
+      do {
+        rustGeneration = try await bridge.attachLink(
+          physical,
+          transportID: MockDataProvider.simulatorDeviceID,
+          endpoint: .bluetooth(
+            peripheralUUID: MockDataProvider.simulatorDeviceID,
+            displayName: MockDataProvider.simulatorDevice.nodeName
+          ),
+          utcOffsetSeconds: Int32(TimeZone.current.secondsFromGMT()),
+          forceFullSync: false
+        )
+      } catch let connectError as AppleRustEngineBridge.ConnectError {
+        throw Self.mapBridgeConnectError(connectError)
+      }
+      resource.rustGeneration = rustGeneration
       try requireAttemptOwnership(request, attempt)
-      let container = ServiceContainer(
-        session: session, dataStore: persistenceStore, radioID: MockDataProvider.simulatorDeviceID,
-        appStateProvider: appStateProvider, connectionStateEvents: connectionStateEvents,
-        initialConnectionState: .connected, radioWiFiState: radioWiFiState(for: MockDataProvider.simulatorDeviceID),
-        notificationService: notificationServiceForTesting(),
-        textRulesPreference: { [weak self] in await self?.textRulesPreference }
+      publishPending(request, phase: .connected)
+      return try await driveRustAttemptEstablishment(
+        request,
+        attempt: attempt,
+        resource: resource,
+        host: host,
+        pushEvents: pushEvents,
+        synthetic: true
       )
-      attempt.preparedServices = container
-      try await simulatorMode.seedDataStore(persistenceStore)
-      try requireAttemptOwnership(request, attempt)
-      try await container.warmUp()
-      try requireAttemptOwnership(request, attempt)
-      await container.chatSendQueueService.hydrate()
-      try requireAttemptOwnership(request, attempt)
-      let link = ConnectionLink(
-        requestID: request.id, target: .simulator, resource: resource, services: container,
-        device: MockDataProvider.simulatorDevice, synthetic: true
-      )
-      try await commitConnection(request, attempt: attempt, link: link, repeatRanges: [])
-      await onConnectionReady?(link.snapshot)
-      guard owns(request), installedLink === link else { return .superseded }
-      _ = await completeSync(link, syncResult: FullSyncResult(contacts: .clean, channels: .clean, messages: .clean))
-      guard owns(request), installedLink === link else { return .superseded }
-      return .operational(link.snapshot)
     } catch {
-      await retireCandidate(request, attempt: attempt, closePhysical: true)
+      await retireFailedAttempt(request, attempt: attempt, closePhysical: true)
       throw error
     }
   }

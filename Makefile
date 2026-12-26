@@ -75,7 +75,7 @@ XCSIFT_WITH_HEARTBEAT = { \
 	}
 
 .DEFAULT_GOAL := help
-.PHONY: help generate test test-packages test-meshcore test-services test-app test-store mecp-sync rust-check rust-ios rust-android rust-host-kotlin rust-ffi-test-swift rust-ffi-test-kotlin
+.PHONY: help generate test test-packages test-services test-app test-store mecp-sync rust-check rust-ios rust-android rust-host-kotlin rust-ffi-test-swift rust-ffi-test-kotlin
 # Package suites run on the host. The app and StoreKit passes use separate simulator OSes.
 # .NOTPARALLEL keeps `make -j` from colliding on shared builds and simulators.
 .NOTPARALLEL:
@@ -104,7 +104,7 @@ mecp-sync: ## Vendor MECP language packs and conformance vectors for VER=vX.Y.Z
 
 test: test-packages test-app test-store ## Run package suites, app tests (iOS 27), and StoreKit tests (iOS 18)
 
-test-packages: test-meshcore test-services ## Run both Swift package suites on the macOS host
+test-packages: test-services ## Run Swift package suites on the macOS host
 
 # A swift earlier on PATH can miss the selected Xcode SDK and fail the build.
 # xcrun uses that SDK's swift. Override SWIFT to select another toolchain.
@@ -112,13 +112,6 @@ SWIFT ?= xcrun --sdk macosx swift
 
 # SwiftPM's --no-parallel does not serialize Swift Testing suites on this toolchain.
 # Width one also isolates suites that use process-wide state, including the persistent logger.
-test-meshcore: ## Run MeshCore protocol/session tests on the macOS host
-	mkdir -p tmp/swift-cache/modules tmp/swift-cache/spm tmp/swift-cache/tmp
-	CLANG_MODULE_CACHE_PATH="$(WS_ROOT)/tmp/swift-cache/modules" \
-	SWIFT_MODULE_CACHE_PATH="$(WS_ROOT)/tmp/swift-cache/modules" \
-	TMPDIR="$(WS_ROOT)/tmp/swift-cache/tmp" \
-	$(SWIFT) test --disable-sandbox --cache-path "$(WS_ROOT)/tmp/swift-cache/spm" --package-path MeshCore --no-parallel --experimental-maximum-parallelization-width 1
-
 test-services: ## Run MC1Services transport/lifecycle tests on the macOS host
 	mkdir -p tmp/swift-cache/modules tmp/swift-cache/spm tmp/swift-cache/tmp
 	CLANG_MODULE_CACHE_PATH="$(WS_ROOT)/tmp/swift-cache/modules" \
@@ -212,7 +205,7 @@ rust-ios: ## Build Apple staticlibs, verify hidden sqlite3_* symbols, generate S
 	CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="--remap-path-prefix $(WS_ROOT)=/workspace --remap-path-prefix $(CARGO_HOME_DIR)/registry/src=/cargo/registry/src" \
 	cargo rustc -p mc1-ffi --features apple-swiftdata-migration --release --lib --target aarch64-apple-darwin --crate-type staticlib
 	@for triple in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin; do \
-		if nm -gUm "target/$$triple/release/libmc1_ffi.a" | grep -q ' external .*sqlite3_'; then \
+		if nm -gUm "target/$$triple/release/libmc1_ffi.a" | grep -v 'private external' | grep -q ' external _sqlite3_'; then \
 			echo "ERROR: public external sqlite3_* symbol leaked in $$triple" >&2; exit 1; \
 		fi; \
 	done
@@ -227,6 +220,17 @@ rust-ios: ## Build Apple staticlibs, verify hidden sqlite3_* symbols, generate S
 		-library target/aarch64-apple-ios-sim/release/libmc1_ffi.a -headers target/ios/headers \
 		-library target/aarch64-apple-darwin/release/libmc1_ffi.a -headers target/ios/headers \
 		-output target/ios/MC1FFI.xcframework
+	mkdir -p MC1Services/Sources/MC1FFIBindings/GeneratedSources
+	@for f in target/ios/bindings/*.swift; do \
+		base="$$(basename "$$f")"; \
+		dst="MC1Services/Sources/MC1FFIBindings/GeneratedSources/$$base"; \
+		if [ ! -f "$$dst" ] || ! cmp -s "$$f" "$$dst"; then cp "$$f" "$$dst"; fi; \
+	done
+	@for f in MC1Services/Sources/MC1FFIBindings/GeneratedSources/*.swift; do \
+		[ -e "$$f" ] || continue; \
+		base="$$(basename "$$f")"; \
+		if [ ! -f "target/ios/bindings/$$base" ]; then rm -f "$$f"; fi; \
+	done
 	$(if $(POST_RUST_IOS),$(POST_RUST_IOS))
 
 rust-android: ## Build Android cdylibs, verify hidden sqlite3_* & 16KB ELF alignment, strip, and generate Kotlin bindings

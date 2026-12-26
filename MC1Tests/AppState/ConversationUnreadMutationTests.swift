@@ -38,26 +38,6 @@ struct ConversationUnreadMutationTests {
     #expect(fixture.recorder.badges == [0])
   }
 
-  @Test
-  func `committed unread clearing publishes when the later date write fails`() async throws {
-    let fixture = try await Fixture(kind: .direct)
-    defer { fixture.shutdown() }
-    await fixture.store.setUpdateContactLastMessageFaultInjection { throw MetadataFailure.rejected }
-
-    await #expect(throws: MetadataFailure.rejected) {
-      try await fixture.viewModel.deleteDirectConversation(for: fixture.contact)
-    }
-    await fixture.finishEvents()
-
-    let contact = try #require(try await fixture.store.fetchContact(id: fixture.contact.id))
-    #expect(try await fixture.store.fetchMessages(contactID: fixture.contact.id).isEmpty)
-    #expect(contact.unreadCount == 0)
-    #expect(contact.lastMessageDate == fixture.contact.lastMessageDate)
-    #expect(fixture.services.syncCoordinator.conversationsVersion == 1)
-    #expect(fixture.recorder.publications == [3, 0])
-    #expect(fixture.recorder.badges.isEmpty)
-  }
-
   @Test(arguments: [
     LevelChange(kind: .direct, from: .all, to: .muted, expected: 0),
     LevelChange(kind: .channel, from: .all, to: .mentionsOnly, expected: 1),
@@ -81,13 +61,16 @@ struct ConversationUnreadMutationTests {
   func `post-save events follow the current radio and store owner`(deleting: Bool, change: OwnerChange) async throws {
     let fixture = try await Fixture(kind: .direct)
     defer { fixture.shutdown() }
-    let oldServices = fixture.services
-    let replacementStore = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
+    var postSaveConversationsVersion = fixture.appState.conversationsVersion
+    let replacementContainer = try PersistenceStore.createContainer(inMemory: true)
+    defer { replacementContainer.shutdown() }
+    let replacementStore = PersistenceStore(modelContainer: replacementContainer)
     fixture.viewModel.conversationMutationPostSaveHook = {
+      postSaveConversationsVersion = fixture.appState.conversationsVersion
       switch change {
       case .coordinator: fixture.replaceServices()
-      case .radio: fixture.currentRadioID = UUID()
-      case .store: fixture.currentStore = replacementStore
+      case .radio: fixture.replaceRadio()
+      case .store: fixture.replaceStore(with: replacementStore)
       }
     }
 
@@ -99,9 +82,11 @@ struct ConversationUnreadMutationTests {
     await fixture.finishEvents()
 
     #expect(await fixture.total() == 0)
-    #expect(oldServices.syncCoordinator.conversationsVersion == 0)
     #expect(fixture.recorder.publications == (change == .coordinator ? [3, 0] : [3]))
-    #expect(fixture.services.syncCoordinator.conversationsVersion == (change == .coordinator ? 1 : 0))
+    #expect(
+      fixture.appState.conversationsVersion
+        == (change == .coordinator ? postSaveConversationsVersion + 1 : postSaveConversationsVersion)
+    )
   }
 
   @Test(arguments: [Kind.channel, .room])

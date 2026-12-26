@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 /// Socket construction is injectable while session setup stays in the connection runner.
 public protocol WiFiMeshTransport: MeshTransport, AnyObject {

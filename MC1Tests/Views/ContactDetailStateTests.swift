@@ -8,8 +8,10 @@ import UIKit
 struct ContactDetailStateTests {
   @Test
   func `nonadmin sensor cannot handoff to repeater or management`() {
-    let contact = ContactDTO(from: Contact(radioID: UUID(), publicKey: Data(repeating: 0xA4, count: 32),
-                                           name: "Sensor", typeRawValue: ContactType.sensor.rawValue, lastHeardTimestamp: 0))
+    let contact = ContactDTO.testFixture(
+      radioID: UUID(), publicKey: Data(repeating: 0xA4, count: 32),
+      name: "Sensor", typeRawValue: ContactType.sensor.rawValue, lastHeardTimestamp: 0
+    )
     let state = ContactDetailState(contact: contact)
     state.configure(appState: AppState(), onClose: {})
     let session = RemoteNodeSessionDTO(radioID: contact.radioID, publicKey: contact.publicKey,
@@ -341,15 +343,13 @@ struct ContactDetailStateTests {
   }
 
   private func refreshed(_ contact: ContactDTO, nickname: String) -> ContactDTO {
-    let model = Contact(dto: contact)
-    model.nickname = nickname
-    return ContactDTO(from: model)
+    contact.with(nickname: nickname)
   }
 
   private func makeContact() -> ContactDTO {
-    ContactDTO(from: Contact(
+    ContactDTO.testFixture(
       radioID: UUID(), publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize),
       name: "Alex", typeRawValue: ContactType.chat.rawValue, lastHeardTimestamp: 0
-    ))
+    )
   }
 }

@@ -1,9 +1,8 @@
 import Foundation
-import MeshCore
 
 public enum ChannelAppDataEnvelope: Sendable {
-  public static let maximumChannelDataBytes = PacketBuilder.channelDataMaxPayloadBytes
-  public static let maximumReceiveChannelDataBytes = PacketBuilder.channelDataMaxReceiveBytes
+  public static let maximumChannelDataBytes = ProtocolLimits.channelDataMaxPayloadBytes
+  public static let maximumReceiveChannelDataBytes = ProtocolLimits.channelDataMaxReceiveBytes
   public static let datagramMatchWindowSeconds: UInt32 = 300
 
   private static let varintPayloadMask: UInt8 = 0x7F

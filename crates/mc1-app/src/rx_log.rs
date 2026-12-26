@@ -398,9 +398,19 @@ impl AppEngine {
         if active.rx_log.channel_secrets.is_empty() {
             return Ok(());
         }
-        let entries = self
+        let mut entries = self
             .store
             .fetch_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_NO_MATCHING_KEY)?;
+        entries.extend(
+            self.store
+                .fetch_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_SUCCESS)?
+                .into_iter()
+                .filter(|e| match channel_payload_type(e.payload_type) {
+                    Some(PayloadType::GroupText) => e.decoded_text.is_none(),
+                    Some(PayloadType::GroupData) => e.datagram_data.is_none(),
+                    _ => false,
+                }),
+        );
         if entries.is_empty() {
             return Ok(());
         }
@@ -418,10 +428,11 @@ impl AppEngine {
                     .rx_log
                     .classify_and_decrypt(pt, &entry.packet_payload, None, None)
                 {
+                    let was_unmatched = entry.decrypt_status == DECRYPT_STATUS_NO_MATCHING_KEY;
                     let sender_timestamp = decoded.sender_timestamp();
                     let (decoded_text, datagram_data_type, datagram_data) =
                         decoded.decoded_fields();
-                    let meta = RxRepeatMeta::from_entry(&entry);
+                    let meta = was_unmatched.then(|| RxRepeatMeta::from_entry(&entry));
                     updates.push(RxLogDecryptionUpdate {
                         id: entry.id,
                         channel_index: Some(channel_index),
@@ -431,7 +442,9 @@ impl AppEngine {
                         datagram_data_type,
                         datagram_data,
                     });
-                    reprocessed.push((meta, channel_index, decoded));
+                    if let Some(meta) = meta {
+                        reprocessed.push((meta, channel_index, decoded));
+                    }
                 }
             }
         }
@@ -468,9 +481,18 @@ impl AppEngine {
         {
             return Ok(());
         }
-        let entries = self
+        let mut entries = self
             .store
             .fetch_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_DM_NO_MATCHING_KEY)?;
+        entries.extend(
+            self.store
+                .fetch_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_SUCCESS)?
+                .into_iter()
+                .filter(|e| {
+                    e.payload_type == i64::from(PayloadType::TextMessage.as_byte())
+                        && e.decoded_text.is_none()
+                }),
+        );
         let updates: Vec<_> = self
             .active
             .as_ref()
@@ -999,6 +1021,359 @@ mod tests {
         assert_ne!(
             meshcore::calculate_packet_hash(PayloadType::Trace.as_byte(), 1, &payload),
             meshcore::calculate_packet_hash(PayloadType::Trace.as_byte(), 2, &payload)
+        );
+    }
+
+    #[test]
+    fn status4_migrated_rx_log_redecode_backfills_text_skips_populated_group_data_and_avoids_repeat_double_count()
+     {
+        use mc1_codecs::{ChannelId, ChannelSlotIndex};
+        use mc1_store::backup::dto::{DeviceDto, MessageDto};
+        use mc1_store::db::{SqliteStore, StoragePaths};
+        use mc1_store::store::messages::MESSAGE_STATUS_DELIVERED;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap());
+        let mut engine = AppEngine::new(Arc::clone(&store));
+
+        let fx_json: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/engine/rx_log_decrypt_batch_region.json"
+        ))
+        .unwrap();
+        let p = &fx_json["payload"];
+        let edge_json: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/crypto/crypto_edge_vectors.json"
+        ))
+        .unwrap();
+        let div = &edge_json["invalidUtf8AndEmptyDivergence"];
+
+        let rec_key: [u8; 64] = decode_hex(p["recipientExpandedKeyHex"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let sender_pk: [u8; 32] = decode_hex(p["senderEd25519PubKeyHex"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let ch_secret_bytes: [u8; 16] = decode_hex(p["channelSecretHex"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let ch_payload = decode_hex("8a791a08f9a25a6bd6da77514bb6d432af257a").unwrap();
+        let dm_payload = decode_hex(p["dmPayloadHex"].as_str().unwrap()).unwrap();
+
+        let gd_secret_bytes: [u8; 16] = decode_hex(div["channelSecretHex"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let gd_payload = decode_hex("1183bc2fa517a006166e41f978120f58353aff").unwrap();
+
+        let rid = RadioId([0x41; 16]);
+        let dev_id = [0x42; 16];
+        let mut self_pk = [0u8; 32];
+        self_pk[0] = dm_payload[0];
+        store
+            .save_device(&DeviceDto {
+                id: dev_id,
+                radio_id: rid.0,
+                public_key: self_pk.to_vec(),
+                node_name: "RxNode".to_owned(),
+                firmware_version: 14,
+                firmware_version_string: "1.19.0".to_owned(),
+                manufacturer_name: "M".to_owned(),
+                build_date: "2026".to_owned(),
+                max_contacts: 100,
+                max_channels: 8,
+                frequency: 915_000,
+                bandwidth: 250_000,
+                spreading_factor: 10,
+                coding_rate: 5,
+                tx_power: 20,
+                max_tx_power: 22,
+                latitude: 0.0,
+                longitude: 0.0,
+                ble_pin: 0,
+                client_repeat: false,
+                path_hash_mode: 0,
+                default_flood_scope_name: None,
+                pre_repeat_frequency: None,
+                pre_repeat_bandwidth: None,
+                pre_repeat_spreading_factor: None,
+                pre_repeat_coding_rate: None,
+                manual_add_contacts: false,
+                auto_add_config: 0,
+                auto_add_max_hops: 0,
+                multi_acks: 0,
+                telemetry_mode_base: 0,
+                telemetry_mode_loc: 0,
+                telemetry_mode_env: 0,
+                advert_location_policy: 0,
+                last_connected: 1_000.0,
+                last_contact_sync: 0,
+                is_active: true,
+                ocv_preset: None,
+                applied_radio_preset_id: None,
+                custom_ocv_array_string: None,
+                connection_methods: Vec::new(),
+                known_regions: Vec::new(),
+            })
+            .unwrap();
+        store
+            .save_contact_from_frame(
+                rid.0,
+                &meshcore::MeshContact {
+                    public_key: sender_pk,
+                    contact_type: meshcore::ContactType::Chat,
+                    flags: meshcore::ContactFlags(0),
+                    out_path: meshcore::MeshPath::flood(),
+                    advertised_name: "Sender".to_owned(),
+                    last_advertisement_secs: 0,
+                    latitude_e6: 0,
+                    longitude_e6: 0,
+                    last_modified_secs: 0,
+                },
+            )
+            .unwrap();
+
+        let ch_pt = decrypt_channel(&ch_payload[1..], &ChannelSecret::from_16(ch_secret_bytes))
+            .expect("fixture channel payload must decrypt");
+        let (sender_name, body) = parse_channel_sender_and_body(&ch_pt.text);
+        let dedup = content_based_dedup_key(None, Some(1), sender_name, ch_pt.timestamp_secs, body);
+        let msg_id = [0x50; 16];
+        store
+            .save_message(&MessageDto {
+                ack_code: None,
+                channel_index: Some(1),
+                contact_id: None,
+                contains_self_mention: false,
+                created_at: 1_000.0,
+                deduplication_key: Some(dedup),
+                direction: MESSAGE_DIRECTION_INCOMING,
+                failure_seen: false,
+                heard_repeats: 0,
+                id: msg_id,
+                is_read: true,
+                link_preview_fetched: false,
+                link_preview_icon_data: None,
+                link_preview_image_data: None,
+                link_preview_title: None,
+                link_preview_url: None,
+                max_retry_attempts: 0,
+                mention_seen: false,
+                path_length: 1,
+                path_nodes: Some(vec![0x99]),
+                radio_id: rid.0,
+                reaction_sender_name: None,
+                reaction_summary: None,
+                reaction_target_message_id: None,
+                region_scope: None,
+                region_scope_matches: Vec::new(),
+                reply_to_id: None,
+                retry_attempt: 0,
+                round_trip_time: None,
+                route_type: None,
+                rssi: None,
+                send_count: 1,
+                sender_key_prefix: None,
+                sender_node_name: sender_name.map(str::to_owned),
+                sender_timestamp: Some(ch_pt.timestamp_secs),
+                snr: None,
+                sort_date: 1_000.0,
+                status: MESSAGE_STATUS_DELIVERED,
+                text: body.to_owned(),
+                text_type: 0,
+                timestamp: ch_pt.timestamp_secs,
+                timestamp_corrected: false,
+                transport_raw_value: None,
+            })
+            .unwrap();
+
+        let mk_rx = |id_byte: u8,
+                     recv_at: f64,
+                     pt: PayloadType,
+                     status: i64,
+                     path: Vec<u8>,
+                     payload: Vec<u8>,
+                     datagram_data: Option<Vec<u8>>| RxLogEntryDto {
+            id: [id_byte; 16],
+            radio_id: rid.0,
+            received_at: recv_at,
+            snr: Some(6.0),
+            rssi: Some(-80),
+            route_type: i64::from(RouteType::Flood.as_byte()),
+            payload_type: i64::from(pt.as_byte()),
+            payload_version: 0,
+            transport_code: None,
+            path_length: path.len() as i64,
+            path_nodes: path,
+            packet_hash: format!("hash-{id_byte}"),
+            raw_payload: payload.clone(),
+            packet_payload: payload,
+            channel_index: None,
+            channel_name: None,
+            decrypt_status: status,
+            from_contact_name: None,
+            to_contact_name: None,
+            sender_timestamp: None,
+            region_scope: None,
+            region_scope_matches: Vec::new(),
+            payload_type_bits: i64::from(pt.as_byte()),
+            decoded_text: None,
+            datagram_data_type: datagram_data.as_ref().map(|_| 1027),
+            datagram_data,
+            summary: Default::default(),
+        };
+
+        store
+            .save_rx_log_entry(mk_rx(
+                0x61,
+                1_001.0,
+                PayloadType::GroupText,
+                DECRYPT_STATUS_NO_MATCHING_KEY,
+                vec![0xAA],
+                ch_payload.clone(),
+                None,
+            ))
+            .unwrap();
+        store
+            .save_rx_log_entry(mk_rx(
+                0x62,
+                1_002.0,
+                PayloadType::GroupText,
+                DECRYPT_STATUS_SUCCESS,
+                vec![0xBB],
+                ch_payload,
+                None,
+            ))
+            .unwrap();
+        store
+            .save_rx_log_entry(mk_rx(
+                0x63,
+                1_003.0,
+                PayloadType::GroupData,
+                DECRYPT_STATUS_SUCCESS,
+                vec![0xCC],
+                gd_payload.clone(),
+                Some(vec![0xCA, 0xFE]),
+            ))
+            .unwrap();
+        store
+            .save_rx_log_entry(mk_rx(
+                0x64,
+                1_004.0,
+                PayloadType::GroupData,
+                DECRYPT_STATUS_SUCCESS,
+                vec![0xDD],
+                gd_payload,
+                None,
+            ))
+            .unwrap();
+        store
+            .save_rx_log_entry(mk_rx(
+                0x65,
+                1_005.0,
+                PayloadType::TextMessage,
+                DECRYPT_STATUS_SUCCESS,
+                vec![],
+                dm_payload,
+                None,
+            ))
+            .unwrap();
+
+        let _ = engine
+            .step(
+                crate::types::EngineInput::TransportConnected {
+                    transport_id: mc1_codecs::DeviceId(dev_id),
+                    connection_method: None,
+                    utc_offset_secs: None,
+                    force_full_sync: false,
+                },
+                EngineClock {
+                    monotonic: mc1_codecs::MonotonicMillis(0),
+                    unix: mc1_codecs::UnixSeconds(1_700_000_000),
+                },
+            )
+            .unwrap();
+        let active = engine.active.as_mut().unwrap();
+        active.radio_id = Some(rid);
+        active.public_key = Some(PublicKey(self_pk));
+        active.radio_private_key = Some(ExpandedPrivateKey::from_slice(&rec_key).unwrap());
+
+        let slots = vec![
+            PersistedChannelSlot {
+                id: ChannelId([0x71; 16]),
+                slot: ChannelSlotIndex(1),
+                name: "Ops".to_owned(),
+                secret: ChannelSecret::from_16(ch_secret_bytes),
+            },
+            PersistedChannelSlot {
+                id: ChannelId([0x72; 16]),
+                slot: ChannelSlotIndex(2),
+                name: "Data".to_owned(),
+                secret: ChannelSecret::from_16(gd_secret_bytes),
+            },
+        ];
+        let mut fx = Vec::new();
+        engine
+            .refresh_rx_log_channels_and_reprocess(rid, &slots, &mut fx)
+            .unwrap();
+        engine
+            .refresh_rx_log_contacts_and_reprocess(rid, &mut fx)
+            .unwrap();
+
+        let rows = store.fetch_rx_log_entries(rid.0, 10).unwrap();
+        let by_id = |b: u8| rows.iter().find(|r| r.id == [b; 16]).unwrap();
+
+        assert_eq!(by_id(0x61).decrypt_status, DECRYPT_STATUS_SUCCESS);
+        assert_eq!(
+            by_id(0x61).decoded_text.as_deref(),
+            Some(ch_pt.text.as_str())
+        );
+
+        assert_eq!(by_id(0x62).decrypt_status, DECRYPT_STATUS_SUCCESS);
+        assert_eq!(
+            by_id(0x62).decoded_text.as_deref(),
+            Some(ch_pt.text.as_str())
+        );
+
+        assert_eq!(
+            by_id(0x63).datagram_data.as_deref(),
+            Some([0xCA, 0xFE].as_slice()),
+            "already-populated status-4 GroupData row must not be re-decoded"
+        );
+        assert_eq!(by_id(0x63).decoded_text, None);
+
+        assert_eq!(by_id(0x64).datagram_data_type, Some(1027));
+        assert_eq!(
+            by_id(0x64).datagram_data.as_deref(),
+            Some([0xCA, 0xFE, 0xBA].as_slice()),
+            "status-4 GroupData row missing datagram_data must backfill"
+        );
+
+        assert_eq!(by_id(0x65).decrypt_status, DECRYPT_STATUS_SUCCESS);
+        assert!(
+            by_id(0x65)
+                .decoded_text
+                .as_deref()
+                .is_some_and(|t| !t.is_empty()),
+            "migrated status-4 DM row must backfill decoded_text"
+        );
+
+        let repeats = store.fetch_message_repeats(msg_id).unwrap();
+        assert_eq!(repeats.len(), 1);
+        assert_eq!(repeats[0].path_nodes, vec![0xAA]);
+
+        let mut fx_second = Vec::new();
+        engine
+            .refresh_rx_log_channels_and_reprocess(rid, &slots, &mut fx_second)
+            .unwrap();
+        engine
+            .refresh_rx_log_contacts_and_reprocess(rid, &mut fx_second)
+            .unwrap();
+        assert!(
+            fx_second.is_empty(),
+            "subsequent reprocess must be a no-op once status-4 rows are populated"
         );
     }
 }

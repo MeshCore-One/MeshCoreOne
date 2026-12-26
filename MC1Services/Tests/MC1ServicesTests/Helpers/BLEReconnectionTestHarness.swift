@@ -1,6 +1,5 @@
 import Foundation
 @testable import MC1Services
-import MeshCoreTestSupport
 import Testing
 
 @MainActor

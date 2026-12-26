@@ -73,604 +73,6 @@ actor MockElevationService: ElevationServiceProtocol {
   }
 }
 
-// MARK: - Mock Persistence Store
-
-actor MockPersistenceStore: PersistenceStoreProtocol {
-  var contacts: [UUID: ContactDTO] = [:]
-
-  func fetchContacts(radioID: UUID) async throws -> [ContactDTO] {
-    Array(contacts.values.filter { $0.radioID == radioID })
-  }
-
-  func addContact(_ contact: ContactDTO) {
-    contacts[contact.id] = contact
-  }
-
-  func reset() {
-    contacts = [:]
-  }
-
-  // MARK: - Unused Protocol Requirements (stubs)
-
-  func saveMessage(_ dto: MessageDTO) async throws {}
-  func fetchMessage(id: UUID) async throws -> MessageDTO? {
-    nil
-  }
-
-  func fetchMessages(contactID: UUID, limit: Int, offset: Int) async throws -> [MessageDTO] {
-    []
-  }
-
-  func fetchMessages(radioID: UUID, channelIndex: UInt8, limit: Int, offset: Int) async throws -> [MessageDTO] {
-    []
-  }
-
-  func fetchMessageWindow(
-    contactID: UUID,
-    anchorSortDate: Date?,
-    floorLimit: Int
-  ) async throws -> (messages: [MessageDTO], hasMore: Bool) {
-    ([], false)
-  }
-
-  func fetchMessageWindow(
-    radioID: UUID,
-    channelIndex: UInt8,
-    anchorSortDate: Date?,
-    floorLimit: Int
-  ) async throws -> (messages: [MessageDTO], hasMore: Bool) {
-    ([], false)
-  }
-
-  func fetchLastMessages(contactIDs: [UUID], limit: Int) throws -> [UUID: [MessageDTO]] {
-    [:]
-  }
-
-  func fetchLastChannelMessages(channels: [(radioID: UUID, channelIndex: UInt8, id: UUID)], limit: Int) throws -> [UUID: [MessageDTO]] {
-    [:]
-  }
-
-  func deleteMessagesForContact(contactID: UUID) async throws {}
-  func updateMessageStatus(id: UUID, status: MessageStatus) async throws {}
-  func updateMessageAck(id: UUID, ackCode: UInt32, status: MessageStatus, roundTripTime: UInt32?) async throws {}
-  func updateMessageRetryStatus(id: UUID, status: MessageStatus, retryAttempt: Int, maxRetryAttempts: Int) async throws {}
-  func updateMessageLinkPreview(id: UUID, url: String?, title: String?, imageData: Data?, iconData: Data?, fetched: Bool) throws {}
-  func fetchConversations(radioID: UUID) async throws -> [ContactDTO] {
-    []
-  }
-
-  func fetchContact(id: UUID) async throws -> ContactDTO? {
-    nil
-  }
-
-  func fetchContact(radioID: UUID, publicKey: Data) async throws -> ContactDTO? {
-    nil
-  }
-
-  func fetchContact(radioID: UUID, publicKeyPrefix: Data) async throws -> ContactDTO? {
-    nil
-  }
-
-  @discardableResult func saveContact(radioID: UUID, from frame: ContactFrame) async throws -> (id: UUID, isNew: Bool) {
-    (id: UUID(), isNew: true)
-  }
-
-  func saveContact(_ dto: ContactDTO) async throws {}
-
-  func insertContactIfAbsent(radioID: UUID, from frame: ContactFrame) async throws -> (id: UUID, isNew: Bool) {
-    (id: UUID(), isNew: false)
-  }
-
-  func updateContactLocalPreferences(
-    contactID: UUID,
-    nickname: ContactNicknameUpdate,
-    isBlocked: Bool?,
-    isFavorite: Bool?,
-    clearRemoteCLI: Bool
-  ) async throws -> ContactPreferenceCommit {
-    throw PersistenceStoreError.contactNotFound
-  }
-
-  func updateContactOCVSettings(
-    contactID: UUID,
-    preset: String,
-    customArray: String?
-  ) async throws -> ContactDTO {
-    throw PersistenceStoreError.contactNotFound
-  }
-
-  func updateContactAvatar(contactID: UUID, imageData: Data?) async throws -> ContactDTO {
-    throw PersistenceStoreError.contactNotFound
-  }
-
-  func updateContactFavorite(contactID: UUID, isFavorite: Bool) async throws -> ContactDTO {
-    throw PersistenceStoreError.contactNotFound
-  }
-
-  func updateWatchlistMembership(
-    contactID: UUID,
-    radioID: UUID,
-    isMember: Bool
-  ) async throws -> ContactDTO {
-    throw PersistenceStoreError.contactNotFound
-  }
-
-  func updateContactTelemetryPermissions(contactID: UUID, telemetryBits: ContactFlags) async throws -> ContactDTO {
-    throw PersistenceStoreError.contactNotFound
-  }
-
-  func updateContactRemoteCLIPermission(contactID: UUID, granted: Bool) async throws -> ContactDTO {
-    throw PersistenceStoreError.contactNotFound
-  }
-
-  func updateContactRoute(
-    radioID: UUID,
-    publicKey: Data,
-    outPathLength: UInt8,
-    outPath: Data
-  ) async throws -> ContactDTO? {
-    nil
-  }
-
-  func deleteContact(id: UUID) async throws {}
-  @discardableResult
-  func touchContactHeard(radioID: UUID, publicKey: Data, at date: Date) async throws -> Bool {
-    false
-  }
-
-  func updateContactLastMessage(contactID: UUID, date: Date?) async throws {}
-  func incrementUnreadCount(contactID: UUID) async throws {}
-  func clearUnreadCount(contactID: UUID) async throws {}
-  func markMentionSeen(messageID: UUID) async throws {}
-  func incrementUnreadMentionCount(contactID: UUID) async throws {}
-  func decrementUnreadMentionCount(contactID: UUID) async throws {}
-  func clearUnreadMentionCount(contactID: UUID) async throws {}
-  func incrementChannelUnreadMentionCount(channelID: UUID) async throws {}
-  func decrementChannelUnreadMentionCount(channelID: UUID) async throws {}
-  func clearChannelUnreadMentionCount(channelID: UUID) async throws {}
-  func fetchUnseenMentionIDs(contactID: UUID) async throws -> [UUID] {
-    []
-  }
-
-  func fetchUnseenChannelMentionIDs(radioID: UUID, channelIndex: UInt8) async throws -> [UUID] {
-    []
-  }
-
-  func fetchBlockedContacts(radioID: UUID) async throws -> [ContactDTO] {
-    []
-  }
-
-  func saveBlockedChannelSender(_ dto: BlockedChannelSenderDTO) async throws {}
-  func deleteBlockedChannelSender(radioID: UUID, name: String) async throws {}
-  func deleteChannelMessages(fromSender senderName: String, radioID: UUID) async throws {}
-  func fetchBlockedChannelSenders(radioID: UUID) async throws -> [BlockedChannelSenderDTO] {
-    []
-  }
-
-  func fetchChannels(radioID: UUID) async throws -> [ChannelDTO] {
-    []
-  }
-
-  func fetchChannel(radioID: UUID, index: UInt8) async throws -> ChannelDTO? {
-    nil
-  }
-
-  func fetchChannel(id: UUID) async throws -> ChannelDTO? {
-    nil
-  }
-
-  @discardableResult func saveChannel(radioID: UUID, from info: ChannelInfo) async throws -> UUID {
-    UUID()
-  }
-
-  func saveChannel(_ dto: ChannelDTO) async throws {}
-  func deleteChannel(id: UUID) async throws {}
-  func updateChannelLastMessage(channelID: UUID, date: Date?) async throws {}
-  func incrementChannelUnreadCount(channelID: UUID) async throws {}
-  func clearChannelUnreadCount(channelID: UUID) async throws {}
-  func clearChannelUnreadCount(radioID: UUID, index: UInt8) async throws {}
-  func fetchSavedTracePaths(radioID: UUID) async throws -> [SavedTracePathDTO] {
-    []
-  }
-
-  func fetchSavedTracePath(id: UUID) async throws -> SavedTracePathDTO? {
-    nil
-  }
-
-  func createSavedTracePath(radioID: UUID, name: String, pathBytes: Data, hashSize: Int, initialRun: TracePathRunDTO?) async throws -> SavedTracePathDTO {
-    SavedTracePathDTO(id: UUID(), radioID: radioID, name: name, pathBytes: pathBytes, hashSize: hashSize, createdDate: Date(), runs: [])
-  }
-
-  func updateSavedTracePathName(id: UUID, name: String) async throws {}
-  func deleteSavedTracePath(id: UUID) async throws {}
-  func appendTracePathRun(pathID: UUID, run: TracePathRunDTO) async throws {}
-
-  // MARK: - Heard Repeats (stubs)
-
-  func findSentChannelMessage(radioID: UUID, channelIndex: UInt8, timestamp: UInt32, text: String) async throws -> MessageDTO? {
-    nil
-  }
-
-  func saveMessageRepeat(_ dto: MessageRepeatDTO) async throws {}
-  func fetchMessageRepeats(messageID: UUID) async throws -> [MessageRepeatDTO] {
-    []
-  }
-
-  func incrementMessageHeardRepeats(id: UUID) async throws -> Int {
-    0
-  }
-
-  func adoptIncomingPathIfUnknown(id: UUID, pathNodes: Data, pathLength: UInt8) async throws -> Bool {
-    false
-  }
-
-  func admitIncomingPath(
-    messageID: UUID,
-    pathNodes: Data,
-    pathLength: UInt8,
-    snr: Double?,
-    rssi: Int?,
-    receivedAt: Date,
-    rxLogEntryID: UUID?,
-    canonicalContext: IncomingCanonicalContext?
-  ) async throws -> IncomingPathAdmission {
-    .missingParent
-  }
-
-  func admitSentEcho(
-    messageID: UUID,
-    expectedTimestamp: UInt32,
-    receivedAt: Date,
-    pathNodes: Data,
-    pathLength: UInt8,
-    snr: Double?,
-    rssi: Int?,
-    rxLogEntryID: UUID?
-  ) async throws -> Int? {
-    nil
-  }
-
-  func incrementMessageSendCount(id: UUID) async throws -> Int {
-    0
-  }
-
-  func updateMessageTimestamp(id: UUID, timestamp: UInt32) async throws {}
-  func commitOutgoingDirectMessageTimestamp(id: UUID, timestamp: UInt32) async throws -> UInt32? {
-    nil
-  }
-
-  func setPendingSendWireAttempt(id: UUID, to next: UInt8) async throws -> Bool {
-    false
-  }
-
-  func prepareChannelMessageResend(id: UUID, timestamp: UInt32) async throws {}
-
-  // MARK: - Debug Log (stubs)
-
-  func saveDebugLogEntries(_ dtos: [DebugLogEntryDTO]) async throws {}
-  func fetchDebugLogEntries(since date: Date, limit: Int) async throws -> [DebugLogEntryDTO] {
-    []
-  }
-
-  func countDebugLogEntries() async throws -> Int {
-    0
-  }
-
-  func pruneDebugLogEntries(olderThan cutoff: Date, keepCount: Int) async throws {}
-  func clearDebugLogEntries() async throws {}
-
-  // MARK: - Link Preview (stubs)
-
-  func fetchLinkPreview(url: String) async throws -> LinkPreviewDataDTO? {
-    nil
-  }
-
-  func saveLinkPreview(_ dto: LinkPreviewDataDTO) async throws {}
-
-  // MARK: - Contact Public Keys (stubs)
-
-  func fetchContactPublicKeysByPrefix(radioID: UUID) async throws -> [UInt8: [Data]] {
-    [:]
-  }
-
-  // MARK: - RxLogEntry Lookup (stubs)
-
-  func findRxLogEntry(radioID: UUID, channelIndex: UInt8?, senderTimestamp: UInt32) async throws -> RxLogEntryDTO? {
-    nil
-  }
-
-  func fetchRxLogEntries(
-    radioID: UUID,
-    channelIndex: UInt8,
-    senderTimestamp: UInt32
-  ) async throws -> [RxLogEntryDTO] {
-    []
-  }
-
-  func findRxLogEntryBySenderPrefix(radioID: UUID, senderPrefixByte: UInt8, receivedSince: Date) async throws -> RxLogEntryDTO? {
-    nil
-  }
-
-  // MARK: - Room Message Operations (stubs)
-
-  func saveRoomMessage(_ dto: RoomMessageDTO) async throws {}
-  func fetchRoomMessage(id: UUID) async throws -> RoomMessageDTO? {
-    nil
-  }
-
-  func fetchRoomMessages(sessionID: UUID, limit: Int?, offset: Int?) async throws -> [RoomMessageDTO] {
-    []
-  }
-
-  func isDuplicateMessage(deduplicationKey: String, radioID: UUID) async throws -> Bool {
-    false
-  }
-
-  func fetchMessage(deduplicationKey: String, radioID: UUID) async throws -> MessageDTO? {
-    nil
-  }
-
-  func isDuplicateRoomMessage(sessionID: UUID, deduplicationKey: String) async throws -> Bool {
-    false
-  }
-
-  func updateRoomMessageStatus(id: UUID, status: MessageStatus, ackCode: UInt32?, roundTripTime: UInt32?) async throws {}
-  func updateRoomMessageRetryStatus(id: UUID, status: MessageStatus, retryAttempt: Int, maxRetryAttempts: Int) async throws {}
-  func updateRoomActivity(_ sessionID: UUID, syncTimestamp: UInt32?) async throws {}
-
-  // MARK: - Discovered Nodes (stubs)
-
-  func upsertDiscoveredNode(radioID: UUID, from frame: ContactFrame, receivedAt: Date) async throws -> (node: DiscoveredNodeDTO, isNew: Bool) {
-    fatalError("Not implemented")
-  }
-
-  func setInboundHopCount(radioID: UUID, publicKey: Data, hopCount: Int, advertTimestamp: UInt32?) async throws {}
-  func fetchDiscoveredNodes(radioID: UUID) async throws -> [DiscoveredNodeDTO] {
-    []
-  }
-
-  func deleteDiscoveredNode(id: UUID) async throws {}
-  func clearDiscoveredNodes(radioID: UUID) async throws {}
-  func fetchContactPublicKeys(radioID: UUID) async throws -> Set<Data> {
-    Set()
-  }
-
-  // MARK: - Reactions (stubs)
-
-  func fetchReactions(for messageID: UUID, limit: Int) async throws -> [ReactionDTO] {
-    []
-  }
-
-  func saveReaction(_ dto: ReactionDTO) async throws {}
-  func admitReaction(_ dto: ReactionDTO) async throws -> ReactionAdmission? {
-    nil
-  }
-
-  func reactionExists(messageID: UUID, senderName: String, emoji: String) async throws -> Bool {
-    false
-  }
-
-  func updateMessageReactionSummary(messageID: UUID, summary: String?) async throws {}
-  func deleteReactionsForMessage(messageID: UUID) async throws {}
-  func findChannelMessageForReaction(radioID: UUID, channelIndex: UInt8, parsedReaction: ParsedReaction, localNodeName: String?, limit: Int) async throws -> MessageDTO? {
-    nil
-  }
-
-  func fetchChannelMessageCandidates(radioID: UUID, channelIndex: UInt8, limit: Int) async throws -> [MessageDTO] {
-    []
-  }
-
-  func fetchDMMessageCandidates(radioID: UUID, contactID: UUID, limit: Int) async throws -> [MessageDTO] {
-    []
-  }
-
-  func findDMMessageForReaction(radioID: UUID, contactID: UUID, messageHash: String, limit: Int) async throws -> MessageDTO? {
-    nil
-  }
-
-  // MARK: - Notification Level (stubs)
-
-  func setChannelNotificationLevel(_ channelID: UUID, level: NotificationLevel) async throws {}
-  func setSessionNotificationLevel(_ sessionID: UUID, level: NotificationLevel) async throws {}
-  func fetchDevice(id: UUID) async throws -> DeviceDTO? {
-    nil
-  }
-
-  func fetchDevice(radioID: UUID) async throws -> DeviceDTO? {
-    nil
-  }
-
-  func updateDeviceLastContactSync(radioID: UUID, timestamp: UInt32) async throws {}
-  func fetchRemoteNodeSession(id: UUID) async throws -> RemoteNodeSessionDTO? {
-    nil
-  }
-
-  func fetchRemoteNodeSession(publicKey: Data) async throws -> RemoteNodeSessionDTO? {
-    nil
-  }
-
-  func fetchRemoteNodeSession(radioID: UUID, publicKeyPrefix: Data) async throws -> RemoteNodeSessionDTO? {
-    nil
-  }
-
-  func disconnectAllRemoteNodeSessions(radioID: UUID) async throws {}
-
-  func markSessionDisconnected(_ sessionID: UUID) async throws {}
-  func markRoomSessionConnected(_ sessionID: UUID) async throws -> Bool {
-    false
-  }
-
-  func updateMessageStatusUnlessDelivered(id: UUID, status: MessageStatus) async throws -> Bool {
-    false
-  }
-
-  func clearRetryingToSent(id: UUID) async throws -> Bool {
-    false
-  }
-
-  func hasOutgoingSentDM(ackCode: UInt32) async throws -> Bool {
-    false
-  }
-
-  func markMessageAsRead(id: UUID) async throws {}
-  func savePendingAcknowledgement(_ dto: PendingSendDTO, replacingPendingSendID: UUID?, markSent _: Bool) async throws -> Bool {
-    false
-  }
-
-  func resolvePendingAcknowledgement(id: UUID, expectedDeadline: Date?, status: MessageStatus, ackCode: UInt32?, roundTripTime: UInt32?) async throws -> Bool {
-    false
-  }
-
-  func preparePendingSendAttempt(messageID: UUID) async throws -> (pendingSendID: UUID, attemptCount: Int)? {
-    nil
-  }
-
-  func saveDevice(_ dto: DeviceDTO) async throws {}
-  func updateDeviceOCVSettings(id: UUID, preset: String, customArray: String?) async throws -> DeviceDTO? {
-    nil
-  }
-
-  func fetchRemoteNodeSessionByPrefix(_ prefix: Data) async throws -> RemoteNodeSessionDTO? {
-    nil
-  }
-
-  func fetchRemoteNodeSessions(radioID: UUID) async throws -> [RemoteNodeSessionDTO] {
-    []
-  }
-
-  func fetchConnectedRemoteNodeSessions() async throws -> [RemoteNodeSessionDTO] {
-    []
-  }
-
-  func saveRemoteNodeSessionDTO(_ dto: RemoteNodeSessionDTO) async throws {}
-  func reuseOrCreateRemoteNodeSession(_ presentation: RoomSessionPresentation) async throws -> RemoteNodeSessionDTO {
-    RemoteNodeSessionDTO(
-      radioID: presentation.radioID,
-      publicKey: presentation.publicKey,
-      name: presentation.name,
-      role: presentation.role,
-      latitude: presentation.latitude,
-      longitude: presentation.longitude,
-      isConnected: false
-    )
-  }
-
-  func updateRemoteNodeSessionConnection(id: UUID, isConnected: Bool, permissionLevel: RoomPermissionLevel) async throws {}
-  func cleanupDuplicateRemoteNodeSessions(publicKey: Data, keepID: UUID) async throws {}
-  func deleteRemoteNodeSession(id: UUID) async throws {}
-  func incrementRoomUnreadCount(_ sessionID: UUID) async throws {}
-  func resetRoomUnreadCount(_ sessionID: UUID) async throws {}
-
-  func findContactNameByKeyPrefix(_ prefix: Data) async throws -> String? {
-    nil
-  }
-
-  func saveRxLogEntry(_ dto: RxLogEntryDTO) async throws {}
-  func fetchRxLogEntries(radioID: UUID, limit: Int) async throws -> [RxLogEntryDTO] {
-    []
-  }
-
-  func clearRxLogEntries(radioID: UUID) async throws {}
-  func pruneRxLogEntries(radioID: UUID, keepCount: Int, pruneThreshold: Int) async throws {}
-  func fetchEntriesWithTransportCode(radioID: UUID, limit: Int) async throws -> [RxLogEntryDTO] {
-    []
-  }
-
-  func fetchRecentEntriesByDecryptStatus(radioID: UUID, status: DecryptStatus, since: Date) async throws -> [RxLogEntryDTO] {
-    []
-  }
-
-  func batchUpdateRxLogRegion(updates: [(id: UUID, regionScope: String?, regionScopeMatches: [String])]) async throws {}
-  func batchUpdateRxLogDecryption(_ updates: [(id: UUID, channelIndex: UInt8?, channelName: String?, senderTimestamp: UInt32?)]) async throws {}
-  @discardableResult
-  func batchUpdateChannelMessageRegion(radioID: UUID, updates: [(channelIndex: UInt8, senderTimestamp: UInt32, regionScope: String?, regionScopeMatches: [String])]) async throws -> [UUID] {
-    []
-  }
-
-  @discardableResult
-  func batchUpdateDMMessageRegion(radioID: UUID, updates: [(senderPrefixByte: UInt8, senderTimestamp: UInt32, regionScope: String?, regionScopeMatches: [String])]) async throws -> [UUID] {
-    []
-  }
-
-  // MARK: - Channel Message Deletion (stubs)
-
-  func deleteMessagesForChannel(radioID: UUID, channelIndex: UInt8) async throws {}
-
-  // MARK: - Node Status Snapshots (stubs)
-
-  // swiftlint:disable:next function_parameter_count
-  func saveNodeStatusSnapshot(
-    nodePublicKey: Data,
-    batteryMillivolts: UInt16?,
-    lastSNR: Double?,
-    lastRSSI: Int16?,
-    noiseFloor: Int16?,
-    uptimeSeconds: UInt32?,
-    rxAirtimeSeconds: UInt32?,
-    packetsSent: UInt32?,
-    packetsReceived: UInt32?,
-    receiveErrors: UInt32?,
-    postedCount: UInt16?,
-    postPushCount: UInt16?
-  ) async throws -> UUID {
-    UUID()
-  }
-
-  func fetchLatestNodeStatusSnapshot(nodePublicKey: Data) async throws -> NodeStatusSnapshotDTO? {
-    nil
-  }
-
-  func fetchNodeStatusSnapshots(nodePublicKey: Data, since: Date?) async throws -> [NodeStatusSnapshotDTO] {
-    []
-  }
-
-  func updateSnapshotNeighbors(id: UUID, neighbors: [NeighborSnapshotEntry]) async throws {}
-  func updateSnapshotTelemetry(id: UUID, telemetry: [TelemetrySnapshotEntry]) async throws {}
-  func recordNodeStatusSnapshot(nodePublicKey: Data, status: NodeStatusMetrics?, telemetry: [TelemetrySnapshotEntry]?, neighbors: [NeighborSnapshotEntry]?, location: NodeLocationFix?) async throws -> UUID {
-    UUID()
-  }
-
-  func saveTelemetryOnlySnapshot(nodePublicKey: Data, telemetryEntries: [TelemetrySnapshotEntry]) async throws -> UUID {
-    UUID()
-  }
-
-  func deleteOldNodeStatusSnapshots(olderThan date: Date) async throws {}
-
-  func recordSelfTelemetrySnapshot(
-    deviceID: UUID,
-    radioID: UUID,
-    nodePublicKey: Data,
-    telemetry: [TelemetrySnapshotEntry]?,
-    location: NodeLocationFix?
-  ) async throws -> UUID? {
-    nil
-  }
-
-  func fetchSelfTelemetrySnapshots(
-    radioID: UUID,
-    nodePublicKey: Data
-  ) async throws -> [NodeStatusSnapshotDTO] {
-    []
-  }
-
-  // MARK: - Pending Sends (stubs)
-
-  func upsertPendingSend(_ dto: PendingSendDTO) async throws {}
-  func insertPendingSendAssigningSequence(_ dto: PendingSendDTO) async throws -> Int {
-    0
-  }
-
-  func fetchPendingSends(radioID: UUID) async throws -> [PendingSendDTO] {
-    []
-  }
-
-  func deletePendingSend(id: UUID) async throws {}
-  func deletePendingSendsForMessage(messageID: UUID) async throws {}
-  func hasPendingSend(messageID: UUID) async throws -> Bool {
-    false
-  }
-}
-
 // MARK: - Test Helpers
 
 private let sanFrancisco = CLLocationCoordinate2D(latitude: 37.7749, longitude: -122.4194)
@@ -687,7 +89,7 @@ private func createTestContact(
   ContactDTO(
     id: UUID(),
     radioID: radioID,
-    publicKey: Data([0xAB] + Array(repeating: UInt8(0x00), count: 31)),
+    publicKey: Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
     name: name,
     typeRawValue: type.rawValue,
     flags: 0,
@@ -1398,9 +800,11 @@ struct AnalysisStatusEquatableTests {
 @MainActor
 struct LoadRepeatersTests {
   @Test
-  func `loadRepeaters filters to only repeaters with location`() async {
+  func `loadRepeaters filters to only repeaters with location`() async throws {
     let mockService = MockElevationService()
-    let mockDataStore = MockPersistenceStore()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
+    let dataStore = PersistenceStore(modelContainer: container)
     let radioID = UUID()
 
     // Add a repeater with location
@@ -1411,7 +815,7 @@ struct LoadRepeatersTests {
       type: .repeater,
       radioID: radioID
     )
-    await mockDataStore.addContact(repeaterWithLocation)
+    try await dataStore.saveContact(repeaterWithLocation)
 
     // Add a repeater without location
     let repeaterNoLocation = createTestContact(
@@ -1421,7 +825,7 @@ struct LoadRepeatersTests {
       type: .repeater,
       radioID: radioID
     )
-    await mockDataStore.addContact(repeaterNoLocation)
+    try await dataStore.saveContact(repeaterNoLocation)
 
     // Add a chat contact with location (should be excluded)
     let chatWithLocation = createTestContact(
@@ -1431,7 +835,7 @@ struct LoadRepeatersTests {
       type: .chat,
       radioID: radioID
     )
-    await mockDataStore.addContact(chatWithLocation)
+    try await dataStore.saveContact(chatWithLocation)
 
     // Add a room contact with location (should be excluded)
     let roomWithLocation = createTestContact(
@@ -1441,10 +845,10 @@ struct LoadRepeatersTests {
       type: .room,
       radioID: radioID
     )
-    await mockDataStore.addContact(roomWithLocation)
+    try await dataStore.saveContact(roomWithLocation)
 
     let viewModel = LineOfSightViewModel(elevationService: mockService)
-    viewModel.configure(dataStore: { mockDataStore }, radioID: { radioID }, radioLocation: { nil }, deviceFrequencyKHz: nil)
+    viewModel.configure(dataStore: { dataStore }, radioID: { radioID }, radioLocation: { nil }, deviceFrequencyKHz: nil)
 
     await viewModel.loadRepeaters()
 
@@ -1453,9 +857,11 @@ struct LoadRepeatersTests {
   }
 
   @Test
-  func `loadRepeaters returns empty when no repeaters have location`() async {
+  func `loadRepeaters returns empty when no repeaters have location`() async throws {
     let mockService = MockElevationService()
-    let mockDataStore = MockPersistenceStore()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
+    let dataStore = PersistenceStore(modelContainer: container)
     let radioID = UUID()
 
     // Add repeaters without location
@@ -1466,7 +872,7 @@ struct LoadRepeatersTests {
       type: .repeater,
       radioID: radioID
     )
-    await mockDataStore.addContact(repeater1)
+    try await dataStore.saveContact(repeater1)
 
     let repeater2 = createTestContact(
       name: "Repeater 2",
@@ -1475,10 +881,10 @@ struct LoadRepeatersTests {
       type: .repeater,
       radioID: radioID
     )
-    await mockDataStore.addContact(repeater2)
+    try await dataStore.saveContact(repeater2)
 
     let viewModel = LineOfSightViewModel(elevationService: mockService)
-    viewModel.configure(dataStore: { mockDataStore }, radioID: { radioID }, radioLocation: { nil }, deviceFrequencyKHz: nil)
+    viewModel.configure(dataStore: { dataStore }, radioID: { radioID }, radioLocation: { nil }, deviceFrequencyKHz: nil)
 
     await viewModel.loadRepeaters()
 
@@ -1497,9 +903,11 @@ struct LoadRepeatersTests {
   }
 
   @Test
-  func `loadRepeaters only loads repeaters for configured device`() async {
+  func `loadRepeaters only loads repeaters for configured device`() async throws {
     let mockService = MockElevationService()
-    let mockDataStore = MockPersistenceStore()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
+    let dataStore = PersistenceStore(modelContainer: container)
     let radioID1 = UUID()
     let radioID2 = UUID()
 
@@ -1511,7 +919,7 @@ struct LoadRepeatersTests {
       type: .repeater,
       radioID: radioID1
     )
-    await mockDataStore.addContact(repeaterDevice1)
+    try await dataStore.saveContact(repeaterDevice1)
 
     // Add repeater for device 2
     let repeaterDevice2 = createTestContact(
@@ -1521,10 +929,10 @@ struct LoadRepeatersTests {
       type: .repeater,
       radioID: radioID2
     )
-    await mockDataStore.addContact(repeaterDevice2)
+    try await dataStore.saveContact(repeaterDevice2)
 
     let viewModel = LineOfSightViewModel(elevationService: mockService)
-    viewModel.configure(dataStore: { mockDataStore }, radioID: { radioID1 }, radioLocation: { nil }, deviceFrequencyKHz: nil)
+    viewModel.configure(dataStore: { dataStore }, radioID: { radioID1 }, radioLocation: { nil }, deviceFrequencyKHz: nil)
 
     await viewModel.loadRepeaters()
 
@@ -2371,9 +1779,11 @@ struct LineOfSightWorkspaceConfigurationTests {
   }
 
   @Test
-  func `initial repeater camera fit runs once`() async {
+  func `initial repeater camera fit runs once`() async throws {
     let mockService = MockElevationService()
-    let mockDataStore = MockPersistenceStore()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
+    let dataStore = PersistenceStore(modelContainer: container)
     let radioID = UUID()
     let repeater = createTestContact(
       name: "Repeater 1",
@@ -2382,10 +1792,10 @@ struct LineOfSightWorkspaceConfigurationTests {
       type: .repeater,
       radioID: radioID
     )
-    await mockDataStore.addContact(repeater)
+    try await dataStore.saveContact(repeater)
 
     let viewModel = LineOfSightViewModel(elevationService: mockService)
-    viewModel.configure(dataStore: { mockDataStore }, radioID: { radioID }, radioLocation: { nil }, deviceFrequencyKHz: nil)
+    viewModel.configure(dataStore: { dataStore }, radioID: { radioID }, radioLocation: { nil }, deviceFrequencyKHz: nil)
     await viewModel.loadRepeaters()
 
     viewModel.applyInitialRepeaterCameraFitIfNeeded()
@@ -2400,9 +1810,11 @@ struct LineOfSightWorkspaceConfigurationTests {
   }
 
   @Test
-  func `late initial camera fit does not override a user camera`() async {
+  func `late initial camera fit does not override a user camera`() async throws {
     let mockService = MockElevationService()
-    let mockDataStore = MockPersistenceStore()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
+    let dataStore = PersistenceStore(modelContainer: container)
     let radioID = UUID()
     let repeater = createTestContact(
       name: "Repeater 1",
@@ -2411,7 +1823,7 @@ struct LineOfSightWorkspaceConfigurationTests {
       type: .repeater,
       radioID: radioID
     )
-    await mockDataStore.addContact(repeater)
+    try await dataStore.saveContact(repeater)
 
     let viewModel = LineOfSightViewModel(elevationService: mockService)
     let userRegion = MKCoordinateRegion(
@@ -2419,7 +1831,7 @@ struct LineOfSightWorkspaceConfigurationTests {
       span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
     )
     viewModel.acceptUserCameraRegion(userRegion)
-    viewModel.configure(dataStore: { mockDataStore }, radioID: { radioID }, radioLocation: { nil }, deviceFrequencyKHz: nil)
+    viewModel.configure(dataStore: { dataStore }, radioID: { radioID }, radioLocation: { nil }, deviceFrequencyKHz: nil)
     await viewModel.loadRepeaters()
     viewModel.applyInitialRepeaterCameraFitIfNeeded()
 
@@ -2430,9 +1842,11 @@ struct LineOfSightWorkspaceConfigurationTests {
   }
 
   @Test
-  func `fit after setCameraRegion leaves the region and version`() async {
+  func `fit after setCameraRegion leaves the region and version`() async throws {
     let radioID = UUID()
-    let mockDataStore = MockPersistenceStore()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
+    let dataStore = PersistenceStore(modelContainer: container)
     let repeater = createTestContact(
       name: "Repeater 1",
       latitude: sanFrancisco.latitude,
@@ -2440,7 +1854,7 @@ struct LineOfSightWorkspaceConfigurationTests {
       type: .repeater,
       radioID: radioID
     )
-    await mockDataStore.addContact(repeater)
+    try await dataStore.saveContact(repeater)
 
     let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
     let region = MKCoordinateRegion(
@@ -2449,7 +1863,7 @@ struct LineOfSightWorkspaceConfigurationTests {
     )
     viewModel.setCameraRegion(region)
     let version = viewModel.cameraRegionVersion
-    viewModel.configure(dataStore: { mockDataStore }, radioID: { radioID }, radioLocation: { nil }, deviceFrequencyKHz: nil)
+    viewModel.configure(dataStore: { dataStore }, radioID: { radioID }, radioLocation: { nil }, deviceFrequencyKHz: nil)
     await viewModel.loadRepeaters()
     viewModel.applyInitialRepeaterCameraFitIfNeeded()
 
@@ -2460,11 +1874,13 @@ struct LineOfSightWorkspaceConfigurationTests {
   }
 
   @Test
-  func `empty repeater list does not consume the initial fit`() async {
+  func `empty repeater list does not consume the initial fit`() async throws {
     let radioID = UUID()
-    let mockDataStore = MockPersistenceStore()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
+    let dataStore = PersistenceStore(modelContainer: container)
     let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-    viewModel.configure(dataStore: { mockDataStore }, radioID: { radioID }, radioLocation: { nil }, deviceFrequencyKHz: nil)
+    viewModel.configure(dataStore: { dataStore }, radioID: { radioID }, radioLocation: { nil }, deviceFrequencyKHz: nil)
     await viewModel.loadRepeaters()
     let version = viewModel.cameraRegionVersion
 
@@ -2479,7 +1895,7 @@ struct LineOfSightWorkspaceConfigurationTests {
       type: .repeater,
       radioID: radioID
     )
-    await mockDataStore.addContact(repeater)
+    try await dataStore.saveContact(repeater)
     await viewModel.loadRepeaters()
     viewModel.applyInitialRepeaterCameraFitIfNeeded()
 
@@ -2519,7 +1935,9 @@ struct LineOfSightWorkspaceConfigurationTests {
   @Test
   func `initial and toolbar repeater fits exclude outlier, respect preselectedContact, and zoomToShowBothPoints stays exact`() async throws {
     let radioID = UUID()
-    let mockDataStore = MockPersistenceStore()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
+    let dataStore = PersistenceStore(modelContainer: container)
     let local = createTestContact(
       name: "Local",
       latitude: sanFrancisco.latitude,
@@ -2534,15 +1952,15 @@ struct LineOfSightWorkspaceConfigurationTests {
       type: .repeater,
       radioID: radioID
     )
-    await mockDataStore.addContact(local)
-    await mockDataStore.addContact(troll)
+    try await dataStore.saveContact(local)
+    try await dataStore.saveContact(troll)
 
     let viewModel = LineOfSightViewModel(
       preselectedContact: local,
       elevationService: MockElevationService()
     )
     viewModel.configure(
-      dataStore: { mockDataStore },
+      dataStore: { dataStore },
       radioID: { radioID },
       radioLocation: { CLLocationCoordinate2D(latitude: 51.5, longitude: -0.1) },
       deviceFrequencyKHz: nil

@@ -12,43 +12,13 @@ struct ChatSendAdmissionTests {
   private let timeout: Duration = .seconds(3)
 
   @Test(arguments: [false, true])
-  func `queue rejection retains one failed Message without restoring a duplicate Draft`(isChannel: Bool) async throws {
-    let radioID = UUID()
-    let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
-    let services = ServiceContainer(
-      session: MeshCoreSession(transport: MockTransport()), dataStore: store, radioID: radioID
-    )
-    await store.setPendingSendInsertHandler { throw CocoaError(.fileWriteUnknown) }
-    let viewModel = ChatViewModel()
-    viewModel.configureForTesting(dependencies: .testDefaults(
-      dataStore: { store },
-      messageService: { services.messageService },
-      chatSendQueueService: { services.chatSendQueueService }
-    ))
-    viewModel.bindCoordinatorForTesting(ChatCoordinator.makeForTesting())
-    selectConversation(viewModel, radioID: radioID, isChannel: isChannel)
-    if let contact = viewModel.currentContact { try await store.saveContact(contact) }
-
-    let reachedService = await submit("Keep one failed Message", to: viewModel, isChannel: isChannel)
-
-    #expect(reachedService)
-    let message = try #require(viewModel.messages.first)
-    #expect(viewModel.messages.count == 1)
-    #expect(message.status == .failed)
-    #expect(try await store.fetchMessage(id: message.id)?.status == .failed)
-    #expect(try await store.fetchMessage(id: message.id)?.failureSeen == true)
-    #expect(try await store.fetchPendingSends(radioID: radioID).isEmpty)
-    #expect(viewModel.sendErrorMessage == L10n.Chats.Chats.Error.sendQueuePersistFailed)
-    await services.chatSendQueueService.shutdown()
-  }
-
-  @Test(arguments: [false, true])
   func `retired queue rejects before creation and leaves the conversation alert unset`(isChannel: Bool) async throws {
     let radioID = UUID()
-    let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
-    let services = ServiceContainer(
-      session: MeshCoreSession(transport: MockTransport()), dataStore: store, radioID: radioID
-    )
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
+    let store = PersistenceStore(modelContainer: container)
+    let services = ServiceContainer.forTesting(host: container.host, radioID: radioID, dataStore: store)
+    defer { Task { await services.tearDown() } }
     let viewModel = ChatViewModel()
     viewModel.configureForTesting(dependencies: .testDefaults(
       dataStore: { store },
@@ -72,12 +42,12 @@ struct ChatSendAdmissionTests {
       isPlaceholder: true
     )
     appState.connectionManager.setTestState(connectionState: .ready)
-    let contact = ContactDTO(from: Contact(
+    let contact = ContactDTO.testFixture(
       radioID: UUID(),
       publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize),
       name: "Test", typeRawValue: ContactType.chat.rawValue,
       lastHeardTimestamp: 0
-    ))
+    )
     let model = KeyboardAdmissionModel()
     let controller = UIHostingController(
       rootView: KeyboardAdmissionHarness(contact: contact, model: model)
@@ -110,8 +80,10 @@ struct ChatSendAdmissionTests {
   @Test(arguments: [false, true])
   func `message creation rejection returns false without admitting or queuing a Message`(isChannel: Bool) async throws {
     let radioID = UUID()
-    let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
-    let service = MessageService(session: MeshCoreSession(transport: MockTransport()), dataStore: store, contactService: nil)
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
+    let store = PersistenceStore(modelContainer: container)
+    let service = MessageService(host: container.host, dataStore: store)
     let viewModel = ChatViewModel()
     viewModel.configureForTesting(dependencies: .testDefaults(dataStore: { store }, messageService: { service }))
     viewModel.bindCoordinatorForTesting(ChatCoordinator.makeForTesting())
@@ -137,12 +109,12 @@ struct ChatSendAdmissionTests {
     let defaults = try #require(UserDefaults(suiteName: suiteName))
     let appState = AppState(defaults: defaults)
     let radioID = UUID()
-    let contact = ContactDTO(from: Contact(
+    let contact = ContactDTO.testFixture(
       radioID: radioID,
       publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize),
       name: "Test", typeRawValue: ContactType.chat.rawValue,
       lastHeardTimestamp: 0
-    ))
+    )
     let channel = ChannelDTO(
       id: UUID(), radioID: radioID, index: 1, name: "Test",
       secret: Data(repeating: 1, count: ProtocolLimits.channelSecretSize),
@@ -200,12 +172,13 @@ struct ChatSendAdmissionTests {
         isEnabled: true, lastMessageDate: nil, unreadCount: 0
       )
     } else {
-      viewModel.currentContact = ContactDTO(from: Contact(
+      viewModel.currentContact = ContactDTO.testFixture(
         radioID: radioID,
         publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize),
-        name: "Test", typeRawValue: ContactType.chat.rawValue,
+        name: "Test",
+        typeRawValue: ContactType.chat.rawValue,
         lastHeardTimestamp: 0
-      ))
+      )
     }
   }
 

@@ -2505,6 +2505,7 @@
     <string name="settings_backup_import_success_dropped_footer_discovered_nodes">Estes nós descobertos não puderam ser restaurados porque a lista de descoberta deste rádio está cheia (%1$d nós). Os nós locais existentes foram mantidos; a mesh voltará a emitir Adverts dos nós que faltam.</string>
     <string name="settings_backup_import_success_dropped_footer_mixed">Alguns itens não puderam ser restaurados: canais sem slot livre no rádio e nós descobertos que excederam a capacidade da lista de descoberta deste rádio (%1$d nós). Liberte um slot de canal e importe novamente os canais; a mesh voltará a emitir Adverts dos nós descobertos em falta.</string>
     <string name="settings_backup_import_success_done">Concluído</string>
+    <string name="settings_backup_export_error_title">Export Failed</string>
     <string name="settings_backup_import_error_title">Falha na importação</string>
     <string name="settings_backup_import_error_dismiss">Fechar</string>
     <string name="settings_backup_import_cancelled_title">Importação cancelada</string>
@@ -2523,6 +2524,12 @@
     <string name="settings_backup_error_corrupted_manifest">O ficheiro de backup parece estar corrompido. As quantidades declaradas não correspondem aos dados reais.</string>
     <string name="settings_backup_error_export_failed">Não foi possível criar o backup: %1$s</string>
     <string name="settings_backup_error_import_failed">Não foi possível importar o backup: %1$s</string>
+    <string name="settings_backup_error_disk_full">Not enough storage space is available on this device.</string>
+    <string name="settings_backup_error_device_locked">Unlock the device before exporting or importing a backup.</string>
+    <string name="settings_backup_error_radio_erase_pending">Finish erasing the pending radio before exporting or importing a backup.</string>
+    <string name="settings_backup_migration_error_insufficient_storage">Insufficient storage space for migration. Free up space and try again.</string>
+    <string name="settings_backup_migration_error_cancelled">Data migration was cancelled.</string>
+    <string name="settings_backup_migration_error_failed">Failed to migrate app data: %1$s</string>
     <string name="settings_backup_export_success_title">Backup guardado</string>
     <string name="settings_backup_export_success_included_section">Incluído no backup</string>
     <string name="settings_backup_export_success_done">Concluído</string>

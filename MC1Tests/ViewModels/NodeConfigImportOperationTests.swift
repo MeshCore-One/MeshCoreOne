@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Node config import operation ownership", .serialized)
@@ -12,24 +11,36 @@ struct NodeConfigImportOperationTests {
     replacement: PreviewReplacement, settlement: PreviewSettlement
   ) async throws {
     try await withImporter { env, model in
-      try await selectFile(Self.originalConfig, model: model)
-      await env.bluetooth.holdReplies(for: .deviceQuery)
-      if settlement == .failure { await env.bluetooth.rejectNext(.deviceQuery) }
+      let previewConfig = settlement == .failure ? Self.failingPreviewConfig : Self.originalConfig
+      let deviceQueriesBeforePreview = await env.bluetooth.sentData.filter {
+        $0.first == CommandCode.deviceQuery.rawValue
+      }.count
+      try await selectFile(previewConfig, model: model)
+      if settlement == .failure {
+        model.sections.channels = true
+      }
+      let replacementDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try FileManager.default.createDirectory(at: replacementDirectory, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: replacementDirectory) }
+      let replacementURL = replacementDirectory.appendingPathComponent("replacement.json")
+      try JSONEncoder().encode(Self.replacementConfig).write(to: replacementURL)
+
       model.prepareConfirmation()
       let preview = model.previewTask
-      try await waitUntil("the preview should hold its capability read") {
-        await env.bluetooth.heldReplyCount(for: .deviceQuery) == 1
-      }
       try #require(model.isPreparingConfirmation)
 
       switch replacement {
       case .file:
-        try await selectFile(Self.replacementConfig, model: model)
+        model.parseFile(at: replacementURL)
       case .dismissal:
         model.handleDismissal()
       }
-      await env.bluetooth.releaseReplies(for: .deviceQuery)
       try await env.advancingClock { await preview?.value }
+      await model.parseTask?.value
+      let deviceQueriesAfterPreview = await env.bluetooth.sentData.filter {
+        $0.first == CommandCode.deviceQuery.rawValue
+      }.count
+      #expect(deviceQueriesAfterPreview == deviceQueriesBeforePreview)
 
       #expect(!model.isPreparingConfirmation)
       #expect(!model.showConfirmation)
@@ -197,6 +208,12 @@ struct NodeConfigImportOperationTests {
 
   private static let originalConfig = MeshCoreNodeConfig(
     positionSettings: .init(latitude: "37.5", longitude: "-122.5")
+  )
+  private static let failingPreviewConfig = MeshCoreNodeConfig(
+    channels: [
+      .init(name: "Slot Zero", secret: String(repeating: "AA", count: 16)),
+      .init(name: "Overflow Slot", secret: String(repeating: "BB", count: 16))
+    ]
   )
   private static let replacementConfig = MeshCoreNodeConfig(
     positionSettings: .init(latitude: "38.5", longitude: "-121.5")

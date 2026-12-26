@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
 import SwiftUI
 import Testing
 import UIKit
@@ -97,8 +96,11 @@ struct RxLogEntryDetailViewTests {
     let preferences = IsolatedUserDefaults()
     let container = try PersistenceStore.createContainer(inMemory: true)
     let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: preferences.defaults)
-    let device = Device(publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize), nodeName: Self.localRadioName)
-    appState.connectionManager.setTestState(connectedDevice: .some(DeviceDTO(from: device)))
+    let device = DeviceDTO.testFixture(
+      publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize),
+      nodeName: Self.localRadioName
+    )
+    appState.connectionManager.setTestState(connectedDevice: .some(device))
     let root = RxLogEntryDetailView(
       entry: entry,
       labels: RxLogHopLabels(localPublicKeyPrefix: nil, nodeNames: [:])

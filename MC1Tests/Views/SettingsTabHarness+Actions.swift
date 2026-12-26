@@ -84,7 +84,6 @@ extension SettingsTabHarness {
     appState.connectionManager.setTestState(
       connectionState: .disconnected,
       services: .some(nil),
-      session: .some(nil),
       connectedDevice: .some(nil)
     )
     window.layoutIfNeeded()

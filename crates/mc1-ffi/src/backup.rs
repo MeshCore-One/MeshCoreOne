@@ -149,9 +149,7 @@ fn dup_borrowed_fd_cloexec(raw_fd: i32) -> Result<std::os::fd::OwnedFd, FfiError
     // SAFETY: fcntl(F_DUPFD_CLOEXEC) duplicates the borrowed fd without closing the caller's fd.
     let dup_fd = unsafe { libc::fcntl(raw_fd, libc::F_DUPFD_CLOEXEC, 0) };
     if dup_fd < 0 {
-        return Err(FfiError::Io {
-            detail: std::io::Error::last_os_error().to_string(),
-        });
+        return Err(std::io::Error::last_os_error().into());
     }
     // SAFETY: dup_fd is a freshly minted, non-negative, CLOEXEC fd owned solely here.
     Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(dup_fd) })
@@ -249,21 +247,23 @@ impl Mc1Runtime {
     fn with_cancel<R>(
         &self,
         cancel: &Arc<FfiCancelToken>,
-        f: impl FnOnce() -> Result<R, FfiError>,
+        f: impl FnOnce(&mc1_store::db::SqliteStore) -> Result<R, FfiError>,
     ) -> Result<R, FfiError> {
-        self.ensure_open()?;
-        if cancel.is_cancelled() {
-            return Err(FfiError::Cancelled);
-        }
-        let _guard = self.store.register_cancel_token(cancel.flag())?;
-        f()
+        self.with_store(|store| {
+            if cancel.is_cancelled() {
+                return Err(FfiError::Cancelled);
+            }
+            let _guard = store.register_cancel_token(cancel.flag())?;
+            self.ensure_open()?;
+            f(store)
+        })
     }
     fn stage(
         &self,
         src: BackupSource,
         cancel: &Arc<FfiCancelToken>,
     ) -> Result<Arc<FfiStagedBackup>, FfiError> {
-        self.with_cancel(cancel, || {
+        self.with_cancel(cancel, |_| {
             FfiStagedBackup::from_staged(stage_backup(
                 src,
                 self.paths.staging_dir(),
@@ -285,19 +285,15 @@ impl Mc1Runtime {
         user_defaults: Option<BackupUserDefaultsDto>,
         cancel: Arc<FfiCancelToken>,
     ) -> Result<FfiBackupManifest, FfiError> {
-        self.with_cancel(&cancel, || {
+        self.with_cancel(&cancel, |store| {
             let meta = ExportMetadata {
                 export_date,
                 app_version: app_version.clone(),
                 app_build: app_build.clone(),
                 user_defaults,
             };
-            let exp = export_backup_to_path(
-                &self.store,
-                &PathBuf::from(output_path),
-                &meta,
-                cancel.flag(),
-            )?;
+            let exp =
+                export_backup_to_path(store, &PathBuf::from(output_path), &meta, cancel.flag())?;
             Ok(FfiBackupManifest {
                 version: exp.version,
                 export_date,
@@ -324,7 +320,7 @@ impl Mc1Runtime {
     ) -> Result<Arc<FfiStagedBackup>, FfiError> {
         #[cfg(unix)]
         {
-            self.with_cancel(&cancel, || {
+            self.with_cancel(&cancel, |_| {
                 let file = std::fs::File::from(dup_borrowed_fd_cloexec(raw_fd)?);
                 let limits = BackupLimits::default();
                 let meta = file.metadata()?;
@@ -388,13 +384,15 @@ impl Mc1Runtime {
                 now_unix,
                 active: true,
             };
-            let res = commit_staged_backup(
-                &self.store,
-                staged.take()?,
-                now_unix,
-                local_user_defaults.as_mut(),
-                cancel.flag(),
-            )?;
+            let res = self.with_store(|store| {
+                Ok(commit_staged_backup(
+                    store,
+                    staged.take()?,
+                    now_unix,
+                    local_user_defaults.as_mut(),
+                    cancel.flag(),
+                )?)
+            })?;
             guard.active = false;
             self.finish_backup_commit(true, now_unix)?;
             let ud = res

@@ -1,12 +1,11 @@
 import Foundation
-import MeshCore
 
 public enum TelemetryCategory: Sendable, Equatable, Hashable, CaseIterable {
   case base
   case location
   case environment
 
-  public var flag: MeshCore.ContactFlags {
+  public var flag: ContactFlags {
     switch self {
     case .base: .telemetryBase
     case .location: .telemetryLocation

@@ -1,7 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
+import SQLite3
 import Testing
 
 @Suite("Settings refresh propagation")
@@ -12,7 +12,7 @@ struct SettingsRefreshPropagationTests {
     let usa = try #require(RadioPresets.all.first { $0.id == "us-ca" })
     let original = try savedDevice(catalogID: "ca")
     var state = PropagationRadio.State()
-    state.publicKey = Data(repeating: 0x22, count: ProtocolLimits.publicKeySize)
+    state.publicKey = original.publicKey
     state.nodeName = "Renamed"
     state.latitude = 45
     state.longitude = -120
@@ -57,7 +57,7 @@ struct SettingsRefreshPropagationTests {
       expectPreservedMetadata(device, matches: original)
     }
 
-    let exported = try await AppBackupService().export(persistenceStore: fixture.store)
+    let exported = try await fixture.store.backupService().export()
     let envelope = try parseBackup(data: exported.data)
     let backedUp = try #require(envelope.devices.first { $0.radioID == original.radioID })
     #expect(backedUp.publicKey == state.publicKey)
@@ -93,7 +93,12 @@ struct SettingsRefreshPropagationTests {
     let original = try savedDevice(catalogID: nil)
     let fixture = try await RefreshFixture.make(device: original, state: PropagationRadio.State())
     defer { fixture.stop() }
-    try await fixture.store.deleteDevice(id: original.id)
+    await #expect(throws: (any Error).self) {
+      try await fixture.store.deleteDevice(id: original.id)
+    }
+    #expect(try await fixture.store.fetchDevice(radioID: original.radioID) != nil)
+    try deleteDeviceRowOutOfBand(host: fixture.container.host, deviceID: original.id)
+    #expect(try await fixture.store.fetchDevice(radioID: original.radioID) == nil)
 
     try await fixture.services.settingsService.refreshDeviceInfo()
     await Task.yield()
@@ -114,25 +119,20 @@ struct SettingsRefreshPropagationTests {
     defer { fixture.stop() }
 
     let successorRadioID = UUID()
-    var successor = DeviceDTO(from: Device(
+    var successor = DeviceDTO.testFixture(
       radioID: successorRadioID,
       publicKey: Data(repeating: 0x33, count: ProtocolLimits.publicKeySize),
       nodeName: "Successor"
-    ))
+    )
     successor.lastContactSync = 7
     try await fixture.store.saveDevice(successor)
-    let successorRadio = PropagationRadio(state: .init())
-    let successorSession = MeshCoreSession(transport: successorRadio)
-    try await successorSession.start()
-    let successorServices = ServiceContainer(
-      session: successorSession,
+    let successorServices = try ServiceContainer.forTesting(
       dataStore: fixture.store,
       radioID: successorRadioID
     )
     defer {
       Task {
         await successorServices.tearDown()
-        await successorSession.stop()
       }
     }
 
@@ -145,8 +145,11 @@ struct SettingsRefreshPropagationTests {
       services: successorServices,
       connectedDevice: successor
     )
+    await fixture.appState.connectionManager.engineBridge?.disconnectRequested(closePhysical: false)
     await fixture.radio.releaseAppStart()
-    try await refresh.value
+    await #expect(throws: SettingsServiceError.self) {
+      try await refresh.value
+    }
     for _ in 0..<5 {
       await Task.yield()
     }
@@ -165,92 +168,15 @@ struct SettingsRefreshPropagationTests {
   }
 
   @Test
-  func `standalone import and regenerate surface interrupted recovery with hex for NodeConfigImportViewModel`() async throws {
-    let key = Data([
-      0x70, 0x65, 0xE1, 0x8F, 0xD9, 0xFA, 0xBB, 0x70, 0xC1, 0xED, 0x90, 0xDC, 0xA1, 0x99, 0x07, 0xDE,
-      0x69, 0x8C, 0x88, 0xB7, 0x09, 0xEA, 0x14, 0x6E, 0xAF, 0xD9, 0x3D, 0x9B, 0x83, 0x0C, 0x7B, 0x60,
-      0xC4, 0x68, 0x11, 0x93, 0xC7, 0x9B, 0xBC, 0x39, 0x94, 0x5B, 0xA8, 0x06, 0x41, 0x04, 0xBB, 0x61,
-      0x8F, 0x8F, 0xD7, 0xA8, 0x4A, 0x0A, 0xF6, 0xF5, 0x70, 0x33, 0xD6, 0xE8, 0xDD, 0xCD, 0x64, 0x71
-    ])
-    let expectedHex = key.uppercaseHexString()
-    let regeneratedPublicKey = Data(repeating: 0x33, count: ProtocolLimits.publicKeySize)
-
-    for isRegenerate in [false, true] {
-      let env = try await ConnectionLinkSwitchHarness.make(sessionClock: TestClock())
-      do {
-        await env.appState.wireServicesIfConnected()
-        await env.bluetooth.setConnectError(nil)
-        await env.bluetooth.setIdentityImportPublicKey(regeneratedPublicKey)
-        await env.bluetooth.enqueueResponsePackets(for: .importPrivateKey, packets: [])
-
-        let recoveryModel = NodeConfigImportViewModel()
-        recoveryModel.configure(
-          nodeConfigService: { env.manager.services?.nodeConfigService },
-          settingsService: { env.manager.services?.settingsService },
-          connectedDevice: { env.manager.connectedDevice },
-          connectionManager: env.manager
-        )
-
-        let outcome: IdentityImportOutcome
-        if isRegenerate {
-          let regenerateModel = RegenerateIdentityViewModel()
-          regenerateModel.configure(importIdentity: { data in
-            try await env.manager.importIdentity(data)
-          })
-          regenerateModel.generatedKey = .init(
-            expandedKey: key,
-            publicKeyHex: regeneratedPublicKey.hexString,
-            privateKeyHex: expectedHex,
-            accessibilityLabel: "Synthetic key"
-          )
-          let task = Task { await regenerateModel.replaceIdentity() }
-          outcome = try await env.advancingClock { await task.value }
-          #expect(regenerateModel.errorMessage == nil)
-          #expect(regenerateModel.successTrigger == 0)
-          #expect(!regenerateModel.isImporting)
-        } else {
-          let importModel = ImportKeyViewModel()
-          importModel.configure(importIdentity: { data in
-            try await env.manager.importIdentity(data)
-          })
-          importModel.hexInput = expectedHex
-          importModel.validateAndConfirm()
-          try #require(importModel.showingReplaceAlert && importModel.errorMessage == nil)
-          let task = Task { await importModel.importKey() }
-          outcome = try await env.advancingClock { await task.value }
-          #expect(importModel.errorMessage == nil)
-          #expect(importModel.successTrigger == 0)
-          #expect(!importModel.isImporting)
-        }
-
-        guard case let .interrupted(recovery, keyHex: handedOffHex) = outcome else {
-          Issue.record("Expected .interrupted outcome, got \(outcome)")
-          await env.close()
-          return
-        }
-        #expect(handedOffHex == expectedHex)
-        #expect(env.manager.identityImportRecoveries.contains { $0.receiptID == recovery.receiptID })
-        #expect(recoveryModel.beginRecovery(recovery, prefilledKeyHex: handedOffHex))
-        #expect(recoveryModel.recoveryKeyHex == expectedHex)
-        #expect(recoveryModel.inputReceiptID == recovery.receiptID)
-      } catch {
-        await env.close()
-        throw error
-      }
-      await env.close()
-    }
-  }
-
-  @Test
   func `importing a key publishes the radio public key without changing Radio ID`() async throws {
     let fixture = try await RefreshFixture.make(device: savedDevice(catalogID: nil), state: .init())
     defer { fixture.stop() }
     let viewModel = ImportKeyViewModel()
     viewModel.configure { key in
-      try await fixture.services.settingsService.importPrivateKey(key)
-      try await fixture.services.settingsService.refreshDeviceInfo()
+      try await fixture.appState.connectionManager.importIdentity(key)
     }
     let generated = try await KeyGenerationService.generateIdentity(hexPrefix: nil)
+    await fixture.radio.setPublicKeyAfterImport(generated.publicKey)
     viewModel.hexInput = generated.expandedPrivateKey.map { String(format: "%02X", $0) }.joined()
     viewModel.validateAndConfirm()
     #expect(viewModel.showingReplaceAlert)
@@ -258,12 +184,12 @@ struct SettingsRefreshPropagationTests {
 
     #expect(await viewModel.importKey() == .imported)
     try await waitUntil("the imported public key should reach the live device") {
-      fixture.appState.connectedDevice?.publicKey == Data(repeating: 0x22, count: ProtocolLimits.publicKeySize)
+      fixture.appState.connectedDevice?.publicKey == generated.publicKey
     }
     #expect(viewModel.successTrigger == 1)
     #expect(viewModel.errorMessage == nil)
     let stored = try #require(try await fixture.store.fetchDevice(radioID: fixture.device.radioID))
-    #expect(stored.publicKey == Data(repeating: 0x22, count: ProtocolLimits.publicKeySize))
+    #expect(stored.publicKey == generated.publicKey)
     #expect(stored.radioID == fixture.device.radioID)
     #expect(stored.id == fixture.device.id)
   }
@@ -274,17 +200,19 @@ struct SettingsRefreshPropagationTests {
     defer { fixture.stop() }
     let viewModel = RegenerateIdentityViewModel()
     viewModel.configure { key in
-      try await fixture.services.settingsService.importPrivateKey(key)
-      try await fixture.services.settingsService.refreshDeviceInfo()
+      try await fixture.appState.connectionManager.importIdentity(key)
     }
     viewModel.generateKey()
     try await waitUntil("a replacement key should be generated") {
       viewModel.generatedKey != nil
     }
+    let generated = try #require(viewModel.generatedKey)
+    let generatedPublicKey = Data(generated.publicKeyHex.split(separator: " ").compactMap { UInt8($0, radix: 16) })
+    await fixture.radio.setPublicKeyAfterImport(generatedPublicKey)
 
     #expect(await viewModel.replaceIdentity() == .imported)
     try await waitUntil("the regenerated public key should reach the live device") {
-      fixture.appState.connectedDevice?.publicKey == Data(repeating: 0x22, count: ProtocolLimits.publicKeySize)
+      fixture.appState.connectedDevice?.publicKey == generatedPublicKey
     }
     #expect(viewModel.successTrigger == 1)
     #expect(viewModel.errorMessage == nil)
@@ -295,31 +223,31 @@ struct SettingsRefreshPropagationTests {
 
   @Test
   func `a failed refresh after key import keeps the existing error and public key`() async throws {
-    let clock = TestClock()
+    let clock = TestRustClock()
     let fixture = try await RefreshFixture.make(device: savedDevice(catalogID: nil), state: .init(), clock: clock)
     defer { fixture.stop() }
     await fixture.radio.armFailSecondAppStartAfterImport()
     let viewModel = ImportKeyViewModel()
     viewModel.configure { key in
-      try await fixture.services.settingsService.importPrivateKey(key)
-      try await fixture.services.settingsService.refreshDeviceInfo()
+      try await fixture.appState.connectionManager.importIdentity(key)
     }
     let generated = try await KeyGenerationService.generateIdentity(hexPrefix: nil)
     viewModel.hexInput = generated.expandedPrivateKey.map { String(format: "%02X", $0) }.joined()
     viewModel.validateAndConfirm()
 
     let importing = Task { await viewModel.importKey() }
-    // Only the refresh's appStart goes unanswered; advancing earlier would fail the import itself.
     try await waitUntil("the refresh after import should wait on its unanswered appStart") {
       let imported = await fixture.radio.importCount == 1
-      let refreshing = await fixture.radio.appStartsSinceImport == 2
+      let refreshing = await fixture.radio.appStartsSinceImport >= 1
       return imported && refreshing && clock.sleeperCount > 0
     }
-    clock.advanceToNextSleep()
+    clock.advance(milliseconds: 60000)
     #expect(await importing.value == .failed)
     #expect(viewModel.errorMessage != nil)
     #expect(viewModel.successTrigger == 0)
-    #expect(fixture.appState.connectedDevice?.publicKey == fixture.device.publicKey)
+    #expect(fixture.appState.connectedDevice == nil)
+    let stored = try #require(try await fixture.store.fetchDevice(radioID: fixture.device.radioID))
+    #expect(stored.publicKey == fixture.device.publicKey)
   }
 
   @Test
@@ -331,12 +259,13 @@ struct SettingsRefreshPropagationTests {
     var bodyError: (any Error)?
     do {
       await radio.setConnectError(nil)
-      let importedKey = Data(repeating: 0x22, count: ProtocolLimits.publicKeySize)
+      let generated = try await KeyGenerationService.generateIdentity(hexPrefix: nil)
+      let importedKey = generated.publicKey
       await radio.setIdentityImportPublicKey(importedKey)
       await env.appState.wireServicesIfConnected()
       let source = try #require(env.manager.currentConnection)
       viewModel.acceptInput(MeshCoreNodeConfig(
-        name: "Imported", privateKey: String(repeating: "ab", count: 64),
+        name: "Imported", privateKey: generated.expandedPrivateKey.hexString,
         radioSettings: .init(
           frequency: eu.frequencyKHz, bandwidth: eu.bandwidthHz,
           spreadingFactor: eu.spreadingFactor, codingRate: eu.codingRate, txPower: 10
@@ -393,7 +322,8 @@ struct SettingsRefreshPropagationTests {
       #expect(frames.filter { $0.first == CommandCode.setName.rawValue } == [PacketBuilder.setName(finalState.nodeName)])
       #expect(frames.filter { $0.first == CommandCode.setRadio.rawValue } == [PacketBuilder.setRadio(
         frequency: eu.frequencyMHz, bandwidth: eu.bandwidthKHz,
-        spreadingFactor: eu.spreadingFactor, codingRate: eu.codingRate
+        spreadingFactor: eu.spreadingFactor, codingRate: eu.codingRate,
+        clientRepeat: false
       )])
       #expect(frames.filter { $0.first == CommandCode.setTxPower.rawValue } == [PacketBuilder.setTxPower(finalState.txPower)])
     } catch {
@@ -618,74 +548,110 @@ struct SettingsRefreshPropagationTests {
 @MainActor
 private struct RefreshFixture {
   let preferences: IsolatedUserDefaults
+  let container: TestRustContainer
   let appState: AppState
   let store: PersistenceStore
   let radio: PropagationRadio
-  let session: MeshCoreSession
   let services: ServiceContainer
   let device: DeviceDTO
 
   static func make(
-    device: DeviceDTO, state: PropagationRadio.State, clock: TestClock? = nil
+    device: DeviceDTO, state: PropagationRadio.State, clock: TestRustClock? = nil
   ) async throws -> RefreshFixture {
     let preferences = IsolatedUserDefaults()
-    let appState = try AppState(
-      modelContainer: PersistenceStore.createContainer(inMemory: true),
-      isPlaceholder: true,
-      defaults: preferences.defaults
+    let container = try TestRustContainer(clock: clock ?? SystemRustBridgeClock())
+    var initialState = PropagationRadio.State()
+    initialState.publicKey = device.publicKey
+    initialState.publicKeyAfterImport = state.publicKeyAfterImport
+    initialState.nodeName = device.nodeName
+    initialState.latitude = device.latitude
+    initialState.longitude = device.longitude
+    initialState.frequencyKHz = device.frequency
+    initialState.bandwidthHz = device.bandwidth
+    initialState.spreadingFactor = device.spreadingFactor
+    initialState.codingRate = device.codingRate
+    initialState.txPower = device.txPower
+    initialState.multiAcks = device.multiAcks
+    initialState.advertLocationPolicy = device.advertLocationPolicy
+    initialState.telemetryModeBase = device.telemetryModeBase
+    initialState.telemetryModeLocation = device.telemetryModeLoc
+    initialState.telemetryModeEnvironment = device.telemetryModeEnv
+    initialState.manualAddContacts = device.manualAddContacts
+    initialState.blePin = device.blePin
+    initialState.clientRepeat = device.clientRepeat
+    initialState.pathHashMode = device.pathHashMode
+    initialState.lastContactSync = device.lastContactSync
+    let radio = PropagationRadio(state: initialState)
+    let pairing = MockAccessorySetupKitService()
+    pairing.isSessionActive = false
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: preferences.defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: radio,
+      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
     )
-    let store = appState.connectionManager.persistenceStore
+    let store = manager.persistenceStore
     try await store.saveDevice(device)
-    let radio = PropagationRadio(state: state)
-    let session = MeshCoreSession(transport: radio, clock: clock)
-    try await session.start()
-    let services = ServiceContainer(session: session, dataStore: store, radioID: device.radioID)
-    appState.connectionManager.setTestState(
-      connectionState: .ready,
-      services: services,
-      session: session,
-      connectedDevice: device,
-      connectionIntent: .wantsConnection()
+    let appState = AppState(
+      modelContainer: container,
+      isPlaceholder: true,
+      defaults: preferences.defaults,
+      injectedConnectionManager: manager
     )
-    let snapshot = try #require(appState.connectionManager.currentConnection)
-    await appState.wireSettingsEventStream(snapshot: snapshot)
-    return RefreshFixture(
-      preferences: preferences,
-      appState: appState,
-      store: store,
-      radio: radio,
-      session: session,
-      services: services,
-      device: device
-    )
+    do {
+      _ = try await manager.connect(to: device.id)
+      await radio.setState(state)
+      let services = try #require(manager.services)
+      let snapshot = try #require(manager.currentConnection)
+      await appState.wireSettingsEventStream(snapshot: snapshot)
+      return RefreshFixture(
+        preferences: preferences,
+        container: container,
+        appState: appState,
+        store: store,
+        radio: radio,
+        services: services,
+        device: device
+      )
+    } catch {
+      await radio.releaseAppStart()
+      _ = await manager.disconnect(reason: .userInitiated)
+      appState.shutdown()
+      container.shutdown()
+      throw error
+    }
   }
 
   func stop() {
-    let session = session
-    let services = services
     let radio = radio
+    let manager = appState.connectionManager
+    let container = container
     appState.shutdown()
     Task {
       await radio.releaseAppStart()
-      await services.tearDown()
-      await session.stop()
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
     }
   }
 }
 
 private func savedDevice(catalogID: String?) throws -> DeviceDTO {
   let peripheralID = UUID()
-  var device = DeviceDTO(from: Device(
+  var device = DeviceDTO.testFixture(
     id: peripheralID,
     radioID: UUID(),
     publicKey: Data(repeating: 0x11, count: ProtocolLimits.publicKeySize),
     nodeName: "Old",
-    blePin: 123_456
-  ))
+    isActive: true,
+    connectionMethods: [
+      .wifi(host: "10.0.0.8", port: 5000, displayName: nil),
+      .bluetooth(peripheralUUID: peripheralID, displayName: nil)
+    ]
+  )
+  device.blePin = 123_456
   device.lastContactSync = 4242
-  device.isActive = true
   device.ocvPreset = OCVPreset.liIon.rawValue
-  device.connectionMethods = [.wifi(host: "10.0.0.8", port: 5000, displayName: nil)]
   device.knownRegions = ["pdx"]
   device.pathHashMode = 2
   device.defaultFloodScopeName = "local"
@@ -708,28 +674,40 @@ private func expectPreservedMetadata(_ device: DeviceDTO, matches original: Devi
   #expect(device.clientRepeat == original.clientRepeat)
 }
 
-private actor PropagationRadio: MeshTransport {
+private actor PropagationRadio: iOSMeshTransport {
   struct State: Sendable {
     var publicKey = Data(repeating: 0x11, count: 32)
     var publicKeyAfterImport = Data(repeating: 0x22, count: 32)
     var nodeName = "Old"
     var latitude: Double = 0
     var longitude: Double = 0
-    var frequencyKHz = Device.Defaults.frequency
-    var bandwidthHz = Device.Defaults.bandwidth
-    var spreadingFactor = Device.Defaults.spreadingFactor
-    var codingRate = Device.Defaults.codingRate
-    var txPower = Device.Defaults.txPower
+    var frequencyKHz: UInt32 = 915_000
+    var bandwidthHz: UInt32 = 250_000
+    var spreadingFactor: UInt8 = 10
+    var codingRate: UInt8 = 5
+    var txPower: Int8 = 20
     var multiAcks: UInt8 = 0
     var advertLocationPolicy: UInt8 = 0
     var telemetryModeBase: UInt8 = 0
     var telemetryModeLocation: UInt8 = 0
     var telemetryModeEnvironment: UInt8 = 0
     var manualAddContacts = false
+    var blePin: UInt32 = 0
+    var clientRepeat = false
+    var pathHashMode: UInt8 = 0
+    var lastContactSync: UInt32 = 0
   }
 
-  private let inner = MockTransport()
   private var state: State
+  private var stream: AsyncStream<Data>
+  private var continuation: AsyncStream<Data>.Continuation
+  private var streamNeedsRenewal = false
+  private var binding: SessionTransportBinding?
+  private var deviceID: UUID?
+  private var generation: UInt64 = 0
+  private var originTime = CFAbsoluteTimeGetCurrent()
+  private var lifecycleHandler: (@Sendable (BLELifecycleEvent) -> Void)?
+  private(set) var isConnected = false
   private var holdNextAppStart = false
   private var holdContinuation: CheckedContinuation<Void, Never>?
   private var failSecondAppStartAfterImport = false
@@ -741,6 +719,21 @@ private actor PropagationRadio: MeshTransport {
 
   init(state: State) {
     self.state = state
+    (stream, continuation) = AsyncStream.makeStream(of: Data.self)
+  }
+
+  var receivedData: AsyncStream<Data> { stream }
+  var lifecycleOrigin: BLELifecycleOrigin? {
+    guard let deviceID, isConnected else { return nil }
+    return BLELifecycleOrigin(deviceID: deviceID, generation: generation, eventTime: originTime)
+  }
+
+  func setState(_ newState: State) {
+    state = newState
+  }
+
+  func setPublicKeyAfterImport(_ publicKey: Data) {
+    state.publicKeyAfterImport = publicKey
   }
 
   func armHoldNextAppStart() {
@@ -765,30 +758,84 @@ private actor PropagationRadio: MeshTransport {
     state
   }
 
+  func setLifecycleHandler(_ handler: @escaping @Sendable (BLELifecycleEvent) -> Void) {
+    lifecycleHandler = handler
+  }
+
+  func makeSessionTransport(deviceID: UUID, binding: SessionTransportBinding) -> SessionBoundTransport {
+    try? binding.performIfActive {
+      if self.binding !== binding { self.binding?.revoke() }
+      self.deviceID = deviceID
+      self.binding = binding
+    }
+    return SessionBoundTransport(transport: self, binding: binding)
+  }
+
   func connect() async throws {
-    try await inner.connect()
+    if streamNeedsRenewal { refreshDataStream() }
+    isConnected = true
+    generation += 1
+    originTime = CFAbsoluteTimeGetCurrent()
+  }
+
+  func connect(sessionBinding: SessionTransportBinding) async throws {
+    try sessionBinding.performIfActive {
+      if binding !== sessionBinding { binding?.revoke(); binding = sessionBinding }
+    }
+    try await connect()
   }
 
   func disconnect() async {
-    await inner.disconnect()
+    isConnected = false
+    continuation.finish()
+    streamNeedsRenewal = true
   }
 
-  var isConnected: Bool {
-    get async { await inner.isConnected }
+  func disconnect(sessionBinding: SessionTransportBinding) async {
+    guard binding === sessionBinding else { return }
+    await disconnect()
   }
 
-  var receivedData: AsyncStream<Data> {
-    get async { await inner.receivedData }
+  func cancelPendingEstablishment(sessionBinding _: SessionTransportBinding) {}
+  func cancelUnsubmittedWrites(sessionBinding _: SessionTransportBinding) {}
+
+  func refreshDataStream() {
+    continuation.finish()
+    (stream, continuation) = AsyncStream.makeStream(of: Data.self)
+    streamNeedsRenewal = false
+  }
+
+  func refreshDataStream(sessionBinding: SessionTransportBinding) {
+    guard binding === sessionBinding, sessionBinding.isActive else { return }
+    refreshDataStream()
+  }
+
+  func receivedData(sessionBinding: SessionTransportBinding) -> AsyncStream<Data> {
+    guard binding === sessionBinding, sessionBinding.isActive else { return AsyncStream { $0.finish() } }
+    return stream
   }
 
   func send(_ data: Data) async throws {
-    try await inner.send(data)
+    try await handleSend(data)
+  }
+
+  func send(_ data: Data, sessionBinding: SessionTransportBinding) async throws {
+    try sessionBinding.checkActive()
+    try await handleSend(data)
+  }
+
+  func sendWithoutResponse(_ data: Data, sessionBinding: SessionTransportBinding) async throws {
+    try sessionBinding.checkActive()
+    try await handleSend(data)
+  }
+
+  private func handleSend(_ data: Data) async throws {
+    guard isConnected else { throw MeshTransportError.notConnected }
     switch data.first.flatMap(CommandCode.init(rawValue:)) {
     case .appStart:
       appStartsSinceImport += 1
-      if failSecondAppStartAfterImport, appStartsSinceImport == 2 {
+      if failSecondAppStartAfterImport, importCount > 0 {
         failSecondAppStartAfterImport = false
-        await inner.simulateError(code: ErrorCode.illegalArgument.rawValue)
         return
       }
       if holdNextAppStart {
@@ -798,13 +845,43 @@ private actor PropagationRadio: MeshTransport {
           holdContinuation = continuation
         }
       }
-      await inner.simulateReceive(selfInfoPacket())
+      continuation.yield(selfInfoPacket())
     case .deviceQuery:
       var payload = Data(count: 81)
-      payload[0] = 10
+      payload[0] = 14
       payload[1] = 50
       payload[2] = 8
-      await inner.simulateReceive(Data([ResponseCode.deviceInfo.rawValue]) + payload)
+      payload.replaceSubrange(3..<7, with: uint32Bytes(state.blePin))
+      payload[79] = state.clientRepeat ? 1 : 0
+      payload[80] = state.pathHashMode
+      continuation.yield(Data([ResponseCode.deviceInfo.rawValue]) + payload)
+    case .getContacts:
+      continuation.yield(Data([ResponseCode.contactStart.rawValue, 0, 0, 0, 0]))
+      continuation.yield(Data([ResponseCode.contactEnd.rawValue]) + Data(uint32Bytes(max(1, state.lastContactSync))))
+    case .exportPrivateKey:
+      continuation.yield(Data([ResponseCode.disabled.rawValue]))
+    case .runCliCommand:
+      let command = String(decoding: data.dropFirst(), as: UTF8.self)
+      let prefix = command.count >= 4 && command.dropFirst(2).hasPrefix("|") ? String(command.prefix(3)) : ""
+      let body = command.dropFirst(prefix.count).hasPrefix("get ") ? "> 0" : "OK"
+      continuation.yield(Data([ResponseCode.cliReply.rawValue]) + Data((prefix + body).utf8))
+    case .getChannel:
+      let index = data.count > 1 ? data[1] : 0
+      continuation.yield(Data([ResponseCode.channelInfo.rawValue, index]) + Data(repeating: 0, count: 48))
+    case .getMessage:
+      continuation.yield(Data([ResponseCode.noMoreMessages.rawValue]))
+    case .getAutoAddConfig:
+      continuation.yield(Data([ResponseCode.autoAddConfig.rawValue, 0]))
+    case .getDefaultFloodScope:
+      continuation.yield(Data([ResponseCode.defaultFloodScope.rawValue]))
+    case .getBattery:
+      continuation.yield(Data([ResponseCode.battery.rawValue, 0x74, 0x0E]))
+    case .getTime:
+      var reply = Data([ResponseCode.currentTime.rawValue])
+      reply.append(contentsOf: uint32Bytes(UInt32(max(0, Date().timeIntervalSince1970))))
+      continuation.yield(reply)
+    case .setTime:
+      continuation.yield(Data([ResponseCode.ok.rawValue]))
     case .setRadio:
       if data.count >= 11 {
         state.frequencyKHz = uint32(data, at: 1)
@@ -812,26 +889,26 @@ private actor PropagationRadio: MeshTransport {
         state.spreadingFactor = data[9]
         state.codingRate = data[10]
       }
-      await inner.simulateOK()
+      continuation.yield(Data([ResponseCode.ok.rawValue]))
     case .setTxPower:
       if data.count > 1 {
         state.txPower = Int8(bitPattern: data[1])
       }
-      await inner.simulateOK()
+      continuation.yield(Data([ResponseCode.ok.rawValue]))
     case .setName:
       state.nodeName = String(data: data.dropFirst(), encoding: .utf8) ?? state.nodeName
-      await inner.simulateOK()
+      continuation.yield(Data([ResponseCode.ok.rawValue]))
     case .importPrivateKey:
       appStartsSinceImport = 0
       importCount += 1
       state.publicKey = state.publicKeyAfterImport
-      await inner.simulateOK()
+      continuation.yield(Data([ResponseCode.ok.rawValue]))
     case .setPathHashMode:
-      await inner.simulateOK()
+      continuation.yield(Data([ResponseCode.ok.rawValue]))
     case .setOtherParams:
       if failNextOtherParams {
         failNextOtherParams = false
-        await inner.simulateError(code: ErrorCode.illegalArgument.rawValue)
+        continuation.yield(Data([ResponseCode.error.rawValue, ErrorCode.illegalArgument.rawValue]))
         return
       }
       if data.count >= 4 {
@@ -846,9 +923,9 @@ private actor PropagationRadio: MeshTransport {
           state.multiAcks = data[4]
         }
       }
-      await inner.simulateOK()
+      continuation.yield(Data([ResponseCode.ok.rawValue]))
     default:
-      await inner.simulateError(code: ErrorCode.unsupportedCommand.rawValue)
+      continuation.yield(Data([ResponseCode.ok.rawValue]))
     }
   }
 
@@ -894,4 +971,37 @@ private func uint32Bytes(_ value: UInt32) -> [UInt8] {
 
 private func int32Bytes(_ value: Int32) -> [UInt8] {
   uint32Bytes(UInt32(bitPattern: value))
+}
+
+private func deleteDeviceRowOutOfBand(host: RustRuntimeHost, deviceID: UUID) throws {
+  let path = host.paths.dbDirectory.appendingPathComponent(RustRuntimeHost.sqliteFilePrefix).path
+  TestSQLiteSentinelRegistry.ensureOpen(for: host, path: path)
+  var db: OpaquePointer?
+  let openCode = sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil)
+  guard openCode == SQLITE_OK, let db else {
+    if let db { sqlite3_close(db) }
+    Issue.record("Failed to open test SQLite database (\(openCode))")
+    throw CancellationError()
+  }
+  defer { sqlite3_close(db) }
+  sqlite3_busy_timeout(db, 5000)
+  guard sqlite3_exec(db, "PRAGMA foreign_keys = ON;", nil, nil, nil) == SQLITE_OK else {
+    Issue.record("Failed to enable SQLite foreign keys")
+    throw CancellationError()
+  }
+  var stmt: OpaquePointer?
+  guard sqlite3_prepare_v2(db, "DELETE FROM radios WHERE device_id = ?1;", -1, &stmt, nil) == SQLITE_OK,
+        let stmt else {
+    Issue.record("Failed to prepare out-of-band delete statement")
+    throw CancellationError()
+  }
+  defer { sqlite3_finalize(stmt) }
+  let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+  let rawID = deviceID.ffiBytes
+  rawID.withUnsafeBytes { raw in
+    let ptr = raw.baseAddress ?? UnsafeRawPointer(bitPattern: 1)
+    sqlite3_bind_blob(stmt, 1, ptr, Int32(rawID.count), sqliteTransient)
+  }
+  #expect(sqlite3_step(stmt) == SQLITE_DONE)
+  #expect(sqlite3_changes(db) == 1)
 }

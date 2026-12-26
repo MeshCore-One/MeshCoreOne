@@ -12,6 +12,7 @@ import one.meshcore.model.MessageStatus
 import one.meshcore.model.TextType
 import one.meshcore.model.Uuid
 import one.meshcore.rust.RustRuntimeHost
+import one.meshcore.rust.toException
 import one.meshcore.rustffi.toFfiBytes
 import uniffi.mc1_codecs.PreparedChannelMessage
 import uniffi.mc1_ffi.FfiException
@@ -57,6 +58,8 @@ internal suspend inline fun callRustSendAction(block: () -> Unit) {
         throw MessageServiceException.NotConnected()
     } catch (_: FfiException.Closed) {
         throw MessageServiceException.NotConnected()
+    } catch (error: FfiException) {
+        throw error.toException()
     }
 }
 

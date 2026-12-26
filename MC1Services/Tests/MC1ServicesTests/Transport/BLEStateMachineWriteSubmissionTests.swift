@@ -1,7 +1,6 @@
 @preconcurrency import CoreBluetooth
 import Foundation
 @testable import MC1Services
-import MeshCore
 import os
 import Testing
 

@@ -254,12 +254,6 @@ final class ContactsViewModel {
     syncProgress = nil
     errorMessage = nil
 
-    // `setSyncingContacts(true)` then `syncContactsForRefresh` so an advert-driven
-    // sync cannot interleave progress events with this refresh.
-    if let advertisementService {
-      await advertisementService.setSyncingContacts(true)
-    }
-
     // Subscribed synchronously before the sync starts so no progress event
     // is missed; scoped to this sync and cancelled when it completes.
     let events = contactService.events()
@@ -284,12 +278,6 @@ final class ContactsViewModel {
       // Pull-to-refresh interrupted (tab switch, view teardown); not a failure to report.
     } catch {
       errorMessage = error.userFacingMessage
-    }
-
-    // Awaited rather than deferred to an unstructured Task so this sync's reset cannot
-    // land after a later sync's setSyncingContacts(true) and clear the flag mid-sync.
-    if let advertisementService {
-      await advertisementService.setSyncingContacts(false)
     }
 
     isSyncing = false

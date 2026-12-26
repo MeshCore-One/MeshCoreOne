@@ -97,7 +97,9 @@ extension ConnectionManager {
     guard canReconcileBLEHealth(deviceID: deviceID, requestID: observedRequest) else { return }
     if connected, connectedID == deviceID {
       if let link = installedLink {
-        _ = await reconcileConnectedListeners(for: link)
+        if !link.services.isEventMonitoringActive {
+          await link.services.startEventMonitoring(radioID: link.device.radioID)
+        }
         return
       }
       let origin = await transport.lifecycleOrigin
@@ -111,6 +113,7 @@ extension ConnectionManager {
           continuing: desiredRequest
         )
         desiredRequest = request
+        deferredBLERecovery = nil
       }
       await enterBLERecovery(request, origin: origin)
       guard let cycle = reconnectionCoordinator.currentCycle, owns(request) else { return }
@@ -138,7 +141,7 @@ extension ConnectionManager {
       } else if connectionIntent.wantsConnection {
         startReconnectionWatchdog()
       }
-    } catch { logger.warning("BLE health recovery failed: \(error.localizedDescription)") }
+    } catch { logger.warning("BLE health recovery failed: \(RustErrorBridge.describeError(error))") }
   }
 
   private var shouldDeferBLEHealthReconciliation: Bool {
@@ -224,7 +227,7 @@ extension ConnectionManager {
       }
       logger.warning("Opportunistic reconnect (\(reason)) failed: \(failure.localizedDescription)")
     } catch {
-      logger.warning("Opportunistic reconnect (\(reason)) failed: \(error.localizedDescription)")
+      logger.warning("Opportunistic reconnect (\(reason)) failed: \(RustErrorBridge.describeError(error))")
     }
   }
 

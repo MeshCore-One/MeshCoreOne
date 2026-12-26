@@ -239,10 +239,12 @@ const MSG: u8 = DirtyScopes::MESSAGES.bits();
 const CONTACT: u8 = DirtyScopes::CONTACTS.bits();
 const DEV: u8 = DirtyScopes::DEVICES.bits();
 const SET: u8 = DirtyScopes::SETTINGS.bits();
+const DEVICE_LOCK_BACKUP_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(uniffi::Object)]
 pub struct FfiCancelToken {
     flag: Arc<AtomicBool>,
+    on_cancel: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[uniffi::export]
@@ -251,10 +253,18 @@ impl FfiCancelToken {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             flag: Arc::new(AtomicBool::new(false)),
+            on_cancel: Mutex::new(None),
         })
     }
     pub fn cancel(&self) {
-        self.flag.store(true, Ordering::Release);
+        let cb = {
+            let mut g = lock_unpoisoned(&self.on_cancel);
+            self.flag.store(true, Ordering::Release);
+            g.take()
+        };
+        if let Some(f) = cb {
+            f();
+        }
     }
     pub fn is_cancelled(&self) -> bool {
         self.flag.load(Ordering::Acquire)
@@ -264,6 +274,20 @@ impl FfiCancelToken {
 impl FfiCancelToken {
     pub(crate) fn flag(&self) -> &Arc<AtomicBool> {
         &self.flag
+    }
+    pub(crate) fn register_on_cancel(&self, cb: impl FnOnce() + Send + 'static) {
+        let immediate = {
+            let mut g = lock_unpoisoned(&self.on_cancel);
+            if self.flag.load(Ordering::Acquire) {
+                Some(Box::new(cb) as Box<dyn FnOnce() + Send>)
+            } else {
+                *g = Some(Box::new(cb));
+                None
+            }
+        };
+        if let Some(f) = immediate {
+            f();
+        }
     }
 }
 
@@ -275,6 +299,7 @@ type WorkerCall = Box<dyn FnOnce(Result<(&SqliteStore, &mut WorkerState), FfiErr
 struct WorkerFlags(u8);
 
 impl WorkerFlags {
+    #[cfg(test)]
     const NONE: Self = Self(0);
     const PRIORITY: Self = Self(1 << 0);
     const REJECT_BACKUP: Self = Self(1 << 1);
@@ -318,6 +343,7 @@ struct RuntimeState {
     backup_committing: bool,
     active_store_writes: usize,
     device_locked: bool,
+    pending_device_lock: Option<(u64, EngineClock)>,
     pending_ops: BTreeMap<u64, PendingOp>,
     last_clock: EngineClock,
     next_backup_cancel_id: u64,
@@ -335,6 +361,7 @@ impl Default for RuntimeState {
             backup_committing: false,
             active_store_writes: 0,
             device_locked: false,
+            pending_device_lock: None,
             pending_ops: BTreeMap::new(),
             last_clock: make_clock(1, 0),
             next_backup_cancel_id: 0,
@@ -390,8 +417,10 @@ impl RuntimeControl {
         let (closed_calls, closed_ops): (Vec<WorkerCall>, Vec<CompletedOp>) = {
             let mut g = lock_unpoisoned(&self.state);
             g.closed = true;
+            signal_backup_commit_cancels_locked(&mut g);
             g.backup_starting = false;
             g.backup_committing = false;
+            g.pending_device_lock = None;
             g.deferred_cancels.clear();
             let mut calls = Vec::new();
             while let Some(cmd) = g.pop_next() {
@@ -414,25 +443,28 @@ impl RuntimeControl {
     }
 
     fn cancel_pending_op(&self, op_id: u64) {
-        let mut g = lock_unpoisoned(&self.state);
-        g.pending_ops.remove(&op_id);
-        if let Some(pos) = g
-            .normal
-            .iter()
-            .position(|c| matches!(c, EngineCommand::StartOp { op_id: id, .. } if *id == op_id))
-        {
-            g.normal.remove(pos);
-            return;
-        }
-        if !g.closed {
-            let clock = g.last_clock;
-            if g.backup_committing {
-                g.deferred_cancels.push_back((op_id, clock));
-            } else {
-                g.normal
-                    .push_back(EngineCommand::CancelPendingOp { op_id, clock });
-                self.worker_cv.notify_one();
-            }
+        let removed =
+            {
+                let mut g = lock_unpoisoned(&self.state);
+                let removed = g.pending_ops.remove(&op_id);
+                if let Some(pos) = g.normal.iter().position(
+                    |c| matches!(c, EngineCommand::StartOp { op_id: id, .. } if *id == op_id),
+                ) {
+                    g.normal.remove(pos);
+                } else if !g.closed {
+                    let clock = g.last_clock;
+                    if g.backup_committing {
+                        g.deferred_cancels.push_back((op_id, clock));
+                    } else {
+                        g.normal
+                            .push_back(EngineCommand::CancelPendingOp { op_id, clock });
+                        self.worker_cv.notify_one();
+                    }
+                }
+                removed
+            };
+        if let Some(p) = removed {
+            (p.complete)(Err(FfiError::Cancelled));
         }
     }
 }
@@ -473,7 +505,7 @@ impl Drop for StoreWriteGuard<'_> {
 
 #[derive(uniffi::Object)]
 pub struct Mc1Runtime {
-    pub(crate) store: Arc<SqliteStore>,
+    pub(crate) store: RwLock<Option<Arc<SqliteStore>>>,
     pub(crate) paths: StoragePaths,
     next_op_id: AtomicU64,
     connected_sessions: Arc<RwLock<BTreeSet<UuidBytes>>>,
@@ -754,6 +786,15 @@ impl Mc1Runtime {
         };
         f()
     }
+    pub(crate) fn with_store<T>(
+        &self,
+        f: impl FnOnce(&SqliteStore) -> Result<T, FfiError>,
+    ) -> Result<T, FfiError> {
+        self.ensure_open()?;
+        let guard = self.store.read().unwrap_or_else(|e| e.into_inner());
+        let store = guard.as_ref().ok_or(FfiError::Closed)?;
+        f(store)
+    }
     fn store_write<T>(
         &self,
         dirty_bits: u8,
@@ -761,7 +802,7 @@ impl Mc1Runtime {
         f: impl FnOnce(&SqliteStore) -> Result<T, FfiError>,
     ) -> Result<T, FfiError> {
         self.with_backup_gate(|| {
-            let out = f(&self.store)?;
+            let out = self.with_store(f)?;
             if changed(&out) {
                 self.dispatcher
                     .push_dirty_scopes(DirtyScopes::from_bits(dirty_bits));
@@ -812,7 +853,130 @@ impl Mc1Runtime {
             return Err(FfiError::Cancelled);
         }
         let _guard = self.control.register_backup_commit_cancel(cancel.flag());
+        self.ensure_open()?;
         f()
+    }
+
+    fn enqueue_device_lock(
+        &self,
+        g: &mut RuntimeState,
+        clock: EngineClock,
+        tx: mpsc::SyncSender<Result<(), FfiError>>,
+    ) {
+        g.priority.push_back(EngineCommand::Call {
+            flags: WorkerFlags::PRIORITY,
+            run: Box::new(move |r| {
+                let _ = tx.send(r.and_then(|(_, w)| {
+                    lock_unpoisoned(&w.control.state).device_locked = true;
+                    w.run_device_locked(clock)
+                }));
+            }),
+        });
+        self.control.worker_cv.notify_one();
+    }
+
+    pub(crate) fn handle_device_locked_with_wait(
+        &self,
+        monotonic_ms: u64,
+        unix_secs: u32,
+        backup_wait: Duration,
+    ) -> Result<(), FfiError> {
+        let clock = make_clock(monotonic_ms, unix_secs);
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (my_epoch, enqueued, rejected_calls, rejected_ops, closed) = {
+            let mut g = lock_unpoisoned(&self.control.state);
+            g.last_clock = clock;
+            g.device_locked = true;
+            let my_epoch = self.control.lock_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+            signal_backup_commit_cancels_locked(&mut g);
+            if g.closed {
+                (my_epoch, false, Vec::new(), Vec::new(), true)
+            } else {
+                let (mut kept, mut rej_calls, mut rej_ops) = (
+                    VecDeque::with_capacity(g.normal.len()),
+                    Vec::new(),
+                    Vec::new(),
+                );
+                while let Some(cmd) = g.normal.pop_front() {
+                    match cmd {
+                        EngineCommand::Call { flags, run }
+                            if flags.contains(WorkerFlags::LOCK_GATED) =>
+                        {
+                            rej_calls.push(run);
+                        }
+                        EngineCommand::StartOp { op_id, input, .. }
+                            if is_lock_gated_input(&input) =>
+                        {
+                            if let Some(p) = g.pending_ops.remove(&op_id) {
+                                rej_ops.push((p, Err(FfiError::DeviceLocked)));
+                            }
+                        }
+                        other => kept.push_back(other),
+                    }
+                }
+                g.normal = kept;
+                let enqueued = if !g.backup_committing && !g.backup_starting {
+                    self.enqueue_device_lock(&mut g, clock, tx.clone());
+                    true
+                } else {
+                    false
+                };
+                (my_epoch, enqueued, rej_calls, rej_ops, false)
+            }
+        };
+        if let Some(s) = self
+            .store
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            let _ = s.signal_cancel_tokens();
+        }
+        self.dispatcher.scrub_secret_completions_on_lock();
+        for run in rejected_calls {
+            run(Err(FfiError::DeviceLocked));
+        }
+        deliver_completed(rejected_ops);
+        if closed {
+            return Err(FfiError::Closed);
+        }
+        if enqueued {
+            return rx.recv().map_err(|_| FfiError::Closed)?;
+        }
+        let deadline = Instant::now() + backup_wait;
+        {
+            let mut g = lock_unpoisoned(&self.control.state);
+            while (g.backup_committing || g.backup_starting) && !g.closed {
+                signal_backup_commit_cancels_locked(&mut g);
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                let (ng, res) = self
+                    .control
+                    .backup_cv
+                    .wait_timeout(g, rem)
+                    .unwrap_or_else(|p| p.into_inner());
+                g = ng;
+                if res.timed_out() {
+                    break;
+                }
+            }
+            if g.closed {
+                return Err(FfiError::Closed);
+            }
+            if g.backup_committing || g.backup_starting {
+                if g.device_locked && self.control.lock_epoch.load(Ordering::Acquire) == my_epoch {
+                    g.pending_device_lock = Some((my_epoch, clock));
+                }
+                return Ok(());
+            }
+            if !g.device_locked || self.control.lock_epoch.load(Ordering::Acquire) != my_epoch {
+                return Ok(());
+            }
+            self.enqueue_device_lock(&mut g, clock, tx);
+        }
+        rx.recv().map_err(|_| FfiError::Closed)?
     }
     pub(crate) fn alloc_op_id(&self) -> RemoteOpId {
         RemoteOpId(self.next_op_id.fetch_add(1, Ordering::Relaxed))
@@ -870,6 +1034,16 @@ impl Mc1Runtime {
             } else {
                 Ok(())
             };
+            let pending_lock = {
+                let mut g = lock_unpoisoned(&state.control.state);
+                let cur_epoch = state.control.lock_epoch.load(Ordering::Acquire);
+                g.pending_device_lock
+                    .take()
+                    .filter(|(ep, _)| g.device_locked && cur_epoch == *ep)
+            };
+            if let Some((_, lock_clock)) = pending_lock {
+                let _ = state.run_device_locked(lock_clock);
+            }
             {
                 let mut g = lock_unpoisoned(&state.control.state);
                 g.backup_committing = false;
@@ -898,11 +1072,13 @@ impl Mc1Runtime {
         }
         self.call_worker(flags, Some(clock), move |_, s| s.run_step(input, clock))
     }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start_op<T: Send + 'static>(
         &self,
         op_id: RemoteOpId,
         input: EngineInput,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
         on_flood_retry: Option<Arc<dyn FfiFloodRetryObserver>>,
         on_config_progress: Option<Arc<dyn FfiConfigImportProgressObserver>>,
         extract: impl FnOnce(OpCompletion) -> Result<T, FfiError> + Send + 'static,
@@ -922,6 +1098,8 @@ impl Mc1Runtime {
                 OpSlot::resolve(&slot, Err(FfiError::Closed));
             } else if lock_gated && g.device_locked {
                 OpSlot::resolve(&slot, Err(FfiError::DeviceLocked));
+            } else if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+                OpSlot::resolve(&slot, Err(FfiError::Cancelled));
             } else {
                 let slot_c = Arc::clone(&slot);
                 g.pending_ops.insert(
@@ -942,6 +1120,15 @@ impl Mc1Runtime {
                 cancel_on_drop = true;
             }
         }
+        if cancel_on_drop && let Some(token) = cancel {
+            let weak_ctrl = Arc::downgrade(&self.control);
+            let id = op_id.0;
+            token.register_on_cancel(move || {
+                if let Some(ctrl) = weak_ctrl.upgrade() {
+                    ctrl.cancel_pending_op(id);
+                }
+            });
+        }
         OpFuture {
             op_id: op_id.0,
             slot,
@@ -955,13 +1142,20 @@ impl Mc1Runtime {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-    pub(crate) fn with_store(
+    pub(crate) fn from_store(
         store: Arc<SqliteStore>,
         paths: StoragePaths,
         observer: Arc<dyn Mc1EventObserver>,
         secret_store: Arc<dyn FfiSecretStore>,
+        initial_device_locked: bool,
     ) -> Arc<Self> {
-        let control = Arc::new(RuntimeControl::default());
+        let control = Arc::new(RuntimeControl {
+            state: Mutex::new(RuntimeState {
+                device_locked: initial_device_locked,
+                ..RuntimeState::default()
+            }),
+            ..RuntimeControl::default()
+        });
         let engine = AppEngine::with_secret_store(
             Arc::clone(&store),
             Arc::new(FfiSecretStoreAdapter {
@@ -985,7 +1179,7 @@ impl Mc1Runtime {
         let wstore = Arc::clone(&store);
         let handle = thread::spawn(move || run_engine_worker(wstore, ws));
         Arc::new(Self {
-            store,
+            store: RwLock::new(Some(store)),
             paths,
             next_op_id: AtomicU64::new(1),
             connected_sessions,
@@ -1003,21 +1197,28 @@ pub fn open_runtime_with_store(
     observer: Arc<dyn Mc1EventObserver>,
     secret_store: Arc<dyn FfiSecretStore>,
 ) -> Arc<Mc1Runtime> {
-    Mc1Runtime::with_store(store, paths, observer, secret_store)
+    Mc1Runtime::from_store(store, paths, observer, secret_store, false)
 }
 
 #[uniffi::export]
 impl Mc1Runtime {
-    #[uniffi::constructor]
+    #[uniffi::constructor(default(initial_device_locked = false))]
     pub fn open(
         db_dir: String,
         staging_dir: String,
         observer: Arc<dyn Mc1EventObserver>,
         secret_store: Arc<dyn FfiSecretStore>,
+        initial_device_locked: bool,
     ) -> Result<Arc<Self>, FfiError> {
         let paths = StoragePaths::new(db_dir, staging_dir);
         let store = Arc::new(SqliteStore::open(paths.clone())?);
-        Ok(Self::with_store(store, paths, observer, secret_store))
+        Ok(Self::from_store(
+            store,
+            paths,
+            observer,
+            secret_store,
+            initial_device_locked,
+        ))
     }
     pub fn transport_connected(
         &self,
@@ -1052,7 +1253,7 @@ impl Mc1Runtime {
         unix_secs: u32,
     ) -> Result<(), FfiError> {
         let remaining = self.with_backup_gate(|| {
-            match try_execute_pure_store_mutation(&self.store, mutation)? {
+            match self.with_store(|s| try_execute_pure_store_mutation(s, mutation))? {
                 Ok(dirty) => {
                     self.dispatcher.push_dirty_scopes(dirty);
                     Ok(None)
@@ -1083,8 +1284,13 @@ impl Mc1Runtime {
     }
     pub fn cancel_background_work(&self) -> Result<(), FfiError> {
         self.control.signal_backup_commit_cancels();
-        self.store.signal_cancel_tokens()?;
-        Ok(())
+        let guard = match self.store.try_read() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+            Err(std::sync::TryLockError::Poisoned(err)) => err.into_inner(),
+        };
+        let store = guard.as_ref().ok_or(FfiError::Closed)?;
+        Ok(store.signal_cancel_tokens()?)
     }
     pub fn prepare_for_background(
         &self,
@@ -1181,77 +1387,16 @@ impl Mc1Runtime {
         }
     }
     pub fn handle_device_locked(&self, monotonic_ms: u64, unix_secs: u32) -> Result<(), FfiError> {
-        let clock = make_clock(monotonic_ms, unix_secs);
-        let (rejected_calls, rejected_ops, closed) = {
-            let mut g = lock_unpoisoned(&self.control.state);
-            g.last_clock = clock;
-            g.device_locked = true;
-            self.control.lock_epoch.fetch_add(1, Ordering::AcqRel);
-            signal_backup_commit_cancels_locked(&mut g);
-            if g.closed {
-                (Vec::new(), Vec::new(), true)
-            } else {
-                let (mut kept, mut rej_calls, mut rej_ops) = (
-                    VecDeque::with_capacity(g.normal.len()),
-                    Vec::new(),
-                    Vec::new(),
-                );
-                while let Some(cmd) = g.normal.pop_front() {
-                    match cmd {
-                        EngineCommand::Call { flags, run }
-                            if flags.contains(WorkerFlags::LOCK_GATED) =>
-                        {
-                            rej_calls.push(run);
-                        }
-                        EngineCommand::StartOp { op_id, input, .. }
-                            if is_lock_gated_input(&input) =>
-                        {
-                            if let Some(p) = g.pending_ops.remove(&op_id) {
-                                rej_ops.push((p, Err(FfiError::DeviceLocked)));
-                            }
-                        }
-                        other => kept.push_back(other),
-                    }
-                }
-                g.normal = kept;
-                (rej_calls, rej_ops, false)
-            }
-        };
-        let _ = self.store.signal_cancel_tokens();
-        self.dispatcher.scrub_secret_completions_on_lock();
-        for run in rejected_calls {
-            run(Err(FfiError::DeviceLocked));
-        }
-        deliver_completed(rejected_ops);
-        if closed {
-            return Err(FfiError::Closed);
-        }
-        let (tx, rx) = mpsc::sync_channel(1);
-        {
-            let mut g = lock_unpoisoned(&self.control.state);
-            while (g.backup_committing || g.backup_starting) && !g.closed {
-                signal_backup_commit_cancels_locked(&mut g);
-                g = self
-                    .control
-                    .backup_cv
-                    .wait(g)
-                    .unwrap_or_else(|p| p.into_inner());
-            }
-            if g.closed {
-                return Err(FfiError::Closed);
-            }
-            g.priority.push_front(EngineCommand::Call {
-                flags: WorkerFlags::NONE,
-                run: Box::new(move |r| {
-                    let _ = tx.send(r.and_then(|(_, w)| w.run_device_locked(clock)));
-                }),
-            });
-            self.control.worker_cv.notify_one();
-        }
-        rx.recv().map_err(|_| FfiError::Closed)?
+        self.handle_device_locked_with_wait(monotonic_ms, unix_secs, DEVICE_LOCK_BACKUP_WAIT)
     }
     pub fn notify_protected_data_available(&self) {
-        lock_unpoisoned(&self.control.state).device_locked = false;
+        let _ = self.call_worker(WorkerFlags::PRIORITY, None, |_, state| {
+            let mut g = lock_unpoisoned(&state.control.state);
+            g.device_locked = false;
+            g.pending_device_lock = None;
+            state.control.lock_epoch.fetch_add(1, Ordering::AcqRel);
+            Ok(())
+        });
     }
     pub fn mark_mentions_seen(
         &self,
@@ -1313,15 +1458,27 @@ impl Mc1Runtime {
         })
     }
     pub fn shutdown(&self) {
-        self.control.signal_backup_commit_cancels();
-        let _ = self.store.signal_cancel_tokens();
         self.control.close_and_drain();
-        if let Some(t) = lock_unpoisoned(&self.worker).take()
-            && t.thread().id() != thread::current().id()
+        if let Some(s) = self
+            .store
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
         {
-            let _ = t.join();
+            let _ = s.signal_cancel_tokens();
+        }
+        {
+            let mut worker = lock_unpoisoned(&self.worker);
+            if worker
+                .as_ref()
+                .is_some_and(|t| t.thread().id() != thread::current().id())
+                && let Some(t) = worker.take()
+            {
+                let _ = t.join();
+            }
         }
         self.dispatcher.shutdown();
+        drop(self.store.write().unwrap_or_else(|e| e.into_inner()).take());
     }
 }
 
@@ -1394,7 +1551,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let db = tmp.path().join("db").to_string_lossy().into_owned();
         let st = tmp.path().join("staging").to_string_lossy().into_owned();
-        let rt = Mc1Runtime::open(db, st, Arc::new(NoopObserver), StubSecretStore::ok())
+        let rt = Mc1Runtime::open(db, st, Arc::new(NoopObserver), StubSecretStore::ok(), false)
             .expect("open runtime");
         (tmp, rt)
     }
@@ -1507,6 +1664,7 @@ mod tests {
                 op: mc1_app::SimpleRadioOp::GetBattery,
             },
             make_clock(25, 1_700_000_000),
+            None,
             None,
             None,
             |_| Ok(()),
@@ -1745,81 +1903,80 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let db = tmp.path().join("db").to_string_lossy().into_owned();
         let st = tmp.path().join("staging").to_string_lossy().into_owned();
-        let rt = Mc1Runtime::open(db, st, Arc::clone(&obs) as _, StubSecretStore::ok())
+        let rt = Mc1Runtime::open(db, st, Arc::clone(&obs) as _, StubSecretStore::ok(), false)
             .expect("open runtime");
         let radio_id = [0x11; 16];
-        rt.store
-            .save_device(&DeviceDto {
-                id: [0x10; 16],
-                radio_id,
-                public_key: vec![0xAA; 32],
-                node_name: "BatchRadio".into(),
-                firmware_version: 10,
-                firmware_version_string: "1.11.0".into(),
-                manufacturer_name: "MC".into(),
-                build_date: "2026-01-01".into(),
-                max_contacts: 100,
-                max_channels: 8,
-                frequency: 915_000,
-                bandwidth: 250_000,
-                spreading_factor: 10,
-                coding_rate: 5,
-                tx_power: 20,
-                max_tx_power: 22,
-                latitude: 0.0,
-                longitude: 0.0,
-                ble_pin: 123_456,
-                client_repeat: false,
-                path_hash_mode: 0,
-                default_flood_scope_name: None,
-                pre_repeat_frequency: None,
-                pre_repeat_bandwidth: None,
-                pre_repeat_spreading_factor: None,
-                pre_repeat_coding_rate: None,
-                manual_add_contacts: false,
-                auto_add_config: 0,
-                auto_add_max_hops: 0,
-                multi_acks: 0,
-                telemetry_mode_base: 0,
-                telemetry_mode_loc: 0,
-                telemetry_mode_env: 0,
-                advert_location_policy: 0,
-                last_connected: 1_700_000_000.0,
-                last_contact_sync: 0,
-                is_active: true,
-                ocv_preset: None,
-                applied_radio_preset_id: None,
-                custom_ocv_array_string: None,
-                connection_methods: vec![],
-                known_regions: vec![],
-            })
-            .expect("save device");
         let contact_id = rt
-            .store
-            .save_contact_from_frame(
-                radio_id,
-                &meshcore::MeshContact {
-                    public_key: [0xBB; 32],
-                    contact_type: meshcore::ContactType::Repeater,
-                    flags: meshcore::ContactFlags(0),
-                    out_path: meshcore::MeshPath::flood(),
-                    advertised_name: "Hilltop".into(),
-                    last_advertisement_secs: 0,
-                    latitude_e6: 0,
-                    longitude_e6: 0,
-                    last_modified_secs: 0,
-                },
-            )
-            .expect("save contact")
-            .0;
-        rt.store
-            .save_watchlist_failure(
-                radio_id,
-                contact_id,
-                mc1_store::store::WatchlistFailureKind::NoReply,
-                1_700_000_000,
-            )
-            .expect("save watchlist failure");
+            .with_store(|s| {
+                s.save_device(&DeviceDto {
+                    id: [0x10; 16],
+                    radio_id,
+                    public_key: vec![0xAA; 32],
+                    node_name: "BatchRadio".into(),
+                    firmware_version: 10,
+                    firmware_version_string: "1.11.0".into(),
+                    manufacturer_name: "MC".into(),
+                    build_date: "2026-01-01".into(),
+                    max_contacts: 100,
+                    max_channels: 8,
+                    frequency: 915_000,
+                    bandwidth: 250_000,
+                    spreading_factor: 10,
+                    coding_rate: 5,
+                    tx_power: 20,
+                    max_tx_power: 22,
+                    latitude: 0.0,
+                    longitude: 0.0,
+                    ble_pin: 123_456,
+                    client_repeat: false,
+                    path_hash_mode: 0,
+                    default_flood_scope_name: None,
+                    pre_repeat_frequency: None,
+                    pre_repeat_bandwidth: None,
+                    pre_repeat_spreading_factor: None,
+                    pre_repeat_coding_rate: None,
+                    manual_add_contacts: false,
+                    auto_add_config: 0,
+                    auto_add_max_hops: 0,
+                    multi_acks: 0,
+                    telemetry_mode_base: 0,
+                    telemetry_mode_loc: 0,
+                    telemetry_mode_env: 0,
+                    advert_location_policy: 0,
+                    last_connected: 1_700_000_000.0,
+                    last_contact_sync: 0,
+                    is_active: true,
+                    ocv_preset: None,
+                    applied_radio_preset_id: None,
+                    custom_ocv_array_string: None,
+                    connection_methods: vec![],
+                    known_regions: vec![],
+                })?;
+                let cid = s
+                    .save_contact_from_frame(
+                        radio_id,
+                        &meshcore::MeshContact {
+                            public_key: [0xBB; 32],
+                            contact_type: meshcore::ContactType::Repeater,
+                            flags: meshcore::ContactFlags(0),
+                            out_path: meshcore::MeshPath::flood(),
+                            advertised_name: "Hilltop".into(),
+                            last_advertisement_secs: 0,
+                            latitude_e6: 0,
+                            longitude_e6: 0,
+                            last_modified_secs: 0,
+                        },
+                    )?
+                    .0;
+                s.save_watchlist_failure(
+                    radio_id,
+                    cid,
+                    mc1_store::store::WatchlistFailureKind::NoReply,
+                    1_700_000_000,
+                )?;
+                Ok(cid)
+            })
+            .expect("seed store");
 
         rt.apply_mutation(
             FfiStoreMutation::RemoveContactFromWatchlist {
@@ -1931,7 +2088,8 @@ mod tests {
         let (_tmp, rt) = open_test_runtime();
 
         let store_cancel = Arc::new(AtomicBool::new(false));
-        let _store_guard = rt.store.register_cancel_token(&store_cancel).unwrap();
+        let store_arc = rt.store.read().unwrap().as_ref().cloned().unwrap();
+        let _store_guard = store_arc.register_cancel_token(&store_cancel).unwrap();
 
         let entered = Arc::new(std::sync::Barrier::new(2));
         let release = Arc::new((Mutex::new(false), Condvar::new()));
@@ -1973,6 +2131,211 @@ mod tests {
             0
         );
         assert!(store_cancel.load(Ordering::Acquire));
+        drop(_store_guard);
+        drop(store_arc);
         rt.shutdown();
+    }
+
+    #[test]
+    fn pending_device_lock_bounds_backup_wait_and_respects_unlock_epoch() {
+        use crate::events::FfiDeadlineUpdate;
+
+        struct DeadlineObserver {
+            updates: Mutex<Vec<FfiDeadlineUpdate>>,
+            cv: Condvar,
+        }
+        impl Mc1EventObserver for DeadlineObserver {
+            fn on_events(&self, batch: crate::observer::FfiEventBatch) {
+                if batch.deadline_update != FfiDeadlineUpdate::Unchanged {
+                    lock_unpoisoned(&self.updates).push(batch.deadline_update);
+                    self.cv.notify_all();
+                }
+            }
+        }
+
+        let obs = Arc::new(DeadlineObserver {
+            updates: Mutex::new(Vec::new()),
+            cv: Condvar::new(),
+        });
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = tmp.path().join("db").to_string_lossy().into_owned();
+        let st = tmp.path().join("staging").to_string_lossy().into_owned();
+        let rt = Mc1Runtime::open(
+            db,
+            st,
+            Arc::clone(&obs) as Arc<dyn Mc1EventObserver>,
+            StubSecretStore::ok(),
+            false,
+        )
+        .expect("open runtime");
+
+        rt.begin_backup_commit().unwrap();
+
+        rt.handle_device_locked_with_wait(200, 1_700_000_020, Duration::from_millis(20))
+            .unwrap();
+        assert!(
+            lock_unpoisoned(&rt.control.state)
+                .pending_device_lock
+                .is_some()
+        );
+        assert!(
+            !lock_unpoisoned(&obs.updates).contains(&FfiDeadlineUpdate::Cleared),
+            "deferred device lock must not emit Cleared before backup commit drains"
+        );
+
+        rt.finish_backup_commit(false, 1_700_000_025).unwrap();
+        {
+            let g = lock_unpoisoned(&rt.control.state);
+            assert!(g.pending_device_lock.is_none());
+            assert!(g.device_locked);
+        }
+        {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut updates = lock_unpoisoned(&obs.updates);
+            while !updates.contains(&FfiDeadlineUpdate::Cleared) {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                assert!(
+                    !rem.is_zero(),
+                    "timed out waiting for deferred FfiDeadlineUpdate::Cleared"
+                );
+                let (ng, _) = obs
+                    .cv
+                    .wait_timeout(updates, rem)
+                    .unwrap_or_else(|e| e.into_inner());
+                updates = ng;
+            }
+            assert_eq!(
+                updates
+                    .iter()
+                    .filter(|u| **u == FfiDeadlineUpdate::Cleared)
+                    .count(),
+                1
+            );
+        }
+
+        rt.notify_protected_data_available();
+        assert!(!lock_unpoisoned(&rt.control.state).device_locked);
+
+        rt.begin_backup_commit().unwrap();
+        {
+            let mut g = lock_unpoisoned(&rt.control.state);
+            let stale_ep = rt.control.lock_epoch.fetch_add(1, Ordering::AcqRel);
+            g.device_locked = true;
+            g.pending_device_lock = Some((stale_ep, make_clock(300, 1_700_000_030)));
+        }
+        rt.finish_backup_commit(false, 1_700_000_035).unwrap();
+        assert!(
+            lock_unpoisoned(&rt.control.state)
+                .pending_device_lock
+                .is_none()
+        );
+
+        rt.notify_protected_data_available();
+        rt.begin_backup_commit().unwrap();
+        {
+            let mut g = lock_unpoisoned(&rt.control.state);
+            let ep = rt.control.lock_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+            g.device_locked = true;
+            g.pending_device_lock = Some((ep, make_clock(310, 1_700_000_036)));
+        }
+        rt.notify_protected_data_available();
+        rt.finish_backup_commit(false, 1_700_000_037).unwrap();
+        {
+            let g = lock_unpoisoned(&rt.control.state);
+            assert!(!g.device_locked);
+            assert!(g.pending_device_lock.is_none());
+        }
+
+        let pre = FfiCancelToken::new();
+        pre.cancel();
+        let fired = Arc::new(AtomicBool::new(false));
+        let f2 = Arc::clone(&fired);
+        pre.register_on_cancel(move || f2.store(true, Ordering::Release));
+        assert!(fired.load(Ordering::Acquire));
+
+        let backup_cancel = FfiCancelToken::new();
+        let _backup_guard = rt
+            .control
+            .register_backup_commit_cancel(backup_cancel.flag());
+        {
+            let _write_lock = rt.store.write().unwrap_or_else(|e| e.into_inner());
+            rt.cancel_background_work()
+                .expect("cancel_background_work must not block on store write lock");
+            assert!(backup_cancel.is_cancelled());
+        }
+
+        rt.shutdown();
+        assert_eq!(
+            lock_unpoisoned(&obs.updates)
+                .iter()
+                .filter(|u| **u == FfiDeadlineUpdate::Cleared)
+                .count(),
+            1,
+            "stale lock_epoch and unlocked pending_device_lock must not emit extra Cleared updates"
+        );
+        assert!(matches!(rt.cancel_background_work(), Err(FfiError::Closed)));
+    }
+
+    #[test]
+    fn shutdown_dekker_linearizability_closes_before_store_cancel_recheck() {
+        let (_tmp, rt) = open_test_runtime();
+
+        let pre_cancel = FfiCancelToken::new();
+        let _pre_guard = rt.control.register_backup_commit_cancel(pre_cancel.flag());
+        assert!(!pre_cancel.is_cancelled());
+
+        let entered_reader = Arc::new(std::sync::Barrier::new(2));
+        let entered_reader_bg = Arc::clone(&entered_reader);
+        let rt_shutdown = Arc::clone(&rt);
+
+        let reader_guard = rt.store.read().unwrap_or_else(|e| e.into_inner());
+        let shutdown_thread = thread::spawn(move || {
+            entered_reader_bg.wait();
+            rt_shutdown.shutdown();
+        });
+        entered_reader.wait();
+
+        while !lock_unpoisoned(&rt.control.state).closed {
+            thread::yield_now();
+        }
+        assert!(
+            pre_cancel.is_cancelled(),
+            "positive witness: close_and_drain signals registered backup commit cancel under closed lock"
+        );
+
+        let late_cancel = FfiCancelToken::new();
+        let store = reader_guard.as_ref().expect("store still held by reader");
+        let late_guard = store.register_cancel_token(late_cancel.flag()).unwrap();
+        assert!(
+            matches!(rt.ensure_open(), Err(FfiError::Closed)),
+            "post-registration ensure_open must observe closed even when store read lock was acquired pre-shutdown"
+        );
+        drop(late_guard);
+        drop(reader_guard);
+        shutdown_thread.join().unwrap();
+
+        let post_cancel = FfiCancelToken::new();
+        let body_ran = Arc::new(AtomicBool::new(false));
+        let body_ran_ref = Arc::clone(&body_ran);
+        let res = rt.with_backup_commit_cancel(&post_cancel, move || {
+            body_ran_ref.store(true, Ordering::Release);
+            Ok(())
+        });
+        assert!(matches!(res, Err(FfiError::Closed)));
+        assert!(!body_ran.load(Ordering::Acquire));
+
+        let search_res = rt.search_global_messages(
+            [1u8; 16],
+            "probe".to_owned(),
+            crate::queries::FfiGlobalSearchScope {
+                include_direct: true,
+                include_channels: true,
+                include_rooms: true,
+            },
+            false,
+            10,
+            FfiCancelToken::new(),
+        );
+        assert!(matches!(search_res, Err(FfiError::Closed)));
     }
 }

@@ -20,7 +20,7 @@ extension ChatViewModel.Dependencies {
     reactionService: @escaping @MainActor () -> ReactionService? = { nil },
     chatSendQueueService: @escaping @MainActor () -> ChatSendQueueService? = { nil },
     inlineImageDimensionsStore: @escaping @MainActor () -> InlineImageDimensionsStore? = { nil },
-    prefetchDataStore: @escaping @MainActor () -> (any PersistenceStoreProtocol)? = { nil }
+    prefetchDataStore: @escaping @MainActor () -> DataStore? = { nil }
   ) -> Self {
     ChatViewModel.Dependencies(
       dataStore: dataStore,

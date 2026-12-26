@@ -26,15 +26,23 @@ use crate::error::StorageError;
 pub const CHUNK_BIND_LIMIT: usize = 900;
 
 macro_rules! store_structs {
-    ($($(#[$attr:meta])* pub struct $name:ident { $($f:ident : $ty:ty),* $(,)? })*) => {
-        $($(#[$attr])* pub struct $name { $(pub $f: $ty,)* })*
+    ($($(#[$attr:meta])* pub struct $name:ident { $( $(#[$fmeta:meta])* $f:ident : $ty:ty ),* $(,)? })*) => {
+        $($(#[$attr])* pub struct $name { $( $(#[$fmeta])* pub $f: $ty, )* })*
     };
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RxLogEntryDto {
+    #[cfg_attr(
+        feature = "apple-swiftdata-migration",
+        serde(with = "crate::migration::serde_codecs::uuid_str_or_bytes")
+    )]
     pub id: UuidBytes,
+    #[cfg_attr(
+        feature = "apple-swiftdata-migration",
+        serde(with = "crate::migration::serde_codecs::uuid_str_or_bytes")
+    )]
     pub radio_id: UuidBytes,
     pub received_at: f64,
     pub snr: Option<f64>,
@@ -42,10 +50,26 @@ pub struct RxLogEntryDto {
     pub route_type: i64,
     pub payload_type: i64,
     pub payload_version: i64,
+    #[cfg_attr(
+        feature = "apple-swiftdata-migration",
+        serde(default, with = "crate::migration::serde_codecs::opt_base64_or_seq")
+    )]
     pub transport_code: Option<Vec<u8>>,
     pub path_length: i64,
+    #[cfg_attr(
+        feature = "apple-swiftdata-migration",
+        serde(with = "crate::migration::serde_codecs::base64_or_seq")
+    )]
     pub path_nodes: Vec<u8>,
+    #[cfg_attr(
+        feature = "apple-swiftdata-migration",
+        serde(with = "crate::migration::serde_codecs::base64_or_seq")
+    )]
     pub packet_payload: Vec<u8>,
+    #[cfg_attr(
+        feature = "apple-swiftdata-migration",
+        serde(with = "crate::migration::serde_codecs::base64_or_seq")
+    )]
     pub raw_payload: Vec<u8>,
     pub packet_hash: String,
     pub channel_index: Option<i64>,
@@ -62,6 +86,10 @@ pub struct RxLogEntryDto {
     #[serde(default)]
     pub datagram_data_type: Option<u16>,
     #[serde(default)]
+    #[cfg_attr(
+        feature = "apple-swiftdata-migration",
+        serde(with = "crate::migration::serde_codecs::opt_base64_or_seq")
+    )]
     pub datagram_data: Option<Vec<u8>>,
     #[serde(skip)]
     pub summary: meshcore::RxLogPacketSummary,
@@ -71,39 +99,71 @@ store_structs! {
     #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
     #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     pub struct DebugLogEntryDto {
-        id: UuidBytes, timestamp: f64, level: i64, subsystem: String,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(with = "crate::migration::serde_codecs::uuid_str_or_bytes"))]
+        id: UuidBytes,
+        timestamp: f64, level: i64, subsystem: String,
         category: String, message: String,
     }
     #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
     #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     pub struct LinkPreviewDataDto {
-        url: String, title: Option<String>, image_data: Option<Vec<u8>>,
-        icon_data: Option<Vec<u8>>, image_width: Option<i64>, image_height: Option<i64>,
+        url: String, title: Option<String>,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(default, with = "crate::migration::serde_codecs::opt_base64_or_seq"))]
+        image_data: Option<Vec<u8>>,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(default, with = "crate::migration::serde_codecs::opt_base64_or_seq"))]
+        icon_data: Option<Vec<u8>>,
+        image_width: Option<i64>, image_height: Option<i64>,
         fetched_at: f64,
     }
     #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     pub struct PendingRadioEraseDto {
-        radio_id: UuidBytes, device_id: UuidBytes, pairing_id: UuidBytes,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(with = "crate::migration::serde_codecs::uuid_str_or_bytes"))]
+        radio_id: UuidBytes,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(with = "crate::migration::serde_codecs::uuid_str_or_bytes"))]
+        device_id: UuidBytes,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(with = "crate::migration::serde_codecs::uuid_str_or_bytes"))]
+        pairing_id: UuidBytes,
         radio_name: String, is_factory_reset: Option<bool>,
     }
     #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct PendingSendDto {
-        id: UuidBytes, radio_id: UuidBytes, message_id: UuidBytes, kind_raw_value: i64,
-        contact_id: Option<UuidBytes>, channel_index: Option<u8>, is_resend: bool,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(with = "crate::migration::serde_codecs::uuid_str_or_bytes"))]
+        id: UuidBytes,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(with = "crate::migration::serde_codecs::uuid_str_or_bytes"))]
+        radio_id: UuidBytes,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(with = "crate::migration::serde_codecs::uuid_str_or_bytes"))]
+        message_id: UuidBytes,
+        kind_raw_value: i64,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(default, with = "crate::migration::serde_codecs::opt_uuid_str_or_bytes"))]
+        contact_id: Option<UuidBytes>,
+        channel_index: Option<u8>, is_resend: bool,
         is_single_attempt: bool, message_text: String, message_timestamp: u32,
         local_node_name: Option<String>, sequence: i64, enqueued_at: f64,
         attempt_count: Option<i64>, next_wire_attempt: u8,
-        ack_codes: Option<Vec<Vec<u8>>>, ack_sent_at: Option<f64>, ack_deadline: Option<f64>,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(default, with = "crate::migration::serde_codecs::opt_vec_base64_or_seq"))]
+        ack_codes: Option<Vec<Vec<u8>>>,
+        ack_sent_at: Option<f64>, ack_deadline: Option<f64>,
     }
     #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
     #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     pub struct RecentlyBlockedMessageDto {
-        id: UuidBytes, radio_id: UuidBytes, conversation_id: Option<UuidBytes>,
-        sender_prefix: Option<Vec<u8>>, sender_timestamp: u32,
-        text_type_raw_value: Option<u8>, wire_text: Vec<u8>, arrived_at: f64,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(with = "crate::migration::serde_codecs::uuid_str_or_bytes"))]
+        id: UuidBytes,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(with = "crate::migration::serde_codecs::uuid_str_or_bytes"))]
+        radio_id: UuidBytes,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(default, with = "crate::migration::serde_codecs::opt_uuid_str_or_bytes"))]
+        conversation_id: Option<UuidBytes>,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(default, with = "crate::migration::serde_codecs::opt_base64_or_seq"))]
+        sender_prefix: Option<Vec<u8>>,
+        sender_timestamp: u32,
+        text_type_raw_value: Option<u8>,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(with = "crate::migration::serde_codecs::base64_or_seq"))]
+        wire_text: Vec<u8>,
+        arrived_at: f64,
         body: String, sender: Option<String>, conversation_name: Option<String>,
         radio_name: Option<String>, rule_match: Option<TextRuleMatch>,
+        #[cfg_attr(feature = "apple-swiftdata-migration", serde(default, with = "crate::migration::serde_codecs::opt_uuid_str_or_bytes"))]
         contact_id: Option<UuidBytes>,
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

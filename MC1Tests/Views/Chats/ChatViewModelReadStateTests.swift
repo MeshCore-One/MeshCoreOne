@@ -80,14 +80,14 @@ struct ChatViewModelReadStateTests {
     let stream = environment.sync.dataEvents()
 
     await environment.viewModel.setReadState(conversation, isRead: isRead)
-    environment.sync.finishDataEvents()
+    await environment.sync.retire()
     var events: [SyncDataEvent] = []
     for await event in stream {
       events.append(event)
     }
 
     #expect(events.count == 1)
-    #expect(environment.sync.conversationsVersion == 1)
+    #expect(await environment.sync.observedConversationsVersion() == 1)
     #expect(environment.recorder.removed == (isRead ? ["matching"] : []))
     #expect(environment.recorder.loads == (isRead ? 1 : 0))
     #expect(environment.recorder.badges.last == (isRead ? 8 : 12))

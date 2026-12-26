@@ -5,12 +5,14 @@ use crate::backup::{
 use crate::codec::uuid_v4::UuidBytes;
 use crate::db::{
     BUSY_TIMEOUT_MS, MIGRATION_COPY_DIR_PREFIX, MigrationLockGuard, ROLLBACK_ARCHIVE_PREFIX,
-    SCHEMA_VERSION, SqliteStore, StoragePaths, acquire_migration_guard, create_all_tables,
-    query_all,
+    SCHEMA_VERSION, SqliteStore, StoragePaths, acquire_migration_guard, query_all,
+    schema::create_migration_base_tables,
+    schema_indexes::{FTS_INDEXES_DDL, OPERATIONAL_INDEXES_DDL},
+    sweep_orphan_staging_files,
 };
 use crate::error::StorageError;
 use crate::store::text_rules::bind_recently_blocked_contacts_tx;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
@@ -86,6 +88,7 @@ impl LocalMigrationWriter {
         fs::create_dir_all(paths.db_dir())?;
         fs::create_dir_all(paths.staging_dir())?;
         let lock = acquire_migration_guard(paths)?;
+        sweep_orphan_staging_files(paths)?;
         remove_staging_files(paths)?;
 
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -95,7 +98,7 @@ impl LocalMigrationWriter {
         conn.execute_batch(
             "PRAGMA journal_mode = OFF;\nPRAGMA synchronous = OFF;\nPRAGMA foreign_keys = OFF;\nPRAGMA recursive_triggers = ON;",
         )?;
-        create_all_tables(&conn)?;
+        create_migration_base_tables(&conn)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
 
         Ok(Self {
@@ -173,9 +176,13 @@ impl LocalMigrationWriter {
             .take()
             .ok_or_else(|| StorageError::Io(std::io::Error::other("migration closed")))?;
 
+        conn.execute_batch(OPERATIONAL_INDEXES_DDL)?;
+        check_cancel(cancel)?;
+
         {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             prune_dangling_radio_rows_tx(&tx)?;
+            check_cancel(cancel)?;
             let radios: HashSet<UuidBytes> = query_all(
                 &tx,
                 "SELECT DISTINCT radio_id FROM recently_blocked_messages WHERE conversation_id IS NULL AND contact_id IS NULL AND sender_prefix IS NOT NULL;",
@@ -193,6 +200,14 @@ impl LocalMigrationWriter {
             tx.commit()?;
         }
 
+        check_cancel(cancel)?;
+        conn.execute_batch(FTS_INDEXES_DDL)?;
+        check_cancel(cancel)?;
+        conn.execute_batch(
+            "INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');\nINSERT INTO room_messages_fts(room_messages_fts) VALUES ('rebuild');",
+        )?;
+        check_cancel(cancel)?;
+
         check_foreign_keys(&conn)?;
         conn.execute_batch("PRAGMA journal_mode = WAL;\nPRAGMA synchronous = NORMAL;")?;
         conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |_| Ok(()))?;
@@ -206,6 +221,7 @@ impl LocalMigrationWriter {
 
         // Flush pages written while synchronous = OFF before atomically swapping over the live DB.
         sync_file(&self.paths.local_migration_staging_path())?;
+        check_cancel(cancel)?;
 
         let archived_name = if let Some(epoch_secs) = archive_prior_epoch_secs {
             archive_prior_db_if_present(&self.paths, epoch_secs)?
@@ -213,7 +229,7 @@ impl LocalMigrationWriter {
             None
         };
 
-        remove_wal_pair(&self.paths.wal_path(), &self.paths.shm_path())?;
+        flush_live_wal_before_replace(&self.paths)?;
 
         fs::rename(
             self.paths.local_migration_staging_path(),
@@ -245,8 +261,23 @@ pub fn read_migration_fingerprint_at_path(
     if !db_path.exists() {
         return Ok(None);
     }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(&db_path, flags)?;
+    let rw_flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = match Connection::open_with_flags(&db_path, rw_flags) {
+        Ok(conn) => conn,
+        Err(rusqlite::Error::SqliteFailure(err, _))
+            if matches!(
+                err.code,
+                ErrorCode::ReadOnly | ErrorCode::PermissionDenied | ErrorCode::CannotOpen
+            ) =>
+        {
+            if !db_path.exists() {
+                return Ok(None);
+            }
+            let ro_flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            Connection::open_with_flags(&db_path, ro_flags)?
+        }
+        Err(err) => return Err(StorageError::Sqlite(err)),
+    };
     conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
     conn.execute_batch("PRAGMA query_only = ON;")?;
     let has_store_meta: Option<i64> = conn
@@ -269,42 +300,47 @@ pub fn read_migration_fingerprint_at_path(
     Ok(val)
 }
 
+fn flush_live_wal_before_replace(paths: &StoragePaths) -> Result<(), StorageError> {
+    let live_db = paths.db_path();
+    if live_db.exists() {
+        let conn = Connection::open_with_flags(
+            &live_db,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
+        let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| r.get(0))?;
+        if busy != 0 {
+            return Err(StorageError::Sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                Some("live database WAL checkpoint busy".to_owned()),
+            )));
+        }
+        let mode: String = conn.query_row("PRAGMA journal_mode = DELETE;", [], |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("delete") {
+            return Err(StorageError::Sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                Some(format!(
+                    "failed to switch live database journal_mode to DELETE (got {mode})"
+                )),
+            )));
+        }
+        conn.close().map_err(|(_, e)| StorageError::Sqlite(e))?;
+        sync_file(&live_db)?;
+    }
+    remove_wal_pair(&paths.wal_path(), &paths.shm_path())?;
+    Ok(())
+}
+
 fn prune_dangling_radio_rows_tx(tx: &Connection) -> Result<(), StorageError> {
-    tx.execute_batch(
-        "DELETE FROM message_repeats
-         WHERE message_id IN (
-             SELECT id FROM messages
-             WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = messages.radio_id)
-         );
-         DELETE FROM legacy_message_preview_blobs
-         WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = legacy_message_preview_blobs.radio_id)
-            OR message_id IN (
-                SELECT id FROM messages
-                WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = messages.radio_id)
-            );
-         DELETE FROM reactions
-         WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = reactions.radio_id)
-            OR message_id IN (
-                SELECT id FROM messages
-                WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = messages.radio_id)
-            );
-         DELETE FROM room_messages
-         WHERE session_id IN (
-             SELECT id FROM remote_node_sessions
-             WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = remote_node_sessions.radio_id)
-         );
-         DELETE FROM trace_path_runs
-         WHERE saved_path_id IN (
-             SELECT id FROM saved_trace_paths
-             WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = saved_trace_paths.radio_id)
-         );",
-    )?;
     for table in [
         "radio_endpoints",
         "radio_regions",
         "contacts",
         "channels",
         "messages",
+        "reactions",
+        "legacy_message_preview_blobs",
+        "pending_sends",
         "remote_node_sessions",
         "saved_trace_paths",
         "blocked_channel_senders",
@@ -321,16 +357,18 @@ fn prune_dangling_radio_rows_tx(tx: &Connection) -> Result<(), StorageError> {
         )?;
     }
     tx.execute(
-        "DELETE FROM pending_sends
-         WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = pending_sends.radio_id)
-            OR NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = pending_sends.message_id AND m.radio_id = pending_sends.radio_id);",
-        [],
-    )?;
-    tx.execute(
         "DELETE FROM node_status_snapshots
          WHERE self_radio_id IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = node_status_snapshots.self_radio_id);",
         [],
+    )?;
+    tx.execute_batch(
+        "DELETE FROM message_repeats WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = message_repeats.message_id);
+         DELETE FROM legacy_message_preview_blobs WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = legacy_message_preview_blobs.message_id);
+         DELETE FROM reactions WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = reactions.message_id);
+         DELETE FROM pending_sends WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = pending_sends.message_id AND m.radio_id = pending_sends.radio_id);
+         DELETE FROM room_messages WHERE NOT EXISTS (SELECT 1 FROM remote_node_sessions s WHERE s.id = room_messages.session_id);
+         DELETE FROM trace_path_runs WHERE NOT EXISTS (SELECT 1 FROM saved_trace_paths p WHERE p.id = trace_path_runs.saved_path_id);",
     )?;
     Ok(())
 }
@@ -462,7 +500,9 @@ fn archive_prior_db_if_present(
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if name.starts_with(ROLLBACK_ARCHIVE_PREFIX) && name != final_name {
+        if (name.starts_with(ROLLBACK_ARCHIVE_PREFIX) && name != final_name)
+            || name.starts_with(MIGRATION_COPY_DIR_PREFIX)
+        {
             let path = entry.path();
             if path.is_dir() {
                 let _ = fs::remove_dir_all(path);
@@ -478,6 +518,7 @@ fn archive_prior_db_if_present(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::create_all_tables;
 
     #[test]
     fn check_foreign_keys_reports_table_and_parent() {
@@ -497,5 +538,76 @@ mod tests {
             StorageError::ForeignKeyViolation { ref table, ref parent }
             if table == "message_repeats" && parent == "messages"
         ));
+    }
+
+    #[test]
+    fn flush_live_wal_and_prune_active_radio_orphan_preview_blobs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = StoragePaths::with_single_dir(dir.path());
+        {
+            let conn = Connection::open(paths.db_path()).expect("open");
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+                 CREATE TABLE store_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);",
+            )
+            .expect("init");
+            conn.execute(
+                "INSERT INTO store_meta VALUES ('pre_rename', 'wal-survives-aborted-rename');",
+                [],
+            )
+            .expect("insert wal");
+            assert!(fs::metadata(paths.wal_path()).expect("wal").len() > 0);
+            let raw_db = fs::read(paths.db_path()).expect("read db");
+            assert!(
+                !raw_db
+                    .windows(b"wal-survives-aborted-rename".len())
+                    .any(|w| w == b"wal-survives-aborted-rename")
+            );
+        }
+        flush_live_wal_before_replace(&paths).expect("flush");
+        assert!(!paths.wal_path().exists() && !paths.shm_path().exists());
+        let check = Connection::open(paths.db_path()).expect("reopen");
+        let (mode, val): (String, String) = check
+            .query_row(
+                "SELECT (SELECT * FROM pragma_journal_mode), value FROM store_meta WHERE key = 'pre_rename';",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("readback");
+        assert!(mode.eq_ignore_ascii_case("delete"));
+        assert_eq!(val, "wal-survives-aborted-rename");
+
+        let mem = Connection::open_in_memory().expect("mem");
+        mem.execute_batch("PRAGMA foreign_keys = OFF;")
+            .expect("fk off");
+        create_migration_base_tables(&mem).expect("base tables");
+        mem.execute(
+            "INSERT INTO radios (device_id, radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, is_active)
+             VALUES (X'01000000000040008000000000000001', X'01000000000040008000000000000002', X'1111111111111111111111111111111111111111111111111111111111111111', 'R', 11, '1.11', 'H', '2026', 100, 8, 915000, 250000, 10, 5, 20, 20, 0.0, 0.0, 0, 0, 1, 1, 0, 0, 0, 1.0, 0, 1);",
+            [],
+        )
+        .expect("radio");
+        mem.execute(
+            "INSERT INTO messages (id, radio_id, text, timestamp, created_at, sort_date, direction_raw_value, status_raw_value, text_type_raw_value, path_length, is_read)
+             VALUES (X'03000000000040008000000000000001', X'01000000000040008000000000000002', 'ok', 10, 10.0, 10.0, 0, 2, 0, 0, 1);",
+            [],
+        )
+        .expect("msg");
+        mem.execute_batch(
+            "INSERT INTO legacy_message_preview_blobs (message_id, radio_id, image_data, icon_data) VALUES
+             (X'03000000000040008000000000000001', X'01000000000040008000000000000002', X'4845524F', NULL),
+             (X'03000000000040008000000000000099', X'01000000000040008000000000000002', X'4F525048', NULL);",
+        )
+        .expect("blobs");
+        prune_dangling_radio_rows_tx(&mem).expect("prune");
+        check_foreign_keys(&mem).expect("fk clean");
+        let kept: Vec<u8> = mem
+            .query_row(
+                "SELECT image_data FROM legacy_message_preview_blobs;",
+                [],
+                |r| r.get(0),
+            )
+            .expect("kept blob");
+        assert_eq!(kept, b"HERO");
     }
 }

@@ -2347,6 +2347,9 @@
 /* Import success done button */
 "settings.backup.import.success.done" = "Fertig";
 
+/* TODO: translate */
+"settings.backup.export.error.title" = "Export Failed";
+
 /* Import failure title */
 "settings.backup.import.error.title" = "Import fehlgeschlagen";
 
@@ -2401,6 +2404,24 @@
 
 /* Backup error: import failed; %@ is underlying error */
 "settings.backup.error.import_failed" = "Sicherung konnte nicht importiert werden: %@";
+
+/* TODO: translate */
+"settings.backup.error.disk_full" = "Not enough storage space is available on this device.";
+
+/* TODO: translate */
+"settings.backup.error.device_locked" = "Unlock the device before exporting or importing a backup.";
+
+/* TODO: translate */
+"settings.backup.error.radio_erase_pending" = "Finish erasing the pending radio before exporting or importing a backup.";
+
+/* TODO: translate */
+"settings.backup.migration.error.insufficient_storage" = "Insufficient storage space for migration. Free up space and try again.";
+
+/* TODO: translate */
+"settings.backup.migration.error.cancelled" = "Data migration was cancelled.";
+
+/* TODO: translate */
+"settings.backup.migration.error.failed" = "Failed to migrate app data: %@";
 
 // MARK: - Export success
 

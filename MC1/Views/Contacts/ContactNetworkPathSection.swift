@@ -107,18 +107,7 @@ struct ContactNetworkPathSection: View {
 
       if pathViewModel.isDiscovering {
         HStack {
-          Label {
-            VStack(alignment: .leading, spacing: 4) {
-              Text(L10n.Contacts.Contacts.Detail.discoveringPath)
-              if let remaining = pathViewModel.discoverySecondsRemaining, remaining > 0 {
-                Text(L10n.Contacts.Contacts.Detail.secondsRemaining(remaining))
-                  .font(.caption)
-                  .foregroundStyle(.secondary)
-              }
-            }
-          } icon: {
-            Image(systemName: "antenna.radiowaves.left.and.right")
-          }
+          Label(L10n.Contacts.Contacts.Detail.discoveringPath, systemImage: "antenna.radiowaves.left.and.right")
           Spacer()
           ProgressView()
           Button(L10n.Contacts.Contacts.Common.cancel) {

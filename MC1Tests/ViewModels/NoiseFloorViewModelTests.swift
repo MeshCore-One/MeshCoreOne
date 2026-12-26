@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import SwiftUI
 import Testing
 import UIKit
@@ -157,43 +156,64 @@ struct NoiseFloorViewModelTests {
 
   @Test
   func `runPolling records readings, keeps chart origin across restart, and stops on cancel`() async throws {
+    let suite = "test.noisefloor.poll.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let container = try TestRustContainer()
     let radio = ConnectionTestRadioTransport()
     await radio.setResponsePackets(for: .getStats, packets: [makeRadioStatsPacket()])
-    let session = MeshCoreSession(transport: radio)
-    try await session.start()
-    defer { Task { await session.stop() } }
+    let pairing = MockAccessorySetupKitService()
+    pairing.isSessionActive = false
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: radio,
+      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+    )
+    do {
+      _ = try await manager.connect(to: UUID())
+      let services = try #require(manager.services)
+      let viewModel = NoiseFloorViewModel()
+      viewModel.configure(services: { services })
 
-    let viewModel = NoiseFloorViewModel()
-    viewModel.configure(session: { session })
+      let firstRun = Task { await viewModel.runPolling() }
+      try await waitUntil(timeout: .seconds(2), "first stats read should complete") {
+        viewModel.readings.count >= 1
+      }
+      let origin = try #require(viewModel.chartStartTime)
+      firstRun.cancel()
+      await firstRun.value
 
-    let firstRun = Task { await viewModel.runPolling() }
-    try await waitUntil(timeout: .seconds(2), "first stats read should complete") {
-      viewModel.readings.count >= 1
+      let readsAfterCancel = viewModel.radioStatsReadCountForTesting
+      try await Task.sleep(for: .milliseconds(1600))
+      #expect(viewModel.radioStatsReadCountForTesting == readsAfterCancel)
+      #expect(viewModel.chartStartTime == origin)
+
+      let secondRun = Task { await viewModel.runPolling() }
+      try await waitUntil(timeout: .seconds(2), "second stats read should complete") {
+        viewModel.radioStatsReadCountForTesting > readsAfterCancel
+      }
+      secondRun.cancel()
+      await secondRun.value
+
+      #expect(viewModel.chartStartTime == origin)
+      #expect(viewModel.chartDomain == 0...NoiseFloorViewModel.chartWindowSeconds)
+
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+    } catch {
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+      throw error
     }
-    let origin = try #require(viewModel.chartStartTime)
-    firstRun.cancel()
-    await firstRun.value
-
-    let readsAfterCancel = viewModel.radioStatsReadCountForTesting
-    try await Task.sleep(for: .milliseconds(1600))
-    #expect(viewModel.radioStatsReadCountForTesting == readsAfterCancel)
-    #expect(viewModel.chartStartTime == origin)
-
-    let secondRun = Task { await viewModel.runPolling() }
-    try await waitUntil(timeout: .seconds(2), "second stats read should complete") {
-      viewModel.radioStatsReadCountForTesting > readsAfterCancel
-    }
-    secondRun.cancel()
-    await secondRun.value
-
-    #expect(viewModel.chartStartTime == origin)
-    #expect(viewModel.chartDomain == 0...NoiseFloorViewModel.chartWindowSeconds)
   }
 
   @Test
   func `chart domain rolls after the visible window`() async throws {
     let viewModel = NoiseFloorViewModel()
-    viewModel.configure(session: { nil })
+    viewModel.configure(services: { nil })
 
     let task = Task { await viewModel.runPolling() }
     try await waitUntil(timeout: .seconds(1), "chart origin should initialize") {
@@ -216,26 +236,46 @@ struct NoiseFloorViewModelTests {
 
   @Test
   func `cancelling runPolling mid-request leaves errorMessage nil`() async throws {
-    let clock = TestClock()
+    let suite = "test.noisefloor.cancel.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let clock = TestRustClock()
+    let container = try TestRustContainer(clock: clock)
     let radio = ConnectionTestRadioTransport()
     await radio.setResponsePackets(for: .getStats, packets: [])
-    let session = MeshCoreSession(transport: radio, clock: clock)
-    try await session.start()
+    let pairing = MockAccessorySetupKitService()
+    pairing.isSessionActive = false
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: radio,
+      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+    )
+    do {
+      _ = try await manager.connect(to: UUID())
+      let services = try #require(manager.services)
+      let viewModel = NoiseFloorViewModel()
+      viewModel.configure(services: { services })
 
-    let viewModel = NoiseFloorViewModel()
-    viewModel.configure(session: { session })
+      let pollingTask = Task { await viewModel.runPolling() }
+      try await waitUntil(timeout: .seconds(2), "getStatsRadio should park on session clock") {
+        clock.sleeperCount >= 1
+      }
 
-    let pollingTask = Task { await viewModel.runPolling() }
-    try await waitUntil(timeout: .seconds(2), "getStatsRadio should park on session clock") {
-      clock.sleeperCount >= 1
+      pollingTask.cancel()
+      await pollingTask.value
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+
+      #expect(viewModel.errorMessage == nil)
+      #expect(viewModel.readings.isEmpty)
+    } catch {
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+      throw error
     }
-
-    pollingTask.cancel()
-    await pollingTask.value
-    await session.stop()
-
-    #expect(viewModel.errorMessage == nil)
-    #expect(viewModel.readings.isEmpty)
   }
 }
 
@@ -275,52 +315,70 @@ struct NoiseFloorViewLifecycleTests {
 
   @Test
   func `polling stops while inactive and resumes when active`() async throws {
-    let appState = AppState()
-    defer { appState.shutdown() }
+    let suite = "test.noisefloor.lifecycle.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
 
-    let radioID = UUID()
+    let container = try TestRustContainer()
     let radio = ConnectionTestRadioTransport()
     await radio.setResponsePackets(for: .getStats, packets: [makeRadioStatsPacket()])
-    let session = MeshCoreSession(transport: radio)
-    try await session.start()
-    defer { Task { await session.stop() } }
-
-    let services = ServiceContainer(
-      session: session,
-      dataStore: appState.connectionManager.persistenceStore,
-      radioID: radioID
+    let pairing = MockAccessorySetupKitService()
+    pairing.isSessionActive = false
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: radio,
+      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
     )
-    appState.connectionManager.setTestState(connectionState: .ready, services: services, session: session)
-    appState.navigation.selectedTab = AppTab.tools.rawValue
-    appState.navigation.selectedTool = .noiseFloor
-
-    let model = NoiseFloorHostModel()
-    let host = try HostedWindow(
-      frame: CGRect(x: 0, y: 0, width: 390, height: 844),
-      root: HostView(appState: appState, model: model)
+    let appState = AppState(
+      modelContainer: container,
+      isPlaceholder: true,
+      defaults: defaults,
+      injectedConnectionManager: manager
     )
-    defer { host.close() }
+    do {
+      _ = try await manager.connect(to: UUID())
+      appState.navigation.selectedTab = AppTab.tools.rawValue
+      appState.navigation.selectedTool = .noiseFloor
 
-    let statsCommand = PacketBuilder.getStatsRadio()
-    func statsRequestCount() async -> Int {
-      await radio.sentData.count { $0 == statsCommand }
-    }
+      let model = NoiseFloorHostModel()
+      let host = try HostedWindow(
+        frame: CGRect(x: 0, y: 0, width: 390, height: 844),
+        root: HostView(appState: appState, model: model)
+      )
+      defer { host.close() }
 
-    try await waitUntil(timeout: .seconds(2), "active NoiseFloorView should request stats") {
-      await statsRequestCount() >= 1
-    }
+      let statsCommand = PacketBuilder.getStatsRadio()
+      func statsRequestCount() async -> Int {
+        await radio.sentData.count { $0 == statsCommand }
+      }
 
-    model.scenePhase = .inactive
-    host.layout()
-    try await Task.sleep(for: .milliseconds(100))
-    let countWhileInactive = await statsRequestCount()
-    try await Task.sleep(for: .milliseconds(1700))
-    #expect(await statsRequestCount() == countWhileInactive)
+      try await waitUntil(timeout: .seconds(2), "active NoiseFloorView should request stats") {
+        await statsRequestCount() >= 1
+      }
 
-    model.scenePhase = .active
-    host.layout()
-    try await waitUntil(timeout: .seconds(2), "returning to active should resume stats polling") {
-      await statsRequestCount() > countWhileInactive
+      model.scenePhase = .inactive
+      host.layout()
+      try await Task.sleep(for: .milliseconds(100))
+      let countWhileInactive = await statsRequestCount()
+      try await Task.sleep(for: .milliseconds(1700))
+      #expect(await statsRequestCount() == countWhileInactive)
+
+      model.scenePhase = .active
+      host.layout()
+      try await waitUntil(timeout: .seconds(2), "returning to active should resume stats polling") {
+        await statsRequestCount() > countWhileInactive
+      }
+
+      _ = await manager.disconnect(reason: .userInitiated)
+      appState.shutdown()
+      container.shutdown()
+    } catch {
+      _ = await manager.disconnect(reason: .userInitiated)
+      appState.shutdown()
+      container.shutdown()
+      throw error
     }
   }
 }

@@ -161,6 +161,27 @@ impl ActiveNodeConfigImport {
             },
         ));
     }
+
+    fn replan_other_params(&mut self, post_other: meshcore::OtherParamsConfig) {
+        let mut next_queue = VecDeque::with_capacity(self.queue.len());
+        for action in self.queue.drain(..) {
+            match action {
+                ImportAction::OtherParams { intent, .. } => {
+                    let cfg = intent.apply_to(post_other);
+                    if cfg != post_other {
+                        next_queue.push_back(ImportAction::OtherParams {
+                            intent,
+                            config: cfg,
+                        });
+                    } else {
+                        self.total = self.total.saturating_sub(1);
+                    }
+                }
+                other => next_queue.push_back(other),
+            }
+        }
+        self.queue = next_queue;
+    }
 }
 
 pub(crate) enum ActiveNodeConfigOp {
@@ -565,6 +586,10 @@ impl AppEngine {
             }
             ImportAction::Contact(c) => {
                 imp.contacts_written = true;
+                if let Some(a) = self.active.as_mut() {
+                    a.live_discovery
+                        .arm_contact_quiet_window(cx.clock.monotonic);
+                }
                 if let Err(err) = self.store.save_contact_from_frame(radio_id.0, &c) {
                     mc1_log!(Level::WARN, "imported contact local save failed; next sync will reconcile", pub error = %err);
                 }
@@ -589,6 +614,14 @@ impl AppEngine {
         };
         imp.effective_radio_id = effective_radio_id;
         imp.needs_post_switchover_sync = true;
+        if let Some(post_other) = self
+            .active
+            .as_ref()
+            .and_then(|a| a.link.self_info().map(|s| s.other_params))
+            .or_else(|| self.current_active_device().map(|d| dto_other_params(&d)))
+        {
+            imp.replan_other_params(post_other);
+        }
         imp.emit_progress(ConfigImportStep::PrivateKey, cx.fx);
         self.pump_import_actions(imp, cx)
     }
@@ -609,21 +642,21 @@ impl AppEngine {
             };
             match action {
                 ImportAction::IdentitySwitchover(key) => {
+                    if self.active.is_none() {
+                        return self.finish_node_config_import(imp, Err(OpError::NotConnected), cx);
+                    }
                     self.store_active_import(imp);
                     if let Err(err) = self.begin_identity_switchover_into(key, true, cx) {
                         if self.is_node_config_import_running() {
-                            self.abort_node_config_ops(
-                                OpError::IdentityImportFailed(
+                            let op_err = match &err {
+                                crate::error::AppEngineError::Storage(s) => {
+                                    OpError::StorageError(s.to_string())
+                                }
+                                _ => OpError::IdentityImportFailed(
                                     crate::types::IdentityReceiptFailure::IdentityImportFailed,
                                 ),
-                                cx.fx,
-                            );
-                        } else {
-                            emit_import_result(
-                                op_id,
-                                Err(OpError::StorageError(err.to_string())),
-                                cx.fx,
-                            );
+                            };
+                            self.abort_node_config_ops(op_err, cx.fx);
                         }
                         return Err(err);
                     }
@@ -708,6 +741,20 @@ impl AppEngine {
             return Ok(());
         };
         let post_rid = self.finish_aborted_node_config(op, err, Some((cx.clock, cx.sq)), cx.fx);
+        if resume_post_switchover
+            && self.active.as_ref().is_some_and(|a| {
+                matches!(
+                    &a.lifecycle,
+                    ConnectionLifecycle::Switchover(sw)
+                        if matches!(
+                            sw.stage,
+                            crate::identity::IdentitySwitchoverStage::WaitingContactQuiet { .. }
+                        )
+                )
+            })
+        {
+            return self.teardown_active_connection(true, false, cx.fx);
+        }
         if resume_post_switchover
             && let Some(rid) = post_rid
             && self

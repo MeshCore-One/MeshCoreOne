@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import Testing
 
 /// Verifies that two `ChatViewModel`s pointing at the same conversation

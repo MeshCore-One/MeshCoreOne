@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 public extension LPPDataPoint {
   /// Human-readable type name for the sensor channel

@@ -11,7 +11,6 @@ use mc1_ffi::mutations::FfiStoreMutation;
 #[cfg(feature = "apple-swiftdata-migration")]
 use mc1_ffi::read_migration_fingerprint_at_path;
 use mc1_ffi::runtime::FfiCancelToken;
-use mc1_ffi::sweep_orphan_staging_files;
 use mc1_store::backup::preferences::BackupUserDefaultsDto;
 use mc1_store::db::{MIGRATION_COPY_DIR_PREFIX, ROLLBACK_ARCHIVE_PREFIX};
 use std::fs::{self, File};
@@ -228,6 +227,7 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
     staged_v2.cancel();
     env2.rt.shutdown();
 
+    env.rt.shutdown();
     let st = Path::new(&env.st);
     fs::create_dir_all(st).unwrap();
     let (orphan_tmp, orphan_copy, archive) = (
@@ -239,9 +239,16 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
     fs::create_dir_all(&orphan_copy).unwrap();
     fs::write(&archive, b"archive").unwrap();
 
-    assert!(sweep_orphan_staging_files(env.db.clone(), env.st.clone()).unwrap() >= 2);
+    let reopened = mc1_ffi::runtime::Mc1Runtime::open(
+        env.db.clone(),
+        env.st.clone(),
+        Arc::clone(&env.obs) as _,
+        Arc::clone(&env.secrets) as _,
+        false,
+    )
+    .unwrap();
     assert!(!orphan_tmp.exists() && !orphan_copy.exists() && archive.exists());
-    env.rt.shutdown();
+    reopened.shutdown();
 }
 
 #[cfg(feature = "apple-swiftdata-migration")]

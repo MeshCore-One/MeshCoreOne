@@ -26,8 +26,12 @@ struct ChatListActionsPendingNavigationTests {
 
   @Test
   func `deleteRoom while disconnected sets error and keeps room visible`() async throws {
-    let appState = AppState()
-    defer { appState.shutdown() }
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true)
+    defer {
+      appState.shutdown()
+      container.shutdown()
+    }
     let session = makeRoomSession()
     try await appState.connectionManager.persistenceStore.saveRemoteNodeSessionDTO(session)
     let viewModel = ChatViewModel()

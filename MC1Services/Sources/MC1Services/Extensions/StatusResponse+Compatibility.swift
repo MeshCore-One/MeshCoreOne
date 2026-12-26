@@ -1,5 +1,3 @@
-import MeshCore
-
 public extension StatusResponse {
   /// Uptime in seconds (compatibility alias)
   var uptimeSeconds: UInt32 {

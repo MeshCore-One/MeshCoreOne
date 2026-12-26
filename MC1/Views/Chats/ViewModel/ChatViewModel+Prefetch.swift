@@ -294,20 +294,41 @@ extension ChatViewModel {
       let existing = bake.decodedPreviewAssets[id]
       let needsImageDecode = message.linkPreviewImageData != nil && existing?.image == nil
       let needsIconDecode = message.linkPreviewIconData != nil && existing?.icon == nil
-      guard needsImageDecode || needsIconDecode,
+      let needsBlobFetch = message.hasLegacyPreviewBlobs
+        && message.linkPreviewImageData == nil
+        && message.linkPreviewIconData == nil
+        && existing == nil
+      guard needsImageDecode || needsIconDecode || needsBlobFetch,
             !bake.legacyPreviewDecodeInFlight.contains(id) else { continue }
 
-      let imageData = message.linkPreviewImageData
-      let iconData = message.linkPreviewIconData
+      let inlineImageData = message.linkPreviewImageData
+      let inlineIconData = message.linkPreviewIconData
+      let radioID = message.radioID
+      let dataStore = dataStore
 
       bake.legacyPreviewDecodeInFlight.insert(id)
       Task { [weak self] in
-        async let heroResult: UIImage? = if needsImageDecode, let imageData {
+        var imageData = inlineImageData
+        var iconData = inlineIconData
+        var blobFetchTerminal = false
+        if needsBlobFetch, let dataStore {
+          if let blobs = try? await dataStore.fetchLegacyMessagePreviewBlobs(
+            radioID: radioID,
+            messageID: id
+          ) {
+            imageData = blobs.imageData
+            iconData = blobs.iconData
+            blobFetchTerminal = true
+          } else {
+            blobFetchTerminal = false
+          }
+        }
+        async let heroResult: UIImage? = if let imageData, existing?.image == nil {
           await Task.detached { ImageURLDetector.downsampledImage(from: imageData) }.value
         } else {
           existing?.image
         }
-        async let iconResult: UIImage? = if needsIconDecode, let iconData {
+        async let iconResult: UIImage? = if let iconData, existing?.icon == nil {
           await Task.detached { ImageURLDetector.downsampledImage(from: iconData) }.value
         } else {
           existing?.icon
@@ -316,7 +337,10 @@ extension ChatViewModel {
         if hero != nil || icon != nil {
           self?.timeline.apply(.previewAssetsDecoded(messageID: id, assets: DecodedPreviewAssets(image: hero, icon: icon)))
         }
-        self?.bake.legacyPreviewDecodeInFlight.remove(id)
+        // Keep empty or undecodable legacy blob fetches marked in-flight so repeated postApply passes do not re-query SQLite.
+        if !(needsBlobFetch && blobFetchTerminal && hero == nil && icon == nil) {
+          self?.bake.legacyPreviewDecodeInFlight.remove(id)
+        }
       }
     }
   }

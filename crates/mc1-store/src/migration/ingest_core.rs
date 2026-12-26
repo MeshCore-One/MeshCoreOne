@@ -8,7 +8,10 @@ use crate::migration::local_store::{
 use crate::migration::records::{
     ChannelMigrationRow, ContactAvatarMigrationRow, ContactMigrationRow, DeviceMigrationRow,
 };
-use crate::store::devices::{insert_radio_regions_tx, replace_radio_endpoints_tx};
+use crate::store::devices::{
+    clear_locally_paired_radio_tx, insert_radio_regions_tx, mark_locally_paired_radio_tx,
+    replace_radio_endpoints_tx,
+};
 use crate::store::text_rules::migration_override_to_db;
 use meshcore::decode_hex;
 use rusqlite::{TransactionBehavior, params};
@@ -41,6 +44,9 @@ fn cascade_delete_colliding_radio_tx(
         "DELETE FROM radios WHERE radio_id = ?1;",
     ] {
         tx.execute(sql, [old_rid])?;
+    }
+    if let Ok(rid) = <[u8; 16]>::try_from(old_rid) {
+        clear_locally_paired_radio_tx(tx, &rid)?;
     }
     Ok(())
 }
@@ -85,6 +91,7 @@ impl LocalMigrationWriter {
                         del_endpoints.execute([old_rid.as_slice()])?;
                         del_regions.execute([old_rid.as_slice()])?;
                         del_radio.execute([old_rid.as_slice()])?;
+                        clear_locally_paired_radio_tx(&tx, &row.radio_id)?;
                     } else {
                         cascade_delete_colliding_radio_tx(&tx, old_rid.as_slice())?;
                     }
@@ -99,6 +106,13 @@ impl LocalMigrationWriter {
                 replace_radio_endpoints_tx(&tx, &row.radio_id, &row.connection_methods)?;
                 del_regions.execute([&row.radio_id[..]])?;
                 insert_radio_regions_tx(&tx, &row.radio_id, &row.known_regions)?;
+                if row.connection_methods.iter().any(|m| !m.is_bluetooth())
+                    && (row.is_active
+                        || (!row.public_key.is_empty()
+                            && row.id == mc1_codecs::derive_device_uuid_bytes(&row.public_key)))
+                {
+                    mark_locally_paired_radio_tx(&tx, &row.radio_id)?;
+                }
             }
         }
         tx.commit()?;

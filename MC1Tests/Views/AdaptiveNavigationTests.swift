@@ -306,9 +306,9 @@ struct AdaptiveNavigationTests {
       ChatCoordinator.makeForTesting(),
       dataStore: { nil }, senderTables: { .empty }, postApply: nil
     )
-    timeline.admit(MessageDTO(from: Message(
+    timeline.admit(MessageDTO.testFixture(
       id: messageID, radioID: contact.radioID, contactID: contact.id, text: "Target"
-    )))
+    ))
     appState.navigation.navigateToChat(with: contact, scrollToMessageID: messageID)
 
     let skipped = await ChatScrollRequestDelivery.takeIfHonorable(

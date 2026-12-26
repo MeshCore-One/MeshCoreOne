@@ -118,9 +118,13 @@ public struct TextRulesPreference: Sendable, Codable, Equatable {
       let location: Int
       let length: Int
 
-      init(_ range: NSRange) {
+      public init(_ range: NSRange) {
         location = range.location
         length = range.length
+      }
+
+      public var nsRange: NSRange {
+        NSRange(location: location, length: length)
       }
 
       public func range(in text: String) -> Range<String.Index>? {
@@ -131,6 +135,12 @@ public struct TextRulesPreference: Sendable, Codable, Equatable {
     public let rule: Rule
     public let bodyHighlights: [Highlight]
     public let senderHighlights: [Highlight]
+
+    public init(rule: Rule, bodyHighlights: [Highlight], senderHighlights: [Highlight]) {
+      self.rule = rule
+      self.bodyHighlights = bodyHighlights
+      self.senderHighlights = senderHighlights
+    }
   }
 
   private static let comparisonLocale = Locale(identifier: "en_US_POSIX")

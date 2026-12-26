@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 extension SettingsIdentityMetadataProvenanceTests {
@@ -10,7 +9,6 @@ extension SettingsIdentityMetadataProvenanceTests {
     let env = try await ConnectionLinkSwitchHarness.make(live: transport, wifiHost: "source.local")
     let radio = transport == .bluetooth ? env.bluetooth : env.wifi
     let model = makeWriterImportModel(env)
-    let selection = Gate()
     var bodyError: (any Error)?
     do {
       await env.bluetooth.setConnectError(nil)
@@ -44,17 +42,18 @@ extension SettingsIdentityMetadataProvenanceTests {
       for code in Writers.stages {
         await radio.holdReplies(for: code)
       }
-      env.manager.testConnectionSelectionHandler = { _ in await selection.wait() }
       let start = await radio.sentData.count
       model.applyConfig()
       try await waitUntil("the changed name must use the adopted runtime before partition resolution") {
-        await radio.heldReplyCount(for: .setName) == 1
+        guard await radio.heldReplyCount(for: .setName) == 1,
+              let current = env.manager.currentConnection else { return false }
+        return current.services !== source.services && !source.services.isAcceptingRuntimeWork
       }
-      let attempt = try #require(env.manager.desiredRequest?.attempt)
-      let candidate = try #require(attempt.preparedServices)
-      let adoptedSession = await candidate.settingsService.configurationSessionForRead() as? MeshCoreSession
-      let replacementOwnsSettings = candidate.settingsService !== source.services.settingsService
-        && candidate.session !== source.services.session && adoptedSession === candidate.session
+      await env.manager.inFlightSwitchoverTask?.value
+      let adopted = try #require(env.manager.currentConnection)
+      let candidate = adopted.services
+      let replacementOwnsSettings = candidate !== source.services
+        && candidate.settingsService !== source.services.settingsService
       try #require(replacementOwnsSettings)
       try #require(!source.services.isAcceptingRuntimeWork)
       let canonicalSave = try await env.manager.persistenceStore.fetchDevice(id: source.device.id)
@@ -66,7 +65,7 @@ extension SettingsIdentityMetadataProvenanceTests {
       let occupant = try await env.manager.persistenceStore.fetchChannel(radioID: expectedRadioID, index: 0)
       let pendingOccupantMatchesSelectedSlot = occupant?.name == Writers.channelName && occupant?.secret == Writers.secret
       try #require(pendingOccupantMatchesSelectedSlot)
-      let pendingDate = Date()
+      let pendingDate = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
       let pending = MessageDTO(
         id: UUID(), radioID: expectedRadioID, contactID: nil, channelIndex: 0, text: "Imported queued message",
         timestamp: UInt32(pendingDate.timeIntervalSince1970), createdAt: pendingDate, direction: .outgoing, status: .pending,
@@ -78,21 +77,22 @@ extension SettingsIdentityMetadataProvenanceTests {
         messageID: pending.id, channelIndex: 0, isResend: false, messageText: pending.text,
         messageTimestamp: pending.timestamp, localNodeName: "Test Radio"
       )
-      _ = try await env.manager.persistenceStore.insertPendingSendAssigningSequence(PendingSendDTO(envelope: envelope, radioID: expectedRadioID))
+      try await env.manager.persistenceStore.upsertPendingSend(PendingSendDTO(envelope: envelope, radioID: expectedRadioID))
       try await expectWriterPublicAdmissionRefused(source.services.nodeConfigService, radioID: source.device.radioID)
       var oldSettingsRefused = false
       do { _ = try await source.services.settingsService.getTime() } catch { oldSettingsRefused = true }
       #expect(oldSettingsRefused)
 
       for (index, code) in Writers.stages.enumerated() {
-        try await waitUntil("each selected writer must submit on the private runtime in order") {
+        try await waitUntil("each selected writer must submit on the adopted runtime in order") {
           await radio.heldReplyCount(for: code) == 1
         }
-        let privateRuntime = env.manager.currentConnection == nil && env.manager.services == nil
-          && env.manager.session == nil && env.manager.connectedDevice == nil && env.appState.services == nil
-          && env.manager.connectionState == .connected && model.isApplying
-          && env.manager.desiredRequest?.attempt === attempt && attempt.binding.isActive
-        #expect(privateRuntime)
+        let inPlaceSwitchover = env.manager.currentConnection != nil
+          && env.manager.services === candidate
+          && env.manager.connectedDevice?.publicKey == Self.importedPublicKey
+          && env.manager.connectedDevice?.radioID == expectedRadioID
+          && env.manager.connectionState == .syncing && model.isApplying
+        #expect(inPlaceSwitchover)
         let frames = await Array(radio.sentData.dropFirst(start))
         let writesMatchSelectedPrefix = Writers.selectedWrites(frames) == Array(Writers.packets.prefix(index + 1))
         #expect(writesMatchSelectedPrefix)
@@ -104,40 +104,36 @@ extension SettingsIdentityMetadataProvenanceTests {
         }
         if code == .setChannel {
           let afterOtherParams = frames.drop { $0.first != CommandCode.setOtherParams.rawValue }.dropFirst()
-          let refreshedAdoptedParams = afterOtherParams.filter { $0.first == CommandCode.appStart.rawValue }.count == 1
-          #expect(refreshedAdoptedParams)
+          let committedAdoptedParamsInMemory = afterOtherParams.allSatisfy { $0.first != CommandCode.appStart.rawValue }
+          #expect(committedAdoptedParamsInMemory)
+        }
+        if code == .setTxPower {
+          let allSelectedFramesMatch = Writers.selectedWrites(frames) == Writers.packets
+          let oneKeyFrame = frames.filter { $0.first == CommandCode.importPrivateKey.rawValue }.count == 1
+          let selectedCodes = frames.compactMap(\.first).filter {
+            $0 == CommandCode.importPrivateKey.rawValue || Writers.stages.map(\.rawValue).contains($0)
+          }
+          let keyThenSelectedOrder = selectedCodes == [CommandCode.importPrivateKey.rawValue] + Writers.stages.map(\.rawValue)
+          #expect(allSelectedFramesMatch)
+          #expect(oneKeyFrame)
+          #expect(keyThenSelectedOrder)
+          try await expectWriterPublicAdmissionRefused(source.services.nodeConfigService, radioID: source.device.radioID)
+          let retainedPending = try await env.manager.persistenceStore.fetchMessage(id: pending.id)
+          let pendingSendRetained = try await env.manager.persistenceStore.hasPendingSend(messageID: pending.id)
+          let noPrematureQueueEffect = retainedPending == pending && pendingSendRetained
+          #expect(noPrematureQueueEffect)
+          if hasGhost {
+            let retainedChannel = try await env.manager.persistenceStore.fetchChannel(id: originalChannel.id)
+            let retainedContact = try await env.manager.persistenceStore.fetchContact(id: originalContact.id)
+            let supersededPartitionWasCleaned = retainedChannel == nil && retainedContact == nil
+            #expect(supersededPartitionWasCleaned)
+          }
         }
         await radio.releaseReplies(for: code)
       }
-      try await waitUntil("all selected writes must settle before the canonical selection") { selection.arrived }
-      let framesAtSelection = await Array(radio.sentData.dropFirst(start))
-      let allSelectedFramesMatch = Writers.selectedWrites(framesAtSelection) == Writers.packets
-      let oneKeyFrame = framesAtSelection.filter { $0.first == CommandCode.importPrivateKey.rawValue }.count == 1
-      let selectedCodes = framesAtSelection.compactMap(\.first).filter {
-        $0 == CommandCode.importPrivateKey.rawValue || Writers.stages.map(\.rawValue).contains($0)
-      }
-      let keyThenSelectedOrder = selectedCodes == [CommandCode.importPrivateKey.rawValue] + Writers.stages.map(\.rawValue)
-      #expect(allSelectedFramesMatch)
-      #expect(oneKeyFrame)
-      #expect(keyThenSelectedOrder)
-      expectNoOrdinaryWriterWork(framesAtSelection)
-      #expect(env.manager.currentConnection == nil && env.appState.services == nil)
-      try await expectWriterPublicAdmissionRefused(source.services.nodeConfigService, radioID: source.device.radioID)
-      try await expectWriterPartition(env, radioID: expectedRadioID)
-      let retainedPending = try await env.manager.persistenceStore.fetchMessage(id: pending.id)
-      let pendingSendRetained = try await env.manager.persistenceStore.hasPendingSend(messageID: pending.id)
-      let noPrematureQueueEffect = retainedPending == pending && pendingSendRetained
-      #expect(noPrematureQueueEffect)
-      if hasGhost {
-        let retainedChannel = try await env.manager.persistenceStore.fetchChannel(id: originalChannel.id)
-        let retainedContact = try await env.manager.persistenceStore.fetchContact(id: originalContact.id)
-        let originalPartitionIsUntouched = retainedChannel == originalChannel && retainedContact == originalContact
-        #expect(originalPartitionIsUntouched)
-      }
-      selection.open()
       try await waitUntil("the complete normal import must report its result") { !model.isApplying }
       #expect(model.importComplete && model.errorMessage == nil)
-      try await waitUntil("ordinary setup must publish the adopted runtime after the tail") {
+      try await waitUntil("ordinary setup must promote the adopted runtime after the tail") {
         env.manager.connectionState == .ready && env.manager.currentConnection != nil
       }
       await env.appState.wireServicesIfConnected()
@@ -151,7 +147,6 @@ extension SettingsIdentityMetadataProvenanceTests {
       #expect(finalCanonicalIdentity)
       #expect(exactRuntimeWasPublished)
       #expect(originalHandleAndMethods)
-      #expect(env.manager.identityImportRecoveries.isEmpty)
       if hasGhost {
         let consumedGhost = try await env.manager.persistenceStore.fetchDevice(id: ghost.id) == nil
         #expect(consumedGhost)
@@ -171,8 +166,6 @@ extension SettingsIdentityMetadataProvenanceTests {
       let finalKeyCount = await radio.sentData.filter { $0.first == CommandCode.importPrivateKey.rawValue }.count
       #expect(finalKeyCount == 1)
     } catch { bodyError = error }
-    selection.open()
-    env.manager.testConnectionSelectionHandler = nil
     await closeWriterImport(model, env: env)
     if let bodyError { throw bodyError }
   }
@@ -259,8 +252,8 @@ extension SettingsIdentityMetadataProvenanceTests {
   }
 
   private func expectNoOrdinaryWriterWork(_ frames: [Data]) {
-    let afterKey = frames.drop { $0.first != CommandCode.importPrivateKey.rawValue }
-    let ordinaryWorkWasWithheld = afterKey.allSatisfy { !Writers.ordinaryCodes.contains($0.first ?? 0) }
+    let duringTail = frames.drop { $0.first != CommandCode.setName.rawValue }
+    let ordinaryWorkWasWithheld = duringTail.allSatisfy { !Writers.ordinaryCodes.contains($0.first ?? 0) }
     #expect(ordinaryWorkWasWithheld)
   }
 
@@ -289,11 +282,11 @@ extension SettingsIdentityMetadataProvenanceTests {
 
   @MainActor
   private enum Writers {
-    static let originalName = "Original partition"
+    static let originalName = "#imported-channel"
     static let originalSecret = Data(repeating: 0x4A, count: 16)
     static let secret = Data(repeating: 0x5A, count: 16)
     static let contactKey = Data(repeating: 0x6B, count: 32)
-    static let channelName = "Imported channel"
+    static let channelName = "#imported-channel"
     static let contactName = "Imported contact"
     static let stages: [CommandCode] = [.setName, .setCoordinates, .setOtherParams, .setChannel, .updateContact, .setRadio, .setTxPower]
     static let ordinaryCodes = Set([CommandCode.getChannel, .getContacts, .getMessage, .sendMessage, .sendChannelMessage].map(\.rawValue))
@@ -314,10 +307,13 @@ extension SettingsIdentityMetadataProvenanceTests {
         advertisedName: contactName, lastAdvertisement: Date(timeIntervalSince1970: 1), latitude: 0, longitude: 0,
         lastModified: Date(timeIntervalSince1970: 1)
       )
+      let updateContactPacket = PacketBuilder.updateContact(contact)
+        + withUnsafeBytes(of: UInt32(1).littleEndian) { Data($0) }
       return [PacketBuilder.setName("Imported Radio"), PacketBuilder.setCoordinates(latitude: 37.123456, longitude: -122.654321),
               SettingsIdentityMetadataProvenanceTests.selectedTailPacket,
-              PacketBuilder.setChannel(index: 0, name: channelName, secret: secret), PacketBuilder.updateContact(contact),
-              PacketBuilder.setRadio(frequency: 916, bandwidth: 250, spreadingFactor: 8, codingRate: 6), PacketBuilder.setTxPower(20)]
+              PacketBuilder.setChannel(index: 0, name: channelName, secret: secret), updateContactPacket,
+              PacketBuilder.setRadio(frequency: 916, bandwidth: 250, spreadingFactor: 8, codingRate: 6, clientRepeat: false),
+              PacketBuilder.setTxPower(20)]
     }
 
     static func selectedWrites(_ frames: [Data]) -> [Data] {

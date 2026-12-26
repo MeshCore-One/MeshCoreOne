@@ -682,10 +682,10 @@ final class NodeSettingsViewModel {
     if let name, name.utf8.count > ProtocolLimits.maxUsableNameBytes {
       errors.name = L10n.RemoteNodes.RemoteNodes.Settings.nameValidation(ProtocolLimits.maxUsableNameBytes)
     }
-    if let latitude, !latitude.isFinite || !PacketBuilder.latitudeRange.contains(latitude) {
+    if let latitude, !latitude.isFinite || !ProtocolLimits.latitudeRange.contains(latitude) {
       errors.latitude = L10n.RemoteNodes.RemoteNodes.Settings.latitudeValidation
     }
-    if let longitude, !longitude.isFinite || !PacketBuilder.longitudeRange.contains(longitude) {
+    if let longitude, !longitude.isFinite || !ProtocolLimits.longitudeRange.contains(longitude) {
       errors.longitude = L10n.RemoteNodes.RemoteNodes.Settings.longitudeValidation
     }
     return errors

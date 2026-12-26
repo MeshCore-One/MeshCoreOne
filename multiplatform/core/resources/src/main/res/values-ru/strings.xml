@@ -2527,6 +2527,7 @@
     <string name="settings_backup_import_success_dropped_footer_discovered_nodes">Эти обнаруженные узлы не удалось восстановить, потому что список обнаружения этой рации заполнен (%1$d узлов). Существующие локальные узлы сохранены; сеть mesh повторно объявит отсутствующие.</string>
     <string name="settings_backup_import_success_dropped_footer_mixed">Некоторые элементы не удалось восстановить: каналы без свободного слота на рации и обнаруженные узлы, превысившие ёмкость списка обнаружения (%1$d узлов). Освободите слот канала и повторно импортируйте каналы; сеть mesh повторно объявит отсутствующие обнаруженные узлы.</string>
     <string name="settings_backup_import_success_done">Готово</string>
+    <string name="settings_backup_export_error_title">Export Failed</string>
     <string name="settings_backup_import_error_title">Ошибка импорта</string>
     <string name="settings_backup_import_error_dismiss">Закрыть</string>
     <string name="settings_backup_import_cancelled_title">Импорт отменён</string>
@@ -2545,6 +2546,12 @@
     <string name="settings_backup_error_corrupted_manifest">Файл резервной копии повреждён. Заявленное количество записей не совпадает с фактическими данными.</string>
     <string name="settings_backup_error_export_failed">Не удалось создать резервную копию: %1$s</string>
     <string name="settings_backup_error_import_failed">Не удалось импортировать резервную копию: %1$s</string>
+    <string name="settings_backup_error_disk_full">Not enough storage space is available on this device.</string>
+    <string name="settings_backup_error_device_locked">Unlock the device before exporting or importing a backup.</string>
+    <string name="settings_backup_error_radio_erase_pending">Finish erasing the pending radio before exporting or importing a backup.</string>
+    <string name="settings_backup_migration_error_insufficient_storage">Insufficient storage space for migration. Free up space and try again.</string>
+    <string name="settings_backup_migration_error_cancelled">Data migration was cancelled.</string>
+    <string name="settings_backup_migration_error_failed">Failed to migrate app data: %1$s</string>
     <string name="settings_backup_export_success_title">Резервная копия сохранена</string>
     <string name="settings_backup_export_success_included_section">Содержимое резервной копии</string>
     <string name="settings_backup_export_success_done">Готово</string>

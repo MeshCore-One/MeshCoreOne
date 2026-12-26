@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import Testing
 
 /// Exercises the arrival-time refresh of warm chat coordinators. A coordinator

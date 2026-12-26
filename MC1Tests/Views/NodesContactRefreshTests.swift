@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import SwiftUI
 import Testing
 import UIKit
@@ -24,16 +23,15 @@ struct NodesContactRefreshTests {
     )
     let radioID = UUID()
     let store = appState.connectionManager.persistenceStore
-    let device = DeviceDTO(from: Device(
+    let device = DeviceDTO.testFixture(
       radioID: radioID,
       publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize),
       nodeName: "Fixture"
-    ))
+    )
     try await store.saveDevice(device)
     appState.connectionManager.persistConnection(deviceID: device.id, radioID: radioID, deviceName: device.nodeName)
-    let session = MeshCoreSession(transport: MockTransport())
-    let services = ServiceContainer(session: session, dataStore: store, radioID: radioID)
-    appState.connectionManager.setTestState(connectionState: .ready, services: services, session: session, connectedDevice: device)
+    let services = try ServiceContainer.forTesting(dataStore: store, radioID: radioID)
+    appState.connectionManager.setTestState(connectionState: .ready, services: services, connectedDevice: device)
     let key = Data(repeating: 0x42, count: ProtocolLimits.publicKeySize)
     let inserted = try await store.saveContact(radioID: radioID, from: frame(key, favorite: false))
     let contact = try #require(try await store.fetchContact(id: inserted.id))
@@ -51,7 +49,6 @@ struct NodesContactRefreshTests {
       appState.shutdown()
       Task {
         await services.tearDown()
-        await session.stop()
       }
     }
 
@@ -68,7 +65,7 @@ struct NodesContactRefreshTests {
     }
 
     let listener = try #require(appState.syncDataEventsTask)
-    services.syncCoordinator.finishDataEvents()
+    await services.syncCoordinator.retire()
     await listener.value
   }
 

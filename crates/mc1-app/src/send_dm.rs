@@ -226,7 +226,7 @@ impl AppEngine {
                 budget: if item.is_single_attempt {
                     DmSendBudget::single_attempt()
                 } else {
-                    DmSendBudget::default()
+                    self.dm_send_budget
                 },
                 wire_timestamp: if bumps > 1 {
                     msg.timestamp

@@ -5,6 +5,7 @@ pub mod ingest_tail;
 pub mod local_store;
 pub mod records;
 pub mod records_local;
+pub mod serde_codecs;
 
 pub use local_store::{
     LocalMigrationWriter, STORE_META_MIGRATION_FINGERPRINT_KEY, SWIFT_DISTANT_PAST_MAX_EPOCH_SECS,

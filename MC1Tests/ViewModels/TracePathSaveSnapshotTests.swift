@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Trace Path saved request snapshot", .timeLimit(.minutes(1)))
@@ -11,12 +10,13 @@ struct TracePathSaveSnapshotTests {
   func `equal path bytes with different hop widths cannot change the saved trace`(isBatch: Bool) async throws {
     let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
     let radioID = UUID()
-    let device = DeviceDTO(from: Device(
+    let device = DeviceDTO.testFixture(
       radioID: radioID,
       publicKey: Data(repeating: 0x01, count: 32),
       nodeName: "Local radio",
       firmwareVersion: 9
-    ))
+    )
+    try await store.saveDevice(device)
     let originalPath = Data([0xAB, 0xCD])
     let original = makeContact(prefix: [0xAB, 0xCD], radioID: radioID)
     let additional = makeContact(prefix: [0xCD], radioID: radioID)
@@ -25,7 +25,7 @@ struct TracePathSaveSnapshotTests {
     defer { viewModel.reset() }
     viewModel.configure(dependencies: .init(
       dataStore: { store },
-      session: { nil },
+      services: { nil },
       advertisementService: { nil },
       connectedDevice: { device },
       bestAvailableLocation: { nil }
@@ -82,13 +82,27 @@ struct TracePathSaveSnapshotTests {
   }
 
   private func makeContact(prefix: [UInt8], radioID: UUID) -> ContactDTO {
-    ContactDTO(from: Contact(
+    ContactDTO(
+      id: UUID(),
       radioID: radioID,
       publicKey: Data(prefix + Array(repeating: 0, count: 32 - prefix.count)),
       name: "Repeater",
       typeRawValue: ContactType.repeater.rawValue,
-      lastHeardTimestamp: 0
-    ))
+      flags: 0,
+      outPathLength: 0,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
+      latitude: 0,
+      longitude: 0,
+      lastModified: 0,
+      lastHeardTimestamp: 0,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
+    )
   }
 
   private func response(tag: UInt32) -> TraceInfo {

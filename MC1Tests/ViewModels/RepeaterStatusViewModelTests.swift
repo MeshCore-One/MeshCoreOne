@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("RepeaterStatusViewModel Enrichment Tests")
@@ -9,22 +8,144 @@ import Testing
 struct RepeaterStatusViewModelTests {
   private let testPublicKey = Data(repeating: 0x42, count: 32)
 
-  private func createTestService() async throws -> (NodeSnapshotService, PersistenceStore) {
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let store = PersistenceStore(modelContainer: container)
-    let service = NodeSnapshotService(dataStore: store)
-    return (service, store)
+  @MainActor
+  private struct TestContext {
+    let container: TestRustContainer
+    let bridge: AppleRustEngineBridge
+    let services: ServiceContainer
+    let session: RemoteNodeSessionDTO
+    let viewModel: RepeaterStatusViewModel
+
+    func close() async {
+      await services.tearDown()
+      bridge.close()
+      container.shutdown()
+    }
   }
 
-  private func createTestSession() -> RemoteNodeSessionDTO {
-    RemoteNodeSessionDTO(
-      radioID: UUID(),
+  private func createTestService() async throws -> TestContext {
+    let transport = ConnectionTestRadioTransport()
+    await transport.setContact(MeshContact(
+      id: testPublicKey.hexString,
       publicKey: testPublicKey,
-      name: "Test Repeater",
-      role: .repeater,
-      isConnected: true,
-      permissionLevel: .admin
+      type: .repeater,
+      flags: [],
+      outPathLength: 1,
+      outPath: Data([0x10]),
+      advertisedName: "Test Repeater",
+      lastAdvertisement: Date(timeIntervalSince1970: 0),
+      latitude: 0,
+      longitude: 0,
+      lastModified: Date(timeIntervalSince1970: 0)
+    ))
+    let messageSent = Data([ResponseCode.messageSent.rawValue, 0, 0x00, 0x00, 0x00, 0x01, 0x88, 0x13, 0x00, 0x00])
+    var loginOK = Data([ResponseCode.loginSuccess.rawValue, 0x01])
+    loginOK.append(testPublicKey.prefix(6))
+    await transport.enqueueResponsePackets(for: .sendLogin, packets: [messageSent, loginOK])
+    await transport.setResponsePackets(
+      for: .sendStatusRequest,
+      packets: [messageSent, createStatusResponseFrame()]
     )
+    await transport.setResponsePackets(
+      for: .getSelfTelemetry,
+      packets: [messageSent, createTelemetryResponseFrame()]
+    )
+    await transport.setResponsePackets(
+      for: .binaryRequest,
+      packets: [messageSent, createNeighboursResponseFrame()]
+    )
+
+    let container = try TestRustContainer()
+    do {
+      let (bridge, radioID) = try await container.connectTestRadio(transport)
+      let store = PersistenceStore(modelContainer: container)
+      let services = ServiceContainer.forTesting(host: container.host, radioID: radioID, dataStore: store)
+      let contact: ContactDTO
+      if let synced = try await store.fetchContact(radioID: radioID, publicKey: testPublicKey) {
+        contact = synced
+      } else {
+        let seeded = ContactDTO.testFixture(
+          radioID: radioID,
+          publicKey: testPublicKey,
+          name: "Test Repeater",
+          typeRawValue: ContactType.repeater.rawValue,
+          outPathLength: 1,
+          outPath: Data([0x10])
+        )
+        try await store.saveContact(seeded)
+        contact = seeded
+      }
+      let session = try await services.repeaterAdminService.connectAsAdmin(
+        radioID: radioID,
+        contact: contact,
+        password: "admin",
+        rememberPassword: false
+      )
+      let viewModel = RepeaterStatusViewModel()
+      viewModel.configure(
+        repeaterAdminService: { services.repeaterAdminService },
+        contactService: { services.contactService },
+        nodeSnapshotService: { services.nodeSnapshotService },
+        deviceHashSize: { nil }
+      )
+      viewModel.helper.session = session
+      return TestContext(
+        container: container,
+        bridge: bridge,
+        services: services,
+        session: session,
+        viewModel: viewModel
+      )
+    } catch {
+      container.shutdown()
+      throw error
+    }
+  }
+
+  private func createStatusResponseFrame() -> Data {
+    var frame = Data([ResponseCode.statusResponse.rawValue, 0x00])
+    frame.append(testPublicKey.prefix(6))
+    func appendLE(_ value: some FixedWidthInteger) {
+      withUnsafeBytes(of: value.littleEndian) { frame.append(contentsOf: $0) }
+    }
+    appendLE(UInt16(3850))
+    appendLE(UInt16(0))
+    appendLE(Int16(-120))
+    appendLE(Int16(-87))
+    appendLE(UInt32(1000))
+    appendLE(UInt32(500))
+    appendLE(UInt32(100))
+    appendLE(UInt32(3600))
+    appendLE(UInt32(0))
+    appendLE(UInt32(0))
+    appendLE(UInt32(0))
+    appendLE(UInt32(0))
+    appendLE(UInt16(0))
+    appendLE(Int16(34))
+    appendLE(UInt16(0))
+    appendLE(UInt16(0))
+    appendLE(UInt32(100))
+    appendLE(UInt32(0))
+    return frame
+  }
+
+  private func createTelemetryResponseFrame() -> Data {
+    var encoder = LPPEncoder()
+    encoder.addTemperature(channel: 1, celsius: 22.5)
+    var frame = Data([ResponseCode.telemetryResponse.rawValue, 0x00])
+    frame.append(testPublicKey.prefix(6))
+    frame.append(encoder.encode())
+    return frame
+  }
+
+  private func createNeighboursResponseFrame() -> Data {
+    var frame = Data([ResponseCode.binaryResponse.rawValue, 0x00, 0x00, 0x00, 0x00, 0x01])
+    withUnsafeBytes(of: Int16(1).littleEndian) { frame.append(contentsOf: $0) }
+    withUnsafeBytes(of: Int16(1).littleEndian) { frame.append(contentsOf: $0) }
+    frame.append(contentsOf: [0x01, 0x02, 0x03, 0x04, 0x05, 0x06])
+    withUnsafeBytes(of: UInt32(30).littleEndian) { frame.append(contentsOf: $0) }
+    frame.append(UInt8(bitPattern: Int8(22)))
+    return frame
   }
 
   private func createStatusResponse() -> RemoteNodeStatus {
@@ -51,16 +172,6 @@ struct RepeaterStatusViewModelTests {
     )
   }
 
-  private func createTelemetryResponse() -> TelemetryResponse {
-    var encoder = LPPEncoder()
-    encoder.addTemperature(channel: 1, celsius: 22.5)
-    return TelemetryResponse(
-      publicKeyPrefix: testPublicKey.prefix(6),
-      tag: nil,
-      rawData: encoder.encode()
-    )
-  }
-
   private func createNeighboursResponse() -> NeighboursResponse {
     NeighboursResponse(
       publicKeyPrefix: testPublicKey.prefix(6),
@@ -76,125 +187,100 @@ struct RepeaterStatusViewModelTests {
 
   @Test
   func `Enrichment lost when snapshot is throttled on refresh`() async throws {
-    let (service, _) = try await createTestService()
-    let session = createTestSession()
-
-    let viewModel = RepeaterStatusViewModel()
-    viewModel.helper.configure(contactService: { nil }, nodeSnapshotService: { service })
-    viewModel.helper.session = session
+    let context = try await createTestService()
+    let viewModel = context.viewModel
+    let session = context.session
 
     // Visit 1: First status response — snapshot saved (not throttled)
-    let status = createStatusResponse()
-    await viewModel.helper.handleStatusResponse(
-      status,
-      rxAirtimeSeconds: status.repeaterRxAirtimeSeconds,
-      receiveErrors: status.receiveErrors
-    )
+    await viewModel.requestStatus(for: session)
     let snapshots1 = await viewModel.helper.fetchHistory()
     #expect(snapshots1.count == 1, "First visit should save a snapshot")
 
     // Simulate refresh within 15 min — snapshot will be throttled
-    await viewModel.helper.handleStatusResponse(
-      status,
-      rxAirtimeSeconds: status.repeaterRxAirtimeSeconds,
-      receiveErrors: status.receiveErrors
-    )
+    await viewModel.requestStatus(for: session)
     let snapshots2 = await viewModel.helper.fetchHistory()
     #expect(snapshots2.count == 1, "Throttled save should not create a new snapshot")
 
     // User expands neighbors section — enrichment data arrives
-    await viewModel.handleNeighboursResponse(createNeighboursResponse())
+    await viewModel.requestNeighbors(for: session)
 
     let snapshots = await viewModel.helper.fetchHistory()
     #expect(snapshots.first?.neighborSnapshots?.isEmpty == false,
             "Neighbor enrichment should persist even after throttled refresh")
+    await context.close()
   }
 
   // MARK: - Status lazy-load
 
   @Test
   func `Status stays unloaded until a status response is applied`() async throws {
-    let (service, _) = try await createTestService()
-    let session = createTestSession()
-
-    let viewModel = RepeaterStatusViewModel()
-    viewModel.helper.configure(contactService: { nil }, nodeSnapshotService: { service })
-    viewModel.helper.session = session
+    let context = try await createTestService()
+    let viewModel = context.viewModel
+    let session = context.session
 
     #expect(viewModel.helper.statusLoaded == false, "Status should start unloaded")
     #expect(viewModel.helper.statusExpanded == false, "Status should start collapsed")
 
-    let status = createStatusResponse()
-    await viewModel.helper.handleStatusResponse(
-      status,
-      rxAirtimeSeconds: status.repeaterRxAirtimeSeconds,
-      receiveErrors: status.receiveErrors
-    )
+    await viewModel.requestStatus(for: session)
 
     #expect(viewModel.helper.statusLoaded == true, "Status should load after a response is applied")
+    await context.close()
   }
 
   // MARK: - Telemetry without status
 
   @Test
   func `Telemetry without status persists a telemetry-only snapshot`() async throws {
-    let (service, _) = try await createTestService()
-    let session = createTestSession()
-
-    let viewModel = RepeaterStatusViewModel()
-    viewModel.helper.configure(contactService: { nil }, nodeSnapshotService: { service })
-    viewModel.helper.session = session
+    let context = try await createTestService()
+    let viewModel = context.viewModel
+    let session = context.session
 
     // No status response applied, so no snapshot exists yet.
     let before = await viewModel.helper.fetchHistory()
     #expect(before.isEmpty, "No snapshot should exist before any response")
 
     // Telemetry expanded without status: handler must persist immediately.
-    await viewModel.helper.handleTelemetryResponse(createTelemetryResponse())
+    await viewModel.requestTelemetry(for: session)
 
     let snapshots = await viewModel.helper.fetchHistory()
     let persisted = snapshots.first
     #expect(persisted != nil, "Telemetry-only snapshot should persist when no status snapshot exists")
     #expect(persisted?.telemetryEntries?.count == 1, "Snapshot should carry the telemetry entry")
+    await context.close()
   }
 
   // MARK: - Neighbors without status
 
   @Test
   func `Neighbors expanded without status persist a neighbor-only snapshot`() async throws {
-    let (service, _) = try await createTestService()
-    let session = createTestSession()
-
-    let viewModel = RepeaterStatusViewModel()
-    viewModel.helper.configure(contactService: { nil }, nodeSnapshotService: { service })
-    viewModel.helper.session = session
+    let context = try await createTestService()
+    let viewModel = context.viewModel
+    let session = context.session
 
     let before = await viewModel.helper.fetchHistory()
     #expect(before.isEmpty, "No snapshot should exist before any response")
 
     // Neighbors expanded before status: enrichment must still persist
     // rather than being stranded in a buffer waiting for a status response.
-    await viewModel.handleNeighboursResponse(createNeighboursResponse())
+    await viewModel.requestNeighbors(for: session)
 
     let snapshots = await viewModel.helper.fetchHistory()
     let persisted = snapshots.first
     #expect(persisted != nil, "Neighbors-first should persist a neighbor-bearing snapshot")
     #expect(persisted?.neighborSnapshots?.count == 1)
     #expect(persisted?.uptimeSeconds == nil, "A neighbor-only row carries no status yet")
+    await context.close()
   }
 
   @Test
   func `Status applied after telemetry-first enriches the telemetry-only snapshot`() async throws {
-    let (service, _) = try await createTestService()
-    let session = createTestSession()
-
-    let viewModel = RepeaterStatusViewModel()
-    viewModel.helper.configure(contactService: { nil }, nodeSnapshotService: { service })
-    viewModel.helper.session = session
+    let context = try await createTestService()
+    let viewModel = context.viewModel
+    let session = context.session
 
     // Telemetry expanded before status: a telemetry-only snapshot is created
     // (no status fields yet) and becomes the current enrichment target.
-    await viewModel.helper.handleTelemetryResponse(createTelemetryResponse())
+    await viewModel.requestTelemetry(for: session)
 
     let telemetryOnly = await viewModel.helper.fetchHistory().first
     #expect(telemetryOnly != nil, "Telemetry-first should persist a telemetry-only snapshot")
@@ -203,11 +289,7 @@ struct RepeaterStatusViewModelTests {
     // Status applied within the window enriches the telemetry-only row
     // atomically rather than dropping the status data point or duplicating it.
     let status = createStatusResponse()
-    await viewModel.helper.handleStatusResponse(
-      status,
-      rxAirtimeSeconds: status.repeaterRxAirtimeSeconds,
-      receiveErrors: status.receiveErrors
-    )
+    await viewModel.requestStatus(for: session)
 
     let snapshots = await viewModel.helper.fetchHistory()
     let enriched = snapshots.first
@@ -216,6 +298,7 @@ struct RepeaterStatusViewModelTests {
     #expect(enriched?.telemetryEntries?.count == 1, "Telemetry entry should be preserved")
     #expect(enriched?.uptimeSeconds == status.uptimeSeconds, "Status uptime should be backfilled")
     #expect(enriched?.batteryMillivolts == status.batteryMillivolts, "Status battery should be backfilled")
+    await context.close()
   }
 
   // MARK: - Owner info firmware capture

@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import Testing
 
 @MainActor
@@ -370,11 +369,11 @@ struct ChatViewModelConversationTests {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let configuration = ModelConfiguration(schema: PersistenceStore.schema, url: directory.appendingPathComponent("pins.store"))
     let channel = makeChannel(isPinned: initialPin)
 
     do {
-      let container = try ModelContainer(for: PersistenceStore.schema, configurations: [configuration])
+      let container = try TestRustContainer(rootDirectory: directory)
+      defer { container.shutdown(removeDirectory: false) }
       let store = PersistenceStore(modelContainer: container)
       try await store.saveChannel(channel)
       let viewModel = configuredViewModel(dataStore: store)
@@ -383,7 +382,8 @@ struct ChatViewModelConversationTests {
       try await viewModel.setPinned(.channel(channel), isPinned: initialPin)
     }
 
-    let reopened = try ModelContainer(for: PersistenceStore.schema, configurations: [configuration])
+    let reopened = try TestRustContainer(rootDirectory: directory)
+    defer { reopened.shutdown() }
     let store = PersistenceStore(modelContainer: reopened)
     #expect(try await store.fetchChannel(id: channel.id)?.isPinned == initialPin)
   }

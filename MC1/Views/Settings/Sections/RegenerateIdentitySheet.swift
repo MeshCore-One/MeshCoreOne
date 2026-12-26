@@ -6,7 +6,6 @@ struct RegenerateIdentitySheet: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.appState) private var appState
   @Environment(\.appTheme) private var theme
-  let onInterruptedRecovery: (IdentityImportRecovery, String) -> Void
 
   @State private var viewModel = RegenerateIdentityViewModel()
 
@@ -48,8 +47,6 @@ struct RegenerateIdentitySheet: View {
             switch await viewModel.replaceIdentity() {
             case .imported:
               dismiss()
-            case let .interrupted(recovery, keyHex):
-              onInterruptedRecovery(recovery, keyHex)
             case .failed:
               break
             }
@@ -62,9 +59,14 @@ struct RegenerateIdentitySheet: View {
       .sensoryFeedback(.success, trigger: viewModel.successTrigger)
       .task {
         let appState = appState
-        viewModel.configure(importIdentity: { key in
-          try await appState.connectionManager.importIdentity(key)
-        })
+        viewModel.configure(
+          importIdentity: { key in
+            try await appState.connectionManager.importIdentity(key)
+          },
+          rustHost: {
+            appState.connectionManager.rustHost
+          }
+        )
       }
     }
     .onDisappear {

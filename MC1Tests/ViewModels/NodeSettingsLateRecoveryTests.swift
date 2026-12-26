@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 /// Covers the airtime-free recovery of late CLI replies: a command that timed

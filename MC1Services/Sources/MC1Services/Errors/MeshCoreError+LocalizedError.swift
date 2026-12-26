@@ -1,9 +1,41 @@
 import Foundation
-import MeshCore
 
-// MARK: - MeshCoreError LocalizedError Conformance
+public enum ErrorCode: UInt8, Sendable {
+  case unsupportedCommand = 1
+  case notFound = 2
+  case tableFull = 3
+  case badState = 4
+  case fileIOError = 5
+  case illegalArgument = 6
+}
 
-extension MeshCoreError: @retroactive LocalizedError {
+public enum MeshCoreError: Error, Sendable {
+  case timeout
+  case deviceError(code: UInt8)
+  case parseError(String)
+  case notConnected
+  case commandFailed(UInt8, reason: String)
+  case invalidResponse(expected: String, got: String)
+  case contactNotFound(publicKeyPrefix: Data)
+  case dataTooLarge(maxSize: Int, actualSize: Int)
+  case signingFailed(reason: String)
+  case invalidInput(String)
+  case unknown(String)
+  case bluetoothUnavailable
+  case bluetoothUnauthorized
+  case bluetoothPoweredOff
+  case connectionLost(underlying: (any Error)?)
+  case sessionNotStarted
+  case featureDisabled
+  case preempted(afterHandOff: Bool)
+
+  public var deviceErrorCode: ErrorCode? {
+    guard case let .deviceError(code) = self else { return nil }
+    return ErrorCode(rawValue: code)
+  }
+}
+
+extension MeshCoreError: LocalizedError {
   public var errorDescription: String? {
     switch self {
     case .timeout:

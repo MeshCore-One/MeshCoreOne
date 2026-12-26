@@ -177,9 +177,6 @@ impl Mc1Runtime {
         radio_id: UuidBytes,
         message_id: UuidBytes,
     ) -> Result<Option<LegacyMessagePreviewBlobs>, FfiError> {
-        self.ensure_open()?;
-        Ok(self
-            .store
-            .fetch_legacy_message_preview_blobs(radio_id, message_id)?)
+        self.with_store(|s| Ok(s.fetch_legacy_message_preview_blobs(radio_id, message_id)?))
     }
 }

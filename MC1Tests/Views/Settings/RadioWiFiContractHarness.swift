@@ -1,27 +1,27 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
 import Testing
 
 @MainActor
 final class RadioWiFiContractHarness {
   private(set) var transport = RadioWiFiContractTransport()
-  let clock = TestClock()
+  let clock = TestRustClock()
+  let container: TestRustContainer
   let viewModel = RadioWiFiViewModel()
-  private(set) var session: MeshCoreSession
   var settings: SettingsService?
   var connectionState: DeviceConnectionState = .ready
   var transportType: TransportType? = .bluetooth
   var device: DeviceDTO
+  private var bridge: AppleRustEngineBridge?
+  private var foreignContainer: TestRustContainer?
+  private var foreignBridge: AppleRustEngineBridge?
+  private var foreignTransport: RadioWiFiContractTransport?
   private var workers: [Task<Void, Never>] = []
   private var tools: [CLIToolViewModel] = []
 
-  private init(scope: RadioCLICorrelationScope) {
-    session = MeshCoreSession(
-      transport: transport, configuration: SessionConfiguration(defaultTimeout: 30), clock: clock,
-      radioCLICorrelationScope: scope
-    )
+  private init() throws {
+    container = try TestRustContainer(clock: clock)
     device = DeviceDTO(
       id: UUID(), radioID: UUID(), publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize),
       nodeName: "Contract Radio", firmwareVersion: 14, firmwareVersionString: "1.18.0",
@@ -32,10 +32,20 @@ final class RadioWiFiContractHarness {
       advertLocationPolicy: 0, lastConnected: Date(), lastContactSync: 0, isActive: true,
       ocvPreset: nil, customOCVArrayString: nil
     )
-    settings = SettingsService(session: session, radioWiFiState: RadioWiFiState(radioID: device.radioID))
     viewModel.configure(
       settingsService: { self.settings }, connectionState: { self.connectionState },
       connectedDevice: { self.device }, currentTransportType: { self.transportType }
+    )
+  }
+
+  private func startInitialRuntime() async throws {
+    let (connectedBridge, radioID) = try await container.connectTestRadio(transport, deviceID: device.id)
+    bridge = connectedBridge
+    device.radioID = radioID
+    settings = SettingsService(
+      host: container.host,
+      radioID: device.radioID,
+      radioWiFiState: RadioWiFiState(radioID: device.radioID)
     )
   }
 
@@ -59,54 +69,81 @@ final class RadioWiFiContractHarness {
     return tools
   }
 
+  func makeForeignRadioRuntime() async throws -> (
+    host: RustRuntimeHost,
+    transport: RadioWiFiContractTransport,
+    radioID: UUID
+  ) {
+    let foreignContainer = try TestRustContainer(clock: clock)
+    let foreignTransport = RadioWiFiContractTransport()
+    self.foreignContainer = foreignContainer
+    self.foreignTransport = foreignTransport
+    let (connectedBridge, radioID) = try await foreignContainer.connectTestRadio(
+      foreignTransport,
+      deviceID: UUID()
+    )
+    foreignBridge = connectedBridge
+    return (foreignContainer.host, foreignTransport, radioID)
+  }
+
   func replaceSettingsRuntime() async throws -> SettingsService {
     await settings?.retireRadioWiFiOperations()
-    await session.stop()
-    await session.waitForQuiescence()
-    #expect(await session.subscriberCountForTest == 0)
-    #expect(clock.sleeperCount == 0)
+    await bridge?.disconnectRequested()
+    bridge?.close()
+    bridge = nil
     #expect(await transport.isConnected == false)
     transport = RadioWiFiContractTransport()
-    session = MeshCoreSession(
-      transport: transport, configuration: SessionConfiguration(defaultTimeout: 30), clock: clock
+    let (connectedBridge, _) = try await container.connectTestRadio(transport, deviceID: device.id)
+    bridge = connectedBridge
+    let successor = SettingsService(
+      host: container.host,
+      radioID: device.radioID,
+      radioWiFiState: RadioWiFiState(radioID: device.radioID)
     )
-    try await session.start()
-    let successor = SettingsService(session: session, radioWiFiState: RadioWiFiState(radioID: device.radioID))
     settings = successor
     return successor
   }
 
   func close() async {
+    await foreignTransport?.releaseAll()
     await transport.releaseAll()
     for tool in tools {
       tool.cleanup()
     }
     tools.removeAll()
-    await session.stop()
+    await foreignBridge?.disconnectRequested()
+    foreignBridge?.close()
+    foreignBridge = nil
+    await bridge?.disconnectRequested()
+    bridge?.close()
+    bridge = nil
     for task in workers {
       await task.value
     }
     workers.removeAll()
     await settings?.retireRadioWiFiOperations()
-    await session.waitForQuiescence()
     viewModel.configure(
       settingsService: { nil }, connectionState: { .disconnected },
       connectedDevice: { nil }, currentTransportType: { nil }
     )
     await viewModel.noteSessionReadiness()
     settings = nil
-    #expect(await session.subscriberCountForTest == 0)
-    #expect(clock.sleeperCount == 0)
+    foreignContainer?.shutdown()
+    foreignContainer = nil
+    container.shutdown()
     #expect(await transport.isConnected == false)
+    if let foreignTransport {
+      #expect(await foreignTransport.isConnected == false)
+      self.foreignTransport = nil
+    }
   }
 
   static func withHarness(
-    scope: RadioCLICorrelationScope = RadioCLICorrelationScope(),
     _ body: (RadioWiFiContractHarness) async throws -> Void
   ) async throws {
-    let harness = RadioWiFiContractHarness(scope: scope)
+    let harness = try RadioWiFiContractHarness()
     do {
-      try await harness.session.start()
+      try await harness.startInitialRuntime()
       try await body(harness)
       await harness.close()
     } catch {

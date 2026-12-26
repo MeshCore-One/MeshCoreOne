@@ -2,7 +2,6 @@ import CoreLocation
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 // MARK: - Test Helpers
@@ -295,32 +294,18 @@ struct DiscoveryViewModelTests {
     let store = PersistenceStore(modelContainer: container)
     let radioID = UUID()
 
-    let keepFrame = ContactFrame(
+    let keepNode = makeNode(
+      radioID: radioID,
       publicKey: makePublicKey(byte: 0x11),
-      type: .chat,
-      flags: 0,
-      outPathLength: 0,
-      outPath: Data(),
-      name: "Keep",
-      lastAdvertTimestamp: 1_700_000_000,
-      latitude: 0,
-      longitude: 0,
-      lastModified: 1_700_000_000
+      name: "Keep"
     )
-    let dropFrame = ContactFrame(
+    let dropNode = makeNode(
+      radioID: radioID,
       publicKey: makePublicKey(byte: 0x22),
-      type: .chat,
-      flags: 0,
-      outPathLength: 0,
-      outPath: Data(),
-      name: "Drop",
-      lastAdvertTimestamp: 1_700_000_000,
-      latitude: 0,
-      longitude: 0,
-      lastModified: 1_700_000_000
+      name: "Drop"
     )
-    _ = try await store.upsertDiscoveredNode(radioID: radioID, from: keepFrame)
-    let (dropNode, _) = try await store.upsertDiscoveredNode(radioID: radioID, from: dropFrame)
+    try await store.saveDiscoveredNode(keepNode)
+    try await store.saveDiscoveredNode(dropNode)
 
     let viewModel = DiscoveryViewModel()
     viewModel.configure(
@@ -348,17 +333,10 @@ struct DiscoveryViewModelTests {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let store = PersistenceStore(modelContainer: container)
     let radioID = UUID()
-    _ = try await store.upsertDiscoveredNode(radioID: radioID, from: ContactFrame(
+    try await store.saveDiscoveredNode(makeNode(
+      radioID: radioID,
       publicKey: makePublicKey(byte: 0x31),
-      type: .chat,
-      flags: 0,
-      outPathLength: 0,
-      outPath: Data(),
-      name: "Alpha",
-      lastAdvertTimestamp: 1_700_000_000,
-      latitude: 0,
-      longitude: 0,
-      lastModified: 1_700_000_000
+      name: "Alpha"
     ))
 
     let viewModel = DiscoveryViewModel()
@@ -378,17 +356,10 @@ struct DiscoveryViewModelTests {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let store = PersistenceStore(modelContainer: container)
     let radioID = UUID()
-    _ = try await store.upsertDiscoveredNode(radioID: radioID, from: ContactFrame(
+    try await store.saveDiscoveredNode(makeNode(
+      radioID: radioID,
       publicKey: makePublicKey(byte: 0x41),
-      type: .chat,
-      flags: 0,
-      outPathLength: 0,
-      outPath: Data(),
-      name: "First",
-      lastAdvertTimestamp: 1_700_000_000,
-      latitude: 0,
-      longitude: 0,
-      lastModified: 1_700_000_000
+      name: "First"
     ))
 
     let viewModel = DiscoveryViewModel()
@@ -397,17 +368,11 @@ struct DiscoveryViewModelTests {
     #expect(viewModel.visibleNodes.map(\.name) == ["First"])
 
     viewModel.setDeferringPublication(true)
-    _ = try await store.upsertDiscoveredNode(radioID: radioID, from: ContactFrame(
+    try await store.saveDiscoveredNode(makeNode(
+      radioID: radioID,
       publicKey: makePublicKey(byte: 0x42),
-      type: .chat,
-      flags: 0,
-      outPathLength: 0,
-      outPath: Data(),
       name: "Second",
-      lastAdvertTimestamp: 1_700_000_100,
-      latitude: 0,
-      longitude: 0,
-      lastModified: 1_700_000_100
+      lastAdvertTimestamp: 1_700_000_100
     ))
     await viewModel.loadDiscoveredNodes(publishImmediately: false)
     #expect(viewModel.visibleNodes.map(\.name) == ["First"])
@@ -421,18 +386,12 @@ struct DiscoveryViewModelTests {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let store = PersistenceStore(modelContainer: container)
     let radioID = UUID()
-    let (node, _) = try await store.upsertDiscoveredNode(radioID: radioID, from: ContactFrame(
+    let node = makeNode(
+      radioID: radioID,
       publicKey: makePublicKey(byte: 0x51),
-      type: .chat,
-      flags: 0,
-      outPathLength: 0,
-      outPath: Data(),
-      name: "Transient",
-      lastAdvertTimestamp: 1_700_000_000,
-      latitude: 0,
-      longitude: 0,
-      lastModified: 1_700_000_000
-    ))
+      name: "Transient"
+    )
+    try await store.saveDiscoveredNode(node)
 
     let viewModel = DiscoveryViewModel()
     viewModel.configure(dataStore: { store }, radioID: { radioID })

@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 extension SettingsIdentityMetadataProvenanceTests {
@@ -82,6 +81,9 @@ extension SettingsIdentityMetadataProvenanceTests {
         #expect(outcomeError == expectedError)
         #expect(env.manager.connectionState == .disconnected)
         #expect(env.manager.connectedDevice == nil)
+        try await waitUntil("AppState session state must tear down after rejected identity import") {
+          env.appState.syncCoordinator == nil
+        }
         #expect(env.appState.syncCoordinator == nil)
         _ = try await (entry.transport == .bluetooth
           ? env.manager.connect(to: source.device.id, forceReconnect: true)

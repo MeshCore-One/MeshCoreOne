@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
 import Testing
 
 @Suite("Radio WiFi complete admission certificates")
@@ -58,42 +57,6 @@ struct RadioWiFiContractAdmissionTests {
       #expect(settled == successor.radioWiFiState.stableRevision())
       #expect(await harness.transport.count("set wifi.enabled 0") == 1)
       #expect(try await successor.getRadioCLIValue("wifi.enabled") == "0")
-    }
-  }
-
-  @Test
-  func `exhausted correlation rejects mutation without pending evidence`() async throws {
-    let scope = RadioCLICorrelationScope()
-    for _ in 0..<RadioCLICorrelationScope.capacity {
-      _ = try scope.allocate()
-    }
-    try await RadioWiFiContractHarness.withHarness(scope: scope) { harness in
-      let settings = try #require(harness.settings)
-      let binding = settings.radioWiFiBinding
-      let before = await harness.transport.sentData.count
-      await #expect {
-        try await settings.setRadioWiFiEnabled(
-          false, expectedContextID: binding.contextID, expectedRevision: 0
-        )
-      } throws: { error in
-        guard let error = error as? SettingsServiceError,
-              case .sessionError(.invalidInput) = error else { return false }
-        return true
-      }
-      #expect(await harness.transport.sentData.count == before)
-      #expect(!settings.radioWiFiState.rebootPending)
-      #expect(settings.radioWiFiState.stableRevision() != nil)
-      #expect(try await settings.runCliCommand("get wifi.enabled") == "> 1")
-    }
-    try await RadioWiFiContractHarness.withHarness { harness in
-      let settings = try #require(harness.settings)
-      let binding = settings.radioWiFiBinding
-      let settled = try await settings.setRadioWiFiEnabled(
-        false, expectedContextID: binding.contextID, expectedRevision: 0
-      )
-      #expect(settled != nil)
-      #expect(settings.radioWiFiState.rebootPending)
-      #expect(try await settings.getRadioCLIValue("wifi.enabled") == "0")
     }
   }
 

@@ -1,6 +1,5 @@
 import Foundation
 import MC1Services
-import MeshCore
 import OSLog
 import UIKit
 
@@ -185,6 +184,13 @@ enum LogExportService {
     } catch {
       lines.append("(Failed to fetch logs: \(error.localizedDescription))")
       logger.error("Debug log fetch failed: \(error.localizedDescription)")
+    }
+
+    let rustLines = RustRuntimeHost.diagnosticsLogSnapshot()
+    if !rustLines.isEmpty {
+      lines.append("")
+      lines.append("--- Rust Core Diagnostics ---")
+      lines.append(contentsOf: rustLines.map(LogRedaction.redactText))
     }
 
     return lines.joined(separator: "\n")

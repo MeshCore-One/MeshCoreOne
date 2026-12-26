@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// Errors that can occur during key generation.
@@ -31,8 +30,8 @@ public enum KeyGenerationError: Error, LocalizedError, Sendable {
 
 /// Generates Ed25519 keypairs compatible with MeshCore's 64-byte expanded format.
 ///
-/// Key generation uses CryptoKit's `Curve25519.Signing.PrivateKey` and expands the
-/// 32-byte seed to MeshCore's 64-byte format using SHA-512 with RFC 8032 bit clamping.
+/// Generation delegates to ``RustKeyGenerationFacade`` to produce a 32-byte Ed25519
+/// seed expanded with SHA-512 and RFC 8032 scalar clamping.
 public enum KeyGenerationService: Sendable {
   /// Generates a new Ed25519 identity, optionally matching a vanity hex prefix.
   ///
@@ -44,95 +43,10 @@ public enum KeyGenerationService: Sendable {
   ///   ``KeyGenerationError/maxAttemptsExceeded`` if no matching key is found,
   ///   or `CancellationError` if the task is cancelled.
   public static func generateIdentity(
-    hexPrefix: String?
-  ) async throws -> (expandedPrivateKey: Data, publicKey: Data) {
-    try await generateIdentity(hexPrefix: hexPrefix) {
-      var seed = Data(count: 32)
-      let status = seed.withUnsafeMutableBytes { buffer in
-        SecRandomCopyBytes(kSecRandomDefault, 32, buffer.baseAddress!)
-      }
-      if status != errSecSuccess {
-        throw KeyGenerationError.randomGenerationFailed
-      }
-      return seed
-    }
-  }
-
-  static func generateIdentity(
     hexPrefix: String?,
-    nextSeed: () throws -> Data
+    host: RustRuntimeHost? = nil
   ) async throws -> (expandedPrivateKey: Data, publicKey: Data) {
-    if let hexPrefix, hexPrefix.count >= 2,
-       hexPrefix.hasPrefix("00") || hexPrefix.hasPrefix("FF") {
-      throw KeyGenerationError.reservedPrefix
-    }
-
-    let requiredNibbles: [UInt8]?
-    if let hexPrefix {
-      guard let parsed = parseUppercaseHexNibbles(hexPrefix) else {
-        throw KeyGenerationError.maxAttemptsExceeded
-      }
-      requiredNibbles = parsed
-    } else {
-      requiredNibbles = nil
-    }
-
-    let attempts = maxAttempts(forPrefixLength: hexPrefix?.count ?? 0)
-
-    for _ in 0..<attempts {
-      try Task.checkCancellation()
-
-      let seed = try nextSeed()
-      let privateKey = try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
-      let publicKeyData = privateKey.publicKey.rawRepresentation
-      let firstByte = publicKeyData[publicKeyData.startIndex]
-
-      if firstByte == 0x00 || firstByte == 0xFF {
-        continue
-      }
-
-      if let requiredNibbles, !matchesNibbles(requiredNibbles, in: publicKeyData) {
-        continue
-      }
-
-      let expandedKey = expandSeed(seed)
-      return (expandedPrivateKey: expandedKey, publicKey: Data(publicKeyData))
-    }
-
-    throw KeyGenerationError.maxAttemptsExceeded
-  }
-
-  private static func parseUppercaseHexNibbles(_ hex: String) -> [UInt8]? {
-    var nibbles: [UInt8] = []
-    nibbles.reserveCapacity(hex.utf8.count)
-    for byte in hex.utf8 {
-      switch byte {
-      case 0x30...0x39: nibbles.append(byte - 0x30)
-      case 0x41...0x46: nibbles.append(byte - 0x41 + 10)
-      default: return nil
-      }
-    }
-    return nibbles
-  }
-
-  private static func matchesNibbles(_ nibbles: [UInt8], in data: Data) -> Bool {
-    guard nibbles.count <= data.count * 2 else { return false }
-    let start = data.startIndex
-    for (index, expected) in nibbles.enumerated() {
-      let byte = data[data.index(start, offsetBy: index >> 1)]
-      let actual = (index & 1) == 0 ? (byte >> 4) : (byte & 0x0F)
-      if actual != expected {
-        return false
-      }
-    }
-    return true
-  }
-
-  /// Scales max attempts based on prefix length (~20x the expected attempts needed).
-  private static func maxAttempts(forPrefixLength length: Int) -> Int {
-    guard length > 0 else { return 10000 }
-    let expected = 1 << (length * 4) // 16^length
-    return max(10000, expected * 20)
+    try await RustKeyGenerationFacade.generateIdentity(hexPrefix: hexPrefix, host: host)
   }
 
   /// Validates that the given data is a properly clamped 64-byte Ed25519 expanded private key.
@@ -158,14 +72,5 @@ public enum KeyGenerationService: Sendable {
     guard scalarLast & 0x80 == 0, scalarLast & 0x40 == 0x40 else {
       throw KeyGenerationError.invalidKey
     }
-  }
-
-  /// Expands a 32-byte seed to MeshCore's 64-byte format using SHA-512 with RFC 8032 bit clamping.
-  private static func expandSeed(_ seed: Data) -> Data {
-    var expanded = Data(SHA512.hash(data: seed))
-    expanded[0] &= 0xF8
-    expanded[31] &= 0x7F
-    expanded[31] |= 0x40
-    return expanded
   }
 }

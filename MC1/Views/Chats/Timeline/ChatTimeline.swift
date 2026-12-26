@@ -7,11 +7,6 @@ import OSLog
 @Observable
 @MainActor
 final class ChatTimeline {
-  struct ReactionIndexing {
-    let service: ReactionService
-    let scope: ReactionIndexScope
-  }
-
   @ObservationIgnored
   let logger = Logger(subsystem: "com.mc1", category: "ChatTimeline")
 

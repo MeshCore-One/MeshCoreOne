@@ -4,7 +4,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import Testing
 
 @Suite("System pairing setup AppState")

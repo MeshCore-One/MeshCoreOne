@@ -1,8 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
-import MeshCoreTestSupport
 import Testing
 
 @Suite("PathManagementViewModel Discovery", .timeLimit(.minutes(1)))
@@ -11,189 +9,198 @@ struct PathManagementViewModelDiscoveryTests {
   @MainActor
   func `Response with hops presents a success result and refreshes contact`() async throws {
     let fixture = try await DiscoveryFixture()
-    defer { fixture.stop() }
+    do {
+      let key = Data(repeating: 0x11, count: 32)
+      let contact = try await fixture.seedContact(publicKey: key)
+      var refreshed = false
+      fixture.vm.onContactNeedsRefresh = { refreshed = true }
 
-    let key = Data(repeating: 0x11, count: 32)
-    let contact = try await fixture.seedContact(publicKey: key)
-    var refreshed = false
-    fixture.vm.onContactNeedsRefresh = { refreshed = true }
+      await fixture.transport.enqueueResponsePackets(
+        for: .pathDiscovery,
+        packets: [makeMessageSentPacket(expectedAck: Data([0x01, 0x02, 0x03, 0x04]), suggestedTimeoutMs: 5000)]
+      )
+      let task = Task { @MainActor in
+        await fixture.vm.discoverPath(for: contact)
+      }
 
-    let task = Task { @MainActor in
-      await fixture.vm.discoverPath(for: contact)
-    }
+      try await waitUntil("discovery frame sent and timer parked") {
+        let sent = await fixture.transport.sentCount(for: .pathDiscovery) == 1
+        guard let remaining = fixture.clock.maxSleepRemainingMs else { return false }
+        return sent && remaining != 8000
+      }
+      await fixture.transport.inject(makePathDiscoveryPacket(
+        publicKeyPrefix: Data(key.prefix(6)),
+        outPathLength: 2,
+        outPath: Data([0xAA, 0xBB])
+      ))
+      await task.value
 
-    try await waitUntil("discovery frame sent") {
-      await fixture.transport.sentData.contains { $0.first == CommandCode.pathDiscovery.rawValue }
+      #expect(fixture.vm.discoveryResult == .success(hopCount: 2))
+      #expect(fixture.vm.showDiscoveryResult == true)
+      #expect(fixture.vm.isDiscovering == false)
+      #expect(refreshed)
+      await fixture.stop()
+    } catch {
+      await fixture.stop()
+      throw error
     }
-    await fixture.transport.simulateReceive(makeMessageSentPacket(expectedAck: Data([0x01, 0x02, 0x03, 0x04]), suggestedTimeoutMs: 5000))
-    try await waitUntil("discovery countdown set") { fixture.vm.discoverySecondsRemaining != nil }
-    await fixture.transport.simulateReceive(makePathDiscoveryPacket(
-      publicKeyPrefix: Data(key.prefix(6)),
-      outPathLength: 2,
-      outPath: Data([0xAA, 0xBB])
-    ))
-    try await waitUntil("setPath fetches live contact") {
-      await fixture.transport.sentData.contains { $0.first == CommandCode.getContactByKey.rawValue }
-    }
-    await fixture.transport.simulateReceive(makeContactPacket(
-      publicKey: key,
-      outPathLength: PacketBuilder.floodPathSentinel,
-      outPath: Data(),
-      name: "Node"
-    ))
-    try await waitUntil("discovery writes updateContact") {
-      await fixture.transport.sentData.contains { $0.first == CommandCode.updateContact.rawValue }
-    }
-    await fixture.transport.simulateReceive(Data([ResponseCode.ok.rawValue]))
-    await task.value
-
-    #expect(fixture.vm.discoveryResult == .success(hopCount: 2))
-    #expect(fixture.vm.showDiscoveryResult == true)
-    #expect(fixture.vm.isDiscovering == false)
-    #expect(refreshed)
   }
 
   @Test
   @MainActor
   func `Response without a decodable path presents no-path-found`() async throws {
     let fixture = try await DiscoveryFixture()
-    defer { fixture.stop() }
+    do {
+      let key = Data(repeating: 0x22, count: 32)
+      let contact = try await fixture.seedContact(publicKey: key)
+      var refreshed = false
+      fixture.vm.onContactNeedsRefresh = { refreshed = true }
 
-    let key = Data(repeating: 0x22, count: 32)
-    let contact = try await fixture.seedContact(publicKey: key)
-    var refreshed = false
-    fixture.vm.onContactNeedsRefresh = { refreshed = true }
+      await fixture.transport.enqueueResponsePackets(
+        for: .pathDiscovery,
+        packets: [makeMessageSentPacket(expectedAck: Data([0x11, 0x22, 0x33, 0x44]), suggestedTimeoutMs: 5000)]
+      )
+      let task = Task { @MainActor in
+        await fixture.vm.discoverPath(for: contact)
+      }
 
-    let task = Task { @MainActor in
-      await fixture.vm.discoverPath(for: contact)
+      try await waitUntil("discovery frame sent and timer parked") {
+        let sent = await fixture.transport.sentCount(for: .pathDiscovery) == 1
+        guard let remaining = fixture.clock.maxSleepRemainingMs else { return false }
+        return sent && remaining != 8000
+      }
+      await fixture.transport.inject(makePathDiscoveryPacket(
+        publicKeyPrefix: Data(key.prefix(6)),
+        outPathLength: 0xC1,
+        outPath: Data()
+      ))
+      for _ in 0..<5 {
+        await Task.yield()
+      }
+      #expect(fixture.vm.isDiscovering == true)
+      fixture.clock.advance(milliseconds: 60000)
+      await task.value
+
+      #expect(fixture.vm.discoveryResult == .noPathFound)
+      #expect(fixture.vm.showDiscoveryResult == true)
+      #expect(fixture.vm.isDiscovering == false)
+      #expect(!refreshed)
+      let stored = try #require(await fixture.store.fetchContact(radioID: fixture.radioID, publicKey: key))
+      #expect(stored.outPathLength == contact.outPathLength)
+      #expect(stored.outPath == contact.outPath)
+      await fixture.stop()
+    } catch {
+      await fixture.stop()
+      throw error
     }
-
-    try await waitUntil("discovery frame sent") {
-      await fixture.transport.sentData.contains { $0.first == CommandCode.pathDiscovery.rawValue }
-    }
-    await fixture.transport.simulateReceive(makeMessageSentPacket(expectedAck: Data([0x11, 0x22, 0x33, 0x44]), suggestedTimeoutMs: 5000))
-    try await waitUntil("discovery countdown set") { fixture.vm.discoverySecondsRemaining != nil }
-    // 0xC1 uses reserved hash-size mode 3, which decodes with outHopCount == nil.
-    await fixture.transport.simulateReceive(makePathDiscoveryPacket(
-      publicKeyPrefix: Data(key.prefix(6)),
-      outPathLength: 0xC1,
-      outPath: Data()
-    ))
-    await task.value
-
-    #expect(fixture.vm.discoveryResult == .noPathFound)
-    #expect(fixture.vm.showDiscoveryResult == true)
-    #expect(fixture.vm.isDiscovering == false)
-    #expect(!refreshed)
   }
 
   @Test
   @MainActor
   func `Discovery timeout presents no-path-found`() async throws {
     let fixture = try await DiscoveryFixture()
-    defer { fixture.stop() }
+    do {
+      let key = Data(repeating: 0x33, count: 32)
+      let contact = try await fixture.seedContact(publicKey: key)
+      var refreshed = false
+      fixture.vm.onContactNeedsRefresh = { refreshed = true }
 
-    let key = Data(repeating: 0x33, count: 32)
-    let contact = try await fixture.seedContact(publicKey: key)
-    var refreshed = false
-    fixture.vm.onContactNeedsRefresh = { refreshed = true }
+      await fixture.transport.enqueueResponsePackets(
+        for: .pathDiscovery,
+        packets: [makeMessageSentPacket(expectedAck: Data([0x21, 0x22, 0x23, 0x24]), suggestedTimeoutMs: 5000)]
+      )
+      let task = Task { @MainActor in
+        await fixture.vm.discoverPath(for: contact)
+      }
 
-    let task = Task { @MainActor in
-      await fixture.vm.discoverPath(for: contact)
+      try await waitUntil("discovery frame sent and timer parked") {
+        let sent = await fixture.transport.sentCount(for: .pathDiscovery) == 1
+        guard let remaining = fixture.clock.maxSleepRemainingMs else { return false }
+        return sent && remaining != 8000
+      }
+      fixture.clock.advance(milliseconds: 60000)
+      await task.value
+
+      #expect(fixture.vm.discoveryResult == .noPathFound)
+      #expect(fixture.vm.showDiscoveryResult == true)
+      #expect(fixture.vm.isDiscovering == false)
+      #expect(!refreshed)
+      await fixture.stop()
+    } catch {
+      await fixture.stop()
+      throw error
     }
-
-    try await waitUntil("discovery frame sent") {
-      await fixture.transport.sentData.contains { $0.first == CommandCode.pathDiscovery.rawValue }
-    }
-    await fixture.transport.simulateReceive(makeMessageSentPacket(expectedAck: Data([0x21, 0x22, 0x23, 0x24]), suggestedTimeoutMs: 5000))
-    try await waitUntil("discovery timer parked") {
-      fixture.vm.discoverySecondsRemaining != nil && fixture.clock.nextSleepDuration == .seconds(20)
-    }
-    fixture.clock.advance(by: .seconds(60))
-    await task.value
-
-    #expect(fixture.vm.discoveryResult == .noPathFound)
-    #expect(fixture.vm.showDiscoveryResult == true)
-    #expect(fixture.vm.isDiscovering == false)
-    #expect(!refreshed)
   }
 
   @Test
   @MainActor
   func `Cancel stops in-flight discovery without showing a result`() async throws {
     let fixture = try await DiscoveryFixture()
-    defer { fixture.stop() }
+    do {
+      let key = Data(repeating: 0x44, count: 32)
+      let contact = try await fixture.seedContact(publicKey: key)
+      var refreshed = false
+      fixture.vm.onContactNeedsRefresh = { refreshed = true }
 
-    let key = Data(repeating: 0x44, count: 32)
-    let contact = try await fixture.seedContact(publicKey: key)
-    var refreshed = false
-    fixture.vm.onContactNeedsRefresh = { refreshed = true }
+      await fixture.transport.enqueueResponsePackets(
+        for: .pathDiscovery,
+        packets: [makeMessageSentPacket(expectedAck: Data([0x41, 0x42, 0x43, 0x44]), suggestedTimeoutMs: 5000)]
+      )
+      let task = Task { @MainActor in
+        await fixture.vm.discoverPath(for: contact)
+      }
 
-    let task = Task { @MainActor in
-      await fixture.vm.discoverPath(for: contact)
+      try await waitUntil("discovery frame sent and timer parked") {
+        let sent = await fixture.transport.sentCount(for: .pathDiscovery) == 1
+        guard let remaining = fixture.clock.maxSleepRemainingMs else { return false }
+        return sent && remaining != 8000
+      }
+      fixture.vm.cancelDiscovery()
+      await task.value
+
+      #expect(fixture.vm.isDiscovering == false)
+      #expect(fixture.vm.discoveryResult == nil)
+      #expect(fixture.vm.showDiscoveryResult == false)
+      #expect(!refreshed)
+      await fixture.stop()
+    } catch {
+      await fixture.stop()
+      throw error
     }
-
-    try await waitUntil("discovery frame sent") {
-      await fixture.transport.sentData.contains { $0.first == CommandCode.pathDiscovery.rawValue }
-    }
-    await fixture.transport.simulateReceive(makeMessageSentPacket(expectedAck: Data([0x41, 0x42, 0x43, 0x44]), suggestedTimeoutMs: 5000))
-    try await waitUntil("discovery countdown set") { fixture.vm.discoverySecondsRemaining != nil }
-    fixture.vm.cancelDiscovery()
-    await task.value
-
-    #expect(fixture.vm.isDiscovering == false)
-    #expect(fixture.vm.discoveryResult == nil)
-    #expect(fixture.vm.showDiscoveryResult == false)
-    #expect(!refreshed)
   }
 
   @Test
   @MainActor
   func `Radio write failure presents the discovery alert and leaves errorMessage nil`() async throws {
     let fixture = try await DiscoveryFixture()
-    defer { fixture.stop() }
-
     let key = Data(repeating: 0x55, count: 32)
-    let unseededContact = ContactDTO(from: Contact(
-      radioID: fixture.radioID,
-      publicKey: key,
+    let unseededContact = ContactDTO.fixture(
       name: "Missing",
-      typeRawValue: ContactType.repeater.rawValue,
-      lastHeardTimestamp: 0
-    ))
+      publicKey: key,
+      type: .repeater,
+      radioID: fixture.radioID
+    )
     var refreshed = false
     fixture.vm.onContactNeedsRefresh = { refreshed = true }
 
-    let task = Task { @MainActor in
-      await fixture.vm.discoverPath(for: unseededContact)
-    }
-
-    try await waitUntil("discovery frame sent") {
-      await fixture.transport.sentData.contains { $0.first == CommandCode.pathDiscovery.rawValue }
-    }
-    await fixture.transport.simulateReceive(makeMessageSentPacket(expectedAck: Data([0x31, 0x32, 0x33, 0x34]), suggestedTimeoutMs: 5000))
-    try await waitUntil("discovery countdown set") { fixture.vm.discoverySecondsRemaining != nil }
-    await fixture.transport.simulateReceive(makePathDiscoveryPacket(
-      publicKeyPrefix: Data(key.prefix(6)),
-      outPathLength: 1,
-      outPath: Data([0xAA])
-    ))
-    await task.value
+    await fixture.vm.discoverPath(for: unseededContact)
 
     #expect(fixture.vm.discoveryResult == .failed(ContactServiceError.contactNotFound.userFacingMessage))
     #expect(fixture.vm.showDiscoveryResult == true)
     #expect(fixture.vm.isDiscovering == false)
     #expect(fixture.vm.errorMessage == nil)
     #expect(!refreshed)
+    await fixture.stop()
   }
 }
 
 @MainActor
 private final class DiscoveryFixture {
-  let radioID = UUID()
-  let transport = MockTransport()
-  let clock = TestClock()
-  let session: MeshCoreSession
+  let radioID: UUID
+  let transport = ConnectionTestRadioTransport()
+  let clock = TestRustClock()
+  let container: TestRustContainer
+  let manager: ConnectionManager
   let store: PersistenceStore
   let services: ServiceContainer
   let vm: PathManagementViewModel
@@ -204,52 +211,69 @@ private final class DiscoveryFixture {
     let defaults = try #require(UserDefaults(suiteName: suiteName))
     defaults.removePersistentDomain(forName: suiteName)
 
-    session = MeshCoreSession(transport: transport, clock: clock)
-    store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
-    services = ServiceContainer(session: session, dataStore: store, radioID: radioID)
-    vm = PathManagementViewModel(defaults: defaults)
-    vm.configure(
-      dataStore: { [store] in store },
-      contactService: { [services] in services.contactService },
-      connectedDevice: { nil },
-      onContactNeedsRefresh: {}
+    container = try TestRustContainer(clock: clock)
+    let pairing = MockAccessorySetupKitService()
+    pairing.isSessionActive = false
+    manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: transport,
+      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
     )
-
-    let startTask = Task { try await session.start() }
-    try await waitUntil("appStart sent") { await self.transport.sentData.contains { $0.first == CommandCode.appStart.rawValue } }
-    await transport.simulateReceive(makeSelfInfoPacket())
-    try await startTask.value
-    await services.startEventMonitoring(radioID: radioID, enableAutoFetch: false)
+    do {
+      _ = try await manager.connect(to: UUID())
+      let liveServices = try #require(manager.services)
+      let liveRadioID = try #require(manager.connectedDevice?.radioID)
+      radioID = liveRadioID
+      services = liveServices
+      store = liveServices.dataStore
+      vm = PathManagementViewModel(defaults: defaults)
+      vm.configure(
+        dataStore: { [store] in store },
+        contactService: { [liveServices] in liveServices.contactService },
+        connectedDevice: { nil },
+        onContactNeedsRefresh: {}
+      )
+    } catch {
+      await transport.releaseAllGates()
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+      UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+      throw error
+    }
   }
 
   func seedContact(publicKey: Data) async throws -> ContactDTO {
-    let contact = ContactDTO(from: Contact(
-      radioID: radioID,
+    await transport.setContact(MeshContact(
+      id: UUID().uuidString,
       publicKey: publicKey,
-      name: "Node",
-      typeRawValue: ContactType.repeater.rawValue,
-      lastHeardTimestamp: 0
+      type: .repeater,
+      flags: [],
+      outPathLength: PacketBuilder.floodPathSentinel,
+      outPath: Data(),
+      advertisedName: "Node",
+      lastAdvertisement: Date(timeIntervalSince1970: 0),
+      latitude: 0,
+      longitude: 0,
+      lastModified: Date(timeIntervalSince1970: 0)
     ))
+    let contact = ContactDTO.fixture(
+      name: "Node",
+      publicKey: publicKey,
+      type: .repeater,
+      radioID: radioID
+    )
     try await store.saveContact(contact)
     return contact
   }
 
-  func stop() {
+  func stop() async {
+    await transport.releaseAllGates()
+    _ = await manager.disconnect(reason: .userInitiated)
+    container.shutdown()
     UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-    Task { await session.stop() }
   }
-}
-
-private func makeSelfInfoPacket() -> Data {
-  var payload = Data([1, UInt8(bitPattern: 22), UInt8(bitPattern: 22)])
-  payload.append(Data(repeating: 0x01, count: 32))
-  payload.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 0])
-  payload.append(contentsOf: [0, 0, 0, 0])
-  payload.append(contentsOf: withUnsafeBytes(of: UInt32(915_000).littleEndian) { Array($0) })
-  payload.append(contentsOf: withUnsafeBytes(of: UInt32(125_000).littleEndian) { Array($0) })
-  payload.append(contentsOf: [7, 5])
-  payload.append(contentsOf: "Test".utf8)
-  return Data([ResponseCode.selfInfo.rawValue]) + payload
 }
 
 private func makeMessageSentPacket(expectedAck: Data, suggestedTimeoutMs: UInt32) -> Data {
@@ -265,29 +289,5 @@ private func makePathDiscoveryPacket(publicKeyPrefix: Data, outPathLength: UInt8
   packet.append(outPathLength)
   packet.append(outPath)
   packet.append(0x00)
-  return packet
-}
-
-private func makeContactPacket(publicKey: Data, outPathLength: UInt8, outPath: Data, name: String) -> Data {
-  var packet = Data([ResponseCode.contact.rawValue])
-  packet.append(publicKey)
-  packet.append(ContactType.repeater.rawValue)
-  packet.append(0)
-  packet.append(outPathLength)
-  let paddedPath = outPath.prefix(PathEncoding.maxPathBytes)
-  packet.append(paddedPath)
-  if paddedPath.count < PathEncoding.maxPathBytes {
-    packet.append(Data(repeating: 0, count: PathEncoding.maxPathBytes - paddedPath.count))
-  }
-  let nameBytes = Array(name.utf8.prefix(31))
-  packet.append(contentsOf: nameBytes)
-  packet.append(0)
-  if nameBytes.count < 31 {
-    packet.append(Data(repeating: 0, count: 31 - nameBytes.count))
-  }
-  packet.append(contentsOf: [0, 0, 0, 0])
-  packet.append(contentsOf: [0, 0, 0, 0])
-  packet.append(contentsOf: [0, 0, 0, 0])
-  packet.append(contentsOf: [0, 0, 0, 0])
   return packet
 }

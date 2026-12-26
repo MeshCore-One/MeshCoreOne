@@ -56,15 +56,27 @@ struct ContactDetailView: View {
 
 #Preview("Default") {
   NavigationStack {
-    ContactDetailView(contact: ContactDTO(from: Contact(
+    ContactDetailView(contact: ContactDTO(
+      id: UUID(),
       radioID: UUID(),
       publicKey: Data(repeating: 0x42, count: 32),
       name: "Alice",
+      typeRawValue: 0,
+      flags: 0,
+      outPathLength: ProtocolLimits.floodPathSentinel,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
       latitude: 37.7749,
       longitude: -122.4194,
+      lastModified: 0,
       lastHeardTimestamp: 0,
-      isFavorite: true
-    )))
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: true,
+      lastMessageDate: nil,
+      unreadCount: 0
+    ))
   }
   .environment(\.appState, AppState())
 }
@@ -72,15 +84,27 @@ struct ContactDetailView: View {
 #Preview("From Direct Chat") {
   NavigationStack {
     ContactDetailView(
-      contact: ContactDTO(from: Contact(
+      contact: ContactDTO(
+        id: UUID(),
         radioID: UUID(),
         publicKey: Data(repeating: 0x42, count: 32),
         name: "Alice",
+        typeRawValue: 0,
+        flags: 0,
+        outPathLength: ProtocolLimits.floodPathSentinel,
+        outPath: Data(),
+        lastAdvertTimestamp: 0,
         latitude: 37.7749,
         longitude: -122.4194,
+        lastModified: 0,
         lastHeardTimestamp: 0,
-        isFavorite: true
-      )),
+        nickname: nil,
+        isBlocked: false,
+        isMuted: false,
+        isFavorite: true,
+        lastMessageDate: nil,
+        unreadCount: 0
+      ),
       showFromDirectChat: true
     )
   }

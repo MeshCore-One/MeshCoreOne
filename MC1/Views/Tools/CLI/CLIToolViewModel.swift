@@ -30,8 +30,6 @@ final class CLIToolViewModel {
   private var hasShownWelcome = false
 
   var currentInput: String = ""
-  private var countdownTask: Task<Void, Never>?
-  var remainingSeconds: Int?
   var pendingLoginContact: ContactDTO?
 
   /// A parsed dangerous local command awaiting a yes/no confirmation line.
@@ -68,7 +66,7 @@ final class CLIToolViewModel {
     let repeaterAdminService: @MainActor () -> RepeaterAdminService?
     let remoteNodeService: @MainActor () -> RemoteNodeService?
     let settingsService: @MainActor () -> SettingsService?
-    let dataStore: @MainActor () -> PersistenceStoreProtocol?
+    let dataStore: @MainActor () -> DataStore?
     let radioID: @MainActor () -> UUID?
     let connectedDevice: @MainActor () -> DeviceDTO?
     let powerOffRadio: @MainActor () async throws -> Void
@@ -78,7 +76,7 @@ final class CLIToolViewModel {
   private var repeaterAdminServiceProvider: @MainActor () -> RepeaterAdminService? = { nil }
   private var remoteNodeServiceProvider: @MainActor () -> RemoteNodeService? = { nil }
   private var settingsServiceProvider: @MainActor () -> SettingsService? = { nil }
-  private var dataStoreProvider: @MainActor () -> PersistenceStoreProtocol? = { nil }
+  private var dataStoreProvider: @MainActor () -> DataStore? = { nil }
   private var radioIDProvider: @MainActor () -> UUID? = { nil }
   private var connectedDeviceProvider: @MainActor () -> DeviceDTO? = { nil }
   private var sendSelfAdvertAction: @MainActor (_ flood: Bool) async throws -> Void = { _ in }
@@ -102,7 +100,7 @@ final class CLIToolViewModel {
     settingsServiceProvider()
   }
 
-  var dataStore: PersistenceStoreProtocol? {
+  var dataStore: DataStore? {
     dataStoreProvider()
   }
 
@@ -127,10 +125,6 @@ final class CLIToolViewModel {
   // MARK: - Prompt
 
   var promptText: String {
-    if let seconds = remainingSeconds {
-      return L10n.Tools.Tools.Cli.loggingIn(seconds)
-    }
-
     if isWaitingForResponse {
       return ""
     }
@@ -209,7 +203,6 @@ final class CLIToolViewModel {
     nodeNamesTask = nil
     customVarKeysTask?.cancel()
     customVarKeysTask = nil
-    stopCountdown()
   }
 
   /// Resets state for new connection while preserving command history
@@ -225,26 +218,6 @@ final class CLIToolViewModel {
     pendingConfirmation = nil
     hasShownWelcome = false
     clearTabState()
-  }
-
-  func stopCountdown() {
-    countdownTask?.cancel()
-    countdownTask = nil
-    remainingSeconds = nil
-  }
-
-  func startCountdown(_ seconds: Int) {
-    remainingSeconds = seconds
-    countdownTask = Task {
-      var remaining = seconds
-      while remaining > 0, !Task.isCancelled {
-        try? await Task.sleep(for: .seconds(1))
-        if !Task.isCancelled {
-          remaining -= 1
-          remainingSeconds = remaining
-        }
-      }
-    }
   }
 
   private func showWelcomeBanner() {

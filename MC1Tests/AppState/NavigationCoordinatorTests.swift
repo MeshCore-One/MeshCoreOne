@@ -283,14 +283,55 @@ struct NavigationCoordinatorNotificationTests {
 
   @Test
   func `room notification after a DM reaction does not keep the DM scroll target`() async throws {
-    let radioID = UUID()
-    let contact = Self.makeContact(radioID: radioID)
-    let session = Self.makeRoomSession(radioID: radioID, isConnected: true)
+    let suite = "test.nav-room-tap.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
     let container = try PersistenceStore.createContainer(inMemory: true)
-    let dataStore = PersistenceStore(modelContainer: container)
+    let roomKey = Data(repeating: 0xBB, count: 32)
+    let radio = ConnectionTestRadioTransport()
+    await radio.setContact(MeshContact(
+      id: UUID().uuidString,
+      publicKey: roomKey,
+      type: .room,
+      flags: [],
+      outPathLength: 0,
+      outPath: Data(),
+      advertisedName: "TestRoom",
+      lastAdvertisement: Date(timeIntervalSince1970: 0),
+      latitude: 0,
+      longitude: 0,
+      lastModified: Date(timeIntervalSince1970: 0)
+    ))
+    let picker = MockAccessorySetupKitService()
+    picker.isSessionActive = false
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: radio,
+      pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false)
+    )
+    defer {
+      Task { @MainActor in
+        await radio.releaseAllGates()
+        _ = await manager.disconnect(reason: .userInitiated)
+        container.shutdown()
+        UserDefaults().removePersistentDomain(forName: suite)
+      }
+    }
+
+    _ = try await manager.connect(to: UUID())
+    let services = try #require(manager.services)
+    let radioID = try #require(manager.connectedDevice?.radioID)
+    let dataStore = manager.persistenceStore
+    let contact = Self.makeContact(radioID: radioID)
     try await dataStore.saveContact(contact)
     try await dataStore.saveChannel(Self.makeChannel(radioID: radioID))
-    try await dataStore.saveRemoteNodeSessionDTO(session)
+    let roomContact = try #require(await dataStore.fetchContact(radioID: radioID, publicKey: roomKey))
+    let session = try await services.roomServerService.joinRoom(
+      radioID: radioID,
+      contact: roomContact,
+      password: "secret"
+    )
     let coordinator = NavigationCoordinator()
 
     await coordinator.handleNotificationTap(

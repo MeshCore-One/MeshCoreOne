@@ -565,3 +565,315 @@ fn transport_connected_force_full_sync_omits_since_in_single_pass() {
     let (_, forced_gc) = run(&mut engine, true, 5_000);
     assert_eq!(forced_gc.len(), 1);
 }
+
+#[test]
+fn set_dm_send_budget_clamps_bounds_drives_reset_path_and_updates_max_dm_bytes() {
+    use mc1_app::{AppEngineError, DmSendBudget};
+    use meshcore::protocol_limits::{MAX_DIRECT_MESSAGE_LENGTH, MAX_DM_TEXT_BYTES};
+
+    let peer = chat_contact(0x31, "DirectPeer", 1, vec![0xAA]);
+    let (_dir, store, mut engine, g, rid) =
+        open_ready_engine(14, "v1.19.0", pk(0x11), "Me", &[peer]);
+    let cid = contact_id_for(&store, rid, &pk(0x31));
+
+    assert_eq!(engine.dm_send_budget(), DmSendBudget::default());
+    let long_body = "x".repeat(MAX_DIRECT_MESSAGE_LENGTH);
+    assert!(long_body.len() > MAX_DM_TEXT_BYTES);
+    let too_long = enqueue_dm(&mut engine, uuid(0x80), cid, &long_body, clk(1_000, 1));
+    assert!(matches!(
+        too_long,
+        Err(err) if matches!(err.error, AppEngineError::InvalidState("direct message exceeds maximum length"))
+    ));
+
+    engine
+        .step(
+            EngineInput::SetDmSendBudget {
+                direct_attempts: 0,
+                flood_attempts: 0,
+            },
+            clk(1_010, 1),
+        )
+        .unwrap();
+    assert_eq!(
+        engine.dm_send_budget(),
+        DmSendBudget {
+            direct_attempts: 1,
+            flood_attempts: 0,
+        }
+    );
+
+    engine
+        .step(
+            EngineInput::SetDmSendBudget {
+                direct_attempts: 10,
+                flood_attempts: 10,
+            },
+            clk(1_020, 1),
+        )
+        .unwrap();
+    assert_eq!(
+        engine.dm_send_budget(),
+        DmSendBudget {
+            direct_attempts: 4,
+            flood_attempts: 4,
+        }
+    );
+
+    engine
+        .step(
+            EngineInput::SetDmSendBudget {
+                direct_attempts: 0,
+                flood_attempts: 1,
+            },
+            clk(1_030, 1),
+        )
+        .unwrap();
+    assert_eq!(
+        engine.dm_send_budget(),
+        DmSendBudget {
+            direct_attempts: 1,
+            flood_attempts: 1,
+        }
+    );
+
+    let mid = uuid(0x81);
+    let fx_send0 = enqueue_dm(&mut engine, mid, cid, &long_body, clk(2_000, 2)).unwrap();
+    assert_eq!(
+        send_frames(&fx_send0)[0].2[0],
+        CommandCode::SendMessage.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_send0, clk(2_001, 2));
+    let _ = rx(
+        &mut engine,
+        g,
+        sent_frame(0, [0x11, 0x22, 0x33, 0x44], 500),
+        clk(2_005, 2),
+    );
+    assert_eq!(
+        store.fetch_message(mid).unwrap().unwrap().status,
+        MESSAGE_STATUS_SENT
+    );
+
+    let dl1 = engine.next_deadline().unwrap();
+    let fx_to1 = engine.step(EngineInput::Tick, clk(dl1.0 + 1, 10)).unwrap();
+    assert_eq!(
+        send_frames(&fx_to1)[0].2[0],
+        CommandCode::ResetPath.as_byte(),
+        "clamped direct_attempts = 1 must emit ResetPath before flood fallback"
+    );
+    let _ = ack_all_writes(&mut engine, &fx_to1, clk(dl1.0 + 2, 10));
+    let fx_reset_ok = rx(&mut engine, g, ok_frame(), clk(dl1.0 + 5, 10));
+    assert_eq!(
+        send_frames(&fx_reset_ok)[0].2[0],
+        CommandCode::SendMessage.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_reset_ok, clk(dl1.0 + 6, 10));
+    let _ = rx(
+        &mut engine,
+        g,
+        sent_frame(1, [0x55, 0x66, 0x77, 0x88], 500),
+        clk(dl1.0 + 10, 10),
+    );
+
+    let dl2 = engine.next_deadline().unwrap();
+    let fx_to2 = engine.step(EngineInput::Tick, clk(dl2.0 + 1, 20)).unwrap();
+    assert!(send_frames(&fx_to2).is_empty());
+    assert_eq!(
+        store.fetch_message(mid).unwrap().unwrap().status,
+        MESSAGE_STATUS_FAILED
+    );
+}
+
+#[test]
+fn channel_datagram_resend_admits_against_stored_sender_node_name_after_rename() {
+    use mc1_app::{AppEngineError, RemoteOpId, SettingsCommand};
+    use mc1_codecs::media::{decode_base91, encode_base91, max_channel_text_bytes};
+
+    let (_dir, store, mut engine, g, _rid) = open_ready_engine(14, "v1.19.0", pk(0x11), "Al", &[]);
+
+    let im4_orig = format!("im4:{}", encode_base91(&[0x11; 150]));
+    let im4_mid = uuid(0x91);
+    let fx_im4 = engine
+        .step(
+            EngineInput::EnqueueChannelMessage {
+                message_id: im4_mid,
+                channel_index: 0,
+                text: im4_orig.clone(),
+                text_type: 0,
+                is_resend: false,
+                force_group_text: false,
+            },
+            clk(1_000, 1),
+        )
+        .unwrap();
+    assert_eq!(
+        send_frames(&fx_im4)[0].2[0],
+        CommandCode::SendChannelData.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_im4, clk(1_005, 1));
+    let _ = rx(&mut engine, g, ok_frame(), clk(1_010, 1));
+
+    let mut sq_raw = decode_base91("#fKAyc7W0pXd1Em&+\"uJPY\"").unwrap();
+    sq_raw[2] |= 0x10;
+    let sq_title = vec![b'T'; 125];
+    sq_raw.push(7);
+    sq_raw.push(sq_title.len() as u8);
+    sq_raw.extend_from_slice(&sq_title);
+    let sq_text = format!("sq1:{}", encode_base91(&sq_raw));
+    let sq_mid = uuid(0x92);
+    let fx_sq = engine
+        .step(
+            EngineInput::EnqueueChannelMessage {
+                message_id: sq_mid,
+                channel_index: 0,
+                text: sq_text.clone(),
+                text_type: 0,
+                is_resend: false,
+                force_group_text: false,
+            },
+            clk(1_100, 2),
+        )
+        .unwrap();
+    assert_eq!(
+        send_frames(&fx_sq)[0].2[0],
+        CommandCode::SendChannelData.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_sq, clk(1_105, 2));
+    let _ = rx(&mut engine, g, ok_frame(), clk(1_110, 2));
+
+    let plain_text = "p".repeat(max_channel_text_bytes("Al"));
+    let plain_mid = uuid(0x93);
+    let fx_plain = engine
+        .step(
+            EngineInput::EnqueueChannelMessage {
+                message_id: plain_mid,
+                channel_index: 0,
+                text: plain_text.clone(),
+                text_type: 0,
+                is_resend: false,
+                force_group_text: false,
+            },
+            clk(1_200, 3),
+        )
+        .unwrap();
+    assert_eq!(
+        send_frames(&fx_plain)[0].2[0],
+        CommandCode::SendChannelMessage.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_plain, clk(1_205, 3));
+    let _ = rx(&mut engine, g, ok_frame(), clk(1_210, 3));
+
+    let long_name = "VeryLongRadioNodeName12345";
+    let fx_rename = engine
+        .step(
+            EngineInput::Settings {
+                op_id: RemoteOpId(1),
+                command: SettingsCommand::SetNodeName {
+                    name: long_name.to_owned(),
+                },
+            },
+            clk(2_000, 4),
+        )
+        .unwrap();
+    let _ = ack_all_writes(&mut engine, &fx_rename, clk(2_005, 4));
+    let _ = rx(&mut engine, g, ok_frame(), clk(2_010, 4));
+
+    let im4_refreshed = format!("im4:{}", encode_base91(&[0x22; 150]));
+    let new_im4_err = engine
+        .step(
+            EngineInput::EnqueueChannelMessage {
+                message_id: uuid(0x94),
+                channel_index: 0,
+                text: im4_refreshed.clone(),
+                text_type: 0,
+                is_resend: false,
+                force_group_text: false,
+            },
+            clk(2_100, 5),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        new_im4_err.error,
+        AppEngineError::InvalidState("channel message exceeds maximum length")
+    ));
+
+    let fx_im4_resend = engine
+        .step(
+            EngineInput::EnqueueChannelMessage {
+                message_id: im4_mid,
+                channel_index: 0,
+                text: im4_refreshed.clone(),
+                text_type: 0,
+                is_resend: true,
+                force_group_text: false,
+            },
+            clk(2_200, 6),
+        )
+        .unwrap();
+    assert_eq!(
+        send_frames(&fx_im4_resend)[0].2[0],
+        CommandCode::SendChannelData.as_byte()
+    );
+    assert_eq!(
+        store.fetch_message(im4_mid).unwrap().unwrap().text,
+        im4_refreshed
+    );
+    let _ = ack_all_writes(&mut engine, &fx_im4_resend, clk(2_205, 6));
+    let _ = rx(&mut engine, g, ok_frame(), clk(2_210, 6));
+
+    let new_sq_err = engine
+        .step(
+            EngineInput::EnqueueChannelMessage {
+                message_id: uuid(0x95),
+                channel_index: 0,
+                text: sq_text.clone(),
+                text_type: 0,
+                is_resend: false,
+                force_group_text: false,
+            },
+            clk(2_300, 7),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        new_sq_err.error,
+        AppEngineError::InvalidState("channel message exceeds maximum length")
+    ));
+
+    let fx_sq_resend = engine
+        .step(
+            EngineInput::EnqueueChannelMessage {
+                message_id: sq_mid,
+                channel_index: 0,
+                text: sq_text,
+                text_type: 0,
+                is_resend: true,
+                force_group_text: false,
+            },
+            clk(2_400, 8),
+        )
+        .unwrap();
+    assert_eq!(
+        send_frames(&fx_sq_resend)[0].2[0],
+        CommandCode::SendChannelData.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_sq_resend, clk(2_405, 8));
+    let _ = rx(&mut engine, g, ok_frame(), clk(2_410, 8));
+
+    let plain_resend_err = engine
+        .step(
+            EngineInput::EnqueueChannelMessage {
+                message_id: plain_mid,
+                channel_index: 0,
+                text: plain_text,
+                text_type: 0,
+                is_resend: true,
+                force_group_text: false,
+            },
+            clk(2_500, 9),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        plain_resend_err.error,
+        AppEngineError::InvalidState("channel message exceeds maximum length")
+    ));
+}

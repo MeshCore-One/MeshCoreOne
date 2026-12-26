@@ -7,7 +7,7 @@ use crate::migration::records::{
     MessageMigrationRow, MessageRepeatMigrationRow, ReactionMigrationRow,
     RemoteNodeSessionMigrationRow,
 };
-use crate::store::messages::{MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING};
+use crate::store::messages::MESSAGE_DIRECTION_OUTGOING;
 use crate::store::rooms::REMOTE_NODE_ROLE_REPEATER;
 use crate::store::text_rules::migration_override_to_db;
 use mc1_codecs::media::MessageTransport;
@@ -71,19 +71,15 @@ impl LocalMigrationWriter {
                 } else {
                     row.sort_date
                 };
-                let dedup_key = if row.direction_raw_value == MESSAGE_DIRECTION_INCOMING {
-                    row.deduplication_key.clone().or_else(|| {
-                        Some(content_based_dedup_key(
-                            row.contact_id.map(ContactId).as_ref(),
-                            row.channel_index,
-                            row.sender_node_name.as_deref(),
-                            row.timestamp,
-                            &row.text,
-                        ))
-                    })
-                } else {
-                    row.deduplication_key.clone()
-                };
+                let dedup_key = row.deduplication_key.clone().or_else(|| {
+                    Some(content_based_dedup_key(
+                        row.contact_id.map(ContactId).as_ref(),
+                        row.channel_index,
+                        row.sender_node_name.as_deref(),
+                        row.timestamp,
+                        &row.text,
+                    ))
+                });
                 let transport = MessageTransport::infer(
                     row.channel_index,
                     row.direction_raw_value == MESSAGE_DIRECTION_OUTGOING,

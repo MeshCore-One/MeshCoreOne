@@ -96,14 +96,24 @@ struct RadioWiFiViewModelTests {
   }
 
   @Test(arguments: CredentialReadFailure.allCases)
-  private func `unknown password knowledge requires a fresh editor Retry`(_ failure: CredentialReadFailure) async {
+  private func `unknown password knowledge requires a fresh editor Retry`(_ failure: CredentialReadFailure) async throws {
     let harness = await Harness.make()
     await harness.mock.setCLIReplyQueue(["> 1", "> stored", "> connected", "> 10.0.0.8"])
     await harness.viewModel.noteSessionReadiness()
     harness.viewModel.openEditor()
     await failure.prime(harness.mock)
 
-    await harness.viewModel.loadEditor()
+    if failure == .cancelled {
+      let load = Task { await harness.viewModel.loadEditor() }
+      try await waitUntil("editor password read held") {
+        await harness.mock.heldCLICommand == "get wifi.pwd"
+      }
+      load.cancel()
+      await harness.mock.releaseHeldCLIReply()
+      await load.value
+    } else {
+      await harness.viewModel.loadEditor()
+    }
     harness.viewModel.ssidField = "draft"
     let before = await harness.mock.runCliCommandCalls.count
     #expect(!harness.viewModel.canSave)
@@ -189,9 +199,9 @@ struct RadioWiFiViewModelTests {
     harness.connectionState = .ready
     await harness.viewModel.noteSessionReadiness()
     #expect(harness.viewModel.canSave)
-    let replacement = MockConfigurationSession()
+    let replacement = RadioConfigurationTestTransport()
     await replacement.setCLIReply("Unknown command")
-    harness.settings = SettingsService(session: replacement, radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
+    harness.settings = await replacement.makeSettingsService(radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
     await harness.viewModel.noteSessionReadiness()
 
     #expect(!harness.viewModel.editorOpen)
@@ -426,11 +436,11 @@ struct RadioWiFiViewModelTests {
 
   @Test
   func `a load that finishes after services change applies nothing`() async {
-    let mock = MockConfigurationSession()
+    let mock = RadioConfigurationTestTransport()
     await mock.setCLIReplyQueue(["> 1", "> myssid", "> connected", "> 10.0.0.8"])
     let device = Harness.radio()
-    let first = SettingsService(session: mock, radioWiFiState: RadioWiFiState(radioID: device.radioID))
-    let replacement = SettingsService(session: mock, radioWiFiState: RadioWiFiState(radioID: device.radioID))
+    let first = await mock.makeSettingsService(radioWiFiState: RadioWiFiState(radioID: device.radioID))
+    let replacement = await mock.makeSettingsService(radioWiFiState: RadioWiFiState(radioID: device.radioID))
     let viewModel = RadioWiFiViewModel()
     var current: SettingsService? = first
     viewModel.configure(
@@ -736,8 +746,8 @@ struct RadioWiFiViewModelTests {
     await harness.viewModel.noteSessionReadiness()
     #expect(harness.viewModel.rebootPending == false)
 
-    let nextMock = MockConfigurationSession()
-    let next = SettingsService(session: nextMock, radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
+    let nextMock = RadioConfigurationTestTransport()
+    let next = await nextMock.makeSettingsService(radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
     await nextMock.setCLIReply("OK")
     try await next.setRadioCLIValue("wifi.enabled", to: "0")
     await nextMock.setCLIReplyQueue(["> 0", "> cafe", "> (not connected)", "> 192.168.0.4"])
@@ -761,13 +771,21 @@ struct RadioWiFiViewModelTests {
   }
 
   @Test
-  func `a cancelled read keeps the previous snapshot`() async {
+  func `a cancelled read keeps the previous snapshot`() async throws {
     let harness = await Harness.make()
     await harness.mock.setCLIReplyQueue(["> 1", "> myssid", "> connected", "> 10.0.0.8"])
     await harness.viewModel.noteSessionReadiness()
-    await harness.mock.failNextCLICommand(CancellationError())
+    await harness.mock.setCLIReplyQueue(["> 1", "> ignored", "> connected", "> 10.0.0.8"])
+    await harness.mock.holdNextCLIReply()
 
-    await harness.viewModel.noteSessionReadiness()
+    let read = Task { await harness.viewModel.noteSessionReadiness() }
+    try await waitUntil("probe held for cancellation") {
+      await harness.mock.heldCLICommand == "get wifi.enabled"
+    }
+    harness.viewModel.refreshTask?.cancel()
+    read.cancel()
+    await harness.mock.releaseHeldCLIReply()
+    await read.value
 
     #expect(harness.viewModel.errorMessage == nil)
     #expect(harness.viewModel.showsSection)
@@ -847,8 +865,8 @@ struct RadioWiFiViewModelTests {
     await harness.mock.setCLIReplyQueue(["> 1", "> old", "> connected", "> 10.0.0.8"])
     await harness.viewModel.noteSessionReadiness()
 
-    let laterMock = MockConfigurationSession()
-    let later = SettingsService(session: laterMock, radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
+    let laterMock = RadioConfigurationTestTransport()
+    let later = await laterMock.makeSettingsService(radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
     await laterMock.setCLIReply("OK")
     try await later.setRadioCLIValue("wifi.ssid", to: "later")
     await laterMock.setCLIReplyQueue(["> 1", "> later", "> connected", "> 10.2.2.2"])
@@ -914,10 +932,6 @@ struct RadioWiFiViewModelTests {
 
   @Test
   func `a reboot that drops the link does not alert`() async throws {
-    let harness = await Harness.make()
-    await harness.loadNetwork(ssid: "myssid", password: "secret")
-    let settings = try #require(harness.settings)
-    try await settings.setRadioCLIValue("wifi.ssid", to: "myssid")
     let errors: [any Error] = [
       BLEError.notConnected,
       BLEError.operationTimeout,
@@ -927,14 +941,21 @@ struct RadioWiFiViewModelTests {
     ]
 
     for error in errors {
+      let harness = await Harness.make()
+      await harness.loadNetwork(ssid: "myssid", password: "secret")
+      let settings = try #require(harness.settings)
+      try await settings.setRadioCLIValue("wifi.ssid", to: "myssid")
       await harness.mock.failReboot(error)
+
       harness.viewModel.requestReboot()
       await harness.viewModel.confirmFromAlert(.reboot).value
-      #expect(harness.viewModel.errorMessage == nil)
-    }
 
-    #expect(await harness.mock.rebootCallCount == errors.count)
-    #expect(harness.viewModel.networkName == "myssid")
+      #expect(await harness.mock.rebootCallCount == 1)
+      #expect(await harness.mock.isConnected == false)
+      #expect(harness.viewModel.errorMessage == nil)
+      #expect(harness.viewModel.rebootPending)
+      #expect(harness.viewModel.networkName == "myssid")
+    }
   }
 
   @Test
@@ -943,13 +964,16 @@ struct RadioWiFiViewModelTests {
     await harness.loadNetwork(ssid: "myssid", password: "secret")
     let settings = try #require(harness.settings)
     try await settings.setRadioCLIValue("wifi.ssid", to: "myssid")
-    await harness.mock.failReboot(SettingsServiceError.notConnected)
+    await harness.mock.simulateLinkDrop()
 
     harness.viewModel.requestReboot()
     await harness.viewModel.confirmFromAlert(.reboot).value
 
-    #expect(await harness.mock.rebootCallCount == 1)
-    #expect(harness.viewModel.errorMessage == SettingsServiceError.notConnected.userFacingMessage)
+    #expect(await harness.mock.rebootCallCount == 0)
+    #expect(await harness.mock.isConnected == false)
+    let expectedError = SettingsServiceError.notConnected.userFacingMessage
+    #expect(harness.viewModel.errorMessage == expectedError)
+    #expect(harness.viewModel.rebootPending)
     #expect(harness.viewModel.networkName == "myssid")
   }
 
@@ -1119,10 +1143,10 @@ struct RadioWiFiViewModelTests {
     #expect(harness.viewModel.rebootPending)
     #expect(harness.viewModel.canClear)
 
-    let nextMock = MockConfigurationSession()
+    let nextMock = RadioConfigurationTestTransport()
     await nextMock.failNextCLICommand(MeshCoreError.timeout)
     harness.device = Harness.radio()
-    harness.settings = SettingsService(session: nextMock, radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
+    harness.settings = await nextMock.makeSettingsService(radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
     await harness.viewModel.noteSessionReadiness()
 
     #expect(harness.viewModel.showsSection == false)
@@ -1142,10 +1166,10 @@ struct RadioWiFiViewModelTests {
     await harness.viewModel.requestSave()
     #expect(harness.viewModel.rebootPending)
 
-    let nextMock = MockConfigurationSession()
+    let nextMock = RadioConfigurationTestTransport()
     await nextMock.setCLIReply("Unknown command")
     harness.device = Harness.radio()
-    harness.settings = SettingsService(session: nextMock, radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
+    harness.settings = await nextMock.makeSettingsService(radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
     await harness.viewModel.noteSessionReadiness()
 
     #expect(harness.viewModel.wifiSettingsSupport == .unavailable)
@@ -1164,8 +1188,8 @@ struct RadioWiFiViewModelTests {
     await harness.viewModel.requestSave()
     #expect(harness.viewModel.rebootPending)
 
-    let nextMock = MockConfigurationSession()
-    let next = SettingsService(session: nextMock, radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
+    let nextMock = RadioConfigurationTestTransport()
+    let next = await nextMock.makeSettingsService(radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
     await nextMock.setCLIReplyQueue(["> 1", "> cafe", "> connected", "> 10.4.4.4"])
     await nextMock.holdNextCLIReply()
     harness.settings = next
@@ -1203,9 +1227,9 @@ struct RadioWiFiViewModelTests {
     await harness.viewModel.requestSave()
     #expect(harness.viewModel.rebootPending)
 
-    let nextMock = MockConfigurationSession()
+    let nextMock = RadioConfigurationTestTransport()
     await nextMock.failNextCLICommand(MeshCoreError.timeout)
-    harness.settings = SettingsService(session: nextMock, radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
+    harness.settings = await nextMock.makeSettingsService(radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
     await harness.viewModel.noteSessionReadiness()
 
     #expect(harness.viewModel.showsSection == false)
@@ -1236,10 +1260,10 @@ struct RadioWiFiViewModelTests {
       await harness.mock.heldCLICommand == "get wifi.enabled"
     }
 
-    let nextMock = MockConfigurationSession()
+    let nextMock = RadioConfigurationTestTransport()
     await nextMock.setCLIReplyQueue(["> 0", "> fresh", "> (not connected)", "> (not connected)"])
     harness.device = Harness.radio()
-    harness.settings = SettingsService(session: nextMock, radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
+    harness.settings = await nextMock.makeSettingsService(radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
     await harness.viewModel.noteSessionReadiness()
     await harness.mock.releaseHeldCLIReply()
     await task.value
@@ -1269,10 +1293,10 @@ struct RadioWiFiViewModelTests {
       await harness.mock.heldCLICommand == "set wifi.ssid later"
     }
 
-    let nextMock = MockConfigurationSession()
+    let nextMock = RadioConfigurationTestTransport()
     await nextMock.failNextCLICommand(MeshCoreError.timeout)
     harness.device = Harness.radio()
-    harness.settings = SettingsService(session: nextMock, radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
+    harness.settings = await nextMock.makeSettingsService(radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
     await harness.viewModel.noteSessionReadiness()
     await harness.mock.setCLIReply("OK")
     await harness.mock.releaseHeldCLIReply()
@@ -1299,10 +1323,10 @@ struct RadioWiFiViewModelTests {
       await harness.mock.heldCLICommand == "set wifi.ssid later"
     }
 
-    let nextMock = MockConfigurationSession()
+    let nextMock = RadioConfigurationTestTransport()
     await nextMock.setCLIReply("Unknown command")
     harness.device = Harness.radio()
-    harness.settings = SettingsService(session: nextMock, radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
+    harness.settings = await nextMock.makeSettingsService(radioWiFiState: RadioWiFiState(radioID: harness.device.radioID))
     await harness.viewModel.noteSessionReadiness()
     #expect(harness.viewModel.errorMessage == nil)
 
@@ -1579,7 +1603,7 @@ private enum CredentialReadFailure: CaseIterable, Sendable {
   case rejected
   case cancelled
 
-  func prime(_ mock: MockConfigurationSession) async {
+  func prime(_ mock: RadioConfigurationTestTransport) async {
     let reply = switch self {
     case .unsupported: "Unknown command"
     case .malformed: "OK"
@@ -1588,7 +1612,7 @@ private enum CredentialReadFailure: CaseIterable, Sendable {
     }
     await mock.setCLIReplyQueue(["> stored", reply])
     if case .cancelled = self {
-      await mock.failCLICommand(after: 1, CancellationError())
+      await mock.holdCLIReply(after: 1)
     }
   }
 }
@@ -1614,7 +1638,7 @@ enum ProbeFailure: CaseIterable, Sendable, CustomTestStringConvertible {
     }
   }
 
-  func prime(_ mock: MockConfigurationSession) async {
+  func prime(_ mock: RadioConfigurationTestTransport) async {
     switch self {
     case .empty:
       await mock.setCLIReply("")
@@ -1633,7 +1657,7 @@ enum ProbeFailure: CaseIterable, Sendable, CustomTestStringConvertible {
 @MainActor
 private final class Harness {
   let viewModel = RadioWiFiViewModel()
-  let mock: MockConfigurationSession
+  let mock: RadioConfigurationTestTransport
   var settings: SettingsService?
   var device: DeviceDTO
   var connectionState: DeviceConnectionState = .ready
@@ -1675,20 +1699,20 @@ private final class Harness {
   }
 
   static func make() async -> Harness {
-    let mock = MockConfigurationSession()
+    let mock = RadioConfigurationTestTransport()
     let device = radio()
-    let settings = SettingsService(session: mock, radioWiFiState: RadioWiFiState(radioID: device.radioID))
+    let settings = await mock.makeSettingsService(radioWiFiState: RadioWiFiState(radioID: device.radioID))
     let harness = Harness(mock: mock, settings: settings, device: device)
     harness.viewModel.configure(
-      settingsService: { harness.settings },
-      connectionState: { harness.connectionState },
-      connectedDevice: { harness.device },
-      currentTransportType: { harness.transport.value }
+      settingsService: { [weak harness] in harness?.settings },
+      connectionState: { [weak harness] in harness?.connectionState ?? .disconnected },
+      connectedDevice: { [weak harness] in harness?.device },
+      currentTransportType: { [weak harness] in harness?.transport.value }
     )
     return harness
   }
 
-  init(mock: MockConfigurationSession, settings: SettingsService, device: DeviceDTO) {
+  init(mock: RadioConfigurationTestTransport, settings: SettingsService, device: DeviceDTO) {
     self.mock = mock
     self.settings = settings
     self.device = device
@@ -1707,8 +1731,11 @@ private final class Harness {
     let tools = CLIToolViewModel()
     tools.configure(
       dependencies: CLIToolViewModel.Dependencies(
-        repeaterAdminService: { nil }, remoteNodeService: { nil }, settingsService: { self.settings },
-        dataStore: { nil }, radioID: { self.device.radioID }, connectedDevice: { self.device },
+        repeaterAdminService: { nil }, remoteNodeService: { nil },
+        settingsService: { [weak self] in self?.settings },
+        dataStore: { nil },
+        radioID: { [weak self] in self?.device.radioID },
+        connectedDevice: { [weak self] in self?.device },
         powerOffRadio: {}, powerOffCancelAvailable: { true }
       ),
       localDeviceName: "Radio", sendSelfAdvert: { _ in }

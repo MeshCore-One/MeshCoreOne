@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 /// Reads the sender name and stored MCOimg text without decoding the pixels.
 public enum MCOImageTransport {

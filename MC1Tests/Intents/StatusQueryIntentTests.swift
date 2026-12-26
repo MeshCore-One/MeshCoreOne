@@ -2,7 +2,6 @@ import AppIntents
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 /// `StatusQueryIntent` is the read-only, cached-only voice glance: it answers from

@@ -64,7 +64,7 @@ extension ChatScrollRequestDeliveryTests {
       registry.coordinator(for: conversation.coordinatorID),
       dataStore: { dataStore }, senderTables: { .empty }, postApply: nil
     )
-    let outcome = await timeline.open(conversation, reactions: nil, populateMode: .replace)
+    let outcome = await timeline.open(conversation, populateMode: .replace)
     guard case .loaded = outcome else {
       throw FixtureError.failedToPopulate
     }

@@ -57,6 +57,7 @@ fn ffi_radio_write_validation_apply_preset_and_drop_cancel() {
             },
             Some(0xFF),
             clk(5_011, UNIX + 1004),
+            None,
         )),
         Err(FfiError::InvalidArgument { .. })
     ));
@@ -109,11 +110,11 @@ fn ffi_radio_write_validation_apply_preset_and_drop_cancel() {
     assert_eq!(dev.path_hash_mode, 2);
 
     {
-        let mut fut = Box::pin(env.rt.discover_regions(
-            vec!["us".into()],
-            77,
-            clk(5_080, UNIX + 1007),
-        ));
+        let mut fut =
+            Box::pin(
+                env.rt
+                    .discover_regions(vec!["us".into()], 77, clk(5_080, UNIX + 1007), None),
+            );
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
         assert!(fut.as_mut().poll(&mut cx).is_pending());
@@ -193,7 +194,8 @@ fn remove_bluetooth_method_keeps_active_wifi_and_ignores_ble_only_devices() {
     drop(store);
 
     let obs = TestObserver::new();
-    let rt = Mc1Runtime::open(db, st, Arc::clone(&obs) as _, TestSecretStore::new()).unwrap();
+    let rt =
+        Mc1Runtime::open(db, st, Arc::clone(&obs) as _, TestSecretStore::new(), false).unwrap();
     assert!(
         rt.transport_connected(dual_id, Some(wifi), None, false, 1_000, UNIX + 10)
             .unwrap()

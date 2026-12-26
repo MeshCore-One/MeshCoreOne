@@ -1,6 +1,5 @@
 @preconcurrency import CoreBluetooth
 import Foundation
-import MeshCore
 import os
 
 /// iOS BLE transport using the BLEStateMachine.

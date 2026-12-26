@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Node config import private tail presentation", .serialized)
@@ -80,22 +79,22 @@ struct NodeConfigImportTailPresentationTests {
       let channelTailHasNotStarted = heldFrames.contains { $0.first == CommandCode.setChannel.rawValue } == false
       #expect(channelTailHasNotStarted)
 
+      await env.manager.inFlightSwitchoverTask?.value
+      try await waitUntil(timeout: .seconds(35), "in-place switchover should publish the imported identity") {
+        env.manager.connectedDevice?.publicKey == Self.importedPublicKey
+      }
       let hasPublicSnapshot = env.manager.currentConnection != nil
       let hasPublicServices = env.appState.services != nil
       let hasPublicDevice = env.appState.connectedDevice != nil
-      let hasPublicSession = env.manager.session != nil
-      #expect(hasPublicSnapshot == false)
-      #expect(hasPublicServices == false)
-      #expect(hasPublicDevice == false)
-      #expect(hasPublicSession == false)
-      // MainTabView keeps the device route while the rebuild is unpublished.
-      #expect(env.manager.identityRebuildUnpublished)
+      #expect(hasPublicSnapshot)
+      #expect(hasPublicServices)
+      #expect(hasPublicDevice)
       #expect(env.appState.navigation.selectedSetting == .advanced)
       settingsHost.selectTab(.chats)
       // The importer is retained by Settings, so dismissal does not publish the tail.
       model.handleDismissal()
       let applyingInputSurvivedDismissal = model.isApplying && model.importedConfig == Self.config
-        && model.inputID == inputID && model.recovery == nil && !model.importComplete
+        && model.inputID == inputID && !model.importComplete
       #expect(applyingInputSurvivedDismissal)
       let exactHeldProgress = model.applyProgress == Self.privateKeyProgress
         && model.applyStepDescription == L10n.Settings.ConfigImport.stepPrivateKey
@@ -115,10 +114,11 @@ struct NodeConfigImportTailPresentationTests {
         foregroundEntered && wiringEntered
       }
       let pendingBeforeIntent = try await store.fetchPendingSends(radioID: radioID).count
-      let intentOutcome = try await SendMessageIntent.performSend(
-        message: Self.heldIntentMessage, recipient: .channel(retainedRecipient), in: env.appState
-      )
-      #expect(intentOutcome == .mustForeground)
+      await #expect(throws: IntentError.self) {
+        _ = try await SendMessageIntent.performSend(
+          message: Self.heldIntentMessage, recipient: .channel(retainedRecipient), in: env.appState
+        )
+      }
       let pendingAfterIntent = try await store.fetchPendingSends(radioID: radioID).count
       #expect(pendingAfterIntent == pendingBeforeIntent)
       let framesWhileHeld = await env.wifi.sentData
@@ -134,8 +134,8 @@ struct NodeConfigImportTailPresentationTests {
       }
       let stillApplyingAtHeldResponse = model.isApplying && !model.importComplete
       #expect(stillApplyingAtHeldResponse)
-      let stillNoPublishedSnapshot = env.manager.currentConnection == nil
-      #expect(stillNoPublishedSnapshot)
+      let stillHasPublishedSnapshot = env.manager.currentConnection != nil
+      #expect(stillHasPublishedSnapshot)
 
       await env.wifi.releaseReplies(for: .setCoordinates)
       try await waitUntil(timeout: .seconds(35), "the original importer outcome must settle after its held exchange") {

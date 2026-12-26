@@ -30,15 +30,4 @@ public struct LinkPreviewDataDTO: Identifiable, Sendable, Hashable {
     self.imageHeight = imageHeight
     self.fetchedAt = fetchedAt
   }
-
-  init(from model: LinkPreviewData) {
-    id = model.url
-    url = model.url
-    title = model.title
-    imageData = model.imageData
-    iconData = model.iconData
-    imageWidth = model.imageWidth
-    imageHeight = model.imageHeight
-    fetchedAt = model.fetchedAt
-  }
 }

@@ -1,7 +1,6 @@
 @preconcurrency import CoreBluetooth
 import Foundation
 @testable import MC1Services
-import MeshCore
 import ObjectiveC
 import os
 
@@ -188,13 +187,21 @@ final class BLETransportHarness: @unchecked Sendable {
       return [Data([ResponseCode.ok.rawValue])]
     case CommandCode.runCliCommand.rawValue:
       let command = String(decoding: data.dropFirst(), as: UTF8.self)
-      let parsed = ConnectionTestRadioTransport.splitCLICommand(command)
+      let parsed = Self.splitCLICommand(command)
       let body = parsed.command.hasPrefix("get ") ? "> 0" : "OK"
       let text = parsed.prefix.isEmpty || body.hasPrefix(parsed.prefix) ? body : parsed.prefix + body
       return [Data([ResponseCode.cliReply.rawValue]) + Data(text.utf8)]
     default:
       return [Data([ResponseCode.error.rawValue, 1])]
     }
+  }
+
+  private static func splitCLICommand(_ command: String) -> (prefix: String, command: String) {
+    let bytes = Array(command.utf8.prefix(while: { $0 != 0 }).drop(while: { $0 == 0x20 }))
+    guard bytes.count > 4, bytes[2] == 0x7C else {
+      return ("", String(decoding: bytes, as: UTF8.self))
+    }
+    return (String(decoding: bytes.prefix(3), as: UTF8.self), String(decoding: bytes.dropFirst(3), as: UTF8.self))
   }
 
   private func issueWrite(_ data: Data, type: CBCharacteristicWriteType) {

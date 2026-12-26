@@ -16,8 +16,8 @@ struct ImportPreviewSheet: View {
           errorView(message: error)
         } else if viewModel.isCancelled {
           cancelledView
-        } else if let envelope = viewModel.previewEnvelope {
-          previewView(envelope: envelope)
+        } else if let preview = viewModel.backupPreview {
+          previewView(preview: preview)
         }
       }
       .navigationTitle(L10n.Settings.Settings.Backup.Import.Preview.title)
@@ -45,16 +45,16 @@ struct ImportPreviewSheet: View {
 
   // MARK: - Preview
 
-  private func previewView(envelope: AppBackupEnvelope) -> some View {
+  private func previewView(preview: RustBackupPreview) -> some View {
     List {
       Section(L10n.Settings.Settings.Backup.Import.Preview.details) {
-        LabeledContent(L10n.Settings.Settings.Backup.Import.Preview.exported, value: envelope.exportDate.formatted(date: .abbreviated, time: .shortened))
-        LabeledContent(L10n.Settings.Settings.Backup.Import.Preview.appVersion, value: "\(envelope.appVersion) (\(envelope.appBuild))")
+        LabeledContent(L10n.Settings.Settings.Backup.Import.Preview.exported, value: preview.exportDate.formatted(date: .abbreviated, time: .shortened))
+        LabeledContent(L10n.Settings.Settings.Backup.Import.Preview.appVersion, value: "\(preview.appVersion) (\(preview.appBuild))")
       }
       .themedRowBackground(theme)
 
       Section(L10n.Settings.Settings.Backup.Import.Preview.contents) {
-        manifestRows(envelope.manifest)
+        manifestRows(preview.manifest)
       }
       .themedRowBackground(theme)
 

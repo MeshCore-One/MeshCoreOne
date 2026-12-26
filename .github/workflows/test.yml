@@ -23,45 +23,23 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Test MeshCore
+      - name: Install GNU make
         run: |
-          # The 8 minute kill starts after the build, so compile time is not part of the test budget.
-          swift build --package-path MeshCore --build-tests
-          run_tests() {
-            rm -f "$RUNNER_TEMP/watchdog-fired"
-            swift test --package-path MeshCore --no-parallel --skip-build &
-            TEST_PID=$!
-            (
-              sleep 480
-              touch "$RUNNER_TEMP/watchdog-fired"
-              echo "::warning::swift test still running after 8 minutes - sampling process tree"
-              for pid in $(pgrep -f "MeshCorePackageTests|swiftpm-testing-helper|swift-test" || true); do
-                echo "=== sample of PID $pid ==="
-                sample "$pid" 5 2>/dev/null || true
-              done
-              kill -9 $TEST_PID 2>/dev/null || true
-            ) &
-            WATCHDOG=$!
-            if wait $TEST_PID; then
-              kill $WATCHDOG 2>/dev/null || true
-              return 0
-            else
-              STATUS=$?
-              kill $WATCHDOG 2>/dev/null || true
-              return $STATUS
-            fi
-          }
-          STATUS=0
-          run_tests || STATUS=$?
-          if [ "$STATUS" -eq 0 ]; then
-            exit 0
-          fi
-          if [ -f "$RUNNER_TEMP/watchdog-fired" ]; then
-            echo "::warning::first attempt hung - retrying once"
-            run_tests
-          else
-            exit "$STATUS"
-          fi
+          brew install make
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-ffi
+
+      - name: Build Rust FFI and test Swift bindings
+        run: make rust-ffi-test-swift
 
       - name: Test MC1Services
         run: |
@@ -124,6 +102,19 @@ jobs:
           command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
           command -v swiftgen >/dev/null 2>&1 || brew install swiftgen
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-ffi
+
+      - name: Build Rust FFI for Apple
+        run: make rust-ios
+
       - name: Generate Xcode project
         run: make generate
 
@@ -131,7 +122,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .derivedData/SourcePackages
-          key: spm-${{ runner.os }}-${{ hashFiles('project.yml', 'MeshCore/Package.swift', 'MC1Services/Package.swift') }}
+          key: spm-${{ runner.os }}-${{ hashFiles('project.yml', 'MC1Services/Package.swift') }}
           restore-keys: |
             spm-${{ runner.os }}-
 

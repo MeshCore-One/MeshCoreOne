@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Lifecycle diagnostic export", .serialized, .timeLimit(.minutes(1)))
@@ -19,7 +18,7 @@ struct LogExportLifecycleTests {
       let origin = try #require(request.physicalOrigin)
       run.trackBuffer(link.services.debugLogBuffer)
       #expect(run.manager.connectionState == .ready)
-      #expect(try await link.resource.session.getBattery().level == 3700)
+      #expect(try await link.services.settingsService.getBattery().level == 3700)
       let appWorkers = run.trackAppWorkers()
       run.reclaimLogs()
 
@@ -31,7 +30,7 @@ struct LogExportLifecycleTests {
       let currentRequestID = try #require(run.manager.connectionRequestID)
       let fields = [
         "request=\(request.id)", "attempt=\(ObjectIdentifier(attempt))", "link=\(link.generation)",
-        "binding=\(ObjectIdentifier(link.resource.binding))", "session=\(ObjectIdentifier(link.resource.session))",
+        "binding=\(ObjectIdentifier(link.resource.binding))", "rustGen=\(link.resource.rustGeneration)",
         "physicalGeneration=\(origin.generation)", "device=\(link.device.id.uuidString.prefix(8))"
       ]
       let records = [
@@ -72,7 +71,7 @@ struct LogExportLifecycleTests {
       run.trackBuffer(first.services.debugLogBuffer)
       let firstWorkers = run.trackAppWorkers()
       run.reclaimLogs()
-      #expect(try await first.resource.session.getBattery().level == 3700)
+      #expect(try await first.services.settingsService.getBattery().level == 3700)
 
       await run.radio.simulateAutoReconnecting(deviceID: run.deviceID)
       try await waitUntil("loss handling must join retirement") { run.handledEvents.count == 1 }
@@ -87,7 +86,7 @@ struct LogExportLifecycleTests {
       #expect(run.manager.installedLink == nil)
       #expect(run.manager.desiredRequest === request)
       #expect(!first.resource.binding.isActive)
-      await #expect(throws: CancellationError.self) { try await first.resource.session.start() }
+      #expect(!first.services.isAcceptingRuntimeWork)
       #expect(run.manager.connectionTeardownCount == 0)
       #expect(await run.radio.disconnectCount == 0)
 
@@ -112,11 +111,11 @@ struct LogExportLifecycleTests {
       #expect(next.generation != first.generation)
       #expect(next.resource !== first.resource)
       #expect(next.resource.binding !== first.resource.binding)
-      #expect(next.resource.session !== first.resource.session)
+      #expect(next.resource.rustGeneration != first.resource.rustGeneration)
       #expect(next.resource.binding.isActive)
       #expect(next.device.id == first.device.id)
       #expect(next.device.radioID == first.device.radioID)
-      #expect(try await next.resource.session.getBattery().level == 3700)
+      #expect(try await next.services.settingsService.getBattery().level == 3700)
       #expect(await run.radio.connectCount == 1)
       #expect(await run.radio.disconnectCount == 0)
 
@@ -124,11 +123,11 @@ struct LogExportLifecycleTests {
       let common = ["request=\(request.id)", "reconnectCycle=\(cycle.id)", "reconnectGeneration=\(cycle.generation)"]
       let retired = common + [
         "attempt=\(ObjectIdentifier(firstAttempt))", "link=\(first.generation)",
-        "binding=\(ObjectIdentifier(first.resource.binding))", "session=\(ObjectIdentifier(first.resource.session))",
+        "binding=\(ObjectIdentifier(first.resource.binding))", "rustGen=\(first.resource.rustGeneration)",
         "physicalGeneration=\(lossOrigin.generation)", "reason=preservePhysical"
       ]
       let successor = common + [
-        "binding=\(ObjectIdentifier(next.resource.binding))", "session=\(ObjectIdentifier(next.resource.session))"
+        "binding=\(ObjectIdentifier(next.resource.binding))", "rustGen=\(next.resource.rustGeneration)"
       ]
       let records = [
         ["event=dispose,"] + retired,

@@ -152,24 +152,29 @@ struct ChatKeyboardLiftTests {
   @Test
   @MainActor
   func `regular width keeps the timeline at the window bottom and the composer flush with the keyboard`() async throws {
-    let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-      .first { $0.activationState == .foregroundActive && $0.keyWindow != nil })
-    let previousKeyWindow = scene.keyWindow
+    var readyScene: UIWindowScene?
+    let deadline = Date(timeIntervalSinceNow: HostedLayout.startupTimeout)
+    repeat {
+      readyScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        .first { $0.activationState == .foregroundActive && $0.keyWindow != nil }
+      if readyScene != nil { break }
+      try await Task.sleep(for: .seconds(HostedLayout.runLoopSlice))
+    } while Date() < deadline
+    let scene = try #require(readyScene, "Timed out waiting for a foreground app scene with a key window")
+    let window = try #require(scene.keyWindow, "The app scene must have a key window")
+    window.endEditing(true)
+    try await Task.sleep(for: .milliseconds(250))
+    let originalController = window.rootViewController
     let controller = UIHostingController(rootView: RegularChromeHost())
     controller.traitOverrides.horizontalSizeClass = .regular
     controller.traitOverrides.verticalSizeClass = .regular
-    let window = AdjustableSafeAreaWindow(windowScene: scene)
-    window.bottomInset = 0
-    window.frame = CGRect(origin: .zero, size: HostedLayout.regularSize)
+    controller.additionalSafeAreaInsets.bottom = -window.safeAreaInsets.bottom
     window.rootViewController = controller
-    controller.view.frame = window.bounds
     window.makeKeyAndVisible()
     defer {
       window.endEditing(true)
-      window.rootViewController = nil
-      window.isHidden = true
-      window.windowScene = nil
-      previousKeyWindow?.makeKey()
+      window.rootViewController = originalController
+      window.makeKeyAndVisible()
     }
 
     let early = try await waitForBar(in: window)
@@ -177,7 +182,7 @@ struct ChatKeyboardLiftTests {
     let earlyTimeline = try #require(timelineMaxY(in: window), "timeline did not mount")
     #expect(abs(earlyTimeline - window.bounds.maxY) <= HostedLayout.tolerance)
 
-    controller.additionalSafeAreaInsets.bottom = homeIndicator
+    controller.additionalSafeAreaInsets.bottom = homeIndicator - window.safeAreaInsets.bottom
     let late = try await waitForBarGap(controller: controller, expected: homeIndicator)
     #expect(
       abs((window.bounds.maxY - late.maxY) - homeIndicator) <= HostedLayout.tolerance,
@@ -194,6 +199,16 @@ struct ChatKeyboardLiftTests {
     #expect(abs(spacerFrame.maxY - window.bounds.maxY) <= HostedLayout.tolerance)
 
     let input = try #require(findTextInput(in: window), "composer field did not mount")
+    let guide = controller.view.keyboardLayoutGuide
+    let attachmentDeadline = Date(timeIntervalSinceNow: HostedLayout.startupTimeout)
+    while controller.view.superview?.constraints.contains(where: {
+      ($0.secondItem as? UIKeyboardLayoutGuide) === guide && $0.isActive && $0.firstAttribute == .bottom
+        && $0.secondAttribute == .top && $0.relation == .equal
+    }) != true, Date() < attachmentDeadline {
+      try await Task.sleep(for: .seconds(HostedLayout.runLoopSlice))
+      window.layoutIfNeeded()
+    }
+    try await Task.sleep(for: .milliseconds(250))
     let restingKeyboardTop = keyboardTop(controller: controller, window: window)
     disconnectHardwareKeyboard()
     #expect(input.becomeFirstResponder())

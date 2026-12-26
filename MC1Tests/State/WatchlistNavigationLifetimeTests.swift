@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Watchlist board lifetime")
@@ -28,25 +27,40 @@ struct WatchlistNavigationLifetimeTests {
   }
 
   private func makeAppState(radioID: UUID) async throws -> AppState {
-    let appState = try AppState(
-      modelContainer: PersistenceStore.createContainer(inMemory: true), isPlaceholder: true
-    )
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true)
     appState.connectionManager.persistConnection(deviceID: UUID(), radioID: radioID, deviceName: "Fixture")
-    let services = try await ServiceContainer.forTesting(
-      session: MeshCoreSession(transport: MockTransport()), radioID: radioID
+    let services = try ServiceContainer.forTesting(
+      host: container.host,
+      dataStore: appState.connectionManager.persistenceStore,
+      radioID: radioID
     )
     appState.connectionManager.setTestState(connectionState: .disconnected, services: services)
     return appState
   }
 
   private func makeRepeater(radioID: UUID, name: String) -> ContactDTO {
-    ContactDTO(from: Contact(
+    ContactDTO(
+      id: UUID(),
       radioID: radioID,
       publicKey: Data(repeating: 0x44, count: ProtocolLimits.publicKeySize),
       name: name,
       typeRawValue: ContactType.repeater.rawValue,
+      flags: 0,
+      outPathLength: 0,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
+      latitude: 0,
+      longitude: 0,
+      lastModified: 0,
       lastHeardTimestamp: 0,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0,
       isMyNode: true
-    ))
+    )
   }
 }

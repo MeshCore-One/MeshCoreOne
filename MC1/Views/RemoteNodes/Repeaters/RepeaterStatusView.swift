@@ -73,8 +73,8 @@ struct RepeaterStatusView: View {
         Task { await refreshRouteContact() }
       }
       .onChange(of: viewModel.firmwareVersion, initial: true) { _, version in
-        guard let version else { return }
-        Task { await saveFirmwareForWatchlist(version) }
+        guard let version, !version.isEmpty else { return }
+        Task { await clearFirmwareWarningIfNeeded() }
       }
     }
     .onDisappear {
@@ -83,14 +83,23 @@ struct RepeaterStatusView: View {
     .presentationDetents([.large])
   }
 
-  private func saveFirmwareForWatchlist(_ version: String) async {
+  private func clearFirmwareWarningIfNeeded() async {
+    if let routeContact {
+      appState.watchlistRefreshCoordinator.clearPartialWarning(
+        for: routeContact.id,
+        missing: .firmware,
+        radioID: session.radioID
+      )
+      return
+    }
     guard let store = appState.connectionSnapshot(for: session.radioID)?.services.dataStore,
           let contact = await (try? store.fetchContact(radioID: session.radioID, publicKey: session.publicKey))
             .flatMap(\.self) else { return }
-    appState.watchlistRefreshCoordinator.clearPartialWarning(for: contact.id, missing: .firmware, radioID: session.radioID)
-    guard contact.myNodeFirmwareVersion != version else { return }
-    let saved = try? await store.updateWatchlistFirmware(contactID: contact.id, radioID: session.radioID, version: version)
-    if saved != nil { appState.contactsVersion += 1 }
+    appState.watchlistRefreshCoordinator.clearPartialWarning(
+      for: contact.id,
+      missing: .firmware,
+      radioID: session.radioID
+    )
   }
 
   private func refreshRouteContact() async {

@@ -23,12 +23,13 @@ struct ChatChannelKeyboardTypingTests {
   func `channel composer stays above keyboard when tabs refresh without refocusing`() async throws {
     let suiteName = "test.channel-keyboard.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suiteName))
-    let appState = AppState(defaults: defaults)
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
     let radioID = UUID()
-    let device = DeviceDTO(from: Device(
+    let device = DeviceDTO.testFixture(
       radioID: radioID,
       publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize), nodeName: "Test radio"
-    ))
+    )
     let channel = ChannelDTO(
       id: UUID(), radioID: radioID, index: Metrics.channelIndex, name: "Keyboard test",
       secret: Data(repeating: 1, count: ProtocolLimits.channelSecretSize),
@@ -37,11 +38,10 @@ struct ChatChannelKeyboardTypingTests {
     appState.connectionManager.testLastConnectedDeviceID = device.id
     appState.connectionManager.setTestState(connectionState: .ready, connectedDevice: device)
     try await appState.connectionManager.persistenceStore.saveChannel(channel)
-    try await appState.connectionManager.persistenceStore.saveMessage(MessageDTO(from: Message(
+    try await appState.connectionManager.persistenceStore.saveMessage(MessageDTO.testFixture(
       radioID: radioID, channelIndex: channel.index, text: "Latest channel message",
-      directionRawValue: MessageDirection.incoming.rawValue,
-      statusRawValue: MessageStatus.sent.rawValue, senderNodeName: "Test sender", isRead: true
-    )))
+      direction: .incoming, status: .sent, senderNodeName: "Test sender", isRead: true
+    ))
     appState.navigation.selectedTab = AppTab.chats.rawValue
     let conversationID = ChatConversationID.channel(radioID: radioID, channelIndex: channel.index)
     let editor = appState.chatDraftEditor(for: conversationID)
@@ -57,6 +57,7 @@ struct ChatChannelKeyboardTypingTests {
       window.rootViewController = originalController
       window.makeKeyAndVisible()
       appState.shutdown()
+      container.shutdown()
       defaults.removePersistentDomain(forName: suiteName)
     }
 

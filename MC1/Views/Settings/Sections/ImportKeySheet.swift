@@ -6,7 +6,6 @@ struct ImportKeySheet: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.appState) private var appState
   @Environment(\.appTheme) private var theme
-  let onInterruptedRecovery: (IdentityImportRecovery, String) -> Void
 
   @State private var viewModel = ImportKeyViewModel()
 
@@ -42,8 +41,6 @@ struct ImportKeySheet: View {
             switch await viewModel.importKey() {
             case .imported:
               dismiss()
-            case let .interrupted(recovery, keyHex):
-              onInterruptedRecovery(recovery, keyHex)
             case .failed:
               break
             }

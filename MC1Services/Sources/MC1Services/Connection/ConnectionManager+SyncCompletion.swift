@@ -1,4 +1,5 @@
 import Foundation
+internal import MC1FFIBindings
 
 extension ConnectionManager {
   func owns(_ link: ConnectionLink) -> Bool {
@@ -9,151 +10,250 @@ extension ConnectionManager {
     owns(link) && link.services.isAcceptingRuntimeWork
   }
 
-  func reconcileConnectedListeners(for link: ConnectionLink) async -> Bool {
-    guard ownsRuntime(link), !Task.isCancelled else { return false }
-    if let worker = link.listenerRepairWorker { return await worker.value }
-    let worker = Task { @MainActor in
-      defer { link.listenerRepairWorker = nil }
-      guard self.ownsRuntime(link), !Task.isCancelled else { return false }
-      if !link.services.isEventMonitoringActive {
-        await link.services.startEventMonitoring(radioID: link.device.radioID, enableAutoFetch: false)
-      }
-      guard self.ownsRuntime(link), !Task.isCancelled else { return false }
-      let fetching = await link.services.messagePollingService.isAutoFetching
-      guard self.ownsRuntime(link), !Task.isCancelled else { return false }
-      if !fetching {
-        #if DEBUG
-          await self.testMessageListenerRepairHandler?(link.generation)
-        #endif
-        guard self.ownsRuntime(link), !Task.isCancelled else { return false }
-        await link.services.messagePollingService.startAutoFetch(radioID: link.device.radioID)
-      }
-      return self.ownsRuntime(link) && !Task.isCancelled
-    }
-    link.listenerRepairWorker = worker
-    return await worker.value
-  }
-
-  @discardableResult
-  func completeSync(_ link: ConnectionLink, syncResult: FullSyncResult?) async -> Bool {
-    let succeeded = syncResult?.isConnectionUsable == true
-    guard ownsRuntime(link) else { return false }
-    if succeeded {
-      guard await reconcileConnectedListeners(for: link), ownsRuntime(link) else { return false }
-      if !link.synthetic {
-        await drainPendingRouteRestores(for: link)
-        guard ownsRuntime(link) else { return false }
-      }
-      link.usableSyncResult = syncResult
-      transition(link, to: .ready)
-      surfacedAuthFailureDeviceID = nil
-      if link.target.transportType == .wifi, wifiHeartbeatTask == nil { startWiFiHeartbeat() }
-    } else {
-      transition(link, to: .syncing)
-    }
-    if let worker = link.completionWorker { return await worker.value }
-    if link.didCompleteSync { return ownsRuntime(link) }
-    if !succeeded, link.target.transportType == .bluetooth { return true }
-    let operationID = UUID()
-    link.completionID = operationID
-    let worker = Task { @MainActor in
-      defer {
-        if link.completionID == operationID { link.completionWorker = nil; link.completionID = nil }
-      }
-      guard self.ownsRuntime(link), !Task.isCancelled else { return false }
-      if !link.synthetic, !link.timeEffectsClaimed {
-        link.timeEffectsClaimed = true
-        await self.syncDeviceTimeIfNeeded(for: link)
-        guard self.ownsRuntime(link), !Task.isCancelled else { return false }
-        await RadioTimezone.syncIfNeeded(
-          supportsRadioCLI: link.device.supportsRadioCLI,
-          supportsFractionalOffset: link.device.supportsFractionalTimezoneOffset,
-          secondsFromGMT: TimeZone.current.secondsFromGMT(),
-          settings: link.services.settingsService,
-          stillCurrent: { self.ownsRuntime(link) && !Task.isCancelled }
-        )
-      }
-      guard self.ownsRuntime(link), !Task.isCancelled else { return false }
-      guard let usableSyncResult = link.usableSyncResult else { return true }
-      if !link.synthetic, let batch = self.membershipBatch, batch.radioID == link.device.radioID {
-        await link.services.remoteNodeService.handleLinkReconnection(radioID: batch.radioID, sessionIDs: batch.sessionIDs)
-        guard self.ownsRuntime(link), !Task.isCancelled else { return false }
-        if self.membershipBatch?.id == batch.id { self.membershipBatch?.sessionIDs.subtract(batch.sessionIDs) }
-      }
-      guard self.ownsRuntime(link), !Task.isCancelled else { return false }
-      await self.revalidateExpectedWiFiReboot(link)
-      guard self.ownsRuntime(link), !Task.isCancelled else { return false }
-      link.didCompleteSync = true
-      await self.onDeviceSynced?(link.snapshot, usableSyncResult.hasCleanRecipientData)
-      return self.ownsRuntime(link)
-    }
-    link.completionWorker = worker
-    return await worker.value
-  }
-
-  /// A backward clock step triggers remote replay protection until the previous time is reached.
-  /// Limit each step to the tolerance while still recovering clocks far in the future.
-  private static let deviceClockDriftTolerance: TimeInterval = 5
-
-  /// Syncs the device clock when it drifts beyond `deviceClockDriftTolerance`.
-  func syncDeviceTimeIfNeeded(for link: ConnectionLink) async {
+  func promoteLinkToReady(_ link: ConnectionLink, hasCleanRecipientData: Bool) async {
     guard ownsRuntime(link) else { return }
-    let session = link.resource.session
-    do {
-      let deviceTime = try await session.getTime()
-      guard ownsRuntime(link), !Task.isCancelled else { return }
-      let timeDifference = abs(deviceTime.timeIntervalSinceNow)
-      if timeDifference > Self.deviceClockDriftTolerance {
-        try await session.setTime(Date())
-        logger.info("Synced device time (was off by \(Int(timeDifference))s)")
-      } else {
-        logger.info("Device time in sync (drift: \(Int(timeDifference))s)")
+    if let refreshed = try? await persistenceStore.fetchDevice(radioID: link.device.radioID) {
+      guard ownsRuntime(link) else { return }
+      setPublishedDevice(refreshed)
+    }
+    transition(link, to: .ready)
+    surfacedAuthFailureDeviceID = nil
+    if link.target.transportType == .wifi, wifiHeartbeatTask == nil {
+      startWiFiHeartbeat()
+    }
+    guard !link.didCompleteSync else { return }
+    await revalidateExpectedWiFiReboot(link)
+    guard ownsRuntime(link) else { return }
+    link.didCompleteSync = true
+    await onDeviceSynced?(link.snapshot, hasCleanRecipientData)
+  }
+
+  func startRuntimePushMonitor(for host: RustRuntimeHost) {
+    runtimePushMonitorTask?.cancel()
+    let pushEvents = host.pushEvents()
+    runtimePushMonitorTask = Task { @MainActor [weak self] in
+      for await event in pushEvents {
+        guard let self, !Task.isCancelled, self.rustHost === host else { return }
+        await self.handleRuntimePushEvent(event, host: host)
       }
-    } catch {
-      logger.warning("Failed to sync device time: \(error.localizedDescription)")
     }
   }
 
-  func recordPendingRouteRestore(_ restore: PendingRouteRestore) {
-    pendingRouteRestores[restore.radioID, default: [:]][restore.publicKey] = restore
-    let keyHex = restore.publicKey.prefix(3).uppercaseHexString()
-    logger.info("Deferred route restore recorded for radio \(restore.radioID) contact \(keyHex)")
-  }
+  private func handleRuntimePushEvent(_ event: PushEvent, host: RustRuntimeHost) async {
+    switch event {
+    case let .syncCompleted(rawRadioID, summary):
+      guard let radioID = UUID(ffiBytes: rawRadioID) else { return }
+      recordChannelSyncOutcome(radioID: radioID, status: summary.channels)
+      if let link = installedLink, link.device.radioID == radioID {
+        link.pendingCleanRecipientData = summary.contacts == .clean && summary.channels == .clean
+      }
 
-  func remapPendingRouteRestores(from oldRadioID: UUID, to newRadioID: UUID) {
-    guard oldRadioID != newRadioID,
-          let oldEntries = pendingRouteRestores.removeValue(forKey: oldRadioID),
-          !oldEntries.isEmpty else { return }
-    var target = pendingRouteRestores[newRadioID, default: [:]]
-    for (publicKey, entry) in oldEntries {
-      target[publicKey] = PendingRouteRestore(
-        radioID: newRadioID,
-        publicKey: entry.publicKey,
-        outPath: entry.outPath,
-        outPathLength: entry.outPathLength
+    case let .identityImportSucceeded(rawDeviceID, rawRadioID, rawPublicKey):
+      guard let current = installedLink,
+            let newDeviceID = UUID(ffiBytes: rawDeviceID),
+            let newRadioID = UUID(ffiBytes: rawRadioID) else { return }
+      await ensureInPlaceIdentitySwitchover(
+        host: host,
+        rustGeneration: current.rustGeneration,
+        newDeviceID: newDeviceID,
+        newRadioID: newRadioID,
+        newPublicKey: rawPublicKey
       )
-      let keyHex = publicKey.prefix(3).uppercaseHexString()
-      logger.info("Remapped deferred route restore for \(keyHex) from \(oldRadioID) to \(newRadioID)")
+
+    case .identityImportFailed:
+      guard installedLink != nil else { return }
+      _ = await disconnect(reason: .identityImportFailed)
+
+    case let .connectionStateChanged(.syncing(generation, rawRadioID)):
+      guard let link = installedLink,
+            link.rustGeneration == generation,
+            UUID(ffiBytes: rawRadioID) == link.device.radioID,
+            !link.isAwaitingInitialPromotion else { return }
+      transition(link, to: .syncing)
+
+    case let .connectionStateChanged(.ready(generation, _, rawRadioID, _)):
+      guard let link = installedLink,
+            link.rustGeneration == generation,
+            UUID(ffiBytes: rawRadioID) == link.device.radioID,
+            !link.isAwaitingInitialPromotion else { return }
+      let hasClean = link.pendingCleanRecipientData ?? true
+      await promoteLinkToReady(link, hasCleanRecipientData: hasClean)
+      guard owns(link) else { return }
+      recordConnectionSuccess()
+      stopReconnectionWatchdog()
+
+    case let .syncExhausted(_, generation):
+      guard let link = installedLink,
+            link.rustGeneration == generation,
+            !link.isAwaitingInitialPromotion else { return }
+      onResyncFailed?(link.snapshot)
+
+    case let .connectionStateChanged(.disconnected(generation)):
+      guard let generation,
+            let link = installedLink,
+            link.rustGeneration == generation,
+            !link.isAwaitingInitialPromotion,
+            connectionTeardownCount == 0,
+            !radioEraseBlocksReconnect,
+            reconnectionCoordinator.currentCycle == nil,
+            !isHandlingWiFiDisconnection,
+            linkDropReasons.withLock({ $0[generation] }) == nil else { return }
+      if link.target.transportType == .bluetooth, await stateMachine.isAutoReconnecting {
+        return
+      }
+      guard installedLink === link,
+            connectionTeardownCount == 0,
+            !radioEraseBlocksReconnect else { return }
+      let barrier = beginOwnedRetirement(
+        previousRequest: desiredRequest,
+        phase: .disconnected,
+        closePhysical: true,
+        retainMembership: true
+      )
+      await barrier.value
+      guard isCurrent(barrier.receipt) else { return }
+      await onConnectionLost?(barrier.receipt)
+      guard isCurrent(barrier.receipt), !radioEraseBlocksReconnect else { return }
+      if link.target.transportType == .bluetooth, connectionIntent.wantsConnection {
+        startReconnectionWatchdog()
+      }
+
+    case let .radioEraseDeferred(rawRadioID):
+      guard let radioID = UUID(ffiBytes: rawRadioID),
+            radioEraseTasks[radioID] == nil else { return }
+      let pending = await (try? persistenceStore.fetchPendingRadioErases())?
+        .first(where: { $0.radioID == radioID })
+      guard radioEraseTasks[radioID] == nil else { return }
+      if let pending {
+        radioCleanup[radioID] = .init(target: pending, state: .failed)
+      }
+
+    default:
+      break
     }
-    pendingRouteRestores[newRadioID] = target
   }
 
-  func drainPendingRouteRestores(for link: ConnectionLink) async {
-    let radioID = link.device.radioID
-    guard let entries = pendingRouteRestores[radioID], !entries.isEmpty else { return }
-    for restore in Array(entries.values) {
-      guard ownsRuntime(link), !Task.isCancelled else { return }
-      let keyHex = restore.publicKey.prefix(3).uppercaseHexString()
-      let applied = await link.services.contactService.applyDeferredRouteRestore(restore)
-      if applied {
-        pendingRouteRestores[radioID]?.removeValue(forKey: restore.publicKey)
-        if pendingRouteRestores[radioID]?.isEmpty == true {
-          pendingRouteRestores.removeValue(forKey: radioID)
+  func ensureInPlaceIdentitySwitchover(
+    host: RustRuntimeHost,
+    rustGeneration: UInt64,
+    newDeviceID: UUID,
+    newRadioID: UUID,
+    newPublicKey: Data
+  ) async {
+    if let existing = inFlightSwitchover,
+       existing.rustGeneration == rustGeneration,
+       existing.newDeviceID == newDeviceID,
+       existing.newRadioID == newRadioID,
+       existing.newPublicKey == newPublicKey {
+      await existing.task.value
+      return
+    }
+    if let current = installedLink,
+       current.rustGeneration == rustGeneration,
+       current.device.id == newDeviceID,
+       current.device.radioID == newRadioID,
+       current.device.publicKey == newPublicKey {
+      current.services.settingsService.radioWiFiState.openAdmission()
+      if current.target.transportType == .wifi, wifiHeartbeatTask == nil, connectionState == .ready {
+        startWiFiHeartbeat()
+      }
+      return
+    }
+    inFlightSwitchover?.task.cancel()
+    let id = UUID()
+    let task = Task { @MainActor [weak self] in
+      defer {
+        if self?.inFlightSwitchover?.id == id {
+          self?.inFlightSwitchover = nil
         }
-        logger.info("Applied or cleared deferred route restore for \(keyHex)")
-      } else {
-        logger.warning("Deferred route restore retained for \(keyHex) after failed replay")
+      }
+      guard let self else { return }
+      await self.performInPlaceIdentitySwitchover(
+        host: host,
+        rustGeneration: rustGeneration,
+        newDeviceID: newDeviceID,
+        newRadioID: newRadioID
+      )
+    }
+    inFlightSwitchover = InFlightSwitchover(
+      id: id,
+      rustGeneration: rustGeneration,
+      newDeviceID: newDeviceID,
+      newRadioID: newRadioID,
+      newPublicKey: newPublicKey,
+      task: task
+    )
+    await task.value
+  }
+
+  private func performInPlaceIdentitySwitchover(
+    host: RustRuntimeHost,
+    rustGeneration: UInt64,
+    newDeviceID: UUID,
+    newRadioID: UUID
+  ) async {
+    guard let current = installedLink,
+          current.rustGeneration == rustGeneration,
+          owns(current) else { return }
+
+    let resolvedDevice: DeviceDTO? = if let byRadio = try? await persistenceStore.fetchDevice(radioID: newRadioID) {
+      byRadio
+    } else {
+      try? await persistenceStore.fetchDevice(id: newDeviceID)
+    }
+    guard let newDevice = resolvedDevice,
+          installedLink === current,
+          owns(current) else { return }
+
+    stopWiFiHeartbeat()
+    if newDevice.radioID != current.device.radioID {
+      await transferRadioWiFiEvidence(from: current.device.radioID, to: newDevice.radioID)
+      guard installedLink === current, owns(current) else { return }
+      if membershipBatch?.radioID != newDevice.radioID {
+        membershipBatch = nil
       }
     }
+
+    let newServices: ServiceContainer
+    do {
+      newServices = try await buildServiceContainer(
+        host: host,
+        request: desiredRequest,
+        attempt: nil,
+        rustGeneration: rustGeneration,
+        device: newDevice
+      )
+    } catch {
+      logger.warning("Failed to build ServiceContainer for identity switchover: \(RustErrorBridge.describeError(error))")
+      return
+    }
+
+    guard installedLink === current, owns(current) else {
+      await newServices.tearDown()
+      return
+    }
+
+    let replacement = ConnectionLink(
+      rustGeneration: rustGeneration,
+      requestID: current.requestID,
+      target: current.target,
+      resource: current.resource,
+      services: newServices,
+      device: newDevice,
+      synthetic: current.synthetic,
+      isAwaitingInitialPromotion: false
+    )
+
+    // Swap installedLink and connectedDevice in place so connectedDevice is never nil across switchover.
+    publishInPlaceSwitchover(replacing: current, with: replacement)
+    transition(replacement, to: .syncing)
+
+    current.services.settingsService.radioWiFiState.noteLinkEnded(
+      contextID: current.services.settingsService.radioWiFiContextID
+    )
+    await current.services.tearDown()
+
+    guard installedLink === replacement, owns(replacement) else { return }
+    await onConnectionReady?(replacement.snapshot)
   }
 }

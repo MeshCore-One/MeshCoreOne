@@ -304,9 +304,7 @@ struct BondShieldRefreshTests {
     await sm.primeConnectedForBondTests(peripheral: peripheral)
     await sm.setAppSessionLive(deviceID: deviceID)
 
-    let container = try PersistenceStore.createContainer(inMemory: true)
     let manager = ConnectionManager(
-      modelContainer: container,
       defaults: defaults,
       stateMachine: sm
     )
@@ -344,9 +342,7 @@ struct BondShieldRefreshTests {
     await mock.recordBondVerification(deviceID: deviceID, at: Date())
     await mock.setAppSessionLive(deviceID: deviceID)
 
-    let container = try PersistenceStore.createContainer(inMemory: true)
     let manager = ConnectionManager(
-      modelContainer: container,
       defaults: defaults,
       stateMachine: mock
     )

@@ -1,6 +1,3 @@
-import MeshCore
-
-/// Captures one attempt within a request, including same-request recovery replacements.
 @MainActor
 final class ConnectionAttempt {
   let target: ConnectionRequest.Target
@@ -8,10 +5,14 @@ final class ConnectionAttempt {
   let binding = SessionTransportBinding()
   var resource: ConnectionResource?
   var preparedServices: ServiceContainer?
-  var ackEvents: AsyncStream<MeshEvent>?
+  weak var publishedLink: ConnectionLink?
+  var preservePhysicalOnDrop = false
 
   init(target: ConnectionRequest.Target) {
     self.target = target
-    identity = ConnectionDeviceIdentity(deviceID: target.deviceID)
+    identity = ConnectionDeviceIdentity(
+      deviceID: target.deviceID,
+      wifiMethod: target.transportType == .wifi ? target.method : nil
+    )
   }
 }

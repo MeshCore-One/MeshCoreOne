@@ -292,12 +292,27 @@ private struct ChannelEmptyMessagesView: View {
 #Preview("DM Conversation") {
   NavigationStack {
     ChatConversationMessagesContent(
-      conversationType: .dm(ContactDTO(from: Contact(
+      conversationType: .dm(ContactDTO(
+        id: UUID(),
         radioID: UUID(),
         publicKey: Data(repeating: 0x42, count: 32),
         name: "Alice",
-        lastHeardTimestamp: 0
-      ))),
+        typeRawValue: 0,
+        flags: 0,
+        outPathLength: ProtocolLimits.floodPathSentinel,
+        outPath: Data(),
+        lastAdvertTimestamp: 0,
+        latitude: 0,
+        longitude: 0,
+        lastModified: 0,
+        lastHeardTimestamp: 0,
+        nickname: nil,
+        isBlocked: false,
+        isMuted: false,
+        isFavorite: false,
+        lastMessageDate: nil,
+        unreadCount: 0
+      )),
       viewModel: ChatViewModel(),
       deviceName: "My Device",
       recentEmojisStore: RecentEmojisStore(),
@@ -324,11 +339,16 @@ private struct ChannelEmptyMessagesView: View {
 #Preview("Channel Conversation") {
   NavigationStack {
     ChatConversationMessagesContent(
-      conversationType: .channel(ChannelDTO(from: Channel(
+      conversationType: .channel(ChannelDTO(
+        id: UUID(),
         radioID: UUID(),
         index: 1,
-        name: "General"
-      ))),
+        name: "General",
+        secret: Data(),
+        isEnabled: true,
+        lastMessageDate: nil,
+        unreadCount: 0
+      )),
       viewModel: ChatViewModel(),
       deviceName: "My Device",
       recentEmojisStore: RecentEmojisStore(),

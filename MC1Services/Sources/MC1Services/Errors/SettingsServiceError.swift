@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 public enum SettingsServiceError: Error, LocalizedError, Sendable {
   case notConnected

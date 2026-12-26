@@ -172,9 +172,19 @@ actor KeychainService {
   /// Check if a password exists for a remote node.
   /// - Parameter publicKey: The 32-byte public key of the remote node
   /// - Returns: True if a password is stored
-  func hasPassword(forNodeKey publicKey: Data) async -> Bool {
+  func hasPassword(forNodeKey publicKey: Data) async throws -> Bool {
     let account = publicKey.base64EncodedString()
-    return client.copyMatching(service, account, false).status == errSecSuccess
+    let status = client.copyMatching(service, account, false).status
+    switch status {
+    case errSecSuccess:
+      return true
+    case errSecItemNotFound:
+      return false
+    case errSecInteractionNotAllowed:
+      throw KeychainError.deviceLocked(.retrieve)
+    default:
+      throw KeychainError.retrievalFailed(status)
+    }
   }
 }
 

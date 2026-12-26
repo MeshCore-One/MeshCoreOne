@@ -1,4 +1,4 @@
-use crate::db::schema_indexes::OPERATIONAL_INDEXES_DDL;
+use crate::db::schema_indexes::{FTS_INDEXES_DDL, OPERATIONAL_INDEXES_DDL};
 use crate::db::schema_local::{
     LOCAL_TABLES_DDL, blocked_channel_senders_cols_ddl, discovered_nodes_cols_ddl,
     node_status_snapshots_cols_ddl,
@@ -471,6 +471,20 @@ pub fn create_all_tables(conn: &Connection) -> Result<(), StorageError> {
     #[cfg(feature = "apple-swiftdata-migration")]
     conn.execute_batch(crate::db::schema_local::LEGACY_PREVIEW_BLOBS_DDL)?;
     conn.execute_batch(OPERATIONAL_INDEXES_DDL)?;
+    conn.execute_batch(FTS_INDEXES_DDL)?;
+    Ok(())
+}
+
+#[cfg(feature = "apple-swiftdata-migration")]
+pub(crate) fn create_migration_base_tables(conn: &Connection) -> Result<(), StorageError> {
+    conn.execute_batch(BACKUP_TABLES_DDL)?;
+    conn.execute_batch(LOCAL_TABLES_DDL)?;
+    conn.execute_batch(crate::db::schema_local::LEGACY_PREVIEW_BLOBS_DDL)?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_message_repeats_msg_path ON message_repeats(message_id, path_nodes);
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_message_repeats_rx_log
+             ON message_repeats(rx_log_entry_id) WHERE rx_log_entry_id IS NOT NULL;",
+    )?;
     Ok(())
 }
 

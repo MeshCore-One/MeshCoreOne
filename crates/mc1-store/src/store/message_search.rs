@@ -337,17 +337,24 @@ impl<T> Default for HitCollector<T> {
 }
 
 impl<T> HitCollector<T> {
-    fn finish(mut self, bounded: usize) -> Vec<T> {
-        if !self.mecp.is_empty() {
-            self.ok.extend(self.mecp);
-        }
-        self.ok.sort_by(|a, b| {
+    fn sort_desc(items: &mut [(T, SortKey)]) {
+        items.sort_by(|a, b| {
             b.1.0
                 .total_cmp(&a.1.0)
                 .then_with(|| b.1.1.cmp(&a.1.1))
                 .then_with(|| b.1.2.total_cmp(&a.1.2))
         });
+    }
+
+    fn finish(mut self, bounded: usize) -> Vec<T> {
+        Self::sort_desc(&mut self.ok);
         self.ok.truncate(bounded);
+        if !self.mecp.is_empty() {
+            Self::sort_desc(&mut self.mecp);
+            self.mecp.truncate(bounded.min(MECP_LIM));
+            self.ok.extend(self.mecp);
+            Self::sort_desc(&mut self.ok);
+        }
         self.ok.into_iter().map(|(x, _)| x).collect()
     }
 }

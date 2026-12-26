@@ -34,7 +34,7 @@ extension ChatViewModelReadStateTests {
 
     #expect(environment.recorder.removed == ["matching"])
     #expect(environment.recorder.badges == (failNewest ? [8] : [8, 9]))
-    #expect(environment.sync.conversationsVersion == (failNewest ? 1 : 2))
+    #expect(await environment.sync.observedConversationsVersion() == (failNewest ? 1 : 2))
     #expect(try await kind.unreadCount(in: environment) == (failNewest ? nil : 1))
     if failNewest {
       #expect(environment.viewModel.errorMessage == L10n.Chats.Chats.Error.readStateSaveFailed)
@@ -88,7 +88,7 @@ extension ChatViewModelReadStateTests {
 
     #expect(try await kind.unreadCount(in: environment) == 0)
     #expect(environment.recorder.badges == [8, 8])
-    #expect(environment.sync.conversationsVersion == 2)
+    #expect(await environment.sync.observedConversationsVersion() == 2)
     #expect(environment.recorder.removed == ["matching"])
   }
 }

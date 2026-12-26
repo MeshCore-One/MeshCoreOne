@@ -106,17 +106,10 @@ struct AdvancedSettingsView: View {
       discovery.noteRegionsChanged()
     }
     .onChange(of: appState.connectedDevice) { _, newDevice in
-      dismissAdvancedIfImportEnded(device: newDevice)
+      if newDevice == nil {
+        dismiss()
+      }
     }
-    .onChange(of: appState.connectionManager.identityRebuildUnpublished) { _, _ in
-      dismissAdvancedIfImportEnded(device: appState.connectedDevice)
-    }
-  }
-
-  /// `identityRebuildUnpublished` is not a disconnect, so a nil device keeps this page.
-  private func dismissAdvancedIfImportEnded(device: DeviceDTO?) {
-    guard device == nil, !appState.connectionManager.identityRebuildUnpublished else { return }
-    dismiss()
   }
 
   /// Advanced and Manage Regions share one run. Another push, another tab, or another root cancels it.
@@ -135,15 +128,14 @@ struct AdvancedSettingsView: View {
 
   private var connectionIdentity: String {
     let radioID = appState.connectedDevice?.radioID.uuidString ?? "none"
-    let sessionIdentity = appState.services.map { ObjectIdentifier($0.session) }
-    return "\(radioID)-\(String(describing: sessionIdentity))"
+    let generation = appState.services?.connectionGeneration.description ?? "none"
+    return "\(radioID)-\(generation)"
   }
 
   private func configureDiscovery() {
     let appState = appState
     discovery.configure(
-      session: { appState.services?.session },
-      contactService: { appState.services?.contactService },
+      services: { appState.services },
       connectedDevice: { appState.connectedDevice },
       connectionState: { appState.connectionState },
       connectionManager: appState.connectionManager,

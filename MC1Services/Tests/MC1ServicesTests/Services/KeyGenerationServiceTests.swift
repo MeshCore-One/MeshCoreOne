@@ -31,28 +31,6 @@ struct KeyGenerationServiceTests {
     #expect(publicHex.hasPrefix(prefix), "Expected public key hex to start with \(prefix), got \(publicHex)")
   }
 
-  @Test
-  func `4-char vanity prefix is respected`() async throws {
-    let targetSeed = Data(repeating: 0x42, count: 32)
-    let targetPublic = try Curve25519.Signing.PrivateKey(rawRepresentation: targetSeed).publicKey.rawRepresentation
-    let prefix = String(targetPublic.map { String(format: "%02X", $0) }.joined().prefix(4))
-    let seeds = [
-      Data(repeating: 0x11, count: 32),
-      Data(repeating: 0x22, count: 32),
-      Data(repeating: 0x33, count: 32),
-      targetSeed
-    ]
-    var index = 0
-    let result = try await KeyGenerationService.generateIdentity(hexPrefix: prefix) {
-      let seed = seeds[index]
-      index += 1
-      return seed
-    }
-    let publicHex = result.publicKey.map { String(format: "%02X", $0) }.joined()
-    #expect(publicHex.hasPrefix(prefix), "Expected public key hex to start with \(prefix), got \(publicHex)")
-    #expect(index == seeds.count)
-  }
-
   @Test(arguments: ["00", "FF", "00A1", "FFB2"])
   func `Reserved prefixes throw reservedPrefix error`(prefix: String) async {
     await #expect(throws: KeyGenerationError.reservedPrefix) {

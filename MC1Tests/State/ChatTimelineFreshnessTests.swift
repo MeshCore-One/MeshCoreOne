@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import Testing
 
 /// Freshness guarantees for the shared populate path and the arrival-time
@@ -242,7 +241,12 @@ struct ChatTimelineFreshnessTests {
 
   @Test
   func `production AppState hook chain refreshes a warm closed channel on arrival`() async throws {
-    let appState = AppState()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true)
+    defer {
+      appState.shutdown()
+      container.shutdown()
+    }
     appState.connectionManager.testLastConnectedDeviceID = UUID()
     let store = try #require(appState.offlineDataStore)
 
@@ -290,7 +294,12 @@ struct ChatTimelineFreshnessTests {
 
   @Test
   func `production AppState hook chain refreshes a warm closed DM on arrival`() async throws {
-    let appState = AppState()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true)
+    defer {
+      appState.shutdown()
+      container.shutdown()
+    }
     appState.connectionManager.testLastConnectedDeviceID = UUID()
     let store = try #require(appState.offlineDataStore)
 
@@ -338,8 +347,12 @@ struct ChatTimelineFreshnessTests {
     let suiteName = "test.timeline-source.\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
-    let appState = AppState(defaults: defaults)
-    defer { appState.shutdown() }
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
+    defer {
+      appState.shutdown()
+      container.shutdown()
+    }
     let radioID = UUID()
     appState.connectionManager.persistConnection(deviceID: UUID(), radioID: radioID, deviceName: "Fixture")
     let store = try #require(appState.offlineDataStore)

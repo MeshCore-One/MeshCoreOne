@@ -68,13 +68,9 @@ struct ChatViewModelReactionFailureOrderTests {
     let coordinator = try #require(viewModel.coordinator)
     await coordinator.buildItemsTask?.value
     if let channel = viewModel.currentChannel {
-      let unreadChannel = Channel(dto: channel)
-      unreadChannel.unreadCount = Self.unreadCount
-      viewModel.timeline.stageOpen(.channel(ChannelDTO(from: unreadChannel)))
+      viewModel.timeline.stageOpen(.channel(channel.with(unreadCount: Self.unreadCount)))
     } else if let contact = viewModel.currentContact {
-      let unreadContact = Contact(dto: contact)
-      unreadContact.unreadCount = Self.unreadCount
-      viewModel.timeline.stageOpen(.dm(ContactDTO(from: unreadContact)))
+      viewModel.timeline.stageOpen(.dm(contact.with(unreadCount: Self.unreadCount)))
     }
     try await environment.store.updateMessageStatus(id: environment.reaction.id, status: .failed)
     let fetchFinished = AsyncStream<Void>.makeStream()
@@ -191,14 +187,14 @@ struct ChatViewModelReactionFailureOrderTests {
       )
       : service.buildDMReactionText(emoji: Self.emoji, targetText: target.text, targetTimestamp: target.reactionTimestamp)
     let reactionTimestamp = target.timestamp + 1
-    let reaction = MessageDTO(from: Message(
+    let reaction = MessageDTO.testFixture(
       radioID: radioID, contactID: contactID, channelIndex: channelIndex,
       text: text, timestamp: reactionTimestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(reactionTimestamp)),
-      directionRawValue: MessageDirection.outgoing.rawValue,
-      statusRawValue: MessageStatus.sent.rawValue,
+      direction: .outgoing,
+      status: .sent,
       reactionTargetMessageID: target.id, reactionSenderName: "Test Radio"
-    ))
+    )
     let newer = makeIncoming(
       radioID: radioID, contactID: contactID, channelIndex: channelIndex,
       text: "Newer message", timestamp: reactionTimestamp + 1
@@ -228,14 +224,14 @@ struct ChatViewModelReactionFailureOrderTests {
   private func makeIncoming(
     radioID: UUID, contactID: UUID?, channelIndex: UInt8?, text: String, timestamp: UInt32
   ) -> MessageDTO {
-    MessageDTO(from: Message(
+    MessageDTO.testFixture(
       radioID: radioID, contactID: contactID, channelIndex: channelIndex,
       text: text, timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
-      directionRawValue: MessageDirection.incoming.rawValue,
-      statusRawValue: MessageStatus.delivered.rawValue,
+      direction: .incoming,
+      status: .delivered,
       senderNodeName: channelIndex != nil ? Self.senderName : nil
-    ))
+    )
   }
 
   private struct Environment {

@@ -329,7 +329,7 @@ final class ChatViewModel {
     var reactionService: @MainActor () -> ReactionService?
     var chatSendQueueService: @MainActor () -> ChatSendQueueService?
     var inlineImageDimensionsStore: @MainActor () -> InlineImageDimensionsStore?
-    var prefetchDataStore: @MainActor () -> (any PersistenceStoreProtocol)?
+    var prefetchDataStore: @MainActor () -> DataStore?
   }
 
   @ObservationIgnored private var dataStoreProvider: @MainActor () -> DataStore? = { nil }
@@ -377,7 +377,7 @@ final class ChatViewModel {
     bake.inlineImageDimensionsStore
   }
 
-  @ObservationIgnored private var prefetchDataStoreProvider: @MainActor () -> (any PersistenceStoreProtocol)? = { nil }
+  @ObservationIgnored private var prefetchDataStoreProvider: @MainActor () -> DataStore? = { nil }
 
   /// App-lifetime cache for link previews. Passed directly from the environment;
   /// held for the screen's lifetime and used in `fetchPreview` and `manualFetchPreview`.
@@ -534,7 +534,7 @@ final class ChatViewModel {
   private func configurePrefetcher(
     linkPreviewCache: any LinkPreviewCaching,
     dimensionsStore: InlineImageDimensionsStore?,
-    prefetchDataStore: (any PersistenceStoreProtocol)?
+    prefetchDataStore: DataStore?
   ) {
     // The snapshot-resolution stream is a process-lifetime singleton with no
     // dependency on per-connection services, so subscribe once regardless of

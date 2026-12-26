@@ -531,6 +531,14 @@ class Mc1FfiContractTest {
                 assertEquals(1u.toUByte(), rxRows[0].summary.pathHashSize)
                 assertEquals(0u.toUByte(), rxRows[0].summary.hopCount)
 
+                runtime.dispatchSessionAction(
+                    FfiSessionAction.SetDmSendBudget(3u, 2u),
+                    EngineClock(5_038UL, 1_700_001_012u),
+                )
+                assertTrue(contentBasedDedupKey(ByteArray(16) { 0x22 }, null, null, 10u, "hi").startsWith("dm-"))
+                assertThrows(FfiException.InvalidArgument::class.java) {
+                    contentBasedDedupKey(ByteArray(15) { 0x22 }, null, null, 10u, "hi")
+                }
                 assertThrows(FfiException.InvalidState::class.java) {
                     runtime.dispatchSessionAction(
                         FfiSessionAction.StageDirectMessageRetry(
@@ -540,7 +548,6 @@ class Mc1FfiContractTest {
                     )
                 }
                 runtime.clearDiagnosticsLogRing()
-                sweepOrphanStagingFiles(dbDir, stagingDir)
             } finally {
                 runtime.shutdown()
                 assertThrows(FfiException.Closed::class.java) { runtime.fetchDevices() }

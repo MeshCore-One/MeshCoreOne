@@ -1,6 +1,4 @@
 import Foundation
-import MeshCore
-import SwiftData
 
 /// Message delivery status
 public enum MessageStatus: Int, Sendable, Codable {
@@ -16,366 +14,6 @@ public enum MessageStatus: Int, Sendable, Codable {
 public enum MessageDirection: Int, Sendable, Codable {
   case incoming = 0
   case outgoing = 1
-}
-
-/// Represents a message in a conversation.
-/// Messages are stored per-device and associated with a contact or channel.
-@Model
-public final class Message {
-  #Index<Message>(
-    [\.radioID, \.channelIndex, \.createdAt],
-    [\.radioID, \.channelIndex, \.sortDate],
-    [\.radioID, \.sortDate],
-    [\.radioID, \.channelIndex, \.timestamp],
-    [\.radioID, \.channelIndex, \.senderTimestamp],
-    [\.contactID, \.createdAt],
-    [\.contactID, \.sortDate],
-    [\.contactID, \.containsSelfMention, \.mentionSeen],
-    [\.radioID, \.channelIndex, \.containsSelfMention, \.mentionSeen],
-    [\.radioID, \.senderKeyPrefix, \.senderTimestamp],
-    [\.radioID, \.senderKeyPrefix, \.timestamp],
-    [\.reactionTargetMessageID],
-    [\.deduplicationKey]
-  )
-
-  /// Unique message identifier
-  @Attribute(.unique)
-  public var id: UUID
-
-  /// The device this message belongs to
-  @Attribute(originalName: "deviceID")
-  public var radioID: UUID
-
-  /// Contact ID for direct messages (nil for channel messages)
-  public var contactID: UUID?
-
-  /// Channel index for channel messages (nil for direct messages)
-  public var channelIndex: UInt8?
-
-  /// Message text content
-  public var text: String
-
-  /// Message timestamp (device time)
-  public var timestamp: UInt32
-
-  /// Local creation date
-  public var createdAt: Date
-
-  /// Date used for send-time ordering of synced backlog messages.
-  /// Defaults to `createdAt` for newly created rows.
-  public var sortDate: Date = Date.distantPast
-
-  /// Direction (incoming/outgoing)
-  public var directionRawValue: Int
-
-  /// Delivery status
-  public var statusRawValue: Int
-
-  /// Text type (plain, signed, etc.)
-  public var textTypeRawValue: UInt8
-
-  /// ACK code for tracking delivery (outgoing only)
-  public var ackCode: UInt32?
-
-  /// Path length when received
-  public var pathLength: UInt8
-
-  /// Signal-to-noise ratio in dB
-  public var snr: Double?
-
-  /// Received signal strength indicator in dBm
-  public var rssi: Int?
-
-  /// Path nodes for incoming messages (1 byte per hop, from RxLogEntry correlation)
-  public var pathNodes: Data?
-
-  /// Sender public key prefix (6 bytes, for incoming messages)
-  public var senderKeyPrefix: Data?
-
-  /// Sender node name (for channel messages, parsed from "NodeName: MessageText" format)
-  public var senderNodeName: String?
-
-  /// Whether this message has been read locally
-  public var isRead: Bool
-
-  /// Reply-to message ID (for threaded replies)
-  public var replyToID: UUID?
-
-  /// Round-trip time in ms (when ACK received)
-  public var roundTripTime: UInt32?
-
-  /// Extra RX observations of this message. Outgoing: every echo. Incoming: distinct extra paths.
-  public var heardRepeats: Int = 0
-
-  /// Number of times this message has been sent (1 = original, 2+ = sent again)
-  public var sendCount: Int = 1
-
-  /// Current retry attempt (0 = first attempt, 1 = first retry, etc.)
-  public var retryAttempt: Int = 0
-
-  /// Maximum retry attempts configured for this message
-  public var maxRetryAttempts: Int = 0
-
-  /// Deduplication key for preventing duplicate incoming messages
-  public var deduplicationKey: String?
-
-  /// Link preview URL that was detected (nil if no URL in message)
-  public var linkPreviewURL: String?
-
-  /// Title from link metadata
-  public var linkPreviewTitle: String?
-
-  /// Preview image data (hero image)
-  @Attribute(.externalStorage)
-  public var linkPreviewImageData: Data?
-
-  /// Icon/favicon data
-  @Attribute(.externalStorage)
-  public var linkPreviewIconData: Data?
-
-  /// Whether fetch has been attempted (true = done, false = not yet tried)
-  public var linkPreviewFetched: Bool = false
-
-  /// Whether this incoming message contains a mention of the current user
-  public var containsSelfMention: Bool = false
-
-  /// Whether the user has scrolled to see this mention (for tracking unread mentions)
-  public var mentionSeen: Bool = false
-
-  /// Whether the user has opened the conversation after this outgoing send failed.
-  /// The conversation-list badge shows only unseen `.failed` rows.
-  public var failureSeen: Bool = false
-
-  /// Whether the timestamp was corrected due to sender clock being invalid
-  public var timestampCorrected: Bool = false
-
-  /// Original sender timestamp from the wire (for incoming messages when corrected).
-  /// Used for reaction hash computation to ensure sender and receiver match.
-  /// Nil when timestamp was not corrected or for outgoing messages.
-  public var senderTimestamp: UInt32?
-
-  /// Cached reaction summary for scroll performance
-  /// Format: "👍:3,❤️:2,😂:1" (emoji:count pairs, ordered by count desc)
-  public var reactionSummary: String?
-
-  /// Target and local sender retained for outgoing reaction recovery.
-  public var reactionTargetMessageID: UUID?
-  public var reactionSenderName: String?
-
-  /// Route type from RxLog correlation (`unknownRouteTypeRawValue` = unknown/uncorrelated)
-  public var routeTypeRawValue: Int = Message.unknownRouteTypeRawValue
-
-  /// Confident single flood-region name from RxLog correlation, or nil when
-  /// unresolved or ambiguous. Read through `RegionScopeSemantics.coalesce`
-  /// with `regionScopeMatches` — nil alone is not "Unknown."
-  public var regionScope: String?
-
-  /// Sorted known public regions that verify this packet's transport code.
-  /// Empty, one name, or two-plus for multi-match. Defaults to `[]`.
-  public var regionScopeMatches: [String] = []
-
-  /// Heard repeats for this message (cascade delete)
-  @Relationship(deleteRule: .cascade, inverse: \MessageRepeat.message)
-  var repeats: [MessageRepeat]?
-
-  public init(
-    id: UUID = UUID(),
-    radioID: UUID,
-    contactID: UUID? = nil,
-    channelIndex: UInt8? = nil,
-    text: String,
-    timestamp: UInt32 = 0,
-    createdAt: Date = Date(),
-    sortDate: Date? = nil,
-    directionRawValue: Int = MessageDirection.outgoing.rawValue,
-    statusRawValue: Int = MessageStatus.pending.rawValue,
-    textTypeRawValue: UInt8 = TextType.plain.rawValue,
-    ackCode: UInt32? = nil,
-    pathLength: UInt8 = 0,
-    snr: Double? = nil,
-    rssi: Int? = nil,
-    pathNodes: Data? = nil,
-    senderKeyPrefix: Data? = nil,
-    senderNodeName: String? = nil,
-    isRead: Bool = false,
-    replyToID: UUID? = nil,
-    roundTripTime: UInt32? = nil,
-    heardRepeats: Int = 0,
-    sendCount: Int = 1,
-    retryAttempt: Int = 0,
-    maxRetryAttempts: Int = 0,
-    deduplicationKey: String? = nil,
-    linkPreviewURL: String? = nil,
-    linkPreviewTitle: String? = nil,
-    linkPreviewImageData: Data? = nil,
-    linkPreviewIconData: Data? = nil,
-    linkPreviewFetched: Bool = false,
-    containsSelfMention: Bool = false,
-    mentionSeen: Bool = false,
-    failureSeen: Bool = false,
-    timestampCorrected: Bool = false,
-    senderTimestamp: UInt32? = nil,
-    reactionSummary: String? = nil,
-    reactionTargetMessageID: UUID? = nil,
-    reactionSenderName: String? = nil,
-    routeTypeRawValue: Int = Message.unknownRouteTypeRawValue,
-    regionScope: String? = nil,
-    regionScopeMatches: [String] = []
-  ) {
-    self.id = id
-    self.radioID = radioID
-    self.contactID = contactID
-    self.channelIndex = channelIndex
-    self.text = text
-    self.timestamp = timestamp > 0 ? timestamp : UInt32(createdAt.timeIntervalSince1970)
-    self.createdAt = createdAt
-    self.sortDate = sortDate ?? createdAt
-    self.directionRawValue = directionRawValue
-    self.statusRawValue = statusRawValue
-    self.textTypeRawValue = textTypeRawValue
-    self.ackCode = ackCode
-    self.pathLength = pathLength
-    self.snr = snr
-    self.rssi = rssi
-    self.pathNodes = pathNodes
-    self.senderKeyPrefix = senderKeyPrefix
-    self.senderNodeName = senderNodeName
-    self.isRead = isRead
-    self.replyToID = replyToID
-    self.roundTripTime = roundTripTime
-    self.heardRepeats = heardRepeats
-    self.sendCount = sendCount
-    self.retryAttempt = retryAttempt
-    self.maxRetryAttempts = maxRetryAttempts
-    self.deduplicationKey = deduplicationKey
-    self.linkPreviewURL = linkPreviewURL
-    self.linkPreviewTitle = linkPreviewTitle
-    self.linkPreviewImageData = linkPreviewImageData
-    self.linkPreviewIconData = linkPreviewIconData
-    self.linkPreviewFetched = linkPreviewFetched
-    self.containsSelfMention = containsSelfMention
-    self.mentionSeen = mentionSeen
-    self.failureSeen = failureSeen
-    self.timestampCorrected = timestampCorrected
-    self.senderTimestamp = senderTimestamp
-    self.reactionSummary = reactionSummary
-    self.reactionTargetMessageID = reactionTargetMessageID
-    self.reactionSenderName = reactionSenderName
-    self.routeTypeRawValue = routeTypeRawValue
-    self.regionScope = regionScope
-    self.regionScopeMatches = regionScopeMatches
-  }
-
-  /// Builds a model instance directly from a DTO. Shared by backup batch-insert
-  /// paths so schema changes don't require touching a 30-argument call site.
-  public convenience init(dto: MessageDTO) {
-    self.init(
-      id: dto.id,
-      radioID: dto.radioID,
-      contactID: dto.contactID,
-      channelIndex: dto.channelIndex,
-      text: dto.text,
-      timestamp: dto.timestamp,
-      createdAt: dto.createdAt,
-      sortDate: dto.sortDate,
-      directionRawValue: dto.direction.rawValue,
-      statusRawValue: dto.status.rawValue,
-      textTypeRawValue: dto.textType.rawValue,
-      ackCode: dto.ackCode,
-      pathLength: dto.pathLength,
-      snr: dto.snr,
-      rssi: dto.rssi,
-      pathNodes: dto.pathNodes,
-      senderKeyPrefix: dto.senderKeyPrefix,
-      senderNodeName: dto.senderNodeName,
-      isRead: dto.isRead,
-      replyToID: dto.replyToID,
-      roundTripTime: dto.roundTripTime,
-      heardRepeats: dto.heardRepeats,
-      sendCount: dto.sendCount,
-      retryAttempt: dto.retryAttempt,
-      maxRetryAttempts: dto.maxRetryAttempts,
-      deduplicationKey: dto.deduplicationKey,
-      linkPreviewURL: dto.linkPreviewURL,
-      linkPreviewTitle: dto.linkPreviewTitle,
-      // External-storage blobs stay nil and fetched stays false so the new
-      // row re-fetches its preview; updateMessageLinkPreview writes them.
-      linkPreviewImageData: nil,
-      linkPreviewIconData: nil,
-      linkPreviewFetched: false,
-      containsSelfMention: dto.containsSelfMention,
-      mentionSeen: dto.mentionSeen,
-      failureSeen: dto.failureSeen,
-      timestampCorrected: dto.timestampCorrected,
-      senderTimestamp: dto.senderTimestamp,
-      reactionSummary: dto.reactionSummary,
-      reactionTargetMessageID: dto.reactionTargetMessageID,
-      reactionSenderName: dto.reactionSenderName,
-      routeTypeRawValue: dto.routeType.map { Int($0.rawValue) } ?? Message.unknownRouteTypeRawValue,
-      regionScope: dto.regionScope,
-      regionScopeMatches: dto.regionScopeMatches
-    )
-  }
-}
-
-// MARK: - Computed Properties
-
-public extension Message {
-  static let unknownRouteTypeRawValue = -1
-
-  /// Route type from RxLog correlation, or nil when unknown/uncorrelated
-  var routeType: RouteType? {
-    get {
-      UInt8(exactly: routeTypeRawValue).flatMap(RouteType.init(rawValue:))
-    }
-    set {
-      routeTypeRawValue = newValue.map { Int($0.rawValue) } ?? Self.unknownRouteTypeRawValue
-    }
-  }
-
-  func applyReprocessedFloodRegion(regionScope: String?, regionScopeMatches: [String]) {
-    self.regionScope = regionScope
-    self.regionScopeMatches = regionScopeMatches
-    if !isOutgoing, routeType == nil {
-      routeType = .tcFlood
-    }
-  }
-
-  /// Direction enum
-  var direction: MessageDirection {
-    MessageDirection(rawValue: directionRawValue) ?? .outgoing
-  }
-
-  /// Status enum
-  var status: MessageStatus {
-    get { MessageStatus(rawValue: statusRawValue) ?? .pending }
-    set { statusRawValue = newValue.rawValue }
-  }
-
-  /// Text type enum
-  var textType: TextType {
-    TextType(rawValue: textTypeRawValue) ?? .plain
-  }
-
-  /// Whether this is an outgoing message
-  var isOutgoing: Bool {
-    direction == .outgoing
-  }
-
-  /// Whether this is a channel message
-  var isChannelMessage: Bool {
-    channelIndex != nil
-  }
-
-  /// Whether the message is still pending delivery
-  var isPending: Bool {
-    status == .pending || status == .sending
-  }
-
-  /// Whether the message failed to send
-  var hasFailed: Bool {
-    status == .failed
-  }
 }
 
 // MARK: - Sendable DTO
@@ -425,6 +63,7 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable, Codable {
   public var regionScope: String?
   /// Sorted multi-match set. Empty when the backup key is missing.
   public var regionScopeMatches: [String]
+  public var hasLegacyPreviewBlobs: Bool = false
 
   /// Explicit Codable so backups predating ``sortDate`` decode cleanly.
   /// Legacy envelopes have no `sortDate` key; it falls back to `createdAt`,
@@ -488,60 +127,7 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable, Codable {
     regionScope = try container.decodeIfPresent(String.self, forKey: .regionScope)
     // Missing key → []; do not invent matches from regionScope.
     regionScopeMatches = try container.decodeIfPresent([String].self, forKey: .regionScopeMatches) ?? []
-  }
-
-  public init(from message: Message, includeLinkPreviewBlobs: Bool = true) {
-    id = message.id
-    radioID = message.radioID
-    contactID = message.contactID
-    channelIndex = message.channelIndex
-    text = message.text
-    timestamp = message.timestamp
-    createdAt = message.createdAt
-    sortDate = message.sortDate
-    direction = message.direction
-    status = message.status
-    textType = message.textType
-    ackCode = message.ackCode
-    pathLength = message.pathLength
-    snr = message.snr
-    rssi = message.rssi
-    pathNodes = message.pathNodes
-    senderKeyPrefix = message.senderKeyPrefix
-    senderNodeName = message.senderNodeName
-    isRead = message.isRead
-    replyToID = message.replyToID
-    roundTripTime = message.roundTripTime
-    heardRepeats = message.heardRepeats
-    sendCount = message.sendCount
-    retryAttempt = message.retryAttempt
-    maxRetryAttempts = message.maxRetryAttempts
-    deduplicationKey = message.deduplicationKey
-    linkPreviewURL = message.linkPreviewURL
-    linkPreviewTitle = message.linkPreviewTitle
-    // External-storage blobs (linkPreviewImageData/IconData) are only faulted when
-    // accessed. Backup export skips them to avoid loading every preview image into
-    // memory just to discard it.
-    if includeLinkPreviewBlobs {
-      linkPreviewImageData = message.linkPreviewImageData
-      linkPreviewIconData = message.linkPreviewIconData
-      linkPreviewFetched = message.linkPreviewFetched
-    } else {
-      linkPreviewImageData = nil
-      linkPreviewIconData = nil
-      linkPreviewFetched = false
-    }
-    containsSelfMention = message.containsSelfMention
-    mentionSeen = message.mentionSeen
-    failureSeen = message.failureSeen
-    timestampCorrected = message.timestampCorrected
-    senderTimestamp = message.senderTimestamp
-    reactionSummary = message.reactionSummary
-    reactionTargetMessageID = message.reactionTargetMessageID
-    reactionSenderName = message.reactionSenderName
-    routeType = message.routeType
-    regionScope = message.regionScope
-    regionScopeMatches = message.regionScopeMatches
+    hasLegacyPreviewBlobs = false
   }
 
   /// Memberwise initializer for creating DTOs directly
@@ -587,7 +173,8 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable, Codable {
     reactionSenderName: String? = nil,
     routeType: RouteType? = nil,
     regionScope: String? = nil,
-    regionScopeMatches: [String] = []
+    regionScopeMatches: [String] = [],
+    hasLegacyPreviewBlobs: Bool = false
   ) {
     self.id = id
     self.radioID = radioID
@@ -631,6 +218,7 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable, Codable {
     self.routeType = routeType
     self.regionScope = regionScope
     self.regionScopeMatches = regionScopeMatches
+    self.hasLegacyPreviewBlobs = hasLegacyPreviewBlobs
   }
 
   public var isOutgoing: Bool {
@@ -690,7 +278,7 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable, Codable {
   public var isFloodRouted: Bool {
     if channelIndex != nil { return true }
     if let routeType { return routeType == .flood || routeType == .tcFlood }
-    return pathLength != PacketBuilder.floodPathSentinel
+    return pathLength != ProtocolLimits.floodPathSentinel
   }
 
   /// Whether this message was direct-routed (pre-built path, hops consumed in transit).

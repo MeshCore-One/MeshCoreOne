@@ -294,8 +294,11 @@ impl EventDispatcher {
         for comp in dropped {
             comp.close();
         }
-        if let Some(t) = lock_unpoisoned(&self.thread).take()
-            && t.thread().id() != thread::current().id()
+        let mut thread = lock_unpoisoned(&self.thread);
+        if thread
+            .as_ref()
+            .is_some_and(|t| t.thread().id() != thread::current().id())
+            && let Some(t) = thread.take()
         {
             let _ = t.join();
         }

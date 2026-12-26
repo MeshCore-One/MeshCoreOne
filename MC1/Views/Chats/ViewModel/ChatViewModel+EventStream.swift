@@ -97,7 +97,7 @@ extension ChatViewModel {
       if messagesByID[messageID] == nil {
         guard let conversation = timeline.conversation else { return }
         let outcome = await timeline.open(
-          conversation, reactions: nil, populateMode: .refreshWindow, includingSortDate: message.sortDate
+          conversation, populateMode: .refreshWindow, includingSortDate: message.sortDate
         )
         guard !Task.isCancelled, writer === timelineWriter, writer.isCurrent else { return }
         guard case .loaded = outcome else {
@@ -116,7 +116,7 @@ extension ChatViewModel {
 
   /// Persists retry enqueue failures before presentation because the queue emits no failure event.
   func recordLocalEnqueueFailure(messageID: UUID, error: Error) async {
-    _ = try? await dataStore?.updateMessageStatusUnlessDelivered(id: messageID, status: .failed)
+    _ = try? await dataStore?.markMessageFailedUnlessDelivered(id: messageID)
     await presentLocalEnqueueFailure(messageID: messageID, error: error)
   }
 

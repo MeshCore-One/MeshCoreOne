@@ -100,6 +100,25 @@ public final class RadioWiFiState {
     expectedReboot = nil
   }
 
+  func confirmRebootAfterReconnect(
+    id: UUID,
+    contextID: UUID,
+    readRevision: UInt64
+  ) -> Bool {
+    guard let candidate = expectedReboot,
+          candidate.id == id,
+          candidate.contextID != contextID,
+          candidate.submitted,
+          candidate.linkEnded,
+          !admissionClosed,
+          mutations.isEmpty,
+          candidate.revision == revision,
+          readRevision == revision else { return false }
+    rebootPending = false
+    expectedReboot = nil
+    return true
+  }
+
   public func prepareExpectedReboot(
     contextID: UUID, expectedRevision: UInt64? = nil, observation: RadioWiFiResetObservation? = nil
   ) -> UUID? {

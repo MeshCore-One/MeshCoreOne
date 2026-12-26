@@ -250,23 +250,7 @@ struct ChatViewModelDetachedWindowTests {
       ))
     }
 
-    // Queue a pending reaction targeting a message in the older page so we can observe
-    // whether reaction indexing ran while detached vs after tail re-attachment.
     let olderTargetID = ids[39]
-    let reactionText = reactionService.buildReactionText(
-      emoji: "❤️",
-      targetSender: "OlderPageSender",
-      targetText: "Channel msg 40",
-      targetTimestamp: 400
-    )
-    let parsedReaction = try #require(ReactionParser.parse(reactionText))
-    await reactionService.queuePendingReaction(
-      parsed: parsedReaction,
-      channelIndex: channel.index,
-      senderNodeName: "Bob",
-      rawText: reactionText,
-      radioID: radioID
-    )
 
     let conversation = ChatConversationType.channel(channel)
     let registry = ChatCoordinatorRegistry(dataStore: store)
@@ -326,13 +310,20 @@ struct ChatViewModelDetachedWindowTests {
   func `sending while detached re-attaches live tail and incoming detached arrival increments signal once`(
     isChannel: Bool
   ) async throws {
-    let store = try makeStore()
-    let radioID = UUID()
-    let services = ServiceContainer(
-      session: MeshCoreSession(transport: MockTransport()),
-      dataStore: store,
-      radioID: radioID
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let transport = ConnectionTestRadioTransport(maxChannels: 2)
+    let (bridge, radioID) = try await container.connectTestRadio(transport)
+    defer {
+      bridge.close()
+      container.shutdown()
+    }
+    let store = PersistenceStore(modelContainer: container)
+    let services = ServiceContainer.forTesting(
+      host: container.host,
+      radioID: radioID,
+      dataStore: store
     )
+    defer { Task { await services.tearDown() } }
     let contact = makeContact(radioID: radioID)
     let channel = makeChannel(radioID: radioID)
     if isChannel {

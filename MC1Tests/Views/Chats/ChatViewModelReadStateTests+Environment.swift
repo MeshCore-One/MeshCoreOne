@@ -1,7 +1,63 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+import Synchronization
 import Testing
+
+private let syncEventProbes = Mutex<[ObjectIdentifier: SyncEventProbe]>([:])
+
+private final class SyncEventCounterBox: Sendable {
+  let value = Mutex(0)
+}
+
+final class SyncEventProbe: Sendable {
+  private let container: TestRustContainer
+  private let counter = SyncEventCounterBox()
+  private let task: Task<Void, Never>
+
+  init(container: TestRustContainer, sync: SyncCoordinator) {
+    self.container = container
+    let stream = sync.dataEvents()
+    let counter = self.counter
+    task = Task {
+      for await event in stream {
+        if case .conversationsChanged = event {
+          counter.value.withLock { $0 += 1 }
+        }
+      }
+    }
+  }
+
+  deinit {
+    task.cancel()
+    container.shutdown()
+  }
+
+  func observedCount() async -> Int {
+    await Task.yield()
+    await Task.yield()
+    return counter.value.withLock { $0 }
+  }
+}
+
+extension SyncCoordinator {
+  static func makeIsolatedForTesting() throws -> SyncCoordinator {
+    let container = try TestRustContainer()
+    let sync = SyncCoordinator(host: container.host)
+    let probe = SyncEventProbe(container: container, sync: sync)
+    let id = ObjectIdentifier(sync)
+    syncEventProbes.withLock { $0[id] = probe }
+    return sync
+  }
+
+  func observedConversationsVersion() async -> Int {
+    let id = ObjectIdentifier(self)
+    guard let probe = syncEventProbes.withLock({ $0[id] }) else {
+      return 0
+    }
+    return await probe.observedCount()
+  }
+}
 
 extension ChatViewModelReadStateTests {
   struct Environment {
@@ -58,7 +114,7 @@ extension ChatViewModelReadStateTests {
       defaults.set(true, forKey: key.rawValue)
     }
     let recorder = Recorder()
-    let sync = SyncCoordinator()
+    let sync = try SyncCoordinator.makeIsolatedForTesting()
     let service = NotificationService(notificationDefaults: defaults, systemOperations: recorder.operations)
     service.getBadgeCount = {
       await (try? store.getTotalUnreadCounts(radioID: radioID)) ?? (contacts: 0, channels: 0, rooms: 0)

@@ -2,7 +2,6 @@
 
 @preconcurrency import CoreBluetooth
 import Foundation
-import MeshCore
 
 /// Protocol for BLE state machine operations used by ConnectionManager.
 /// Enables dependency injection for testing.

@@ -34,6 +34,14 @@ extension ConnectionManager {
       notePowerOffRemoteLoss(deviceID: origin.deviceID, eventTime: origin.eventTime)
     case let .autoReconnecting(_, errorInfo):
       persistDisconnectDiagnostic("source=ble.autoReconnecting, device=\(origin.deviceID.uuidString.prefix(8)), error=\(errorInfo)")
+      if radioEraseBlocksReconnect {
+        deferredBLERecovery = DeferredBLERecovery(
+          requestID: request.id,
+          origin: origin,
+          reconnectedOrigin: nil
+        )
+        return
+      }
       if shouldDeferOpportunisticReconnect, request.origin != .pairing {
         await retireLostBLE(request, origin: origin, error: nil)
         return
@@ -41,16 +49,32 @@ extension ConnectionManager {
       guard !powerOffSuppressesReconnect(for: origin.deviceID) else { return }
       await enterBLERecovery(request, origin: origin)
     case .reconnected:
+      if radioEraseBlocksReconnect {
+        if deferredBLERecovery?.requestID == request.id,
+           deferredBLERecovery?.origin.generation == origin.generation {
+          deferredBLERecovery?.reconnectedOrigin = origin
+        }
+        return
+      }
       guard let cycle = reconnectionCoordinator.currentCycle, cycle.requestID == request.id,
             request.physicalOrigin?.generation == origin.generation else { return }
       await reconnectionCoordinator.complete(cycle)
     case let .disconnected(_, error):
+      if radioEraseBlocksReconnect {
+        if deferredBLERecovery?.origin.deviceID == origin.deviceID {
+          deferredBLERecovery = nil
+        }
+        return
+      }
       await retireLostBLE(request, origin: origin, error: error)
     }
   }
 
   func enterBLERecovery(_ request: ConnectionRequest, origin: BLELifecycleOrigin) async {
     guard owns(request) else { return }
+    if deferredBLERecovery?.requestID == request.id {
+      deferredBLERecovery = nil
+    }
     if let cycle = reconnectionCoordinator.currentCycle,
        cycle.requestID == request.id, request.physicalOrigin?.generation == origin.generation { return }
     request.physicalOrigin = origin
@@ -67,10 +91,11 @@ extension ConnectionManager {
   func rebuildBLEStack(_ cycle: BLEReconnectionCoordinator.Cycle) async throws {
     guard let request = desiredRequest, request.id == cycle.requestID,
           reconnectionCoordinator.isCurrent(cycle), connectionIntent.wantsConnection,
-          !powerOffBlocksReconnect else { throw CancellationError() }
+          !powerOffBlocksReconnect, !radioEraseBlocksReconnect else { throw CancellationError() }
     await retirementTask?.value
     try requireOwnership(request)
-    guard reconnectionCoordinator.isCurrent(cycle) else { throw CancellationError() }
+    guard reconnectionCoordinator.isCurrent(cycle),
+          !powerOffBlocksReconnect, !radioEraseBlocksReconnect else { throw CancellationError() }
     _ = try await establishAttempt(request, preservePhysicalBLE: true)
     try requireOwnership(request)
   }
@@ -92,19 +117,22 @@ extension ConnectionManager {
     await barrier.value
     guard isCurrent(barrier.receipt) else { return }
     await onConnectionLost?(barrier.receipt)
-    guard isCurrent(barrier.receipt), connectionIntent.wantsConnection else { return }
+    guard isCurrent(barrier.receipt), connectionIntent.wantsConnection, !radioEraseBlocksReconnect else { return }
     if !preserve || reconnectionWatchdogTask == nil { startReconnectionWatchdog() }
   }
 
   private func retireLostBLE(_ request: ConnectionRequest, origin: BLELifecycleOrigin, error: BLEError?) async {
-    guard owns(request) else { return }
+    guard owns(request), !radioEraseBlocksReconnect else { return }
     if let accepted = request.physicalOrigin, accepted.generation > origin.generation { return }
+    if deferredBLERecovery?.requestID == request.id {
+      deferredBLERecovery = nil
+    }
     reconnectionCoordinator.clear()
     let barrier = beginOwnedRetirement(previousRequest: request, phase: .disconnected, closePhysical: false, retainMembership: true)
     await barrier.value
     guard isCurrent(barrier.receipt) else { return }
     await onConnectionLost?(barrier.receipt)
-    guard owns(request) else { return }
+    guard owns(request), isCurrent(barrier.receipt), !radioEraseBlocksReconnect else { return }
     if case .authenticationFailed = error { surfaceAuthenticationFailure(deviceID: origin.deviceID) }
     if connectionIntent.wantsConnection { startReconnectionWatchdog() }
   }

@@ -48,7 +48,7 @@ struct MapViewTimeWindowGatingTests {
       name: "Repeater Alpha",
       typeRawValue: ContactType.repeater.rawValue,
       flags: 0,
-      outPathLength: PacketBuilder.floodPathSentinel,
+      outPathLength: ProtocolLimits.floodPathSentinel,
       outPath: Data(repeating: 0x11, count: 8),
       lastAdvertTimestamp: 0,
       latitude: 37,

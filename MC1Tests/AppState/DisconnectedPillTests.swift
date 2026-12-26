@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import Testing
 
 @Suite("Disconnected Pill Tests")
@@ -16,16 +15,7 @@ struct DisconnectedPillTests {
   }
 
   private func makeTestManager() throws -> ConnectionManager {
-    let schema = Schema([
-      Device.self,
-      Contact.self,
-      Message.self,
-      Channel.self,
-      RemoteNodeSession.self,
-      RoomMessage.self
-    ])
-    let config = ModelConfiguration(isStoredInMemoryOnly: true)
-    let container = try ModelContainer(for: schema, configurations: [config])
+    let container = try PersistenceStore.createContainer(inMemory: true)
     return ConnectionManager(modelContainer: container, defaults: defaults)
   }
 

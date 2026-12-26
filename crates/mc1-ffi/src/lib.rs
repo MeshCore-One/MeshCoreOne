@@ -11,13 +11,14 @@ pub mod ops;
 pub mod queries;
 pub mod runtime;
 
-use crate::custom_types::{PublicKey32, UuidBytes};
+use crate::custom_types::PublicKey32;
 use crate::error::FfiError;
 use crate::runtime::FfiCancelToken;
 use mc1_app::radio_presets::{self as presets, RadioRegionFilter};
 use mc1_app::{NoReplyCommandKind, RadioPresetCatalog, RadioRegion, SensorSettingsPage};
 use mc1_codecs::{ContactId, dedup, media, reactions};
-use mc1_store::db::{StoragePaths, sweep_orphan_staging_files as store_sweep_orphans};
+#[cfg(feature = "apple-swiftdata-migration")]
+use mc1_store::db::StoragePaths;
 #[cfg(feature = "apple-swiftdata-migration")]
 use mc1_store::migration::read_migration_fingerprint_at_path as store_read_fingerprint_at_path;
 use mc1_store::store::{TextRuleMatch, TextRulesPreference};
@@ -96,12 +97,6 @@ pub fn read_migration_fingerprint_at_path(
 ) -> Result<Option<String>, FfiError> {
     let paths = StoragePaths::new(db_dir, staging_dir);
     Ok(store_read_fingerprint_at_path(&paths)?)
-}
-
-#[uniffi::export]
-pub fn sweep_orphan_staging_files(db_dir: String, staging_dir: String) -> Result<u64, FfiError> {
-    let paths = StoragePaths::new(db_dir, staging_dir);
-    Ok(store_sweep_orphans(&paths)? as u64)
 }
 
 #[uniffi::export]
@@ -354,20 +349,29 @@ pub fn room_message_dedup_key(timestamp: u32, author_key_prefix: Vec<u8>, text: 
 
 #[uniffi::export]
 pub fn content_based_dedup_key(
-    contact_id: Option<UuidBytes>,
+    contact_id: Option<Vec<u8>>,
     channel_index: Option<u8>,
     sender_node_name: Option<String>,
     timestamp: u32,
     content: String,
-) -> String {
-    let cid = contact_id.map(ContactId);
-    dedup::content_based_dedup_key(
+) -> Result<String, FfiError> {
+    let cid = contact_id
+        .map(|bytes| {
+            let len = bytes.len();
+            <[u8; 16]>::try_from(bytes)
+                .map(ContactId)
+                .map_err(|_| FfiError::InvalidArgument {
+                    detail: format!("contact_id must be 16 bytes, got {len}"),
+                })
+        })
+        .transpose()?;
+    Ok(dedup::content_based_dedup_key(
         cid.as_ref(),
         channel_index,
         sender_node_name.as_deref(),
         timestamp,
         &content,
-    )
+    ))
 }
 
 #[uniffi::export]

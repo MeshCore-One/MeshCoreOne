@@ -138,13 +138,7 @@ extension RadioWiFiViewModel {
       if matches(owner) { oweRead(owner) }
     } catch {
       if matches(owner) {
-        switch error {
-        case BLEError.notConnected, BLEError.operationTimeout,
-             MeshTransportError.notConnected,
-             WiFiTransportError.notConnected, WiFiTransportError.sendTimeout:
-          break
-        default: errorMessage = error.userFacingMessage
-        }
+        errorMessage = error.userFacingMessage
       }
     }
     finish(id)

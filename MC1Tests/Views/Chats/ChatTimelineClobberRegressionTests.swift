@@ -177,21 +177,15 @@ struct ChatTimelineClobberRegressionTests {
 
     // First-ever load on this view model: not a conversation switch, so it
     // must not clear preview state or cancel the in-flight fetch.
-    let contact = ContactDTO(from: Contact(
+    let contact = ContactDTO.testFixture(
       id: contactID,
       radioID: radioID,
       publicKey: Data(repeating: 0xAB, count: ProtocolLimits.publicKeySize),
       name: "Fixture",
       typeRawValue: ContactType.chat.rawValue,
-      flags: 0,
       outPathLength: 0,
-      outPath: Data(),
-      lastAdvertTimestamp: 0,
-      latitude: 0,
-      longitude: 0,
-      lastModified: 0,
       lastHeardTimestamp: 0
-    ))
+    )
     _ = await viewModel.primeInitialMessages(for: contact, populateMode: .replace)
 
     #expect(!fetchStandIn.isCancelled)
@@ -201,21 +195,15 @@ struct ChatTimelineClobberRegressionTests {
 
     // Loading a DIFFERENT conversation afterwards is a switch and must
     // clear.
-    let otherContact = ContactDTO(from: Contact(
+    let otherContact = ContactDTO.testFixture(
       id: UUID(),
       radioID: radioID,
       publicKey: Data(repeating: 0xCD, count: ProtocolLimits.publicKeySize),
       name: "Other",
       typeRawValue: ContactType.chat.rawValue,
-      flags: 0,
       outPathLength: 0,
-      outPath: Data(),
-      lastAdvertTimestamp: 0,
-      latitude: 0,
-      longitude: 0,
-      lastModified: 0,
       lastHeardTimestamp: 0
-    ))
+    )
     _ = await viewModel.primeInitialMessages(for: otherContact, populateMode: .replace)
     #expect(viewModel.bake.previewStates[message.id] == nil)
   }

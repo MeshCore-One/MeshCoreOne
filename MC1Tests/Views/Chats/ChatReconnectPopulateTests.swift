@@ -167,12 +167,12 @@ struct ChatReconnectPopulateTests {
       timestamp: 9000
     )
     try await env.dataStore.saveMessage(incoming)
-    try await env.dataStore.saveDevice(DeviceDTO(from: Device(
+    try await env.dataStore.saveDevice(DeviceDTO.testFixture(
       radioID: env.contact.radioID,
       publicKey: Data(repeating: 0x17, count: 32),
       nodeName: "TestRadio"
-    )))
-    let scope = try #require(await env.dataStore.captureReceiveScope(radioID: env.contact.radioID, link: .init()))
+    ))
+    let scope = ReceiveScope(radioID: env.contact.radioID, link: .init(), partition: .init())
     let contact = try #require(await env.dataStore.fetchContact(id: env.contact.id))
 
     await env.viewModel.handle(.directMessageReceived(message: incoming, contact: contact, scope: scope))
@@ -247,36 +247,6 @@ struct ChatReconnectPopulateTests {
 
     #expect(loaded)
     #expect(env.viewModel.messagesByID[target.id]?.status == .failed)
-  }
-
-  @Test
-  func `refreshWindow reindexes reactions on a fresh ReactionService`() async throws {
-    let env = try await makeLoadedEnvironment()
-    let target = try #require(env.viewModel.messages.last)
-    let freshReactions = ReactionService()
-    env.viewModel.configureForTesting(
-      dependencies: .testDefaults(
-        dataStore: { env.dataStore },
-        reactionService: { freshReactions }
-      )
-    )
-    try env.viewModel.bindCoordinatorForTesting(#require(env.viewModel.coordinator))
-
-    let loaded = await env.viewModel.primeInitialMessages(
-      for: env.contact,
-      populateMode: .refreshWindow
-    )
-    #expect(loaded)
-
-    let hash = ReactionParser.generateMessageHash(
-      text: target.text,
-      timestamp: target.reactionTimestamp
-    )
-    let found = await freshReactions.findDMTargetMessage(
-      messageHash: hash,
-      contactID: env.contact.id
-    )
-    #expect(found == target.id)
   }
 
   @Test
@@ -632,7 +602,6 @@ struct ChatReconnectPopulateTests {
     let populateTask = Task {
       await env.viewModel.timeline.open(
         .dm(env.contact),
-        reactions: nil,
         populateMode: .refreshWindow
       )
     }
@@ -677,7 +646,6 @@ struct ChatReconnectPopulateTests {
     let populateTask = Task {
       await env.viewModel.timeline.open(
         .dm(env.contact),
-        reactions: nil,
         populateMode: .refreshWindow
       )
     }

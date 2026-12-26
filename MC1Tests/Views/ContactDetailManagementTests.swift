@@ -87,10 +87,10 @@ struct ContactDetailManagementTests {
   }
 
   private func makeContact(type: ContactType = .repeater) -> ContactDTO {
-    ContactDTO(from: Contact(
+    ContactDTO.testFixture(
       radioID: UUID(), publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize),
       name: "Relay", typeRawValue: type.rawValue, lastHeardTimestamp: 0
-    ))
+    )
   }
 
   private func makeSession(contact: ContactDTO) -> RemoteNodeSessionDTO {

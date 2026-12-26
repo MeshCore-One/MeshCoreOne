@@ -43,6 +43,7 @@ extension SettingsBackupPresentationTests {
   @MainActor
   struct Fixture {
     let navigation: NavigationCoordinator
+    let manager: ConnectionManager
     let presentation: SettingsBackupPresentation
 
     init() throws {
@@ -50,6 +51,7 @@ extension SettingsBackupPresentationTests {
       navigation.navigateToSetting(.backup)
       self.navigation = navigation
       let manager = try ConnectionManager(modelContainer: PersistenceStore.createContainer(inMemory: true))
+      self.manager = manager
       presentation = SettingsBackupPresentation(
         rootRevision: navigation.settingsPresentationRevision,
         connectionManager: manager,
@@ -83,13 +85,16 @@ extension SettingsBackupPresentationTests {
     }
   }
 
-  func readableBackupURL() throws -> URL {
+  func writeBackupFile(appVersion: String = "synthetic") throws -> URL {
     let envelope = AppBackupEnvelope(
-      appVersion: "synthetic",
+      appVersion: appVersion,
       appBuild: "1",
       manifest: BackupManifest()
     )
     let data = try makeBackupJSONEncoder().encode(envelope).zlibCompressed()
-    return try #require(URL(string: "data:application/octet-stream;base64,\(data.base64EncodedString())"))
+    let url = FileManager.default.temporaryDirectory
+      .appendingPathComponent("settings-backup-\(UUID().uuidString).mc1backup")
+    try data.write(to: url, options: .atomic)
+    return url
   }
 }

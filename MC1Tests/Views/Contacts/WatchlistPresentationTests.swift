@@ -17,14 +17,14 @@ struct WatchlistPresentationTests {
     let favorite = repeater(radioID: radioID, name: "Dee", isMyNode: false).with(isFavorite: true)
     let companion = chat(radioID: radioID, name: "Eli", isMyNode: true)
     let vContact = chat(radioID: radioID, publicKey: vKey, name: "CLI", isMyNode: true)
-    let sensor = ContactDTO(from: Contact(
+    let sensor = ContactDTO.testFixture(
       radioID: radioID, publicKey: Data(repeating: 0x99, count: 32), name: "Temp",
       typeRawValue: ContactType.sensor.rawValue, lastHeardTimestamp: 40
-    ))
-    let unknown = ContactDTO(from: Contact(
+    )
+    let unknown = ContactDTO.testFixture(
       radioID: radioID, publicKey: Data(repeating: 0x88, count: 32), name: "FutureType",
       typeRawValue: 0x7F, lastHeardTimestamp: 40, isMyNode: true
-    ))
+    )
     let contacts = [marked, pending, otherRadio, favorite, companion, vContact]
 
     #expect(!WatchlistDirectory.isEligible(unknown, selfPublicKey: selfKey))
@@ -76,10 +76,10 @@ struct WatchlistPresentationTests {
     let radioID = UUID()
     let ada = repeater(radioID: radioID, name: "Ada", isMyNode: true)
     var bea = repeater(radioID: radioID, name: "Bea", isMyNode: true)
-    bea = ContactDTO(from: Contact(
+    bea = ContactDTO.testFixture(
       radioID: radioID, publicKey: bea.publicKey, name: "Bea", typeRawValue: ContactType.repeater.rawValue,
       lastHeardTimestamp: 0, nickname: "Aaron", isMyNode: true
-    ))
+    )
     let zoe = chat(radioID: radioID, name: "Zoe", isMyNode: true)
     let cal = chat(radioID: radioID, name: "Cal", isMyNode: true)
     let sections = WatchlistDirectory.sections(
@@ -140,10 +140,10 @@ struct WatchlistPresentationTests {
     let lockText = L10n.Localizable.Error.ContactService.removeFromWatchlistBeforeUnfavorite
     let addText = L10n.Contacts.Contacts.Watchlist.addMarksFavorite
     typealias Explanation = WatchlistFavoriteExplanation
-    let unknown = ContactDTO(from: Contact(
+    let unknown = ContactDTO.testFixture(
       radioID: UUID(), publicKey: Data(repeating: 0x88, count: 32), name: "Future",
       typeRawValue: 0x7F, lastHeardTimestamp: 40, isFavorite: true, isMyNode: true
-    ))
+    )
 
     #expect(Explanation.locksFavorite(supportsWatchlist: true, isMyNode: true, isFavorite: true))
     #expect(!Explanation.locksFavorite(supportsWatchlist: true, isMyNode: true, isFavorite: true, isVContact: true))
@@ -175,23 +175,23 @@ struct WatchlistPresentationTests {
   @Test
   func `path and countdown helpers format route states and expiry`() {
     let radioID = UUID()
-    let flood = ContactDTO(from: Contact(
+    let flood = ContactDTO.testFixture(
       radioID: radioID,
       publicKey: Data(repeating: 0x11, count: ProtocolLimits.publicKeySize),
       name: "Flood",
       typeRawValue: ContactType.repeater.rawValue,
-      outPathLength: PacketBuilder.floodPathSentinel,
+      outPathLength: ProtocolLimits.floodPathSentinel,
       lastHeardTimestamp: 0
-    ))
-    let directZero = ContactDTO(from: Contact(
+    )
+    let directZero = ContactDTO.testFixture(
       radioID: radioID,
       publicKey: Data(repeating: 0x12, count: ProtocolLimits.publicKeySize),
       name: "Direct",
       typeRawValue: ContactType.repeater.rawValue,
       outPathLength: 0,
       lastHeardTimestamp: 0
-    ))
-    let multiHop = ContactDTO(from: Contact(
+    )
+    let multiHop = ContactDTO.testFixture(
       radioID: radioID,
       publicKey: Data(repeating: 0x13, count: ProtocolLimits.publicKeySize),
       name: "Hops",
@@ -199,7 +199,7 @@ struct WatchlistPresentationTests {
       outPathLength: 2,
       outPath: Data([0xA3, 0x7F]),
       lastHeardTimestamp: 0
-    ))
+    )
 
     #expect(WatchlistReading.pathText(flood) == L10n.Contacts.Contacts.Route.flood)
     #expect(WatchlistReading.pathAccessibilityLabel(flood) == L10n.Contacts.Contacts.Detail.routeFlood)
@@ -207,11 +207,6 @@ struct WatchlistPresentationTests {
     #expect(WatchlistReading.pathAccessibilityLabel(directZero) == L10n.Contacts.Contacts.Detail.routeDirect)
     #expect(WatchlistReading.pathText(multiHop) == multiHop.pathString)
     #expect(WatchlistReading.pathAccessibilityLabel(multiHop) == L10n.Contacts.Contacts.Detail.routePrefix(multiHop.pathString))
-
-    let now = Date(timeIntervalSince1970: 1_800_000_000)
-    #expect(WatchlistReading.remainingSeconds(until: now.addingTimeInterval(4.2), at: now) == 5)
-    #expect(WatchlistReading.remainingSeconds(until: now, at: now) == nil)
-    #expect(WatchlistReading.remainingSeconds(until: now.addingTimeInterval(-1), at: now) == nil)
   }
 
   private func chat(
@@ -220,14 +215,14 @@ struct WatchlistPresentationTests {
     name: String = "Chat",
     isMyNode: Bool = false
   ) -> ContactDTO {
-    ContactDTO(from: Contact(
+    ContactDTO.testFixture(
       radioID: radioID,
       publicKey: publicKey,
       name: name,
       typeRawValue: ContactType.chat.rawValue,
       lastHeardTimestamp: 40,
       isMyNode: isMyNode
-    ))
+    )
   }
 
   private func volts(_ millivolts: Int) -> String {
@@ -241,7 +236,7 @@ struct WatchlistPresentationTests {
     heard: UInt32,
     preset: OCVPreset
   ) -> ContactDTO {
-    ContactDTO(from: Contact(
+    ContactDTO.testFixture(
       radioID: radioID,
       publicKey: Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
       name: name,
@@ -250,17 +245,17 @@ struct WatchlistPresentationTests {
       ocvPreset: preset.rawValue,
       isMyNode: true,
       myNodeFirmwareVersion: firmware
-    ))
+    )
   }
 
   private func repeater(radioID: UUID, name: String, isMyNode: Bool) -> ContactDTO {
-    ContactDTO(from: Contact(
+    ContactDTO.testFixture(
       radioID: radioID,
       publicKey: Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
       name: name,
       typeRawValue: ContactType.repeater.rawValue,
       lastHeardTimestamp: 40,
       isMyNode: isMyNode
-    ))
+    )
   }
 }

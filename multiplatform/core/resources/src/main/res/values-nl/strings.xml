@@ -2505,6 +2505,7 @@
     <string name="settings_backup_import_success_dropped_footer_discovered_nodes">Deze ontdekte nodes konden niet worden hersteld omdat de ontdeklijst van deze radio vol is (%1$d nodes). Bestaande lokale nodes zijn behouden; het mesh-netwerk zal ontbrekende opnieuw aankondigen.</string>
     <string name="settings_backup_import_success_dropped_footer_mixed">Sommige items konden niet worden hersteld: kanalen zonder vrije radiosleuf en ontdekte nodes die de capaciteit van de ontdeklijst overschreden (%1$d nodes). Maak een kanaalsleuf vrij en importeer kanalen opnieuw; het mesh-netwerk zal ontbrekende ontdekte nodes opnieuw aankondigen.</string>
     <string name="settings_backup_import_success_done">Gereed</string>
+    <string name="settings_backup_export_error_title">Export Failed</string>
     <string name="settings_backup_import_error_title">Import mislukt</string>
     <string name="settings_backup_import_error_dismiss">Sluiten</string>
     <string name="settings_backup_import_cancelled_title">Import geannuleerd</string>
@@ -2523,6 +2524,12 @@
     <string name="settings_backup_error_corrupted_manifest">Het back-upbestand lijkt beschadigd. De opgegeven aantallen komen niet overeen met de werkelijke gegevens.</string>
     <string name="settings_backup_error_export_failed">Back-up maken mislukt: %1$s</string>
     <string name="settings_backup_error_import_failed">Back-up importeren mislukt: %1$s</string>
+    <string name="settings_backup_error_disk_full">Not enough storage space is available on this device.</string>
+    <string name="settings_backup_error_device_locked">Unlock the device before exporting or importing a backup.</string>
+    <string name="settings_backup_error_radio_erase_pending">Finish erasing the pending radio before exporting or importing a backup.</string>
+    <string name="settings_backup_migration_error_insufficient_storage">Insufficient storage space for migration. Free up space and try again.</string>
+    <string name="settings_backup_migration_error_cancelled">Data migration was cancelled.</string>
+    <string name="settings_backup_migration_error_failed">Failed to migrate app data: %1$s</string>
     <string name="settings_backup_export_success_title">Back-up opgeslagen</string>
     <string name="settings_backup_export_success_included_section">Opgenomen in back-up</string>
     <string name="settings_backup_export_success_done">Gereed</string>

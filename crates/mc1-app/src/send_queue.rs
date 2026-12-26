@@ -292,7 +292,7 @@ fn reject_repeater_or_sensor(type_raw_value: u8) -> Result<(), AppEngineError> {
 
 impl AppEngine {
     pub(crate) fn effective_max_dm_bytes(&self, is_single_attempt: bool) -> usize {
-        if !is_single_attempt && crate::types::DmSendBudget::default().total_attempts() > 4 {
+        if !is_single_attempt && self.dm_send_budget.total_attempts() > 4 {
             MAX_DM_TEXT_BYTES
         } else {
             MAX_DIRECT_MESSAGE_LENGTH
@@ -533,7 +533,22 @@ impl AppEngine {
             .and_then(|a| Some((a.radio_id?, a.node_name().to_owned(), a.firmware_version)))
             .ok_or(AppEngineError::NotConnected)?;
         let local_node_name = (!self_name.is_empty()).then_some(self_name.clone());
-        let prepared = prepare_channel_message(&req.text, &self_name, fw, req.force_group_text)
+        let existing = self.store.fetch_message(req.message_id)?;
+        let preflight_name = if req.is_resend
+            && !req.force_group_text
+            && fw >= crate::types::CHANNEL_DATA_MIN_FIRMWARE_VERSION
+            && (mc1_codecs::media::is_mco_image_text(&req.text)
+                || parse_channel_mesh_seq(&req.text).is_some())
+        {
+            existing
+                .as_ref()
+                .and_then(|m| m.sender_node_name.as_deref())
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&self_name)
+        } else {
+            &self_name
+        };
+        let prepared = prepare_channel_message(&req.text, preflight_name, fw, req.force_group_text)
             .map_err(|err| match err {
                 ChannelMessagePreflightError::MessageTooLong { .. } => {
                     AppEngineError::InvalidState("channel message exceeds maximum length")
@@ -556,7 +571,7 @@ impl AppEngine {
                 .sender_node_name
                 .or_else(|| local_node_name.clone())
         };
-        let existed = self.store.fetch_message(req.message_id)?.is_some();
+        let existed = existing.is_some();
         let is_replacement = existed || req.is_resend;
         if !existed {
             let mut msg =
@@ -583,7 +598,6 @@ impl AppEngine {
                 self.harvest_datagram_paths(radio_id, &msg, dt, &df, f64::from(msg.timestamp), fx)?;
             }
         }
-        emit_msg_enqueued(fx, false, true);
         let pending_id = self.stage_pending_send(
             radio_id,
             req.message_id,
@@ -597,6 +611,7 @@ impl AppEngine {
             is_replacement.then_some(text.as_str()),
             clock.unix.0,
         )?;
+        emit_msg_enqueued(fx, false, true);
         let mut replaced_handle = None;
         if let Some(a) = self.active.as_mut() {
             if is_replacement {

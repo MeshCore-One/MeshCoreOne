@@ -1,6 +1,5 @@
 import Foundation
 @testable import MC1Services
-import MeshCore
 import Testing
 import UserNotifications
 
@@ -72,9 +71,14 @@ struct NotificationActionHandlerTests {
 
   @Test
   @MainActor
-  func `channelDisplayName prefers stored name and falls back to string provider`() async throws {
-    let session = MeshCoreSession(transport: SimulatorMockTransport())
-    let services = try await ServiceContainer.forTesting(session: session)
+  func `channelDisplayName prefers stored name and falls back to string provider`() throws {
+    let runtime = try TestRustRuntime()
+    defer { runtime.shutdown() }
+    let services = ServiceContainer(
+      host: runtime.host,
+      radioID: UUID(),
+      assignSharedDebugLogBuffer: false
+    )
     services.notificationService.setStringProvider(MockStringProvider())
     let handler = services.notificationActionHandler
 
@@ -82,35 +86,38 @@ struct NotificationActionHandlerTests {
     #expect(handler.channelDisplayName(name: nil, index: 3) == "Localized Channel 3")
   }
 
-  // MARK: - Mark as Read
-
   @Test
   @MainActor
   func `handleMarkAsRead clears DM unreads, mentions, and conversation notifications even without matching message`() async throws {
     let radioID = UUID()
+    let contactID = UUID()
     let recorder = ActionSystemRecorder()
     let notificationService = NotificationService(
       notificationDefaults: .standard,
       systemOperations: recorder.operations
     )
-    let session = MeshCoreSession(transport: SimulatorMockTransport())
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let store = PersistenceStore(modelContainer: container)
+    let (runtime, store) = try TestRustSeed.open(
+      devices: [.init(radioID: radioID)],
+      contacts: [
+        .init(
+          id: contactID,
+          radioID: radioID,
+          unreadCount: 3,
+          unreadMentionCount: 2
+        )
+      ]
+    )
+    defer { runtime.shutdown() }
     let services = ServiceContainer(
-      session: session,
+      host: runtime.host,
       dataStore: store,
       radioID: radioID,
-      notificationService: notificationService
+      notificationService: notificationService,
+      assignSharedDebugLogBuffer: false
     )
-    let contact = ContactDTO.testContact(
-      radioID: radioID,
-      unreadCount: 3,
-      unreadMentionCount: 2
-    )
-    try await store.saveContact(contact)
 
     let matchContent = UNMutableNotificationContent()
-    matchContent.userInfo = ["contactID": contact.id.uuidString]
+    matchContent.userInfo = ["contactID": contactID.uuidString]
     let otherContent = UNMutableNotificationContent()
     otherContent.userInfo = ["contactID": UUID().uuidString]
     recorder.requests = [
@@ -120,11 +127,11 @@ struct NotificationActionHandlerTests {
     ]
 
     await services.notificationActionHandler.handleMarkAsRead(
-      contactID: contact.id,
+      contactID: contactID,
       messageID: UUID()
     )
 
-    let updated = try #require(try await store.fetchContact(id: contact.id))
+    let updated = try #require(try await store.fetchContact(id: contactID))
     #expect(updated.unreadCount == 0)
     #expect(updated.unreadMentionCount == 0)
     #expect(recorder.removed == ["c1", "c2"])
@@ -139,19 +146,25 @@ struct NotificationActionHandlerTests {
       notificationDefaults: .standard,
       systemOperations: recorder.operations
     )
-    let session = MeshCoreSession(transport: SimulatorMockTransport())
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let store = PersistenceStore(modelContainer: container)
+    let (runtime, store) = try TestRustSeed.open(
+      devices: [.init(radioID: radioID)],
+      channels: [
+        .init(
+          radioID: radioID,
+          index: 2,
+          unreadCount: 4,
+          unreadMentionCount: 2
+        )
+      ]
+    )
+    defer { runtime.shutdown() }
     let services = ServiceContainer(
-      session: session,
+      host: runtime.host,
       dataStore: store,
       radioID: radioID,
-      notificationService: notificationService
+      notificationService: notificationService,
+      assignSharedDebugLogBuffer: false
     )
-    let channel = ChannelDTO.testChannel(
-      radioID: radioID, index: 2, unreadCount: 4, unreadMentionCount: 2
-    )
-    try await store.saveChannel(channel)
 
     let matchContent = UNMutableNotificationContent()
     matchContent.userInfo = ["channelIndex": 2, "radioID": radioID.uuidString]
@@ -176,57 +189,47 @@ struct NotificationActionHandlerTests {
   @MainActor
   func `handleRoomMarkAsRead resets room unread count directly and clears room notifications`() async throws {
     let radioID = UUID()
+    let roomID = UUID()
     let recorder = ActionSystemRecorder()
     let notificationService = NotificationService(
       notificationDefaults: .standard,
       systemOperations: recorder.operations
     )
-    let session = MeshCoreSession(transport: SimulatorMockTransport())
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let store = PersistenceStore(modelContainer: container)
+    let (runtime, store) = try TestRustSeed.open(
+      devices: [.init(radioID: radioID)],
+      remoteNodeSessions: [
+        .init(
+          id: roomID,
+          radioID: radioID,
+          publicKey: Data(repeating: 0xAA, count: 32),
+          name: "Room",
+          role: .roomServer,
+          unreadCount: 5
+        )
+      ]
+    )
+    defer { runtime.shutdown() }
     let services = ServiceContainer(
-      session: session,
+      host: runtime.host,
       dataStore: store,
       radioID: radioID,
-      notificationService: notificationService
+      notificationService: notificationService,
+      assignSharedDebugLogBuffer: false
     )
-    let room = RemoteNodeSessionDTO(
-      id: UUID(),
-      radioID: radioID,
-      publicKey: Data(repeating: 0xAA, count: 32),
-      name: "Room",
-      role: .roomServer,
-      latitude: 0,
-      longitude: 0,
-      isConnected: false,
-      permissionLevel: .readWrite,
-      lastConnectedDate: nil,
-      lastBatteryMillivolts: nil,
-      lastUptimeSeconds: nil,
-      lastNoiseFloor: nil,
-      unreadCount: 5,
-      notificationLevel: .all,
-      isPinned: false,
-      lastRxAirtimeSeconds: nil,
-      neighborCount: 0,
-      lastSyncTimestamp: 0,
-      lastMessageDate: nil
-    )
-    try await store.saveRemoteNodeSessionDTO(room)
 
     let roomContent = UNMutableNotificationContent()
-    roomContent.userInfo = ["sessionID": room.id.uuidString]
+    roomContent.userInfo = ["sessionID": roomID.uuidString]
     recorder.requests = [
       UNNotificationRequest(identifier: "r1", content: roomContent, trigger: nil),
       UNNotificationRequest(identifier: "r2", content: roomContent, trigger: nil)
     ]
 
     await services.notificationActionHandler.handleRoomMarkAsRead(
-      sessionID: room.id,
+      sessionID: roomID,
       messageID: UUID()
     )
 
-    let updated = try #require(try await store.fetchRemoteNodeSession(id: room.id))
+    let updated = try #require(try await store.fetchRemoteNodeSession(id: roomID))
     #expect(updated.unreadCount == 0)
     #expect(recorder.removed == ["r1", "r2"])
   }

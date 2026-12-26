@@ -1,11 +1,15 @@
 import Foundation
-import MeshCore
+
+public enum RegionMatchResult: Equatable, Sendable {
+  case none
+  case unique(String)
+  case ambiguous([String])
+}
 
 /// Dual-field read/write helpers for message and RX-log region labeling.
 ///
-/// MeshCore owns `RegionMatchResult`. This type maps match results to storage
-/// fields and coalesces dual fields for readers (including rows that only have
-/// `regionScope`).
+/// Maps match results to storage fields and coalesces dual fields for readers
+/// (including rows that only have `regionScope`).
 public enum RegionScopeSemantics {
   /// Compact chip join for multi-match labels (e.g. `de-hh / de-by`).
   public static let chipNameSeparator = " / "

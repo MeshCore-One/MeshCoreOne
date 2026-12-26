@@ -7,14 +7,14 @@ protocol LinkPreviewCaching: Sendable {
   /// Gets preview for a URL, fetching if needed
   func preview(
     for url: URL,
-    using dataStore: any PersistenceStoreProtocol,
+    using dataStore: DataStore,
     isChannelMessage: Bool
   ) async -> LinkPreviewResult
 
   /// Manual fetch bypassing preference check (for tap-to-load)
   func manualFetch(
     for url: URL,
-    using dataStore: any PersistenceStoreProtocol
+    using dataStore: DataStore
   ) async -> LinkPreviewResult
 
   /// Checks if a fetch is currently in progress for a URL

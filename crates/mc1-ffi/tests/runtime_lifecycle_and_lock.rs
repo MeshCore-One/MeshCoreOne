@@ -106,13 +106,13 @@ fn handle_device_locked_cancels_secret_ops_once_and_recovers_on_unlock() {
     env.clear();
 
     let pwd_h = env.spawn_op(|rt| async move {
-        rt.run_radio_cli_command("get wifi.pwd".into(), clk(3_020, UNIX + 10))
+        rt.run_radio_cli_command("get wifi.pwd".into(), clk(3_020, UNIX + 10), None)
             .await
     });
     let (g1, w1, _) = env.wait_send(None);
     env.obs.drain_transport();
     let exp_h = env.spawn_op(|rt| async move {
-        rt.export_node_config(id_sections(), clk(3_025, UNIX + 10))
+        rt.export_node_config(id_sections(), clk(3_025, UNIX + 10), None)
             .await
     });
     let alice_id = alice.contact.id;
@@ -132,6 +132,7 @@ fn handle_device_locked_cancels_secret_ops_once_and_recovers_on_unlock() {
             ),
             None,
             clk(3_040, UNIX + 12),
+            None,
         )),
         Err(FfiError::DeviceLocked)
     ));
@@ -152,7 +153,7 @@ fn handle_device_locked_cancels_secret_ops_once_and_recovers_on_unlock() {
     assert!(matches!(
         block_on(
             env.rt
-                .export_node_config(id_sections(), clk(3_040, UNIX + 12))
+                .export_node_config(id_sections(), clk(3_040, UNIX + 12), None)
         ),
         Err(FfiError::DeviceLocked)
     ));
@@ -164,6 +165,7 @@ fn handle_device_locked_cancels_secret_ops_once_and_recovers_on_unlock() {
             "set ro.password pw".into(),
             None,
             clk(3_040, UNIX + 12),
+            None,
         )),
         Err(FfiError::DeviceLocked)
     ));
@@ -320,7 +322,8 @@ fn observer_panic_is_caught_and_dispatcher_keeps_delivering() {
         Mutex::new(vec![]),
         Condvar::new(),
     ));
-    let rt = Mc1Runtime::open(db, st, Arc::clone(&obs) as _, TestSecretStore::new()).unwrap();
+    let rt =
+        Mc1Runtime::open(db, st, Arc::clone(&obs) as _, TestSecretStore::new(), false).unwrap();
     rt.apply_mutation(
         FfiStoreMutation::ClearRxLogEntries { radio_id: id(0x11) },
         100,
@@ -421,6 +424,7 @@ fn op_future_resolves_strictly_after_observer_dirty_scopes_and_progress_callback
         },
         Some(Arc::clone(&retried) as _),
         clk(2_110, UNIX + 10),
+        None,
     ));
     let waker = std::task::Waker::noop();
     let mut cx = std::task::Context::from_waker(waker);
@@ -734,7 +738,7 @@ fn secret_cli_commands_are_lock_gated_and_narrow_mesh_events_replace_broadcast()
         assert!(matches!(
             block_on(
                 env.rt
-                    .run_radio_cli_command(cmd.into(), clk(3_020, UNIX + 22))
+                    .run_radio_cli_command(cmd.into(), clk(3_020, UNIX + 22), None)
             ),
             Err(FfiError::DeviceLocked)
         ));
@@ -748,10 +752,11 @@ fn secret_completion_queued_behind_paused_observer_redacts_on_device_lock() {
     let r = env.connect([0x8A; 16], [0x8B; 32], "PausedSecretNode", 4);
     env.clear();
 
-    let mut pwd_fut = Box::pin(
-        env.rt
-            .run_radio_cli_command("get wifi.pwd".into(), clk(4_000, UNIX + 30)),
-    );
+    let mut pwd_fut = Box::pin(env.rt.run_radio_cli_command(
+        "get wifi.pwd".into(),
+        clk(4_000, UNIX + 30),
+        None,
+    ));
     let waker = std::task::Waker::noop();
     let mut cx = std::task::Context::from_waker(waker);
     assert!(pwd_fut.as_mut().poll(&mut cx).is_pending());
@@ -781,14 +786,118 @@ fn secret_completion_queued_behind_paused_observer_redacts_on_device_lock() {
 
     env.rt.notify_protected_data_available();
     env.clear();
-    let mut unlocked_fut = Box::pin(
-        env.rt
-            .run_radio_cli_command("get wifi.pwd".into(), clk(4_030, UNIX + 32)),
-    );
+    let mut unlocked_fut = Box::pin(env.rt.run_radio_cli_command(
+        "get wifi.pwd".into(),
+        clk(4_030, UNIX + 32),
+        None,
+    ));
     assert!(unlocked_fut.as_mut().poll(&mut cx).is_pending());
     let (g2, w2, _) = env.wait_send(None);
     ack_and_reply(&env.rt, g2, w2, vec![cli_reply], 4_035, UNIX + 32);
     assert_eq!(block_on(unlocked_fut).unwrap(), "s3cr3t-wifi-pwd");
 
     env.rt.shutdown();
+}
+
+#[test]
+fn shutdown_drains_readers_and_releases_store_while_arc_retained() {
+    let env = TestEnv::open();
+    let _r = env.connect([0x71; 16], [0x72; 32], "RetainedNode", 4);
+    let old = Arc::clone(&env.rt);
+    assert_eq!(old.fetch_devices().unwrap().len(), 1);
+    assert!(matches!(
+        open_rt(env.db.clone(), env.st.clone(), TestObserver::new()),
+        Err(FfiError::InvalidState { .. })
+    ));
+    #[cfg(feature = "apple-swiftdata-migration")]
+    assert!(matches!(
+        mc1_ffi::migration::FfiLocalMigrationWriter::create(
+            env.db.clone(),
+            env.st.clone(),
+            f64::from(UNIX),
+        ),
+        Err(FfiError::InvalidState { .. })
+    ));
+
+    let barrier = Arc::new(Barrier::new(2));
+    let b2 = Arc::clone(&barrier);
+    let old_reader = Arc::clone(&old);
+    let reader = thread::spawn(move || {
+        b2.wait();
+        old_reader.fetch_devices()
+    });
+    barrier.wait();
+    old.shutdown();
+    match reader.join().unwrap() {
+        Ok(rows) => assert_eq!(rows.len(), 1),
+        Err(FfiError::Closed) => {}
+        Err(other) => panic!("unexpected reader error during shutdown: {other:?}"),
+    }
+    assert!(Arc::strong_count(&old) >= 2);
+
+    #[cfg(feature = "apple-swiftdata-migration")]
+    {
+        let writer = mc1_ffi::migration::FfiLocalMigrationWriter::create(
+            env.db.clone(),
+            env.st.clone(),
+            f64::from(UNIX + 1),
+        )
+        .expect("writer opens immediately after shutdown while old Arc is alive");
+        writer.abort();
+    }
+
+    let reopened = open_rt(env.db.clone(), env.st.clone(), TestObserver::new())
+        .expect("runtime reopens immediately after shutdown while old Arc is alive");
+    assert_eq!(reopened.fetch_devices().unwrap().len(), 1);
+    reopened.shutdown();
+    drop(old);
+}
+
+#[test]
+fn initial_device_locked_and_ordered_unlock_and_error_mappings() {
+    let (_tmp, db, st) = temp_paths();
+    let obs = TestObserver::new();
+    let rt = Mc1Runtime::open(db, st, Arc::clone(&obs) as _, TestSecretStore::new(), true).unwrap();
+    assert!(matches!(
+        block_on(rt.read_radio_wifi_credentials(clk(100, UNIX))),
+        Err(FfiError::DeviceLocked)
+    ));
+    rt.notify_protected_data_available();
+    assert!(matches!(
+        block_on(rt.read_radio_wifi_credentials(clk(110, UNIX))),
+        Err(FfiError::NotConnected)
+    ));
+    rt.dispatch_session_action(
+        FfiSessionAction::SetDmSendBudget {
+            direct_attempts: 3,
+            flood_attempts: 2,
+        },
+        clk(120, UNIX),
+    )
+    .unwrap();
+    rt.shutdown();
+
+    assert!(matches!(
+        mc1_ffi::content_based_dedup_key(Some(vec![1; 15]), None, None, 10, "hi".into()),
+        Err(FfiError::InvalidArgument { .. })
+    ));
+    assert!(
+        mc1_ffi::content_based_dedup_key(Some(vec![1; 16]), None, None, 10, "hi".into())
+            .unwrap()
+            .starts_with("dm-")
+    );
+    let io_full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+    assert!(matches!(FfiError::from(io_full), FfiError::DiskFull));
+    assert!(matches!(
+        FfiError::from(mc1_store::StorageError::Io(std::io::Error::from(
+            std::io::ErrorKind::StorageFull
+        ))),
+        FfiError::DiskFull
+    ));
+    assert!(matches!(
+        FfiError::from(mc1_store::BackupError::Io(std::io::Error::from(
+            std::io::ErrorKind::StorageFull
+        ))),
+        FfiError::DiskFull
+    ));
 }

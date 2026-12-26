@@ -1,5 +1,4 @@
 @preconcurrency import CoreBluetooth
-import MeshCore
 
 extension ConnectionManager {
   // MARK: - BLE Diagnostics
@@ -13,14 +12,10 @@ extension ConnectionManager {
     let isConnected = await stateMachine.isConnected
     let isAutoReconnecting = await stateMachine.isAutoReconnecting
     let connectedDeviceShort = await stateMachine.connectedDeviceID?.uuidString.prefix(8) ?? "none"
-    let sessionPresent = session != nil
+    let sessionPresent = installedLink != nil
     let servicesPresent = services != nil
     let eventMonitoringActive = services?.isEventMonitoringActive ?? false
-    let autoFetchActive: Bool = if let services {
-      await services.messagePollingService.isAutoFetching
-    } else {
-      false
-    }
+    let autoFetchActive = connectionState == .ready
     let activeReconnectDeviceShort = reconnectionCoordinator.reconnectingDeviceID?.uuidString.prefix(8) ?? "none"
     return
       "BLE: state=\(bleState), " +
@@ -138,8 +133,8 @@ extension ConnectionManager {
   /// connected but the device is stuck in disconnected state (e.g., after auto-reconnect failure).
   /// Uses exponential backoff: 30s → 60s → 120s (capped).
   func startReconnectionWatchdog() {
-    guard !powerOffBlocksReconnect else {
-      logger.info("[BLE] Watchdog suppressed during power-off")
+    guard !powerOffBlocksReconnect, !radioEraseBlocksReconnect else {
+      logger.info("[BLE] Watchdog suppressed during power-off or radio erase")
       return
     }
     stopReconnectionWatchdog()
@@ -169,7 +164,8 @@ extension ConnectionManager {
 
         guard connectionIntent.wantsConnection,
               connectionState == .disconnected,
-              !powerOffBlocksReconnect else {
+              !powerOffBlocksReconnect,
+              !radioEraseBlocksReconnect else {
           logger.info("[BLE] Watchdog exiting: intent or state changed")
           return
         }

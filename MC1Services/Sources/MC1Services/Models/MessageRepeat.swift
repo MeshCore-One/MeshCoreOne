@@ -1,82 +1,4 @@
 import Foundation
-import MeshCore
-import SwiftData
-
-/// An RX observation of a known message: an extra incoming flood path, or an
-/// echo of a message this radio sent. Each row is one distinct hearing.
-@Model
-final class MessageRepeat {
-  #Index<MessageRepeat>(
-    [\.messageID, \.receivedAt],
-    [\.rxLogEntryID]
-  )
-
-  @Attribute(.unique)
-  var id: UUID
-
-  /// The parent message (cascade delete when message is deleted)
-  var message: Message?
-
-  /// The message ID (kept for queries, matches message.id)
-  var messageID: UUID
-
-  /// When this repeat was received by the companion radio
-  var receivedAt: Date
-
-  /// Repeater public key prefixes (1–3 bytes per hop depending on hash mode)
-  var pathNodes: Data
-
-  /// Encoded path length byte (upper 2 bits = hash mode, lower 6 bits = hop count)
-  var pathLength: UInt8 = 0
-
-  /// Signal-to-noise ratio in dB
-  var snr: Double?
-
-  /// Received signal strength indicator in dBm
-  var rssi: Int?
-
-  /// Link to RxLogEntry for raw packet details
-  var rxLogEntryID: UUID?
-
-  init(
-    id: UUID = UUID(),
-    message: Message? = nil,
-    messageID: UUID,
-    receivedAt: Date = Date(),
-    pathNodes: Data,
-    pathLength: UInt8 = 0,
-    snr: Double? = nil,
-    rssi: Int? = nil,
-    rxLogEntryID: UUID? = nil
-  ) {
-    self.id = id
-    self.message = message
-    self.messageID = messageID
-    self.receivedAt = receivedAt
-    self.pathNodes = pathNodes
-    self.pathLength = pathLength
-    self.snr = snr
-    self.rssi = rssi
-    self.rxLogEntryID = rxLogEntryID
-  }
-
-  /// Builds a model instance directly from a DTO. The parent `message`
-  /// relationship is passed separately because the caller looks it up in
-  /// bulk before iterating.
-  convenience init(dto: MessageRepeatDTO, message: Message?) {
-    self.init(
-      id: dto.id,
-      message: message,
-      messageID: dto.messageID,
-      receivedAt: dto.receivedAt,
-      pathNodes: dto.pathNodes,
-      pathLength: dto.pathLength,
-      snr: dto.snr,
-      rssi: dto.rssi,
-      rxLogEntryID: dto.rxLogEntryID
-    )
-  }
-}
 
 // MARK: - DTO
 
@@ -90,17 +12,6 @@ public struct MessageRepeatDTO: Sendable, Identifiable, Equatable, Hashable, Cod
   public let snr: Double?
   public let rssi: Int?
   public let rxLogEntryID: UUID?
-
-  init(from model: MessageRepeat) {
-    id = model.id
-    messageID = model.messageID
-    receivedAt = model.receivedAt
-    pathNodes = model.pathNodes
-    pathLength = model.pathLength
-    snr = model.snr
-    rssi = model.rssi
-    rxLogEntryID = model.rxLogEntryID
-  }
 
   public init(
     id: UUID = UUID(),

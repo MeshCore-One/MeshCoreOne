@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 public enum RemoteNodeError: Error, LocalizedError, Sendable {
   case notConnected

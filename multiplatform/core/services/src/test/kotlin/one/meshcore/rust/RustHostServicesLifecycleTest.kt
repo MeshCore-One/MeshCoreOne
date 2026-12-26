@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import one.meshcore.backup.AppBackupError
 import one.meshcore.connection.WifiSettingsSupport
 import one.meshcore.contact.ContactServiceEvent
 import one.meshcore.contact.events
@@ -23,12 +24,14 @@ import one.meshcore.notification.ActiveConversationState
 import one.meshcore.notification.NotificationCoordinator
 import one.meshcore.notification.NotificationCoordinatorEdges
 import one.meshcore.notification.UnreadCounts
+import one.meshcore.rust.backup.toBackupError
 import one.meshcore.rustffi.toFfiBytes
 import one.meshcore.settings.RadioWifiState
 import one.meshcore.settings.RadioWifiStateStore
 import one.meshcore.settings.SettingsServiceError
 import one.meshcore.settings.toSettingsServiceError
 import uniffi.mc1_app.EngineConnectionState
+import uniffi.mc1_app.OpError
 import uniffi.mc1_app.PushEvent
 import uniffi.mc1_app.SyncPhaseStatus
 import uniffi.mc1_app.SyncResult
@@ -230,11 +233,84 @@ class RustHostServicesLifecycleTest {
             FfiException.Io("broken pipe").toMeshBridgeException().code,
         )
 
+        val diskFull = FfiException.DiskFull().toMeshBridgeException()
+        assertEquals(BridgeErrorCode.COMMAND_FAILED, diskFull.code)
+        assertEquals("Disk full", diskFull.detail)
+
+        val radioConnected = FfiException.RadioConnected().toMeshBridgeException()
+        assertEquals(BridgeErrorCode.COMMAND_FAILED, radioConnected.code)
+        assertTrue(radioConnected.detail.isNotBlank())
+
+        assertIs<AppBackupError.DiskFull>(FfiException.DiskFull().toBackupError())
+
         val genericLocked = FfiException.DeviceLocked().toException()
         assertIs<MeshBridgeException>(genericLocked)
         assertEquals(BridgeErrorCode.DEVICE_LOCKED, genericLocked.code)
 
         assertIs<SettingsServiceError.DeviceLocked>(FfiException.DeviceLocked().toSettingsServiceError())
+
+        val allVariants = listOf(
+            FfiException.InvalidArgument("bad arg"),
+            FfiException.InvalidState("bad state"),
+            FfiException.MessageTooLong(max = 165u, actual = 180u),
+            FfiException.ChannelDataUnsupported(),
+            FfiException.NotConnected(),
+            FfiException.RadioConnected(),
+            FfiException.DeviceLocked(),
+            FfiException.Closed(),
+            FfiException.Cancelled(),
+            FfiException.NotFound("missing row"),
+            FfiException.Storage("sqlite busy"),
+            FfiException.DiskFull(),
+            FfiException.BackgroundDrainTimeout(activeReaders = 3u),
+            FfiException.UnsupportedSchemaVersion(found = 9, maxSupported = 7),
+            FfiException.RadioErasePending(),
+            FfiException.Crypto("bad key"),
+            FfiException.BackupFileTooLarge(actualBytes = 60uL, maxBytes = 50uL),
+            FfiException.BackupDecompressedTooLarge(maxBytes = 512uL),
+            FfiException.BackupUnsupportedVersion(found = 4L, maxSupported = 2L),
+            FfiException.BackupCorruptedManifest(),
+            FfiException.BackupInvalidFile("corrupt header"),
+            FfiException.Backup("export failed"),
+            FfiException.Session("missing session"),
+            FfiException.Keygen("max attempts"),
+            FfiException.Io("broken pipe"),
+            FfiException.Op(OpError.Timeout),
+        )
+        val reflectionMarkers = listOf(
+            "detail=",
+            "activeReaders=",
+            "actualBytes=",
+            "maxBytes=",
+            "found=",
+            "maxSupported=",
+            "error=",
+            "FfiException",
+        )
+        for (variant in allVariants) {
+            val detail = variant.toMeshBridgeException().detail
+            assertTrue(detail.isNotBlank(), "detail must not be blank for ${variant::class.simpleName}")
+            for (marker in reflectionMarkers) {
+                assertFalse(
+                    detail.contains(marker),
+                    "detail leaked reflection marker '$marker' for ${variant::class.simpleName}: $detail",
+                )
+            }
+        }
+
+        assertIs<AppBackupError.DeviceLocked>(FfiException.DeviceLocked().toBackupError())
+        assertIs<AppBackupError.RadioErasePending>(FfiException.RadioErasePending().toBackupError())
+        val backupDetail = assertIs<IllegalStateException>(FfiException.Backup("io boom").toBackupError())
+        assertEquals("io boom", backupDetail.message)
+        val storageFallback = assertIs<IllegalStateException>(FfiException.Storage("sqlite locked").toBackupError())
+        assertEquals("sqlite locked", storageFallback.message)
+        val drainFallback = assertIs<IllegalStateException>(
+            FfiException.BackgroundDrainTimeout(activeReaders = 2u).toBackupError(),
+        )
+        assertEquals(
+            FfiException.BackgroundDrainTimeout(activeReaders = 2u).toMeshBridgeException().detail,
+            drainFallback.message,
+        )
     }
 
     @Test

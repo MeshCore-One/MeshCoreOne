@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import Testing
 
 /// Primer owns the sole `.prime` writer role and composes with the
@@ -449,7 +448,7 @@ private actor PreviewSpyCache: LinkPreviewCaching {
 
   func preview(
     for url: URL,
-    using dataStore: any PersistenceStoreProtocol,
+    using dataStore: MC1Services.DataStore,
     isChannelMessage: Bool
   ) async -> LinkPreviewResult {
     fetchedURLs.append(url)
@@ -458,7 +457,7 @@ private actor PreviewSpyCache: LinkPreviewCaching {
 
   func manualFetch(
     for url: URL,
-    using dataStore: any PersistenceStoreProtocol
+    using dataStore: MC1Services.DataStore
   ) async -> LinkPreviewResult {
     .noPreviewAvailable
   }

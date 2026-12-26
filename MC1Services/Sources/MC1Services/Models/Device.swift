@@ -1,323 +1,5 @@
 import CoreLocation
 import Foundation
-import MeshCore
-import SwiftData
-
-/// Represents a connected MeshCore BLE device.
-/// Each device has its own isolated data store for contacts, messages, and channels.
-@Model
-public final class Device {
-  /// Live-connection handle. Equals the Bluetooth peripheral UUID when the row has one.
-  /// A transport switch keeps it. A WiFi-only row keeps the id it was first saved under.
-  @Attribute(.unique)
-  public var id: UUID
-
-  /// New column (not renamed from deviceID), so no @Attribute(originalName:) unlike child models.
-  public var radioID: UUID = UUID()
-
-  /// The 32-byte public key of the device
-  public var publicKey: Data
-
-  /// Human-readable name of the node
-  public var nodeName: String
-
-  /// Firmware version code (e.g., 8)
-  public var firmwareVersion: UInt8
-
-  /// Firmware version string (e.g., "v1.11.0")
-  public var firmwareVersionString: String
-
-  /// Manufacturer name
-  public var manufacturerName: String
-
-  /// Build date string
-  public var buildDate: String
-
-  /// Maximum number of contacts supported
-  public var maxContacts: UInt16
-
-  /// Maximum number of channels supported
-  public var maxChannels: UInt8
-
-  /// Radio frequency in kHz
-  public var frequency: UInt32
-
-  /// Radio bandwidth in kHz
-  public var bandwidth: UInt32
-
-  /// LoRa spreading factor (5-12)
-  public var spreadingFactor: UInt8
-
-  /// LoRa coding rate (5-8)
-  public var codingRate: UInt8
-
-  /// Transmit power in dBm (may be negative)
-  public var txPower: Int8
-
-  /// Maximum transmit power in dBm
-  public var maxTxPower: Int8
-
-  /// Node latitude (scaled by 1e6)
-  public var latitude: Double
-
-  /// Node longitude (scaled by 1e6)
-  public var longitude: Double
-
-  /// BLE PIN (0 = disabled, 100000-999999 = enabled)
-  public var blePin: UInt32
-
-  /// Whether client repeat mode is enabled (v9+ firmware)
-  public var clientRepeat: Bool = false
-
-  /// Path hash mode (0=1-byte, 1=2-byte, 2=3-byte hashes). Firmware v10+.
-  public var pathHashMode: UInt8 = 0
-
-  /// Name of the device's persisted default flood scope, or `nil` when cleared. Firmware v11+.
-  /// The scope key is derived from this name on-demand via ``MeshCore/FloodScope/region(_:)``;
-  /// only the name is cached here because the user-facing flow selects regions by name.
-  public var defaultFloodScopeName: String?
-
-  /// Cached radio settings from before repeat mode was enabled, for restoration on disable.
-  /// All 4 fields are set together when enabling repeat mode, and cleared together when disabling.
-  public var preRepeatFrequency: UInt32?
-  public var preRepeatBandwidth: UInt32?
-  public var preRepeatSpreadingFactor: UInt8?
-  public var preRepeatCodingRate: UInt8?
-
-  /// Manual add contacts mode
-  public var manualAddContacts: Bool
-
-  /// Auto-add configuration bitmask from device
-  public var autoAddConfig: UInt8 = 0
-
-  /// Maximum hops for auto-add filtering. 0 = no limit, 1 = direct only, N = up to N-1 hops.
-  public var autoAddMaxHops: UInt8 = 0
-
-  /// Number of acknowledgments to send for direct messages (0=disabled, 1-2 typical)
-  public var multiAcks: UInt8
-
-  /// Telemetry mode for base data
-  public var telemetryModeBase: UInt8
-
-  /// Telemetry mode for location data
-  public var telemetryModeLoc: UInt8
-
-  /// Telemetry mode for environment data
-  public var telemetryModeEnv: UInt8
-
-  /// Advertisement location policy
-  public var advertLocationPolicy: UInt8
-
-  /// Last time the device was connected
-  public var lastConnected: Date
-
-  /// Last sync timestamp for contacts (watermark for incremental sync)
-  public var lastContactSync: UInt32
-
-  /// Whether this is the currently active device
-  public var isActive: Bool
-
-  /// Selected OCV preset name (nil = liIon default)
-  public var ocvPreset: String?
-
-  /// Last catalog name the user applied. Live RF can match more than one name, so the radio tuple is not identity.
-  public var appliedRadioPresetID: String?
-
-  /// Custom OCV array as comma-separated string (e.g., "4240,4112,4029,...")
-  public var customOCVArrayString: String?
-
-  /// Connection methods available for this device (BLE, WiFi, etc.)
-  public var connectionMethods: [ConnectionMethod] = []
-
-  /// Region codes known to this device
-  public var knownRegions: [String] = []
-
-  public init(
-    id: UUID = UUID(),
-    radioID: UUID = UUID(),
-    publicKey: Data,
-    nodeName: String,
-    firmwareVersion: UInt8 = 0,
-    firmwareVersionString: String = "",
-    manufacturerName: String = "",
-    buildDate: String = "",
-    maxContacts: UInt16 = 100,
-    maxChannels: UInt8 = 8,
-    frequency: UInt32 = Device.Defaults.frequency,
-    bandwidth: UInt32 = Device.Defaults.bandwidth,
-    spreadingFactor: UInt8 = Device.Defaults.spreadingFactor,
-    codingRate: UInt8 = Device.Defaults.codingRate,
-    txPower: Int8 = Device.Defaults.txPower,
-    maxTxPower: Int8 = Device.Defaults.maxTxPower,
-    latitude: Double = Device.Defaults.latitude,
-    longitude: Double = Device.Defaults.longitude,
-    blePin: UInt32 = Device.Defaults.blePin,
-    clientRepeat: Bool = Device.Defaults.clientRepeat,
-    pathHashMode: UInt8 = Device.Defaults.pathHashMode,
-    defaultFloodScopeName: String? = Device.Defaults.defaultFloodScopeName,
-    preRepeatFrequency: UInt32? = Device.Defaults.preRepeatFrequency,
-    preRepeatBandwidth: UInt32? = Device.Defaults.preRepeatBandwidth,
-    preRepeatSpreadingFactor: UInt8? = Device.Defaults.preRepeatSpreadingFactor,
-    preRepeatCodingRate: UInt8? = Device.Defaults.preRepeatCodingRate,
-    manualAddContacts: Bool = Device.Defaults.manualAddContacts,
-    autoAddConfig: UInt8 = Device.Defaults.autoAddConfig,
-    autoAddMaxHops: UInt8 = Device.Defaults.autoAddMaxHops,
-    multiAcks: UInt8 = Device.Defaults.multiAcks,
-    telemetryModeBase: UInt8 = Device.Defaults.telemetryModeBase,
-    telemetryModeLoc: UInt8 = Device.Defaults.telemetryModeLoc,
-    telemetryModeEnv: UInt8 = Device.Defaults.telemetryModeEnv,
-    advertLocationPolicy: UInt8 = Device.Defaults.advertLocationPolicy,
-    lastConnected: Date = Date(),
-    lastContactSync: UInt32 = 0,
-    isActive: Bool = false,
-    ocvPreset: String? = nil,
-    appliedRadioPresetID: String? = nil,
-    customOCVArrayString: String? = nil,
-    connectionMethods: [ConnectionMethod] = [],
-    knownRegions: [String] = []
-  ) {
-    self.id = id
-    self.radioID = radioID
-    self.publicKey = publicKey
-    self.nodeName = nodeName
-    self.firmwareVersion = firmwareVersion
-    self.firmwareVersionString = firmwareVersionString
-    self.manufacturerName = manufacturerName
-    self.buildDate = buildDate
-    self.maxContacts = maxContacts
-    self.maxChannels = maxChannels
-    self.frequency = frequency
-    self.bandwidth = bandwidth
-    self.spreadingFactor = spreadingFactor
-    self.codingRate = codingRate
-    self.txPower = txPower
-    self.maxTxPower = maxTxPower
-    self.latitude = latitude
-    self.longitude = longitude
-    self.blePin = blePin
-    self.clientRepeat = clientRepeat
-    self.pathHashMode = pathHashMode
-    self.defaultFloodScopeName = defaultFloodScopeName
-    self.preRepeatFrequency = preRepeatFrequency
-    self.preRepeatBandwidth = preRepeatBandwidth
-    self.preRepeatSpreadingFactor = preRepeatSpreadingFactor
-    self.preRepeatCodingRate = preRepeatCodingRate
-    self.manualAddContacts = manualAddContacts
-    self.autoAddConfig = autoAddConfig
-    self.autoAddMaxHops = autoAddMaxHops
-    self.multiAcks = multiAcks
-    self.telemetryModeBase = telemetryModeBase
-    self.telemetryModeLoc = telemetryModeLoc
-    self.telemetryModeEnv = telemetryModeEnv
-    self.advertLocationPolicy = advertLocationPolicy
-    self.lastConnected = lastConnected
-    self.lastContactSync = lastContactSync
-    self.isActive = isActive
-    self.ocvPreset = ocvPreset
-    self.appliedRadioPresetID = appliedRadioPresetID
-    self.customOCVArrayString = customOCVArrayString
-    self.connectionMethods = connectionMethods
-    self.knownRegions = knownRegions
-  }
-
-  /// Builds a model instance directly from a DTO. Shared by sync and backup
-  /// batch-insert paths so they can't drift on field coverage.
-  public convenience init(dto: DeviceDTO) {
-    self.init(
-      id: dto.id,
-      radioID: dto.radioID,
-      publicKey: dto.publicKey,
-      nodeName: dto.nodeName,
-      firmwareVersion: dto.firmwareVersion,
-      firmwareVersionString: dto.firmwareVersionString,
-      manufacturerName: dto.manufacturerName,
-      buildDate: dto.buildDate,
-      maxContacts: dto.maxContacts,
-      maxChannels: dto.maxChannels,
-      frequency: dto.frequency,
-      bandwidth: dto.bandwidth,
-      spreadingFactor: dto.spreadingFactor,
-      codingRate: dto.codingRate,
-      txPower: dto.txPower,
-      maxTxPower: dto.maxTxPower,
-      latitude: dto.latitude,
-      longitude: dto.longitude,
-      blePin: dto.blePin,
-      clientRepeat: dto.clientRepeat,
-      pathHashMode: dto.pathHashMode,
-      defaultFloodScopeName: dto.defaultFloodScopeName,
-      preRepeatFrequency: dto.preRepeatFrequency,
-      preRepeatBandwidth: dto.preRepeatBandwidth,
-      preRepeatSpreadingFactor: dto.preRepeatSpreadingFactor,
-      preRepeatCodingRate: dto.preRepeatCodingRate,
-      manualAddContacts: dto.manualAddContacts,
-      autoAddConfig: dto.autoAddConfig,
-      autoAddMaxHops: dto.autoAddMaxHops,
-      multiAcks: dto.multiAcks,
-      telemetryModeBase: dto.telemetryModeBase,
-      telemetryModeLoc: dto.telemetryModeLoc,
-      telemetryModeEnv: dto.telemetryModeEnv,
-      advertLocationPolicy: dto.advertLocationPolicy,
-      lastConnected: dto.lastConnected,
-      lastContactSync: dto.lastContactSync,
-      isActive: dto.isActive,
-      ocvPreset: dto.ocvPreset,
-      appliedRadioPresetID: dto.appliedRadioPresetID,
-      customOCVArrayString: dto.customOCVArrayString,
-      connectionMethods: dto.connectionMethods,
-      knownRegions: dto.knownRegions
-    )
-  }
-
-  /// Rewrites identity fields on the row matched by Device ID so key rotation and
-  /// Ghost reconciliation persist the canonical public key and Radio ID.
-  func apply(_ dto: DeviceDTO) {
-    radioID = dto.radioID
-    publicKey = dto.publicKey
-    nodeName = dto.nodeName
-    firmwareVersion = dto.firmwareVersion
-    firmwareVersionString = dto.firmwareVersionString
-    manufacturerName = dto.manufacturerName
-    buildDate = dto.buildDate
-    maxContacts = dto.maxContacts
-    maxChannels = dto.maxChannels
-    frequency = dto.frequency
-    bandwidth = dto.bandwidth
-    spreadingFactor = dto.spreadingFactor
-    codingRate = dto.codingRate
-    txPower = dto.txPower
-    maxTxPower = dto.maxTxPower
-    latitude = dto.latitude
-    longitude = dto.longitude
-    blePin = dto.blePin
-    clientRepeat = dto.clientRepeat
-    pathHashMode = dto.pathHashMode
-    defaultFloodScopeName = dto.defaultFloodScopeName
-    preRepeatFrequency = dto.preRepeatFrequency
-    preRepeatBandwidth = dto.preRepeatBandwidth
-    preRepeatSpreadingFactor = dto.preRepeatSpreadingFactor
-    preRepeatCodingRate = dto.preRepeatCodingRate
-    manualAddContacts = dto.manualAddContacts
-    autoAddConfig = dto.autoAddConfig
-    autoAddMaxHops = dto.autoAddMaxHops
-    multiAcks = dto.multiAcks
-    telemetryModeBase = dto.telemetryModeBase
-    telemetryModeLoc = dto.telemetryModeLoc
-    telemetryModeEnv = dto.telemetryModeEnv
-    advertLocationPolicy = dto.advertLocationPolicy
-    lastConnected = dto.lastConnected
-    lastContactSync = dto.lastContactSync
-    isActive = dto.isActive
-    ocvPreset = dto.ocvPreset
-    appliedRadioPresetID = dto.appliedRadioPresetID
-    customOCVArrayString = dto.customOCVArrayString
-    connectionMethods = dto.connectionMethods
-    // knownRegions is app-only state owned solely by addDeviceKnownRegion/
-    // removeDeviceKnownRegion. It is excluded from this full overwrite so a
-    // stale or empty DTO from a read-snapshot-then-save caller cannot erase
-    // regions the targeted path committed. First write is Device(dto:) at insert.
-  }
-}
 
 // MARK: - Sendable DTO
 
@@ -639,49 +321,64 @@ public struct DeviceDTO: Sendable, Equatable, Identifiable, Codable {
     self.appliedRadioPresetID = appliedRadioPresetID
   }
 
-  public init(from device: Device) {
-    id = device.id
-    radioID = device.radioID
-    publicKey = device.publicKey
-    nodeName = device.nodeName
-    firmwareVersion = device.firmwareVersion
-    firmwareVersionString = device.firmwareVersionString
-    manufacturerName = device.manufacturerName
-    buildDate = device.buildDate
-    maxContacts = device.maxContacts
-    maxChannels = device.maxChannels
-    frequency = device.frequency
-    bandwidth = device.bandwidth
-    spreadingFactor = device.spreadingFactor
-    codingRate = device.codingRate
-    txPower = device.txPower
-    maxTxPower = device.maxTxPower
-    latitude = device.latitude
-    longitude = device.longitude
-    blePin = device.blePin
-    clientRepeat = device.clientRepeat
-    pathHashMode = device.pathHashMode
-    defaultFloodScopeName = device.defaultFloodScopeName
-    preRepeatFrequency = device.preRepeatFrequency
-    preRepeatBandwidth = device.preRepeatBandwidth
-    preRepeatSpreadingFactor = device.preRepeatSpreadingFactor
-    preRepeatCodingRate = device.preRepeatCodingRate
-    manualAddContacts = device.manualAddContacts
-    autoAddConfig = device.autoAddConfig
-    autoAddMaxHops = device.autoAddMaxHops
-    multiAcks = device.multiAcks
-    telemetryModeBase = device.telemetryModeBase
-    telemetryModeLoc = device.telemetryModeLoc
-    telemetryModeEnv = device.telemetryModeEnv
-    advertLocationPolicy = device.advertLocationPolicy
-    lastConnected = device.lastConnected
-    lastContactSync = device.lastContactSync
-    isActive = device.isActive
-    ocvPreset = device.ocvPreset
-    appliedRadioPresetID = device.appliedRadioPresetID
-    customOCVArrayString = device.customOCVArrayString
-    connectionMethods = device.connectionMethods
-    knownRegions = device.knownRegions
+  private enum CodingKeys: String, CodingKey {
+    case id, radioID, publicKey, nodeName
+    case firmwareVersion, firmwareVersionString, manufacturerName, buildDate
+    case maxContacts, maxChannels, frequency, bandwidth, spreadingFactor, codingRate
+    case txPower, maxTxPower, latitude, longitude, blePin
+    case clientRepeat, pathHashMode, defaultFloodScopeName
+    case preRepeatFrequency, preRepeatBandwidth, preRepeatSpreadingFactor, preRepeatCodingRate
+    case manualAddContacts, autoAddConfig, autoAddMaxHops
+    case multiAcks, telemetryModeBase, telemetryModeLoc, telemetryModeEnv, advertLocationPolicy
+    case lastConnected, lastContactSync, isActive
+    case ocvPreset, appliedRadioPresetID, customOCVArrayString
+    case connectionMethods, knownRegions
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    id = try container.decode(UUID.self, forKey: .id)
+    radioID = try container.decode(UUID.self, forKey: .radioID)
+    publicKey = try container.decode(Data.self, forKey: .publicKey)
+    nodeName = try container.decode(String.self, forKey: .nodeName)
+    firmwareVersion = try container.decode(UInt8.self, forKey: .firmwareVersion)
+    firmwareVersionString = try container.decode(String.self, forKey: .firmwareVersionString)
+    manufacturerName = try container.decode(String.self, forKey: .manufacturerName)
+    buildDate = try container.decode(String.self, forKey: .buildDate)
+    maxContacts = try container.decode(UInt16.self, forKey: .maxContacts)
+    maxChannels = try container.decode(UInt8.self, forKey: .maxChannels)
+    frequency = try container.decode(UInt32.self, forKey: .frequency)
+    bandwidth = try container.decode(UInt32.self, forKey: .bandwidth)
+    spreadingFactor = try container.decode(UInt8.self, forKey: .spreadingFactor)
+    codingRate = try container.decode(UInt8.self, forKey: .codingRate)
+    txPower = try container.decode(Int8.self, forKey: .txPower)
+    maxTxPower = try container.decode(Int8.self, forKey: .maxTxPower)
+    latitude = try container.decode(Double.self, forKey: .latitude)
+    longitude = try container.decode(Double.self, forKey: .longitude)
+    blePin = try container.decode(UInt32.self, forKey: .blePin)
+    clientRepeat = try container.decodeIfPresent(Bool.self, forKey: .clientRepeat) ?? Defaults.clientRepeat
+    pathHashMode = try container.decodeIfPresent(UInt8.self, forKey: .pathHashMode) ?? Defaults.pathHashMode
+    defaultFloodScopeName = try container.decodeIfPresent(String.self, forKey: .defaultFloodScopeName)
+    preRepeatFrequency = try container.decodeIfPresent(UInt32.self, forKey: .preRepeatFrequency)
+    preRepeatBandwidth = try container.decodeIfPresent(UInt32.self, forKey: .preRepeatBandwidth)
+    preRepeatSpreadingFactor = try container.decodeIfPresent(UInt8.self, forKey: .preRepeatSpreadingFactor)
+    preRepeatCodingRate = try container.decodeIfPresent(UInt8.self, forKey: .preRepeatCodingRate)
+    manualAddContacts = try container.decode(Bool.self, forKey: .manualAddContacts)
+    autoAddConfig = try container.decodeIfPresent(UInt8.self, forKey: .autoAddConfig) ?? Defaults.autoAddConfig
+    autoAddMaxHops = try container.decodeIfPresent(UInt8.self, forKey: .autoAddMaxHops) ?? Defaults.autoAddMaxHops
+    multiAcks = try container.decode(UInt8.self, forKey: .multiAcks)
+    telemetryModeBase = try container.decode(UInt8.self, forKey: .telemetryModeBase)
+    telemetryModeLoc = try container.decode(UInt8.self, forKey: .telemetryModeLoc)
+    telemetryModeEnv = try container.decode(UInt8.self, forKey: .telemetryModeEnv)
+    advertLocationPolicy = try container.decode(UInt8.self, forKey: .advertLocationPolicy)
+    lastConnected = try container.decode(Date.self, forKey: .lastConnected)
+    lastContactSync = try container.decode(UInt32.self, forKey: .lastContactSync)
+    isActive = try container.decode(Bool.self, forKey: .isActive)
+    ocvPreset = try container.decodeIfPresent(String.self, forKey: .ocvPreset)
+    appliedRadioPresetID = try container.decodeIfPresent(String.self, forKey: .appliedRadioPresetID)
+    customOCVArrayString = try container.decodeIfPresent(String.self, forKey: .customOCVArrayString)
+    connectionMethods = try container.decodeIfPresent([ConnectionMethod].self, forKey: .connectionMethods) ?? []
+    knownRegions = try container.decodeIfPresent([String].self, forKey: .knownRegions) ?? []
   }
 
   /// The 6-byte public key prefix used for identifying messages
@@ -740,7 +437,7 @@ public struct DeviceDTO: Sendable, Equatable, Identifiable, Codable {
 
   /// Returns a new DeviceDTO with settings updated from SelfInfo.
   /// Used after device settings are changed via SettingsService.
-  public func updating(from selfInfo: MeshCore.SelfInfo) -> DeviceDTO {
+  public func updating(from selfInfo: SelfInfo) -> DeviceDTO {
     copy {
       $0.publicKey = selfInfo.publicKey
       $0.nodeName = selfInfo.name
@@ -779,68 +476,12 @@ public struct DeviceDTO: Sendable, Equatable, Identifiable, Codable {
       $0.preRepeatCodingRate = nil
     }
   }
-
-  /// Returns a copy with `isActive` cleared and any Bluetooth connection
-  /// methods stripped. Used on backup import so a restored device isn't
-  /// mistaken for the currently-connected radio, and so legacy backups
-  /// that shipped stale `CBPeripheral.identifier` values don't produce a
-  /// permanently-disabled row in `DeviceSelectionSheet`.
-  public func cleanedForImport() -> DeviceDTO {
-    copy {
-      $0.isActive = false
-      $0.connectionMethods = connectionMethods.filter { !$0.isBluetooth }
-    }
-  }
-
-  /// Returns a copy with radio configuration fields reset to safe defaults,
-  /// the surrogate `id` reset to a fresh UUID, and any Bluetooth connection
-  /// methods removed. Used during backup export to avoid exposing BLE PIN,
-  /// frequency, or the source phone's peripheral UUID. `Device.id` is reset for
-  /// every row, including a WiFi-only row, so that id never travels in the backup.
-  /// Peripheral UUIDs are only meaningful on the phone that paired the radio and
-  /// are not portable across installs. WiFi connection methods are intentionally retained
-  /// (restore-then-reconnect reads them) and are disclosed in the pre-export
-  /// Security Notice. `publicKey`/`radioID` are preserved as the
-  /// reconciliation/partition keys; import re-mints `id` again on insert.
-  public func redactedForBackup() -> DeviceDTO {
-    copy {
-      $0.id = UUID()
-      $0.frequency = Device.Defaults.frequency
-      $0.bandwidth = Device.Defaults.bandwidth
-      $0.spreadingFactor = Device.Defaults.spreadingFactor
-      $0.codingRate = Device.Defaults.codingRate
-      $0.appliedRadioPresetID = nil
-      $0.txPower = Device.Defaults.txPower
-      $0.maxTxPower = Device.Defaults.maxTxPower
-      $0.latitude = Device.Defaults.latitude
-      $0.longitude = Device.Defaults.longitude
-      $0.blePin = Device.Defaults.blePin
-      $0.clientRepeat = Device.Defaults.clientRepeat
-      $0.pathHashMode = Device.Defaults.pathHashMode
-      $0.preRepeatFrequency = Device.Defaults.preRepeatFrequency
-      $0.preRepeatBandwidth = Device.Defaults.preRepeatBandwidth
-      $0.preRepeatSpreadingFactor = Device.Defaults.preRepeatSpreadingFactor
-      $0.preRepeatCodingRate = Device.Defaults.preRepeatCodingRate
-      $0.manualAddContacts = Device.Defaults.manualAddContacts
-      $0.autoAddConfig = Device.Defaults.autoAddConfig
-      $0.autoAddMaxHops = Device.Defaults.autoAddMaxHops
-      $0.multiAcks = Device.Defaults.multiAcks
-      $0.telemetryModeBase = Device.Defaults.telemetryModeBase
-      $0.telemetryModeLoc = Device.Defaults.telemetryModeLoc
-      $0.telemetryModeEnv = Device.Defaults.telemetryModeEnv
-      $0.advertLocationPolicy = Device.Defaults.advertLocationPolicy
-      $0.connectionMethods = connectionMethods.filter { !$0.isBluetooth }
-    }
-  }
 }
 
 // MARK: - Shared Defaults
 
-public extension Device {
-  /// Radio and location defaults used by `Device.init` and by
-  /// `DeviceDTO.redactedForBackup()`. One source of truth keeps the two
-  /// paths from drifting — a future default change will flow through
-  /// exported backups automatically.
+public extension DeviceDTO {
+  /// Radio and location defaults used by `Device.init`.
   enum Defaults {
     public static let frequency: UInt32 = 915_000
     public static let bandwidth: UInt32 = 250_000

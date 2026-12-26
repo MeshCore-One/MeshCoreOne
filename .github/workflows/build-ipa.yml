@@ -66,6 +66,22 @@ jobs:
           brew install make xcodegen swiftgen swift-package-list
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
 
+      - name: Install Rust toolchain
+        if: steps.version_check.outputs.should_build == 'true' || github.event_name == 'workflow_dispatch'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        if: steps.version_check.outputs.should_build == 'true' || github.event_name == 'workflow_dispatch'
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-ffi
+
+      - name: Build Rust FFI for Apple
+        if: steps.version_check.outputs.should_build == 'true' || github.event_name == 'workflow_dispatch'
+        run: make rust-ios
+
       - name: Generate Xcode project
         if: steps.version_check.outputs.should_build == 'true' || github.event_name == 'workflow_dispatch'
         run: make generate
@@ -102,6 +118,8 @@ jobs:
             -destination "generic/platform=iOS" \
             -derivedDataPath ./DerivedData \
             -xcconfig ci/sideload.xcconfig \
+            DEPLOYMENT_POSTPROCESSING=YES \
+            STRIP_INSTALLED_PRODUCT=YES \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO

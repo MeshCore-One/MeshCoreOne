@@ -12,6 +12,7 @@ import one.meshcore.backup.BackupImportResult
 import one.meshcore.backup.ImportedBackupDevice
 import one.meshcore.backup.StagedBackup
 import one.meshcore.rust.RustRuntimeHost
+import one.meshcore.rust.toMeshBridgeException
 import one.meshcore.rust.withFfiCancelToken
 import one.meshcore.rustffi.toMc1Uuid
 import uniffi.mc1_ffi.FfiBackupManifest
@@ -123,28 +124,34 @@ class RustBackupCoordinator(
     private inline fun <T> mapBackupErrors(block: () -> T): T = try {
         block()
     } catch (e: FfiException) {
-        throw when (e) {
-            is FfiException.RadioConnected -> AppBackupError.RadioConnected()
-            is FfiException.BackupFileTooLarge -> AppBackupError.FileTooLarge(
-                e.actualBytes.coerceAtMost(Int.MAX_VALUE.toULong()).toInt(),
-                e.maxBytes.coerceAtMost(Int.MAX_VALUE.toULong()).toInt(),
-            )
-            is FfiException.BackupDecompressedTooLarge ->
-                AppBackupError.DecompressedTooLarge(e.maxBytes.coerceAtMost(Int.MAX_VALUE.toULong()).toInt())
-            is FfiException.BackupUnsupportedVersion -> AppBackupError.UnsupportedVersion(
-                e.found.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt(),
-                e.maxSupported.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt(),
-            )
-            is FfiException.BackupCorruptedManifest -> AppBackupError.CorruptedManifest()
-            is FfiException.BackupInvalidFile -> AppBackupError.InvalidFile(e.detail)
-            else -> e
-        }
+        throw e.toBackupError()
     }
 
     private companion object {
         const val MILLIS_PER_SECOND = 1_000L
         const val DEFAULT_STAGING_TIMEOUT_MS = 60_000L
     }
+}
+
+internal fun FfiException.toBackupError(): Throwable = when (this) {
+    is FfiException.DiskFull -> AppBackupError.DiskFull()
+    is FfiException.RadioConnected -> AppBackupError.RadioConnected()
+    is FfiException.DeviceLocked -> AppBackupError.DeviceLocked()
+    is FfiException.RadioErasePending -> AppBackupError.RadioErasePending()
+    is FfiException.BackupFileTooLarge -> AppBackupError.FileTooLarge(
+        actualBytes.coerceAtMost(Int.MAX_VALUE.toULong()).toInt(),
+        maxBytes.coerceAtMost(Int.MAX_VALUE.toULong()).toInt(),
+    )
+    is FfiException.BackupDecompressedTooLarge ->
+        AppBackupError.DecompressedTooLarge(maxBytes.coerceAtMost(Int.MAX_VALUE.toULong()).toInt())
+    is FfiException.BackupUnsupportedVersion -> AppBackupError.UnsupportedVersion(
+        found.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt(),
+        maxSupported.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt(),
+    )
+    is FfiException.BackupCorruptedManifest -> AppBackupError.CorruptedManifest()
+    is FfiException.BackupInvalidFile -> AppBackupError.InvalidFile(detail)
+    is FfiException.Backup -> IllegalStateException(detail, this)
+    else -> IllegalStateException(toMeshBridgeException().detail, this)
 }
 
 fun FfiBackupManifest.toImportPreview(manifestValid: Boolean = true): BackupImportPreview = BackupImportPreview(

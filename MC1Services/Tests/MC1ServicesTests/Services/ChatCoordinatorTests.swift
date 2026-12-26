@@ -190,22 +190,32 @@ struct ChatCoordinatorTests {
   /// an unrelated event forced a full timeline rebuild.
   @Test
   func `applyReloadedIDs invokes renderItemRebuilder after refreshing a DTO`() async throws {
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let dataStore = PersistenceStore(modelContainer: container)
-    let registry = ChatCoordinatorRegistry(dataStore: dataStore)
-
     let radioID = UUID()
     let contactID = UUID()
-    let conversationID = ChatConversationID.dm(radioID: radioID, contactID: contactID)
-    let coordinator = registry.coordinator(for: conversationID)
-
     let initial = MessageDTO.testDirectMessage(
       radioID: radioID,
       contactID: contactID,
       text: "before",
       status: .sending
     )
-    try await dataStore.saveMessage(initial)
+    let (runtime, dataStore) = try TestRustSeed.open(
+      devices: [.init(radioID: radioID)],
+      contacts: [.init(id: contactID, radioID: radioID)],
+      messages: [
+        .init(
+          id: initial.id,
+          radioID: radioID,
+          contactID: contactID,
+          text: initial.text,
+          status: .sending
+        )
+      ]
+    )
+    defer { runtime.shutdown() }
+    let registry = ChatCoordinatorRegistry(dataStore: dataStore)
+
+    let conversationID = ChatConversationID.dm(radioID: radioID, contactID: contactID)
+    let coordinator = registry.coordinator(for: conversationID)
     _ = coordinator.append(initial)
 
     let rebuiltIDs = MainActorBox<[UUID]>(value: [])
@@ -213,15 +223,10 @@ struct ChatCoordinatorTests {
       rebuiltIDs.value.append(id)
     }
 
-    // Simulate an ack landing in the store after the coordinator has
-    // already loaded the message: status flips from `.sending` to
-    // `.sent` via the normal update path.
-    try await dataStore.updateMessageStatus(id: initial.id, status: .sent)
+    _ = try await dataStore.markMessageFailedUnlessDelivered(id: initial.id)
 
     coordinator.enqueueReload(messageID: initial.id)
 
-    // Drain the coalesced reload. The implementation schedules a
-    // detached Task, so poll until `reloadInFlight` clears.
     let deadline = ContinuousClock.now + .seconds(10)
     while coordinator.reloadInFlight, ContinuousClock.now < deadline {
       try? await Task.sleep(for: .milliseconds(10))
@@ -229,7 +234,7 @@ struct ChatCoordinatorTests {
 
     #expect(!coordinator.reloadInFlight)
     #expect(rebuiltIDs.value == [initial.id])
-    #expect(coordinator.messagesByID[initial.id]?.status == .sent)
+    #expect(coordinator.messagesByID[initial.id]?.status == .failed)
   }
 
   /// Regression: once a row has flipped to `.failed`, a stale event-stream
@@ -304,22 +309,32 @@ struct ChatCoordinatorTests {
   /// corresponding `MessageItem` to refresh.
   @Test
   func `applyReloadedIDs skips renderItemRebuilder for unknown IDs`() async throws {
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let dataStore = PersistenceStore(modelContainer: container)
-    let registry = ChatCoordinatorRegistry(dataStore: dataStore)
-
     let radioID = UUID()
     let contactID = UUID()
-    let conversationID = ChatConversationID.dm(radioID: radioID, contactID: contactID)
-    let coordinator = registry.coordinator(for: conversationID)
-
     let pagedOut = MessageDTO.testDirectMessage(
       radioID: radioID,
       contactID: contactID,
       text: "paged out",
       status: .sent
     )
-    try await dataStore.saveMessage(pagedOut)
+    let (runtime, dataStore) = try TestRustSeed.open(
+      devices: [.init(radioID: radioID)],
+      contacts: [.init(id: contactID, radioID: radioID)],
+      messages: [
+        .init(
+          id: pagedOut.id,
+          radioID: radioID,
+          contactID: contactID,
+          text: pagedOut.text,
+          status: .sent
+        )
+      ]
+    )
+    defer { runtime.shutdown() }
+    let registry = ChatCoordinatorRegistry(dataStore: dataStore)
+
+    let conversationID = ChatConversationID.dm(radioID: radioID, contactID: contactID)
+    let coordinator = registry.coordinator(for: conversationID)
 
     let rebuiltIDs = MainActorBox<[UUID]>(value: [])
     coordinator.renderItemRebuilder = { id in
@@ -333,6 +348,7 @@ struct ChatCoordinatorTests {
       try? await Task.sleep(for: .milliseconds(10))
     }
 
+    #expect(!coordinator.reloadInFlight)
     #expect(rebuiltIDs.value.isEmpty)
   }
 }

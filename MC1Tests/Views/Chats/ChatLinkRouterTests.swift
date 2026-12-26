@@ -93,7 +93,15 @@ struct ChatLinkRouterTests {
 
   @Test
   func `Existing channel match navigates without applying URL region_scope`() async throws {
-    let appState = makeAppState()
+    let suiteName = "test.chat-link-router.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
+    defer {
+      appState.shutdown()
+      container.shutdown()
+      defaults.removePersistentDomain(forName: suiteName)
+    }
     let radioID = UUID()
     let deviceID = UUID()
     let secret = Data(repeating: 0xCD, count: ProtocolLimits.channelSecretSize)

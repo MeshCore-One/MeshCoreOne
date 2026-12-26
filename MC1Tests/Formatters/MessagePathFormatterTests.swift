@@ -109,15 +109,29 @@ struct MessagePathFormatterTests {
   // MARK: - Helper
 
   private func createMessage(pathLength: UInt8, pathNodes: Data?) -> MessageDTO {
-    let message = Message(
+    MessageDTO(
+      id: UUID(),
       radioID: UUID(),
       contactID: UUID(),
+      channelIndex: nil,
       text: "Test",
-      directionRawValue: MessageDirection.incoming.rawValue,
-      statusRawValue: MessageStatus.delivered.rawValue,
+      timestamp: 1_700_000_000,
+      createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+      direction: .incoming,
+      status: .delivered,
+      textType: .plain,
+      ackCode: nil,
       pathLength: pathLength,
-      pathNodes: pathNodes
+      snr: nil,
+      pathNodes: pathNodes,
+      senderKeyPrefix: nil,
+      senderNodeName: nil,
+      isRead: true,
+      replyToID: nil,
+      roundTripTime: nil,
+      heardRepeats: 0,
+      retryAttempt: 0,
+      maxRetryAttempts: 0
     )
-    return MessageDTO(from: message)
   }
 }

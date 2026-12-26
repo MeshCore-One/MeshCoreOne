@@ -265,35 +265,63 @@ struct MessageActionsSheet: View {
 }
 
 #Preview("Outgoing Message") {
-  let message = Message(
+  let message = MessageDTO(
+    id: UUID(),
     radioID: UUID(),
     contactID: UUID(),
+    channelIndex: nil,
     text: "Hello world!",
-    directionRawValue: MessageDirection.outgoing.rawValue,
-    statusRawValue: MessageStatus.delivered.rawValue
+    timestamp: UInt32(Date().timeIntervalSince1970),
+    createdAt: Date(),
+    direction: .outgoing,
+    status: .delivered,
+    textType: .plain,
+    ackCode: nil,
+    pathLength: 0,
+    snr: nil,
+    senderKeyPrefix: nil,
+    senderNodeName: nil,
+    isRead: true,
+    replyToID: nil,
+    roundTripTime: 234,
+    heardRepeats: 2,
+    retryAttempt: 0,
+    maxRetryAttempts: 0
   )
-  message.roundTripTime = 234
-  message.heardRepeats = 2
   return MessageActionsSheet(
-    message: MessageDTO(from: message),
+    message: message,
     recentEmojis: RecentEmojisStore.defaultEmojis,
     onAction: { _ in }
   )
 }
 
 #Preview("Incoming Message") {
-  let message = Message(
+  let message = MessageDTO(
+    id: UUID(),
     radioID: UUID(),
     contactID: UUID(),
+    channelIndex: nil,
     text: "Hey, can you meet me at the coffee shop downtown later today? I have something important to discuss.",
-    directionRawValue: MessageDirection.incoming.rawValue,
-    statusRawValue: MessageStatus.delivered.rawValue,
-    pathLength: 2
+    timestamp: UInt32(Date().timeIntervalSince1970),
+    createdAt: Date(),
+    direction: .incoming,
+    status: .delivered,
+    textType: .plain,
+    ackCode: nil,
+    pathLength: 2,
+    snr: 8.5,
+    pathNodes: Data([0xA3, 0x7F]),
+    senderKeyPrefix: nil,
+    senderNodeName: nil,
+    isRead: true,
+    replyToID: nil,
+    roundTripTime: nil,
+    heardRepeats: 0,
+    retryAttempt: 0,
+    maxRetryAttempts: 0
   )
-  message.pathNodes = Data([0xA3, 0x7F])
-  message.snr = 8.5
   return MessageActionsSheet(
-    message: MessageDTO(from: message),
+    message: message,
     recentEmojis: RecentEmojisStore.defaultEmojis,
     onAction: { _ in }
   )

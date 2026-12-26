@@ -676,25 +676,17 @@ struct ChatConversationView: View {
     do {
       switch conversationType {
       case let .dm(contact):
-        let ids = try await dataStore.fetchUnseenMentionIDs(contactID: contact.id)
-        for id in ids {
-          guard scenePhase == .active, !Task.isCancelled else { return }
-          try await dataStore.markMentionSeen(messageID: id)
-        }
+        _ = try await dataStore.markMentionsSeen(contactID: contact.id)
         guard scenePhase == .active, !Task.isCancelled else { return }
         try await dataStore.clearUnreadMentionCount(contactID: contact.id)
 
       case let .channel(channel):
-        let ids = try await dataStore.fetchUnseenChannelMentionIDs(
+        _ = try await dataStore.markMentionsSeen(
           radioID: channel.radioID,
           channelIndex: channel.index
         )
-        for id in ids {
-          guard scenePhase == .active, !Task.isCancelled else { return }
-          try await dataStore.markMentionSeen(messageID: id)
-        }
         guard scenePhase == .active, !Task.isCancelled else { return }
-        try await dataStore.clearChannelUnreadMentionCount(channelID: channel.id)
+        try await dataStore.clearChannelUnreadCount(channelID: channel.id)
       }
       parentViewModel?.requestConversationReload()
     } catch {
@@ -713,10 +705,10 @@ struct ChatConversationView: View {
       guard scenePhase == .active, !Task.isCancelled else { return false }
       switch conversationType {
       case let .dm(contact):
-        try await dataStore.decrementUnreadMentionCount(contactID: contact.id)
+        try await dataStore.clearUnreadMentionCount(contactID: contact.id)
         parentViewModel?.requestConversationReload()
       case let .channel(channel):
-        try await dataStore.decrementChannelUnreadMentionCount(channelID: channel.id)
+        try await dataStore.clearChannelUnreadCount(channelID: channel.id)
         parentViewModel?.requestConversationReload()
       }
       return true
@@ -948,11 +940,6 @@ struct ChatConversationView: View {
       }
     }
 
-    await services.syncCoordinator.refreshBlockedContactsCache(
-      radioID: radioID,
-      dataStore: services.dataStore
-    )
-
     if !contactIDs.isEmpty {
       services.syncCoordinator.notifyContactsChanged()
     }
@@ -986,12 +973,27 @@ private extension View {
 
 #Preview("DM") {
   let appState = AppState()
-  let contact = ContactDTO(from: Contact(
+  let contact = ContactDTO(
+    id: UUID(),
     radioID: UUID(),
     publicKey: Data(repeating: 0x42, count: 32),
     name: "Alice",
-    lastHeardTimestamp: 0
-  ))
+    typeRawValue: 0,
+    flags: 0,
+    outPathLength: ProtocolLimits.floodPathSentinel,
+    outPath: Data(),
+    lastAdvertTimestamp: 0,
+    latitude: 0,
+    longitude: 0,
+    lastModified: 0,
+    lastHeardTimestamp: 0,
+    nickname: nil,
+    isBlocked: false,
+    isMuted: false,
+    isFavorite: false,
+    lastMessageDate: nil,
+    unreadCount: 0
+  )
   NavigationStack {
     ChatConversationView(
       conversationType: .dm(contact),
@@ -1003,11 +1005,16 @@ private extension View {
 
 #Preview("Channel") {
   let appState = AppState()
-  let channel = ChannelDTO(from: Channel(
+  let channel = ChannelDTO(
+    id: UUID(),
     radioID: UUID(),
     index: 1,
-    name: "General"
-  ))
+    name: "General",
+    secret: Data(),
+    isEnabled: true,
+    lastMessageDate: nil,
+    unreadCount: 0
+  )
   NavigationStack {
     ChatConversationView(
       conversationType: .channel(channel),

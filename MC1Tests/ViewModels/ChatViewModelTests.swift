@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import Testing
 
 // MARK: - Test Helpers
@@ -12,7 +11,8 @@ private func createTestContact(
   type: ContactType = .chat,
   isBlocked: Bool = false
 ) -> ContactDTO {
-  let contact = Contact(
+  let now = UInt32(Date().timeIntervalSince1970)
+  return ContactDTO(
     id: UUID(),
     radioID: radioID,
     publicKey: Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
@@ -21,14 +21,18 @@ private func createTestContact(
     flags: 0,
     outPathLength: 2,
     outPath: Data([0x01, 0x02]),
-    lastAdvertTimestamp: UInt32(Date().timeIntervalSince1970),
+    lastAdvertTimestamp: now,
     latitude: 0,
     longitude: 0,
-    lastModified: UInt32(Date().timeIntervalSince1970),
+    lastModified: now,
     lastHeardTimestamp: 0,
-    isBlocked: isBlocked
+    nickname: nil,
+    isBlocked: isBlocked,
+    isMuted: false,
+    isFavorite: false,
+    lastMessageDate: nil,
+    unreadCount: 0
   )
-  return ContactDTO(from: contact)
 }
 
 private func createTestMessage(
@@ -38,18 +42,30 @@ private func createTestMessage(
   text: String = "Test message"
 ) -> MessageDTO {
   let resolvedCreatedAt = createdAt ?? Date(timeIntervalSince1970: TimeInterval(timestamp))
-  let message = Message(
+  return MessageDTO(
     id: UUID(),
     radioID: UUID(),
     contactID: UUID(),
+    channelIndex: nil,
     text: text,
     timestamp: timestamp,
     createdAt: resolvedCreatedAt,
     sortDate: sortDate,
-    directionRawValue: MessageDirection.outgoing.rawValue,
-    statusRawValue: MessageStatus.sent.rawValue
+    direction: .outgoing,
+    status: .sent,
+    textType: .plain,
+    ackCode: nil,
+    pathLength: 0,
+    snr: nil,
+    senderKeyPrefix: nil,
+    senderNodeName: nil,
+    isRead: false,
+    replyToID: nil,
+    roundTripTime: nil,
+    heardRepeats: 0,
+    retryAttempt: 0,
+    maxRetryAttempts: 0
   )
-  return MessageDTO(from: message)
 }
 
 private func createChannelMessage(
@@ -569,11 +585,16 @@ struct ChatViewModelTests {
     let coordinator = ChatCoordinator.makeForTesting()
     viewModel.bindCoordinatorForTesting(coordinator)
 
-    let channel = ChannelDTO(from: Channel(
+    let channel = ChannelDTO(
+      id: UUID(),
       radioID: UUID(),
       index: 1,
-      name: "Test"
-    ))
+      name: "Test",
+      secret: Data(),
+      isEnabled: true,
+      lastMessageDate: nil,
+      unreadCount: 0
+    )
     await viewModel.loadChannelMessages(for: channel, populateMode: .replace)
 
     #expect(viewModel.renderState.phase == .loaded)
@@ -876,16 +897,29 @@ struct DisplayFlagsTests {
   @Test
   func `Direct messages always return true`() {
     // Direct messages have contactID set
-    let message = Message(
+    let dto = MessageDTO(
       id: UUID(),
       radioID: UUID(),
-      contactID: UUID(), // non-nil = direct message
+      contactID: UUID(),
+      channelIndex: nil,
       text: "Test",
       timestamp: 1000,
-      directionRawValue: MessageDirection.incoming.rawValue,
-      statusRawValue: MessageStatus.delivered.rawValue
+      createdAt: Date(timeIntervalSince1970: 1000),
+      direction: .incoming,
+      status: .delivered,
+      textType: .plain,
+      ackCode: nil,
+      pathLength: 0,
+      snr: nil,
+      senderKeyPrefix: nil,
+      senderNodeName: nil,
+      isRead: false,
+      replyToID: nil,
+      roundTripTime: nil,
+      heardRepeats: 0,
+      retryAttempt: 0,
+      maxRetryAttempts: 0
     )
-    let dto = MessageDTO(from: message)
 
     #expect(ChatMessageBakeState.computeDisplayFlags(for: dto, previous: nil, next: nil).showSenderName == true)
   }

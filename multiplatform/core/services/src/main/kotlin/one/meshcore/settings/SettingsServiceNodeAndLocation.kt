@@ -74,6 +74,19 @@ suspend fun SettingsService.writeAdvertisedCoordinates(latitude: Double, longitu
     writeImportedCoordinates(latitude, longitude)
 }
 
+suspend fun SettingsService.refreshAutoAddConfig() {
+    if (deviceRow()?.toNodesAutoAddSnapshot()?.supportsAutoAddConfig != true) return
+    try {
+        host.runAsyncOp { rt, c -> rt.getAutoAddConfig(c) }
+    } catch (cancelled: FfiException.Cancelled) {
+        throw CancellationException(cancelled.message, cancelled)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: FfiException) {
+        return
+    }
+}
+
 suspend fun SettingsService.refreshDefaultFloodScope() {
     if (radioSnapshot()?.supportsDefaultFloodScope != true) return
     try {

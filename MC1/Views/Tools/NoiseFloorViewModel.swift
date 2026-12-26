@@ -1,5 +1,4 @@
 import MC1Services
-import MeshCore
 import SwiftUI
 
 struct NoiseFloorReading: Identifiable {
@@ -92,9 +91,9 @@ final class NoiseFloorViewModel {
     private(set) var radioStatsReadCountForTesting = 0
   #endif
 
-  private var sessionProvider: @MainActor () -> MeshCoreSession? = { nil }
-  private var session: MeshCoreSession? {
-    sessionProvider()
+  private var servicesProvider: @MainActor () -> ServiceContainer? = { nil }
+  private var services: ServiceContainer? {
+    servicesProvider()
   }
 
   /// Ignored so the statistics getter can fill the cache during view body
@@ -129,8 +128,8 @@ final class NoiseFloorViewModel {
     errorMessage = nil
   }
 
-  func configure(session: @escaping @MainActor () -> MeshCoreSession?) {
-    sessionProvider = session
+  func configure(services: @escaping @MainActor () -> ServiceContainer?) {
+    servicesProvider = services
   }
 
   func runPolling() async {
@@ -148,7 +147,7 @@ final class NoiseFloorViewModel {
   }
 
   private func fetchReading() async {
-    guard let session else {
+    guard let services else {
       errorMessage = L10n.Tools.Tools.NoiseFloor.Error.disconnected
       return
     }
@@ -157,7 +156,7 @@ final class NoiseFloorViewModel {
       #if DEBUG
         radioStatsReadCountForTesting += 1
       #endif
-      let stats = try await session.getStatsRadio()
+      let stats = try await services.getStatsRadio()
       guard !Task.isCancelled else { return }
       let reading = NoiseFloorReading(
         id: UUID(),

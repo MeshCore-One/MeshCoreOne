@@ -1,6 +1,5 @@
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
 import SwiftUI
 import Testing
 
@@ -24,42 +23,48 @@ struct LocationSettingsSectionTests {
     let suite = "LocationSettingsSectionTests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    let appState = AppState(defaults: defaults)
-    defer { appState.shutdown() }
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
 
     let deviceID = UUID()
     let radioID = UUID()
-    let radio = ConnectionTestRadioTransport()
+    let publicKey = Data(repeating: 0x31, count: ProtocolLimits.publicKeySize)
+    let radio = ConnectionTestRadioTransport(publicKey: publicKey)
+    await radio.setAdvertLocationPolicy(AdvertLocationPolicy.share.rawValue)
     await radio.setResponsePackets(
       for: .getCustomVars,
       packets: [makeCustomVarsPacket("gps:1")]
     )
-    let session = MeshCoreSession(transport: radio)
-    try await session.start()
-    defer { Task { await session.stop() } }
-
-    let services = ServiceContainer(
-      session: session,
-      dataStore: appState.connectionManager.persistenceStore,
-      radioID: radioID
+    let pairing = MockAccessorySetupKitService()
+    pairing.isSessionActive = false
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: radio,
+      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
     )
-    let device = DeviceDTO(from: Device(
+    let device = DeviceDTO.testFixture(
       id: deviceID,
       radioID: radioID,
-      publicKey: Data(repeating: 0x31, count: ProtocolLimits.publicKeySize),
+      publicKey: publicKey,
       nodeName: "FieldGPS",
-      advertLocationPolicy: AdvertLocationPolicy.share.rawValue
-    ))
+      advertLocationPolicy: AdvertLocationPolicy.share.rawValue,
+      connectionMethods: [.bluetooth(peripheralUUID: deviceID, displayName: nil)]
+    )
+    try await manager.persistenceStore.saveDevice(device)
     let preferenceStore = DevicePreferenceStore(userDefaults: defaults)
     preferenceStore.setAutoUpdateLocationEnabled(true, radioID: device.radioID)
     preferenceStore.setGPSSource(.device, radioID: device.radioID)
 
-    appState.connectionManager.setTestState(
-      connectionState: .ready,
-      services: services,
-      session: session,
-      connectedDevice: device
+    let appState = AppState(
+      modelContainer: container,
+      isPlaceholder: true,
+      defaults: defaults,
+      injectedConnectionManager: manager
     )
+    defer { appState.shutdown() }
+    _ = try await manager.connect(to: deviceID)
 
     let host = try HostedWindow(
       frame: CGRect(x: 0, y: 0, width: 390, height: 844),

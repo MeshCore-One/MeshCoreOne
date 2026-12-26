@@ -2,7 +2,6 @@ import CoreLocation
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 // MARK: - Test Helpers
@@ -697,24 +696,36 @@ struct ContactsViewModelTests {
     #expect(model.togglingWatchlistID == nil)
 
     let radioID = UUID()
-    let services = try await ServiceContainer.forTesting(
-      session: MeshCoreSession(transport: MockTransport()), radioID: radioID
-    )
-    let device = DeviceDTO(from: Device(
+    let services = try ServiceContainer.forTesting(radioID: radioID)
+    let device = DeviceDTO.testFixture(
       id: radioID,
       radioID: radioID,
       publicKey: Data(repeating: 0x22, count: 32),
       nodeName: "Radio"
-    ))
+    )
     try await services.dataStore.saveDevice(device)
     let vKey = try #require(VContactIdentity.publicKey(forSelfPublicKey: device.publicKey))
-    let vContact = ContactDTO(from: Contact(
+    let vContact = ContactDTO(
+      id: UUID(),
       radioID: radioID,
       publicKey: vKey,
       name: "CLI",
       typeRawValue: ContactType.chat.rawValue,
-      lastHeardTimestamp: 40
-    ))
+      flags: 0,
+      outPathLength: 0,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
+      latitude: 0,
+      longitude: 0,
+      lastModified: 0,
+      lastHeardTimestamp: 40,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
+    )
     try await services.dataStore.saveContact(vContact)
     model.configure(
       dataStore: { services.dataStore },
@@ -733,9 +744,7 @@ struct ContactsViewModelTests {
   @Test
   func `a busy row does not change membership and a remove uses the saved contact`() async throws {
     let radioID = UUID()
-    let services = try await ServiceContainer.forTesting(
-      session: MeshCoreSession(transport: MockTransport()), radioID: radioID
-    )
+    let services = try ServiceContainer.forTesting(radioID: radioID)
     let store = services.dataStore
     let saved = try await store.saveContact(radioID: radioID, from: ContactFrame(
       publicKey: Data(repeating: 0x44, count: ProtocolLimits.publicKeySize),
@@ -749,8 +758,30 @@ struct ContactsViewModelTests {
       longitude: 0,
       lastModified: 1
     ))
-    _ = try await store.updateWatchlistFirmware(contactID: saved.id, radioID: radioID, version: "")
-    let marked = try await store.updateWatchlistMembership(contactID: saved.id, radioID: radioID, isMember: true)
+    let marked = ContactDTO(
+      id: saved.id,
+      radioID: saved.radioID,
+      publicKey: saved.publicKey,
+      name: saved.name,
+      typeRawValue: saved.typeRawValue,
+      flags: saved.flags,
+      outPathLength: saved.outPathLength,
+      outPath: saved.outPath,
+      lastAdvertTimestamp: saved.lastAdvertTimestamp,
+      latitude: saved.latitude,
+      longitude: saved.longitude,
+      lastModified: saved.lastModified,
+      lastHeardTimestamp: saved.lastHeardTimestamp,
+      nickname: saved.nickname,
+      isBlocked: saved.isBlocked,
+      isMuted: saved.isMuted,
+      isFavorite: saved.isFavorite,
+      lastMessageDate: saved.lastMessageDate,
+      unreadCount: saved.unreadCount,
+      isMyNode: true,
+      myNodeFirmwareVersion: ""
+    )
+    try await store.saveContact(marked)
     let model = ContactsViewModel()
     model.configure(
       dataStore: { store },
@@ -788,88 +819,73 @@ struct ContactsViewModelTests {
 
   @Test
   func `setWatchlistMembership adds and removes an eligible non-V-contact companion`() async throws {
-    let radioID = UUID()
-    let transport = MockTransport()
-    let session = MeshCoreSession(transport: transport)
-    let startTask = Task { try await session.start() }
-    try await waitUntil("appStart sent") { await transport.sentData.count == 1 }
-    var selfInfo = Data([ResponseCode.selfInfo.rawValue, 1, 22, 22])
-    selfInfo.append(Data(repeating: 0x01, count: 32))
-    selfInfo.append(contentsOf: Data(repeating: 0, count: 12))
-    selfInfo.append(contentsOf: withUnsafeBytes(of: UInt32(915_000).littleEndian) { Array($0) })
-    selfInfo.append(contentsOf: withUnsafeBytes(of: UInt32(125_000).littleEndian) { Array($0) })
-    selfInfo.append(contentsOf: [7, 5])
-    selfInfo.append(contentsOf: "Test".utf8)
-    await transport.simulateReceive(selfInfo)
-    try await startTask.value
-    defer { Task { await session.stop() } }
+    let suite = "test.contacts.watchlist.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
 
-    let services = try await ServiceContainer.forTesting(session: session, radioID: radioID)
     let selfKey = Data(repeating: 0x22, count: ProtocolLimits.publicKeySize)
-    try await services.dataStore.saveDevice(DeviceDTO(from: Device(
-      id: radioID, radioID: radioID, publicKey: selfKey, nodeName: "Radio"
-    )))
-    let companion = ContactDTO(from: Contact(
-      radioID: radioID,
-      publicKey: Data(repeating: 0x56, count: ProtocolLimits.publicKeySize),
-      name: "Buddy",
-      typeRawValue: ContactType.chat.rawValue,
-      lastHeardTimestamp: 40
+    let companionKey = Data(repeating: 0x56, count: ProtocolLimits.publicKeySize)
+    let container = try TestRustContainer()
+    let transport = ConnectionTestRadioTransport(publicKey: selfKey)
+    await transport.setContact(MeshContact(
+      id: UUID().uuidString,
+      publicKey: companionKey,
+      type: .chat,
+      flags: [],
+      outPathLength: 0,
+      outPath: Data(),
+      advertisedName: "Buddy",
+      lastAdvertisement: Date(timeIntervalSince1970: 0),
+      latitude: 0,
+      longitude: 0,
+      lastModified: Date(timeIntervalSince1970: 0)
     ))
-    try await services.dataStore.saveContact(companion)
-
-    let model = ContactsViewModel()
-    model.configure(
-      dataStore: { services.dataStore },
-      contactService: { services.contactService },
-      advertisementService: { nil }
+    let pairing = MockAccessorySetupKitService()
+    pairing.isSessionActive = false
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: transport,
+      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
     )
-    await model.loadContacts(radioID: radioID)
+    do {
+      _ = try await manager.connect(to: UUID())
+      let services = try #require(manager.services)
+      let radioID = try #require(manager.connectedDevice?.radioID)
+      let companion = try #require(
+        await services.dataStore.fetchContact(radioID: radioID, publicKey: companionKey)
+      )
 
-    let sentBefore = await transport.sentData.count
-    let addTask = Task {
+      let model = ContactsViewModel()
+      model.configure(
+        dataStore: { services.dataStore },
+        contactService: { services.contactService },
+        advertisementService: { nil }
+      )
+      await model.loadContacts(radioID: radioID)
+
       await model.setWatchlistMembership(companion, isMember: true)
+
+      #expect(model.errorMessage == nil)
+      let added = try #require(model.contacts.first(where: { $0.id == companion.id }))
+      #expect(added.isMyNode)
+      #expect(added.isFavorite)
+      #expect(model.togglingWatchlistID == nil)
+
+      await model.setWatchlistMembership(added, isMember: false)
+      #expect(model.errorMessage == nil)
+      let removed = try #require(model.contacts.first(where: { $0.id == companion.id }))
+      #expect(!removed.isMyNode)
+      #expect(removed.isFavorite)
+      #expect(model.togglingWatchlistID == nil)
+
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+    } catch {
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+      throw error
     }
-    try await waitUntil("initial getContactByKey sent") { await transport.sentData.count == sentBefore + 1 }
-    await transport.simulateReceive(makeCompanionPacket(publicKey: companion.publicKey, flags: 0, name: "Buddy"))
-    try await waitUntil("updateContact sent") { await transport.sentData.count == sentBefore + 2 }
-    await transport.simulateReceive(Data([ResponseCode.ok.rawValue]))
-    try await waitUntil("confirm getContactByKey sent") { await transport.sentData.count == sentBefore + 3 }
-    await transport.simulateReceive(makeCompanionPacket(
-      publicKey: companion.publicKey,
-      flags: ContactFlags.favorite.rawValue,
-      name: "Buddy"
-    ))
-    await addTask.value
-
-    #expect(model.errorMessage == nil)
-    let added = try #require(model.contacts.first(where: { $0.id == companion.id }))
-    #expect(added.isMyNode)
-    #expect(added.isFavorite)
-    #expect(model.togglingWatchlistID == nil)
-
-    await model.setWatchlistMembership(added, isMember: false)
-    #expect(model.errorMessage == nil)
-    let removed = try #require(model.contacts.first(where: { $0.id == companion.id }))
-    #expect(!removed.isMyNode)
-    #expect(removed.isFavorite)
-    #expect(model.togglingWatchlistID == nil)
-  }
-
-  private func makeCompanionPacket(publicKey: Data, flags: UInt8, name: String) -> Data {
-    var packet = Data([ResponseCode.contact.rawValue])
-    packet.append(publicKey)
-    packet.append(ContactType.chat.rawValue)
-    packet.append(flags)
-    packet.append(0)
-    packet.append(Data(repeating: 0, count: PathEncoding.maxPathBytes))
-    let nameBytes = Array(name.utf8.prefix(31))
-    packet.append(contentsOf: nameBytes)
-    packet.append(0)
-    if nameBytes.count < 31 {
-      packet.append(Data(repeating: 0, count: 31 - nameBytes.count))
-    }
-    packet.append(Data(repeating: 0, count: 16))
-    return packet
   }
 }

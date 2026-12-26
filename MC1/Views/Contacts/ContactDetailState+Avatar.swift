@@ -100,7 +100,10 @@ extension ContactDetailState {
         try await contactService?.updateContactAvatar(contactID: currentContact.id, imageData: processed)
       }
       guard accepts(context) else { return }
+      appState?.avatarStore.invalidate(publicKey: currentContact.publicKey)
       await refreshContact()
+      guard accepts(context) else { return }
+      appState?.avatarStore.cache(processed, for: currentContact.publicKey, updatedAt: currentContact.avatarUpdatedAt)
     } catch {
       guard accepts(context) else { return }
       errorMessage = error.userFacingMessage
@@ -117,7 +120,10 @@ extension ContactDetailState {
         try await contactService?.updateContactAvatar(contactID: currentContact.id, imageData: nil)
       }
       guard accepts(context) else { return }
+      appState?.avatarStore.invalidate(publicKey: currentContact.publicKey)
       await refreshContact()
+      guard accepts(context) else { return }
+      appState?.avatarStore.cache(nil, for: currentContact.publicKey, updatedAt: currentContact.avatarUpdatedAt)
     } catch {
       guard accepts(context) else { return }
       errorMessage = error.userFacingMessage

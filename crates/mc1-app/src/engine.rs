@@ -174,6 +174,7 @@ pub struct AppEngine {
     pub(crate) store: Arc<SqliteStore>,
     pub(crate) secret_store: Arc<dyn SecretStore>,
     pub(crate) remote_flood_fallback_enabled: bool,
+    pub(crate) dm_send_budget: crate::types::DmSendBudget,
     pub(crate) connected_sessions: BTreeSet<UuidBytes>,
     pub(crate) watchlist_firmware_checked: BTreeMap<(RadioId, UuidBytes), u32>,
     pub(crate) swept_blocked_names: BTreeMap<RadioId, BTreeSet<String>>,
@@ -196,6 +197,7 @@ impl AppEngine {
             store,
             secret_store,
             remote_flood_fallback_enabled: true,
+            dm_send_budget: crate::types::DmSendBudget::default(),
             connected_sessions: BTreeSet::new(),
             watchlist_firmware_checked: BTreeMap::new(),
             swept_blocked_names: BTreeMap::new(),
@@ -401,6 +403,10 @@ impl AppEngine {
         Ok(())
     }
 
+    pub const fn dm_send_budget(&self) -> crate::types::DmSendBudget {
+        self.dm_send_budget
+    }
+
     pub fn active(&self) -> Option<&ActiveConnection> {
         self.active.as_ref()
     }
@@ -413,8 +419,13 @@ impl AppEngine {
             );
             let can_run_delta =
                 matches!(a.lifecycle, ConnectionLifecycle::Ready) && a.sync.is_idle();
+            let switchover_deadline = match &a.lifecycle {
+                ConnectionLifecycle::Switchover(sw) if !a.erase_in_progress => sw.next_deadline(),
+                _ => None,
+            };
             [
                 a.link.next_deadline(),
+                switchover_deadline,
                 a.sync.next_deadline(synced_or_ready),
                 a.live_discovery
                     .next_deadline(self.is_in_foreground, can_run_delta),
@@ -643,6 +654,13 @@ impl AppEngine {
             I::SetRemoteFloodFallbackEnabled(enabled) => {
                 self.remote_flood_fallback_enabled = enabled
             }
+            I::SetDmSendBudget {
+                direct_attempts,
+                flood_attempts,
+            } => {
+                self.dm_send_budget =
+                    crate::types::DmSendBudget::clamped(direct_attempts, flood_attempts);
+            }
             I::LoginRemoteNode {
                 op_id,
                 public_key,
@@ -869,7 +887,12 @@ impl AppEngine {
                 channel_index,
             } => self.handle_channel_write(op_id, channel_index, None, clock, fx)?,
             I::AddContact { op_id, contact } => {
-                self.handle_add_contact(op_id, *contact, clock, fx)?
+                self.handle_add_contact(op_id, *contact, clock, fx)?;
+                if let Some(a) = self.active.as_mut()
+                    && a.settings.local_ops.contains_key(&op_id)
+                {
+                    a.live_discovery.arm_contact_quiet_window(clock.monotonic);
+                }
             }
             I::CancelEngineOp { op_id } => self.handle_cancel_engine_op(op_id, clock, fx)?,
         }
@@ -884,6 +907,11 @@ impl AppEngine {
             && active.link.is_handle_dispatched(*handle)
         {
             *dispatched = true;
+        }
+        if let Some(op) = active.settings.active.as_mut()
+            && active.link.is_handle_dispatched(op.handle)
+        {
+            op.dispatched = true;
         }
         for (handle, op) in active.settings.local_ops.values_mut() {
             if let crate::settings::LocalRadioOp::PowerOff { dispatched } = op
@@ -930,6 +958,7 @@ impl AppEngine {
             self.drain_link_effects(link_effects, clock, fx)?;
         }
 
+        self.fire_due_identity_switchover_timers(clock, fx)?;
         self.fire_due_sync_timers(clock, fx)?;
         self.fire_due_live_discovery_timers(clock, fx)?;
         self.fire_due_send_queue_timers(clock, fx)?;

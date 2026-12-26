@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
 import Testing
 
 @MainActor
@@ -34,8 +33,9 @@ private final class AsyncGate<Value: Sendable> {
 @MainActor
 struct NodeDiscoveryLifetimeTests {
   @Test
-  func `reset before add task runs prevents dispatch`() async {
-    let (model, _) = makeViewModel()
+  func `reset before add task runs prevents dispatch`() async throws {
+    let (model, box) = try makeDisconnectedViewModel()
+    defer { box.closeSync() }
     var sends = 0
     model.addContactForTesting = { _ in sends += 1 }
     model.addNode(result(publicKey: Data(repeating: 0xA4, count: 32)))
@@ -47,12 +47,21 @@ struct NodeDiscoveryLifetimeTests {
 
   @Test
   func `sensor add requires full key and matching modeled type`() async throws {
-    let (model, _) = makeViewModel()
+    let (model, box) = try makeDisconnectedViewModel()
+    defer { box.closeSync() }
     var frames: [ContactFrame] = []
     model.addContactForTesting = { frames.append($0) }
     func sensor(_ type: UInt8 = 4, size: Int = 32, filter: NodeDiscoveryFilter = .sensors) -> NodeDiscoveryResult {
-      NodeDiscoveryResult(name: "Sensor", publicKey: Data(repeating: 0xAA, count: size), nodeType: type,
-                          snr: 1, snrIn: 1, rssi: -70, scanFilter: filter, receivedAt: Date())
+      NodeDiscoveryResult(
+        name: "Sensor",
+        publicKey: Data(repeating: 0xAA, count: size),
+        nodeType: type,
+        snr: 1,
+        snrIn: 1,
+        rssi: -70,
+        scanFilter: filter,
+        receivedAt: Date()
+      )
     }
     for invalid in [sensor(size: 8), sensor(size: 31), sensor(size: 33), sensor(0x7F), sensor(filter: .repeaters)] {
       #expect(!model.canAdd(invalid))
@@ -68,49 +77,99 @@ struct NodeDiscoveryLifetimeTests {
 
   @Test
   func `response before host acceptance is buffered and late response is ignored`() async throws {
-    let session = MeshCoreSession(transport: MockTransport())
-    let (model, box) = makeViewModel(session: session)
-    let gate = AsyncGate<UInt32>()
-    model.sendDiscoverForTesting = { _ in try await gate.wait() }
-    model.scanDurationForTesting = 30
-    model.scan()
-    try await waitUntil(timeout: .seconds(1), "host send should start") { gate.started }
-    let firstKey = Data(repeating: 0xAA, count: 32)
-    await session.dispatcher.dispatch(discover(tag: box.discoverTag, publicKey: firstKey))
-    #expect(model.results.isEmpty)
-    gate.succeed(box.discoverTag)
-    try await waitUntil(timeout: .seconds(1), "early response should be published") { model.results.count == 1 }
-    model.setScanDeadlineForTesting(Date().addingTimeInterval(-1))
-    model.expireScanIfDeadlinePassed()
-    await session.dispatcher.dispatch(discover(tag: box.discoverTag, publicKey: Data(repeating: 0xBB, count: 32)))
-    #expect(model.results.map(\.publicKey) == [firstKey])
-    #expect(!model.isScanning)
-    await session.stop()
+    try await withConnectedModel { model, box in
+      let gate = AsyncGate<UInt32>()
+      model.sendDiscoverForTesting = { _ in try await gate.wait() }
+      model.scanDurationForTesting = 30
+      model.scan()
+      try await waitUntil(timeout: .seconds(1), "host send should start") { gate.started }
+      let firstKey = Data(repeating: 0xAA, count: 32)
+      await box.injectDiscover(tag: box.discoverTag, publicKey: firstKey)
+      #expect(model.results.isEmpty)
+      gate.succeed(box.discoverTag)
+      try await waitUntil(timeout: .seconds(2), "early response should be published") { model.results.count == 1 }
+      let lateKey = Data(repeating: 0xBB, count: 32)
+      let services = try #require(box.services)
+      let probeStream = await services.discoverResponses()
+      let lateObserved = Task {
+        for await response in probeStream where response.publicKey == lateKey {
+          return true
+        }
+        return false
+      }
+      defer { lateObserved.cancel() }
+      model.setScanDeadlineForTesting(Date().addingTimeInterval(-1))
+      model.expireScanIfDeadlinePassed()
+      try await waitUntil(timeout: .seconds(1), "listener should stop after deadline expiry") {
+        !model.isListeningForTesting
+      }
+      await box.injectDiscover(tag: box.discoverTag, publicKey: lateKey)
+      #expect(await lateObserved.value)
+      #expect(model.results.map(\.publicKey) == [firstKey])
+      #expect(!model.isScanning)
+    }
   }
 
   @Test
   func `early response followed by host failure never publishes`() async throws {
-    let session = MeshCoreSession(transport: MockTransport())
-    let (model, box) = makeViewModel(session: session)
-    let gate = AsyncGate<UInt32>()
-    model.sendDiscoverForTesting = { _ in try await gate.wait() }
-    model.scan()
-    try await waitUntil(timeout: .seconds(1), "host send should start") { gate.started }
-    await session.dispatcher.dispatch(discover(tag: box.discoverTag, publicKey: Data(repeating: 0xAA, count: 32)))
-    gate.fail(MeshCoreError.timeout)
-    try await waitUntil(timeout: .seconds(1), "scan should fail") { !model.isScanning }
-    #expect(model.results.isEmpty)
-    #expect(model.errorMessage != nil)
-    await session.stop()
+    try await withConnectedModel { model, box in
+      let gate = AsyncGate<UInt32>()
+      model.sendDiscoverForTesting = { _ in try await gate.wait() }
+      model.scan()
+      try await waitUntil(timeout: .seconds(1), "host send should start") { gate.started }
+      await box.injectDiscover(tag: box.discoverTag, publicKey: Data(repeating: 0xAA, count: 32))
+      gate.fail(MeshCoreError.timeout)
+      try await waitUntil(timeout: .seconds(1), "scan should fail") { !model.isScanning }
+      #expect(model.results.isEmpty)
+      #expect(model.errorMessage != nil)
+    }
   }
 
-  private let radioID = UUID()
+  @Test
+  func `external CancellationError during discover clears isScanning`() async throws {
+    try await withConnectedModel { model, _ in
+      let gate = AsyncGate<UInt32>()
+      model.sendDiscoverForTesting = { _ in try await gate.wait() }
+      model.scan()
+      try await waitUntil(timeout: .seconds(1), "host send should start") { gate.started }
+      #expect(model.isScanning)
+      gate.fail(CancellationError())
+      try await waitUntil(timeout: .seconds(1), "scan should finish on external CancellationError") {
+        !model.isScanning
+      }
+      #expect(model.errorMessage == nil)
+    }
+  }
 
-  private func makeViewModel(session: MeshCoreSession? = nil) -> (NodeDiscoveryViewModel, Box) {
-    let box = Box(session: session)
+  @Test
+  func `nil services during sendDiscover finishes scan with notConnected error`() async throws {
+    try await withConnectedModel { _, box in
+      let model = NodeDiscoveryViewModel()
+      var servicesAvailable = true
+      model.configure(dependencies: NodeDiscoveryViewModel.Dependencies(
+        services: { servicesAvailable ? box.services : nil },
+        dataStore: { box.store },
+        radioID: { box.radioID },
+        contactService: { box.contactService },
+        maxContacts: { nil }
+      ))
+      model.loadNamesForTesting = {
+        servicesAvailable = false
+      }
+
+      model.scan()
+      try await waitUntil(timeout: .seconds(1), "scan should fail with notConnected when services become nil") {
+        !model.isScanning
+      }
+      #expect(model.errorMessage == MeshCoreError.notConnected.userFacingMessage)
+    }
+  }
+
+  private func makeDisconnectedViewModel() throws -> (NodeDiscoveryViewModel, DisconnectedBox) {
+    let box = try DisconnectedBox()
     let viewModel = NodeDiscoveryViewModel()
     viewModel.configure(dependencies: NodeDiscoveryViewModel.Dependencies(
-      session: { box.session },
+      services: { box.services },
       dataStore: { box.store },
       radioID: { box.radioID },
       contactService: { box.contactService },
@@ -120,16 +179,28 @@ struct NodeDiscoveryLifetimeTests {
     return (viewModel, box)
   }
 
-  private func discover(tag: UInt32, publicKey: Data) -> MeshEvent {
-    .discoverResponse(DiscoverResponse(
-      nodeType: ContactType.repeater.rawValue,
-      snrIn: 4,
-      snr: 6,
-      rssi: -70,
-      pathLength: 0,
-      tag: withUnsafeBytes(of: tag.littleEndian) { Data($0) },
-      publicKey: publicKey
+  private func withConnectedModel(
+    _ body: (NodeDiscoveryViewModel, ConnectedBox) async throws -> Void
+  ) async throws {
+    let box = try await ConnectedBox()
+    let viewModel = NodeDiscoveryViewModel()
+    viewModel.configure(dependencies: NodeDiscoveryViewModel.Dependencies(
+      services: { box.services },
+      dataStore: { box.store },
+      radioID: { box.radioID },
+      contactService: { box.contactService },
+      maxContacts: { nil }
     ))
+    viewModel.sendDiscoverForTesting = { _ in box.discoverTag }
+    do {
+      try await body(viewModel, box)
+      viewModel.stopScan()
+      await box.close()
+    } catch {
+      viewModel.stopScan()
+      await box.close()
+      throw error
+    }
   }
 
   private func result(publicKey: Data) -> NodeDiscoveryResult {
@@ -162,81 +233,82 @@ struct NodeDiscoveryLifetimeTests {
 
   @Test
   func `hiding during load, send, and listen still appends the response`() async throws {
-    let session = MeshCoreSession(transport: MockTransport())
-    let (viewModel, box) = makeViewModel(session: session)
-    let names = Pause()
-    let send = AsyncGate<UInt32>()
-    viewModel.loadNamesForTesting = { await names.pause() }
-    viewModel.sendDiscoverForTesting = { _ in try await send.wait() }
-    viewModel.scanDurationForTesting = 30
-    let key = Data(repeating: 0xAB, count: 32)
+    try await withConnectedModel { viewModel, box in
+      let names = Pause()
+      let send = AsyncGate<UInt32>()
+      viewModel.loadNamesForTesting = { await names.pause() }
+      viewModel.sendDiscoverForTesting = { _ in try await send.wait() }
+      viewModel.scanDurationForTesting = 30
+      let key = Data(repeating: 0xAB, count: 32)
 
-    viewModel.scan()
-    try await waitUntil(timeout: .seconds(1), "name load should start") { names.started }
-    viewModel.setWorkspaceVisible(false)
-    names.resume()
+      viewModel.scan()
+      try await waitUntil(timeout: .seconds(1), "name load should start") { names.started }
+      viewModel.setWorkspaceVisible(false)
+      names.resume()
 
-    try await waitUntil(timeout: .seconds(1), "send should start") { send.started }
-    viewModel.setWorkspaceVisible(false)
-    send.succeed(box.discoverTag)
+      try await waitUntil(timeout: .seconds(1), "send should start") { send.started }
+      viewModel.setWorkspaceVisible(false)
+      send.succeed(box.discoverTag)
 
-    try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
-    viewModel.setWorkspaceVisible(false)
-    await session.dispatcher.dispatch(discover(tag: box.discoverTag, publicKey: key))
+      try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
+      viewModel.setWorkspaceVisible(false)
+      await box.injectDiscover(tag: box.discoverTag, publicKey: key)
 
-    try await waitUntil(timeout: .seconds(1), "hidden scan should append") {
-      viewModel.results.contains { $0.publicKey == key }
+      try await waitUntil(timeout: .seconds(2), "hidden scan should append") {
+        viewModel.results.contains { $0.publicKey == key }
+      }
+      #expect(viewModel.isScanning)
     }
-    #expect(viewModel.isScanning)
   }
 
   @Test
   func `filter change, stop, and a replacement scan ignore the old response`() async throws {
-    let session = MeshCoreSession(transport: MockTransport())
-    let (viewModel, box) = makeViewModel(session: session)
-    viewModel.scanDurationForTesting = 30
-    let key = Data(repeating: 0x11, count: 32)
-    viewModel.scan()
-    try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
+    try await withConnectedModel { viewModel, box in
+      viewModel.scanDurationForTesting = 30
+      let key = Data(repeating: 0x11, count: 32)
+      viewModel.scan()
+      try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
 
-    viewModel.filter = .sensors
-    viewModel.stopScan()
-    await session.dispatcher.dispatch(discover(tag: box.discoverTag, publicKey: key))
-    try await Task.sleep(for: .milliseconds(40))
-    #expect(viewModel.results.isEmpty)
+      viewModel.filter = .sensors
+      viewModel.stopScan()
+      await box.injectDiscover(tag: box.discoverTag, publicKey: key)
+      try await Task.sleep(for: .milliseconds(40))
+      #expect(viewModel.results.isEmpty)
 
-    box.discoverTag = 9
-    viewModel.filter = .repeaters
-    viewModel.scan()
-    try await waitUntil(timeout: .seconds(1), "replacement should listen") { viewModel.isListeningForTesting }
-    await session.dispatcher.dispatch(discover(tag: 4, publicKey: key))
-    try await Task.sleep(for: .milliseconds(40))
-    #expect(viewModel.results.isEmpty)
-    await session.dispatcher.dispatch(discover(tag: 9, publicKey: key))
-    try await waitUntil(timeout: .seconds(1), "replacement tag should append") {
-      viewModel.results.contains { $0.publicKey == key }
+      box.discoverTag = 9
+      viewModel.filter = .repeaters
+      viewModel.scan()
+      try await waitUntil(timeout: .seconds(1), "replacement should listen") { viewModel.isListeningForTesting }
+      await box.injectDiscover(tag: 4, publicKey: key)
+      try await Task.sleep(for: .milliseconds(40))
+      #expect(viewModel.results.isEmpty)
+      await box.injectDiscover(tag: 9, publicKey: key)
+      try await waitUntil(timeout: .seconds(2), "replacement tag should append") {
+        viewModel.results.contains { $0.publicKey == key }
+      }
     }
   }
 
   @Test
   func `an old timeout does not cancel the replacement scan`() async throws {
-    let session = MeshCoreSession(transport: MockTransport())
-    let (viewModel, _) = makeViewModel(session: session)
-    viewModel.scanDurationForTesting = 0.05
-    viewModel.scan()
-    try await waitUntil(timeout: .seconds(1), "first scan should listen") { viewModel.isListeningForTesting }
+    try await withConnectedModel { viewModel, _ in
+      viewModel.scanDurationForTesting = 0.05
+      viewModel.scan()
+      try await waitUntil(timeout: .seconds(1), "first scan should listen") { viewModel.isListeningForTesting }
 
-    viewModel.scanDurationForTesting = 30
-    viewModel.scan()
-    try await waitUntil(timeout: .seconds(1), "replacement should listen") { viewModel.isListeningForTesting }
-    try await Task.sleep(for: .milliseconds(80))
+      viewModel.scanDurationForTesting = 30
+      viewModel.scan()
+      try await waitUntil(timeout: .seconds(1), "replacement should listen") { viewModel.isListeningForTesting }
+      try await Task.sleep(for: .milliseconds(80))
 
-    #expect(viewModel.isScanning)
+      #expect(viewModel.isScanning)
+    }
   }
 
   @Test
   func `reset clears results and a late add does not publish`() async throws {
-    let (viewModel, _) = makeViewModel()
+    let (viewModel, box) = try makeDisconnectedViewModel()
+    defer { box.closeSync() }
     let gate = AsyncGate<Void>()
     viewModel.addContactForTesting = { _ in _ = try await gate.wait() }
     let key = Data(repeating: 0x22, count: 32)
@@ -266,259 +338,199 @@ struct NodeDiscoveryLifetimeTests {
 
   @Test
   func `a scan snapshot keeps a current add and a second add stays current`() async throws {
-    let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
-    let session = MeshCoreSession(transport: MockTransport())
-    let (viewModel, box) = makeViewModel(session: session)
-    box.store = store
-    let first = AsyncGate<Void>()
-    let second = AsyncGate<Void>()
-    var adds = 0
-    viewModel.addContactForTesting = { _ in
-      adds += 1
-      if adds == 1 {
-        _ = try await first.wait()
-      } else {
-        _ = try await second.wait()
+    try await withConnectedModel { viewModel, _ in
+      let first = AsyncGate<Void>()
+      let second = AsyncGate<Void>()
+      var adds = 0
+      viewModel.addContactForTesting = { _ in
+        adds += 1
+        if adds == 1 {
+          _ = try await first.wait()
+        } else {
+          _ = try await second.wait()
+        }
       }
-    }
-    let keyA = Data(repeating: 0x31, count: 32)
-    let keyB = Data(repeating: 0x32, count: 32)
-    viewModel.addNode(result(publicKey: keyA))
-    try await waitUntil(timeout: .seconds(1), "first add should start") { first.started }
+      let keyA = Data(repeating: 0x31, count: 32)
+      let keyB = Data(repeating: 0x32, count: 32)
+      viewModel.addNode(result(publicKey: keyA))
+      try await waitUntil(timeout: .seconds(1), "first add should start") { first.started }
 
-    viewModel.scanDurationForTesting = 30
-    viewModel.scan()
-    try await waitUntil(timeout: .seconds(1), "scan should pass the snapshot") {
-      viewModel.isListeningForTesting
-    }
-    #expect(viewModel.addedPublicKeys.contains(keyA))
+      viewModel.scanDurationForTesting = 30
+      viewModel.scan()
+      try await waitUntil(timeout: .seconds(1), "scan should pass the snapshot") {
+        viewModel.isListeningForTesting
+      }
+      #expect(viewModel.addedPublicKeys.contains(keyA))
 
-    viewModel.addNode(result(publicKey: keyB))
-    try await waitUntil(timeout: .seconds(1), "second add should start") { second.started }
-    viewModel.scan()
-    try await waitUntil(timeout: .seconds(1), "replacement scan should listen") {
-      viewModel.isListeningForTesting
+      viewModel.addNode(result(publicKey: keyB))
+      try await waitUntil(timeout: .seconds(1), "second add should start") { second.started }
+      viewModel.scan()
+      try await waitUntil(timeout: .seconds(1), "replacement scan should listen") {
+        viewModel.isListeningForTesting
+      }
+      second.succeed(())
+      try await waitUntil(timeout: .seconds(1), "second add should publish") {
+        viewModel.addedPublicKeys.contains(keyB)
+      }
+      #expect(viewModel.addedPublicKeys.contains(keyA))
     }
-    second.succeed(())
-    try await waitUntil(timeout: .seconds(1), "second add should publish") {
-      viewModel.addedPublicKeys.contains(keyB)
-    }
-    #expect(viewModel.addedPublicKeys.contains(keyA))
   }
 
   @Test
   func `a passed deadline finishes on foreground return and a future one does not`() async throws {
-    let session = MeshCoreSession(transport: MockTransport())
-    let (viewModel, box) = makeViewModel(session: session)
-    viewModel.scanDurationForTesting = 30
-    let key = Data(repeating: 0x44, count: 32)
-    viewModel.scan()
-    try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
-    await session.dispatcher.dispatch(discover(tag: box.discoverTag, publicKey: key))
-    try await waitUntil(timeout: .seconds(1), "response should stay") {
-      viewModel.results.contains { $0.publicKey == key }
+    try await withConnectedModel { viewModel, box in
+      viewModel.scanDurationForTesting = 30
+      let key = Data(repeating: 0x44, count: 32)
+      viewModel.scan()
+      try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
+      await box.injectDiscover(tag: box.discoverTag, publicKey: key)
+      try await waitUntil(timeout: .seconds(2), "response should stay") {
+        viewModel.results.contains { $0.publicKey == key }
+      }
+
+      viewModel.expireScanIfDeadlinePassed()
+      #expect(viewModel.isScanning)
+
+      viewModel.setScanDeadlineForTesting(Date().addingTimeInterval(-1))
+      viewModel.expireScanIfDeadlinePassed()
+      #expect(viewModel.isScanning == false)
+      #expect(viewModel.results.contains { $0.publicKey == key })
     }
-
-    viewModel.expireScanIfDeadlinePassed()
-    #expect(viewModel.isScanning)
-
-    viewModel.setScanDeadlineForTesting(Date().addingTimeInterval(-1))
-    viewModel.expireScanIfDeadlinePassed()
-    #expect(viewModel.isScanning == false)
-    #expect(viewModel.results.contains { $0.publicKey == key })
   }
 
   @Test
   func `stream end does not finish the scan`() async throws {
-    let session = MeshCoreSession(transport: MockTransport())
-    let (viewModel, _) = makeViewModel(session: session)
-    viewModel.scanDurationForTesting = 30
-    viewModel.scan()
-    try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
+    try await withConnectedModel { viewModel, box in
+      viewModel.scanDurationForTesting = 30
+      viewModel.scan()
+      try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
 
-    await session.stop()
-    try await waitUntil(timeout: .seconds(1), "stream end should wait") {
-      viewModel.isWaitingForSessionForTesting
+      await box.disconnect()
+      try await waitUntil(timeout: .seconds(2), "stream end should wait") {
+        viewModel.isWaitingForSessionForTesting
+      }
+      #expect(viewModel.isScanning)
+      #expect(viewModel.errorMessage == nil)
     }
-    #expect(viewModel.isScanning)
-    #expect(viewModel.errorMessage == nil)
   }
 
   @Test
   func `same-device ready reattaches and a loss reset does not`() async throws {
-    let first = MeshCoreSession(transport: MockTransport())
-    let (viewModel, box) = makeViewModel(session: first)
-    viewModel.scanDurationForTesting = 30
-    let key = Data(repeating: 0x55, count: 32)
-    viewModel.scan()
-    try await waitUntil(timeout: .seconds(1), "first listen should start") { viewModel.isListeningForTesting }
+    try await withConnectedModel { viewModel, box in
+      viewModel.scanDurationForTesting = 30
+      let key = Data(repeating: 0x55, count: 32)
+      viewModel.scan()
+      try await waitUntil(timeout: .seconds(1), "first listen should start") { viewModel.isListeningForTesting }
 
-    let replacement = MeshCoreSession(transport: MockTransport())
-    box.session = replacement
-    await first.stop()
-    viewModel.reattachIfWaiting()
-    try await waitUntil(timeout: .seconds(1), "replacement session should be listening") {
-      viewModel.isListeningForTesting
-    }
-    await replacement.dispatcher.dispatch(discover(tag: box.discoverTag, publicKey: key))
-    try await waitUntil(timeout: .seconds(1), "reattached scan should append") {
-      viewModel.results.contains { $0.publicKey == key }
-    }
+      await box.disconnect()
+      try await waitUntil(timeout: .seconds(2), "scan should wait for reconnect") {
+        viewModel.isWaitingForSessionForTesting
+      }
+      try await box.reconnect()
+      viewModel.reattachIfWaiting()
+      try await waitUntil(timeout: .seconds(2), "replacement session should be listening") {
+        viewModel.isListeningForTesting
+      }
+      await box.injectDiscover(tag: box.discoverTag, publicKey: key)
+      try await waitUntil(timeout: .seconds(2), "reattached scan should append") {
+        viewModel.results.contains { $0.publicKey == key }
+      }
 
-    viewModel.reset()
-    let afterLoss = MeshCoreSession(transport: MockTransport())
-    box.session = afterLoss
-    viewModel.reattachIfWaiting()
-    await afterLoss.dispatcher.dispatch(discover(tag: box.discoverTag, publicKey: key))
-    try await Task.sleep(for: .milliseconds(40))
-    #expect(viewModel.results.isEmpty)
-    #expect(viewModel.isScanning == false)
-    #expect(viewModel.errorMessage == nil)
+      viewModel.reset()
+      await box.disconnect()
+      try await box.reconnect()
+      viewModel.reattachIfWaiting()
+      await box.injectDiscover(tag: box.discoverTag, publicKey: key)
+      try await Task.sleep(for: .milliseconds(40))
+      #expect(viewModel.results.isEmpty)
+      #expect(viewModel.isScanning == false)
+      #expect(viewModel.errorMessage == nil)
+    }
   }
 
   @Test
   func `a non-discover burst does not resume the scan and a discover response is appended`() async throws {
-    let first = MeshCoreSession(transport: MockTransport())
-    let (viewModel, box) = makeViewModel(session: first)
-    viewModel.scanDurationForTesting = 30
-    viewModel.scan()
-    try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
+    try await withConnectedModel { viewModel, box in
+      viewModel.scanDurationForTesting = 30
+      viewModel.scan()
+      try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
 
-    let replacement = MeshCoreSession(transport: MockTransport())
-    box.session = replacement
-    await first.stop()
-    viewModel.reattachIfWaiting()
-    try await waitUntil(timeout: .seconds(1), "filtered listen should start") {
-      viewModel.isListeningForTesting
-    }
-    let before = viewModel.listenLoopIterationsForTesting
-    let key = Data(repeating: 0x66, count: 32)
+      await box.disconnect()
+      try await waitUntil(timeout: .seconds(2), "scan should wait for reconnect") {
+        viewModel.isWaitingForSessionForTesting
+      }
+      try await box.reconnect()
+      viewModel.reattachIfWaiting()
+      try await waitUntil(timeout: .seconds(2), "filtered listen should start") {
+        viewModel.isListeningForTesting
+      }
+      let before = viewModel.listenLoopIterationsForTesting
+      let key = Data(repeating: 0x66, count: 32)
 
-    for _ in 0..<120 {
-      await replacement.dispatcher.dispatch(.noMoreMessages)
+      for _ in 0..<120 {
+        await box.transport.inject(Data([ResponseCode.noMoreMessages.rawValue]))
+      }
+      await box.injectDiscover(tag: box.discoverTag, publicKey: key)
+      try await waitUntil(timeout: .seconds(2), "discover response should append") {
+        viewModel.results.contains { $0.publicKey == key }
+      }
+      #expect(viewModel.listenLoopIterationsForTesting == before + 1)
     }
-    await replacement.dispatcher.dispatch(discover(tag: box.discoverTag, publicKey: key))
-    try await waitUntil(timeout: .seconds(1), "discover response should append") {
-      viewModel.results.contains { $0.publicKey == key }
-    }
-    #expect(viewModel.listenLoopIterationsForTesting == before + 1)
   }
 
   @Test
-  func `reconcileGhostIdentity during add stores the contact on the new radioID`() async throws {
-    let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
-    let currentRadio = UUID()
-    let ghostRadio = UUID()
-    let currentID = UUID()
-    let ghostKey = Data(repeating: 0x22, count: 32)
-    try await store.saveDevice(makeDevice(id: currentID, radioID: currentRadio, publicKey: Data(repeating: 0x11, count: 32), isActive: true))
-    try await store.saveDevice(makeDevice(id: UUID(), radioID: ghostRadio, publicKey: ghostKey, isActive: false))
+  func `addNode persists to the active radio partition and refuses a stale radioID`() async throws {
+    try await withConnectedModel { viewModel, box in
+      let activeRadio = try #require(box.radioID)
+      let store = try #require(box.store)
+      let contactKey = Data(repeating: 0xAB, count: 32)
 
-    let transport = MockTransport()
-    let session = MeshCoreSession(transport: transport)
-    try await startSession(session, transport: transport)
-    let contactService = ContactService(
-      session: session,
-      dataStore: store,
-      syncCoordinator: nil,
-      cleanupCoordinator: nil
-    )
-    let box = Box(session: session)
-    box.store = store
-    box.radioID = currentRadio
-    box.contactService = contactService
-    let viewModel = NodeDiscoveryViewModel()
-    viewModel.configure(dependencies: NodeDiscoveryViewModel.Dependencies(
-      session: { box.session },
-      dataStore: { box.store },
-      radioID: { box.radioID },
-      contactService: { box.contactService },
-      maxContacts: { nil }
-    ))
+      viewModel.addNode(result(publicKey: contactKey))
+      try await waitUntil(timeout: .seconds(2), "add should publish") {
+        viewModel.addedPublicKeys.contains(contactKey)
+      }
+      let stored = try await store.fetchContacts(radioID: activeRadio)
+      #expect(stored.contains { $0.publicKey == contactKey })
 
-    let contactKey = Data(repeating: 0xAB, count: 32)
-    let sentBefore = await transport.sentData.count
-    viewModel.addNode(result(publicKey: contactKey))
-    try await waitUntil(timeout: .seconds(1), "add should reach the radio") {
-      await transport.sentData.count > sentBefore
+      let otherRadio = UUID()
+      let otherKey = Data(repeating: 0xCD, count: 32)
+      box.radioIDOverride = otherRadio
+      let capturedContactService = try #require(box.contactService)
+      let frame = ContactFrame(
+        publicKey: otherKey,
+        type: .repeater,
+        flags: 0,
+        outPathLength: ProtocolLimits.floodPathSentinel,
+        outPath: Data(),
+        name: "Stale",
+        lastAdvertTimestamp: 0,
+        latitude: 0,
+        longitude: 0,
+        lastModified: 0
+      )
+      do {
+        try await capturedContactService.addOrUpdateContact(radioID: activeRadio, contact: frame) {
+          box.radioID
+        }
+        Issue.record("expected ContactServiceError.notConnected")
+      } catch ContactServiceError.notConnected {}
+      #expect(try await !store.fetchContacts(radioID: activeRadio).contains { $0.publicKey == otherKey })
+      #expect(try await store.fetchContacts(radioID: otherRadio).isEmpty)
+
+      let vmOtherKey = Data(repeating: 0xCE, count: 32)
+      await box.transport.holdReplies(for: .updateContact)
+      box.radioIDOverride = nil
+      viewModel.addNode(result(publicKey: vmOtherKey))
+      try await waitUntil(timeout: .seconds(2), "addNode should submit updateContact before partition switch") {
+        await box.transport.heldReplyCount(for: .updateContact) == 1
+      }
+      box.radioIDOverride = otherRadio
+      await box.transport.releaseReplies(for: .updateContact)
+      try await waitUntil(timeout: .seconds(2), "addNode across partition switch should settle") {
+        viewModel.addingPublicKey != vmOtherKey
+      }
+      #expect(try await !store.fetchContacts(radioID: otherRadio).contains { $0.publicKey == vmOtherKey })
     }
-
-    let reconciled = try await store.reconcileGhostIdentity(currentDeviceID: currentID, newPublicKey: ghostKey)
-    #expect(reconciled == ghostRadio)
-    box.radioID = ghostRadio
-    await transport.simulateOK()
-
-    try await waitUntil(timeout: .seconds(1), "add should publish") {
-      viewModel.addedPublicKeys.contains(contactKey)
-    }
-    let previous = try await store.fetchContacts(radioID: currentRadio)
-    let current = try await store.fetchContacts(radioID: ghostRadio)
-    #expect(previous.isEmpty)
-    #expect(current.contains { $0.publicKey == contactKey })
-    await session.stop()
-  }
-
-  private func makeDevice(id: UUID, radioID: UUID, publicKey: Data, isActive: Bool) -> DeviceDTO {
-    DeviceDTO(
-      id: id,
-      radioID: radioID,
-      publicKey: publicKey,
-      nodeName: "Radio",
-      firmwareVersion: 1,
-      firmwareVersionString: "1.12.0",
-      manufacturerName: "Test",
-      buildDate: "2025-01-01",
-      maxContacts: 100,
-      maxChannels: 8,
-      frequency: 915_000,
-      bandwidth: 250_000,
-      spreadingFactor: 10,
-      codingRate: 5,
-      txPower: 20,
-      maxTxPower: 20,
-      latitude: 0,
-      longitude: 0,
-      blePin: 0,
-      manualAddContacts: false,
-      multiAcks: 2,
-      telemetryModeBase: 2,
-      telemetryModeLoc: 0,
-      telemetryModeEnv: 0,
-      advertLocationPolicy: 0,
-      lastConnected: Date(),
-      lastContactSync: 0,
-      isActive: isActive,
-      ocvPreset: nil,
-      customOCVArrayString: nil
-    )
-  }
-
-  private func startSession(_ session: MeshCoreSession, transport: MockTransport) async throws {
-    let startTask = Task { try await session.start() }
-    try await waitUntil(timeout: .seconds(1), "app start should send") {
-      await transport.sentData.count == 1
-    }
-    await transport.simulateReceive(makeSelfInfoPacket())
-    try await startTask.value
-  }
-
-  private func makeSelfInfoPacket() -> Data {
-    var payload = Data([ResponseCode.selfInfo.rawValue])
-    payload.append(1)
-    payload.append(UInt8(bitPattern: 22))
-    payload.append(UInt8(bitPattern: 22))
-    payload.append(Data(repeating: 0x01, count: 32))
-    payload.append(contentsOf: withUnsafeBytes(of: Int32(0).littleEndian) { Array($0) })
-    payload.append(contentsOf: withUnsafeBytes(of: Int32(0).littleEndian) { Array($0) })
-    payload.append(0)
-    payload.append(0)
-    payload.append(0)
-    payload.append(0)
-    payload.append(contentsOf: withUnsafeBytes(of: UInt32(869_525).littleEndian) { Array($0) })
-    payload.append(contentsOf: withUnsafeBytes(of: UInt32(250_000).littleEndian) { Array($0) })
-    payload.append(11)
-    payload.append(5)
-    return payload
   }
 }
 
@@ -539,15 +551,94 @@ private final class Pause {
 }
 
 @MainActor
-private final class Box {
-  var session: MeshCoreSession?
-  var store: PersistenceStore?
+private final class DisconnectedBox {
+  let container: TestRustContainer
+  let store: PersistenceStore
+  var services: ServiceContainer?
   var radioID: UUID?
   var contactService: ContactService?
   var discoverTag: UInt32 = 4
 
-  init(session: MeshCoreSession?) {
-    self.session = session
+  init() throws {
+    container = try TestRustContainer()
+    store = PersistenceStore(modelContainer: container)
     radioID = UUID()
+  }
+
+  func closeSync() {
+    container.shutdown()
+  }
+}
+
+@MainActor
+private final class ConnectedBox {
+  let container: TestRustContainer
+  let manager: ConnectionManager
+  let transport: ConnectionTestRadioTransport
+  let deviceID = UUID()
+  let defaults: UserDefaults
+  let suiteName: String
+  var discoverTag: UInt32 = 4
+  var radioIDOverride: UUID?
+
+  var services: ServiceContainer? { manager.services }
+  var store: PersistenceStore? { manager.persistenceStore }
+  var radioID: UUID? { radioIDOverride ?? manager.connectedDevice?.radioID }
+  var contactService: ContactService? { manager.services?.contactService }
+
+  init() async throws {
+    suiteName = "test.nodediscovery.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defaults.removePersistentDomain(forName: suiteName)
+    self.defaults = defaults
+    container = try TestRustContainer()
+    transport = ConnectionTestRadioTransport()
+    let pairing = MockAccessorySetupKitService()
+    pairing.isSessionActive = false
+    manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: transport,
+      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+    )
+    do {
+      _ = try await manager.connect(to: deviceID)
+    } catch {
+      await transport.releaseAllGates()
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+      defaults.removePersistentDomain(forName: suiteName)
+      throw error
+    }
+  }
+
+  func disconnect() async {
+    _ = await manager.disconnect(reason: .userInitiated)
+  }
+
+  func reconnect() async throws {
+    _ = try await manager.connect(to: deviceID)
+  }
+
+  func injectDiscover(tag: UInt32, publicKey: Data) async {
+    var frame = Data([
+      ResponseCode.controlData.rawValue,
+      24,
+      UInt8(bitPattern: Int8(-70)),
+      0,
+      0x90 | ContactType.repeater.rawValue,
+      16,
+    ])
+    frame.append(contentsOf: withUnsafeBytes(of: tag.littleEndian) { Array($0) })
+    frame.append(publicKey)
+    await transport.inject(frame)
+  }
+
+  func close() async {
+    await transport.releaseAllGates()
+    _ = await manager.disconnect(reason: .userInitiated)
+    container.shutdown()
+    defaults.removePersistentDomain(forName: suiteName)
   }
 }

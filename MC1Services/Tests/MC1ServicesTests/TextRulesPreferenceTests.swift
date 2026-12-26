@@ -176,8 +176,7 @@ struct TextRulesPreferenceTests {
 
   @MainActor
   private func makeManager(url: URL) throws -> ConnectionManager {
-    try ConnectionManager(
-      modelContainer: PersistenceStore.createContainer(inMemory: true),
+    ConnectionManager(
       stateMachine: MockBLEStateMachine(),
       transport: MockMeshTransport(),
       textRulesURL: url

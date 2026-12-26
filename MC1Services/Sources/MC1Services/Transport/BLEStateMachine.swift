@@ -2,7 +2,6 @@
 @preconcurrency import CoreBluetooth
 import Dispatch
 import Foundation
-import MeshCore
 
 /// Manages BLE connections using an explicit state machine.
 ///
@@ -764,7 +763,7 @@ actor BLEStateMachine: BLEStateMachineProtocol {
 
     let initialMaxLength = peripheral.maximumWriteValueLength(for: .withoutResponse)
     guard data.count <= initialMaxLength else {
-      throw MeshCoreError.dataTooLarge(maxSize: initialMaxLength, actualSize: data.count)
+      throw BLEError.dataTooLarge(maxSize: initialMaxLength, actualSize: data.count)
     }
 
     while true {
@@ -791,7 +790,7 @@ actor BLEStateMachine: BLEStateMachineProtocol {
         }
         let maxLength = readyPeripheral.maximumWriteValueLength(for: .withoutResponse)
         guard data.count <= maxLength else {
-          throw MeshCoreError.dataTooLarge(maxSize: maxLength, actualSize: data.count)
+          throw BLEError.dataTooLarge(maxSize: maxLength, actualSize: data.count)
         }
         guard readyPeripheral.canSendWriteWithoutResponse else { continue }
         if let sessionBinding {

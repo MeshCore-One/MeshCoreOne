@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
 import Testing
 
 // MARK: - Test Helpers
@@ -28,7 +27,7 @@ private func createTestRun(date: Date, roundTripMs: Int = 100, success: Bool = t
 }
 
 private func createTestContact() -> ContactDTO {
-  let contact = Contact(
+  ContactDTO(
     id: UUID(),
     radioID: UUID(),
     publicKey: Data([0xAB] + Array(repeating: UInt8(0x00), count: 31)),
@@ -41,9 +40,14 @@ private func createTestContact() -> ContactDTO {
     latitude: 0,
     longitude: 0,
     lastModified: 0,
-    lastHeardTimestamp: 0
+    lastHeardTimestamp: 0,
+    nickname: nil,
+    isBlocked: false,
+    isMuted: false,
+    isFavorite: false,
+    lastMessageDate: nil,
+    unreadCount: 0
   )
-  return ContactDTO(from: contact)
 }
 
 // MARK: - TraceHop Location Tests
@@ -925,7 +929,7 @@ struct PathCaptureTests {
     #expect(viewModel.result?.tracedPathBytes == originalPath)
 
     // Now modify the outbound path (simulate user adding another hop)
-    let contact = Contact(
+    let contact = ContactDTO(
       id: UUID(),
       radioID: UUID(),
       publicKey: Data([0xBB] + Array(repeating: UInt8(0x00), count: 31)),
@@ -938,9 +942,15 @@ struct PathCaptureTests {
       latitude: 0,
       longitude: 0,
       lastModified: 0,
-      lastHeardTimestamp: 0
+      lastHeardTimestamp: 0,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
     )
-    viewModel.addNode(ContactDTO(from: contact))
+    viewModel.addNode(contact)
 
     // fullPathBytes is now different from result.tracedPathBytes
     // canSavePath should be false
@@ -952,7 +962,7 @@ struct PathCaptureTests {
     let viewModel = TracePathViewModel()
 
     // Add a repeater first so fullPathBytes is populated
-    let contact = Contact(
+    let contact = ContactDTO(
       id: UUID(),
       radioID: UUID(),
       publicKey: Data([0xAA] + Array(repeating: UInt8(0x00), count: 31)),
@@ -965,9 +975,15 @@ struct PathCaptureTests {
       latitude: 0,
       longitude: 0,
       lastModified: 0,
-      lastHeardTimestamp: 0
+      lastHeardTimestamp: 0,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
     )
-    viewModel.addNode(ContactDTO(from: contact))
+    viewModel.addNode(contact)
 
     // Get the current full path bytes
     let currentPath = viewModel.fullPathBytes
@@ -1356,7 +1372,7 @@ struct RepeatersWithoutLocationTests {
 @MainActor
 struct CodeInputParsingTests {
   private func createContact(prefix: UInt8, name: String) -> ContactDTO {
-    let contact = Contact(
+    ContactDTO(
       id: UUID(),
       radioID: UUID(),
       publicKey: Data([prefix] + Array(repeating: UInt8(0x00), count: 31)),
@@ -1369,9 +1385,14 @@ struct CodeInputParsingTests {
       latitude: 0,
       longitude: 0,
       lastModified: 0,
-      lastHeardTimestamp: 0
+      lastHeardTimestamp: 0,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
     )
-    return ContactDTO(from: contact)
   }
 
   @Test
@@ -1786,7 +1807,7 @@ struct OutboundPathNameResolutionTests {
 @MainActor
 struct RoomSupportTests {
   private func createContact(prefix: UInt8, name: String, type: ContactType = .repeater) -> ContactDTO {
-    let contact = Contact(
+    ContactDTO(
       id: UUID(),
       radioID: UUID(),
       publicKey: Data([prefix] + Array(repeating: UInt8(0x00), count: 31)),
@@ -1799,9 +1820,14 @@ struct RoomSupportTests {
       latitude: 0,
       longitude: 0,
       lastModified: 0,
-      lastHeardTimestamp: 0
+      lastHeardTimestamp: 0,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
     )
-    return ContactDTO(from: contact)
   }
 
   @Test
@@ -2051,7 +2077,7 @@ struct AdoptHashSizeFromPasteTests {
     let viewModel = TracePathViewModel()
     viewModel.configure(dependencies: TracePathViewModel.Dependencies(
       dataStore: { nil },
-      session: { nil },
+      services: { nil },
       advertisementService: { nil },
       connectedDevice: { device },
       bestAvailableLocation: { nil }
@@ -2162,5 +2188,36 @@ struct TraceHashSizeCapabilityGateTests {
   @Test
   func `older firmware does not support the override`() {
     #expect(makeDevice(firmwareVersion: 7, firmwareVersionString: "v1.9.0").supportsTraceHashSizeOverride == false)
+  }
+
+  @MainActor
+  @Test(arguments: [
+    (UInt32(0), 5.0),
+    (UInt32(500), 1.0),
+    (UInt32(2000), 2.4),
+    (UInt32(10000), 12.0),
+    (UInt32(60000), 30.0)
+  ])
+  func `PingHelper scales firmware suggestedTimeoutMs to match Android`(
+    suggestedTimeoutMs: UInt32,
+    expectedSeconds: Double
+  ) {
+    #expect(abs(PingHelper.responseTimeoutSeconds(suggestedTimeoutMs: suggestedTimeoutMs) - expectedSeconds) < 0.0001)
+  }
+
+  @MainActor
+  @Test(arguments: [
+    (UInt32(0), 30.0),
+    (UInt32(500), 8.6),
+    (UInt32(5000), 14.0),
+    (UInt32(30000), 44.0),
+    (UInt32(60000), 60.0)
+  ])
+  func `TracePathViewModel scales firmware suggestedTimeoutMs to match Android`(
+    suggestedTimeoutMs: UInt32,
+    expectedSeconds: Double
+  ) {
+    let viewModel = TracePathViewModel()
+    #expect(abs(viewModel.responseTimeoutSeconds(suggestedTimeoutMs: suggestedTimeoutMs) - expectedSeconds) < 0.0001)
   }
 }

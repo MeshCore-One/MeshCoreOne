@@ -51,10 +51,10 @@ struct MainTabView: View {
     .onChange(of: appState.connectedDevice) { _, newDevice in
       // Status-menu disconnect does not fire onConnectionLost; radio-to-radio
       // switches use clearPerRadioSelection instead.
-      clearDeviceSettingsIfImportEnded(device: newDevice)
-    }
-    .onChange(of: appState.connectionManager.identityRebuildUnpublished) { _, _ in
-      clearDeviceSettingsIfImportEnded(device: appState.connectedDevice)
+      guard newDevice == nil else { return }
+      appState.navigation.clearPerDeviceSelection(
+        preservingConnection: appState.connectionLinkSwitch?.target != nil
+      )
     }
     .sheet(isPresented: $showingDeviceSelection, onDismiss: {
       appState.handleDeviceSelectionSheetDismissed()
@@ -63,13 +63,5 @@ struct MainTabView: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
-  }
-
-  /// `identityRebuildUnpublished` is not a disconnect, so a nil device keeps the open route.
-  private func clearDeviceSettingsIfImportEnded(device: DeviceDTO?) {
-    guard device == nil, !appState.connectionManager.identityRebuildUnpublished else { return }
-    appState.navigation.clearPerDeviceSelection(
-      preservingConnection: appState.connectionLinkSwitch?.target != nil
-    )
   }
 }

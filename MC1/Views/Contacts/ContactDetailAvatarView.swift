@@ -37,7 +37,7 @@ struct ContactDetailAvatarView: View {
       ) {
         Button(L10n.Contacts.Contacts.Detail.Avatar.choosePhoto, action: onChoosePhoto)
         Button(L10n.Contacts.Contacts.Detail.Avatar.chooseFile, action: onChooseFile)
-        if contact.avatarImageData != nil {
+        if contact.hasAvatar || contact.avatarImageData != nil {
           Button(L10n.Contacts.Contacts.Detail.Avatar.removePhoto, role: .destructive, action: onRemovePhoto)
         }
         Button(L10n.Contacts.Contacts.Common.cancel, role: .cancel) {}

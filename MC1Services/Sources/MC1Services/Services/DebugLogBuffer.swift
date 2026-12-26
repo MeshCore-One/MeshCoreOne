@@ -104,7 +104,7 @@ public actor DebugLogBuffer {
     sharedState.withLock { $0.pending = [] }
   }
 
-  private let dataStore: any DebugLogPersisting
+  private let dataStore: (any DebugLogPersisting)?
   private var buffer: [DebugLogEntryDTO] = []
   private var flushTask: Task<Void, Never>?
   private var isFlushScheduled = false
@@ -130,7 +130,7 @@ public actor DebugLogBuffer {
   private static let logCategory = "DebugLogBuffer"
   private static let logger = Logger(subsystem: logSubsystem, category: logCategory)
 
-  public init(dataStore: any DebugLogPersisting) {
+  public init(dataStore: (any DebugLogPersisting)?) {
     self.dataStore = dataStore
   }
 
@@ -237,7 +237,7 @@ public actor DebugLogBuffer {
 
   private func persistBatch(_ entries: [DebugLogEntryDTO]) async {
     defer { endPersist() }
-    guard Self.isCollectionEnabled else { return }
+    guard Self.isCollectionEnabled, let dataStore else { return }
 
     do {
       try await dataStore.saveDebugLogEntries(entries)
@@ -264,7 +264,7 @@ public actor DebugLogBuffer {
   }
 
   private func pruneIfDue() async {
-    guard Date().timeIntervalSince(lastPrune) >= DebugLogRetention.pruneInterval else { return }
+    guard let dataStore, Date().timeIntervalSince(lastPrune) >= DebugLogRetention.pruneInterval else { return }
     do {
       try await dataStore.pruneDebugLogEntries(
         olderThan: Date().addingTimeInterval(-DebugLogRetention.window),
@@ -279,7 +279,7 @@ public actor DebugLogBuffer {
   /// Reports drops since the last successful save, and leaves the count on failure so the loss carries forward.
   /// Snapshots the count before the save. The actor is reentrant across that await, so only the reported amount is subtracted.
   private func persistDropSummaryIfNeeded() async {
-    guard droppedEntryCount > 0, !isPersistingDropSummary else { return }
+    guard let dataStore, droppedEntryCount > 0, !isPersistingDropSummary else { return }
     isPersistingDropSummary = true
     defer { isPersistingDropSummary = false }
 

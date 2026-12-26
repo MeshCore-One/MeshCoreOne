@@ -16,16 +16,19 @@ struct OutgoingRepeatDetailsTests {
     let preferences = IsolatedUserDefaults()
     let container = try PersistenceStore.createContainer(inMemory: true)
     let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: preferences.defaults)
-    let device = Device(publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize), nodeName: Self.localRadioName)
-    appState.connectionManager.setTestState(connectedDevice: .some(DeviceDTO(from: device)))
-    let message = MessageDTO(from: Message(
+    let device = DeviceDTO.testFixture(
+      publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize),
+      nodeName: Self.localRadioName
+    )
+    appState.connectionManager.setTestState(connectedDevice: .some(device))
+    let message = MessageDTO.testFixture(
       radioID: device.radioID,
       channelIndex: 0,
       text: "Net check",
-      directionRawValue: MessageDirection.outgoing.rawValue,
-      statusRawValue: MessageStatus.sent.rawValue,
+      direction: .outgoing,
+      status: .sent,
       heardRepeats: 3
-    ))
+    )
     let start = Date(timeIntervalSince1970: 1_700_000_000)
     let repeats = [
       makeRepeat(messageID: message.id, pathNodes: Data([0xA3]), snr: 6.5, rssi: -92, receivedAt: start),
@@ -129,16 +132,19 @@ struct OutgoingRepeatDetailsTests {
     let preferences = IsolatedUserDefaults()
     let container = try PersistenceStore.createContainer(inMemory: true)
     let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: preferences.defaults)
-    let device = Device(publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize), nodeName: Self.localRadioName)
-    appState.connectionManager.setTestState(connectedDevice: .some(DeviceDTO(from: device)))
-    let message = MessageDTO(from: Message(
+    let device = DeviceDTO.testFixture(
+      publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize),
+      nodeName: Self.localRadioName
+    )
+    appState.connectionManager.setTestState(connectedDevice: .some(device))
+    let message = MessageDTO.testFixture(
       radioID: device.radioID,
       channelIndex: 0,
       text: "Net check",
-      directionRawValue: MessageDirection.outgoing.rawValue,
-      statusRawValue: MessageStatus.sent.rawValue,
+      direction: .outgoing,
+      status: .sent,
       heardRepeats: 3
-    ))
+    )
     let start = Date(timeIntervalSince1970: 1_700_000_000)
     let repeats = [
       makeRepeat(messageID: message.id, pathNodes: Data([0xA3]), snr: 6.5, rssi: nil, receivedAt: start),
@@ -174,16 +180,19 @@ struct OutgoingRepeatDetailsTests {
     let preferences = IsolatedUserDefaults()
     let container = try PersistenceStore.createContainer(inMemory: true)
     let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: preferences.defaults)
-    let device = Device(publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize), nodeName: Self.localRadioName)
-    appState.connectionManager.setTestState(connectedDevice: .some(DeviceDTO(from: device)))
-    let message = MessageDTO(from: Message(
+    let device = DeviceDTO.testFixture(
+      publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize),
+      nodeName: Self.localRadioName
+    )
+    appState.connectionManager.setTestState(connectedDevice: .some(device))
+    let message = MessageDTO.testFixture(
       radioID: device.radioID,
       channelIndex: 0,
       text: "Net check",
-      directionRawValue: MessageDirection.outgoing.rawValue,
-      statusRawValue: MessageStatus.sent.rawValue,
+      direction: .outgoing,
+      status: .sent,
       heardRepeats: 3
-    ))
+    )
     let start = Date(timeIntervalSince1970: 1_700_000_000)
     let viewModel = MessagePathViewModel()
     viewModel.contacts = [
@@ -292,16 +301,19 @@ struct OutgoingRepeatDetailsTests {
     let preferences = IsolatedUserDefaults()
     let container = try PersistenceStore.createContainer(inMemory: true)
     let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: preferences.defaults)
-    let device = Device(publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize), nodeName: Self.localRadioName)
-    appState.connectionManager.setTestState(connectedDevice: .some(DeviceDTO(from: device)))
-    let message = MessageDTO(from: Message(
+    let device = DeviceDTO.testFixture(
+      publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize),
+      nodeName: Self.localRadioName
+    )
+    appState.connectionManager.setTestState(connectedDevice: .some(device))
+    let message = MessageDTO.testFixture(
       radioID: device.radioID,
       channelIndex: 0,
       text: "Net check",
-      directionRawValue: MessageDirection.outgoing.rawValue,
-      statusRawValue: MessageStatus.sent.rawValue,
+      direction: .outgoing,
+      status: .sent,
       heardRepeats: 1
-    ))
+    )
     let viewModel = MessagePathViewModel()
     viewModel.isLoading = false
     return (appState, message, viewModel)

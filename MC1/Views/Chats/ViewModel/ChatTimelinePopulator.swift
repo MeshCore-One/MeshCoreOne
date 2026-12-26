@@ -34,11 +34,6 @@ enum ChatTimelinePopulator {
     let hasMoreNewer: Bool
   }
 
-  struct ReactionIndexingContext {
-    let reactionService: ReactionService
-    let scope: ReactionIndexScope
-  }
-
   /// Populates `writer`'s coordinator and bakes render items. Owns the
   /// loading bracket. `strategy` selects live-tail replacement/refresh or
   /// a bounded window centered on a target message.
@@ -124,6 +119,7 @@ enum ChatTimelinePopulator {
         case let .dm(contact):
           isDM = true
           window = try await dataStore.fetchMessageWindow(
+            radioID: contact.radioID,
             contactID: contact.id,
             anchorSortDate: anchorSortDate,
             floorLimit: floorLimit
@@ -252,106 +248,6 @@ enum ChatTimelinePopulator {
     case let .channel(channel):
       let fresh = await (try? dataStore.fetchChannel(radioID: channel.radioID, index: channel.index)) ?? nil
       return fresh?.unreadCount ?? channel.unreadCount
-    }
-  }
-
-  /// Indexes reaction targets and persists pending matches.
-  /// Reloads committed rows so older summaries cannot overwrite the timeline.
-  static func indexMessagesForReactions(
-    _ fetchedMessages: [MessageDTO],
-    scope: ReactionIndexScope,
-    reactionService: ReactionService,
-    dataStore: DataStore,
-    writer: ChatTimelineWriter
-  ) async {
-    switch scope {
-    case let .channel(channel, localNodeName):
-      // The channel's own radioID, never the live connection's: a mid-load
-      // disconnect would otherwise mint a fresh UUID into persisted rows.
-      let radioID = channel.radioID
-      for message in fetchedMessages {
-        guard !Task.isCancelled else { return }
-        guard let target = message.channelReactionTarget(localNodeName: localNodeName) else { continue }
-
-        let pendingMatches = await reactionService.indexMessage(
-          id: message.id,
-          channelIndex: channel.index,
-          target: target
-        )
-
-        for pending in pendingMatches {
-          guard !Task.isCancelled else { return }
-          let reactionDTO = ReactionDTO(
-            messageID: message.id,
-            emoji: pending.parsed.emoji,
-            senderName: pending.senderNodeName,
-            messageHash: pending.parsed.messageHash,
-            rawText: pending.rawText,
-            channelIndex: pending.channelIndex,
-            radioID: radioID
-          )
-          await persistPendingReactionIfNew(
-            reactionDTO,
-            reactionService: reactionService,
-            dataStore: dataStore,
-            writer: writer
-          )
-        }
-      }
-
-    case let .direct(contact):
-      for message in fetchedMessages {
-        guard !Task.isCancelled else { return }
-        let pendingMatches = await reactionService.indexDMMessage(
-          id: message.id,
-          contactID: contact.id,
-          text: message.text,
-          timestamp: message.reactionTimestamp
-        )
-
-        for pending in pendingMatches {
-          guard !Task.isCancelled else { return }
-          let reactionDTO = ReactionDTO(
-            messageID: message.id,
-            emoji: pending.parsed.emoji,
-            senderName: pending.senderName,
-            messageHash: pending.parsed.messageHash,
-            rawText: pending.rawText,
-            contactID: contact.id,
-            radioID: contact.radioID
-          )
-          await persistPendingReactionIfNew(
-            reactionDTO,
-            reactionService: reactionService,
-            dataStore: dataStore,
-            writer: writer,
-            directMessage: pending.directMessage
-          )
-        }
-      }
-    }
-  }
-
-  private static func persistPendingReactionIfNew(
-    _ reaction: ReactionDTO,
-    reactionService: ReactionService,
-    dataStore: DataStore,
-    writer: ChatTimelineWriter,
-    directMessage: (scope: ReceiveScope, contact: ContactDTO)? = nil
-  ) async {
-    let exists = try? await dataStore.reactionExists(
-      messageID: reaction.messageID,
-      senderName: reaction.senderName,
-      emoji: reaction.emoji
-    )
-    guard exists != true else { return }
-
-    if let result = await reactionService.persistReactionAndUpdateSummary(
-      reaction,
-      using: dataStore,
-      directMessage: directMessage
-    ) {
-      writer.enqueueReload(messageID: result.messageID)
     }
   }
 }

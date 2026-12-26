@@ -16,11 +16,16 @@ struct ChatTimelineTests {
     return PersistenceStore(modelContainer: container)
   }
 
-  private func makeContact(radioID: UUID, id: UUID = UUID(), unreadCount: Int = 0) -> ContactDTO {
+  private func makeContact(
+    radioID: UUID,
+    id: UUID = UUID(),
+    publicKey: Data = Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
+    unreadCount: Int = 0
+  ) -> ContactDTO {
     ContactDTO(
       id: id,
       radioID: radioID,
-      publicKey: Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
+      publicKey: publicKey,
       name: "TestContact",
       typeRawValue: ContactType.chat.rawValue,
       flags: 0,
@@ -88,7 +93,7 @@ struct ChatTimelineTests {
   func `open on an unbound timeline reports unavailable`() async {
     let timeline = ChatTimeline(role: .interactive)
     let contact = makeContact(radioID: UUID())
-    let outcome = await timeline.open(.dm(contact), reactions: nil, populateMode: .replace)
+    let outcome = await timeline.open(.dm(contact), populateMode: .replace)
     guard case .unavailable = outcome else {
       Issue.record("expected .unavailable, got \(outcome)")
       return
@@ -112,7 +117,7 @@ struct ChatTimelineTests {
       dataStore: dataStore,
       conversationID: .dm(radioID: radioID, contactID: contact.id)
     )
-    let outcome = await timeline.open(.dm(contact), reactions: nil, populateMode: .replace)
+    let outcome = await timeline.open(.dm(contact), populateMode: .replace)
 
     guard case .loaded = outcome else {
       Issue.record("expected .loaded, got \(outcome)")
@@ -139,7 +144,7 @@ struct ChatTimelineTests {
       dataStore: dataStore,
       conversationID: .dm(radioID: radioID, contactID: contact.id)
     )
-    let outcome = await timeline.open(.dm(contact), reactions: nil, populateMode: .replace)
+    let outcome = await timeline.open(.dm(contact), populateMode: .replace)
 
     guard case .loaded = outcome else {
       Issue.record("expected .loaded, got \(outcome)")
@@ -196,7 +201,7 @@ struct ChatTimelineTests {
       dataStore: dataStore,
       conversationID: .dm(radioID: radioID, contactID: contact.id)
     )
-    _ = await timeline.open(.dm(contact), reactions: nil, populateMode: .replace)
+    _ = await timeline.open(.dm(contact), populateMode: .replace)
 
     let older = try await timeline.loadOlder()
 
@@ -226,7 +231,7 @@ struct ChatTimelineTests {
       dataStore: dataStore,
       conversationID: .dm(radioID: radioID, contactID: contact.id)
     )
-    _ = await timeline.open(.dm(contact), reactions: nil, populateMode: .replace)
+    _ = await timeline.open(.dm(contact), populateMode: .replace)
     _ = try await timeline.loadOlder()
 
     #expect(!timeline.renderState.isLoadingOlder)
@@ -268,7 +273,7 @@ struct ChatTimelineTests {
       dataStore: dataStore,
       conversationID: .dm(radioID: radioID, contactID: contact.id)
     )
-    let outcome = await timeline.open(.dm(contact), reactions: nil, populateMode: .replace)
+    let outcome = await timeline.open(.dm(contact), populateMode: .replace)
     guard case .loaded = outcome else {
       Issue.record("expected .loaded, got \(outcome)")
       return
@@ -345,7 +350,7 @@ struct ChatTimelineTests {
       dataStore: dataStore,
       conversationID: .dm(radioID: radioID, contactID: contact.id)
     )
-    _ = await timeline.open(.dm(contact), reactions: nil, populateMode: .replace)
+    _ = await timeline.open(.dm(contact), populateMode: .replace)
 
     // A row from the older page lands via the live event path first.
     let raced = seeded[2]
@@ -373,7 +378,7 @@ struct ChatTimelineTests {
       dataStore: dataStore,
       conversationID: .dm(radioID: radioID, contactID: contact.id)
     )
-    _ = await timeline.open(.dm(contact), reactions: nil, populateMode: .replace)
+    _ = await timeline.open(.dm(contact), populateMode: .replace)
     #expect(!timeline.renderState.hasMoreMessages)
 
     let older = try await timeline.loadOlder()
@@ -392,7 +397,7 @@ struct ChatTimelineTests {
       dataStore: dataStore,
       conversationID: .dm(radioID: radioID, contactID: contact.id)
     )
-    _ = await timeline.open(.dm(contact), reactions: nil, populateMode: .replace)
+    _ = await timeline.open(.dm(contact), populateMode: .replace)
 
     let message = makeDirectMessage(radioID: radioID, contactID: contact.id, timestamp: 2000, text: "hello")
     #expect(timeline.admit(message).inserted)
@@ -413,7 +418,7 @@ struct ChatTimelineTests {
       dataStore: dataStore,
       conversationID: .dm(radioID: radioID, contactID: contact.id)
     )
-    _ = await timeline.open(.dm(contact), reactions: nil, populateMode: .replace)
+    _ = await timeline.open(.dm(contact), populateMode: .replace)
     #expect(timeline.messages.count == 1)
 
     #expect(timeline.admit(seeded).inserted == false)
@@ -457,30 +462,30 @@ struct ChatTimelineTests {
     }
 
     // First session: everything read; open, position, close.
-    try await dataStore.saveContact(makeContact(radioID: radioID, id: contactID, unreadCount: 0))
-    let firstSession = ChatTimeline(role: .interactive)
     let readContact = makeContact(radioID: radioID, id: contactID, unreadCount: 0)
+    try await dataStore.saveContact(readContact)
+    let firstSession = ChatTimeline(role: .interactive)
     firstSession.stageOpen(.dm(readContact))
     firstSession.bind(coordinator, dataStore: { dataStore }, senderTables: { .empty }, postApply: nil)
-    _ = await firstSession.open(.dm(readContact), reactions: nil, populateMode: .replace)
+    _ = await firstSession.open(.dm(readContact), populateMode: .replace)
     await coordinator.buildItemsTask?.value
     firstSession.releaseWriter()
     #expect(!coordinator.renderState.items.isEmpty)
 
     // One message becomes unread while the chat is closed.
-    try await dataStore.saveContact(makeContact(radioID: radioID, id: contactID, unreadCount: 1))
+    let unreadContact = makeContact(radioID: radioID, id: contactID, publicKey: readContact.publicKey, unreadCount: 1)
+    try await dataStore.saveContact(unreadContact)
 
     // Second session over the same warm coordinator: items are already on
     // screen, but the anchor must wait for this session's divider.
     let secondSession = ChatTimeline(role: .interactive)
-    let unreadContact = makeContact(radioID: radioID, id: contactID, unreadCount: 1)
     secondSession.stageOpen(.dm(unreadContact))
     #expect(secondSession.firstSnapshot == .withhold)
 
     secondSession.bind(coordinator, dataStore: { dataStore }, senderTables: { .empty }, postApply: nil)
     #expect(secondSession.firstSnapshot == .withhold)
 
-    _ = await secondSession.open(.dm(unreadContact), reactions: nil, populateMode: .replace)
+    _ = await secondSession.open(.dm(unreadContact), populateMode: .replace)
     await coordinator.buildItemsTask?.value
     let unreadID = try #require(unread?.id)
     #expect(secondSession.firstSnapshot == .present(target: unreadID))
@@ -508,7 +513,7 @@ struct ChatTimelineTests {
     timeline.stageOpen(.dm(staleContact))
     #expect(timeline.firstSnapshot == .withhold)
 
-    _ = await timeline.open(.dm(staleContact), reactions: nil, populateMode: .replace)
+    _ = await timeline.open(.dm(staleContact), populateMode: .replace)
     #expect(timeline.firstSnapshot == .present(target: nil))
   }
 
@@ -535,7 +540,7 @@ struct ChatTimelineTests {
     timeline.stageOpen(.dm(staleContact))
     #expect(timeline.firstSnapshot == .present(target: nil))
 
-    _ = await timeline.open(.dm(staleContact), reactions: nil, populateMode: .replace)
+    _ = await timeline.open(.dm(staleContact), populateMode: .replace)
     await timeline.coordinator?.buildItemsTask?.value
 
     // A late divider from the store's fresher count would only grow a row
@@ -562,7 +567,7 @@ struct ChatTimelineTests {
       dataStore: dataStore,
       conversationID: .dm(radioID: radioID, contactID: contact.id)
     )
-    _ = await timeline.open(.dm(contact), reactions: nil, populateMode: .replace)
+    _ = await timeline.open(.dm(contact), populateMode: .replace)
 
     timeline.apply(.previewState(messageID: message.id, state: .loading))
     timeline.apply(.resetOrphanedLoading(messageID: message.id))
@@ -592,7 +597,7 @@ struct ChatTimelineTests {
       dataStore: dataStore,
       conversationID: .dm(radioID: radioID, contactID: contact.id)
     )
-    _ = await timeline.open(.dm(contact), reactions: nil, populateMode: .replace)
+    _ = await timeline.open(.dm(contact), populateMode: .replace)
 
     timeline.apply(.previewState(messageID: first.id, state: .loading))
     timeline.apply(.previewState(messageID: twin.id, state: .loading))
@@ -618,7 +623,7 @@ struct ChatTimelineTests {
       dataStore: dataStore,
       conversationID: .dm(radioID: radioID, contactID: contact.id)
     )
-    _ = await timeline.open(.dm(contact), reactions: nil, populateMode: .replace)
+    _ = await timeline.open(.dm(contact), populateMode: .replace)
     timeline.apply(.previewState(messageID: message.id, state: .loading))
     #expect(!timeline.bake.cachedURLs.isEmpty)
     timeline.bake.detectedLanguages[message.id] = .identified(languageCode: "de")
@@ -650,7 +655,7 @@ struct ChatTimelineTests {
       dataStore: dataStore,
       conversationID: .dm(radioID: radioID, contactID: contact.id)
     )
-    _ = await timeline.open(.dm(contact), reactions: nil, populateMode: .replace)
+    _ = await timeline.open(.dm(contact), populateMode: .replace)
 
     let otherID = UUID()
     timeline.bake.detectedLanguages[message.id] = .identified(languageCode: "de")

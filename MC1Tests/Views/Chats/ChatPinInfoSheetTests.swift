@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import SwiftUI
 import Testing
 import UIKit
@@ -148,8 +147,7 @@ struct ChatPinInfoSheetTests {
   }
 
   private func mount(viewModel: ChatViewModel, sheet: () -> some View) throws -> Host {
-    let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
-    let container = try ModelContainer(for: PersistenceStore.schema, configurations: [configuration])
+    let container = try PersistenceStore.createContainer(inMemory: true)
     let appState = AppState(modelContainer: container, isPlaceholder: true)
     let rootView = sheet()
       .environment(\.appState, appState)

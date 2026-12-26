@@ -254,11 +254,20 @@ fn search_enforces_limit_on_short_fts_and_mecp_candidates() {
     let short_hits = store
         .search_direct_messages(rid, cid, "ok", true, 5, &cancel)
         .unwrap();
-    assert_eq!(short_hits.len(), 5);
-    assert!(
+    assert_eq!(short_hits.len(), 10);
+    assert_eq!(
         short_hits
             .iter()
-            .all(|h| h.text.starts_with("MECP/1/ALERT/"))
+            .filter(|h| h.text.starts_with("ok beacon"))
+            .count(),
+        5
+    );
+    assert_eq!(
+        short_hits
+            .iter()
+            .filter(|h| h.text.starts_with("MECP/1/ALERT/"))
+            .count(),
+        5
     );
 
     let short_no_mecp = store
@@ -274,7 +283,73 @@ fn search_enforces_limit_on_short_fts_and_mecp_candidates() {
     let fts_hits = store
         .search_direct_messages(rid, cid, "beacon", true, 7, &cancel)
         .unwrap();
-    assert_eq!(fts_hits.len(), 7);
+    assert_eq!(fts_hits.len(), 14);
+    assert_eq!(
+        fts_hits
+            .iter()
+            .filter(|h| h.text.starts_with("ok beacon"))
+            .count(),
+        7
+    );
+    assert_eq!(
+        fts_hits
+            .iter()
+            .filter(|h| h.text.starts_with("MECP/1/ALERT/"))
+            .count(),
+        7
+    );
+
+    for i in 0u32..5 {
+        store
+            .save_message(&make_msg(
+                seed_uuid(1_000 + i),
+                rid,
+                Some(cid),
+                None,
+                &format!("ancient weather dispatch {i}"),
+                1_699_000_000 + i,
+                seed_date(10 + i64::from(i)),
+                MESSAGE_DIRECTION_INCOMING,
+                MESSAGE_STATUS_DELIVERED,
+            ))
+            .unwrap();
+    }
+    for i in 0u32..250 {
+        store
+            .save_message(&make_msg(
+                seed_uuid(2_000 + i),
+                rid,
+                Some(cid),
+                None,
+                &format!("MECP/1/PING/{i}"),
+                1_700_100_000 + i,
+                seed_date(1_000 + i64::from(i)),
+                MESSAGE_DIRECTION_INCOMING,
+                MESSAGE_STATUS_DELIVERED,
+            ))
+            .unwrap();
+    }
+    let weather_dm = store
+        .search_direct_messages(rid, cid, "weather", true, 200, &cancel)
+        .unwrap();
+    assert_eq!(weather_dm.len(), 205);
+    assert_eq!(
+        weather_dm
+            .iter()
+            .filter(|h| h.text.starts_with("ancient weather dispatch"))
+            .count(),
+        5
+    );
+    let weather_global = store
+        .search_global_messages(rid, "weather", true, true, true, true, 200, &cancel)
+        .unwrap();
+    assert_eq!(
+        weather_global
+            .iter()
+            .filter(|h| h.text.starts_with("ancient weather dispatch"))
+            .count(),
+        5
+    );
 }
 
 #[test]

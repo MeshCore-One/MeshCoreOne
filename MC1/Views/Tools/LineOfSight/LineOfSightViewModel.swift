@@ -325,11 +325,11 @@ final class LineOfSightViewModel {
   // MARK: - Dependencies
 
   private let elevationService: ElevationServiceProtocol
-  private var dataStoreProvider: @MainActor () -> (any PersistenceStoreProtocol)? = { nil }
+  private var dataStoreProvider: @MainActor () -> DataStore? = { nil }
   private var radioIDProvider: @MainActor () -> UUID? = { nil }
   private var radioLocationProvider: @MainActor () -> CLLocationCoordinate2D? = { nil }
 
-  private var dataStore: (any PersistenceStoreProtocol)? {
+  private var dataStore: DataStore? {
     dataStoreProvider()
   }
 
@@ -595,7 +595,7 @@ final class LineOfSightViewModel {
   /// Rebinds live store, radio, and location providers. Device frequency is a one-shot seed
   /// so a later user edit survives service or radio changes.
   func configure(
-    dataStore: @escaping @MainActor () -> (any PersistenceStoreProtocol)?,
+    dataStore: @escaping @MainActor () -> DataStore?,
     radioID: @escaping @MainActor () -> UUID?,
     radioLocation: @escaping @MainActor () -> CLLocationCoordinate2D?,
     deviceFrequencyKHz: UInt32?

@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 extension RegionDiscoveryStateTests {
@@ -46,24 +45,19 @@ extension RegionDiscoveryStateTests {
 
   @MainActor
   final class SessionBox {
-    var session: MeshCoreSession
-
-    init(_ session: MeshCoreSession) {
-      self.session = session
-    }
+    var generation: UInt64 = 1
+    var services: ServiceContainer?
   }
 
   @MainActor
   final class DiscoveryFixture {
     let appState: AppState
     let owner = RegionDiscoveryState()
-    let radioID = UUID()
+    let radioID: UUID
     let sessions: SessionBox
     private let defaults: UserDefaults
     private let suiteName: String
     private var containers: [ServiceContainer] = []
-    private var ownedSessions: [MeshCoreSession] = []
-    private var startups: [Task<Void, Error>] = []
 
     init() async throws {
       suiteName = "region-discovery-\(UUID().uuidString)"
@@ -73,13 +67,21 @@ extension RegionDiscoveryStateTests {
       defaults.removePersistentDomain(forName: suiteName)
       self.defaults = defaults
       let modelContainer = try PersistenceStore.createContainer(inMemory: true)
+      let seedTransport = ConnectionTestRadioTransport(
+        publicKey: Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize),
+        firmwareVersion: 11,
+        nodeName: "Relay"
+      )
+      let (seedBridge, seededRadioID) = try await modelContainer.connectTestRadio(seedTransport)
+      seedBridge.close()
+      radioID = seededRadioID
       let manager = ConnectionManager(
         modelContainer: modelContainer, defaults: defaults, stateMachine: MockBLEStateMachine(), transport: MockMeshTransport()
       )
       appState = AppState(
         modelContainer: modelContainer, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager
       )
-      sessions = SessionBox(MeshCoreSession(transport: MockTransport()))
+      sessions = SessionBox()
       do {
         try await install(device: device())
       } catch {
@@ -89,8 +91,7 @@ extension RegionDiscoveryStateTests {
       let box = sessions
       let state = appState
       owner.configure(
-        session: { box.session },
-        contactService: { nil },
+        services: { box.services },
         connectedDevice: { state.connectedDevice },
         connectionState: { state.connectionState },
         connectionManager: state.connectionManager,
@@ -100,27 +101,49 @@ extension RegionDiscoveryStateTests {
 
     func install(device: DeviceDTO) async throws {
       let store = appState.connectionManager.persistenceStore
-      try await store.saveDevice(device)
-      let services = ServiceContainer(session: sessions.session, dataStore: store, radioID: device.radioID)
-      containers.append(services)
+      if let existingDevice = try await store.fetchDevice(radioID: device.radioID) {
+        let targetRegions = Set(device.knownRegions)
+        for existingRegion in existingDevice.knownRegions where !targetRegions.contains(existingRegion) {
+          try await store.removeDeviceKnownRegion(radioID: device.radioID, region: existingRegion)
+        }
+        let existingRegions = Set(existingDevice.knownRegions)
+        for region in device.knownRegions where !existingRegions.contains(region) {
+          try await store.addDeviceKnownRegion(radioID: device.radioID, region: region)
+        }
+      }
+      let services: ServiceContainer
+      if let existing = sessions.services,
+         existing.radioID == device.radioID,
+         existing.connectionGeneration == sessions.generation {
+        services = existing
+      } else {
+        if let previous = sessions.services {
+          await previous.tearDown()
+        }
+        let host = try #require(store.attachedHost)
+        let created = ServiceContainer.forTesting(
+          host: host,
+          radioID: device.radioID,
+          connectionGeneration: sessions.generation,
+          dataStore: store
+        )
+        sessions.services = created
+        containers.append(created)
+        services = created
+      }
       appState.connectionManager.setTestState(
         connectionState: .ready,
         services: .some(services),
-        session: .some(sessions.session),
         connectedDevice: .some(device),
         currentTransportType: .bluetooth,
-        connectionIntent: .wantsConnection()
+        connectionIntent: .wantsConnection(),
+        connectingDeviceID: .some(device.id)
       )
     }
 
     func replaceSession() async throws {
-      sessions.session = MeshCoreSession(transport: MockTransport())
+      sessions.generation &+= 1
       try await install(device: #require(appState.connectedDevice))
-    }
-
-    func own(session: MeshCoreSession, startup: Task<Void, Error>) {
-      ownedSessions.append(session)
-      startups.append(startup)
     }
 
     func device(
@@ -128,10 +151,16 @@ extension RegionDiscoveryStateTests {
       radioID: UUID? = nil,
       regions: [String] = []
     ) -> DeviceDTO {
-      DeviceDTO(
-        id: UUID(),
-        radioID: radioID ?? self.radioID,
-        publicKey: Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize),
+      let resolvedRadioID = radioID ?? self.radioID
+      let publicKey: Data = if resolvedRadioID == self.radioID {
+        Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize)
+      } else {
+        resolvedRadioID.ffiBytes + resolvedRadioID.ffiBytes
+      }
+      return DeviceDTO(
+        id: resolvedRadioID,
+        radioID: resolvedRadioID,
+        publicKey: publicKey,
         nodeName: name,
         firmwareVersion: 11,
         firmwareVersionString: "1.15.0",
@@ -171,17 +200,9 @@ extension RegionDiscoveryStateTests {
 
     func tearDown() async {
       owner.setWorkflowActive(false)
-      startups.forEach { $0.cancel() }
-      for session in ownedSessions {
-        await session.stop()
-      }
-      for startup in startups {
-        _ = await startup.result
-      }
       await appState.disconnect(reason: .userInitiated)
       for container in containers {
         await container.tearDown()
-        await container.session.stop()
       }
       appState.shutdown()
       defaults.removePersistentDomain(forName: suiteName)

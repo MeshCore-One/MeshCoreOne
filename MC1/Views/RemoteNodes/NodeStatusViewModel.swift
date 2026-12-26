@@ -209,15 +209,12 @@ final class NodeStatusViewModel {
 
   // MARK: - Status Response Handling
 
-  /// Handle a status response, saving a snapshot with role-specific fields.
-  /// `rxAirtimeSeconds` and `receiveErrors` are present in all wire frames
-  /// but rooms pass `nil` to skip persistence of repeater-specific metrics.
   func handleStatusResponse(
     _ response: RemoteNodeStatus,
-    rxAirtimeSeconds: UInt32? = nil,
-    receiveErrors: UInt32? = nil,
-    postedCount: UInt16? = nil,
-    postPushCount: UInt16? = nil
+    rxAirtimeSeconds _: UInt32? = nil,
+    receiveErrors _: UInt32? = nil,
+    postedCount _: UInt16? = nil,
+    postPushCount _: UInt16? = nil
   ) async {
     guard let expectedPrefix = session?.publicKeyPrefix,
           response.publicKeyPrefix == expectedPrefix else {
@@ -234,35 +231,13 @@ final class NodeStatusViewModel {
       for: session.publicKey,
       before: .now
     )
-
-    let metrics = NodeStatusMetrics(
-      status: response,
-      rxAirtimeSeconds: rxAirtimeSeconds,
-      receiveErrors: receiveErrors,
-      postedCount: postedCount,
-      postPushCount: postPushCount
-    )
-    _ = await nodeSnapshotService.recordSnapshot(
-      nodePublicKey: session.publicKey,
-      status: metrics
-    )
   }
 
-  /// Capture neighbor data onto the node's current in-window snapshot, creating
-  /// one if none exists yet. Safe to call before a status response: the store
-  /// enriches the latest in-window row or inserts a neighbor-bearing snapshot.
-  func enrichNeighbors(_ entries: [NeighborSnapshotEntry]) async {
+  func enrichNeighbors(_: [NeighborSnapshotEntry]) async {
     guard let nodeSnapshotService, let nodePublicKey = effectivePublicKey else { return }
-    // Capture the prior baseline before persisting this reading, so the delta and
-    // the "New" badge reflect history rather than the current capture. Both come
-    // from one await so a render never pairs a fresh baseline with a stale seen set.
     let baseline = await nodeSnapshotService.neighborBaseline(for: nodePublicKey)
     previousNeighborSnapshot = baseline.previous
     seenNeighborPrefixes = baseline.seenPrefixes
-    _ = await nodeSnapshotService.recordSnapshot(
-      nodePublicKey: nodePublicKey,
-      neighbors: entries
-    )
   }
 
   // MARK: - Telemetry Response Handling
@@ -277,15 +252,6 @@ final class NodeStatusViewModel {
     isLoadingTelemetry = false
     telemetryLoaded = true
     telemetrySectionError = nil
-
-    guard !reading.entries.isEmpty || reading.location != nil,
-          let nodeSnapshotService else { return }
-
-    _ = await nodeSnapshotService.recordSnapshot(
-      nodePublicKey: nodePublicKey,
-      telemetry: reading.entries.isEmpty ? nil : reading.entries,
-      location: reading.location
-    )
   }
 
   // MARK: - Display Formatters

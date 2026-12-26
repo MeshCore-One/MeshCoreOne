@@ -1,6 +1,6 @@
 use crate::custom_types::{PublicKey32, UuidBytes};
 use crate::error::{FfiError, parse_key64};
-use crate::runtime::{Mc1Runtime, OpFuture};
+use crate::runtime::{FfiCancelToken, Mc1Runtime, OpFuture};
 use mc1_app::{
     BinaryQueryRequest as Bq, ConfigImportStep, ConfigSections, ContactMutationAction,
     DecodedTelemetry, DeviceGpsState, EngineClock, EngineInput as Ei, LoginPasswordPersistence,
@@ -37,6 +37,10 @@ pub enum FfiSessionAction {
     },
     SetRemoteFloodFallbackEnabled {
         enabled: bool,
+    },
+    SetDmSendBudget {
+        direct_attempts: u8,
+        flood_attempts: u8,
     },
     ResumePendingRadioErases {
         pairing_ready: bool,
@@ -297,6 +301,13 @@ impl FfiSessionAction {
             Self::SetRemoteFloodFallbackEnabled { enabled } => {
                 Ei::SetRemoteFloodFallbackEnabled(enabled)
             }
+            Self::SetDmSendBudget {
+                direct_attempts,
+                flood_attempts,
+            } => Ei::SetDmSendBudget {
+                direct_attempts,
+                flood_attempts,
+            },
             Self::ResumePendingRadioErases { pairing_ready } => {
                 Ei::ResumePendingRadioErases { pairing_ready }
             }
@@ -588,21 +599,24 @@ impl Mc1Runtime {
     fn run_op<T: Send + 'static>(
         &self,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
         mk: impl FnOnce(RemoteOpId) -> Ei,
         extract: impl FnOnce(Ef) -> Result<T, FfiError> + Send + 'static,
     ) -> OpFuture<T> {
         let id = self.alloc_op_id();
-        self.start_op(id, mk(id), clock, None, None, extract)
+        self.start_op(id, mk(id), clock, cancel, None, None, extract)
     }
 
     fn run_radio<T: Send + 'static>(
         &self,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
         op: Sr,
         extract: impl FnOnce(Ro) -> Result<T, FfiError> + Send + 'static,
     ) -> OpFuture<T> {
         self.run_op(
             clock,
+            cancel,
             |op_id| Ei::SimpleRadioCommand { op_id, op },
             move |e| match e {
                 Ef::RadioCommandCompleted { result, .. } => extract(result?),
@@ -614,11 +628,13 @@ impl Mc1Runtime {
     fn run_settings<T: Send + 'static>(
         &self,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
         command: Sc,
         extract: impl FnOnce(So) -> Result<T, FfiError> + Send + 'static,
     ) -> OpFuture<T> {
         self.run_op(
             clock,
+            cancel,
             |op_id| Ei::Settings { op_id, command },
             move |e| match e {
                 Ef::SettingsOpCompleted { result, .. } => extract(result?),
@@ -630,10 +646,11 @@ impl Mc1Runtime {
     fn run_remote_admin<T: Send + 'static>(
         &self,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
         mk: impl FnOnce(RemoteOpId) -> Ei,
         extract: impl FnOnce(Ao) -> Result<T, FfiError> + Send + 'static,
     ) -> OpFuture<T> {
-        self.run_op(clock, mk, move |e| match e {
+        self.run_op(clock, cancel, mk, move |e| match e {
             Ef::RemoteAdminCompleted { result, .. } => extract(result?),
             _ => Err(bad_resp()),
         })
@@ -724,15 +741,20 @@ impl Mc1Runtime {
     }
 
     pub async fn get_battery(&self, clock: EngineClock) -> Result<BatteryInfo, FfiError> {
-        self.run_radio(clock, Sr::GetBattery, |r| match r {
+        self.run_radio(clock, None, Sr::GetBattery, |r| match r {
             Ro::Battery(b) => Ok(b),
             _ => Err(bad_resp()),
         })
         .await
     }
 
-    pub async fn get_stats_radio(&self, clock: EngineClock) -> Result<RadioStats, FfiError> {
-        self.run_radio(clock, Sr::GetStatsRadio, |r| match r {
+    #[uniffi::method(default(cancel = None))]
+    pub async fn get_stats_radio(
+        &self,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<RadioStats, FfiError> {
+        self.run_radio(clock, cancel, Sr::GetStatsRadio, |r| match r {
             Ro::RadioStats(s) => Ok(s),
             _ => Err(bad_resp()),
         })
@@ -740,113 +762,172 @@ impl Mc1Runtime {
     }
 
     pub async fn get_time(&self, clock: EngineClock) -> Result<u32, FfiError> {
-        self.run_radio(clock, Sr::GetTime, |r| match r {
+        self.run_radio(clock, None, Sr::GetTime, |r| match r {
             Ro::CurrentTime(t) => Ok(t),
             _ => Err(bad_resp()),
         })
         .await
     }
 
-    pub async fn query_device(&self, clock: EngineClock) -> Result<DeviceCapabilities, FfiError> {
-        self.run_radio(clock, Sr::QueryDevice, |r| match r {
+    #[uniffi::method(default(cancel = None))]
+    pub async fn query_device(
+        &self,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<DeviceCapabilities, FfiError> {
+        self.run_radio(clock, cancel, Sr::QueryDevice, |r| match r {
             Ro::DeviceCapabilities(c) => Ok(c),
             _ => Err(bad_resp()),
         })
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn get_self_telemetry(
         &self,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<DecodedTelemetry, FfiError> {
-        self.run_radio(clock, Sr::GetSelfTelemetry, |r| match r {
+        self.run_radio(clock, cancel, Sr::GetSelfTelemetry, |r| match r {
             Ro::Telemetry { raw, points } => Ok(DecodedTelemetry { raw, points }),
             _ => Err(bad_resp()),
         })
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn get_custom_vars(
         &self,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<HashMap<String, String>, FfiError> {
-        self.run_radio(clock, Sr::GetCustomVars, |r| match r {
+        self.run_radio(clock, cancel, Sr::GetCustomVars, |r| match r {
             Ro::CustomVars(v) => Ok(v.into_iter().collect()),
             _ => Err(bad_resp()),
         })
         .await
     }
 
-    pub async fn refresh_device_info(&self, clock: EngineClock) -> Result<SelfInfo, FfiError> {
-        self.run_settings(clock, Sc::RefreshDeviceInfo, |r| match r {
+    #[uniffi::method(default(cancel = None))]
+    pub async fn refresh_device_info(
+        &self,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<SelfInfo, FfiError> {
+        self.run_settings(clock, cancel, Sc::RefreshDeviceInfo, |r| match r {
             So::SelfInfo(i) => Ok(i),
             _ => Err(bad_resp()),
         })
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn get_default_flood_scope(
         &self,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<Option<String>, FfiError> {
-        self.run_settings(clock, Sc::GetDefaultFloodScope, |r| match r {
+        self.run_settings(clock, cancel, Sc::GetDefaultFloodScope, |r| match r {
             So::DefaultFloodScope(n) => Ok(n),
             _ => Err(bad_resp()),
         })
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn set_default_flood_scope(
         &self,
         name: Option<String>,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<Option<String>, FfiError> {
-        self.run_settings(clock, Sc::SetDefaultFloodScope { name }, |r| match r {
-            So::DefaultFloodScope(n) => Ok(n),
-            _ => Err(bad_resp()),
-        })
+        self.run_settings(
+            clock,
+            cancel,
+            Sc::SetDefaultFloodScope { name },
+            |r| match r {
+                So::DefaultFloodScope(n) => Ok(n),
+                _ => Err(bad_resp()),
+            },
+        )
         .await
     }
 
-    pub async fn set_path_hash_mode(&self, mode: u8, clock: EngineClock) -> Result<u8, FfiError> {
-        self.run_settings(clock, Sc::SetPathHashMode { mode }, |r| match r {
+    #[uniffi::method(default(cancel = None))]
+    pub async fn set_path_hash_mode(
+        &self,
+        mode: u8,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<u8, FfiError> {
+        self.run_settings(clock, cancel, Sc::SetPathHashMode { mode }, |r| match r {
             So::PathHashMode(m) => Ok(m),
             _ => Err(bad_resp()),
         })
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn set_device_gps_enabled(
         &self,
         enabled: bool,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<DeviceGpsState, FfiError> {
-        self.run_settings(clock, Sc::SetDeviceGpsEnabled { enabled }, |r| match r {
-            So::DeviceGpsState(s) => Ok(s),
-            _ => Err(bad_resp()),
-        })
+        self.run_settings(
+            clock,
+            cancel,
+            Sc::SetDeviceGpsEnabled { enabled },
+            |r| match r {
+                So::DeviceGpsState(s) => Ok(s),
+                _ => Err(bad_resp()),
+            },
+        )
         .await
     }
 
-    pub async fn set_auto_add_config(
+    #[uniffi::method(default(cancel = None))]
+    pub async fn get_auto_add_config(
         &self,
-        config: AutoAddConfig,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<AutoAddConfig, FfiError> {
-        self.run_settings(clock, Sc::SetAutoAddConfig { config }, |r| match r {
+        self.run_settings(clock, cancel, Sc::GetAutoAddConfig, |r| match r {
             So::AutoAddConfig(c) => Ok(c),
             _ => Err(bad_resp()),
         })
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
+    pub async fn set_auto_add_config(
+        &self,
+        config: AutoAddConfig,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<AutoAddConfig, FfiError> {
+        self.run_settings(
+            clock,
+            cancel,
+            Sc::SetAutoAddConfig { config },
+            |r| match r {
+                So::AutoAddConfig(c) => Ok(c),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
     pub async fn run_radio_cli_command(
         &self,
         command: String,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<String, FfiError> {
         self.run_op(
             clock,
+            cancel,
             |op_id| Ei::Settings {
                 op_id,
                 command: Sc::RunRadioCli {
@@ -858,6 +939,7 @@ impl Mc1Runtime {
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn send_trace(
         &self,
         tag: u32,
@@ -865,9 +947,11 @@ impl Mc1Runtime {
         flags: u8,
         path: Vec<u8>,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<MessageSentInfo, FfiError> {
         self.run_radio(
             clock,
+            cancel,
             Sr::SendTrace {
                 tag,
                 auth_code,
@@ -882,6 +966,7 @@ impl Mc1Runtime {
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn send_node_discover_request(
         &self,
         filter: u8,
@@ -889,9 +974,11 @@ impl Mc1Runtime {
         tag: u32,
         since_secs: Option<u32>,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<u32, FfiError> {
         self.run_radio(
             clock,
+            cancel,
             Sr::SendNodeDiscoverRequest {
                 filter,
                 prefix_only,
@@ -912,16 +999,19 @@ impl Mc1Runtime {
         clock: EngineClock,
     ) -> Result<(), FfiError> {
         let id = self.alloc_op_id();
-        self.start_op(id, write.into_input(id)?, clock, None, None, out_unit)
+        self.start_op(id, write.into_input(id)?, clock, None, None, None, out_unit)
             .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn read_radio_wifi_status(
         &self,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<RadioWiFiStatus, FfiError> {
         self.run_op(
             clock,
+            cancel,
             |op_id| Ei::Settings {
                 op_id,
                 command: Sc::ReadWiFiStatus,
@@ -940,6 +1030,7 @@ impl Mc1Runtime {
     ) -> Result<RadioWiFiCredentials, FfiError> {
         self.run_op(
             clock,
+            None,
             |op_id| Ei::Settings {
                 op_id,
                 command: Sc::ReadWiFiCredentials,
@@ -952,13 +1043,16 @@ impl Mc1Runtime {
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn export_node_config(
         &self,
         sections: ConfigSections,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<String, FfiError> {
         self.run_op(
             clock,
+            cancel,
             |op_id| Ei::ExportNodeConfig { op_id, sections },
             |e| match e {
                 Ef::NodeConfigExported { result, .. } => {
@@ -970,15 +1064,18 @@ impl Mc1Runtime {
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn preview_node_config_import(
         &self,
         node_config_json: String,
         sections: ConfigSections,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<bool, FfiError> {
         let config = parse_cfg(node_config_json)?;
         self.run_op(
             clock,
+            cancel,
             |op_id| Ei::PreviewNodeConfigImport {
                 op_id,
                 config,
@@ -994,12 +1091,14 @@ impl Mc1Runtime {
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn import_node_config(
         &self,
         node_config_json: String,
         sections: ConfigSections,
         progress: Option<Arc<dyn FfiConfigImportProgressObserver>>,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<(), FfiError> {
         let (op_id, config) = (self.alloc_op_id(), parse_cfg(node_config_json)?);
         self.start_op(
@@ -1010,6 +1109,7 @@ impl Mc1Runtime {
                 sections,
             },
             clock,
+            cancel,
             None,
             progress,
             out_unit,
@@ -1017,14 +1117,17 @@ impl Mc1Runtime {
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn discover_regions(
         &self,
         known_regions: Vec<String>,
         tag: u32,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<RegionDiscoveryOutcome, FfiError> {
         self.run_op(
             clock,
+            cancel,
             |op_id| Ei::DiscoverRegions {
                 op_id,
                 known_regions,
@@ -1038,17 +1141,20 @@ impl Mc1Runtime {
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn login_remote(
         &self,
         target: FfiRemoteLoginTarget,
         on_flood_retry: Option<Arc<dyn FfiFloodRetryObserver>>,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<RemoteLoginOutcome, FfiError> {
         let id = self.alloc_op_id();
         self.start_op(
             id,
             target.into_input(id),
             clock,
+            cancel,
             on_flood_retry,
             None,
             |e| match e {
@@ -1059,16 +1165,19 @@ impl Mc1Runtime {
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn send_remote_cli(
         &self,
         target: FfiCliTarget,
         command: String,
         timeout_ms: Option<u64>,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<String, FfiError> {
         let command = SecretString::new(command);
         self.run_op(
             clock,
+            cancel,
             |op_id| match target {
                 FfiCliTarget::Session {
                     session_id,
@@ -1092,11 +1201,13 @@ impl Mc1Runtime {
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn request_remote_status(
         &self,
         target: FfiRemoteTarget,
         contact_type_raw: Option<u8>,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<StatusResponse, FfiError> {
         let ct = contact_type_raw
             .map(|r| {
@@ -1106,6 +1217,7 @@ impl Mc1Runtime {
             .transpose()?;
         self.run_remote_admin(
             clock,
+            cancel,
             |op_id| Ei::BinaryQuery {
                 op_id,
                 public_key: PublicKey(target.public_key),
@@ -1123,13 +1235,16 @@ impl Mc1Runtime {
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn request_remote_telemetry(
         &self,
         target: FfiRemoteTarget,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<DecodedTelemetry, FfiError> {
         self.run_remote_admin(
             clock,
+            cancel,
             |op_id| Ei::BinaryQuery {
                 op_id,
                 public_key: PublicKey(target.public_key),
@@ -1146,13 +1261,16 @@ impl Mc1Runtime {
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn request_remote_owner_info(
         &self,
         target: FfiRemoteTarget,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<OwnerInfoResponse, FfiError> {
         self.run_remote_admin(
             clock,
+            cancel,
             |op_id| Ei::BinaryQuery {
                 op_id,
                 public_key: PublicKey(target.public_key),
@@ -1169,6 +1287,7 @@ impl Mc1Runtime {
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn request_remote_neighbours(
         &self,
         target: FfiRemoteTarget,
@@ -1176,6 +1295,7 @@ impl Mc1Runtime {
         order_by: u8,
         pubkey_prefix_length: u8,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<RemoteNeighboursResult, FfiError> {
         let (public_key, priority, allow_flood_fallback) = (
             PublicKey(target.public_key),
@@ -1184,6 +1304,7 @@ impl Mc1Runtime {
         );
         self.run_remote_admin(
             clock,
+            cancel,
             |op_id| match page {
                 Some(p) => Ei::BinaryQuery {
                     op_id,
@@ -1236,17 +1357,25 @@ impl Mc1Runtime {
         session_id: UuidBytes,
         clock: EngineClock,
     ) -> Result<(), FfiError> {
-        self.run_op(clock, |op_id| Ei::LeaveRoom { op_id, session_id }, out_unit)
-            .await
+        self.run_op(
+            clock,
+            None,
+            |op_id| Ei::LeaveRoom { op_id, session_id },
+            out_unit,
+        )
+        .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn refresh_room_messages(
         &self,
         session_id: UuidBytes,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<(), FfiError> {
         self.run_op(
             clock,
+            cancel,
             |op_id| Ei::RefreshRoomMessages { op_id, session_id },
             out_unit,
         )
@@ -1262,6 +1391,7 @@ impl Mc1Runtime {
     ) -> Result<(), FfiError> {
         self.run_op(
             clock,
+            None,
             |op_id| Ei::SendRoomMessage {
                 op_id,
                 session_id,
@@ -1280,20 +1410,24 @@ impl Mc1Runtime {
     ) -> Result<(), FfiError> {
         self.run_op(
             clock,
+            None,
             |op_id| Ei::RetryRoomMessage { op_id, message_id },
             out_unit,
         )
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn discover_contact_path(
         &self,
         contact_id: UuidBytes,
         is_background: bool,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<PathInfo, FfiError> {
         self.run_remote_admin(
             clock,
+            cancel,
             |op_id| Ei::DiscoverContactPath {
                 op_id,
                 contact_id,
@@ -1307,14 +1441,17 @@ impl Mc1Runtime {
         .await
     }
 
+    #[uniffi::method(default(cancel = None))]
     pub async fn mutate_contact(
         &self,
         contact_id: UuidBytes,
         action: ContactMutationAction,
         clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<(), FfiError> {
         self.run_op(
             clock,
+            cancel,
             |op_id| Ei::ContactMutation {
                 op_id,
                 contact_id,

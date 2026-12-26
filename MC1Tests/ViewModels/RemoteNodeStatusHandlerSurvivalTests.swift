@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 /// Verifies that a status view model's `registerHandlers` only sets the slots it
@@ -31,11 +30,7 @@ struct RemoteNodeStatusHandlerSurvivalTests {
   private static let messageText = "cli response"
 
   private func makeServices() throws -> ServiceContainer {
-    try ServiceContainer(
-      session: MeshCoreSession(transport: MockTransport()),
-      dataStore: PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true)),
-      radioID: UUID()
-    )
+    try ServiceContainer.forTesting(radioID: UUID())
   }
 
   private func makeContactMessage() -> ContactMessage {

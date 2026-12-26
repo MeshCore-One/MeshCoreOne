@@ -1,5 +1,4 @@
 import MC1Services
-import MeshCore
 import OSLog
 import SwiftUI
 
@@ -91,7 +90,7 @@ final class NodeDiscoveryViewModel {
   // MARK: - Dependencies
 
   struct Dependencies {
-    var session: @MainActor () -> MeshCoreSession?
+    var services: @MainActor () -> ServiceContainer?
     var dataStore: @MainActor () -> PersistenceStore?
     var radioID: @MainActor () -> UUID?
     var contactService: @MainActor () -> ContactService?
@@ -99,15 +98,15 @@ final class NodeDiscoveryViewModel {
   }
 
   private var deps = Dependencies(
-    session: { nil },
+    services: { nil },
     dataStore: { nil },
     radioID: { nil },
     contactService: { nil },
     maxContacts: { nil }
   )
 
-  private var session: MeshCoreSession? {
-    deps.session()
+  private var services: ServiceContainer? {
+    deps.services()
   }
 
   private var dataStore: PersistenceStore? {
@@ -191,15 +190,18 @@ final class NodeDiscoveryViewModel {
         }
         guard ticket.isCurrent(in: self.scanEpoch), !Task.isCancelled else { return }
 
-        let subscribed = self.session
-        let events = await subscribed?.events(filter: Self.discoverFilter)
+        let subscribed = self.services
+        let responses = await subscribed?.discoverResponses()
         guard ticket.isCurrent(in: self.scanEpoch), !Task.isCancelled else { return }
         let tag = try await self.sendDiscover(filter: activeFilter.filterValue, tag: UInt32.random(in: 1...UInt32.max))
         guard ticket.isCurrent(in: self.scanEpoch), !Task.isCancelled else { return }
         let tagData = withUnsafeBytes(of: tag.littleEndian) { Data($0) }
         self.armScanDeadline(ticket: ticket)
-        await self.listen(ticket: ticket, tag: tagData, filter: activeFilter, events: events, subscribed: subscribed)
+        await self.listen(ticket: ticket, tag: tagData, filter: activeFilter, responses: responses, subscribed: subscribed)
       } catch is CancellationError {
+        if !Task.isCancelled, ticket.isCurrent(in: self.scanEpoch) {
+          self.finishScan()
+        }
         return
       } catch {
         guard ticket.isCurrent(in: self.scanEpoch) else { return }
@@ -272,7 +274,7 @@ final class NodeDiscoveryViewModel {
   // MARK: - Private
 
   private var canStartScan: Bool {
-    session != nil || hasScanTestHook
+    services != nil || hasScanTestHook
   }
 
   private var hasScanTestHook: Bool {
@@ -298,8 +300,8 @@ final class NodeDiscoveryViewModel {
         return try await sendDiscoverForTesting(filter)
       }
     #endif
-    guard let session else { throw CancellationError() }
-    return try await session.sendNodeDiscoverRequest(filter: filter, prefixOnly: false, tag: tag)
+    guard let services else { throw MeshCoreError.notConnected }
+    return try await services.sendNodeDiscoverRequest(filter: filter, prefixOnly: false, tag: tag)
   }
 
   private func armScanDeadline(ticket: Epoch.Ticket) {
@@ -315,42 +317,37 @@ final class NodeDiscoveryViewModel {
     }
   }
 
-  private static let discoverFilter = EventFilter.eventType { event in
-    if case .discoverResponse = event { return true }
-    return false
-  }
-
   private func listen(
     ticket: Epoch.Ticket,
     tag: Data,
     filter: NodeDiscoveryFilter,
-    events initialEvents: AsyncStream<MeshEvent>?,
-    subscribed initialSession: MeshCoreSession?
+    responses initialResponses: AsyncStream<DiscoverResponse>?,
+    subscribed initialServices: ServiceContainer?
   ) async {
-    var bufferedEvents = initialEvents
-    var bufferedSession = initialSession
+    var bufferedResponses = initialResponses
+    var bufferedServices = initialServices
     while ticket.isCurrent(in: scanEpoch), acceptResponses, !Task.isCancelled {
-      guard let subscribed = bufferedSession ?? session else {
+      guard let subscribed = bufferedServices ?? services else {
         await waitForSession()
         continue
       }
-      let events: AsyncStream<MeshEvent> = if let bufferedEvents {
-        bufferedEvents
+      let responses: AsyncStream<DiscoverResponse> = if let bufferedResponses {
+        bufferedResponses
       } else {
-        await subscribed.events(filter: Self.discoverFilter)
+        await subscribed.discoverResponses()
       }
-      bufferedEvents = nil
-      bufferedSession = nil
+      bufferedResponses = nil
+      bufferedServices = nil
       let generation = listenGeneration
       #if DEBUG
         isListeningForTesting = true
       #endif
-      for await event in events {
+      for await response in responses {
         #if DEBUG
           listenLoopIterationsForTesting += 1
         #endif
         guard generation == listenGeneration, ticket.isCurrent(in: scanEpoch), acceptResponses else { break }
-        if case let .discoverResponse(response) = event, response.tag == tag {
+        if response.tag == tag {
           guard (scanDeadline.map { Date() < $0 } ?? false),
                 let type = ContactType(rawValue: response.nodeType),
                 filter.matches(type) else { continue }
@@ -363,8 +360,8 @@ final class NodeDiscoveryViewModel {
         }
       #endif
       guard ticket.isCurrent(in: scanEpoch), acceptResponses else { return }
-      let next = self.session
-      if next == nil || next === subscribed {
+      let next = self.services
+      if next == nil || next?.connectionGeneration == subscribed.connectionGeneration {
         await waitForSession()
       }
     }
@@ -496,7 +493,7 @@ final class NodeDiscoveryViewModel {
           publicKey: result.publicKey,
           type: type,
           flags: 0,
-          outPathLength: PacketBuilder.floodPathSentinel,
+          outPathLength: ProtocolLimits.floodPathSentinel,
           outPath: Data(),
           name: result.name,
           lastAdvertTimestamp: 0,

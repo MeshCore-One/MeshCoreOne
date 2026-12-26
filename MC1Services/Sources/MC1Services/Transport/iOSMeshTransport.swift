@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 /// Extends `MeshTransport` with the iOS-specific surface that `ConnectionManager`
 /// invokes on `iOSBLETransport`. Lifting this surface into a protocol gives test

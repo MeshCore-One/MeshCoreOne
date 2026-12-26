@@ -34,7 +34,7 @@ extension ChatViewModelReadStateTests {
       try await environment.store.getUnreadCount(contactID: environment.contact.id)
     }
     #expect(unreadBeforeReload == 4)
-    #expect(environment.sync.conversationsVersion == 0)
+    #expect(await environment.sync.observedConversationsVersion() == 0)
     #expect(environment.recorder.badges.isEmpty)
 
     coordinator.testPopulateAfterFetchHook = nil
@@ -63,7 +63,7 @@ extension ChatViewModelReadStateTests {
       await environment.viewModel.loadMessages(for: environment.contact, populateMode: .replace)
     }
 
-    #expect(environment.sync.conversationsVersion == 1)
+    #expect(await environment.sync.observedConversationsVersion() == 1)
     #expect(environment.recorder.badges == [8])
     #expect(environment.viewModel.errorMessage == nil)
   }
@@ -91,15 +91,15 @@ extension ChatViewModelReadStateTests {
     }
     await arrived.wait()
     if replaceCoordinator {
-      owner.syncCoordinator = SyncCoordinator()
+      owner.syncCoordinator = try SyncCoordinator.makeIsolatedForTesting()
     } else {
       owner.radioID = UUID()
     }
     await resume.open()
     await open.value
 
-    #expect(environment.sync.conversationsVersion == 0)
-    #expect(owner.syncCoordinator?.conversationsVersion == 0)
+    #expect(await environment.sync.observedConversationsVersion() == 0)
+    #expect(await owner.syncCoordinator?.observedConversationsVersion() == 0)
     #expect(environment.recorder.badges == (replaceCoordinator ? [8] : []))
     #expect(environment.viewModel.errorMessage == nil)
   }

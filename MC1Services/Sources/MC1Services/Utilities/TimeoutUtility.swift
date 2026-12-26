@@ -57,8 +57,7 @@ func withCooperativeTimeout<T: Sendable>(
 /// `defer { group.cancelAll() }` guarantees the losing child is cancelled on every
 /// exit path (success, operation throw, deadline). Without it, a deadline-driven
 /// throw leaves `operation` running until it completes naturally, leaking any
-/// in-flight continuation it owned (e.g. `BLETransportOpenedSignal.wait`'s pending
-/// waiter slot).
+/// in-flight continuation it owned.
 private func raceAgainstDeadline<T: Sendable>(
   sleepUntilDeadline: @escaping @Sendable () async throws -> Void,
   makeTimeoutError: @escaping @Sendable () -> any Error,

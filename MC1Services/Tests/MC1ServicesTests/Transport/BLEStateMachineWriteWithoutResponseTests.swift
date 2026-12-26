@@ -1,7 +1,6 @@
 @preconcurrency import CoreBluetooth
 import Foundation
 @testable import MC1Services
-import MeshCore
 import os
 import Testing
 
@@ -291,7 +290,7 @@ struct BLEStateMachineWriteWithoutResponseTests {
     await #expect {
       try await machine.sendWithoutResponse(Data([1, 2, 3, 4, 5]))
     } throws: { error in
-      if case let .dataTooLarge(maxSize, actualSize) = error as? MeshCoreError {
+      if case let .dataTooLarge(maxSize, actualSize) = error as? BLEError {
         return maxSize == 4 && actualSize == 5
       }
       return false

@@ -125,13 +125,13 @@ struct RemoteNodeModelTests {
     let authorPrefix = Data([0xAA, 0xBB, 0xCC, 0xDD])
     let text = "Hello world"
 
-    let key1 = RoomMessage.generateDeduplicationKey(
+    let key1 = RoomMessageDTO.generateDeduplicationKey(
       timestamp: timestamp,
       authorKeyPrefix: authorPrefix,
       text: text
     )
 
-    let key2 = RoomMessage.generateDeduplicationKey(
+    let key2 = RoomMessageDTO.generateDeduplicationKey(
       timestamp: timestamp,
       authorKeyPrefix: authorPrefix,
       text: text
@@ -145,13 +145,13 @@ struct RemoteNodeModelTests {
     let timestamp: UInt32 = 1_702_500_000
     let authorPrefix = Data([0xAA, 0xBB, 0xCC, 0xDD])
 
-    let key1 = RoomMessage.generateDeduplicationKey(
+    let key1 = RoomMessageDTO.generateDeduplicationKey(
       timestamp: timestamp,
       authorKeyPrefix: authorPrefix,
       text: "Hello"
     )
 
-    let key2 = RoomMessage.generateDeduplicationKey(
+    let key2 = RoomMessageDTO.generateDeduplicationKey(
       timestamp: timestamp,
       authorKeyPrefix: authorPrefix,
       text: "World"
@@ -165,13 +165,13 @@ struct RemoteNodeModelTests {
     let authorPrefix = Data([0xAA, 0xBB, 0xCC, 0xDD])
     let text = "Same text"
 
-    let key1 = RoomMessage.generateDeduplicationKey(
+    let key1 = RoomMessageDTO.generateDeduplicationKey(
       timestamp: 1_702_500_000,
       authorKeyPrefix: authorPrefix,
       text: text
     )
 
-    let key2 = RoomMessage.generateDeduplicationKey(
+    let key2 = RoomMessageDTO.generateDeduplicationKey(
       timestamp: 1_702_500_001,
       authorKeyPrefix: authorPrefix,
       text: text
@@ -185,13 +185,13 @@ struct RemoteNodeModelTests {
     let timestamp: UInt32 = 1_702_500_000
     let text = "Same text"
 
-    let key1 = RoomMessage.generateDeduplicationKey(
+    let key1 = RoomMessageDTO.generateDeduplicationKey(
       timestamp: timestamp,
       authorKeyPrefix: Data([0xAA, 0xBB, 0xCC, 0xDD]),
       text: text
     )
 
-    let key2 = RoomMessage.generateDeduplicationKey(
+    let key2 = RoomMessageDTO.generateDeduplicationKey(
       timestamp: timestamp,
       authorKeyPrefix: Data([0x11, 0x22, 0x33, 0x44]),
       text: text

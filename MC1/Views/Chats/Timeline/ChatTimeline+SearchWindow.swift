@@ -22,7 +22,6 @@ extension ChatTimeline {
 
     let outcome = await open(
       conversation,
-      reactions: nil,
       populateMode: .centered(messageID: id),
       pruneOffWindowCaches: true
     )
@@ -43,12 +42,11 @@ extension ChatTimeline {
   }
 
   /// Replaces a detached historical window with the live newest page and awaits its baked items.
-  func returnToLiveTail(reactions: ReactionIndexing?) async -> ChatTimelinePopulator.Outcome {
+  func returnToLiveTail() async -> ChatTimelinePopulator.Outcome {
     guard !Task.isCancelled else { return .cancelled }
     guard let coordinator, let writer, let conversation else { return .cancelled }
     let outcome = await open(
       conversation,
-      reactions: reactions,
       populateMode: .replace,
       pruneOffWindowCaches: true
     )

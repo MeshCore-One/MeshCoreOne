@@ -1,134 +1,9 @@
 import CryptoKit
 import Foundation
-import SwiftData
-
-/// Represents a message in a room server conversation.
-@Model
-public final class RoomMessage {
-  #Index<RoomMessage>(
-    [\.sessionID, \.timestamp],
-    [\.sessionID, \.deduplicationKey]
-  )
-
-  /// Unique message identifier
-  @Attribute(.unique)
-  public var id: UUID
-
-  /// References RemoteNodeSession.id
-  public var sessionID: UUID
-
-  /// 4-byte original author's public key prefix from server push
-  public var authorKeyPrefix: Data
-
-  /// Resolved author name (from contacts or nil)
-  public var authorName: String?
-
-  /// Message text content
-  public var text: String
-
-  /// Message timestamp (server time)
-  public var timestamp: UInt32
-
-  /// Local creation date
-  public var createdAt: Date
-
-  /// Whether this message was posted by the current user
-  public var isFromSelf: Bool
-
-  /// Deduplication key combining timestamp, author, and content hash
-  /// Format: "\(timestamp)-\(authorPrefixHex)-\(contentHashPrefix)"
-  public var deduplicationKey: String
-
-  /// Message delivery status (uses MessageStatus enum)
-  public var statusRawValue: Int = MessageStatus.delivered.rawValue
-
-  /// ACK code returned by MeshCore when message was sent
-  public var ackCode: UInt32?
-
-  /// Round-trip time in milliseconds when ACK received
-  public var roundTripTime: UInt32?
-
-  /// Current retry attempt number
-  public var retryAttempt: Int = 0
-
-  /// Maximum retry attempts configured
-  public var maxRetryAttempts: Int = 0
-
-  /// Whether the user has opened the room after this outgoing send failed.
-  /// The conversation-list badge shows only unseen `.failed` rows.
-  public var failureSeen: Bool = false
-
-  public init(
-    id: UUID = UUID(),
-    sessionID: UUID,
-    authorKeyPrefix: Data,
-    authorName: String? = nil,
-    text: String,
-    timestamp: UInt32,
-    isFromSelf: Bool = false,
-    status: MessageStatus = .delivered
-  ) {
-    self.id = id
-    self.sessionID = sessionID
-    self.authorKeyPrefix = authorKeyPrefix
-    self.authorName = authorName
-    self.text = text
-    self.timestamp = timestamp
-    createdAt = Date()
-    self.isFromSelf = isFromSelf
-    statusRawValue = status.rawValue
-    deduplicationKey = Self.generateDeduplicationKey(
-      timestamp: timestamp,
-      authorKeyPrefix: authorKeyPrefix,
-      text: text
-    )
-  }
-
-  /// Builds a model instance directly from a DTO, preserving the exact
-  /// createdAt, deduplicationKey, and delivery metadata from the source.
-  public convenience init(dto: RoomMessageDTO) {
-    self.init(
-      id: dto.id,
-      sessionID: dto.sessionID,
-      authorKeyPrefix: dto.authorKeyPrefix,
-      authorName: dto.authorName,
-      text: dto.text,
-      timestamp: dto.timestamp,
-      isFromSelf: dto.isFromSelf,
-      status: dto.status
-    )
-    createdAt = dto.createdAt
-    deduplicationKey = dto.deduplicationKey
-    ackCode = dto.ackCode
-    roundTripTime = dto.roundTripTime
-    retryAttempt = dto.retryAttempt
-    maxRetryAttempts = dto.maxRetryAttempts
-    failureSeen = dto.failureSeen
-  }
-}
-
-// MARK: - Computed Properties
-
-public extension RoomMessage {
-  /// Display name for author (resolved name or hex prefix)
-  var authorDisplayName: String {
-    authorName ?? authorKeyPrefix.map { String(format: "%02X", $0) }.joined()
-  }
-
-  /// Date representation of timestamp
-  var date: Date {
-    Date(timeIntervalSince1970: TimeInterval(timestamp))
-  }
-
-  /// Delivery status
-  var status: MessageStatus {
-    MessageStatus(rawValue: statusRawValue) ?? .delivered
-  }
-}
 
 // MARK: - Deduplication
 
-public extension RoomMessage {
+public extension RoomMessageDTO {
   /// Generate a deduplication key for message uniqueness.
   /// Uses timestamp + author prefix + first 8 chars of content hash.
   static func generateDeduplicationKey(
@@ -163,24 +38,6 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable, Codab
   public let maxRetryAttempts: Int
   public let failureSeen: Bool
 
-  public init(from model: RoomMessage) {
-    id = model.id
-    sessionID = model.sessionID
-    authorKeyPrefix = model.authorKeyPrefix
-    authorName = model.authorName
-    text = model.text
-    timestamp = model.timestamp
-    createdAt = model.createdAt
-    isFromSelf = model.isFromSelf
-    deduplicationKey = model.deduplicationKey
-    statusRawValue = model.statusRawValue
-    ackCode = model.ackCode
-    roundTripTime = model.roundTripTime
-    retryAttempt = model.retryAttempt
-    maxRetryAttempts = model.maxRetryAttempts
-    failureSeen = model.failureSeen
-  }
-
   public init(
     id: UUID = UUID(),
     sessionID: UUID,
@@ -211,11 +68,45 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable, Codab
     self.retryAttempt = retryAttempt
     self.maxRetryAttempts = maxRetryAttempts
     self.failureSeen = failureSeen
-    deduplicationKey = RoomMessage.generateDeduplicationKey(
+    deduplicationKey = RoomMessageDTO.generateDeduplicationKey(
       timestamp: timestamp,
       authorKeyPrefix: authorKeyPrefix,
       text: text
     )
+  }
+
+  init(
+    id: UUID,
+    sessionID: UUID,
+    authorKeyPrefix: Data,
+    authorName: String?,
+    text: String,
+    timestamp: UInt32,
+    createdAt: Date,
+    isFromSelf: Bool,
+    deduplicationKey: String,
+    statusRawValue: Int,
+    ackCode: UInt32?,
+    roundTripTime: UInt32?,
+    retryAttempt: Int,
+    maxRetryAttempts: Int,
+    failureSeen: Bool
+  ) {
+    self.id = id
+    self.sessionID = sessionID
+    self.authorKeyPrefix = authorKeyPrefix
+    self.authorName = authorName
+    self.text = text
+    self.timestamp = timestamp
+    self.createdAt = createdAt
+    self.isFromSelf = isFromSelf
+    self.deduplicationKey = deduplicationKey
+    self.statusRawValue = statusRawValue
+    self.ackCode = ackCode
+    self.roundTripTime = roundTripTime
+    self.retryAttempt = retryAttempt
+    self.maxRetryAttempts = maxRetryAttempts
+    self.failureSeen = failureSeen
   }
 
   private enum CodingKeys: String, CodingKey {

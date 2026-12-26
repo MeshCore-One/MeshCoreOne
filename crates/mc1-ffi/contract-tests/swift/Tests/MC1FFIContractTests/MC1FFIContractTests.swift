@@ -426,6 +426,14 @@ struct MC1FFIContractTests {
       #expect(rxRows.allSatisfy { $0.decodedText == nil && $0.datagramDataType == nil && $0.datagramData == nil })
       #expect(rxRows[0].summary.pathHashSize == 1 && rxRows[0].summary.hopCount == 0)
 
+      try runtime.dispatchSessionAction(
+        action: .setDmSendBudget(directAttempts: 3, floodAttempts: 2),
+        clock: EngineClock(monotonic: 5038, unix: 1_700_001_012)
+      )
+      #expect(try contentBasedDedupKey(contactId: Data(repeating: 0x22, count: 16), channelIndex: nil, senderNodeName: nil, timestamp: 10, content: "hi").hasPrefix("dm-"))
+      expectFfiError("InvalidArgument", { if case .InvalidArgument = $0 { true } else { false } }) {
+        _ = try contentBasedDedupKey(contactId: Data(repeating: 0x22, count: 15), channelIndex: nil, senderNodeName: nil, timestamp: 10, content: "hi")
+      }
       #expect(throws: FfiError.self) {
         try runtime.dispatchSessionAction(
           action: .stageDirectMessageRetry(
@@ -436,7 +444,6 @@ struct MC1FFIContractTests {
         )
       }
       runtime.clearDiagnosticsLogRing()
-      _ = try sweepOrphanStagingFiles(dbDir: dbDir, stagingDir: stagingDir)
       runtime.shutdown()
       expectFfiError("Closed", { $0 == .Closed }) {
         _ = try runtime.fetchDevices()
@@ -479,6 +486,144 @@ struct MC1FFIContractTests {
     #expect(throws: Never.self) { try validateRadioParams(frequencyKhz: 910_525, bandwidthHz: 62500, spreadingFactor: 7, codingRate: 5, txPower: 20, maxTxPower: 22) }
     expectFfiError("Op", { if case .Op = $0 { true } else { false } }) {
       try validateRadioParams(frequencyKhz: 100, bandwidthHz: 62500, spreadingFactor: 7, codingRate: 5, txPower: 20, maxTxPower: 22)
+    }
+  }
+
+  @Test
+  func `Async op cancellation via FfiCancelToken wakes Swift Task under 100ms and frees gate for retry`() async throws {
+    initLogging()
+    try await withTempDirs { _, dbDir, stagingDir in
+      let observer = RecordingObserver()
+      let runtime = try Mc1Runtime.open(dbDir: dbDir, stagingDir: stagingDir, observer: observer, secretStore: NoopSecretStore())
+      defer { runtime.shutdown() }
+      let (gen, _) = try connectHandshake(
+        runtime: runtime, observer: observer, transportId: Data(repeating: 0x19, count: 16),
+        publicKey: Data(repeating: 0xDD, count: 32), nodeName: "CancelRadio"
+      )
+      observer.drainAll()
+
+      let preCancelled = FfiCancelToken()
+      preCancelled.cancel()
+      do {
+        _ = try await runtime.discoverRegions(knownRegions: ["#west"], tag: 11, clock: EngineClock(monotonic: 6000, unix: 1_700_001_100), cancel: preCancelled)
+        Issue.record("expected Cancelled for pre-cancelled token")
+      } catch FfiError.Cancelled {}
+
+      let peerKey = Data(repeating: 0x77, count: 32)
+      let loginTarget = FfiRemoteLoginTarget.node(
+        publicKey: peerKey, role: 2, name: "StalledRepeater",
+        password: .explicit(Data("admin".utf8)),
+        passwordPersistence: .preserveStored, requireAdmin: true, isBackground: false, useFloodOverride: false
+      )
+      let loginToken = FfiCancelToken()
+      let loginTask = Task {
+        try await withTaskCancellationHandler {
+          try await runtime.loginRemote(target: loginTarget, onFloodRetry: nil, clock: EngineClock(monotonic: 6010, unix: 1_700_001_101), cancel: loginToken)
+        } onCancel: {
+          loginToken.cancel()
+        }
+      }
+      guard case let .sendFrame(_, w1, b1) = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } }) else {
+        Issue.record("expected SendLogin frame"); return
+      }
+      #expect(b1.first == 0x1A)
+      try runtime.writeCompleted(generation: gen, writeId: w1, outcome: .acked, clock: EngineClock(monotonic: 6015, unix: 1_700_001_101))
+      try runtime.inboundFrame(generation: gen, bytes: Data([0x06, 0x00, 1, 2, 3, 4]) + leBytes(UInt32(5000)), clock: EngineClock(monotonic: 6020, unix: 1_700_001_101))
+
+      let cancelStart = ContinuousClock.now
+      loginTask.cancel()
+      do {
+        _ = try await loginTask.value
+        Issue.record("expected Cancelled")
+      } catch FfiError.Cancelled {}
+      #expect(ContinuousClock.now - cancelStart < .milliseconds(100))
+
+      let retryToken = FfiCancelToken()
+      let retryTask = Task {
+        try await runtime.loginRemote(target: loginTarget, onFloodRetry: nil, clock: EngineClock(monotonic: 6030, unix: 1_700_001_102), cancel: retryToken)
+      }
+      guard case let .sendFrame(_, w2, b2) = try #require(observer.waitTransport(timeout: 1.0) { if case .sendFrame = $0 { true } else { false } }) else {
+        Issue.record("retry blocked by stale gate"); return
+      }
+      #expect(b2.first == 0x1A)
+      retryToken.cancel()
+      do {
+        _ = try await retryTask.value
+        Issue.record("expected Cancelled on retry")
+      } catch FfiError.Cancelled {}
+      #expect(observer.waitTransport(timeout: 1.0) {
+        if case let .cancelWrite(_, cw) = $0 { cw == w2 } else { false }
+      } != nil)
+      try runtime.writeCompleted(generation: gen, writeId: w2, outcome: .cancelledBeforeSubmit, clock: EngineClock(monotonic: 6035, unix: 1_700_001_102))
+
+      let regionToken = FfiCancelToken()
+      let regionTask = Task {
+        try await withTaskCancellationHandler {
+          try await runtime.discoverRegions(knownRegions: ["#west"], tag: 42, clock: EngineClock(monotonic: 6050, unix: 1_700_001_105), cancel: regionToken)
+        } onCancel: {
+          regionToken.cancel()
+        }
+      }
+      guard case let .sendFrame(_, w3, b3) = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } }) else {
+        Issue.record("expected SendNodeDiscoverRequest"); return
+      }
+      #expect(b3.first == 0x37)
+      try runtime.writeCompleted(generation: gen, writeId: w3, outcome: .acked, clock: EngineClock(monotonic: 6055, unix: 1_700_001_105))
+      try runtime.inboundFrame(generation: gen, bytes: Data([0x00]), clock: EngineClock(monotonic: 6060, unix: 1_700_001_105))
+      let regionCancelStart = ContinuousClock.now
+      regionTask.cancel()
+      do {
+        _ = try await regionTask.value
+        Issue.record("expected Cancelled on discoverRegions")
+      } catch FfiError.Cancelled {}
+      #expect(ContinuousClock.now - regionCancelStart < .milliseconds(100))
+
+      let regionRetryToken = FfiCancelToken()
+      let regionRetry = Task {
+        try await runtime.discoverRegions(knownRegions: ["#west"], tag: 43, clock: EngineClock(monotonic: 6070, unix: 1_700_001_106), cancel: regionRetryToken)
+      }
+      guard case let .sendFrame(_, w4, b4) = try #require(observer.waitTransport(timeout: 1.0) { if case .sendFrame = $0 { true } else { false } }) else {
+        Issue.record("discoverRegions retry blocked"); return
+      }
+      #expect(b4.first == 0x37)
+      try runtime.writeCompleted(generation: gen, writeId: w4, outcome: .acked, clock: EngineClock(monotonic: 6075, unix: 1_700_001_106))
+      regionRetryToken.cancel()
+      _ = try? await regionRetry.value
+    }
+  }
+
+  @Test
+  func `Shutdown drains store readers and releases SQLite lock before Swift ARC deinit`() async throws {
+    initLogging()
+    try await withTempDirs { _, dbDir, stagingDir in
+      let cancel = FfiCancelToken()
+      _ = try seedMigratedStore(dbDir: dbDir, stagingDir: stagingDir, cancel: cancel)
+      let old = try Mc1Runtime.open(
+        dbDir: dbDir, stagingDir: stagingDir, observer: RecordingObserver(),
+        secretStore: NoopSecretStore(), initialDeviceLocked: true
+      )
+      do {
+        _ = try await old.readRadioWifiCredentials(clock: EngineClock(monotonic: 100, unix: 1_700_000_010))
+        Issue.record("expected DeviceLocked from initialDeviceLocked=true")
+      } catch FfiError.DeviceLocked {}
+      expectFfiError("InvalidState", { if case .InvalidState = $0 { true } else { false } }) {
+        _ = try Mc1Runtime.open(dbDir: dbDir, stagingDir: stagingDir, observer: RecordingObserver(), secretStore: NoopSecretStore())
+      }
+      #expect(try old.fetchDevices().count == 1)
+
+      let readerDone = Task.detached {
+        _ = try? old.fetchDevices()
+      }
+      old.shutdown()
+      await readerDone.value
+
+      let writer = try FfiLocalMigrationWriter.create(dbDir: dbDir, stagingDir: stagingDir, nowSecs: 1_700_000_900)
+      writer.abort()
+
+      let reopened = try Mc1Runtime.open(dbDir: dbDir, stagingDir: stagingDir, observer: RecordingObserver(), secretStore: NoopSecretStore())
+      #expect(try reopened.fetchDevices().count == 1)
+      reopened.shutdown()
+      withExtendedLifetime(old) {}
     }
   }
 }

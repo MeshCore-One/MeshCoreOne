@@ -1,26 +1,25 @@
-import MeshCore
-
-/// Captures the physical owner and session so retirement never looks up a successor.
 @MainActor
 final class ConnectionResource {
   let binding: SessionTransportBinding
-  let transport: any MeshTransport
-  let session: MeshCoreSession
+  var rustGeneration: UInt64
+  private weak var bridge: AppleRustEngineBridge?
   let wifi: (any WiFiMeshTransport)?
   private let ble: (any iOSMeshTransport)?
+  private var disconnectedGeneration: UInt64?
+  private var generationDisconnectTask: (generation: UInt64, task: Task<Void, Never>)?
   private var retirement: Task<Void, Never>?
   private var physicalClose: Task<Void, Never>?
 
   init(
     binding: SessionTransportBinding,
-    transport: any MeshTransport,
-    session: MeshCoreSession,
+    rustGeneration: UInt64,
+    bridge: AppleRustEngineBridge?,
     wifi: (any WiFiMeshTransport)?,
     ble: (any iOSMeshTransport)?
   ) {
     self.binding = binding
-    self.transport = transport
-    self.session = session
+    self.rustGeneration = rustGeneration
+    self.bridge = bridge
     self.wifi = wifi
     self.ble = ble
   }
@@ -36,28 +35,54 @@ final class ConnectionResource {
   func retire(closePhysical: Bool) async {
     revoke()
     await cancelUnsubmittedWrites()
-    if closePhysical { await ble?.cancelPendingEstablishment(sessionBinding: binding) }
+    if closePhysical {
+      await ble?.cancelPendingEstablishment(sessionBinding: binding)
+    }
+    let currentGeneration = rustGeneration
+    if currentGeneration != 0, disconnectedGeneration != currentGeneration {
+      let disconnectTask: Task<Void, Never>
+      if let existing = generationDisconnectTask, existing.generation == currentGeneration {
+        disconnectTask = existing.task
+      } else {
+        let capturedBridge = bridge
+        let closesBLEAfterDrain = wifi == nil && ble != nil
+        let task = Task<Void, Never> {
+          if let capturedBridge {
+            await capturedBridge.disconnectGeneration(
+              currentGeneration,
+              closePhysical: closesBLEAfterDrain ? false : closePhysical
+            )
+          }
+        }
+        generationDisconnectTask = (currentGeneration, task)
+        disconnectTask = task
+      }
+      await disconnectTask.value
+      disconnectedGeneration = currentGeneration
+      if generationDisconnectTask?.generation == currentGeneration {
+        generationDisconnectTask = nil
+      }
+    }
     let drain: Task<Void, Never>
     if let retirement {
       drain = retirement
     } else {
-      drain = Task { [session, binding, wifi] in
-        async let stopped: Void = session.stop(disconnectTransport: false, drainExchanges: true)
-        if let wifi { await wifi.disconnect() }
-        await stopped
+      drain = Task { [binding, wifi] in
+        if let wifi {
+          await wifi.disconnect()
+        }
         await binding.waitForQuiescence()
-        await session.waitForQuiescence()
       }
       retirement = drain
     }
     await drain.value
-    guard closePhysical, wifi == nil else { return }
+    guard closePhysical, wifi == nil, let ble else { return }
     let close: Task<Void, Never>
     if let physicalClose {
       close = physicalClose
     } else {
-      close = Task { [transport, binding] in
-        await transport.disconnect(sessionBinding: binding)
+      close = Task { [binding] in
+        await ble.disconnect(sessionBinding: binding)
       }
       physicalClose = close
     }

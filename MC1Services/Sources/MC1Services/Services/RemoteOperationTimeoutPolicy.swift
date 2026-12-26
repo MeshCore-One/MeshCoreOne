@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 public enum RemoteOperationTimeoutPolicy {
   static let millisecondsPerSecond: TimeInterval = 1000

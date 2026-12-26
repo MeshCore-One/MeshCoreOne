@@ -2505,6 +2505,7 @@
     <string name="settings_backup_import_success_dropped_footer_discovered_nodes">Questi nodi scoperti non sono stati ripristinati perché l’elenco di scoperta di questa radio è pieno (%1$d nodi). I nodi locali esistenti sono stati conservati; la mesh ri-annuncerà quelli mancanti.</string>
     <string name="settings_backup_import_success_dropped_footer_mixed">Alcuni elementi non sono stati ripristinati: canali senza slot libero sulla radio e nodi scoperti che superano la capacità dell’elenco di scoperta (%1$d nodi). Libera uno slot canale e reimporta i canali; la mesh ri-annuncerà i nodi scoperti mancanti.</string>
     <string name="settings_backup_import_success_done">Fine</string>
+    <string name="settings_backup_export_error_title">Export Failed</string>
     <string name="settings_backup_import_error_title">Importazione non riuscita</string>
     <string name="settings_backup_import_error_dismiss">Chiudi</string>
     <string name="settings_backup_import_cancelled_title">Importazione annullata</string>
@@ -2523,6 +2524,12 @@
     <string name="settings_backup_error_corrupted_manifest">Il file di backup sembra danneggiato. I conteggi dichiarati non corrispondono ai dati effettivi.</string>
     <string name="settings_backup_error_export_failed">Impossibile creare il backup: %1$s</string>
     <string name="settings_backup_error_import_failed">Impossibile importare il backup: %1$s</string>
+    <string name="settings_backup_error_disk_full">Not enough storage space is available on this device.</string>
+    <string name="settings_backup_error_device_locked">Unlock the device before exporting or importing a backup.</string>
+    <string name="settings_backup_error_radio_erase_pending">Finish erasing the pending radio before exporting or importing a backup.</string>
+    <string name="settings_backup_migration_error_insufficient_storage">Insufficient storage space for migration. Free up space and try again.</string>
+    <string name="settings_backup_migration_error_cancelled">Data migration was cancelled.</string>
+    <string name="settings_backup_migration_error_failed">Failed to migrate app data: %1$s</string>
     <string name="settings_backup_export_success_title">Backup salvato</string>
     <string name="settings_backup_export_success_included_section">Incluso nel backup</string>
     <string name="settings_backup_export_success_done">Fine</string>

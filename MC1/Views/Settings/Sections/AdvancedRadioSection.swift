@@ -185,15 +185,15 @@ struct AdvancedRadioSection: View {
     // validate them with non-trapping conversions before scaling into the wire fields.
     let scaledFreqKHz = (freqMHz * 1000).rounded()
     let freqInRange = freqMHz.isFinite
-      && scaledFreqKHz >= Double(PacketBuilder.frequencyRangeKHz.lowerBound)
-      && scaledFreqKHz <= Double(PacketBuilder.frequencyRangeKHz.upperBound)
-    let maxTxPower = appState.connectedDevice?.maxTxPower ?? PacketBuilder.txPowerFloor
+      && scaledFreqKHz >= Double(ProtocolLimits.frequencyRangeKHz.lowerBound)
+      && scaledFreqKHz <= Double(ProtocolLimits.frequencyRangeKHz.upperBound)
+    let maxTxPower = appState.connectedDevice?.maxTxPower ?? ProtocolLimits.txPowerFloor
     guard freqInRange,
           let frequencyKHz = UInt32(exactly: scaledFreqKHz),
           let spreadFactorByte = UInt8(exactly: spreadFactor),
           let codeRateByte = UInt8(exactly: codeRate),
           let powerLevel = Int8(exactly: power),
-          powerLevel >= PacketBuilder.txPowerFloor,
+          powerLevel >= ProtocolLimits.txPowerFloor,
           powerLevel <= maxTxPower else {
       errorMessage = L10n.Settings.AdvancedRadio.invalidInput
       return

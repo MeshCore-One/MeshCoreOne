@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify compiled UniFFI exports (methods, callbacks, enums) are wired in Kotlin or allowlisted."""
+"""Verify compiled UniFFI exports (methods, callbacks, enums) are wired in host code (Kotlin/Swift) or allowlisted."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ALLOWLIST_PATH = Path("scripts/ffi-wiring-allowlist.json")
 META_OUT_DIR = Path("target/ffi-wiring-meta")
+DEFAULT_SWIFT_ROOTS = (Path("MC1"), Path("MC1Services/Sources"))
 EXHAUSTIVE_ROUTERS = (
     "multiplatform/core/services/src/main/kotlin/one/meshcore/rust/RustHostServices.kt",
     "multiplatform/core/services/src/main/kotlin/one/meshcore/rust/bridge/RustEngineBridge.kt",
@@ -24,6 +25,8 @@ RUNTIME_SCOPE_RE = re.compile(
 )
 _COMMENT_OR_STR_RE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/')
 _IMPORT_LINE_RE = re.compile(r"(?m)^\s*import\s+[^\n]*$")
+_SWIFT_SKIP_DIRS = {".build", "build", "GeneratedSources", "Generated", ".derivedData", "DerivedData", "target"}
+_SWIFT_FFI_REF_RE = re.compile(r"\b(?:MC1FFIBindings|MC1FFI)\b")
 
 
 def strip_imports(src: str) -> str:
@@ -251,23 +254,74 @@ def load_kotlin_prod_files(repo_root: Path) -> list[tuple[str, str]]:
     return files
 
 
+def swift_case_name(variant: str) -> str:
+    if variant.isupper() or "_" in variant:
+        return snake_to_camel(variant.lower())
+    return variant[:1].lower() + variant[1:]
+
+
+def load_swift_prod_files(repo_root: Path, swift_roots: list[Path]) -> list[tuple[str, str]]:
+    files: list[tuple[str, str]] = []
+    seen: set[Path] = set()
+    for raw_root in swift_roots:
+        root = raw_root if raw_root.is_absolute() else (repo_root / raw_root)
+        root = root.resolve()
+        if not root.exists():
+            continue
+        candidates = [root] if root.is_file() and root.suffix == ".swift" else (sorted(root.rglob("*.swift")) if root.is_dir() else [])
+        for sw in candidates:
+            if sw in seen:
+                continue
+            rel_to_root = sw.relative_to(root).parts if sw != root else ()
+            if any(part in _SWIFT_SKIP_DIRS for part in rel_to_root):
+                continue
+            seen.add(sw)
+            label = sw.relative_to(repo_root).as_posix() if sw.is_relative_to(repo_root) else sw.as_posix()
+            files.append((label, strip_comments(sw.read_text(encoding="utf-8", errors="ignore"))))
+    return files
+
+
+def _swift_variant_wired(
+    enum_name: str,
+    variant: str,
+    swift_no_imports: list[tuple[str, str]],
+    swift_all_text: str,
+    *,
+    is_event: bool = False,
+) -> bool:
+    case = swift_case_name(variant)
+    if re.search(rf"\b{re.escape(enum_name)}\.{re.escape(case)}\b", swift_all_text):
+        return True
+    enum_re = re.compile(rf"\b{re.escape(enum_name)}\b")
+    case_re = (
+        re.compile(rf"\bcase\b[^\n{{]*?\.{re.escape(case)}\b")
+        if is_event
+        else re.compile(rf"(?<!\w)\.{re.escape(case)}\b")
+    )
+    return any(enum_re.search(body) and case_re.search(body) for _, body in swift_no_imports)
+
+
 def check_category(label: str, all_items: list[str], wired: set[str], allow: dict[str, str]) -> list[str]:
     errs: list[str] = []
     item_set = set(all_items)
     for item in all_items:
         if item not in wired and not (isinstance(allow.get(item), str) and allow[item].strip()):
-            errs.append(f"{item}: not wired in production Kotlin and not allowlisted")
+            errs.append(f"{item}: not wired in host code (Kotlin/Swift) and not allowlisted")
     for item, reason in sorted(allow.items()):
         if item not in item_set:
             errs.append(f"allowlist stale {label}: {item} no longer exists")
         elif item in wired:
-            errs.append(f"allowlist stale {label}: {item} is now wired in Kotlin — remove from allowlist")
+            errs.append(f"allowlist stale {label}: {item} is now wired in host code (Kotlin/Swift) — remove from allowlist")
         elif not isinstance(reason, str) or not reason.strip():
             errs.append(f"allowlist {label} {item}: empty reason")
     return errs
 
 
-def inspect_wiring(repo_root: Path, bindings_override: Path | None = None) -> tuple[dict[str, list[str]], list[str]]:
+def inspect_wiring(
+    repo_root: Path,
+    bindings_override: Path | None = None,
+    swift_roots: list[Path] | None = None,
+) -> tuple[dict[str, list[str]], list[str]]:
     kt_path, app_kt_path = ensure_generated_bindings(repo_root, bindings_override)
     kt_gen = kt_path.read_text(encoding="utf-8")
     app_kt_gen = app_kt_path.read_text(encoding="utf-8") if app_kt_path is not None else ""
@@ -275,6 +329,14 @@ def inspect_wiring(repo_root: Path, bindings_override: Path | None = None) -> tu
     prod = load_kotlin_prod_files(repo_root)
     if not prod:
         return {}, ["no production Kotlin files found under multiplatform/"]
+    effective_swift_roots = (
+        [p for p in DEFAULT_SWIFT_ROOTS if (repo_root / p).exists()]
+        if swift_roots is None
+        else swift_roots
+    )
+    swift_prod = load_swift_prod_files(repo_root, effective_swift_roots) if effective_swift_roots else []
+    if swift_roots and not swift_prod:
+        return {}, ["no Swift source files found under --swift-roots"]
 
     prod_no_imports = [(p, strip_imports(t)) for p, t in prod]
     all_text = "\n".join(t for _, t in prod_no_imports)
@@ -284,9 +346,26 @@ def inspect_wiring(repo_root: Path, bindings_override: Path | None = None) -> tu
         strip_unit_event_branches(t, event_enums) if p.endswith(EXHAUSTIVE_ROUTERS) else t for p, t in prod_no_imports
     )
 
+    swift_no_imports = [(p, strip_imports(t)) for p, t in swift_prod]
+    swift_all_text = "\n".join(t for _, t in swift_no_imports)
+    swift_ffi_files = [(p, t, strip_imports(t)) for p, t in swift_prod if _SWIFT_FFI_REF_RE.search(t)]
+
     wired_commands = {c for c in surf["commands"] if re.search(rf"\b{re.escape(c)}\b", all_text)}  # type: ignore[union-attr]
     wired_events = {e for e in surf["event_leaves"] if re.search(rf"\b{re.escape(e)}\b", event_text)}  # type: ignore[union-attr]
     wired_mutations = {m for m in surf["mutations"] if re.search(rf"\bFfiStoreMutation\.{re.escape(m)}\b", all_text)}  # type: ignore[union-attr]
+
+    if swift_no_imports:
+        for cmd in surf["commands"]:  # type: ignore[union-attr]
+            ename, vname = cmd.split(".", 1)
+            if cmd not in wired_commands and _swift_variant_wired(ename, vname, swift_no_imports, swift_all_text):
+                wired_commands.add(cmd)
+        for ev in surf["event_leaves"]:  # type: ignore[union-attr]
+            ename, vname = ev.split(".", 1)
+            if ev not in wired_events and _swift_variant_wired(ename, vname, swift_no_imports, swift_all_text, is_event=True):
+                wired_events.add(ev)
+        for mut in surf["mutations"]:  # type: ignore[union-attr]
+            if mut not in wired_mutations and _swift_variant_wired("FfiStoreMutation", mut, swift_no_imports, swift_all_text):
+                wired_mutations.add(mut)
 
     all_methods: list[str] = []
     wired_methods: set[str] = set()
@@ -295,25 +374,34 @@ def inspect_wiring(repo_root: Path, bindings_override: Path | None = None) -> tu
         key = f"{owner}.{ctor}"
         all_methods.append(key)
         pat = rf"\b{re.escape(owner)}\s*\(" if ctor == "new" else rf"\b{re.escape(owner)}\.{re.escape(snake_to_camel(ctor))}\s*\("
-        if any(re.search(pat, body) for _, _, body in ffi_files):
+        if any(re.search(pat, body) for _, _, body in ffi_files) or any(re.search(pat, body) for _, _, body in swift_ffi_files):
             wired_methods.add(key)
 
     for owner, methods in sorted(surf["objects"].items()):  # type: ignore[union-attr]
         scoped = "\n".join(
             t for _, t in prod_no_imports if (RUNTIME_SCOPE_RE.search(t) if owner == "Mc1Runtime" else re.search(rf"\b{re.escape(owner)}\b", t))
         )
+        swift_scoped = "\n".join(
+            t for _, t in swift_no_imports if (RUNTIME_SCOPE_RE.search(t) if owner == "Mc1Runtime" else re.search(rf"\b{re.escape(owner)}\b", t))
+        )
         for snake, camel in methods:
             key = f"{owner}.{snake}"
             all_methods.append(key)
-            if re.search(rf"(?:\.|::){re.escape(camel)}\s*\(|::{re.escape(camel)}\b", scoped):
+            if re.search(rf"(?:\.|::){re.escape(camel)}\s*\(|::{re.escape(camel)}\b", scoped) or (
+                swift_scoped and re.search(rf"\.{re.escape(camel)}\s*\(", swift_scoped)
+            ):
                 wired_methods.add(key)
 
     for trait, methods in sorted(surf["callbacks"].items()):  # type: ignore[union-attr]
         impl_texts = [body for _, _, body in ffi_files if re.search(rf":\s*{re.escape(trait)}\b", body)]
+        swift_impl_re = re.compile(rf"\b(?:class|struct|actor|enum|extension)\s+\w+[^{{]*:\s*[^{{]*\b{re.escape(trait)}\b")
+        swift_impl_texts = [body for _, _, body in swift_ffi_files if swift_impl_re.search(body)]
         for snake, camel in methods:
             key = f"{trait}.{snake}"
             all_methods.append(key)
-            if any(re.search(rf"\boverride\s+(?:suspend\s+)?fun\s+{re.escape(camel)}\s*\(", body) for body in impl_texts):
+            if any(re.search(rf"\boverride\s+(?:suspend\s+)?fun\s+{re.escape(camel)}\s*\(", body) for body in impl_texts) or any(
+                re.search(rf"\bfunc\s+{re.escape(camel)}\s*\(", body) for body in swift_impl_texts
+            ):
                 wired_methods.add(key)
 
     for camel, snake in surf["top_funcs"]:  # type: ignore[union-attr]
@@ -322,7 +410,10 @@ def inspect_wiring(repo_root: Path, bindings_override: Path | None = None) -> tu
         imp_re = re.compile(rf"import\s+uniffi\.mc1_ffi\.(?:{re.escape(camel)}\b|\*)")
         qual_re = re.compile(rf"\buniffi\.mc1_ffi\.{re.escape(camel)}\s*\(")
         call_re = re.compile(rf"\b{re.escape(camel)}\s*\(|::{re.escape(camel)}\b")
-        if any((imp_re.search(raw) and call_re.search(body)) or qual_re.search(body) for _, raw, body in ffi_files):
+        swift_call_re = re.compile(rf"\b{re.escape(camel)}\s*\(")
+        if any((imp_re.search(raw) and call_re.search(body)) or qual_re.search(body) for _, raw, body in ffi_files) or any(
+            swift_call_re.search(body) for _, _, body in swift_ffi_files
+        ):
             wired_methods.add(key)
 
     allow_file = repo_root / ALLOWLIST_PATH
@@ -346,9 +437,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=REPO_ROOT, help="Repository root directory.")
     parser.add_argument("--bindings", type=Path, default=None, help="Pre-generated mc1_ffi.kt path.")
+    parser.add_argument(
+        "--swift-roots",
+        nargs="+",
+        type=Path,
+        default=list(DEFAULT_SWIFT_ROOTS),
+        help="Swift source root directories or files to scan alongside Kotlin (defaults to MC1/ and MC1Services/Sources/).",
+    )
     parser.add_argument("--dump-unwired", action="store_true", help="Print unwired FFI symbols as JSON.")
     args = parser.parse_args(argv)
-    unwired, errors = inspect_wiring(args.root.resolve(), args.bindings)
+    unwired, errors = inspect_wiring(args.root.resolve(), args.bindings, args.swift_roots)
     if args.dump_unwired:
         print(json.dumps(unwired, indent=2))
         return 0

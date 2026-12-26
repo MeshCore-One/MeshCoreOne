@@ -9,10 +9,9 @@ excluded:
   - multiplatform
   - crates/mc1-ffi/contract-tests/swift/.build
   - crates/mc1-ffi/contract-tests/swift/GeneratedSources
+  - MC1Services/Sources/MC1FFIBindings/GeneratedSources
   - MC1.xcodeproj
   - MC1/Resources/Generated
-  - MeshCore/.build
-  - MeshCoreBridge/.build
   - mc-ref
   - MC1Services/.build
   - fastlane

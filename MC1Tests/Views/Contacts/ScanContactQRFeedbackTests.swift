@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 import MC1Services
-import SwiftData
 import Testing
 
 @Suite("Scan contact QR feedback")

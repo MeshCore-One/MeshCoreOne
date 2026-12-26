@@ -8,11 +8,11 @@ use crate::remote_timeout::{
 use crate::types::RADIO_ERASE_REBOOT_GRACE_MS;
 use mc1_codecs::MonotonicMillis;
 use meshcore::{
-    Command, ContactType, ErrorCode, ExpectedReply, FLOOD_PATH_LEN_SENTINEL, FloodScopeKey,
-    InboundPacket, LocalReplyMatch, LoginInfo, MeshContact, NeighboursResponse, OwnerInfoResponse,
-    ResponseCode, SelfInfo, StatusResponse, TelemetryResponse, cli_wire_prefix, encode_command,
-    match_local_reply, parse_neighbours, parse_owner_info, parse_packet, parse_regions,
-    parse_status_body,
+    Command, CommandCode, ContactType, ErrorCode, ExpectedReply, FLOOD_PATH_LEN_SENTINEL,
+    FloodScopeKey, InboundPacket, LocalReplyMatch, LoginInfo, MAX_FRAME_PAYLOAD_LEN, MeshContact,
+    NeighboursResponse, OwnerInfoResponse, ResponseCode, SelfInfo, StatusResponse,
+    TelemetryResponse, cli_wire_prefix, encode_command, match_local_reply, parse_neighbours,
+    parse_owner_info, parse_packet, parse_regions, parse_status_body,
 };
 use zeroize::Zeroizing;
 
@@ -719,18 +719,24 @@ impl<T: Copy> RadioLink<T> {
         if !self.connected {
             return Err(SessionError::NotConnected);
         }
+        let b = command.as_bytes();
+        if !(2..=MAX_FRAME_PAYLOAD_LEN - 1).contains(&b.len()) {
+            return Err(SessionError::InvalidParameter);
+        }
         let handle = CommandHandle(next_id(&mut self.next_handle));
-        let (frame, reply) = encode_command(&Command::RunCli {
-            command: meshcore::Secret::new(command.to_owned()),
-        })
-        .map_err(|_| SessionError::InvalidParameter)?;
+        let mut frame = Zeroizing::new(Vec::with_capacity(1 + b.len()));
+        frame.push(CommandCode::RunCliCommand.as_byte());
+        frame.extend_from_slice(b);
+        let reply = ExpectedReply::Cli {
+            prefix: cli_wire_prefix(command),
+        };
         let mut effects = Vec::new();
         self.push_local(
             LocalEntry::new(
                 handle,
                 SlotOwner::Caller(owner),
                 Expect::Simple(reply_override.unwrap_or(reply)),
-                Zeroizing::new(frame),
+                frame,
                 ScopeRequirement::Unchanged,
                 self.config.default_timeout_ms,
             ),
@@ -1758,3 +1764,58 @@ impl<T: Copy> RadioLink<T> {
 #[cfg(test)]
 #[path = "radio_link_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod raw_cli_tests {
+    use super::*;
+
+    #[test]
+    fn enqueue_raw_cli_preserves_embedded_nul_bytes_and_enforces_length_bounds() {
+        let mut link = RadioLink::<u32>::default();
+        link.on_transport_connected();
+        let now = MonotonicMillis(1_000);
+
+        assert_eq!(
+            link.enqueue_raw_cli(1, "x", now),
+            Err(SessionError::InvalidParameter)
+        );
+        let too_long = "a".repeat(MAX_FRAME_PAYLOAD_LEN);
+        assert_eq!(
+            link.enqueue_raw_cli(2, &too_long, now),
+            Err(SessionError::InvalidParameter)
+        );
+
+        let raw = "  n0|set wifi.ssid raw-network\0ignored";
+        let (_handle, effects) = link
+            .enqueue_raw_cli(3, raw, now)
+            .expect("raw CLI should accept embedded NUL bytes within frame bounds");
+        let Some(LinkEffect::SendFrame { write_id, bytes }) = effects.first() else {
+            panic!("expected SendFrame effect");
+        };
+        let mut expected = vec![CommandCode::RunCliCommand.as_byte()];
+        expected.extend_from_slice(raw.as_bytes());
+        assert_eq!(bytes.as_slice(), expected.as_slice());
+
+        assert!(
+            link.handle_write_completed(*write_id, Ok(()), now)
+                .is_empty()
+        );
+        let mut stray = vec![ResponseCode::CliReply.as_byte()];
+        stray.extend_from_slice(b"zz|NOPE");
+        assert!(
+            link.handle_inbound_frame(&stray, MonotonicMillis(1_005))
+                .is_empty()
+        );
+
+        let mut reply = vec![ResponseCode::CliReply.as_byte()];
+        reply.extend_from_slice(b"n0|OK");
+        let done = link.handle_inbound_frame(&reply, MonotonicMillis(1_010));
+        assert_eq!(
+            done,
+            vec![LinkEffect::CommandFinished {
+                owner: 3,
+                outcome: Ok(CommandOutput::CliReply("OK".into())),
+            }]
+        );
+    }
+}

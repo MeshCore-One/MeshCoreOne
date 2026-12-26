@@ -291,7 +291,53 @@ class BackupErrorCopyTest {
     @Test
     fun importFailedHeadlineIsNotRepeatedWhenTheGateHadNoDetail() {
         assertFalse(backupImportFailureShowsSeparateDetail(BackupFailure(IllegalStateException())))
+        assertFalse(backupImportFailureShowsSeparateDetail(BackupFailure(IllegalStateException(""))))
+        assertFalse(backupImportFailureShowsSeparateDetail(BackupFailure(IllegalStateException("   "))))
         assertTrue(backupImportFailureShowsSeparateDetail(BackupFailure(AppBackupError.InvalidFile("bad json"))))
+    }
+
+    @Test
+    fun diskFullMapsToDedicatedResource() {
+        assertEquals(
+            R.string.settings_backup_error_disk_full,
+            backupErrorCopy(BackupFailure(AppBackupError.DiskFull())).resource,
+        )
+    }
+
+    @Test
+    fun deviceLockedAndRadioErasePendingMapToDedicatedResources() {
+        assertEquals(
+            R.string.settings_backup_error_device_locked,
+            backupErrorCopy(BackupFailure(AppBackupError.DeviceLocked())).resource,
+        )
+        assertEquals(
+            R.string.settings_backup_error_radio_erase_pending,
+            backupErrorCopy(BackupFailure(AppBackupError.RadioErasePending())).resource,
+        )
+    }
+
+    @Test
+    fun blankFallbackTitleBranchesOnIsExport() {
+        assertEquals(
+            R.string.settings_backup_export_error_title,
+            backupErrorCopy(BackupFailure(IllegalStateException(""), isExport = true)).resource,
+        )
+        assertEquals(
+            R.string.settings_backup_export_error_title,
+            backupErrorCopy(BackupFailure(IllegalStateException("   "), isExport = true)).resource,
+        )
+        assertEquals(
+            R.string.settings_backup_import_error_title,
+            backupErrorCopy(BackupFailure(IllegalStateException(""), isExport = false)).resource,
+        )
+        assertEquals(
+            R.string.settings_backup_error_export_failed,
+            backupErrorCopy(BackupFailure(IllegalStateException("disk error"), isExport = true)).resource,
+        )
+        assertEquals(
+            R.string.settings_backup_error_import_failed,
+            backupErrorCopy(BackupFailure(IllegalStateException("disk error"), isExport = false)).resource,
+        )
     }
 }
 

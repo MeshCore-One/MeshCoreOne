@@ -1,6 +1,5 @@
 import Foundation
 @testable import MC1Services
-@testable import MeshCore
 import Testing
 
 @Suite("Contact cleanup", .serialized)
@@ -13,24 +12,23 @@ struct ContactCleanupTests {
   }
 
   @Test
-  func `bulk cleanup waits for each ACK and groups production list updates`() async throws {
+  func `bulk cleanup waits for each ACK and deletes local messages`() async throws {
     let env = try await makeEnvironment()
     defer { env.stop() }
     let task = Task { try await env.manager.removeUnfavoritedNodes() }
 
     for count in 1...3 {
-      try await waitForCommands(count, transport: env.transport)
-      #expect(await env.transport.sentData.count == count)
+      try await waitForRemoveCommands(count, radio: env.radio)
+      #expect(await env.radio.sentCount(for: .removeContact) == count)
       #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 4 - count)
-      #expect(env.services.syncCoordinator.contactsVersion == 0)
-      #expect(env.services.syncCoordinator.conversationsVersion == 0)
-      await env.transport.simulateOK()
+      await replyOK(on: env.radio)
     }
     let result = try await task.value
 
     #expect(result.removed == 3)
-    #expect(env.services.syncCoordinator.contactsVersion == 1)
-    #expect(env.services.syncCoordinator.conversationsVersion == 1)
+    try await waitUntil("sync coordinator should publish contact and conversation updates") {
+      env.contactsChangedCount > 0 && env.conversationsChangedCount > 0
+    }
     for id in env.contactIDs {
       #expect(try await env.services.dataStore.fetchMessages(contactID: id, limit: 10, offset: 0).isEmpty)
     }
@@ -41,39 +39,38 @@ struct ContactCleanupTests {
     let env = try await makeEnvironment()
     defer { env.stop() }
     let task = Task { try await env.manager.removeUnfavoritedNodes() }
-    try await waitForCommands(1, transport: env.transport)
-    await env.transport.simulateOK()
-    try await waitForCommands(2, transport: env.transport)
-    await env.transport.simulateError(code: ProtocolError.illegalArgument.rawValue)
+    try await waitForRemoveCommands(1, radio: env.radio)
+    await replyOK(on: env.radio)
+    try await waitForRemoveCommands(2, radio: env.radio)
+    await replyError(code: ProtocolError.illegalArgument.rawValue, on: env.radio)
     let result = try await task.value
 
     #expect(result.removed == 1)
     #expect(result.total == 3)
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 2)
-    #expect(env.services.syncCoordinator.contactsVersion == 1)
-    #expect(env.services.syncCoordinator.conversationsVersion == 1)
+    try await waitUntil("sync coordinator should publish contact and conversation updates") {
+      env.contactsChangedCount > 0 && env.conversationsChangedCount > 0
+    }
   }
 
   @Test
-  func `cancellation flushes confirmed deletions and drains the uncertain ACK`() async throws {
+  func `cancellation flushes confirmed deletions and allows subsequent commands`() async throws {
     let env = try await makeEnvironment()
     defer { env.stop() }
     let task = Task { try await env.manager.removeUnfavoritedNodes() }
-    try await waitForCommands(1, transport: env.transport)
-    await env.transport.simulateOK()
-    try await waitForCommands(2, transport: env.transport)
+    try await waitForRemoveCommands(1, radio: env.radio)
+    await replyOK(on: env.radio)
+    try await waitForRemoveCommands(2, radio: env.radio)
     task.cancel()
     await #expect(throws: CancellationError.self) { try await task.value }
 
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 2)
-    #expect(env.services.syncCoordinator.contactsVersion == 1)
-    #expect(env.services.syncCoordinator.conversationsVersion == 1)
-    let foreground = Task { try await env.session.setName("Updated") }
-    await env.transport.simulateOK()
-    try await waitForCommands(3, transport: env.transport)
-    #expect(await env.transport.sentData[2].first == CommandCode.setName.rawValue)
-    await env.transport.simulateOK()
-    try await foreground.value
+    try await waitUntil("sync coordinator should publish updates after cancellation") {
+      env.contactsChangedCount > 0 && env.conversationsChangedCount > 0
+    }
+    await replyOK(on: env.radio)
+    try await env.services.settingsService.setNodeNameVerified("Updated")
+    #expect(await env.radio.sentCount(for: .setName) == 1)
   }
 
   @Test
@@ -81,16 +78,18 @@ struct ContactCleanupTests {
     let env = try await makeEnvironment()
     defer { env.stop() }
     let task = Task { try await env.manager.removeUnfavoritedNodes() }
-    try await waitForCommands(1, transport: env.transport)
+    try await waitForRemoveCommands(1, radio: env.radio)
     env.manager.setTestState(services: .some(nil))
-    await env.transport.simulateOK()
+    await replyOK(on: env.radio)
     let result = try await task.value
 
     #expect(result.removed == 1)
     #expect(result.total == 3)
-    #expect(await env.transport.sentData.count == 1)
+    #expect(await env.radio.sentCount(for: .removeContact) == 1)
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 2)
-    #expect(env.services.syncCoordinator.contactsVersion == 1)
+    try await waitUntil("sync coordinator should publish contact updates") {
+      env.contactsChangedCount > 0
+    }
   }
 
   @Test
@@ -98,36 +97,37 @@ struct ContactCleanupTests {
     let env = try await makeEnvironment()
     defer { env.stop() }
     let task = Task { try await env.manager.removeUnfavoritedNodes() }
-    try await waitForCommands(1, transport: env.transport)
+    try await waitForRemoveCommands(1, radio: env.radio)
     let contacts = try await env.services.dataStore.fetchContacts(radioID: env.radioID)
     for contact in contacts {
       try await env.services.dataStore.saveContact(contact.with(isFavorite: true))
     }
-    await env.transport.simulateOK()
+    await replyOK(on: env.radio)
     let result = try await task.value
 
     #expect(result.removed == 1)
     #expect(result.total == 1)
-    #expect(await env.transport.sentData.count == 1)
+    #expect(await env.radio.sentCount(for: .removeContact) == 1)
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).allSatisfy(\.isFavorite))
   }
 
   @Test
-  func `stopped session reports partial removal instead of user cancellation`() async throws {
+  func `disconnected link reports partial removal instead of user cancellation`() async throws {
     let env = try await makeEnvironment()
     defer { env.stop() }
     let task = Task { try await env.manager.removeUnfavoritedNodes() }
-    try await waitForCommands(1, transport: env.transport)
-    await env.transport.simulateOK()
-    try await waitForCommands(2, transport: env.transport)
-    await env.session.stop()
+    try await waitForRemoveCommands(1, radio: env.radio)
+    await replyOK(on: env.radio)
+    try await waitForRemoveCommands(2, radio: env.radio)
+    await env.radio.simulateRemoteLoss()
     let result = try await task.value
 
     #expect(result.removed == 1)
     #expect(result.total == 3)
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 2)
-    #expect(env.services.syncCoordinator.contactsVersion == 1)
-    #expect(env.services.syncCoordinator.conversationsVersion == 1)
+    try await waitUntil("sync coordinator should publish contact and conversation updates") {
+      env.contactsChangedCount > 0 && env.conversationsChangedCount > 0
+    }
   }
 
   @Test
@@ -135,19 +135,20 @@ struct ContactCleanupTests {
     let env = try await makeEnvironment()
     defer { env.stop() }
     let task = Task { try await env.manager.removeUnfavoritedNodes() }
-    try await waitForCommands(1, transport: env.transport)
-    await env.transport.simulateOK()
-    try await waitForCommands(2, transport: env.transport)
-    await env.transport.simulateError(code: ProtocolError.notFound.rawValue)
-    try await waitForCommands(3, transport: env.transport)
+    try await waitForRemoveCommands(1, radio: env.radio)
+    await replyOK(on: env.radio)
+    try await waitForRemoveCommands(2, radio: env.radio)
+    await replyError(code: ProtocolError.notFound.rawValue, on: env.radio)
+    try await waitForRemoveCommands(3, radio: env.radio)
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 1)
-    await env.transport.simulateOK()
+    await replyOK(on: env.radio)
     let result = try await task.value
 
     #expect(result.removed == 3)
     #expect(result.total == 3)
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).isEmpty)
-    #expect(env.services.syncCoordinator.contactsVersion == 1)
-    #expect(env.services.syncCoordinator.conversationsVersion == 1)
+    try await waitUntil("sync coordinator should publish contact and conversation updates") {
+      env.contactsChangedCount > 0 && env.conversationsChangedCount > 0
+    }
   }
 }

@@ -85,10 +85,6 @@ struct BlockedChannelSendersView: View {
         }
       }
 
-      await services.syncCoordinator.refreshBlockedContactsCache(
-        radioID: radioID,
-        dataStore: services.dataStore
-      )
       services.syncCoordinator.notifyConversationsChanged()
     }
   }

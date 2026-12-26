@@ -99,4 +99,41 @@ struct LogRedactionTests {
     #expect(LogRedaction.cliCommand("  set ro.password   ") == "  set ro.password   ")
     #expect(LogRedaction.cliCommand("get ro.password") == "get ro.password")
   }
+
+  @Test
+  func `redactText scrubs meshcore URI secrets kv secrets and bare hex while preserving UUIDs`() {
+    let uri = "share meshcore://channel?name=ops&key=deadbeef01234567&psk=cafebabe99887766#secret=topsecret"
+    let redactedURI = LogRedaction.redactText(uri)
+    #expect(redactedURI == "share meshcore://channel?name=ops&key=[REDACTED]&psk=[REDACTED]#secret=[REDACTED]")
+
+    let kvLine = [
+      "prv.key=abcdef",
+      "wifi.pwd: hunter2",
+      "wifi.password=\"space pass\"",
+      "guest.password='single pass'",
+      "admin.password=admSecret",
+      "ro.password=readonly",
+      "bridge.secret=brg",
+      "password=pwSecret",
+      "pin=1234",
+      "secret=shh"
+    ].joined(separator: " ")
+    let redactedKV = LogRedaction.redactText(kvLine)
+    for leaked in ["abcdef", "hunter2", "space pass", "single pass", "admSecret", "readonly", "brg", "pwSecret", "1234", "shh"] {
+      #expect(!redactedKV.contains(leaked))
+    }
+    #expect(redactedKV.contains("ro.password=[REDACTED]"))
+    #expect(redactedKV.contains("wifi.pwd: [REDACTED]"))
+
+    let mixedURI = "Channel(uri=meshcore://channel?name=ops,password=hunter2)"
+    #expect(LogRedaction.redactText(mixedURI) == "Channel(uri=meshcore://channel?name=ops,password=[REDACTED])")
+
+    let key64 = String(repeating: "ab", count: 32)
+    let secret32 = String(repeating: "cd", count: 16)
+    let uuid = "12345678-1234-5678-1234-567812345678"
+    let redactedHex = LogRedaction.redactText("key=\(key64) raw=\(secret32) id=\(uuid)")
+    #expect(!redactedHex.contains(key64))
+    #expect(!redactedHex.contains(secret32))
+    #expect(redactedHex.contains(uuid))
+  }
 }

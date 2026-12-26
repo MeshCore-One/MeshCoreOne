@@ -2,7 +2,7 @@ use crate::contact_mutations::{ContactMutationOp, emit_cm_done};
 use crate::engine::{AppEngine, ConnectionLifecycle};
 use crate::error::{AppEngineError, AppRes, CmdOut, Cx, Fx, Lq, OpError};
 use crate::link_dispatch::CommandTag;
-use crate::link_types::SessionError;
+use crate::link_types::{SessionError, WriteError};
 use crate::node_config::NodeConfigOpsState;
 use crate::radio_cli::{RadioCliKey, is_secret_cli_command};
 use crate::radio_link::{CommandHandle, CommandOutput};
@@ -121,6 +121,7 @@ pub enum SettingsCommand {
     ApplyOtherParams {
         intent: OtherParamsIntent,
     },
+    GetAutoAddConfig,
     SetAutoAddConfig {
         config: AutoAddConfig,
     },
@@ -368,6 +369,7 @@ pub(crate) struct ActiveLaneOp {
     pub(crate) op_id: Option<RemoteOpId>,
     pub(crate) state: LaneState,
     pub(crate) handle: CommandHandle,
+    pub(crate) dispatched: bool,
 }
 
 #[derive(Default)]
@@ -620,6 +622,7 @@ impl AppEngine {
     }
 
     pub(crate) fn commit_other_params(&mut self, intent: OtherParamsIntent, fx: &mut Fx) -> AppRes {
+        let intent = intent.normalized();
         if let Some(a) = self.active.as_mut() {
             a.link
                 .update_self_info(|i| i.other_params = intent.apply_to(i.other_params));
@@ -1019,6 +1022,8 @@ impl AppEngine {
                 self.store.save_contact_from_frame(radio_id.0, &contact)?;
                 let keys = self.store.fetch_contact_public_keys_by_prefix(radio_id.0)?;
                 if let Some(a) = self.active.as_mut() {
+                    a.live_discovery
+                        .arm_contact_quiet_window(cx.clock.monotonic);
                     a.rx_log
                         .set_contact_keys_from_raw(keys, a.radio_private_key.as_ref());
                 }
@@ -1138,6 +1143,7 @@ impl AppEngine {
                         op_id,
                         state,
                         handle,
+                        dispatched: false,
                     });
                     true
                 } else {
@@ -1239,6 +1245,7 @@ impl AppEngine {
             C::SetDeviceGpsEnabled { enabled } => simple(set_gps_cmd(enabled)),
             C::RefreshDeviceInfo => simple(W::Start { client_id: None }),
             C::SetTxPower { power } => simple(W::SetTxPower { power }),
+            C::GetAutoAddConfig => simple(W::GetAutoAddConfig),
             C::SetAutoAddConfig { config } => simple(W::SetAutoAddConfig(config)),
             C::SetPathHashMode { mode } => simple(W::SetPathHashMode { mode }),
             C::GetDefaultFloodScope => simple(W::GetDefaultFloodScope),
@@ -1335,6 +1342,7 @@ impl AppEngine {
                     Ok(Some((LaneState::RadioWriting(plan), cmd)))
                 }),
             C::ApplyOtherParams { intent } => {
+                let intent = intent.normalized();
                 if intent.is_empty() {
                     Ok(None)
                 } else {
@@ -1492,6 +1500,23 @@ impl AppEngine {
                     }
                     Err(err) => Err(err),
                 },
+                Command::GetAutoAddConfig => match expect_packet(out, |p| match p {
+                    InboundPacket::AutoAddConfig(c) => Some(c),
+                    _ => None,
+                }) {
+                    Ok(cfg) => {
+                        let out_cfg = AutoAddConfig {
+                            bitmask: cfg.bitmask,
+                            max_hops: cfg.max_hops.min(AUTO_ADD_MAX_HOPS_LIMIT),
+                        };
+                        self.commit_active_device(cx.fx, |d| {
+                            d.auto_add_config = out_cfg.bitmask;
+                            d.auto_add_max_hops = out_cfg.max_hops;
+                        })?;
+                        Ok(Some(SettingsOutput::AutoAddConfig(out_cfg)))
+                    }
+                    Err(err) => Err(err),
+                },
                 Command::GetDefaultFloodScope => match expect_packet(out, |p| match p {
                     InboundPacket::DefaultFloodScope(s) => Some(s.map(|x| x.name)),
                     _ => None,
@@ -1503,6 +1528,14 @@ impl AppEngine {
                         Ok(Some(SettingsOutput::DefaultFloodScope(actual)))
                     }
                     Err(err) => Err(err),
+                },
+                Command::Reboot => match out {
+                    Ok(CommandOutput::Unit)
+                    | Err(SessionError::WriteFailed(WriteError::Failed)) => {
+                        Ok(Some(SettingsOutput::Unit))
+                    }
+                    Ok(_) => Err(OpError::InvalidResponse),
+                    Err(err) => Err(OpError::from_session_error(err)),
                 },
                 other => match expect_unit(out) {
                     Err(err) => Err(err),
@@ -1543,7 +1576,6 @@ impl AppEngine {
                                 is_enabled: value.as_str() == "1",
                             })
                         }
-                        Command::Reboot => SettingsOutput::Unit,
                         _ => unreachable!(),
                     })),
                 },
@@ -1761,9 +1793,18 @@ impl AppEngine {
         let Some(a) = self.active.as_mut() else {
             return;
         };
-        let active_op = a.settings.active.take();
-        let queued = std::mem::take(&mut a.settings.queue);
         let is_disconnect = live_cancel.is_none();
+        let active_op = a.settings.active.take().map(|op| {
+            let is_reboot = matches!(
+                &op.state,
+                LaneState::Command(cmd) if matches!(cmd.as_ref(), Command::Reboot)
+            );
+            let reboot_ok = is_disconnect
+                && is_reboot
+                && (op.dispatched || a.link.is_handle_dispatched(op.handle));
+            (op, reboot_ok)
+        });
+        let queued = std::mem::take(&mut a.settings.queue);
         let local_ops: Vec<_> = std::mem::take(&mut a.settings.local_ops)
             .into_iter()
             .map(|(op_id, (handle, op))| {
@@ -1776,11 +1817,17 @@ impl AppEngine {
                 (op_id, handle, op, poweroff_ok)
             })
             .collect();
-        if let Some(op) = active_op {
+        if let Some((op, reboot_ok)) = active_op {
             if let Some((clock, queue)) = live_cancel.as_mut() {
                 self.cancel_session_handle_into(op.handle, *clock, queue);
             }
-            op.state.emit_error(op.op_id, err.clone(), fx);
+            if reboot_ok {
+                if let Some(op_id) = op.op_id {
+                    emit_settings_done(fx, op_id, Ok(SettingsOutput::Unit));
+                }
+            } else {
+                op.state.emit_error(op.op_id, err.clone(), fx);
+            }
         }
         for (op_id, task) in queued {
             task.emit_error(op_id, err.clone(), fx);
@@ -1801,6 +1848,13 @@ impl AppEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::{ConnectionPhase, EngineInput, TransportDirective, WriteOutcome};
+    use mc1_codecs::{DeviceId, LinkGeneration, MonotonicMillis, UnixSeconds};
+    use mc1_store::backup::dto::ConnectionMethodDto;
+    use mc1_store::db::{SqliteStore, StoragePaths};
+    use meshcore::{CommandCode, ResponseCode};
+    use std::collections::VecDeque;
+    use std::sync::Arc;
 
     #[test]
     fn truncate_node_name_respects_utf8_boundaries_and_31_byte_limit() {
@@ -1810,5 +1864,175 @@ mod tests {
         assert_eq!(truncate_node_name(&"a".repeat(40)), exact);
         let multi = format!("{}{}", "a".repeat(29), "😀");
         assert_eq!(truncate_node_name(&multi), "a".repeat(29));
+    }
+
+    #[test]
+    fn apply_other_params_masks_two_bit_telemetry_modes_across_wire_and_storage() {
+        let clk = |ms: u64| EngineClock {
+            monotonic: MonotonicMillis(ms),
+            unix: UnixSeconds(1_700_000_000 + (ms / 1_000) as u32),
+        };
+        let frames = |fx: &[EngineEffect]| -> Vec<(LinkGeneration, crate::WriteId, Vec<u8>)> {
+            fx.iter()
+                .filter_map(|e| match e {
+                    EngineEffect::Transport(TransportDirective::SendFrame {
+                        generation,
+                        write_id,
+                        bytes,
+                    }) => Some((*generation, *write_id, bytes.as_slice().to_vec())),
+                    _ => None,
+                })
+                .collect()
+        };
+        let ack = |e: &mut AppEngine, fx: &[EngineEffect], ms: u64| {
+            for (generation, write_id, _) in frames(fx) {
+                let _ = e.step(
+                    EngineInput::WriteCompleted {
+                        generation,
+                        write_id,
+                        outcome: WriteOutcome::Acked,
+                    },
+                    clk(ms),
+                );
+            }
+        };
+        let rx = |e: &mut AppEngine, generation: LinkGeneration, bytes: Vec<u8>, ms: u64| {
+            e.step(EngineInput::InboundFrame { generation, bytes }, clk(ms))
+                .unwrap()
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap());
+        let mut engine = AppEngine::new(Arc::clone(&store));
+        let fx0 = engine
+            .step(
+                EngineInput::TransportConnected {
+                    transport_id: DeviceId([7; 16]),
+                    connection_method: Some(ConnectionMethodDto::Bluetooth {
+                        display_name: None,
+                        peripheral_uuid: [7; 16],
+                    }),
+                    utc_offset_secs: None,
+                    force_full_sync: false,
+                },
+                clk(0),
+            )
+            .unwrap();
+        let g = frames(&fx0)[0].0;
+        ack(&mut engine, &fx0, 1);
+
+        let mut dev_info = vec![ResponseCode::DeviceInfo.as_byte(), 14, 50, 1, 0, 0, 0, 0];
+        dev_info.extend_from_slice(b"2026        ");
+        dev_info.extend_from_slice(b"Test                                    ");
+        dev_info.extend_from_slice(b"v1.19.0             ");
+        let fx_dev = rx(&mut engine, g, dev_info, 10);
+        ack(&mut engine, &fx_dev, 11);
+
+        let mut si = vec![ResponseCode::SelfInfo.as_byte(), 1, 20, 22];
+        si.extend_from_slice(&[0x42; 32]);
+        si.extend_from_slice(&[0u8; 8]);
+        si.extend_from_slice(&[0, 0, 0b01_01_10, 0]);
+        si.extend_from_slice(&910_525u32.to_le_bytes());
+        si.extend_from_slice(&62_500u32.to_le_bytes());
+        si.extend_from_slice(&[11, 5]);
+        si.extend_from_slice(b"Radio");
+        let fx_si = rx(&mut engine, g, si, 20);
+        ack(&mut engine, &fx_si, 21);
+
+        let mut pending: VecDeque<_> = frames(&fx_si).into();
+        let mut ms = 30u64;
+        while engine
+            .active()
+            .is_some_and(|a| a.phase() != ConnectionPhase::Ready)
+        {
+            let (_, _, bytes) = pending.pop_front().expect("sync stalled");
+            let replies = match CommandCode::from_byte(bytes[0]).unwrap() {
+                CommandCode::GetTime => {
+                    let mut f = vec![ResponseCode::CurrentTime.as_byte()];
+                    f.extend_from_slice(&1_700_000_000u32.to_le_bytes());
+                    vec![f]
+                }
+                CommandCode::GetAutoAddConfig => {
+                    vec![vec![ResponseCode::AutoAddConfig.as_byte(), 0, 0]]
+                }
+                CommandCode::GetContacts => {
+                    let mut end = vec![ResponseCode::ContactEnd.as_byte()];
+                    end.extend_from_slice(&1_700_000_000u32.to_le_bytes());
+                    vec![vec![ResponseCode::ContactStart.as_byte(), 0, 0, 0, 0], end]
+                }
+                CommandCode::GetChannel => {
+                    let mut f = vec![ResponseCode::ChannelInfo.as_byte(), 0];
+                    let mut name = [0u8; 32];
+                    name[..6].copy_from_slice(b"Public");
+                    f.extend_from_slice(&name);
+                    f.extend_from_slice(&[0x11; 16]);
+                    vec![f]
+                }
+                CommandCode::ExportPrivateKey => vec![vec![ResponseCode::Disabled.as_byte()]],
+                CommandCode::GetMessage => vec![vec![ResponseCode::NoMoreMessages.as_byte()]],
+                _ => vec![vec![ResponseCode::Ok.as_byte()]],
+            };
+            for reply in replies {
+                ms += 10;
+                let fx = rx(&mut engine, g, reply, ms);
+                ack(&mut engine, &fx, ms + 1);
+                pending.extend(frames(&fx));
+            }
+        }
+        let rid = engine.active().unwrap().radio_id().unwrap();
+
+        for (op_base, raw, expected) in [(100u64, 4u8, 0u8), (200u64, 255u8, 3u8)] {
+            let intent = OtherParamsIntent {
+                telemetry_mode_base: Some(raw),
+                telemetry_mode_location: Some(raw),
+                telemetry_mode_environment: Some(raw),
+                ..OtherParamsIntent::default()
+            };
+            ms += 20;
+            let fx_write = engine
+                .step(
+                    EngineInput::Settings {
+                        op_id: RemoteOpId(op_base),
+                        command: SettingsCommand::ApplyOtherParams { intent },
+                    },
+                    clk(ms),
+                )
+                .unwrap();
+            let sent = frames(&fx_write);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].2[0], CommandCode::SetOtherParams.as_byte());
+            let packed = (expected << 4) | (expected << 2) | expected;
+            assert_eq!(sent[0].2[2], packed);
+            ack(&mut engine, &fx_write, ms + 1);
+            let _ = rx(&mut engine, g, vec![ResponseCode::Ok.as_byte()], ms + 2);
+
+            let live = engine
+                .active()
+                .unwrap()
+                .link
+                .self_info()
+                .unwrap()
+                .other_params;
+            assert_eq!(live.telemetry_mode_base, expected);
+            assert_eq!(live.telemetry_mode_location, expected);
+            assert_eq!(live.telemetry_mode_environment, expected);
+
+            let row = store.fetch_device_by_radio_id(rid.0).unwrap().unwrap();
+            assert_eq!(row.telemetry_mode_base, expected);
+            assert_eq!(row.telemetry_mode_loc, expected);
+            assert_eq!(row.telemetry_mode_env, expected);
+
+            ms += 10;
+            let fx_noop = engine
+                .step(
+                    EngineInput::Settings {
+                        op_id: RemoteOpId(op_base + 1),
+                        command: SettingsCommand::ApplyOtherParams { intent },
+                    },
+                    clk(ms),
+                )
+                .unwrap();
+            assert!(frames(&fx_noop).is_empty());
+        }
     }
 }

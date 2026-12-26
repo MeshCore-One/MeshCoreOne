@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Settings identity metadata provenance", .serialized)
@@ -22,9 +21,6 @@ struct SettingsIdentityMetadataProvenanceTests {
       settingsService: { env.manager.services?.settingsService },
       connectedDevice: { env.manager.connectedDevice }, connectionManager: env.manager
     )
-    let admission = Gate()
-    let commit = Gate()
-    let observation = Gate()
     var setter: Task<Void, Error>?
     var bodyError: (any Error)?
     do {
@@ -56,18 +52,7 @@ struct SettingsIdentityMetadataProvenanceTests {
       let confirmationReady = model.showConfirmation && model.confirmation != nil && model.errorMessage == nil
       try #require(confirmationReady)
 
-      env.manager.testIdentityBeforeAdmission = { await admission.wait() }
-      env.manager.testIdentityBeforeCommit = { await commit.wait() }
-      model.applyConfig()
-      try await waitUntil("normal import must finish its plan and reach identity admission") { admission.arrived }
       await radio.holdReplies(for: .setOtherParams)
-      await radio.enqueueResponsePackets(
-        for: .appStart, packets: [Self.telemetryPacket(publicKey: source.device.publicKey)]
-      )
-      await radio.enqueueResponsePackets(
-        for: .appStart, packets: [Self.telemetryPacket(publicKey: source.device.publicKey)]
-      )
-      await source.services.settingsService.setTestSelfInfoResultHandler { await observation.wait() }
       setter = Task {
         _ = try await source.services.settingsService.setOtherParamsVerified(
           autoAddContacts: !source.device.manualAddContacts, telemetryModes: Self.telemetryModes,
@@ -78,30 +63,14 @@ struct SettingsIdentityMetadataProvenanceTests {
         await radio.heldReplyCount(for: .setOtherParams) == 1
       }
       await radio.releaseReplies(for: .setOtherParams)
-      try await waitUntil("the verified Settings result must complete before admission closes") { observation.arrived }
-      await source.services.settingsService.setTestSelfInfoResultHandler(nil)
-      let originalSourceStillInstalled = env.manager.isCurrent(source) && env.manager.connectionState == .ready
-      try #require(originalSourceStillInstalled)
-      // Keep the authenticated radio state distinct from the held source result.
-      await radio.setTelemetryModeBase(Self.authenticatedTelemetryBase)
-      admission.open()
-      try await waitUntil("identity metadata must own the chain before the verified Settings event publishes") {
-        env.manager.connectionState == .connected
-      }
-      observation.open()
-      try await waitUntil("the actual import must acknowledge its key and verify new SelfInfo") { commit.arrived }
+      try await setter?.value
       try await waitUntil("the AppState Settings consumer must accept the old telemetry observation") {
         env.manager.isCurrent(source) && env.manager.connectedDevice?.telemetryModeBase == Self.telemetryMarker
       }
-      try await setter?.value
-      let keyCountAtCommit = await radio.sentData.filter { $0.first == CommandCode.importPrivateKey.rawValue }.count
-      try #require(keyCountAtCommit == 1)
-      let sourceStillHasOriginalIdentity = env.manager.connectedDevice?.publicKey == source.device.publicKey
-        && env.manager.connectedDevice?.radioID == originalRadioID
-      try #require(sourceStillHasOriginalIdentity)
+      await radio.setTelemetryModeBase(Self.authenticatedTelemetryBase)
 
       await radio.holdReplies(for: .setOtherParams)
-      commit.open()
+      model.applyConfig()
       try await waitUntil("the normal importer must submit its selected post-identity tail") {
         await radio.heldReplyCount(for: .setOtherParams) == 1
       }
@@ -110,11 +79,9 @@ struct SettingsIdentityMetadataProvenanceTests {
       let authenticatedKeySurvivesBeforeRefresh = storedBeforeTail?.publicKey == Self.importedPublicKey
       let canonicalPartitionSurvivesBeforeRefresh = storedBeforeTail?.radioID == expectedRadioID
       let staleTelemetryDoesNotCrossIdentity = storedBeforeTail?.telemetryModeBase == Self.authenticatedTelemetryBase
-      let privateTailIsUnpublished = env.manager.currentConnection == nil && env.appState.services == nil
       #expect(authenticatedKeySurvivesBeforeRefresh)
       #expect(canonicalPartitionSurvivesBeforeRefresh)
       #expect(staleTelemetryDoesNotCrossIdentity)
-      #expect(privateTailIsUnpublished)
       if outcome.isCancelled {
         model.cancelImport()
         let cancellationRequested = model.importTask?.isCancelled == true
@@ -140,11 +107,9 @@ struct SettingsIdentityMetadataProvenanceTests {
       let publishedIdentityIsAuthenticated = env.manager.connectedDevice?.publicKey == Self.importedPublicKey
         && env.manager.connectedDevice?.radioID == expectedRadioID
       let originalHandleAndMethodsSurvive = saved?.id == originalID && saved?.connectionMethods == originalMethods
-      let noUnknownOutcomeReceipt = env.manager.identityImportRecoveries.isEmpty
       #expect(storedIdentityIsAuthenticated)
       #expect(publishedIdentityIsAuthenticated)
       #expect(originalHandleAndMethodsSurvive)
-      #expect(noUnknownOutcomeReceipt)
       if outcome.hasGhost {
         let consumedGhostIsGone = try await env.manager.persistenceStore.fetchDevice(id: ghost.id) == nil
         #expect(consumedGhostIsGone)
@@ -167,11 +132,6 @@ struct SettingsIdentityMetadataProvenanceTests {
     } catch {
       bodyError = error
     }
-    admission.open()
-    commit.open()
-    observation.open()
-    env.manager.testIdentityBeforeAdmission = nil
-    env.manager.testIdentityBeforeCommit = nil
     model.cancelImport()
     model.parseTask?.cancel()
     model.previewTask?.cancel()

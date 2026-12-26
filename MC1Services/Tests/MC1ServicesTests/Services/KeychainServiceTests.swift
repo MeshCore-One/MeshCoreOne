@@ -3,6 +3,7 @@ import Foundation
 import os
 import Security
 import Testing
+import UserNotifications
 
 @Suite("KeychainService locked-device classification and update-first persistence")
 struct KeychainServiceTests {
@@ -130,7 +131,7 @@ struct KeychainServiceTests {
 
     #expect(fake.storedPassword(forNodeKey: nodeKey) == "rotated")
     #expect(try await service.retrievePassword(forNodeKey: nodeKey) == "rotated")
-    #expect(await service.hasPassword(forNodeKey: nodeKey))
+    #expect(try await service.hasPassword(forNodeKey: nodeKey))
     let counts = fake.counts
     #expect(counts.deletes == 0)
     #expect(counts.sleeps == 0)
@@ -182,6 +183,37 @@ struct KeychainServiceTests {
 
     #expect(fake.storedPassword(forNodeKey: nodeKey) == "secret")
     try await service.deletePassword(forNodeKey: nodeKey)
-    #expect(await service.hasPassword(forNodeKey: nodeKey) == false)
+    #expect(try await service.hasPassword(forNodeKey: nodeKey) == false)
+  }
+
+  @Test
+  func `hasPassword maps errSecInteractionNotAllowed to deviceLocked instead of false`() async throws {
+    let fake = FakeKeychainStore()
+    fake.seed(password: "secret", forNodeKey: nodeKey)
+    let service = KeychainService(client: fake.client(), sleep: fake.sleep)
+
+    #expect(try await service.hasPassword(forNodeKey: nodeKey) == true)
+
+    fake.setOverrides(copy: errSecInteractionNotAllowed)
+    await #expect(throws: KeychainError.deviceLocked(.retrieve)) {
+      _ = try await service.hasPassword(forNodeKey: nodeKey)
+    }
+  }
+
+  @Test
+  func `notification reply action requires device authentication`() throws {
+    let categories = NotificationService.notificationCategories()
+    let replyCategories = [
+      NotificationCategory.directMessage.rawValue,
+      NotificationCategory.channelMessage.rawValue
+    ]
+
+    for categoryID in replyCategories {
+      let category = try #require(categories.first { $0.identifier == categoryID })
+      let replyAction = try #require(
+        category.actions.first { $0.identifier == NotificationAction.reply.rawValue }
+      )
+      #expect(replyAction.options.contains(.authenticationRequired))
+    }
   }
 }

@@ -72,6 +72,16 @@ extension SettingsTabHarness {
       current.subviews.forEach(walk)
     }
     walk(view)
+    if view === window {
+      var presented = controller.presentedViewController
+      while let current = presented {
+        if let alert = current as? UIAlertController, !alert.isBeingDismissed {
+          if let title = alert.title, !title.isEmpty { found.append(title) }
+          if let message = alert.message, !message.isEmpty { found.append(message) }
+        }
+        presented = current.presentedViewController
+      }
+    }
     return found
   }
 

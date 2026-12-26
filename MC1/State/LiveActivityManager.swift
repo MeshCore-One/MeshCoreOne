@@ -1,7 +1,6 @@
 @preconcurrency import ActivityKit
 import Foundation
 import MC1Services
-import MeshCore
 import os
 import OSLog
 import SwiftUI

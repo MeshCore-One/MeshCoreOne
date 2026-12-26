@@ -725,6 +725,73 @@ struct AppBackupEnvelopeTests {
     #expect(defaults.object(forKey: linkPreviewsEnabledKey) == nil)
   }
 
+  @Test
+  func `Legacy DeviceDTO and RemoteNodeSessionDTO decode omitted keys to Rust defaults and round-trip non-defaults`() throws {
+    let radioID = UUID()
+    let fullDevice = DeviceDTO.testDevice(
+      radioID: radioID,
+      lastConnected: Date(timeIntervalSince1970: 1_700_000_000)
+    ).copy {
+      $0.clientRepeat = true
+      $0.pathHashMode = 2
+      $0.autoAddConfig = 0x07
+      $0.autoAddMaxHops = 4
+      $0.connectionMethods = [.wifi(host: "10.0.0.42", port: 5000, displayName: "Field WiFi")]
+      $0.knownRegions = ["US-WEST", "EU"]
+    }
+    let fullSession = RemoteNodeSessionDTO.testSession(radioID: radioID).with(notificationLevel: .muted)
+
+    let encoder = makeBackupJSONEncoder()
+    let decoder = makeBackupJSONDecoder()
+
+    let roundTrippedDevice = try decoder.decode(DeviceDTO.self, from: encoder.encode(fullDevice))
+    #expect(roundTrippedDevice == fullDevice)
+    #expect(roundTrippedDevice.clientRepeat == true)
+    #expect(roundTrippedDevice.pathHashMode == 2)
+    #expect(roundTrippedDevice.autoAddConfig == 0x07)
+    #expect(roundTrippedDevice.autoAddMaxHops == 4)
+    #expect(roundTrippedDevice.connectionMethods == fullDevice.connectionMethods)
+    #expect(roundTrippedDevice.knownRegions == ["US-WEST", "EU"])
+
+    let roundTrippedSession = try decoder.decode(RemoteNodeSessionDTO.self, from: encoder.encode(fullSession))
+    #expect(roundTrippedSession == fullSession)
+    #expect(roundTrippedSession.notificationLevel == .muted)
+
+    var deviceJSON = try #require(
+      JSONSerialization.jsonObject(with: encoder.encode(fullDevice)) as? [String: Any]
+    )
+    for omittedKey in [
+      "clientRepeat",
+      "pathHashMode",
+      "autoAddConfig",
+      "autoAddMaxHops",
+      "connectionMethods",
+      "knownRegions"
+    ] {
+      #expect(deviceJSON.removeValue(forKey: omittedKey) != nil)
+    }
+    let legacyDeviceData = try JSONSerialization.data(withJSONObject: deviceJSON)
+    let legacyDevice = try decoder.decode(DeviceDTO.self, from: legacyDeviceData)
+    #expect(legacyDevice.clientRepeat == false)
+    #expect(legacyDevice.pathHashMode == 0)
+    #expect(legacyDevice.autoAddConfig == 0)
+    #expect(legacyDevice.autoAddMaxHops == 0)
+    #expect(legacyDevice.connectionMethods.isEmpty)
+    #expect(legacyDevice.knownRegions.isEmpty)
+
+    var sessionJSON = try #require(
+      JSONSerialization.jsonObject(with: encoder.encode(fullSession)) as? [String: Any]
+    )
+    #expect(sessionJSON.removeValue(forKey: "notificationLevel") != nil)
+    let legacySessionData = try JSONSerialization.data(withJSONObject: sessionJSON)
+    let legacySession = try decoder.decode(RemoteNodeSessionDTO.self, from: legacySessionData)
+    #expect(legacySession.notificationLevel == .all)
+
+    #expect(ChannelFloodScopeStorage.Mode.inherit.rawValue == "inherit")
+    #expect(ChannelFloodScopeStorage.Mode.allRegions.rawValue == "allRegions")
+    #expect(ChannelFloodScopeStorage.Mode.specific.rawValue == "specific")
+  }
+
   // MARK: - Helpers
 
   private func makeTestEnvelope(radioID: UUID) -> AppBackupEnvelope {

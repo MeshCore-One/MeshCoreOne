@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 /// Controllable sendTrace stand-in. Completing after cancel is a late ACK.
@@ -57,7 +56,7 @@ private final class AppendGate {
 @MainActor
 struct TracePathExecutionCancellationTests {
   private func makeContact() -> ContactDTO {
-    let contact = Contact(
+    ContactDTO(
       id: UUID(),
       radioID: UUID(),
       publicKey: Data([0xAB] + Array(repeating: UInt8(0x00), count: 31)),
@@ -70,9 +69,14 @@ struct TracePathExecutionCancellationTests {
       latitude: 0,
       longitude: 0,
       lastModified: 0,
-      lastHeardTimestamp: 0
+      lastHeardTimestamp: 0,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
     )
-    return ContactDTO(from: contact)
   }
 
   private func makeViewModel(
@@ -82,7 +86,7 @@ struct TracePathExecutionCancellationTests {
     let viewModel = TracePathViewModel(clock: clock)
     viewModel.configure(dependencies: TracePathViewModel.Dependencies(
       dataStore: { nil },
-      session: { nil },
+      services: { nil },
       advertisementService: { nil },
       connectedDevice: { nil },
       bestAvailableLocation: { nil }
@@ -109,12 +113,62 @@ struct TracePathExecutionCancellationTests {
     )
   }
 
-  private func makeServices() throws -> ServiceContainer {
-    try ServiceContainer(
-      session: MeshCoreSession(transport: MockTransport()),
-      dataStore: PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true)),
-      radioID: UUID()
+  @MainActor
+  private struct ConnectedLink {
+    let container: TestRustContainer
+    let manager: ConnectionManager
+    let transport: ConnectionTestRadioTransport
+    let services: ServiceContainer
+    let defaults: UserDefaults
+    let suite: String
+
+    func injectTrace(tag: UInt32) async {
+      var frame = Data([ResponseCode.traceData.rawValue, 0x00, 0x01, 0x00])
+      frame.append(contentsOf: withUnsafeBytes(of: tag.littleEndian) { Array($0) })
+      frame.append(contentsOf: withUnsafeBytes(of: UInt32(0).littleEndian) { Array($0) })
+      frame.append(contentsOf: [0xAB, 20, 12])
+      await transport.inject(frame)
+    }
+
+    func close() async {
+      await services.advertisementService.stopEventMonitoring()
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+      defaults.removePersistentDomain(forName: suite)
+    }
+  }
+
+  private func makeConnectedLink() async throws -> ConnectedLink {
+    let suite = "test.tracecancel.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let container = try TestRustContainer()
+    let transport = ConnectionTestRadioTransport()
+    let pairing = MockAccessorySetupKitService()
+    pairing.isSessionActive = false
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: transport,
+      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
     )
+    do {
+      _ = try await manager.connect(to: UUID())
+      let services = try #require(manager.services)
+      return ConnectedLink(
+        container: container,
+        manager: manager,
+        transport: transport,
+        services: services,
+        defaults: defaults,
+        suite: suite
+      )
+    } catch {
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+      defaults.removePersistentDomain(forName: suite)
+      throw error
+    }
   }
 
   private func advanceBatchBuffer(on clock: TestClock) async throws {
@@ -455,9 +509,13 @@ struct TracePathExecutionCancellationTests {
 
   @Test
   func `reset clears the path and results and does not append a run`() async throws {
-    let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
+    let (seedBridge, radioID) = try await container.connectTestRadio(ConnectionTestRadioTransport())
+    seedBridge.close()
+    let store = PersistenceStore(modelContainer: container)
     let saved = try await store.createSavedTracePath(
-      radioID: UUID(),
+      radioID: radioID,
       name: "North",
       pathBytes: Data([0xAB]),
       hashSize: 1,
@@ -467,7 +525,7 @@ struct TracePathExecutionCancellationTests {
     let viewModel = makeViewModel(send: ControllableTraceSend())
     viewModel.configure(dependencies: TracePathViewModel.Dependencies(
       dataStore: { store },
-      session: { nil },
+      services: { nil },
       advertisementService: { nil },
       connectedDevice: { nil },
       bestAvailableLocation: { nil }
@@ -498,103 +556,138 @@ struct TracePathExecutionCancellationTests {
 
   @Test
   func `a new advertisement service receives the response without a reset`() async throws {
-    let oldServices = try makeServices()
-    var currentServices: ServiceContainer? = oldServices
-    let viewModel = makeViewModel()
-    defer { viewModel.reset() }
-    viewModel.configure(dependencies: TracePathViewModel.Dependencies(
-      dataStore: { nil },
-      session: { nil },
-      advertisementService: { currentServices?.advertisementService },
-      connectedDevice: { nil },
-      bestAvailableLocation: { nil }
-    ))
-    viewModel.setPendingTraceForTesting(0x00C0_FFEE)
-    viewModel.isRunning = true
-    viewModel.startListening()
+    let oldLink = try await makeConnectedLink()
+    var newLink: ConnectedLink?
+    do {
+      var currentServices: ServiceContainer? = oldLink.services
+      let viewModel = makeViewModel()
+      defer { viewModel.reset() }
+      viewModel.configure(dependencies: TracePathViewModel.Dependencies(
+        dataStore: { nil },
+        services: { nil },
+        advertisementService: { currentServices?.advertisementService },
+        connectedDevice: { nil },
+        bestAvailableLocation: { nil }
+      ))
+      viewModel.setPendingTraceForTesting(0x00C0_FFEE)
+      viewModel.isRunning = true
+      viewModel.startListening()
 
-    oldServices.advertisementService.finishEvents()
-    let newServices = try makeServices()
-    currentServices = newServices
-    viewModel.reattachIfWaiting()
-    newServices.advertisementService.eventBroadcaster.yield(
-      .traceResponse(traceInfo: traceInfo(tag: 0x00C0_FFEE), radioID: UUID())
-    )
+      await oldLink.services.advertisementService.stopEventMonitoring()
+      let replacement = try await makeConnectedLink()
+      newLink = replacement
+      currentServices = replacement.services
+      viewModel.reattachIfWaiting()
+      await replacement.injectTrace(tag: 0x00C0_FFEE)
 
-    try await waitUntil("rebound service should deliver the response") {
-      viewModel.result != nil
+      try await waitUntil("rebound service should deliver the response") {
+        viewModel.result != nil
+      }
+      #expect(viewModel.result?.success == true)
+      #expect(viewModel.outboundPath.count == 1)
+      await replacement.close()
+      await oldLink.close()
+    } catch {
+      await newLink?.close()
+      await oldLink.close()
+      throw error
     }
-    #expect(viewModel.result?.success == true)
-    #expect(viewModel.outboundPath.count == 1)
   }
 
   @Test
   func `reset does not attach again on the following ready`() async throws {
-    let services = try makeServices()
-    var currentServices: ServiceContainer? = services
-    let viewModel = makeViewModel()
-    defer { viewModel.reset() }
-    viewModel.configure(dependencies: TracePathViewModel.Dependencies(
-      dataStore: { nil },
-      session: { nil },
-      advertisementService: { currentServices?.advertisementService },
-      connectedDevice: { nil },
-      bestAvailableLocation: { nil }
-    ))
-    viewModel.addNode(makeContact())
-    viewModel.setPendingTraceForTesting(0x00C0_FFEE)
-    viewModel.startListening()
-    let listener = try #require(viewModel.traceEventsTaskForTesting)
-    viewModel.reset()
-    await listener.value
+    let oldLink = try await makeConnectedLink()
+    var newLink: ConnectedLink?
+    do {
+      var currentServices: ServiceContainer? = oldLink.services
+      let viewModel = makeViewModel()
+      defer { viewModel.reset() }
+      viewModel.configure(dependencies: TracePathViewModel.Dependencies(
+        dataStore: { nil },
+        services: { nil },
+        advertisementService: { currentServices?.advertisementService },
+        connectedDevice: { nil },
+        bestAvailableLocation: { nil }
+      ))
+      viewModel.addNode(makeContact())
+      viewModel.setPendingTraceForTesting(0x00C0_FFEE)
+      viewModel.startListening()
+      let listener = try #require(viewModel.traceEventsTaskForTesting)
+      viewModel.reset()
+      await listener.value
 
-    let replacement = try makeServices()
-    currentServices = replacement
-    viewModel.reattachIfWaiting()
-    #expect(replacement.advertisementService.eventBroadcaster.subscriberCount == 0)
-    replacement.advertisementService.eventBroadcaster.yield(
-      .traceResponse(traceInfo: traceInfo(tag: 0x00C0_FFEE), radioID: UUID())
-    )
+      let replacement = try await makeConnectedLink()
+      newLink = replacement
+      currentServices = replacement.services
+      let traceStream = replacement.services.advertisementService.events()
+      let traceObserved = Task {
+        for await event in traceStream {
+          if case let .traceResponse(traceInfo, _) = event, traceInfo.tag == 0x00C0_FFEE {
+            return true
+          }
+        }
+        return false
+      }
+      defer { traceObserved.cancel() }
+      viewModel.reattachIfWaiting()
+      #expect(viewModel.traceEventsTaskForTesting == nil)
+      await replacement.injectTrace(tag: 0x00C0_FFEE)
+      #expect(await traceObserved.value)
 
-    #expect(viewModel.result == nil)
-    #expect(viewModel.outboundPath.isEmpty)
-    #expect(viewModel.errorMessage == nil)
+      #expect(viewModel.result == nil)
+      #expect(viewModel.outboundPath.isEmpty)
+      #expect(viewModel.errorMessage == nil)
+      await replacement.close()
+      await oldLink.close()
+    } catch {
+      await newLink?.close()
+      await oldLink.close()
+      throw error
+    }
   }
 
   @Test
   func `stream end with a nil provider keeps the run waiting for a later ready`() async throws {
-    let services = try makeServices()
-    var currentServices: ServiceContainer? = services
-    let viewModel = makeViewModel()
-    defer { viewModel.reset() }
-    viewModel.configure(dependencies: TracePathViewModel.Dependencies(
-      dataStore: { nil },
-      session: { nil },
-      advertisementService: { currentServices?.advertisementService },
-      connectedDevice: { nil },
-      bestAvailableLocation: { nil }
-    ))
-    viewModel.setPendingTraceForTesting(0x00C0_FFEE)
-    viewModel.isRunning = true
-    viewModel.startListening()
-    let listener = try #require(viewModel.traceEventsTaskForTesting)
-    services.advertisementService.finishEvents()
-    currentServices = nil
-    await listener.value
+    let oldLink = try await makeConnectedLink()
+    var readyLink: ConnectedLink?
+    do {
+      var currentServices: ServiceContainer? = oldLink.services
+      let viewModel = makeViewModel()
+      defer { viewModel.reset() }
+      viewModel.configure(dependencies: TracePathViewModel.Dependencies(
+        dataStore: { nil },
+        services: { nil },
+        advertisementService: { currentServices?.advertisementService },
+        connectedDevice: { nil },
+        bestAvailableLocation: { nil }
+      ))
+      viewModel.setPendingTraceForTesting(0x00C0_FFEE)
+      viewModel.isRunning = true
+      viewModel.startListening()
+      let listener = try #require(viewModel.traceEventsTaskForTesting)
+      await oldLink.services.advertisementService.stopEventMonitoring()
+      currentServices = nil
+      await listener.value
 
-    #expect(viewModel.pendingTagForTesting == 0x00C0_FFEE)
-    #expect(viewModel.result == nil)
-    #expect(viewModel.isRunning)
-    #expect(viewModel.errorMessage == nil)
+      #expect(viewModel.pendingTagForTesting == 0x00C0_FFEE)
+      #expect(viewModel.result == nil)
+      #expect(viewModel.isRunning)
+      #expect(viewModel.errorMessage == nil)
 
-    let ready = try makeServices()
-    currentServices = ready
-    viewModel.reattachIfWaiting()
-    ready.advertisementService.eventBroadcaster.yield(
-      .traceResponse(traceInfo: traceInfo(tag: 0x00C0_FFEE), radioID: UUID())
-    )
-    try await waitUntil("later ready should accept the tag") {
-      viewModel.result != nil
+      let ready = try await makeConnectedLink()
+      readyLink = ready
+      currentServices = ready.services
+      viewModel.reattachIfWaiting()
+      await ready.injectTrace(tag: 0x00C0_FFEE)
+      try await waitUntil("later ready should accept the tag") {
+        viewModel.result != nil
+      }
+      await ready.close()
+      await oldLink.close()
+    } catch {
+      await readyLink?.close()
+      await oldLink.close()
+      throw error
     }
   }
 

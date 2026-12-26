@@ -48,7 +48,9 @@ struct RadioWiFiContractBindingTests {
 
       tools.executeCommand(staleCommand)
       let successor = SettingsService(
-        session: harness.session, radioWiFiState: RadioWiFiState(radioID: harness.device.radioID)
+        host: harness.container.host,
+        radioID: harness.device.radioID,
+        radioWiFiState: RadioWiFiState(radioID: harness.device.radioID)
       )
       harness.settings = successor
       try await waitUntil("the old UI task completes after service replacement") { !tools.isWaitingForResponse }

@@ -15,21 +15,45 @@ use meshcore::{Command, MeshContact};
 use std::collections::BTreeSet;
 use tracing::Level;
 
+const CONTACT_MUTATION_QUIET_WINDOW_MS: u64 = 5_500;
+
 #[derive(Default)]
 pub(crate) struct LiveDiscoveryState {
     pending_unknown_adverts: BTreeSet<[u8; 32]>,
     pending_path_updates: BTreeSet<[u8; 32]>,
     needs_delta_sync: bool,
     debounce_deadline: Option<MonotonicMillis>,
+    contact_quiet_until: Option<MonotonicMillis>,
     has_pending_fg_update: bool,
 }
 
 impl LiveDiscoveryState {
     fn arm(&mut self, now: MonotonicMillis) {
-        self.debounce_deadline.get_or_insert(MonotonicMillis(
-            now.0.saturating_add(ADVERT_SYNC_DEBOUNCE_MS),
-        ));
+        let debounce = MonotonicMillis(now.0.saturating_add(ADVERT_SYNC_DEBOUNCE_MS));
+        let target = match self.contact_quiet_until {
+            Some(quiet) if quiet > debounce => quiet,
+            _ => debounce,
+        };
+        self.debounce_deadline.get_or_insert(target);
     }
+
+    pub(crate) fn arm_contact_quiet_window(&mut self, now: MonotonicMillis) {
+        let until = MonotonicMillis(now.0.saturating_add(CONTACT_MUTATION_QUIET_WINDOW_MS));
+        self.contact_quiet_until = Some(match self.contact_quiet_until {
+            Some(prev) if prev > until => prev,
+            _ => until,
+        });
+        if let Some(dl) = self.debounce_deadline
+            && dl < until
+        {
+            self.debounce_deadline = Some(until);
+        }
+    }
+
+    pub(crate) fn contact_quiet_until(&self) -> Option<MonotonicMillis> {
+        self.contact_quiet_until
+    }
+
     pub(crate) fn next_deadline(&self, fg: bool, can_delta: bool) -> Option<MonotonicMillis> {
         (fg && can_delta && self.needs_delta_sync)
             .then_some(self.debounce_deadline)
@@ -350,6 +374,25 @@ impl AppEngine {
             if !matches!(a.lifecycle, ConnectionLifecycle::Ready) || !a.sync.is_idle() {
                 ld.arm(cx.clock.monotonic);
                 return None;
+            }
+            let has_active_contact_mutation = a.settings.local_ops.values().any(|(_, op)| {
+                matches!(
+                    op,
+                    crate::settings::LocalRadioOp::ContactMutation(_)
+                        | crate::settings::LocalRadioOp::AddContact { .. }
+                )
+            });
+            if has_active_contact_mutation {
+                ld.arm_contact_quiet_window(cx.clock.monotonic);
+                ld.debounce_deadline = ld.contact_quiet_until;
+                return None;
+            }
+            if let Some(until) = ld.contact_quiet_until {
+                if cx.clock.monotonic < until {
+                    ld.debounce_deadline = Some(until);
+                    return None;
+                }
+                ld.contact_quiet_until = None;
             }
             ld.needs_delta_sync = false;
             Some((

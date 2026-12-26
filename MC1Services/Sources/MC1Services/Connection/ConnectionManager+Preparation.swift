@@ -1,13 +1,7 @@
 import Foundation
-import MeshCore
+internal import MC1FFIBindings
 
 extension ConnectionManager {
-  struct PreparedConnection: Sendable {
-    let services: ServiceContainer
-    let device: DeviceDTO
-    let repeatRanges: [MeshCore.FrequencyRange]
-  }
-
   func enqueueMetadata<T: Sendable>(
     _ operation: @escaping @MainActor @Sendable (PersistenceStore) async throws -> T
   ) -> Task<T, Error> {
@@ -21,291 +15,370 @@ extension ConnectionManager {
     return work
   }
 
-  func prepareConnection(
+  func openRustConnectionResource(
+    _ request: ConnectionRequest,
+    attempt: ConnectionAttempt,
+    host: RustRuntimeHost,
+    bridge: AppleRustEngineBridge,
+    preservePhysicalBLE: Bool
+  ) async throws -> (resource: ConnectionResource, pushEvents: AsyncStream<PushEvent>) {
+    let binding = attempt.binding
+    await pushRuntimePreferences(to: host, force: true)
+    try requireAttemptOwnership(request, attempt)
+
+    let utcOffsetSeconds = Int32(TimeZone.current.secondsFromGMT())
+    switch attempt.target {
+    case let .bluetooth(deviceID):
+      if pairing.isSessionActive, !pairing.isDeviceConnectable(deviceID) {
+        throw ConnectionError.deviceNotFound
+      }
+      guard shouldAllowConnection(force: request.forceReconnect) else {
+        throw BLEError.connectionFailed("Connection blocked by circuit breaker (cooling down)")
+      }
+      let resource = ConnectionResource(
+        binding: binding,
+        rustGeneration: 0,
+        bridge: bridge,
+        wifi: nil,
+        ble: transport
+      )
+      attempt.resource = resource
+      publishPending(request, phase: .connecting)
+      await wireTransportHandlers()
+      try requireAttemptOwnership(request, attempt)
+      let pushEvents = host.pushEvents()
+      let rustGeneration: UInt64
+      do {
+        rustGeneration = try await bridge.attachBLE(
+          transport: transport,
+          deviceID: deviceID,
+          sessionBinding: binding,
+          preservePhysicalOnFailure: preservePhysicalBLE,
+          installLifecycleHandler: false,
+          utcOffsetSeconds: utcOffsetSeconds,
+          forceFullSync: request.forceFullSync
+        )
+      } catch let connectError as AppleRustEngineBridge.ConnectError {
+        if case .linkDropped(.autoReconnecting) = connectError {
+          attempt.preservePhysicalOnDrop = true
+        }
+        throw Self.mapBridgeConnectError(connectError)
+      }
+      resource.rustGeneration = rustGeneration
+      try requireAttemptOwnership(request, attempt)
+      let origin = await transport.lifecycleOrigin
+      try requireAttemptOwnership(request, attempt)
+      request.physicalOrigin = origin
+      publishPending(request, phase: .connected)
+      return (resource, pushEvents)
+
+    case let .wifi(hostName, port):
+      let socket = makeWiFiTransport()
+      let resource = ConnectionResource(
+        binding: binding,
+        rustGeneration: 0,
+        bridge: bridge,
+        wifi: socket,
+        ble: nil
+      )
+      attempt.resource = resource
+      publishPending(request, phase: .connecting)
+      let pushEvents = host.pushEvents()
+      let rustGeneration: UInt64
+      do {
+        rustGeneration = try await bridge.attachWiFi(
+          transport: socket,
+          transportID: UUID(),
+          host: hostName,
+          port: port,
+          sessionBinding: binding,
+          utcOffsetSeconds: utcOffsetSeconds,
+          forceFullSync: request.forceFullSync,
+          onSocketDisconnected: { [weak self, weak resource, weak socket] error, eventTime in
+            binding.revoke()
+            Task { @MainActor in
+              guard let self, let resource, let socket,
+                    self.installedLink?.resource === resource else { return }
+              await self.handleWiFiDisconnection(error: error, remoteLossAt: eventTime, source: socket)
+            }
+          }
+        )
+      } catch let connectError as AppleRustEngineBridge.ConnectError {
+        throw Self.mapBridgeConnectError(connectError)
+      }
+      resource.rustGeneration = rustGeneration
+      try requireAttemptOwnership(request, attempt)
+      publishPending(request, phase: .connected)
+      return (resource, pushEvents)
+
+    case .simulator, .disconnected:
+      preconditionFailure("Simulator and disconnected targets do not open physical resources")
+    }
+  }
+
+  func driveRustAttemptEstablishment(
     _ request: ConnectionRequest,
     attempt: ConnectionAttempt,
     resource: ConnectionResource,
-    selfInfo: SelfInfo,
-    capabilities: DeviceCapabilities
-  ) async throws -> PreparedConnection {
-    attempt.identity.publicKey = selfInfo.publicKey
-    try requireAttemptOwnership(request, attempt)
-    var deviceID: UUID = if let bluetoothID = attempt.target.deviceID {
-      bluetoothID
-    } else {
-      await wifiDeviceID(publicKey: selfInfo.publicKey)
-    }
-    try requireAttemptOwnership(request, attempt)
-    let byID = try await persistenceStore.fetchDevice(id: deviceID)
-    try requireAttemptOwnership(request, attempt)
-    let existing: DeviceDTO? = if let byID { byID } else { try await persistenceStore.fetchDevice(publicKey: selfInfo.publicKey) }
-    attempt.identity.deviceID = existing?.id ?? deviceID
-    attempt.identity.radioID = existing?.radioID
-    try requireAttemptOwnership(request, attempt)
-    let reconciled = try await reconcilePendingIdentity(
-      request: request, attempt: attempt, deviceID: deviceID, selfInfo: selfInfo
-    )
-    try requireAttemptOwnership(request, attempt)
-    if reconciled, attempt.target.transportType == .wifi {
-      deviceID = await wifiDeviceID(publicKey: selfInfo.publicKey)
-      try requireAttemptOwnership(request, attempt)
-    }
-    let canonicalExisting = try await persistenceStore.fetchDevice(id: deviceID)
-    attempt.identity.deviceID = canonicalExisting?.id ?? deviceID
-    attempt.identity.radioID = canonicalExisting?.radioID ?? existing?.radioID
-    try requireAttemptOwnership(request, attempt)
-    let config = if DeviceDTO.supportsAutoAddConfig(
-      firmwareVersion: capabilities.firmwareVersion,
-      version: capabilities.version
-    ) {
-      await (try? resource.session.getAutoAddConfig()) ?? AutoAddConfig(bitmask: 0)
-    } else {
-      AutoAddConfig(bitmask: 0)
-    }
-    try requireAttemptOwnership(request, attempt)
-    let observation = DeviceDTO(from: createDevice(
-      deviceID: deviceID, radioID: canonicalExisting?.radioID ?? existing?.radioID ?? UUID(), selfInfo: selfInfo,
-      capabilities: capabilities, autoAddConfig: config, existingDevice: canonicalExisting ?? existing
-    ))
-    let previousPublicKey = (canonicalExisting ?? existing)?.publicKey
-    let bluetoothPeripheralID = attempt.target.deviceID
-    let registration = enqueueMetadata { store in
-      let device = try await store.registerConnectionDevice(observation, bluetoothPeripheralID: bluetoothPeripheralID)
-      if let previousPublicKey, previousPublicKey != selfInfo.publicKey {
-        try await store.disconnectAllRemoteNodeSessions(radioID: device.radioID)
+    host: RustRuntimeHost,
+    pushEvents: AsyncStream<PushEvent>,
+    synthetic: Bool
+  ) async throws -> ConnectionResult {
+    let rustGeneration = resource.rustGeneration
+    var iterator = pushEvents.makeAsyncIterator()
+    var resolvedRadioID: UUID?
+    var didObserveReady = false
+    var lastSyncResult: SyncResult?
+
+    while resolvedRadioID == nil {
+      guard let event = await iterator.next() else {
+        try Task.checkCancellation()
+        throw errorForDisconnectedGeneration(
+          rustGeneration,
+          attempt: attempt,
+          fallback: ConnectionError.notConnected
+        )
       }
-      try await store.backfillTextRulesIdentities(radioID: device.radioID)
-      return device
+      try requireAttemptOwnership(request, attempt)
+      switch event {
+      case let .connectionStateChanged(.syncing(generation, rawRadioID))
+        where generation == rustGeneration:
+        resolvedRadioID = UUID(ffiBytes: rawRadioID)
+
+      case let .connectionStateChanged(.ready(generation, _, rawRadioID, _))
+        where generation == rustGeneration:
+        resolvedRadioID = UUID(ffiBytes: rawRadioID)
+        didObserveReady = true
+
+      case let .syncCompleted(rawRadioID, summary):
+        lastSyncResult = summary
+        if let syncRadioID = UUID(ffiBytes: rawRadioID) {
+          recordChannelSyncOutcome(radioID: syncRadioID, status: summary.channels)
+        }
+
+      case let .connectionStateChanged(.disconnected(generation))
+        where generation == nil || generation == rustGeneration:
+        throw errorForDisconnectedGeneration(
+          rustGeneration,
+          attempt: attempt,
+          fallback: ConnectionError.initializationFailed("Failed to initialize radio session")
+        )
+
+      default:
+        continue
+      }
     }
-    let device = try await registration.value
+
+    guard let radioID = resolvedRadioID,
+          let device = try await persistenceStore.fetchDevice(radioID: radioID) else {
+      throw ConnectionError.initializationFailed("Device record missing after handshake")
+    }
     attempt.identity = ConnectionDeviceIdentity(device)
     try requireAttemptOwnership(request, attempt)
-    if membershipBatch?.radioID != device.radioID
-      || (previousPublicKey != nil && previousPublicKey != selfInfo.publicKey) {
+
+    if !synthetic {
+      if attempt.target.transportType == .bluetooth {
+        guard let bluetoothID = attempt.target.deviceID else { throw CancellationError() }
+        await recordBondVerification(deviceID: bluetoothID, binding: attempt.binding)
+        try requireAttemptOwnership(request, attempt)
+        await configureBLEPacing(model: device.manufacturerName, binding: attempt.binding)
+      } else {
+        detectAndStorePlatform(model: device.manufacturerName, transportType: .wifi)
+      }
+      try requireAttemptOwnership(request, attempt)
+    }
+
+    let container = try await buildServiceContainer(
+      host: host,
+      request: request,
+      attempt: attempt,
+      rustGeneration: rustGeneration,
+      device: device
+    )
+    try requireAttemptOwnership(request, attempt)
+
+    #if DEBUG
+      try await testConnectionSelectionHandler?(request.id)
+      try requireAttemptOwnership(request, attempt)
+    #endif
+
+    if membershipBatch?.radioID != device.radioID {
       membershipBatch = nil
     }
-    let ranges = await capabilities.clientRepeat ? ((try? resource.session.getRepeatFreq()) ?? []) : []
-    try requireAttemptOwnership(request, attempt)
-    let container = try await buildServiceContainer(
-      request, attempt: attempt, resource: resource, device: device
+
+    let link = ConnectionLink(
+      rustGeneration: rustGeneration,
+      requestID: request.id,
+      target: attempt.target,
+      resource: resource,
+      services: container,
+      device: device,
+      synthetic: synthetic,
+      isAwaitingInitialPromotion: true
     )
-    return PreparedConnection(services: container, device: device, repeatRanges: ranges)
+    defer {
+      link.isAwaitingInitialPromotion = false
+    }
+
+    persistConnection(deviceID: link.device.id, radioID: link.device.radioID, deviceName: link.device.nodeName)
+    try publish(link, repeatRanges: [])
+    attempt.publishedLink = link
+    request.committedGeneration = link.generation
+    request.forceFullSync = false
+    connectionIntent = .wantsConnection()
+    attempt.resource = nil
+    attempt.preparedServices = nil
+
+    await onConnectionReady?(link.snapshot)
+    guard owns(request), installedLink === link else {
+      return resultForRetiredLink(request)
+    }
+
+    var syncDeferredInBackground = false
+    while !didObserveReady, !syncDeferredInBackground {
+      guard let event = await iterator.next() else {
+        try Task.checkCancellation()
+        guard owns(request), installedLink === link else {
+          return resultForRetiredLink(request)
+        }
+        throw errorForDisconnectedGeneration(
+          rustGeneration,
+          attempt: attempt,
+          fallback: ConnectionError.notConnected
+        )
+      }
+      guard owns(request), installedLink === link else {
+        return resultForRetiredLink(request)
+      }
+
+      switch event {
+      case let .syncCompleted(rawRadioID, summary)
+        where UUID(ffiBytes: rawRadioID) == link.device.radioID:
+        lastSyncResult = summary
+        recordChannelSyncOutcome(radioID: link.device.radioID, status: summary.channels)
+        if summary.contacts != .clean {
+          syncDeferredInBackground = true
+        }
+
+      case let .connectionStateChanged(.ready(generation, _, _, _))
+        where generation == rustGeneration:
+        didObserveReady = true
+
+      case let .syncExhausted(_, generation)
+        where generation == rustGeneration:
+        onResyncFailed?(link.snapshot)
+        syncDeferredInBackground = true
+
+      case let .connectionStateChanged(.disconnected(generation))
+        where generation == nil || generation == rustGeneration:
+        guard owns(request), installedLink === link else {
+          return resultForRetiredLink(request)
+        }
+        throw errorForDisconnectedGeneration(
+          rustGeneration,
+          attempt: attempt,
+          fallback: ConnectionError.notConnected
+        )
+
+      default:
+        continue
+      }
+    }
+
+    if didObserveReady {
+      let hasCleanRecipientData = lastSyncResult.map {
+        $0.contacts == .clean && $0.channels == .clean
+      } ?? true
+      await promoteLinkToReady(link, hasCleanRecipientData: hasCleanRecipientData)
+    }
+
+    #if DEBUG
+      await testPostSetupResultHandler?(link.generation)
+    #endif
+    guard owns(link) else {
+      return resultForRetiredLink(request)
+    }
+    recordConnectionSuccess()
+    stopReconnectionWatchdog()
+    return .operational(link.snapshot)
   }
 
   func buildServiceContainer(
-    _ request: ConnectionRequest,
-    attempt: ConnectionAttempt,
-    resource: ConnectionResource,
+    host: RustRuntimeHost,
+    request: ConnectionRequest?,
+    attempt: ConnectionAttempt?,
+    rustGeneration: UInt64,
     device: DeviceDTO
   ) async throws -> ServiceContainer {
     let wifiState = radioWiFiState(for: device.radioID)
     wifiState.openAdmission()
+    let cliCorrelationScope = (request ?? desiredRequest)?.radioCLICorrelationScope
     let container = ServiceContainer(
-      session: resource.session, dataStore: persistenceStore, radioID: device.radioID,
-      appStateProvider: appStateProvider, connectionStateEvents: connectionStateEvents,
-      initialConnectionState: .connected, radioWiFiState: wifiState,
-      notificationService: notificationServiceForTesting(), ackEvents: attempt.ackEvents,
-      textRulesPreference: { [weak self] in await self?.textRulesPreference },
-      onDeferredRouteRestore: { [weak self] restore in
-        await self?.recordPendingRouteRestore(restore)
-      }
+      host: host,
+      dataStore: persistenceStore,
+      radioID: device.radioID,
+      connectionGeneration: rustGeneration,
+      radioWiFiState: wifiState,
+      radioCLICorrelationScope: cliCorrelationScope,
+      notificationService: notificationServiceForTesting()
     )
-    attempt.preparedServices = container
-    await wireCleanChannelSyncCallback(on: container)
-    try requireAttemptOwnership(request, attempt)
-    await container.nodeConfigService.setIdentityImportHandler { [weak self, weak container] key in
-      guard let self, let container else { throw CancellationError() }
-      return try await self.importIdentity(key, expectedServices: container, deviceID: device.id)
-    }
-    try requireAttemptOwnership(request, attempt)
-    try await container.warmUp()
-    try requireAttemptOwnership(request, attempt)
-    return container
-  }
-
-  func commitConnection(
-    _ request: ConnectionRequest,
-    attempt: ConnectionAttempt,
-    link: ConnectionLink,
-    repeatRanges: [MeshCore.FrequencyRange]
-  ) async throws {
-    try requireAttemptOwnership(request, attempt)
-    let id = link.device.id
-    let method = link.target.method
-    let selection = enqueueMetadata { store in
-      #if DEBUG
-        try await self.testConnectionSelectionHandler?(request.id)
-      #endif
-      return try await store.selectConnectionDevice(id: id, method: method)
-    }
-    link.device = try await selection.value
-    try requireAttemptOwnership(request, attempt)
-    persistConnection(deviceID: id, radioID: link.device.radioID, deviceName: link.device.nodeName)
-    try publish(link, repeatRanges: repeatRanges)
-    request.committedGeneration = link.generation
-    attempt.resource = nil
-    attempt.preparedServices = nil
-  }
-
-  // MARK: - Session Helpers
-
-  private static let sessionInitializationTimeout: Duration = .seconds(18)
-
-  private static let floodScopeBaselineMinimumFirmwareVersion: UInt8 = 8
-
-  /// Starts a session and queries device capabilities.
-  func initializeSession(
-    _ session: MeshCoreSession,
-    attempt: ConnectionAttempt? = nil
-  ) async throws -> (SelfInfo, DeviceCapabilities) {
     if let attempt {
-      attempt.ackEvents = await session.events(filter: .anyAcknowledgement)
-    }
-    do {
-      try await withTimeout(Self.sessionInitializationTimeout, operationName: "session.start") {
-        try await session.start(disconnectTransportOnFailure: false)
-      }
-    } catch {
-      logger.warning("[BLE] session.start() timed out or failed: \(error.localizedDescription)")
-      throw error
-    }
-
-    guard let selfInfo = await session.currentSelfInfo else {
-      logger.warning("[BLE] selfInfo is nil after session.start()")
-      throw ConnectionError.initializationFailed("Failed to get device self info")
-    }
-    if let attempt {
-      attempt.identity.publicKey = selfInfo.publicKey
-      guard let request = desiredRequest else { throw CancellationError() }
-      try requireAttemptOwnership(request, attempt)
-    }
-    let capabilities: DeviceCapabilities
-    do {
-      capabilities = try await withTimeout(Self.sessionInitializationTimeout, operationName: "queryDevice") {
-        try await session.queryDevice()
-      }
-    } catch {
-      logger.warning("[BLE] queryDevice() timed out or failed: \(error.localizedDescription)")
-      throw error
-    }
-    if let attempt {
-      guard let request = desiredRequest else { throw CancellationError() }
-      try requireAttemptOwnership(request, attempt)
-    }
-    // Clear an override left by a previous connection before publishing the session.
-    if capabilities.firmwareVersion >= Self.floodScopeBaselineMinimumFirmwareVersion {
-      do {
-        try await withTimeout(Self.sessionInitializationTimeout, operationName: "floodScopeBaseline") {
-          try await session.setFloodScope(scopeKey: FloodScope.disabled.scopeKey())
-        }
-      } catch {
-        logger.warning("[BLE] flood scope baseline timed out or failed: \(error.localizedDescription)")
-        throw error
-      }
-      if let attempt {
-        guard let request = desiredRequest else { throw CancellationError() }
+      attempt.preparedServices = container
+      if let request {
         try requireAttemptOwnership(request, attempt)
       }
     }
-    return (selfInfo, capabilities)
+    await container.startEventMonitoring(radioID: device.radioID)
+    if let request, let attempt {
+      try requireAttemptOwnership(request, attempt)
+    }
+    return container
   }
 
-  // MARK: - Service Wiring Helpers
-
-  /// Records clean channel sync completion for the next connection's sync policy.
-  func wireCleanChannelSyncCallback(on services: ServiceContainer) async {
-    await services.syncCoordinator.setCleanChannelSyncCallback { [weak self, weak services] radioID in
-      await MainActor.run {
-        guard let self, let services, self.services === services,
-              self.connectedDevice?.radioID == radioID else { return }
-        self.lastCleanChannelSync = (radioID: radioID, completedAt: Date())
-      }
-    }
-    await services.syncCoordinator.setChannelSyncAttemptedCallback { [weak self, weak services] radioID in
-      await MainActor.run {
-        guard let self, let services, self.services === services,
-              self.connectedDevice?.radioID == radioID else { return }
-        self.lastAttemptedChannelSync = (radioID: radioID, attemptedAt: Date())
-      }
+  func recordChannelSyncOutcome(radioID: UUID, status: MC1FFIBindings.SyncPhaseStatus) {
+    let now = Date()
+    switch status {
+    case .clean:
+      lastAttemptedChannelSync = (radioID: radioID, attemptedAt: now)
+      lastCleanChannelSync = (radioID: radioID, completedAt: now)
+    case .failed:
+      lastAttemptedChannelSync = (radioID: radioID, attemptedAt: now)
+    case .skipped:
+      break
     }
   }
 
-  /// Uses the same resolved Radio ID as `ServiceContainer` so persisted Device and
-  /// `PendingSend` rows share a partition, including on first pair.
-  func createDevice(
-    deviceID: UUID,
-    radioID: UUID,
-    selfInfo: MeshCore.SelfInfo,
-    capabilities: MeshCore.DeviceCapabilities,
-    autoAddConfig: MeshCore.AutoAddConfig,
-    existingDevice: DeviceDTO? = nil,
-    connectionMethods: [ConnectionMethod] = []
-  ) -> Device {
-    // Merge new connection methods with existing ones, replacing by transport type
-    var mergedMethods = ConnectionMethod.canonicalized(existingDevice?.connectionMethods ?? [])
-    for method in connectionMethods {
-      if method.isWiFi {
-        mergedMethods.removeAll { $0.isWiFi }
-      } else if method.isBluetooth {
-        mergedMethods.removeAll { $0.isBluetooth }
-      }
-      mergedMethods.append(method)
+  static func mapBridgeConnectError(_ error: AppleRustEngineBridge.ConnectError) -> any Error {
+    switch error {
+    case .bondLost, .linkDropped(.bondLost):
+      BLEError.authenticationFailed
+    case .peerRemoved, .linkDropped(.peerRemoved):
+      ConnectionError.deviceNotFound
+    case .linkDropped, .closed:
+      ConnectionError.notConnected
+    case let .runtimeFailed(detail):
+      ConnectionError.initializationFailed(detail)
     }
+  }
 
-    let device = Device(
-      id: deviceID,
-      radioID: radioID,
-      publicKey: selfInfo.publicKey,
-      nodeName: selfInfo.name,
-      firmwareVersion: capabilities.firmwareVersion,
-      firmwareVersionString: capabilities.version,
-      manufacturerName: capabilities.model,
-      buildDate: capabilities.firmwareBuild,
-      maxContacts: UInt16(capabilities.maxContacts),
-      maxChannels: UInt8(min(capabilities.maxChannels, 255)),
-      frequency: UInt32(selfInfo.radioFrequency * 1000), // Convert MHz to kHz
-      bandwidth: UInt32(selfInfo.radioBandwidth * 1000), // Convert kHz to Hz
-      spreadingFactor: selfInfo.radioSpreadingFactor,
-      codingRate: selfInfo.radioCodingRate,
-      txPower: selfInfo.txPower,
-      maxTxPower: selfInfo.maxTxPower,
-      latitude: selfInfo.latitude,
-      longitude: selfInfo.longitude,
-      blePin: capabilities.blePin,
-      clientRepeat: capabilities.clientRepeat,
-      pathHashMode: capabilities.pathHashMode,
-      defaultFloodScopeName: existingDevice?.defaultFloodScopeName,
-      preRepeatFrequency: existingDevice?.preRepeatFrequency,
-      preRepeatBandwidth: existingDevice?.preRepeatBandwidth,
-      preRepeatSpreadingFactor: existingDevice?.preRepeatSpreadingFactor,
-      preRepeatCodingRate: existingDevice?.preRepeatCodingRate,
-      manualAddContacts: selfInfo.manualAddContacts,
-      autoAddConfig: autoAddConfig.bitmask,
-      autoAddMaxHops: autoAddConfig.maxHops,
-      multiAcks: selfInfo.multiAcks,
-      telemetryModeBase: selfInfo.telemetryModeBase,
-      telemetryModeLoc: selfInfo.telemetryModeLocation,
-      telemetryModeEnv: selfInfo.telemetryModeEnvironment,
-      advertLocationPolicy: selfInfo.advertisementLocationPolicy,
-      lastConnected: Date(),
-      lastContactSync: existingDevice?.lastContactSync ?? 0,
-      isActive: true,
-      ocvPreset: existingDevice?.ocvPreset
-        ?? OCVPreset.preset(forManufacturer: capabilities.model)?.rawValue,
-      appliedRadioPresetID: existingDevice?.appliedRadioPresetID,
-      customOCVArrayString: existingDevice?.customOCVArrayString,
-      connectionMethods: mergedMethods,
-      knownRegions: existingDevice?.knownRegions ?? []
-    )
-
-    // If repeat mode was disabled externally, clear orphaned pre-repeat settings
-    if !capabilities.clientRepeat, existingDevice?.preRepeatFrequency != nil {
-      device.preRepeatFrequency = nil
-      device.preRepeatBandwidth = nil
-      device.preRepeatSpreadingFactor = nil
-      device.preRepeatCodingRate = nil
+  private func errorForDisconnectedGeneration(
+    _ generation: UInt64,
+    attempt: ConnectionAttempt,
+    fallback: any Error
+  ) -> any Error {
+    guard let reason = consumedDropReason(for: generation) else {
+      return fallback
     }
-
-    return device
+    switch reason {
+    case .bondLost:
+      return BLEError.authenticationFailed
+    case .peerRemoved:
+      return ConnectionError.deviceNotFound
+    case .autoReconnecting:
+      attempt.preservePhysicalOnDrop = true
+      return ConnectionError.notConnected
+    case .connectionLost:
+      return ConnectionError.notConnected
+    }
   }
 }

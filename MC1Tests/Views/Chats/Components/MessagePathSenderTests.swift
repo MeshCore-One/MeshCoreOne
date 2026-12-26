@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
 import Testing
 
 @Suite("MessagePathSender from RX Log entries")
@@ -22,13 +21,13 @@ struct MessagePathSenderTests {
 
   @Test
   func `own advert heard back is the local device with pin A at the radio`() {
-    let device = DeviceDTO(from: Device(
+    let device = DeviceDTO.testFixture(
       radioID: UUID(),
       publicKey: Self.localKey,
       nodeName: "Radio",
       latitude: 51.5,
       longitude: -0.12
-    ))
+    )
     let entry = advert(key: Self.localKey)
     let sender = MessagePathSender(entry: entry, localPublicKey: Self.localKey)
     let viewModel = MessagePathViewModel()
@@ -50,13 +49,13 @@ struct MessagePathSenderTests {
 
   @Test
   func `own advert with unlocated device omits pin A even when a contact shares the prefix`() {
-    let device = DeviceDTO(from: Device(
+    let device = DeviceDTO.testFixture(
       radioID: UUID(),
       publicKey: Self.localKey,
       nodeName: "Radio",
       latitude: 0,
       longitude: 0
-    ))
+    )
     let prefix = Array(Self.localKey.prefix(ProtocolLimits.publicKeyPrefixSize))
     let contact = makeContact(prefix: prefix, name: "Twin", latitude: 47.6, longitude: -122.3)
     let viewModel = MessagePathViewModel()

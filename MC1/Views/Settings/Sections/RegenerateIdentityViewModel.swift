@@ -63,7 +63,8 @@ final class RegenerateIdentityViewModel {
       defer { isGenerating = false }
       do {
         let result = try await KeyGenerationService.generateIdentity(
-          hexPrefix: upper.isEmpty ? nil : upper
+          hexPrefix: upper.isEmpty ? nil : upper,
+          host: rustHostProvider?()
         )
         withAnimation {
           generatedKey = GeneratedKey(
@@ -86,9 +87,14 @@ final class RegenerateIdentityViewModel {
   // MARK: - Dependencies
 
   private var importIdentityHandler: (@MainActor (Data) async throws -> Void)?
+  private var rustHostProvider: (@MainActor () -> RustRuntimeHost?)?
 
-  func configure(importIdentity: @escaping @MainActor (Data) async throws -> Void) {
+  func configure(
+    importIdentity: @escaping @MainActor (Data) async throws -> Void,
+    rustHost: (@MainActor () -> RustRuntimeHost?)? = nil
+  ) {
     importIdentityHandler = importIdentity
+    rustHostProvider = rustHost
   }
 
   func replaceIdentity() async -> IdentityImportOutcome {

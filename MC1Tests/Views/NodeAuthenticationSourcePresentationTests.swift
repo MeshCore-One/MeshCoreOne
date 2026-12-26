@@ -1,12 +1,10 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import OSLog
 import SwiftUI
 import Testing
 import UIKit
-import Vision
 
 @Suite("Node authentication external native source smoke", .serialized)
 @MainActor
@@ -70,11 +68,7 @@ struct NodeAuthenticationSourcePresentationTests {
         #expect(expectedPartition)
         let replacementStart = await env.wifi.sentData.count
         await env.wifi.releaseLoginResults()
-        let settledCountdown = countdown(in: harness.window)
-        try await Task.sleep(for: Smoke.countdownProbe)
-        let laterCountdown = countdown(in: harness.window)
-        let noLateCountdownUpdate = laterCountdown == settledCountdown
-        #expect(noLateCountdownUpdate)
+        try await Task.sleep(for: Smoke.settleProbe)
         let staleErrorVisible = visible(RemoteNodeError.cancelled.userFacingMessage, on: harness)
           || visible(L10n.RemoteNodes.RemoteNodes.Auth.noReply, on: harness)
         #expect(staleErrorVisible == false)
@@ -105,7 +99,7 @@ struct NodeAuthenticationSourcePresentationTests {
       let sessions = try await env.manager.persistenceStore.fetchRemoteNodeSessions(radioID: ghost.radioID)
       let connectedCount = sessions.filter { $0.publicKey == key && $0.isConnected }.count
       #expect(connectedCount == (mode == .current ? 1 : 0))
-      let time = try await env.manager.session?.getTime()
+      let time = try await env.manager.services?.settingsService.getTime()
       let laterIOWorks = (time?.timeIntervalSince1970 ?? 0) > 0
       #expect(laterIOWorks)
       logger.notice("MC1NodeAuthUISmoke settled mode=\(mode.rawValue, privacy: .public) successCount=\(successes, privacy: .public)")
@@ -132,17 +126,6 @@ struct NodeAuthenticationSourcePresentationTests {
     host.labels(in: host.window).contains { $0.contains(text) } || !host.windowRects(matching: text).isEmpty
   }
 
-  private func countdown(in window: UIWindow) -> String? {
-    let image = UIGraphicsImageRenderer(bounds: window.bounds).image { window.layer.render(in: $0.cgContext) }
-    guard let pixels = image.cgImage else { return nil }
-    let request = VNRecognizeTextRequest()
-    request.recognitionLevel = .accurate
-    try? VNImageRequestHandler(cgImage: pixels, options: [:]).perform([request])
-    let words = request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []
-    return (1...Smoke.maximumCountdown).map { L10n.RemoteNodes.RemoteNodes.Auth.secondsRemaining($0) }
-      .first { words.contains($0) }
-  }
-
   private func makeContact(radioID: UUID, key: Data) -> ContactDTO {
     ContactDTO(
       id: UUID(), radioID: radioID, publicKey: key, name: "Native retained auth", typeRawValue: ContactType.repeater.rawValue,
@@ -166,8 +149,7 @@ struct NodeAuthenticationSourcePresentationTests {
     static let password = "synthetic-auth"
     static let interactionTimeout: Duration = .seconds(120)
     static let poll: Duration = .milliseconds(100)
-    static let countdownProbe: Duration = .milliseconds(1100)
-    static let maximumCountdown = 120
+    static let settleProbe: Duration = .milliseconds(1100)
   }
 
   private let logger = Logger(subsystem: "com.mc1.tests", category: "NodeAuthUISmoke")

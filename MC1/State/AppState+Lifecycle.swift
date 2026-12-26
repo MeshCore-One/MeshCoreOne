@@ -85,7 +85,7 @@ extension AppState {
     logToolbarResumeProbe(source: "returnToForeground")
     await Task.yield()
     await DebugLogBuffer.shared?.flush()
-    try? await connectionManager.persistenceStore.flushDeferredWrites()
+    await connectionManager.rustHost?.appWillEnterForeground()
 
     // Update badge count from database
     services?.notificationService.scheduleBadgeUpdate()
@@ -110,11 +110,6 @@ extension AppState {
     liveActivityManager.handleReturnToForeground()
     await liveActivityManager.validateActivityState()
     await restartLiveActivityIfMissing()
-
-    // Check for expired ACKs
-    if connectionState == .ready {
-      try? await services?.messageService.checkExpiredAcks()
-    }
 
     // Trigger resync if sync failed while connected
     await connectionManager.checkSyncHealth()

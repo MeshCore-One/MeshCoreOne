@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 public enum MeshSeqTransport: Sendable {
   /// Registered MeshCore channel app data type for MeshSeq.

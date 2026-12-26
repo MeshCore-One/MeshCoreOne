@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 @testable import MC1
 @testable import MC1Services
+import SQLite3
 import Testing
 import UIKit
 
@@ -273,5 +274,152 @@ struct ChatViewModelPreviewSeedTests {
 
     #expect(viewModel.bake.cachedURLs[messageID] == nil)
     #expect(viewModel.shouldRequestImageFetch(for: messageID) == true)
+  }
+
+  @Test
+  func `decodeLegacyPreviewImages hydrates hasLegacyPreviewBlobs rows from store`() async throws {
+    let fixture = try TestRustContainer()
+    defer { fixture.shutdown() }
+    let dataStore = RustDataStore(host: fixture.host)
+    let radioID = UUID()
+    let messageID = UUID()
+    let renderer = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16))
+    let pngData = renderer.pngData { context in
+      UIColor.blue.setFill()
+      context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+    }
+
+    let device = DeviceDTO(
+      id: UUID(),
+      radioID: radioID,
+      publicKey: Data(repeating: 0x11, count: 32),
+      nodeName: "LegacyRadio",
+      firmwareVersion: 14,
+      firmwareVersionString: "v1.19.0",
+      manufacturerName: "Test",
+      buildDate: "2026-12-26",
+      maxContacts: 100,
+      maxChannels: 8,
+      frequency: 915_000,
+      bandwidth: 250_000,
+      spreadingFactor: 10,
+      codingRate: 5,
+      txPower: 20,
+      maxTxPower: 20,
+      latitude: 0,
+      longitude: 0,
+      blePin: 0,
+      manualAddContacts: false,
+      multiAcks: 2,
+      telemetryModeBase: 0,
+      telemetryModeLoc: 0,
+      telemetryModeEnv: 0,
+      advertLocationPolicy: 0,
+      lastConnected: Date(),
+      lastContactSync: 0,
+      isActive: false,
+      ocvPreset: nil,
+      customOCVArrayString: nil,
+      connectionMethods: []
+    )
+    var message = makeMessage(text: "Check https://example.com/legacy")
+    message = MessageDTO(
+      id: messageID,
+      radioID: radioID,
+      contactID: nil,
+      channelIndex: 0,
+      text: message.text,
+      timestamp: 1_700_000_100,
+      createdAt: Date(timeIntervalSince1970: 1_700_000_100),
+      direction: .incoming,
+      status: .delivered,
+      textType: .plain,
+      ackCode: nil,
+      pathLength: 0,
+      snr: nil,
+      senderKeyPrefix: nil,
+      senderNodeName: "Alice",
+      isRead: true,
+      replyToID: nil,
+      roundTripTime: nil,
+      heardRepeats: 0,
+      retryAttempt: 0,
+      maxRetryAttempts: 0,
+      linkPreviewURL: "https://example.com/legacy",
+      linkPreviewTitle: "Legacy Guide",
+      linkPreviewFetched: true
+    )
+    let envelope = AppBackupEnvelope(
+      appVersion: "test",
+      appBuild: "1",
+      manifest: BackupManifest(deviceCount: 1, messageCount: 1),
+      devices: [device],
+      messages: [message]
+    )
+    let compressed = try makeBackupJSONEncoder().encode(envelope).zlibCompressed()
+    let backupService = try dataStore.backupService()
+    let staged = try await backupService.stageImport(data: compressed)
+    _ = try await backupService.commitImport(staged)
+
+    var db: OpaquePointer?
+    let dbPath = fixture.host.paths.dbDirectory
+      .appendingPathComponent(RustRuntimeHost.sqliteFilePrefix)
+      .path
+    #expect(sqlite3_open(dbPath, &db) == SQLITE_OK)
+    defer { sqlite3_close(db) }
+    var statement: OpaquePointer?
+    let sql = """
+      INSERT OR REPLACE INTO legacy_message_preview_blobs
+      (message_id, radio_id, image_data, icon_data)
+      VALUES (?1, ?2, ?3, ?4);
+    """
+    #expect(sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK)
+    defer { sqlite3_finalize(statement) }
+    let messageBytes = messageID.ffiBytes
+    let radioBytes = radioID.ffiBytes
+    _ = messageBytes.withUnsafeBytes { sqlite3_bind_blob(statement, 1, $0.baseAddress, Int32($0.count), nil) }
+    _ = radioBytes.withUnsafeBytes { sqlite3_bind_blob(statement, 2, $0.baseAddress, Int32($0.count), nil) }
+    _ = pngData.withUnsafeBytes { sqlite3_bind_blob(statement, 3, $0.baseAddress, Int32($0.count), nil) }
+    _ = pngData.withUnsafeBytes { sqlite3_bind_blob(statement, 4, $0.baseAddress, Int32($0.count), nil) }
+    #expect(sqlite3_step(statement) == SQLITE_DONE)
+
+    let summary = try #require(try await dataStore.fetchMessage(id: messageID))
+    #expect(summary.hasLegacyPreviewBlobs)
+    #expect(summary.linkPreviewImageData == nil)
+    #expect(summary.linkPreviewIconData == nil)
+
+    let coordinator = ChatCoordinator.makeForTesting()
+    let viewModel = ChatViewModel()
+    viewModel.bindCoordinatorForTesting(coordinator)
+    coordinator.replaceAllForTesting([summary])
+    viewModel.configure(
+      dependencies: ChatViewModel.Dependencies(
+        dataStore: { dataStore },
+        messageService: { nil },
+        notificationService: { nil },
+        channelService: { nil },
+        roomServerService: { nil },
+        contactService: { nil },
+        syncCoordinator: { nil },
+        connectionState: { .disconnected },
+        connectedDevice: { nil },
+        currentRadioID: { radioID },
+        reactionService: { nil },
+        chatSendQueueService: { nil },
+        inlineImageDimensionsStore: { nil },
+        prefetchDataStore: { nil }
+      ),
+      onNavigateToMap: nil,
+      linkPreviewCache: nil,
+      chatCoordinatorRegistry: nil,
+      conversation: nil
+    )
+
+    viewModel.decodeLegacyPreviewImages()
+
+    try await waitUntil(timeout: .seconds(2), "legacy preview blobs never hydrated") {
+      viewModel.decodedPreviewImage(for: messageID) != nil
+        && viewModel.decodedPreviewIcon(for: messageID) != nil
+    }
   }
 }

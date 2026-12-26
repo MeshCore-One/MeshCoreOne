@@ -137,9 +137,7 @@ struct NodesNavigationStateTests {
     let prefix = state.detailPath(in: navigation)
     let history = historyRoute(original)
     state.compactBinding(in: navigation).wrappedValue = [root] + prefix + [history]
-    let model = Contact(dto: original)
-    model.nickname = "Edited"
-    let updated = ContactDTO(from: model)
+    let updated = original.with(nickname: "Edited")
     navigation.updateSelectedContact(updated)
     #expect(navigation.nodesSelection?.contact?.nickname == "Edited")
     #expect(navigation.nodesPresentationRevision == revision)
@@ -296,16 +294,16 @@ struct NodesNavigationStateTests {
   }
 
   private func makeRepeater(radioID: UUID, name: String) -> ContactDTO {
-    ContactDTO(from: Contact(
+    ContactDTO.testFixture(
       radioID: radioID, publicKey: Data(repeating: 0x44, count: ProtocolLimits.publicKeySize),
       name: name, typeRawValue: ContactType.repeater.rawValue, lastHeardTimestamp: 0, isMyNode: true
-    ))
+    )
   }
 
   private func makeContact() -> ContactDTO {
-    ContactDTO(from: Contact(
+    ContactDTO.testFixture(
       radioID: UUID(), publicKey: Data(repeating: 0xAB, count: ProtocolLimits.publicKeySize),
       name: "Alex", typeRawValue: ContactType.chat.rawValue, lastHeardTimestamp: 0
-    ))
+    )
   }
 }

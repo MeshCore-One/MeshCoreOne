@@ -164,7 +164,7 @@ struct MessageMetadataItemTests {
       channelIndex: nil,
       direction: .incoming,
       status: .delivered,
-      pathLength: PacketBuilder.floodPathSentinel,
+      pathLength: ProtocolLimits.floodPathSentinel,
       routeType: .tcDirect,
       regionScope: "Cascade"
     )
@@ -193,7 +193,7 @@ struct MessageMetadataItemTests {
       channelIndex: nil,
       direction: .incoming,
       status: .delivered,
-      pathLength: PacketBuilder.floodPathSentinel,
+      pathLength: ProtocolLimits.floodPathSentinel,
       routeType: nil,
       regionScope: "Cascade"
     )

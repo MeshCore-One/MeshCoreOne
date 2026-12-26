@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 /// Errors that can occur during message operations.
 public enum MessageServiceError: Error, Sendable {

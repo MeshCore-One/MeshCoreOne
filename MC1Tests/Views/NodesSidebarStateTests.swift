@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Nodes retained sidebar state", .timeLimit(.minutes(1)))
@@ -256,14 +255,14 @@ struct NodesSidebarStateTests {
   func `Discovery scroll phase defers live reload until idle and clears missing scroll bookmark`() async throws {
     let fixture = try makeFixture()
     defer { fixture.cleanUp() }
-    let device = Device(
+    let device = DeviceDTO.testFixture(
       radioID: fixture.radioID,
       publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize),
       nodeName: "Fixture"
     )
     fixture.appState.connectionManager.setTestState(
       connectionState: .ready,
-      connectedDevice: .some(DeviceDTO(from: device))
+      connectedDevice: .some(device)
     )
     let store = fixture.appState.connectionManager.persistenceStore
     let (initial, _) = try await store.upsertDiscoveredNode(radioID: fixture.radioID, from: frame(name: "Alpha", byte: 0x61))

@@ -104,8 +104,6 @@ struct NodeAuthenticationSheet: View {
       password: $viewModel.password,
       rememberPassword: $viewModel.rememberPassword,
       errorMessage: $viewModel.errorMessage,
-      authSecondsRemaining: $viewModel.authSecondsRemaining,
-      isAuthenticating: viewModel.isAuthenticating,
       isRetryingViaFlood: viewModel.isRetryingViaFlood,
       isWaitingForRadio: viewModel.isWaitingForRadio
     )
@@ -165,10 +163,6 @@ private struct NodeDetailsSection: View {
 // MARK: - Authentication Section
 
 private struct AuthenticationSection: View {
-  /// Countdown values at which VoiceOver gets a time-remaining announcement.
-  private static let announcementThresholds = [30, 15, 10]
-  /// Below this many seconds, every countdown tick is announced.
-  private static let finalCountdownSeconds = 5
   /// Grace delay before VoiceOver announces gate waiting so fast hand-offs do not chatter.
   private static let waitingAnnouncementDelay: Duration = .milliseconds(500)
 
@@ -176,8 +170,6 @@ private struct AuthenticationSection: View {
   @Binding var password: String
   @Binding var rememberPassword: Bool
   @Binding var errorMessage: String?
-  @Binding var authSecondsRemaining: Int?
-  let isAuthenticating: Bool
   let isRetryingViaFlood: Bool
   let isWaitingForRadio: Bool
 
@@ -198,14 +190,7 @@ private struct AuthenticationSection: View {
       } else if password.utf8.count > ProtocolLimits.maxRemotePasswordBytes {
         Text(L10n.Localizable.Error.RemoteNode.invalidPasswordLength(ProtocolLimits.maxRemotePasswordBytes))
       } else if isRetryingViaFlood {
-        VStack(alignment: .leading, spacing: 2) {
-          Text(L10n.RemoteNodes.RemoteNodes.Auth.floodRetryStatus)
-          if let remaining = authSecondsRemaining, remaining > 0 {
-            Text(L10n.RemoteNodes.RemoteNodes.Auth.secondsRemaining(remaining))
-          }
-        }
-      } else if let remaining = authSecondsRemaining, remaining > 0 {
-        Text(L10n.RemoteNodes.RemoteNodes.Auth.secondsRemaining(remaining))
+        Text(L10n.RemoteNodes.RemoteNodes.Auth.floodRetryStatus)
       } else if isWaitingForRadio {
         Text(L10n.RemoteNodes.RemoteNodes.Auth.waitingForRadio)
       } else {
@@ -223,18 +208,6 @@ private struct AuthenticationSection: View {
     .onChange(of: password) {
       if errorMessage != nil {
         errorMessage = nil
-      }
-    }
-    .onChange(of: authSecondsRemaining) { oldValue, newValue in
-      guard let remaining = newValue, remaining > 0 else { return }
-      // Threshold-crossing rather than exact equality so a skipped tick
-      // can't silently drop an announcement.
-      let crossedThreshold = Self.announcementThresholds.contains { threshold in
-        remaining <= threshold && (oldValue ?? Int.max) > threshold
-      }
-      let shouldAnnounce = oldValue == nil || crossedThreshold || remaining <= Self.finalCountdownSeconds
-      if shouldAnnounce {
-        AccessibilityNotification.Announcement(L10n.RemoteNodes.RemoteNodes.Auth.secondsRemainingAnnouncement(remaining)).post()
       }
     }
   }
@@ -344,13 +317,27 @@ private struct ConnectButton: View {
 
 #Preview {
   NodeAuthenticationSheet(
-    contact: ContactDTO(from: Contact(
+    contact: ContactDTO(
+      id: UUID(),
       radioID: UUID(),
       publicKey: Data(repeating: 0x42, count: 32),
       name: "Test Room",
       typeRawValue: ContactType.room.rawValue,
-      lastHeardTimestamp: 0
-    )),
+      flags: 0,
+      outPathLength: ProtocolLimits.floodPathSentinel,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
+      latitude: 0,
+      longitude: 0,
+      lastModified: 0,
+      lastHeardTimestamp: 0,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
+    ),
     role: .roomServer,
     onSuccess: { _ in }
   )

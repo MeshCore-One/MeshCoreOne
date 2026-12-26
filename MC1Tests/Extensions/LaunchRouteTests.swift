@@ -93,22 +93,63 @@
     }
 
     @Test @MainActor func `applies channel, repeater admin, room fallback, tool, and settings routes`() async throws {
-      let radioID = UUID()
-      let otherRadioID = UUID()
+      let suite = "test.launch-route.\(UUID().uuidString)"
+      let defaults = try #require(UserDefaults(suiteName: suite))
       let container = try PersistenceStore.createContainer(inMemory: true)
-      let dataStore = PersistenceStore(modelContainer: container)
+      let joinedRoomKey = Data(repeating: 0x33, count: 32)
+      let radio = ConnectionTestRadioTransport()
+      await radio.setContact(MeshContact(
+        id: UUID().uuidString,
+        publicKey: joinedRoomKey,
+        type: .room,
+        flags: [],
+        outPathLength: 0,
+        outPath: Data(),
+        advertisedName: "Joined Room",
+        lastAdvertisement: Date(timeIntervalSince1970: 0),
+        latitude: 0,
+        longitude: 0,
+        lastModified: Date(timeIntervalSince1970: 0)
+      ))
+      let picker = MockAccessorySetupKitService()
+      picker.isSessionActive = false
+      let manager = ConnectionManager(
+        modelContainer: container,
+        defaults: defaults,
+        stateMachine: MockBLEStateMachine(),
+        transport: radio,
+        pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false)
+      )
+      defer {
+        Task { @MainActor in
+          await radio.releaseAllGates()
+          _ = await manager.disconnect(reason: .userInitiated)
+          container.shutdown()
+          UserDefaults().removePersistentDomain(forName: suite)
+        }
+      }
 
-      let publicChannel = Self.makeChannel(radioID: radioID, name: "Public", index: 0)
+      _ = try await manager.connect(to: UUID())
+      let services = try #require(manager.services)
+      let radioID = try #require(manager.connectedDevice?.radioID)
+      let otherRadioID = UUID()
+      let dataStore = manager.persistenceStore
+
+      try await dataStore.saveChannel(Self.makeChannel(radioID: radioID, name: "Public", index: 0))
+      let publicChannel = try #require(await dataStore.fetchChannel(radioID: radioID, index: 0))
       let foreignChannel = Self.makeChannel(radioID: otherRadioID, name: "Foreign", index: 0)
       let repeater = Self.makeContact(radioID: radioID, name: "Hércules Tower", type: .repeater, keyByte: 0x11)
       let roomContact = Self.makeContact(radioID: radioID, name: "Coruña room", type: .room, keyByte: 0x22)
-      let roomSession = Self.makeRoomSession(radioID: radioID, name: "Joined Room", isConnected: true, keyByte: 0x33)
 
-      try await dataStore.saveChannel(publicChannel)
       try await dataStore.saveChannel(foreignChannel)
       try await dataStore.saveContact(repeater)
       try await dataStore.saveContact(roomContact)
-      try await dataStore.saveRemoteNodeSessionDTO(roomSession)
+      let joinedRoomContact = try #require(await dataStore.fetchContact(radioID: radioID, publicKey: joinedRoomKey))
+      let roomSession = try await services.roomServerService.joinRoom(
+        radioID: radioID,
+        contact: joinedRoomContact,
+        password: "secret"
+      )
 
       let coordinator = NavigationCoordinator()
 
@@ -191,36 +232,6 @@
         unreadMentionCount: 0,
         ocvPreset: nil,
         customOCVArrayString: nil
-      )
-    }
-
-    private static func makeRoomSession(
-      radioID: UUID,
-      name: String,
-      isConnected: Bool,
-      keyByte: UInt8
-    ) -> RemoteNodeSessionDTO {
-      RemoteNodeSessionDTO(
-        id: UUID(),
-        radioID: radioID,
-        publicKey: Data(repeating: keyByte, count: 32),
-        name: name,
-        role: .roomServer,
-        latitude: 0,
-        longitude: 0,
-        isConnected: isConnected,
-        permissionLevel: .readWrite,
-        lastConnectedDate: nil,
-        lastBatteryMillivolts: nil,
-        lastUptimeSeconds: nil,
-        lastNoiseFloor: nil,
-        unreadCount: 0,
-        notificationLevel: .all,
-        isPinned: false,
-        lastRxAirtimeSeconds: nil,
-        neighborCount: 0,
-        lastSyncTimestamp: 0,
-        lastMessageDate: nil
       )
     }
   }

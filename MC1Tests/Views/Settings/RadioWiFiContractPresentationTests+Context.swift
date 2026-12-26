@@ -17,38 +17,57 @@ extension RadioWiFiContractPresentationTests {
         await harness.transport.heldCount("get wifi.ssid") == 1
       }
       await previous.retireRadioWiFiOperations()
-      if foreignRadio { harness.device.radioID = UUID() }
+      let oldTransport = harness.transport
+      let successorHost: RustRuntimeHost
+      let successorTransport: RadioWiFiContractTransport
+      if foreignRadio {
+        let (foreignHost, foreignTransport, foreignRadioID) = try await harness.makeForeignRadioRuntime()
+        harness.device.radioID = foreignRadioID
+        successorHost = foreignHost
+        successorTransport = foreignTransport
+      } else {
+        successorHost = harness.container.host
+        successorTransport = harness.transport
+      }
       let successor = SettingsService(
-        session: harness.session, radioWiFiState: RadioWiFiState(radioID: harness.device.radioID)
+        host: successorHost,
+        radioID: harness.device.radioID,
+        radioWiFiState: RadioWiFiState(radioID: harness.device.radioID)
       )
       harness.settings = successor
       #expect(successor.radioWiFiState.revision == previousBinding.state.revision)
       #expect(successor.radioWiFiBinding.contextID != previousBinding.contextID)
-      await harness.transport.useFirmware(RadioWiFiFirmware(defaultSSID: "successor"))
+      await successorTransport.useFirmware(RadioWiFiFirmware(defaultSSID: "successor"))
       await harness.viewModel.noteSessionReadiness()
 
       #expect(harness.viewModel.networkValue == L10n.Settings.DeviceInfo.unknown)
       #expect(harness.viewModel.statusValue == L10n.Settings.DeviceInfo.unknown)
       #expect(!harness.viewModel.statusConnected)
       #expect(harness.viewModel.ipAddress == nil)
-      await harness.transport.holdNext("get wifi.ssid")
-      await harness.transport.release("get wifi.ssid")
+      await successorTransport.holdNext("get wifi.ssid")
+      await oldTransport.release("get wifi.ssid")
       try await waitUntil("the successor SSID read owns a real timeout after the old result") {
-        let held = await harness.transport.heldCount("get wifi.ssid")
-        let submitted = await harness.transport.count("get wifi.ssid")
-        return held == 1 && submitted == 3 && harness.clock.sleeperCount > 0
+        let held = await successorTransport.heldCount("get wifi.ssid")
+        let oldSubmitted = await oldTransport.count("get wifi.ssid")
+        let successorSubmitted = if foreignRadio {
+          await successorTransport.count("get wifi.ssid")
+        } else {
+          0
+        }
+        return held == 1 && oldSubmitted + successorSubmitted == 3 && harness.clock.sleeperCount > 0
       }
       #expect(harness.viewModel.showsSection)
       #expect(harness.viewModel.networkValue == L10n.Settings.DeviceInfo.unknown)
       #expect(harness.viewModel.statusValue == L10n.Settings.DeviceInfo.unknown)
-      #expect(await harness.transport.count("get wifi.status") == 1)
-      #expect(await harness.transport.count("get wifi.pwd") == 0)
+      #expect(await oldTransport.count("get wifi.status") == 1)
+      #expect(await successorTransport.count("get wifi.status") == (foreignRadio ? 0 : 1))
+      #expect(await successorTransport.count("get wifi.pwd") == 0)
       harness.clock.advance(by: .seconds(31))
       await read.value
       #expect(harness.viewModel.networkValue == L10n.Settings.DeviceInfo.unknown)
       #expect(harness.viewModel.statusValue == L10n.Settings.DeviceInfo.unknown)
       #expect(harness.viewModel.errorMessage != nil)
-      await harness.transport.release("get wifi.ssid")
+      await successorTransport.release("get wifi.ssid")
       await harness.viewModel.refresh()
       #expect(harness.viewModel.networkValue == "successor")
       #expect(harness.viewModel.statusValue == L10n.Settings.RadioWiFi.Status.connected)

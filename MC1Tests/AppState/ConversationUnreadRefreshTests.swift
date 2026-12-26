@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Conversation unread refresh")
@@ -34,7 +33,7 @@ struct ConversationUnreadRefreshTests {
       radioID: radioID, publicKey: Data(repeating: 0xCD, count: 32), name: "Room",
       role: .roomServer, unreadCount: 5, notificationLevel: .all
     ))
-    let services = installServices(appState, radioID: radioID)
+    let services = try installServices(appState, radioID: radioID)
     defer { Task { await services.tearDown() } }
 
     await appState.refreshConversations().value
@@ -73,7 +72,7 @@ struct ConversationUnreadRefreshTests {
     let radioID = UUID()
     let contact = makeContact(radioID: radioID, unreadCount: 7)
     try await store.saveContact(contact)
-    let oldServices = installServices(appState, radioID: radioID)
+    let oldServices = try installServices(appState, radioID: radioID)
     defer { Task { await oldServices.tearDown() } }
     let old = appState.refreshConversations()
     await arrived.wait()
@@ -89,7 +88,7 @@ struct ConversationUnreadRefreshTests {
       try await store.setContactReadState(contact.id, isRead: true)
       let nextContact = makeContact(radioID: nextRadioID, unreadCount: 2)
       try await store.saveContact(nextContact)
-      let nextServices = installServices(appState, radioID: nextRadioID)
+      let nextServices = try installServices(appState, radioID: nextRadioID)
       defer { Task { await nextServices.tearDown() } }
       await resume.open()
       await old.value
@@ -120,7 +119,7 @@ struct ConversationUnreadRefreshTests {
     )
     defer { appState.shutdown() }
     let radioID = UUID()
-    let services = installServices(appState, radioID: radioID)
+    let services = try installServices(appState, radioID: radioID)
     defer { Task { await services.tearDown() } }
 
     #expect(!appState.liveActivityManager.hasActiveActivity)
@@ -149,7 +148,7 @@ struct ConversationUnreadRefreshTests {
     let store = appState.connectionManager.persistenceStore
     let radioID = UUID()
     try await store.saveContact(makeContact(radioID: radioID, unreadCount: 4))
-    let services = installServices(appState, radioID: radioID)
+    let services = try installServices(appState, radioID: radioID)
     defer { Task { await services.tearDown() } }
 
     appState.scenePhaseOverride = .background
@@ -176,10 +175,12 @@ struct ConversationUnreadRefreshTests {
     #expect(appState.contactsVersion == initialContacts + 1)
   }
 
-  private func installServices(_ appState: AppState, radioID: UUID) -> ServiceContainer {
+  private func installServices(_ appState: AppState, radioID: UUID) throws -> ServiceContainer {
+    let host = try #require(appState.connectionManager.rustHost)
     let services = ServiceContainer(
-      session: MeshCoreSession(transport: MockTransport()),
-      dataStore: appState.connectionManager.persistenceStore, radioID: radioID
+      host: host,
+      dataStore: appState.connectionManager.persistenceStore,
+      radioID: radioID
     )
     appState.connectionManager.persistConnection(deviceID: UUID(), radioID: radioID, deviceName: "Test")
     appState.connectionManager.setTestState(services: services)

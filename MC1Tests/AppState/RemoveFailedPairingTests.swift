@@ -137,14 +137,14 @@ import Testing
       if hasWiFi {
         methods.append(.wifi(host: "radio.test", port: 5678, displayName: "Radio"))
       }
-      let device = DeviceDTO(from: Device(
+      let device = DeviceDTO.testFixture(
         id: deviceID,
         radioID: UUID(),
         publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize),
         nodeName: "Radio",
         isActive: true,
         connectionMethods: methods
-      ))
+      )
       let transport = ConnectionTestRadioTransport(publicKey: device.publicKey)
       let manager = ConnectionManager(
         modelContainer: container,

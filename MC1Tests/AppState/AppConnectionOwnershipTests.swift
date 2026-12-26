@@ -1,39 +1,13 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("App connection callback ownership")
 @MainActor
 struct AppConnectionOwnershipTests {
-  @Test(arguments: [false, true])
-  func `a retired Settings consumer cannot update a replacement radio`(sameRadio: Bool) async throws {
-    try await withHarness { harness in
-      let old = try harness.install()
-      await harness.appState.wireSettingsEventStream(snapshot: old)
-      let oldTask = try #require(harness.appState.settingsEventsTask)
-      let oldEvents = try #require(await old.services.settingsService.eventContinuation)
-      let next = try harness.install(replacing: sameRadio ? old.device : nil)
-
-      oldEvents.yield(.clientRepeatUpdated(true))
-      oldEvents.finish()
-      await oldTask.value
-      #expect(harness.manager.isCurrent(next))
-      #expect(harness.manager.connectedDevice?.clientRepeat == false)
-
-      await harness.appState.wireSettingsEventStream(snapshot: next)
-      let nextTask = try #require(harness.appState.settingsEventsTask)
-      let nextEvents = try #require(await next.services.settingsService.eventContinuation)
-      nextEvents.yield(.clientRepeatUpdated(true))
-      nextEvents.finish()
-      await nextTask.value
-      #expect(harness.manager.connectedDevice?.clientRepeat == true)
-    }
-  }
-
   @Test
-  func `old sync and storage events cannot mutate replacement presentation`() async throws {
+  func `old sync events cannot mutate replacement presentation`() async throws {
     try await withHarness { harness in
       let old = try harness.install()
       await harness.appState.connectionUI.wireCallbacks(snapshot: old, connectionManager: harness.manager)
@@ -41,52 +15,80 @@ struct AppConnectionOwnershipTests {
       let oldDataTask = try #require(harness.appState.syncDataEventsTask)
       let next = try harness.install(replacing: old.device)
       await harness.appState.connectionUI.wireCallbacks(snapshot: next, connectionManager: harness.manager)
+      harness.appState.wireSyncDataEvents(snapshot: next)
       harness.appState.connectionUI.isNodeStorageFull = true
       let contactsVersion = harness.appState.contactsVersion
 
-      await old.services.syncCoordinator.beginResyncActivity()
       old.services.syncCoordinator.notifyContactsChanged()
-      old.services.syncCoordinator.finishDataEvents()
-      old.services.advertisementService.eventBroadcaster.yield(.nodeStorageFullChanged(isFull: false))
-      old.services.advertisementService.finishEvents()
+      await old.services.syncCoordinator.retire()
       await oldDataTask.value
       #expect(harness.appState.connectionUI.syncActivityCount == 0)
       #expect(harness.appState.contactsVersion == contactsVersion)
       #expect(harness.appState.connectionUI.isNodeStorageFull)
 
-      await next.services.syncCoordinator.beginResyncActivity()
-      #expect(harness.appState.connectionUI.syncActivityCount == 1)
-      await next.services.syncCoordinator.endResyncActivity(succeeded: false)
-      #expect(harness.appState.connectionUI.syncActivityCount == 0)
+      next.services.syncCoordinator.notifyContactsChanged()
+      try await waitUntil("replacement sync coordinator should publish contactsChanged") {
+        harness.appState.contactsVersion == contactsVersion + 1
+      }
+    }
+  }
+
+  @Test
+  func `retired settings event stream cannot mutate replacement device`() async throws {
+    try await withHarness { harness in
+      _ = try await harness.manager.connect(to: UUID())
+      let old = try #require(harness.manager.currentConnection)
+      await harness.appState.wireSettingsEventStream(snapshot: old)
+      let oldSettingsTask = try #require(harness.appState.settingsEventsTask)
+      await harness.bluetooth.holdReplies(for: .setName)
+      let oldWrite = harness.run {
+        _ = try? await old.services.settingsService.setNodeNameVerified("StaleOldName")
+      }
+      try await waitUntil("old setName command should be sent before replacement") {
+        await harness.bluetooth.sentCount(for: .setName) > 0
+      }
+
+      let result = try await harness.manager.connectViaWiFi(host: "next.local", port: ConnectionMethod.defaultWiFiPort)
+      guard case let .operational(next) = result else {
+        Issue.record("expected replacement wifi connection")
+        return
+      }
+      await harness.appState.wireSettingsEventStream(snapshot: next)
+      await harness.bluetooth.releaseReplies(for: .setName)
+      await oldWrite.value
+      await oldSettingsTask.value
+      #expect(harness.appState.connectionManager.connectedDevice?.nodeName != "StaleOldName")
+
+      _ = try await next.services.settingsService.setNodeNameVerified("FreshNextName")
+      try await waitUntil("replacement settings stream should apply node name update") {
+        harness.appState.connectionManager.connectedDevice?.nodeName == "FreshNextName"
+      }
     }
   }
 
   @Test
   func `a held battery result cannot publish through a replacement callback`() async throws {
     try await withHarness { harness in
-      let oldRadio = ConnectionTestRadioTransport()
-      harness.radios.append(oldRadio)
-      let oldSession = MeshCoreSession(transport: oldRadio)
-      try await oldSession.start()
-      let old = try harness.install(session: oldSession)
-      await oldRadio.holdReplies(for: .getBattery)
+      _ = try await harness.manager.connect(to: UUID())
+      let old = try #require(harness.manager.currentConnection)
+      await harness.bluetooth.holdReplies(for: .getBattery)
       let read = harness.run {
         await harness.appState.batteryMonitor.fetchDeviceBattery(services: old.services, device: old.device)
       }
       try await waitUntil("old battery read should be submitted") {
-        await oldRadio.sentData.contains { $0.first == CommandCode.getBattery.rawValue }
+        await harness.bluetooth.sentCount(for: .getBattery) > 0
       }
 
-      let nextRadio = ConnectionTestRadioTransport()
-      harness.radios.append(nextRadio)
-      let nextSession = MeshCoreSession(transport: nextRadio)
-      try await nextSession.start()
-      let next = try harness.install(session: nextSession)
+      let result = try await harness.manager.connectViaWiFi(host: "next.local", port: ConnectionMethod.defaultWiFiPort)
+      guard case let .operational(next) = result else {
+        Issue.record("expected replacement wifi connection")
+        return
+      }
       let monitor = harness.appState.batteryMonitor
       monitor.deviceBattery = BatteryInfo(level: 4200)
       var publications = 0
       monitor.onBatteryChanged = { _ in publications += 1 }
-      await oldRadio.releaseReplies(for: .getBattery)
+      await harness.bluetooth.releaseReplies(for: .getBattery)
       await read.value
       #expect(monitor.deviceBattery?.level == 4200)
       #expect(publications == 0)
@@ -201,8 +203,11 @@ struct AppConnectionOwnershipTests {
 
   @MainActor
   private final class Harness {
+    let container: TestRustContainer
     let appState: AppState
     let suiteName: String
+    let bluetooth: ConnectionTestRadioTransport
+    let wifi: ConnectionTestRadioTransport
     var services: [ServiceContainer] = []
     var radios: [ConnectionTestRadioTransport] = []
     private var jobs: [Task<Void, Never>] = []
@@ -214,30 +219,34 @@ struct AppConnectionOwnershipTests {
     init() throws {
       suiteName = "test.app-connection-ownership.\(UUID())"
       let defaults = try #require(UserDefaults(suiteName: suiteName))
-      let container = try PersistenceStore.createContainer(inMemory: true)
-      let bluetooth = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize))
-      let wifi = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize))
+      container = try PersistenceStore.createContainer(inMemory: true)
+      bluetooth = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize))
+      wifi = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize))
       let pairing = MockAccessorySetupKitService()
       pairing.isSessionActive = false
+      let wifiRef = wifi
       let manager = ConnectionManager(
         modelContainer: container, defaults: defaults, stateMachine: MockBLEStateMachine(), transport: bluetooth,
-        pairing: AccessorySetupPairingService(accessorySetupKit: pairing), makeWiFiTransport: { wifi }
+        pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false),
+        makeWiFiTransport: { wifiRef }
       )
       radios = [bluetooth, wifi]
       appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager)
     }
 
-    func install(replacing old: DeviceDTO? = nil, session: MeshCoreSession? = nil) throws -> ConnectionSnapshot {
-      let device = old ?? DeviceDTO(from: Device(
+    func install(replacing old: DeviceDTO? = nil) throws -> ConnectionSnapshot {
+      let device = old ?? DeviceDTO.testFixture(
         radioID: UUID(), publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize), nodeName: "Fixture"
-      ))
-      let session = session ?? MeshCoreSession(transport: MockTransport())
-      let container = ServiceContainer(session: session, dataStore: manager.persistenceStore, radioID: device.radioID)
-      services.append(container)
+      )
+      let serviceContainer = ServiceContainer(
+        host: container.host,
+        dataStore: manager.persistenceStore,
+        radioID: device.radioID
+      )
+      services.append(serviceContainer)
       manager.setTestState(
         connectionState: .connected,
-        services: container,
-        session: session,
+        services: serviceContainer,
         connectedDevice: device,
         currentTransportType: .bluetooth,
         connectionIntent: .wantsConnection()
@@ -267,17 +276,17 @@ struct AppConnectionOwnershipTests {
       for job in jobs {
         await job.value
       }
-      await manager.disconnect(reason: .userInitiated)
+      _ = await manager.disconnect(reason: .userInitiated)
       let events = appState.settingsEventsTask
       let sync = appState.syncDataEventsTask
       appState.tearDownAppStateSessionState()
       await events?.value
       await sync?.value
       appState.shutdown()
-      for container in services {
-        await container.tearDown()
-        await container.session.stop()
+      for serviceContainer in services {
+        await serviceContainer.tearDown()
       }
+      container.shutdown()
       UserDefaults().removePersistentDomain(forName: suiteName)
     }
 

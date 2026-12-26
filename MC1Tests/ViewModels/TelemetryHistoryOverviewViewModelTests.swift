@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("TelemetryHistoryOverviewViewModel Tests")
@@ -51,18 +50,28 @@ struct TelemetryHistoryOverviewViewModelTests {
   func `loadData fetches snapshots from persistence store`() async throws {
     let store = try await createStore()
 
-    _ = try await store.saveNodeStatusSnapshot(
+    try await store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
       nodePublicKey: testPublicKey,
-      batteryMillivolts: 3800, lastSNR: 8.0, lastRSSI: -90,
-      noiseFloor: -120, uptimeSeconds: 3600, rxAirtimeSeconds: 100,
-      packetsSent: 500, packetsReceived: 1000, receiveErrors: nil
-    )
-    _ = try await store.saveNodeStatusSnapshot(
+      batteryMillivolts: 3800,
+      lastSNR: 8.0,
+      lastRSSI: -90,
+      noiseFloor: -120,
+      uptimeSeconds: 3600,
+      rxAirtimeSeconds: 100,
+      packetsSent: 500,
+      packetsReceived: 1000
+    ))
+    try await store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
       nodePublicKey: testPublicKey,
-      batteryMillivolts: 3750, lastSNR: 7.5, lastRSSI: -92,
-      noiseFloor: -118, uptimeSeconds: 7200, rxAirtimeSeconds: 200,
-      packetsSent: 600, packetsReceived: 1100, receiveErrors: nil
-    )
+      batteryMillivolts: 3750,
+      lastSNR: 7.5,
+      lastRSSI: -92,
+      noiseFloor: -118,
+      uptimeSeconds: 7200,
+      rxAirtimeSeconds: 200,
+      packetsSent: 600,
+      packetsReceived: 1100
+    ))
 
     let viewModel = TelemetryHistoryOverviewViewModel()
     await viewModel.loadData(
@@ -119,12 +128,10 @@ struct TelemetryHistoryOverviewViewModelTests {
   func `filteredSnapshots returns all when timeRange is .all`() async throws {
     let store = try await createStore()
 
-    _ = try await store.saveNodeStatusSnapshot(
-      nodePublicKey: testPublicKey, batteryMillivolts: 3800,
-      lastSNR: nil, lastRSSI: nil, noiseFloor: nil,
-      uptimeSeconds: nil, rxAirtimeSeconds: nil,
-      packetsSent: nil, packetsReceived: nil, receiveErrors: nil
-    )
+    try await store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
+      nodePublicKey: testPublicKey,
+      batteryMillivolts: 3800
+    ))
 
     let viewModel = TelemetryHistoryOverviewViewModel()
     await viewModel.loadData(
@@ -139,23 +146,17 @@ struct TelemetryHistoryOverviewViewModelTests {
   func `filteredSnapshots excludes old snapshots for .week range`() async throws {
     let store = try await createStore()
 
-    // Save an old snapshot (30 days ago)
     let thirtyDaysAgo = try #require(Calendar.current.date(byAdding: .day, value: -30, to: .now))
-    _ = try await store.saveNodeStatusSnapshot(
+    try await store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
       timestamp: thirtyDaysAgo,
-      nodePublicKey: testPublicKey, batteryMillivolts: 3600,
-      lastSNR: nil, lastRSSI: nil, noiseFloor: nil,
-      uptimeSeconds: nil, rxAirtimeSeconds: nil,
-      packetsSent: nil, packetsReceived: nil, receiveErrors: nil
-    )
+      nodePublicKey: testPublicKey,
+      batteryMillivolts: 3600
+    ))
 
-    // Save a recent snapshot
-    _ = try await store.saveNodeStatusSnapshot(
-      nodePublicKey: testPublicKey, batteryMillivolts: 3800,
-      lastSNR: nil, lastRSSI: nil, noiseFloor: nil,
-      uptimeSeconds: nil, rxAirtimeSeconds: nil,
-      packetsSent: nil, packetsReceived: nil, receiveErrors: nil
-    )
+    try await store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
+      nodePublicKey: testPublicKey,
+      batteryMillivolts: 3800
+    ))
 
     let viewModel = TelemetryHistoryOverviewViewModel()
     await viewModel.loadData(
@@ -175,12 +176,10 @@ struct TelemetryHistoryOverviewViewModelTests {
     #expect(!viewModel.hasSnapshots)
 
     let store = try await createStore()
-    _ = try await store.saveNodeStatusSnapshot(
-      nodePublicKey: testPublicKey, batteryMillivolts: 3800,
-      lastSNR: nil, lastRSSI: nil, noiseFloor: nil,
-      uptimeSeconds: nil, rxAirtimeSeconds: nil,
-      packetsSent: nil, packetsReceived: nil, receiveErrors: nil
-    )
+    try await store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
+      nodePublicKey: testPublicKey,
+      batteryMillivolts: 3800
+    ))
 
     await viewModel.loadData(
       dataStore: store, publicKey: testPublicKey, radioID: testDeviceID
@@ -192,13 +191,12 @@ struct TelemetryHistoryOverviewViewModelTests {
   func `hasTelemetryData returns true when telemetry entries exist`() async throws {
     let store = try await createStore()
 
-    // Snapshot without telemetry
-    let idNoTelemetry = try await store.saveNodeStatusSnapshot(
-      nodePublicKey: testPublicKey, batteryMillivolts: 3800,
-      lastSNR: nil, lastRSSI: nil, noiseFloor: nil,
-      uptimeSeconds: nil, rxAirtimeSeconds: nil,
-      packetsSent: nil, packetsReceived: nil, receiveErrors: nil
-    )
+    let snapshotID = UUID()
+    try await store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
+      id: snapshotID,
+      nodePublicKey: testPublicKey,
+      batteryMillivolts: 3800
+    ))
 
     let viewModel = TelemetryHistoryOverviewViewModel()
     await viewModel.loadData(
@@ -206,11 +204,12 @@ struct TelemetryHistoryOverviewViewModelTests {
     )
     #expect(!viewModel.hasTelemetryData, "Should be false with no telemetry entries")
 
-    // Add telemetry to the snapshot
-    try await store.updateSnapshotTelemetry(
-      id: idNoTelemetry,
-      telemetry: [TelemetrySnapshotEntry(channel: 0, type: "Voltage", value: 3.8)]
-    )
+    try await store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
+      id: snapshotID,
+      nodePublicKey: testPublicKey,
+      batteryMillivolts: 3800,
+      telemetryEntries: [TelemetrySnapshotEntry(channel: 0, type: "Voltage", value: 3.8)]
+    ))
 
     await viewModel.loadData(
       dataStore: store, publicKey: testPublicKey, radioID: testDeviceID
@@ -222,13 +221,12 @@ struct TelemetryHistoryOverviewViewModelTests {
   func `hasNeighborData returns true when neighbor snapshots exist`() async throws {
     let store = try await createStore()
 
-    // Snapshot without neighbors
-    let id = try await store.saveNodeStatusSnapshot(
-      nodePublicKey: testPublicKey, batteryMillivolts: 3800,
-      lastSNR: nil, lastRSSI: nil, noiseFloor: nil,
-      uptimeSeconds: nil, rxAirtimeSeconds: nil,
-      packetsSent: nil, packetsReceived: nil, receiveErrors: nil
-    )
+    let snapshotID = UUID()
+    try await store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
+      id: snapshotID,
+      nodePublicKey: testPublicKey,
+      batteryMillivolts: 3800
+    ))
 
     let viewModel = TelemetryHistoryOverviewViewModel()
     await viewModel.loadData(
@@ -236,11 +234,12 @@ struct TelemetryHistoryOverviewViewModelTests {
     )
     #expect(!viewModel.hasNeighborData, "Should be false with no neighbor snapshots")
 
-    // Add neighbors to the snapshot
-    try await store.updateSnapshotNeighbors(
-      id: id,
-      neighbors: [NeighborSnapshotEntry(publicKeyPrefix: Data([0x01, 0x02]), snr: 6.5, secondsAgo: 30)]
-    )
+    try await store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
+      id: snapshotID,
+      nodePublicKey: testPublicKey,
+      batteryMillivolts: 3800,
+      neighborSnapshots: [NeighborSnapshotEntry(publicKeyPrefix: Data([0x01, 0x02]), snr: 6.5, secondsAgo: 30)]
+    ))
 
     await viewModel.loadData(
       dataStore: store, publicKey: testPublicKey, radioID: testDeviceID
@@ -296,24 +295,16 @@ struct TelemetryHistoryOverviewViewModelTests {
   func `channelGroups groups by channel and sorts by chartSortPriority then alphabetically`() async throws {
     let store = try await createStore()
 
-    let snapshotID = try await store.saveNodeStatusSnapshot(
-      nodePublicKey: testPublicKey, batteryMillivolts: 3800,
-      lastSNR: nil, lastRSSI: nil, noiseFloor: nil,
-      uptimeSeconds: nil, rxAirtimeSeconds: nil,
-      packetsSent: nil, packetsReceived: nil, receiveErrors: nil
-    )
-
-    // Channel 0: Voltage (priority 0) and Temperature (priority 1)
-    // Channel 2: Humidity (priority 1) and Voltage (priority 0)
-    try await store.updateSnapshotTelemetry(
-      id: snapshotID,
-      telemetry: [
+    try await store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
+      nodePublicKey: testPublicKey,
+      batteryMillivolts: 3800,
+      telemetryEntries: [
         TelemetrySnapshotEntry(channel: 0, type: "Voltage", value: 3.8),
         TelemetrySnapshotEntry(channel: 0, type: "Temperature", value: 22.5),
         TelemetrySnapshotEntry(channel: 2, type: "Humidity", value: 55.0),
         TelemetrySnapshotEntry(channel: 2, type: "Voltage", value: 4.1),
       ]
-    )
+    ))
 
     let viewModel = TelemetryHistoryOverviewViewModel()
     await viewModel.loadData(

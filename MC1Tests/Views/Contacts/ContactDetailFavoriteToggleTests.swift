@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import SwiftUI
 import Testing
 import UIKit
@@ -59,20 +58,19 @@ struct ContactDetailFavoriteToggleTests {
   }
 
   private func makeAppState() throws -> AppState {
-    let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
-    let container = try ModelContainer(for: PersistenceStore.schema, configurations: [configuration])
+    let container = try PersistenceStore.createContainer(inMemory: true)
     return AppState(modelContainer: container, isPlaceholder: true)
   }
 
   private func mount(appState: AppState, isFavorite: Bool) -> UIWindow {
-    let contact = ContactDTO(from: Contact(
+    let contact = ContactDTO.testFixture(
       radioID: UUID(),
       publicKey: Data(repeating: 0x42, count: ProtocolLimits.publicKeySize),
       name: "Test Contact",
       typeRawValue: ContactType.chat.rawValue,
       lastHeardTimestamp: 0,
       isFavorite: isFavorite
-    ))
+    )
     let rootView = NavigationStack {
       ContactDetailView(contact: contact)
     }

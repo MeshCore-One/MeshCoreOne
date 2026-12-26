@@ -14,8 +14,8 @@ struct LastConnectionStoreTests {
   }
 
   @Test
-  func `persist then read round-trips deviceID, radioID, and deviceName`() throws {
-    try withIsolatedDefaults { defaults in
+  func `persist then read round-trips deviceID, radioID, and deviceName`() {
+    withIsolatedDefaults { defaults in
       let store = LastConnectionStore(defaults: defaults)
       let deviceID = UUID()
       let radioID = UUID()
@@ -29,8 +29,8 @@ struct LastConnectionStoreTests {
   }
 
   @Test
-  func `clear removes all three persisted values for the holder`() throws {
-    try withIsolatedDefaults { defaults in
+  func `clear removes all three persisted values for the holder`() {
+    withIsolatedDefaults { defaults in
       let store = LastConnectionStore(defaults: defaults)
       let deviceID = UUID()
       store.persist(deviceID: deviceID, radioID: UUID(), deviceName: "Test Radio")
@@ -44,8 +44,8 @@ struct LastConnectionStoreTests {
   }
 
   @Test
-  func `clear for a non-holder leaves last-connection keys intact`() throws {
-    try withIsolatedDefaults { defaults in
+  func `clear for a non-holder leaves last-connection keys intact`() {
+    withIsolatedDefaults { defaults in
       let store = LastConnectionStore(defaults: defaults)
       let holder = UUID()
       store.persist(deviceID: holder, radioID: UUID(), deviceName: "Holder Radio")

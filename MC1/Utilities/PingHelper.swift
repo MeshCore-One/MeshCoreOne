@@ -11,6 +11,16 @@ enum PingError: Error {
 @MainActor
 enum PingHelper {
   private static let logger = Logger(subsystem: "com.mc1", category: "Ping")
+  private static let zeroHopTimeoutSeconds = 5.0
+  private static let zeroHopMinTimeoutSeconds = 1.0
+  private static let zeroHopMaxTimeoutSeconds = 30.0
+  private static let timeoutSlackFactor = 1.2
+
+  static func responseTimeoutSeconds(suggestedTimeoutMs: UInt32) -> Double {
+    guard suggestedTimeoutMs > 0 else { return zeroHopTimeoutSeconds }
+    let scaled = Double(suggestedTimeoutMs) / 1000.0 * timeoutSlackFactor
+    return min(max(scaled, zeroHopMinTimeoutSeconds), zeroHopMaxTimeoutSeconds)
+  }
 
   /// Send a zero-hop trace ping to a contact and return the timed result.
   /// Posts a VoiceOver announcement on completion.
@@ -48,11 +58,8 @@ enum PingHelper {
           flags: device?.pathHashMode ?? 0,
           path: pathData
         )
+        let timeoutSeconds = Self.responseTimeoutSeconds(suggestedTimeoutMs: sentInfo.suggestedTimeoutMs)
 
-        let timeoutSeconds = FirmwareSuggestedTimeout.sanitizedSeconds(
-          suggestedTimeoutMs: sentInfo.suggestedTimeoutMs,
-          profile: .zeroHop
-        )
         group.addTask {
           try await Task.sleep(for: .seconds(timeoutSeconds))
           throw PingError.timeout

@@ -617,7 +617,7 @@ internal fun RustBatteryInfo.toDomain(): BatteryInfo =
     BatteryInfo(levelMv.toInt(), storage?.usedKb?.toLong(), storage?.totalKb?.toLong())
 
 @Suppress("CyclomaticComplexMethod")
-internal fun FfiException.toMeshBridgeException(): MeshBridgeException = when (this) {
+fun FfiException.toMeshBridgeException(): MeshBridgeException = when (this) {
     is FfiException.Op -> error.toMeshBridgeException()
     is FfiException.NotConnected -> MeshBridgeException(BridgeErrorCode.NOT_CONNECTED, "Not connected", this)
     is FfiException.Closed -> MeshBridgeException(BridgeErrorCode.CONNECTION_LOST, "Connection lost", this)
@@ -642,7 +642,41 @@ internal fun FfiException.toMeshBridgeException(): MeshBridgeException = when (t
     is FfiException.Session -> MeshBridgeException(BridgeErrorCode.SESSION_NOT_STARTED, detail, this)
     is FfiException.Io -> MeshBridgeException(BridgeErrorCode.TRANSPORT_SEND_FAILED, detail, this)
     is FfiException.Storage -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, detail, this)
-    else -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, message ?: toString(), this)
+    is FfiException.DiskFull -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, "Disk full", this)
+    is FfiException.RadioConnected ->
+        MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, "Radio is connected", this)
+    is FfiException.BackgroundDrainTimeout -> MeshBridgeException(
+        BridgeErrorCode.TIMEOUT,
+        "Background drain timed out with $activeReaders active reader(s)",
+        this,
+    )
+    is FfiException.UnsupportedSchemaVersion -> MeshBridgeException(
+        BridgeErrorCode.COMMAND_FAILED,
+        "Unsupported schema version $found (max supported $maxSupported)",
+        this,
+    )
+    is FfiException.RadioErasePending ->
+        MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, "Radio erase pending", this)
+    is FfiException.BackupFileTooLarge -> MeshBridgeException(
+        BridgeErrorCode.DATA_TOO_LARGE,
+        "Backup file exceeds limit ($actualBytes > $maxBytes bytes)",
+        this,
+    )
+    is FfiException.BackupDecompressedTooLarge -> MeshBridgeException(
+        BridgeErrorCode.DATA_TOO_LARGE,
+        "Decompressed backup exceeds limit ($maxBytes bytes)",
+        this,
+    )
+    is FfiException.BackupUnsupportedVersion -> MeshBridgeException(
+        BridgeErrorCode.COMMAND_FAILED,
+        "Unsupported backup version $found (max supported $maxSupported)",
+        this,
+    )
+    is FfiException.BackupCorruptedManifest ->
+        MeshBridgeException(BridgeErrorCode.PARSE_ERROR, "Corrupted backup manifest", this)
+    is FfiException.BackupInvalidFile -> MeshBridgeException(BridgeErrorCode.PARSE_ERROR, detail, this)
+    is FfiException.Backup -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, detail, this)
+    is FfiException.Keygen -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, detail, this)
 }
 
 internal fun FfiException.toException(): Exception = when (this) {
@@ -676,15 +710,24 @@ internal fun OpError.toMeshBridgeException(): MeshBridgeException = when (this) 
     )
     is OpError.Preempted ->
         MeshBridgeException(BridgeErrorCode.PREEMPTED, "Preempted", afterHandOff = afterHandOff)
-    is OpError.IdentityImportFailed -> MeshBridgeException(
-        BridgeErrorCode.COMMAND_FAILED,
-        when (v1) {
-            IdentityReceiptFailure.STALE_SOURCE -> "Identity import failed: stale source"
-            IdentityReceiptFailure.IDENTITY_IMPORT_FAILED -> "Identity import failed"
-        },
-    )
+    is OpError.IdentityImportFailed -> v1.toMeshBridgeException()
     is OpError.StorageError -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, v1)
     else -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, toString())
+}
+
+internal fun IdentityReceiptFailure.toMeshBridgeException(): MeshBridgeException = when (this) {
+    is IdentityReceiptFailure.StaleSource ->
+        MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, "Identity import failed: stale source")
+    is IdentityReceiptFailure.DeviceError ->
+        MeshBridgeException(
+            BridgeErrorCode.DEVICE_ERROR,
+            "Device error $code",
+            firmwareErrorCode = code.toInt(),
+        )
+    is IdentityReceiptFailure.FeatureDisabled ->
+        MeshBridgeException(BridgeErrorCode.FEATURE_DISABLED, "Feature disabled")
+    is IdentityReceiptFailure.IdentityImportFailed ->
+        MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, "Identity import failed")
 }
 
 internal fun OpError.toException(): Exception = when (this) {

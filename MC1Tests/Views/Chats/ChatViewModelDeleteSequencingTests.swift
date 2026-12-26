@@ -159,6 +159,7 @@ struct ChatViewModelDeleteSequencingTests {
 
   @Test func `contact id fetch failure publishes nil`() async throws {
     let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
     let store = PersistenceStore(modelContainer: container)
     let radioID = UUID()
     let quiet = makeContact(radioID: radioID, name: "Quiet", lastMessageDate: nil)
@@ -167,7 +168,7 @@ struct ChatViewModelDeleteSequencingTests {
     await viewModel.requestConversationReload()?.value
     #expect(viewModel.retainingDirectContactIDs == Set([quiet.id]))
 
-    await store.setFetchContactIDsFaultInjection { throw ContactIDFetchFailure() }
+    container.host.shutdown()
     await viewModel.requestConversationReload()?.value
 
     #expect(viewModel.retainingDirectContactIDs == nil)

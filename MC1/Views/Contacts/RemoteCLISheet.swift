@@ -14,6 +14,7 @@ struct RemoteCLISheet: View {
       .navigationTitle(L10n.Contacts.Contacts.Detail.remoteCLI)
       .navigationBarTitleDisplayMode(.inline)
       .task {
+        let contactID = contact.id
         let publicKey = contact.publicKey
         let sessionName = contact.displayName
         viewModel.configure(
@@ -24,8 +25,9 @@ struct RemoteCLISheet: View {
             guard let service = appState.services?.remoteNodeService else {
               throw RemoteNodeError.notConnected
             }
-            return try await service.sendRadioCLICommand(
-              to: publicKey,
+            return try await service.sendContactCLICommand(
+              contactID: contactID,
+              publicKey: publicKey,
               command: command,
               timeout: timeout
             )

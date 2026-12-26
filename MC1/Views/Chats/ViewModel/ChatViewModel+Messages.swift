@@ -22,7 +22,14 @@ extension ChatViewModel {
 
     guard case .channel = timeline.conversation else { return }
     guard !Task.isCancelled, generation == incomingAvatarLoadGeneration else { return }
-    let contacts = allContacts
+    let contacts: [ContactDTO]
+    do {
+      contacts = try await dataStore.hydrateAvatars(for: allContacts)
+    } catch {
+      contacts = allContacts
+    }
+    guard !Task.isCancelled, generation == incomingAvatarLoadGeneration else { return }
+    allContacts = contacts
     let newMap = await incomingAvatarIdentitiesOffMain(from: contacts)
     guard !Task.isCancelled, generation == incomingAvatarLoadGeneration else { return }
     IncomingAvatarJPEGStore.replace(contacts: contacts, identities: Array(newMap.values))
@@ -131,11 +138,8 @@ extension ChatViewModel {
     errorMessage = nil
     errorBannerMessage = nil
 
-    let reactions = makeReactionIndexing(contact: contact, channel: nil)
-
     let outcome = await openTimelineWithCenteredFallback(
       .dm(contact),
-      reactions: reactions,
       populateMode: populateMode
     )
 

@@ -52,7 +52,8 @@ final class ConnectionLinkSwitchHarness {
   ) async throws -> ConnectionLinkSwitchHarness {
     let suite = "test.linkswitch.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
-    let container = try PersistenceStore.createContainer(inMemory: true)
+    let bridgeClock: any RustBridgeClock = sessionClock.map(TestClockRustBridgeAdapter.init) ?? SystemRustBridgeClock()
+    let container = try PersistenceStore.createContainer(inMemory: true, clock: bridgeClock)
     let publicKey = Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize)
     let bluetooth = ConnectionTestRadioTransport(publicKey: publicKey)
     let wifi = ConnectionTestRadioTransport(
@@ -74,7 +75,6 @@ final class ConnectionLinkSwitchHarness {
     let appState = AppState(
       modelContainer: container, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager
     )
-    manager.sessionClockProviderForTesting = sessionClock.map { clock in { clock } }
     let radios = RadioObserver(manager: manager, bluetooth: bluetooth, wifi: wifi, live: live)
     do {
       try await advancing(sessionClock, radios: radios) {
@@ -240,7 +240,7 @@ final class ConnectionLinkSwitchHarness {
         current = live
       }
       let radio = current == .wifi ? wifi : bluetooth
-      return await sessionClockObservation(radio: radio, session: manager.session)
+      return await sessionClockObservation(radio: radio)
     }
   }
 

@@ -177,117 +177,116 @@ fn map_last_messages(
 }
 
 impl Mc1Runtime {
-    fn read_store(&self) -> Result<&mc1_store::db::SqliteStore, FfiError> {
-        self.ensure_open()?;
-        Ok(&self.store)
-    }
     fn search_with_cancel<T>(
         &self,
         cancel: &Arc<FfiCancelToken>,
         f: impl FnOnce(&mc1_store::db::SqliteStore, &Arc<AtomicBool>) -> Result<Vec<T>, FfiError>,
     ) -> Result<Vec<T>, FfiError> {
-        let store = self.read_store()?;
-        if cancel.is_cancelled() {
-            return Err(FfiError::Cancelled);
-        }
-        let _cancel_guard = store.register_cancel_token(cancel.flag())?;
-        f(store, cancel.flag())
+        self.with_store(|store| {
+            if cancel.is_cancelled() {
+                return Err(FfiError::Cancelled);
+            }
+            let _cancel_guard = store.register_cancel_token(cancel.flag())?;
+            self.ensure_open()?;
+            f(store, cancel.flag())
+        })
     }
 }
 
 #[uniffi::export]
 impl Mc1Runtime {
     pub fn fetch_devices(&self) -> Result<Vec<DeviceDto>, FfiError> {
-        Ok(self.read_store()?.fetch_devices()?)
+        self.with_store(|s| Ok(s.fetch_devices()?))
     }
     pub fn fetch_device(&self, query: FfiDeviceQuery) -> Result<Option<DeviceDto>, FfiError> {
-        let s = self.read_store()?;
-        Ok(match query {
-            FfiDeviceQuery::Active => s.fetch_active_device()?,
-            FfiDeviceQuery::ById { id } => s.fetch_device_by_id(id)?,
-            FfiDeviceQuery::ByRadioId { radio_id } => s.fetch_device_by_radio_id(radio_id)?,
+        self.with_store(|s| {
+            Ok(match query {
+                FfiDeviceQuery::Active => s.fetch_active_device()?,
+                FfiDeviceQuery::ById { id } => s.fetch_device_by_id(id)?,
+                FfiDeviceQuery::ByRadioId { radio_id } => s.fetch_device_by_radio_id(radio_id)?,
+            })
         })
     }
     pub fn fetch_pending_radio_erases(&self) -> Result<Vec<PendingRadioEraseDto>, FfiError> {
-        Ok(self.read_store()?.fetch_pending_radio_erases()?)
+        self.with_store(|s| Ok(s.fetch_pending_radio_erases()?))
     }
     pub fn get_total_unread_counts(&self, radio_id: UuidBytes) -> Result<UnreadCounts, FfiError> {
-        Ok(self.read_store()?.get_total_unread_counts(radio_id)?)
+        self.with_store(|s| Ok(s.get_total_unread_counts(radio_id)?))
     }
     pub fn fetch_failed_send_conversation_keys(
         &self,
         radio_id: UuidBytes,
     ) -> Result<FfiFailedSendConversationKeys, FfiError> {
-        Ok(self
-            .read_store()?
-            .fetch_failed_send_conversation_keys(radio_id)?
-            .into())
+        self.with_store(|s| Ok(s.fetch_failed_send_conversation_keys(radio_id)?.into()))
     }
     pub fn fetch_contacts(
         &self,
         radio_id: UuidBytes,
         filter: FfiContactListFilter,
     ) -> Result<Vec<ContactWithAvatarMeta>, FfiError> {
-        let s = self.read_store()?;
-        Ok(match filter {
-            FfiContactListFilter::All => s.fetch_contacts_with_avatar_meta(radio_id)?,
-            FfiContactListFilter::Conversations => {
-                s.fetch_conversations_with_avatar_meta(radio_id)?
-            }
-            FfiContactListFilter::Blocked => s.fetch_blocked_contacts_with_avatar_meta(radio_id)?,
+        self.with_store(|s| {
+            Ok(match filter {
+                FfiContactListFilter::All => s.fetch_contacts_with_avatar_meta(radio_id)?,
+                FfiContactListFilter::Conversations => {
+                    s.fetch_conversations_with_avatar_meta(radio_id)?
+                }
+                FfiContactListFilter::Blocked => {
+                    s.fetch_blocked_contacts_with_avatar_meta(radio_id)?
+                }
+            })
         })
     }
     pub fn fetch_contact(
         &self,
         query: FfiContactQuery,
     ) -> Result<Option<ContactWithAvatarMeta>, FfiError> {
-        let s = self.read_store()?;
-        Ok(match query {
-            FfiContactQuery::ById {
-                radio_id: Some(r),
-                contact_id,
-            } => s.fetch_contact_with_avatar_meta_by_id(r, contact_id)?,
-            FfiContactQuery::ById {
-                radio_id: None,
-                contact_id,
-            } => s.fetch_contact_with_avatar_meta_by_id_any_radio(contact_id)?,
-            FfiContactQuery::ByPublicKey {
-                radio_id,
-                public_key,
-            } => s.fetch_contact_with_avatar_meta_by_public_key(radio_id, &public_key)?,
-            FfiContactQuery::ByPublicKeyPrefix {
-                radio_id,
-                public_key_prefix,
-            } => s.fetch_contact_with_avatar_meta_by_prefix(radio_id, &public_key_prefix)?,
+        self.with_store(|s| {
+            Ok(match query {
+                FfiContactQuery::ById {
+                    radio_id: Some(r),
+                    contact_id,
+                } => s.fetch_contact_with_avatar_meta_by_id(r, contact_id)?,
+                FfiContactQuery::ById {
+                    radio_id: None,
+                    contact_id,
+                } => s.fetch_contact_with_avatar_meta_by_id_any_radio(contact_id)?,
+                FfiContactQuery::ByPublicKey {
+                    radio_id,
+                    public_key,
+                } => s.fetch_contact_with_avatar_meta_by_public_key(radio_id, &public_key)?,
+                FfiContactQuery::ByPublicKeyPrefix {
+                    radio_id,
+                    public_key_prefix,
+                } => s.fetch_contact_with_avatar_meta_by_prefix(radio_id, &public_key_prefix)?,
+            })
         })
     }
     pub fn fetch_contact_ids(&self, radio_id: UuidBytes) -> Result<Vec<UuidBytes>, FfiError> {
-        Ok(self.read_store()?.fetch_contact_ids(radio_id)?)
+        self.with_store(|s| Ok(s.fetch_contact_ids(radio_id)?))
     }
     pub fn fetch_contact_avatars(
         &self,
         public_keys: Vec<Vec<u8>>,
     ) -> Result<Vec<ContactAvatarRow>, FfiError> {
-        Ok(self.read_store()?.fetch_contact_avatars(&public_keys)?)
+        self.with_store(|s| Ok(s.fetch_contact_avatars(&public_keys)?))
     }
     pub fn fetch_channels(
         &self,
         radio_id: UuidBytes,
     ) -> Result<Vec<ChannelWithLocalMeta>, FfiError> {
-        Ok(self
-            .read_store()?
-            .fetch_channels_with_local_meta(radio_id)?)
+        self.with_store(|s| Ok(s.fetch_channels_with_local_meta(radio_id)?))
     }
     pub fn fetch_channel(
         &self,
         query: FfiChannelQuery,
     ) -> Result<Option<ChannelWithLocalMeta>, FfiError> {
-        let s = self.read_store()?;
-        Ok(match query {
-            FfiChannelQuery::ById { id } => s.fetch_channel_with_local_meta_by_id(id)?,
-            FfiChannelQuery::ByIndex { radio_id, index } => {
-                s.fetch_channel_with_local_meta_by_index(radio_id, index)?
-            }
+        self.with_store(|s| {
+            Ok(match query {
+                FfiChannelQuery::ById { id } => s.fetch_channel_with_local_meta_by_id(id)?,
+                FfiChannelQuery::ByIndex { radio_id, index } => {
+                    s.fetch_channel_with_local_meta_by_index(radio_id, index)?
+                }
+            })
         })
     }
     pub fn fetch_message_window(
@@ -296,8 +295,8 @@ impl Mc1Runtime {
         anchor_sort_date: Option<f64>,
         limit: u32,
     ) -> Result<MessageSummaryWindow, FfiError> {
-        let (s, lim) = (self.read_store()?, limit as usize);
-        match target {
+        let lim = limit as usize;
+        self.with_store(|s| match target {
             FfiConversationKey::Direct {
                 radio_id,
                 contact_id,
@@ -319,7 +318,7 @@ impl Mc1Runtime {
             FfiConversationKey::Room { .. } => Err(FfiError::InvalidArgument {
                 detail: "use fetch_room_messages for Room targets".to_owned(),
             }),
-        }
+        })
     }
     pub fn fetch_message_page(
         &self,
@@ -327,8 +326,8 @@ impl Mc1Runtime {
         limit: u32,
         offset: u32,
     ) -> Result<MessageSummaryWindow, FfiError> {
-        let (s, lim, off) = (self.read_store()?, limit as usize, offset as usize);
-        match target {
+        let (lim, off) = (limit as usize, offset as usize);
+        self.with_store(|s| match target {
             FfiConversationKey::Direct {
                 radio_id,
                 contact_id,
@@ -340,7 +339,7 @@ impl Mc1Runtime {
             FfiConversationKey::Room { .. } => Err(FfiError::InvalidArgument {
                 detail: "use fetch_room_messages for Room targets".to_owned(),
             }),
-        }
+        })
     }
     pub fn fetch_message_cursor_page(
         &self,
@@ -349,8 +348,8 @@ impl Mc1Runtime {
         newer: bool,
         limit: u32,
     ) -> Result<MessageSummaryCursorPage, FfiError> {
-        let (s, lim) = (self.read_store()?, limit as usize);
-        match target {
+        let lim = limit as usize;
+        self.with_store(|s| match target {
             FfiConversationKey::Direct {
                 radio_id,
                 contact_id,
@@ -380,7 +379,7 @@ impl Mc1Runtime {
             FfiConversationKey::Room { .. } => Err(FfiError::InvalidArgument {
                 detail: "use fetch_room_messages_before for Room targets".to_owned(),
             }),
-        }
+        })
     }
     pub fn fetch_centered_message_window(
         &self,
@@ -389,12 +388,8 @@ impl Mc1Runtime {
         older_limit: u32,
         newer_count: u32,
     ) -> Result<Option<CenteredMessageSummaryWindow>, FfiError> {
-        let (s, older, newer) = (
-            self.read_store()?,
-            older_limit as usize,
-            newer_count as usize,
-        );
-        match target {
+        let (older, newer) = (older_limit as usize, newer_count as usize);
+        self.with_store(|s| match target {
             FfiConversationKey::Direct {
                 radio_id,
                 contact_id,
@@ -418,7 +413,7 @@ impl Mc1Runtime {
             FfiConversationKey::Room { .. } => Err(FfiError::InvalidArgument {
                 detail: "centered window is not supported for Room targets".to_owned(),
             }),
-        }
+        })
     }
     pub fn fetch_last_messages(
         &self,
@@ -428,55 +423,56 @@ impl Mc1Runtime {
         channel_ids: Vec<UuidBytes>,
         limit: u32,
     ) -> Result<Vec<FfiLastMessagesEntry>, FfiError> {
-        let s = self.read_store()?;
-        if channel_indices.len() != channel_ids.len() {
-            return Err(FfiError::InvalidArgument {
-                detail: "channel_indices and channel_ids must have equal length".to_owned(),
-            });
-        }
-        let mut out = Vec::new();
-        if !contact_ids.is_empty() {
-            out.extend(map_last_messages(
-                s.fetch_last_messages_for_radio_no_preview(radio_id, &contact_ids, limit as usize)?,
-            ));
-        }
-        if !channel_indices.is_empty() {
-            let specs: Vec<(UuidBytes, u8, UuidBytes)> = channel_indices
-                .into_iter()
-                .zip(channel_ids)
-                .map(|(idx, cid)| (radio_id, idx, cid))
-                .collect();
-            out.extend(map_last_messages(
-                s.fetch_last_channel_messages_no_preview(&specs, limit as usize)?,
-            ));
-        }
-        Ok(out)
+        self.with_store(|s| {
+            if channel_indices.len() != channel_ids.len() {
+                return Err(FfiError::InvalidArgument {
+                    detail: "channel_indices and channel_ids must have equal length".to_owned(),
+                });
+            }
+            let mut out = Vec::new();
+            if !contact_ids.is_empty() {
+                out.extend(map_last_messages(
+                    s.fetch_last_messages_for_radio_no_preview(
+                        radio_id,
+                        &contact_ids,
+                        limit as usize,
+                    )?,
+                ));
+            }
+            if !channel_indices.is_empty() {
+                let specs: Vec<(UuidBytes, u8, UuidBytes)> = channel_indices
+                    .into_iter()
+                    .zip(channel_ids)
+                    .map(|(idx, cid)| (radio_id, idx, cid))
+                    .collect();
+                out.extend(map_last_messages(
+                    s.fetch_last_channel_messages_no_preview(&specs, limit as usize)?,
+                ));
+            }
+            Ok(out)
+        })
     }
     pub fn fetch_message_by_id(
         &self,
         id: UuidBytes,
     ) -> Result<Option<MessageSummaryRow>, FfiError> {
-        Ok(self.read_store()?.fetch_message_summary_by_id(id)?)
+        self.with_store(|s| Ok(s.fetch_message_summary_by_id(id)?))
     }
     pub fn has_pending_send(&self, message_id: UuidBytes) -> Result<bool, FfiError> {
-        Ok(self
-            .read_store()?
-            .has_pending_send_for_message(message_id)?)
+        self.with_store(|s| Ok(s.has_pending_send_for_message(message_id)?))
     }
     pub fn fetch_message_repeats(
         &self,
         message_id: UuidBytes,
     ) -> Result<Vec<MessageRepeatDto>, FfiError> {
-        Ok(self.read_store()?.fetch_message_repeats(message_id)?)
+        self.with_store(|s| Ok(s.fetch_message_repeats(message_id)?))
     }
     pub fn fetch_reactions(
         &self,
         message_id: UuidBytes,
         limit: u32,
     ) -> Result<Vec<ReactionDto>, FfiError> {
-        Ok(self
-            .read_store()?
-            .fetch_reactions(message_id, limit as usize)?)
+        self.with_store(|s| Ok(s.fetch_reactions(message_id, limit as usize)?))
     }
     pub fn reaction_exists(
         &self,
@@ -484,46 +480,49 @@ impl Mc1Runtime {
         sender_name: String,
         emoji: String,
     ) -> Result<bool, FfiError> {
-        Ok(self
-            .read_store()?
-            .reaction_exists(message_id, &sender_name, &emoji)?)
+        self.with_store(|s| Ok(s.reaction_exists(message_id, &sender_name, &emoji)?))
     }
     pub fn fetch_remote_node_sessions(
         &self,
         query: FfiRemoteSessionQuery,
     ) -> Result<Vec<FfiRemoteSessionRow>, FfiError> {
-        let (s, conn) = (self.read_store()?, self.connected_sessions_snapshot());
-        let rows = match query {
-            FfiRemoteSessionQuery::ById { session_id } => s
-                .fetch_remote_node_session_with_local_meta_by_id_visible(session_id)?
-                .into_iter()
-                .collect(),
-            FfiRemoteSessionQuery::ByPublicKey {
-                radio_id,
-                public_key,
-            } => s
-                .fetch_remote_node_session_with_local_meta_by_public_key(radio_id, &public_key)?
-                .into_iter()
-                .collect(),
-            FfiRemoteSessionQuery::ByPublicKeyPrefix {
-                radio_id,
-                public_key_prefix,
-            } => s
-                .fetch_remote_node_session_with_local_meta_by_prefix(radio_id, &public_key_prefix)?
-                .into_iter()
-                .collect(),
-            FfiRemoteSessionQuery::ByRadio {
-                radio_id,
-                connected_only: true,
-            } => s.fetch_remote_node_sessions_with_local_meta_by_ids(
-                radio_id,
-                &conn.iter().copied().collect::<Vec<_>>(),
-            )?,
-            FfiRemoteSessionQuery::ByRadio {
-                radio_id,
-                connected_only: false,
-            } => s.fetch_remote_node_sessions_with_local_meta(radio_id)?,
-        };
+        let conn = self.connected_sessions_snapshot();
+        let rows = self.with_store(|s| {
+            Ok(match query {
+                FfiRemoteSessionQuery::ById { session_id } => s
+                    .fetch_remote_node_session_with_local_meta_by_id_visible(session_id)?
+                    .into_iter()
+                    .collect(),
+                FfiRemoteSessionQuery::ByPublicKey {
+                    radio_id,
+                    public_key,
+                } => s
+                    .fetch_remote_node_session_with_local_meta_by_public_key(radio_id, &public_key)?
+                    .into_iter()
+                    .collect(),
+                FfiRemoteSessionQuery::ByPublicKeyPrefix {
+                    radio_id,
+                    public_key_prefix,
+                } => s
+                    .fetch_remote_node_session_with_local_meta_by_prefix(
+                        radio_id,
+                        &public_key_prefix,
+                    )?
+                    .into_iter()
+                    .collect(),
+                FfiRemoteSessionQuery::ByRadio {
+                    radio_id,
+                    connected_only: true,
+                } => s.fetch_remote_node_sessions_with_local_meta_by_ids(
+                    radio_id,
+                    &conn.iter().copied().collect::<Vec<_>>(),
+                )?,
+                FfiRemoteSessionQuery::ByRadio {
+                    radio_id,
+                    connected_only: false,
+                } => s.fetch_remote_node_sessions_with_local_meta(radio_id)?,
+            })
+        })?;
         Ok(rows
             .into_iter()
             .map(|meta| {
@@ -536,7 +535,7 @@ impl Mc1Runtime {
         &self,
         message_id: UuidBytes,
     ) -> Result<Option<RoomMessageDto>, FfiError> {
-        Ok(self.read_store()?.fetch_room_message_visible(message_id)?)
+        self.with_store(|s| Ok(s.fetch_room_message_visible(message_id)?))
     }
     pub fn fetch_room_messages(
         &self,
@@ -545,12 +544,14 @@ impl Mc1Runtime {
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<Vec<RoomMessageDto>, FfiError> {
-        Ok(self.read_store()?.fetch_room_messages_for_radio(
-            radio_id,
-            session_id,
-            limit.map(|l| l as usize),
-            offset.map(|o| o as usize),
-        )?)
+        self.with_store(|s| {
+            Ok(s.fetch_room_messages_for_radio(
+                radio_id,
+                session_id,
+                limit.map(|l| l as usize),
+                offset.map(|o| o as usize),
+            )?)
+        })
     }
     pub fn fetch_room_messages_newest(
         &self,
@@ -558,9 +559,9 @@ impl Mc1Runtime {
         session_id: UuidBytes,
         limit: u32,
     ) -> Result<Vec<RoomMessageDto>, FfiError> {
-        Ok(self
-            .read_store()?
-            .fetch_room_messages_newest_first_for_radio(radio_id, session_id, limit as usize)?)
+        self.with_store(|s| {
+            Ok(s.fetch_room_messages_newest_first_for_radio(radio_id, session_id, limit as usize)?)
+        })
     }
     pub fn fetch_room_messages_before(
         &self,
@@ -569,14 +570,16 @@ impl Mc1Runtime {
         before: MessagePageCursor,
         limit: u32,
     ) -> Result<Vec<RoomMessageDto>, FfiError> {
-        Ok(self.read_store()?.fetch_room_messages_before_for_radio(
-            radio_id,
-            session_id,
-            before.timestamp,
-            before.created_at,
-            before.id,
-            limit as usize,
-        )?)
+        self.with_store(|s| {
+            Ok(s.fetch_room_messages_before_for_radio(
+                radio_id,
+                session_id,
+                before.timestamp,
+                before.created_at,
+                before.id,
+                limit as usize,
+            )?)
+        })
     }
     pub fn search_conversation_messages(
         &self,
@@ -633,63 +636,61 @@ impl Mc1Runtime {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<RxLogEntryDto>, FfiError> {
-        Ok(self.read_store()?.fetch_rx_log_entries_page(
-            radio_id,
-            limit as usize,
-            offset as usize,
-        )?)
+        self.with_store(|s| {
+            Ok(s.fetch_rx_log_entries_page(radio_id, limit as usize, offset as usize)?)
+        })
     }
     pub fn fetch_saved_trace_paths(
         &self,
         query: FfiSavedTracePathQuery,
     ) -> Result<Vec<SavedTracePathDto>, FfiError> {
-        let s = self.read_store()?;
-        match query {
+        self.with_store(|s| match query {
             FfiSavedTracePathQuery::ById { id } => {
                 Ok(s.fetch_saved_trace_path(id)?.into_iter().collect())
             }
             FfiSavedTracePathQuery::ByRadio { radio_id } => {
                 Ok(s.fetch_saved_trace_paths(radio_id)?)
             }
-        }
+        })
     }
     pub fn fetch_discovered_nodes(
         &self,
         radio_id: UuidBytes,
     ) -> Result<Vec<DiscoveredNodeDto>, FfiError> {
-        Ok(self.read_store()?.fetch_discovered_nodes(radio_id)?)
+        self.with_store(|s| Ok(s.fetch_discovered_nodes(radio_id)?))
     }
     pub fn fetch_blocked_channel_senders(
         &self,
         radio_id: UuidBytes,
     ) -> Result<Vec<BlockedChannelSenderDto>, FfiError> {
-        Ok(self.read_store()?.fetch_blocked_channel_senders(radio_id)?)
+        self.with_store(|s| Ok(s.fetch_blocked_channel_senders(radio_id)?))
     }
     pub fn fetch_node_status_snapshots(
         &self,
         query: FfiNodeSnapshotQuery,
     ) -> Result<Vec<NodeStatusSnapshotDto>, FfiError> {
-        let s = self.read_store()?;
-        Ok(match query {
-            FfiNodeSnapshotQuery::SelfTelemetry {
-                radio_id,
-                public_key,
-            } => s.fetch_self_telemetry_snapshots(radio_id, &public_key)?,
-            FfiNodeSnapshotQuery::StatusBaseline {
-                public_key,
-                now_secs,
-            } => s
-                .fetch_status_baseline(&public_key, now_secs)?
-                .into_iter()
-                .collect(),
-            FfiNodeSnapshotQuery::Latest { public_key } => s
-                .fetch_latest_node_status_snapshot(&public_key)?
-                .into_iter()
-                .collect(),
-            FfiNodeSnapshotQuery::History {
-                public_key,
-                since_secs,
-            } => s.fetch_node_status_snapshots(&public_key, since_secs)?,
+        self.with_store(|s| {
+            Ok(match query {
+                FfiNodeSnapshotQuery::SelfTelemetry {
+                    radio_id,
+                    public_key,
+                } => s.fetch_self_telemetry_snapshots(radio_id, &public_key)?,
+                FfiNodeSnapshotQuery::StatusBaseline {
+                    public_key,
+                    now_secs,
+                } => s
+                    .fetch_status_baseline(&public_key, now_secs)?
+                    .into_iter()
+                    .collect(),
+                FfiNodeSnapshotQuery::Latest { public_key } => s
+                    .fetch_latest_node_status_snapshot(&public_key)?
+                    .into_iter()
+                    .collect(),
+                FfiNodeSnapshotQuery::History {
+                    public_key,
+                    since_secs,
+                } => s.fetch_node_status_snapshots(&public_key, since_secs)?,
+            })
         })
     }
     pub fn fetch_latest_battery_snapshots(
@@ -697,40 +698,38 @@ impl Mc1Runtime {
         public_keys: Vec<Vec<u8>>,
         telemetry_only: bool,
     ) -> Result<Vec<NodeStatusSnapshotDto>, FfiError> {
-        let s = self.read_store()?;
-        if telemetry_only {
-            map_vals(s.fetch_latest_telemetry_battery_snapshots(&public_keys))
-        } else {
-            map_vals(s.fetch_latest_battery_snapshots(&public_keys))
-        }
+        self.with_store(|s| {
+            if telemetry_only {
+                map_vals(s.fetch_latest_telemetry_battery_snapshots(&public_keys))
+            } else {
+                map_vals(s.fetch_latest_battery_snapshots(&public_keys))
+            }
+        })
     }
     pub fn fetch_neighbor_baseline(
         &self,
         public_key: Vec<u8>,
         now_secs: f64,
     ) -> Result<FfiNeighborBaseline, FfiError> {
-        let (previous_snapshot, seen) = self
-            .read_store()?
-            .fetch_neighbor_baseline(&public_key, now_secs)?;
+        let (previous_snapshot, seen) =
+            self.with_store(|s| Ok(s.fetch_neighbor_baseline(&public_key, now_secs)?))?;
         Ok(FfiNeighborBaseline {
             previous_snapshot,
             seen_prefixes: seen.into_iter().collect(),
         })
     }
     pub fn fetch_link_preview(&self, url: String) -> Result<Option<LinkPreviewDataDto>, FfiError> {
-        Ok(self.read_store()?.fetch_link_preview(&url)?)
+        self.with_store(|s| Ok(s.fetch_link_preview(&url)?))
     }
     pub fn fetch_debug_log_entries(
         &self,
         since_secs: f64,
         limit: u32,
     ) -> Result<Vec<DebugLogEntryDto>, FfiError> {
-        Ok(self
-            .read_store()?
-            .fetch_debug_log_entries(since_secs, limit as usize)?)
+        self.with_store(|s| Ok(s.fetch_debug_log_entries(since_secs, limit as usize)?))
     }
     pub fn count_debug_log_entries(&self) -> Result<u32, FfiError> {
-        let count = self.read_store()?.count_debug_log_entries()?;
+        let count = self.with_store(|s| Ok(s.count_debug_log_entries()?))?;
         u32::try_from(count).map_err(|_| FfiError::Storage {
             detail: format!("invalid debug log count: {count}"),
         })
@@ -738,16 +737,14 @@ impl Mc1Runtime {
     pub fn fetch_recently_blocked_messages(
         &self,
     ) -> Result<Vec<RecentlyBlockedMessageDto>, FfiError> {
-        Ok(self.read_store()?.recently_blocked_messages()?)
+        self.with_store(|s| Ok(s.recently_blocked_messages()?))
     }
     pub fn has_recently_blocked_messages(
         &self,
         radio_id: UuidBytes,
         conversation_id: UuidBytes,
     ) -> Result<bool, FfiError> {
-        Ok(self
-            .read_store()?
-            .has_recently_blocked_messages(radio_id, conversation_id)?)
+        self.with_store(|s| Ok(s.has_recently_blocked_messages(radio_id, conversation_id)?))
     }
     pub fn has_recently_blocked_identity(
         &self,
@@ -758,26 +755,28 @@ impl Mc1Runtime {
         text_type_raw_value: Option<u8>,
         wire_text: Vec<u8>,
     ) -> Result<bool, FfiError> {
-        Ok(self.read_store()?.has_recently_blocked_identity(
-            radio_id,
-            conversation_id,
-            sender_prefix.as_deref(),
-            sender_timestamp,
-            text_type_raw_value,
-            &wire_text,
-        )?)
+        self.with_store(|s| {
+            Ok(s.has_recently_blocked_identity(
+                radio_id,
+                conversation_id,
+                sender_prefix.as_deref(),
+                sender_timestamp,
+                text_type_raw_value,
+                &wire_text,
+            )?)
+        })
     }
     pub fn fetch_text_rules_conversations(
         &self,
         kind: Option<TextRulesKind>,
     ) -> Result<Vec<TextRulesConversation>, FfiError> {
-        Ok(self.read_store()?.text_rules_conversations(kind)?)
+        self.with_store(|s| Ok(s.text_rules_conversations(kind)?))
     }
     pub fn fetch_watchlist_failures(
         &self,
         radio_id: UuidBytes,
     ) -> Result<Vec<WatchlistFailureEntry>, FfiError> {
-        Ok(self.read_store()?.fetch_watchlist_failures(radio_id)?)
+        self.with_store(|s| Ok(s.fetch_watchlist_failures(radio_id)?))
     }
     pub fn prepare_channel_message(
         &self,
@@ -785,7 +784,7 @@ impl Mc1Runtime {
         text: String,
         force_group_text: bool,
     ) -> Result<PreparedChannelMessage, FfiError> {
-        let device = self.read_store()?.fetch_device_by_radio_id(radio_id)?;
+        let device = self.with_store(|s| Ok(s.fetch_device_by_radio_id(radio_id)?))?;
         let device_info = device
             .as_ref()
             .map(|d| (d.node_name.as_str(), d.firmware_version));

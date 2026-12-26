@@ -70,15 +70,6 @@ enum WatchlistReading {
     }
   }
 
-  static func remainingSeconds(until deadline: Date, at now: Date) -> Int? {
-    let remaining = Int(deadline.timeIntervalSince(now).rounded(.up))
-    return remaining > 0 ? remaining : nil
-  }
-
-  static func countdownText(seconds: Int) -> String {
-    Duration.seconds(seconds).formatted(.units(allowed: [.seconds], width: .narrow))
-  }
-
   static func heardTimestamp(_ contact: ContactDTO) -> UInt32? {
     guard let heard = contact.lastHeardTimestamp, heard > 0 else { return nil }
     return heard

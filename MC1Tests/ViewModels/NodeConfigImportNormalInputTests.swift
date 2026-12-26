@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Node config normal import input", .serialized, .timeLimit(.minutes(1)))
@@ -56,7 +55,7 @@ struct NodeConfigImportNormalInputTests {
 
       model.beginImport()
 
-      let fileSelectionAvailable = model.importedConfig == nil && model.recovery == nil && !model.isApplying
+      let fileSelectionAvailable = model.importedConfig == nil && !model.isApplying
       #expect(fileSelectionAvailable, "The first reopened normal route must expose Select File")
       let stalePreviewCleared = model.inputSource == nil && model.sections == ConfigSections() && model.errorMessage == nil
       #expect(stalePreviewCleared)
@@ -77,7 +76,7 @@ struct NodeConfigImportNormalInputTests {
       #expect(replacementWasWritten)
       let identityWrites = await env.bluetooth.sentData.filter { $0.first == CommandCode.importPrivateKey.rawValue }.count
       #expect(identityWrites == 0)
-      let laterTime = try await env.manager.session?.getTime()
+      let laterTime = try await env.manager.services?.settingsService.getTime()
       let laterIOCompleted = (laterTime?.timeIntervalSince1970 ?? 0) > 0
       #expect(laterIOCompleted)
       try await env.advancingClock { await model.importTask?.value }
@@ -112,7 +111,7 @@ struct NodeConfigImportNormalInputTests {
       #expect(retryCompleted)
       let writesAfterRetry = await positionWriteCount(env.bluetooth)
       #expect(writesAfterRetry == 2)
-      let laterTime = try await env.manager.session?.getTime()
+      let laterTime = try await env.manager.services?.settingsService.getTime()
       let laterIOCompleted = (laterTime?.timeIntervalSince1970 ?? 0) > 0
       #expect(laterIOCompleted)
       try await env.advancingClock { await model.importTask?.value }
@@ -128,7 +127,7 @@ struct NodeConfigImportNormalInputTests {
 
       model.handleDismissal()
 
-      let inputReleased = model.importedConfig == nil && model.inputSource == nil && model.recovery == nil
+      let inputReleased = model.importedConfig == nil && model.inputSource == nil
       let previewReleased = model.sections == ConfigSections() && !model.showConfirmation && model.confirmation == nil
       #expect(inputReleased)
       #expect(previewReleased)
