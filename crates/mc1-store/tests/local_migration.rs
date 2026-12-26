@@ -1816,3 +1816,73 @@ fn swift_json_base64_uuid_strings_omitted_optionals_and_legacy_byte_arrays_round
         (Some(&b"HERO"[..]), None)
     );
 }
+
+#[test]
+fn migration_clears_stale_favorite_flag_and_filters_malformed_pending_send_ack_codes() {
+    let tmp = TempDir::new().unwrap();
+    let paths = StoragePaths::with_single_dir(tmp.path());
+    let cancel = AtomicBool::new(false);
+
+    let (dev_id, rid) = (uid(1, 50), uid(1, 51));
+    let (cid_unfav, cid_fav) = (uid(2, 50), uid(2, 51));
+    let (mid_mixed, mid_all_bad) = (uid(3, 50), uid(3, 51));
+    let (ps_mixed_id, ps_all_bad_id) = (uid(16, 50), uid(16, 51));
+
+    let mut c_unfav = contact_row(cid_unfav, rid, vec![0x61; 32]);
+    c_unfav.is_favorite = false;
+    c_unfav.flags = 0x11;
+
+    let mut c_fav = contact_row(cid_fav, rid, vec![0x62; 32]);
+    c_fav.is_favorite = true;
+    c_fav.flags = 0x10;
+
+    let mut ps_mixed = pending_send_row(ps_mixed_id, rid, mid_mixed);
+    ps_mixed.sequence = 1;
+    ps_mixed.ack_codes = Some(vec![
+        vec![1, 2],
+        vec![0xAA, 0xBB, 0xCC, 0xDD],
+        vec![9; 8],
+        vec![],
+    ]);
+
+    let mut ps_all_bad = pending_send_row(ps_all_bad_id, rid, mid_all_bad);
+    ps_all_bad.sequence = 2;
+    ps_all_bad.ack_codes = Some(vec![vec![1, 2, 3]]);
+
+    let mut w = LocalMigrationWriter::create(&paths, 1_700_000_300.0).unwrap();
+    w.ingest_devices_batch(&[device_row(dev_id, rid, vec![0x51; 32])], &cancel)
+        .unwrap();
+    w.ingest_contacts_batch(&[c_unfav, c_fav], &cancel).unwrap();
+    w.ingest_messages_batch(
+        &[
+            message_row(mid_mixed, rid, Some(cid_unfav)),
+            message_row(mid_all_bad, rid, Some(cid_fav)),
+        ],
+        &cancel,
+    )
+    .unwrap();
+    w.ingest_pending_sends_batch(&[ps_mixed, ps_all_bad], &cancel)
+        .unwrap();
+    w.finalize("fp-fav-and-ack-filter", &cancel).unwrap();
+
+    let store = SqliteStore::open(paths).unwrap();
+
+    let got_unfav = store
+        .fetch_contact_without_avatar_by_id(cid_unfav)
+        .unwrap()
+        .unwrap();
+    assert_eq!((got_unfav.flags, got_unfav.is_favorite), (0x10, false));
+
+    let got_fav = store
+        .fetch_contact_without_avatar_by_id(cid_fav)
+        .unwrap()
+        .unwrap();
+    assert_eq!((got_fav.flags, got_fav.is_favorite), (0x11, true));
+
+    let sends = store.fetch_pending_sends(rid).unwrap();
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[0].id, ps_mixed_id);
+    assert_eq!(sends[0].ack_codes, Some(vec![vec![0xAA, 0xBB, 0xCC, 0xDD]]));
+    assert_eq!(sends[1].id, ps_all_bad_id);
+    assert_eq!(sends[1].ack_codes, None);
+}

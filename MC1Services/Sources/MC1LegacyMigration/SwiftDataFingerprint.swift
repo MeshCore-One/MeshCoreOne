@@ -121,6 +121,7 @@ func describeFfiError(_ error: FfiError) -> String {
 
 public enum SwiftDataFingerprint {
   public static let statCacheFileName = ".swiftdata-migration-stat-v1"
+  public static let postFinalizePendingFileName = ".swiftdata-post-finalize-pending-v1"
   public static let sqliteFileName = "mc1.sqlite"
 
   private static let busyTimeoutMs: Int32 = 5000
@@ -170,11 +171,17 @@ public enum SwiftDataFingerprint {
         return .protectedDataInaccessible
       }
       if err == ENOENT || err == ENOTDIR {
+        if !isProtectedDataAvailable, isPathInaccessibleForRead(storePath) {
+          return .protectedDataInaccessible
+        }
         return .needsMigrationNoRustStore
       }
       return isProtectedDataAvailable ? .requiresSlowVerification : .protectedDataInaccessible
     }
     if sqliteStat.st_size == 0 {
+      if !isProtectedDataAvailable, isPathInaccessibleForRead(storePath) {
+        return .protectedDataInaccessible
+      }
       return .needsMigrationNoRustStore
     }
 
@@ -191,14 +198,29 @@ public enum SwiftDataFingerprint {
       snapshot = StoreStatSnapshot(storeStat: storeStat, walStat: nil)
     }
 
-    let cachePath = dbDirectory.appendingPathComponent(statCacheFileName, isDirectory: false).path
-    switch readStatCache(atPath: cachePath, expected: snapshot) {
-    case let .match(fingerprint):
-      return .upToDateFastPath(fingerprint: fingerprint)
-    case .inaccessible:
-      return .protectedDataInaccessible
-    case .miss:
-      break
+    let pendingMarkerPath = dbDirectory.appendingPathComponent(postFinalizePendingFileName, isDirectory: false).path
+    var pendingMarkerStat = stat()
+    let hasPendingPostFinalize: Bool
+    if stat(pendingMarkerPath, &pendingMarkerStat) == 0 {
+      hasPendingPostFinalize = true
+    } else {
+      let markerErr = errno
+      if markerErr == EPERM || markerErr == EACCES {
+        return .protectedDataInaccessible
+      }
+      hasPendingPostFinalize = !(markerErr == ENOENT || markerErr == ENOTDIR)
+    }
+
+    if !hasPendingPostFinalize {
+      let cachePath = dbDirectory.appendingPathComponent(statCacheFileName, isDirectory: false).path
+      switch readStatCache(atPath: cachePath, expected: snapshot) {
+      case let .match(fingerprint):
+        return .upToDateFastPath(fingerprint: fingerprint)
+      case .inaccessible:
+        return .protectedDataInaccessible
+      case .miss:
+        break
+      }
     }
 
     if !isProtectedDataAvailable {
@@ -220,9 +242,24 @@ public enum SwiftDataFingerprint {
       return .noLegacyStore
     }
 
+    let pendingMarkerPath = dbDirectory.appendingPathComponent(postFinalizePendingFileName, isDirectory: false).path
+    var pendingMarkerStat = stat()
+    let hasPendingPostFinalize: Bool
+    if stat(pendingMarkerPath, &pendingMarkerStat) == 0 {
+      hasPendingPostFinalize = true
+    } else {
+      let markerErr = errno
+      if markerErr == EPERM || markerErr == EACCES {
+        throw SwiftDataFingerprintError.rustFingerprintReadFailed(
+          "Post-finalize marker is inaccessible (errno \(markerErr))."
+        )
+      }
+      hasPendingPostFinalize = !(markerErr == ENOENT || markerErr == ENOTDIR)
+    }
+
     let sqlitePath = dbDirectory.appendingPathComponent(sqliteFileName, isDirectory: false).path
     var sqliteStat = stat()
-    if stat(sqlitePath, &sqliteStat) == 0, sqliteStat.st_size > 0 {
+    if !hasPendingPostFinalize, stat(sqlitePath, &sqliteStat) == 0, sqliteStat.st_size > 0 {
       let cachePath = dbDirectory.appendingPathComponent(statCacheFileName, isDirectory: false).path
       if case let .match(cachedFingerprint) = readStatCache(atPath: cachePath, expected: snapshot) {
         return .upToDate(fingerprint: cachedFingerprint, usedFastPath: true)
@@ -242,7 +279,7 @@ public enum SwiftDataFingerprint {
       throw SwiftDataFingerprintError.rustFingerprintReadFailed(error.localizedDescription)
     }
 
-    if storedFingerprint == digest {
+    if !hasPendingPostFinalize, storedFingerprint == digest {
       if let postSnapshot = captureStatSnapshot(storePath: storePath) {
         try? writeStatCache(postSnapshot, fingerprint: digest, in: dbDirectory)
       }
@@ -353,6 +390,45 @@ public enum SwiftDataFingerprint {
     try applyStorageProtection(to: targetURL)
   }
 
+  static func writePostFinalizePendingMarker(in dbDirectory: URL) throws {
+    try FileManager.default.createDirectory(
+      at: dbDirectory,
+      withIntermediateDirectories: true,
+      attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+    )
+    try applyStorageProtection(to: dbDirectory)
+
+    let tempURL = dbDirectory.appendingPathComponent(
+      "\(postFinalizePendingFileName).tmp-\(UUID().uuidString)",
+      isDirectory: false
+    )
+    let targetURL = dbDirectory.appendingPathComponent(postFinalizePendingFileName, isDirectory: false)
+    defer { try? FileManager.default.removeItem(at: tempURL) }
+
+    try Data("pending\n".utf8).write(to: tempURL, options: .completeFileProtectionUntilFirstUserAuthentication)
+    try applyStorageProtection(to: tempURL)
+
+    let fd = open(tempURL.path, O_RDONLY)
+    if fd >= 0 {
+      _ = fsync(fd)
+      close(fd)
+    }
+
+    if rename(tempURL.path, targetURL.path) != 0 {
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+    try applyStorageProtection(to: targetURL)
+    fsyncDirectory(at: dbDirectory)
+  }
+
+  static func removePostFinalizePendingMarker(in dbDirectory: URL) {
+    let markerPath = dbDirectory.appendingPathComponent(postFinalizePendingFileName, isDirectory: false).path
+    let result = unlink(markerPath)
+    if result == 0 || errno == ENOENT {
+      fsyncDirectory(at: dbDirectory)
+    }
+  }
+
   static func applyStorageProtection(to url: URL) throws {
     try FileManager.default.setAttributes(
       [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
@@ -362,6 +438,13 @@ public enum SwiftDataFingerprint {
     var values = URLResourceValues()
     values.isExcludedFromBackup = true
     try mutableURL.setResourceValues(values)
+  }
+
+  private static func fsyncDirectory(at directoryURL: URL) {
+    let dirFd = open(directoryURL.path, O_RDONLY)
+    guard dirFd >= 0 else { return }
+    _ = fsync(dirFd)
+    close(dirFd)
   }
 
   private static func isPathInaccessibleForRead(_ path: String) -> Bool {

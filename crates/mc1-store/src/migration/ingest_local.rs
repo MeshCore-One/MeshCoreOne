@@ -103,7 +103,27 @@ impl LocalMigrationWriter {
             check_finite(row.enqueued_at, "enqueued_at")?;
             check_opt_finite(row.ack_sent_at, "ack_sent_at")?;
             check_opt_finite(row.ack_deadline, "ack_deadline")?;
-            let ack_blob = row.ack_codes.as_deref().map(pack_ack_codes).transpose()?;
+            let ack_blob = match row.ack_codes.as_deref() {
+                Some(codes) => {
+                    let valid: Vec<Vec<u8>> =
+                        codes.iter().filter(|c| c.len() == 4).cloned().collect();
+                    let dropped = codes.len() - valid.len();
+                    if dropped > 0 {
+                        crate::mc1_log!(
+                            tracing::Level::WARN,
+                            "dropped malformed pending send ack_codes during migration",
+                            pub dropped = dropped,
+                            pub kept = valid.len()
+                        );
+                    }
+                    if valid.is_empty() {
+                        None
+                    } else {
+                        Some(pack_ack_codes(&valid)?)
+                    }
+                }
+                None => None,
+            };
             Ok(stmt.execute(crate::store::messages::pending_send_params!(
                 row,
                 row.sequence,

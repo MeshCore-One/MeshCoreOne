@@ -57,6 +57,7 @@ impl FfiLocalMigrationWriter {
         staging_dir: String,
         now_secs: f64,
     ) -> Result<Arc<Self>, FfiError> {
+        crate::logging::init_logging_once();
         let paths = StoragePaths::new(db_dir, staging_dir);
         let writer = LocalMigrationWriter::create(&paths, now_secs)?;
         Ok(Arc::new(Self {
@@ -178,5 +179,69 @@ impl Mc1Runtime {
         message_id: UuidBytes,
     ) -> Result<Option<LegacyMessagePreviewBlobs>, FfiError> {
         self.with_store(|s| Ok(s.fetch_legacy_message_preview_blobs(radio_id, message_id)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_writer_initializes_logging_and_captures_malformed_ack_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_dir = dir.path().join("db");
+        let staging_dir = dir.path().join("staging");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        std::fs::create_dir_all(&staging_dir).unwrap();
+
+        let writer = FfiLocalMigrationWriter::create(
+            db_dir.to_string_lossy().into_owned(),
+            staging_dir.to_string_lossy().into_owned(),
+            1_700_000_000.0,
+        )
+        .unwrap();
+
+        let row = PendingSendMigrationRow {
+            id: [1u8; 16],
+            radio_id: [2u8; 16],
+            message_id: [3u8; 16],
+            kind_raw_value: 0,
+            contact_id: Some([4u8; 16]),
+            channel_index: None,
+            is_resend: false,
+            is_single_attempt: false,
+            message_text: "hello".to_owned(),
+            message_timestamp: 1_700_000_000,
+            local_node_name: None,
+            sequence: 1,
+            enqueued_at: 1_700_000_000.0,
+            attempt_count: Some(1),
+            next_wire_attempt: 0,
+            ack_codes: Some(vec![vec![0xAA, 0xBB]]),
+            ack_sent_at: None,
+            ack_deadline: None,
+        };
+        let rows_json = serde_json::to_string(&[row]).unwrap();
+        let count = writer
+            .ingest_json_batch(
+                FfiMigrationTable::PendingSends,
+                rows_json,
+                FfiCancelToken::new(),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+
+        let lines = crate::diagnostics_log_snapshot();
+        assert!(
+            lines.iter().any(|l| {
+                l.contains("[WARN]")
+                    && l.contains("dropped malformed pending send ack_codes during migration")
+                    && l.contains("dropped=1")
+                    && l.contains("kept=0")
+            }),
+            "expected malformed ack_codes warning in diagnostics ring, got:\n{}",
+            lines.join("\n")
+        );
+        writer.abort();
     }
 }

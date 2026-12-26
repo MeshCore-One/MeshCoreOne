@@ -188,7 +188,7 @@ impl LocalMigrationWriter {
                 let flags = if row.is_favorite {
                     row.flags | meshcore::ContactFlags::FAVORITE.0
                 } else {
-                    row.flags
+                    row.flags & !meshcore::ContactFlags::FAVORITE.0
                 };
                 let unread_count =
                     if row.type_raw_value == meshcore::ContactType::Repeater.as_byte() {

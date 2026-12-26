@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 internal import MC1FFIBindings
@@ -146,6 +147,10 @@ public struct LegacySwiftDataMigrator: Sendable {
   private static let staleClonePrefix = "swiftdata-clone-"
   private static let lastConnectedDeviceIDKey = "com.pocketmesh.lastConnectedDeviceID"
   private static let lastConnectedRadioIDKey = "com.pocketmesh.lastConnectedRadioID"
+  private static let legacyRadioIDDerivationPrefix = "mc1-legacy-radio-id-v1:"
+  private static let coreDataExternalStorageRefLength = 38
+  private static let coreDataExternalStorageMarker: UInt8 = 0x02
+  private static let asciiMaxExclusive: UInt8 = 0x80
   private static let swiftDistantPastMaxEpochSecs = -60_000_000_000.0
   private static let migrationQueue = DispatchQueue(
     label: "com.mc1.legacy-swiftdata-migration",
@@ -343,6 +348,24 @@ public struct LegacySwiftDataMigrator: Sendable {
 
     try checkCancelled(cancel)
     onProgress?(LegacyMigrationProgress(phase: .finalizing, completedRows: completedRows, totalRows: totalRows))
+    try checkCancelled(cancel)
+
+    let pendingMarkerPath = paths.dbDirectory.appendingPathComponent(
+      SwiftDataFingerprint.postFinalizePendingFileName,
+      isDirectory: false
+    ).path
+    let pendingMarkerExistedBeforeFinalize = fileManager.fileExists(atPath: pendingMarkerPath)
+    var postFinalizeCompleted = false
+    do {
+      try SwiftDataFingerprint.writePostFinalizePendingMarker(in: paths.dbDirectory)
+    } catch {
+      throw LegacyMigrationError.writerFailed("Failed to write post-finalize marker: \(error.localizedDescription)")
+    }
+    defer {
+      if (!finalized && !pendingMarkerExistedBeforeFinalize) || postFinalizeCompleted {
+        SwiftDataFingerprint.removePostFinalizePendingMarker(in: paths.dbDirectory)
+      }
+    }
 
     let archivedName: String?
     do {
@@ -362,6 +385,9 @@ public struct LegacySwiftDataMigrator: Sendable {
     applyUserDefaultsBackfill(state: state, defaults: defaults)
 
     protectMigratedDatabaseFiles(in: paths.dbDirectory)
+
+    SwiftDataFingerprint.removePostFinalizePendingMarker(in: paths.dbDirectory)
+    postFinalizeCompleted = true
 
     if let preCloneStat,
        let postStat = SwiftDataFingerprint.captureStatSnapshot(legacyStoreURL: paths.legacyStoreURL),
@@ -531,11 +557,14 @@ public struct LegacySwiftDataMigrator: Sendable {
       ContactAvatarRecord.self,
       table: .contactAvatars,
       context: context,
-      blobBytes: { $0.imageData.count },
-      transform: { record in
-        ContactAvatarRowPayload(
+      blobBytes: { Self.sanitizeExternalStorageBlob($0.imageData)?.count ?? 0 },
+      transform: { record -> ContactAvatarRowPayload? in
+        guard let imageData = Self.sanitizeExternalStorageBlob(record.imageData) else {
+          return nil
+        }
+        return ContactAvatarRowPayload(
           publicKeyHex: record.publicKeyHex,
-          imageData: record.imageData,
+          imageData: imageData,
           updatedAt: sanitizeFinite(record.updatedAt.timeIntervalSince1970)
         )
       }
@@ -589,7 +618,10 @@ public struct LegacySwiftDataMigrator: Sendable {
       Message.self,
       table: .messages,
       context: context,
-      blobBytes: { ($0.linkPreviewImageData?.count ?? 0) + ($0.linkPreviewIconData?.count ?? 0) },
+      blobBytes: {
+        (Self.sanitizeExternalStorageBlob($0.linkPreviewImageData)?.count ?? 0)
+          + (Self.sanitizeExternalStorageBlob($0.linkPreviewIconData)?.count ?? 0)
+      },
       transform: { msg in
         let createdAt = sanitizeFinite(msg.createdAt.timeIntervalSince1970)
         let rawSortDate = sanitizeFinite(msg.sortDate.timeIntervalSince1970)
@@ -625,8 +657,8 @@ public struct LegacySwiftDataMigrator: Sendable {
           deduplicationKey: msg.deduplicationKey,
           linkPreviewURL: msg.linkPreviewURL,
           linkPreviewTitle: msg.linkPreviewTitle,
-          linkPreviewImageData: msg.linkPreviewImageData,
-          linkPreviewIconData: msg.linkPreviewIconData,
+          linkPreviewImageData: Self.sanitizeExternalStorageBlob(msg.linkPreviewImageData),
+          linkPreviewIconData: Self.sanitizeExternalStorageBlob(msg.linkPreviewIconData),
           linkPreviewFetched: msg.linkPreviewFetched,
           containsSelfMention: msg.containsSelfMention,
           mentionSeen: msg.mentionSeen,
@@ -911,13 +943,16 @@ public struct LegacySwiftDataMigrator: Sendable {
       LinkPreviewData.self,
       table: .linkPreviewData,
       context: context,
-      blobBytes: { ($0.imageData?.count ?? 0) + ($0.iconData?.count ?? 0) },
+      blobBytes: {
+        (Self.sanitizeExternalStorageBlob($0.imageData)?.count ?? 0)
+          + (Self.sanitizeExternalStorageBlob($0.iconData)?.count ?? 0)
+      },
       transform: { preview in
         LinkPreviewDataRowPayload(
           url: preview.url,
           title: preview.title,
-          imageData: preview.imageData,
-          iconData: preview.iconData,
+          imageData: Self.sanitizeExternalStorageBlob(preview.imageData),
+          iconData: Self.sanitizeExternalStorageBlob(preview.iconData),
           imageWidth: preview.imageWidth.map(Int64.init),
           imageHeight: preview.imageHeight.map(Int64.init),
           fetchedAt: sanitizeFinite(preview.fetchedAt.timeIntervalSince1970)
@@ -935,7 +970,7 @@ public struct LegacySwiftDataMigrator: Sendable {
       transform: { erase in
         PendingRadioEraseRowPayload(
           radioID: state.resolveRadioID(erase.radioID),
-          deviceID: erase.deviceID,
+          deviceID: state.resolveDeviceID(erase.deviceID),
           pairingID: erase.pairingID,
           radioName: erase.radioName,
           isFactoryReset: erase.isFactoryReset
@@ -1024,7 +1059,7 @@ public struct LegacySwiftDataMigrator: Sendable {
     for device in devices {
       let assignedRadioID: UUID
       if state.needsRadioIDMigration {
-        assignedRadioID = UUID()
+        assignedRadioID = Self.derivePreMigrationRadioID(forDeviceID: device.id)
         state.preMigrationDeviceIDToRadioID[device.id] = assignedRadioID
       } else {
         assignedRadioID = device.radioID
@@ -1102,7 +1137,7 @@ public struct LegacySwiftDataMigrator: Sendable {
 
     for var candidate in candidates {
       let existingIndex = indexByRadioID[candidate.radioID]
-        ?? (!candidate.publicKey.isEmpty ? indexByPublicKey[candidate.publicKey] : nil)
+        ?? indexByPublicKey[candidate.publicKey]
         ?? indexByDeviceID[candidate.id]
 
       if let idx = existingIndex {
@@ -1113,6 +1148,9 @@ public struct LegacySwiftDataMigrator: Sendable {
         state.radioIDRemap[candidate.radioID] = canonicalRadioID
         if state.needsRadioIDMigration {
           state.radioIDRemap[candidate.id] = canonicalRadioID
+        }
+        if candidate.id != survivors[idx].id {
+          state.deviceIDRemap[candidate.id] = survivors[idx].id
         }
         survivors[idx].mergeAuxiliary(from: candidate)
       } else {
@@ -1125,10 +1163,9 @@ public struct LegacySwiftDataMigrator: Sendable {
         }
         let idx = survivors.count
         survivors.append(candidate)
+        state.survivingRadioIDs.insert(candidate.radioID)
         indexByRadioID[candidate.radioID] = idx
-        if !candidate.publicKey.isEmpty {
-          indexByPublicKey[candidate.publicKey] = idx
-        }
+        indexByPublicKey[candidate.publicKey] = idx
         indexByDeviceID[candidate.id] = idx
       }
     }
@@ -1178,7 +1215,7 @@ public struct LegacySwiftDataMigrator: Sendable {
       var customOCVArrayString = survivor.customOCVArrayString
       var isMyNode = survivor.isMyNode
       var myNodeFirmwareVersion = survivor.myNodeFirmwareVersion
-      var avatarImageData = survivor.avatarImageData
+      var avatarImageData = Self.sanitizeExternalStorageBlob(survivor.avatarImageData)
       var textRulesOverride = survivor.textRulesOverrideRawValue
 
       state.registerTextRulesMapping(
@@ -1209,7 +1246,7 @@ public struct LegacySwiftDataMigrator: Sendable {
         customOCVArrayString = customOCVArrayString ?? duplicate.customOCVArrayString
         isMyNode = isMyNode || duplicate.isMyNode
         myNodeFirmwareVersion = myNodeFirmwareVersion ?? duplicate.myNodeFirmwareVersion
-        avatarImageData = avatarImageData ?? duplicate.avatarImageData
+        avatarImageData = avatarImageData ?? Self.sanitizeExternalStorageBlob(duplicate.avatarImageData)
         textRulesOverride = mergeTextRulesOverride(primary: textRulesOverride, secondary: duplicate.textRulesOverrideRawValue)
       }
 
@@ -1540,12 +1577,14 @@ public struct LegacySwiftDataMigrator: Sendable {
     table: FfiMigrationTable,
     context: BatchStreamContext,
     blobBytes: (Model) -> Int,
-    transform: (Model) -> Row,
+    transform: (Model) -> Row?,
     onBatchWritten: (Int) -> Void
   ) throws -> Int {
     var writer = BatchWriter<Row>(migrator: self, table: table, context: context, capacity: Self.maxRowsPerBatch)
     try context.modelContext.enumerate(FetchDescriptor<Model>(), batchSize: Self.maxRowsPerBatch) { model in
-      try writer.append(blobBytes: blobBytes(model), makeRow: { transform(model) }, onBatchWritten: onBatchWritten)
+      try checkCancelled(context.cancel)
+      guard let row = transform(model) else { return }
+      try writer.append(blobBytes: blobBytes(model), makeRow: { row }, onBatchWritten: onBatchWritten)
     }
     try writer.flush(onBatchWritten: onBatchWritten)
     return writer.totalWritten
@@ -1637,21 +1676,18 @@ public struct LegacySwiftDataMigrator: Sendable {
       throw LegacyMigrationError.textRulesMigrationFailed(error.localizedDescription)
     }
 
-    let outputData: Data
-    let ruleCount: Int
-    if let decoded = try? JSONDecoder().decode(LegacyTextRulesPreference.self, from: rawData) {
-      let rewritten = decoded.rewritten(using: state)
-      do {
-        outputData = try JSONEncoder().encode(rewritten)
-      } catch {
-        throw LegacyMigrationError.textRulesMigrationFailed(error.localizedDescription)
-      }
-      ruleCount = rewritten.rules.count
-    } else {
-      Self.logger.warning("Legacy TextRules.json could not be decoded; preserving raw bytes in mc1-rust/TextRules.json")
-      outputData = rawData
-      ruleCount = 0
+    guard let decoded = try? JSONDecoder().decode(LegacyTextRulesPreference.self, from: rawData) else {
+      Self.logger.warning("Legacy TextRules.json could not be decoded; skipping migration of corrupt file")
+      return nil
     }
+    let rewritten = decoded.rewritten(using: state)
+    let outputData: Data
+    do {
+      outputData = try JSONEncoder().encode(rewritten)
+    } catch {
+      throw LegacyMigrationError.textRulesMigrationFailed(error.localizedDescription)
+    }
+    let ruleCount = rewritten.rules.count
 
     let stagedURL = stagingDirectory.appendingPathComponent(
       "text-rules-\(UUID().uuidString).json.tmp",
@@ -1706,7 +1742,13 @@ public struct LegacySwiftDataMigrator: Sendable {
         copyDevicePreferenceKeys(from: oldDeviceID, to: canonicalRadioID, in: defaults)
       }
 
-      if defaults.string(forKey: Self.lastConnectedRadioIDKey) == nil,
+      let currentLastRadioID = defaults.string(forKey: Self.lastConnectedRadioIDKey).flatMap(UUID.init(uuidString:))
+      let needsLastRadioIDBackfill: Bool = if let currentLastRadioID {
+        !state.survivingRadioIDs.contains(currentLastRadioID) && state.radioIDRemap[currentLastRadioID] == nil
+      } else {
+        true
+      }
+      if needsLastRadioIDBackfill,
          let lastDeviceIDString = defaults.string(forKey: Self.lastConnectedDeviceIDKey),
          let lastDeviceID = UUID(uuidString: lastDeviceIDString),
          let mappedRadioID = state.preMigrationDeviceIDToRadioID[lastDeviceID] {
@@ -1715,18 +1757,25 @@ public struct LegacySwiftDataMigrator: Sendable {
       }
     }
 
-    guard !state.radioIDRemap.isEmpty else { return }
+    if !state.radioIDRemap.isEmpty {
+      for oldRadioID in state.collapsedRadioIDOrder {
+        guard let canonicalRadioID = state.radioIDRemap[oldRadioID] else { continue }
+        copyDevicePreferenceKeys(from: oldRadioID, to: canonicalRadioID, in: defaults)
+      }
 
-    for oldRadioID in state.collapsedRadioIDOrder {
-      guard let canonicalRadioID = state.radioIDRemap[oldRadioID] else { continue }
-      copyDevicePreferenceKeys(from: oldRadioID, to: canonicalRadioID, in: defaults)
+      if let lastRadioIDString = defaults.string(forKey: Self.lastConnectedRadioIDKey),
+         let lastRadioID = UUID(uuidString: lastRadioIDString),
+         let canonicalRadioID = state.radioIDRemap[lastRadioID],
+         canonicalRadioID != lastRadioID {
+        defaults.set(canonicalRadioID.uuidString, forKey: Self.lastConnectedRadioIDKey)
+      }
     }
 
-    if let lastRadioIDString = defaults.string(forKey: Self.lastConnectedRadioIDKey),
-       let lastRadioID = UUID(uuidString: lastRadioIDString),
-       let canonicalRadioID = state.radioIDRemap[lastRadioID],
-       canonicalRadioID != lastRadioID {
-      defaults.set(canonicalRadioID.uuidString, forKey: Self.lastConnectedRadioIDKey)
+    if let lastDeviceIDString = defaults.string(forKey: Self.lastConnectedDeviceIDKey),
+       let rawLastDeviceID = UUID(uuidString: lastDeviceIDString),
+       let canonicalDeviceID = state.deviceIDRemap[rawLastDeviceID],
+       canonicalDeviceID != rawLastDeviceID {
+      defaults.set(canonicalDeviceID.uuidString, forKey: Self.lastConnectedDeviceIDKey)
     }
   }
 
@@ -1813,6 +1862,40 @@ public struct LegacySwiftDataMigrator: Sendable {
     return .writerFailed(error.localizedDescription)
   }
 
+  static func derivePreMigrationRadioID(forDeviceID deviceID: UUID) -> UUID {
+    var input = Data(legacyRadioIDDerivationPrefix.utf8)
+    withUnsafeBytes(of: deviceID.uuid) { input.append(contentsOf: $0) }
+    var hashBytes = Array(SHA256.hash(data: input))
+    hashBytes[6] = (hashBytes[6] & 0x0F) | 0x50
+    hashBytes[8] = (hashBytes[8] & 0x3F) | 0x80
+    return UUID(uuid: (
+      hashBytes[0], hashBytes[1], hashBytes[2], hashBytes[3],
+      hashBytes[4], hashBytes[5], hashBytes[6], hashBytes[7],
+      hashBytes[8], hashBytes[9], hashBytes[10], hashBytes[11],
+      hashBytes[12], hashBytes[13], hashBytes[14], hashBytes[15]
+    ))
+  }
+
+  static func sanitizeExternalStorageBlob(_ data: Data?) -> Data? {
+    guard let data else { return nil }
+    return isCoreDataExternalStorageReference(data) ? nil : data
+  }
+
+  private static func isCoreDataExternalStorageReference(_ data: Data) -> Bool {
+    guard data.count == coreDataExternalStorageRefLength else { return false }
+    let start = data.startIndex
+    guard data[start] == coreDataExternalStorageMarker,
+          data[data.index(start, offsetBy: coreDataExternalStorageRefLength - 1)] == 0x00 else {
+      return false
+    }
+    let uuidStart = data.index(start, offsetBy: 1)
+    let uuidEnd = data.index(start, offsetBy: coreDataExternalStorageRefLength - 1)
+    let uuidBytes = data[uuidStart..<uuidEnd]
+    guard uuidBytes.allSatisfy({ $0 < asciiMaxExclusive }) else { return false }
+    let uuidString = String(decoding: uuidBytes, as: UTF8.self)
+    return UUID(uuidString: uuidString) != nil
+  }
+
   private func sanitizeFinite(_ value: Double) -> Double {
     value.isFinite ? value : 0.0
   }
@@ -1864,6 +1947,8 @@ private struct MigrationTransformState {
   var orderedPreMigrationDeviceIDs: [UUID] = []
   var collapsedRadioIDOrder: [UUID] = []
   var radioIDRemap: [UUID: UUID] = [:]
+  var deviceIDRemap: [UUID: UUID] = [:]
+  var survivingRadioIDs: Set<UUID> = []
   var contactIDRemap: [UUID: UUID] = [:]
   var sessionIDRemap: [UUID: UUID] = [:]
   var textRulesIDMap: [LegacyTextRulesKey: UUID] = [:]
@@ -1877,6 +1962,10 @@ private struct MigrationTransformState {
   func resolveRadioID(_ raw: UUID) -> UUID {
     let afterPreMigration = needsRadioIDMigration ? (preMigrationDeviceIDToRadioID[raw] ?? raw) : raw
     return radioIDRemap[afterPreMigration] ?? afterPreMigration
+  }
+
+  func resolveDeviceID(_ raw: UUID) -> UUID {
+    deviceIDRemap[raw] ?? raw
   }
 
   func resolveContactID(_ raw: UUID) -> UUID {

@@ -821,6 +821,801 @@ struct LegacySwiftDataMigratorTests {
     #expect(fileManager.fileExists(atPath: sqliteURL.path))
   }
 
+  // MARK: - Edge-Case & Crash-Recovery Regressions
+
+  @Test
+  func `collapses duplicate empty-publicKey devices onto highest-ranked survivor and remaps children and UserDefaults`() async throws {
+    let workspace = try TestWorkspace()
+    defer { workspace.cleanup() }
+
+    workspace.defaults.set(true, forKey: "hasPopulatedRadioIDs")
+    workspace.defaults.set(true, forKey: "hasSplitChatPins")
+    workspace.defaults.set(true, forKey: "hasResetMessageSortDate")
+
+    let d1DeviceID = UUID()
+    let d1RadioID = UUID()
+    let d2DeviceID = UUID()
+    let d2RadioID = UUID()
+    let contact1ID = UUID()
+    let contact2ID = UUID()
+    let msg1ID = UUID()
+    let msg2ID = UUID()
+
+    workspace.defaults.set(d2DeviceID.uuidString, forKey: PersistenceKeys.lastConnectedDeviceID)
+    workspace.defaults.set(d2RadioID.uuidString, forKey: PersistenceKeys.lastConnectedRadioID)
+
+    do {
+      let config = ModelConfiguration(schema: LegacySchema.schema, url: workspace.paths.legacyStoreURL, allowsSave: true)
+      let container = try ModelContainer(for: LegacySchema.schema, configurations: [config])
+      let context = ModelContext(container)
+
+      context.insert(MC1LegacyMigration.Device(
+        id: d1DeviceID,
+        radioID: d1RadioID,
+        publicKey: Data(),
+        nodeName: "Active Empty-Key Radio",
+        lastConnected: Date(timeIntervalSince1970: 1_750_002_000),
+        isActive: true
+      ))
+      context.insert(MC1LegacyMigration.Device(
+        id: d2DeviceID,
+        radioID: d2RadioID,
+        publicKey: Data(),
+        nodeName: "Older Empty-Key Radio",
+        lastConnected: Date(timeIntervalSince1970: 1_750_001_000),
+        isActive: false
+      ))
+
+      context.insert(MC1LegacyMigration.Contact(
+        id: contact1ID,
+        radioID: d1RadioID,
+        publicKey: Data(repeating: 0x11, count: 32),
+        name: "Alice from D1",
+        typeRawValue: 1
+      ))
+      context.insert(MC1LegacyMigration.Contact(
+        id: contact2ID,
+        radioID: d2RadioID,
+        publicKey: Data(repeating: 0x22, count: 32),
+        name: "Bob from D2",
+        typeRawValue: 1
+      ))
+
+      let msg1 = MC1LegacyMigration.Message(
+        id: msg1ID,
+        radioID: d1RadioID,
+        text: "From D1",
+        timestamp: 1_750_001_500,
+        createdAt: Date(timeIntervalSince1970: 1_750_001_500),
+        directionRawValue: MessageDirection.incoming.rawValue,
+        statusRawValue: MessageStatus.delivered.rawValue
+      )
+      msg1.contactID = contact1ID
+      context.insert(msg1)
+
+      let msg2 = MC1LegacyMigration.Message(
+        id: msg2ID,
+        radioID: d2RadioID,
+        text: "From D2",
+        timestamp: 1_750_001_600,
+        createdAt: Date(timeIntervalSince1970: 1_750_001_600),
+        directionRawValue: MessageDirection.incoming.rawValue,
+        statusRawValue: MessageStatus.delivered.rawValue
+      )
+      msg2.contactID = contact2ID
+      context.insert(msg2)
+
+      try context.save()
+    }
+
+    _ = try await LegacySwiftDataMigrator().migrate(
+      paths: workspace.paths,
+      defaultsSuiteName: workspace.defaultsSuiteName,
+      now: Date(timeIntervalSince1970: 1_750_003_000)
+    )
+
+    let runtime = try Mc1Runtime.open(
+      dbDir: workspace.paths.dbDirectory.path,
+      stagingDir: workspace.paths.stagingDirectory.path,
+      observer: NoopEventObserver(),
+      secretStore: NoopSecretStore(),
+      initialDeviceLocked: false
+    )
+    defer { runtime.shutdown() }
+
+    let devices = try runtime.fetchDevices()
+    #expect(devices.count == 1)
+    let survivor = try #require(devices.first)
+    #expect(survivor.id == d1DeviceID.ffiBytes)
+    #expect(survivor.radioId == d1RadioID.ffiBytes)
+    #expect(survivor.isActive == true)
+
+    let contacts = try runtime.fetchContacts(radioId: d1RadioID.ffiBytes, filter: .all)
+    #expect(Set(contacts.map(\.contact.id)) == Set([contact1ID.ffiBytes, contact2ID.ffiBytes]))
+
+    let fetchedMsg1 = try #require(try runtime.fetchMessageById(id: msg1ID.ffiBytes))
+    let fetchedMsg2 = try #require(try runtime.fetchMessageById(id: msg2ID.ffiBytes))
+    #expect(fetchedMsg1.message.radioId == d1RadioID.ffiBytes)
+    #expect(fetchedMsg2.message.radioId == d1RadioID.ffiBytes)
+
+    #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedDeviceID) == d1DeviceID.uuidString)
+    #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == d1RadioID.uuidString)
+  }
+
+  @Test
+  func `strips 38-byte CoreData missing external-storage sentinels across avatars, messages, and link previews`() async throws {
+    let workspace = try TestWorkspace()
+    defer { workspace.cleanup() }
+
+    workspace.defaults.set(true, forKey: "hasPopulatedRadioIDs")
+    workspace.defaults.set(true, forKey: "hasSplitChatPins")
+    workspace.defaults.set(true, forKey: "hasResetMessageSortDate")
+
+    func makeExternalStorageSentinel() -> Data {
+      var data = Data([0x02])
+      data.append(Data(UUID().uuidString.utf8))
+      data.append(0x00)
+      return data
+    }
+
+    let valid38ByteNonSentinel = Data([0x89, 0x50, 0x4E, 0x47] + Array(repeating: UInt8(0xAA), count: 34))
+    #expect(LegacySwiftDataMigrator.sanitizeExternalStorageBlob(makeExternalStorageSentinel()) == nil)
+    #expect(LegacySwiftDataMigrator.sanitizeExternalStorageBlob(valid38ByteNonSentinel) == valid38ByteNonSentinel)
+
+    let radioID = UUID()
+    let fallbackContactID = UUID()
+    let fallbackContactPK = Data(repeating: 0x31, count: 32)
+    let fallbackInlineAvatar = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xFE, 0xED])
+
+    let sentinelOnlyContactID = UUID()
+    let sentinelOnlyContactPK = Data(repeating: 0x32, count: 32)
+
+    let inlineSentinelContactID = UUID()
+    let inlineSentinelContactPK = Data(repeating: 0x33, count: 32)
+
+    let sentinelMessageID = UUID()
+    let validPreviewMessageID = UUID()
+    let validImageBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x01, 0x02, 0x03, 0x04])
+    let validIconBytes = Data([0x00, 0x00, 0x01, 0x00, 0x05, 0x06])
+    let previewURL = "https://meshcore.example/sentinel-preview"
+
+    do {
+      let config = ModelConfiguration(schema: LegacySchema.schema, url: workspace.paths.legacyStoreURL, allowsSave: true)
+      let container = try ModelContainer(for: LegacySchema.schema, configurations: [config])
+      let context = ModelContext(container)
+
+      context.insert(MC1LegacyMigration.Device(
+        id: UUID(),
+        radioID: radioID,
+        publicKey: Data(repeating: 0x44, count: 32),
+        nodeName: "Sentinel Test Radio",
+        isActive: true
+      ))
+
+      let fallbackHex = fallbackContactPK.map { String(format: "%02x", $0) }.joined()
+      context.insert(MC1LegacyMigration.ContactAvatarRecord(
+        publicKeyHex: fallbackHex,
+        imageData: makeExternalStorageSentinel(),
+        updatedAt: Date(timeIntervalSince1970: 1_750_000_100)
+      ))
+      let fallbackContact = MC1LegacyMigration.Contact(
+        id: fallbackContactID,
+        radioID: radioID,
+        publicKey: fallbackContactPK,
+        name: "Fallback Contact",
+        typeRawValue: 1
+      )
+      fallbackContact.avatarImageData = fallbackInlineAvatar
+      context.insert(fallbackContact)
+
+      let sentinelOnlyHex = sentinelOnlyContactPK.map { String(format: "%02x", $0) }.joined()
+      context.insert(MC1LegacyMigration.ContactAvatarRecord(
+        publicKeyHex: sentinelOnlyHex,
+        imageData: makeExternalStorageSentinel(),
+        updatedAt: Date(timeIntervalSince1970: 1_750_000_100)
+      ))
+      context.insert(MC1LegacyMigration.Contact(
+        id: sentinelOnlyContactID,
+        radioID: radioID,
+        publicKey: sentinelOnlyContactPK,
+        name: "No Inline Contact",
+        typeRawValue: 1
+      ))
+
+      let inlineSentinelContact = MC1LegacyMigration.Contact(
+        id: inlineSentinelContactID,
+        radioID: radioID,
+        publicKey: inlineSentinelContactPK,
+        name: "Inline Sentinel Contact",
+        typeRawValue: 1
+      )
+      inlineSentinelContact.avatarImageData = makeExternalStorageSentinel()
+      context.insert(inlineSentinelContact)
+
+      let sentinelMsg = MC1LegacyMigration.Message(
+        id: sentinelMessageID,
+        radioID: radioID,
+        text: "Preview blobs missing on disk",
+        timestamp: 1_750_000_200,
+        createdAt: Date(timeIntervalSince1970: 1_750_000_200),
+        directionRawValue: MessageDirection.incoming.rawValue,
+        statusRawValue: MessageStatus.delivered.rawValue
+      )
+      sentinelMsg.contactID = fallbackContactID
+      sentinelMsg.linkPreviewURL = previewURL
+      sentinelMsg.linkPreviewTitle = "Sentinel Message"
+      sentinelMsg.linkPreviewImageData = makeExternalStorageSentinel()
+      sentinelMsg.linkPreviewIconData = makeExternalStorageSentinel()
+      sentinelMsg.linkPreviewFetched = true
+      context.insert(sentinelMsg)
+
+      let validMsg = MC1LegacyMigration.Message(
+        id: validPreviewMessageID,
+        radioID: radioID,
+        text: "Preview blobs intact",
+        timestamp: 1_750_000_201,
+        createdAt: Date(timeIntervalSince1970: 1_750_000_201),
+        directionRawValue: MessageDirection.incoming.rawValue,
+        statusRawValue: MessageStatus.delivered.rawValue
+      )
+      validMsg.contactID = fallbackContactID
+      validMsg.linkPreviewURL = "https://meshcore.example/valid"
+      validMsg.linkPreviewImageData = validImageBytes
+      validMsg.linkPreviewIconData = validIconBytes
+      validMsg.linkPreviewFetched = true
+      context.insert(validMsg)
+
+      let linkPreview = MC1LegacyMigration.LinkPreviewData(
+        url: previewURL,
+        fetchedAt: Date(timeIntervalSince1970: 1_750_000_300)
+      )
+      linkPreview.title = "Preserved Title"
+      linkPreview.imageData = makeExternalStorageSentinel()
+      linkPreview.iconData = makeExternalStorageSentinel()
+      linkPreview.imageWidth = 640
+      linkPreview.imageHeight = 480
+      context.insert(linkPreview)
+
+      try context.save()
+    }
+
+    let result = try await LegacySwiftDataMigrator().migrate(
+      paths: workspace.paths,
+      defaultsSuiteName: workspace.defaultsSuiteName,
+      now: Date(timeIntervalSince1970: 1_750_000_400)
+    )
+    #expect(result.migratedTableCounts["contact_avatars"] == 0)
+
+    let runtime = try Mc1Runtime.open(
+      dbDir: workspace.paths.dbDirectory.path,
+      stagingDir: workspace.paths.stagingDirectory.path,
+      observer: NoopEventObserver(),
+      secretStore: NoopSecretStore(),
+      initialDeviceLocked: false
+    )
+    defer { runtime.shutdown() }
+
+    let contacts = try runtime.fetchContacts(radioId: radioID.ffiBytes, filter: .all)
+    let fallbackMeta = try #require(contacts.first(where: { $0.contact.id == fallbackContactID.ffiBytes }))
+    #expect(fallbackMeta.hasAvatar == true)
+    let sentinelOnlyMeta = try #require(contacts.first(where: { $0.contact.id == sentinelOnlyContactID.ffiBytes }))
+    #expect(sentinelOnlyMeta.hasAvatar == false)
+    let inlineSentinelMeta = try #require(contacts.first(where: { $0.contact.id == inlineSentinelContactID.ffiBytes }))
+    #expect(inlineSentinelMeta.hasAvatar == false)
+
+    let avatars = try runtime.fetchContactAvatars(
+      publicKeys: [fallbackContactPK, sentinelOnlyContactPK, inlineSentinelContactPK]
+    )
+    #expect(avatars.count == 1)
+    #expect(avatars.first?.publicKey == fallbackContactPK)
+    #expect(avatars.first?.imageData == fallbackInlineAvatar)
+
+    let fetchedSentinelMsg = try #require(try runtime.fetchMessageById(id: sentinelMessageID.ffiBytes))
+    #expect(fetchedSentinelMsg.hasLegacyPreviewBlobs == false)
+    #expect(try runtime.fetchLegacyMessagePreviewBlobs(
+      radioId: radioID.ffiBytes,
+      messageId: sentinelMessageID.ffiBytes
+    ) == nil)
+
+    let fetchedValidMsg = try #require(try runtime.fetchMessageById(id: validPreviewMessageID.ffiBytes))
+    #expect(fetchedValidMsg.hasLegacyPreviewBlobs == true)
+    let validBlobs = try #require(try runtime.fetchLegacyMessagePreviewBlobs(
+      radioId: radioID.ffiBytes,
+      messageId: validPreviewMessageID.ffiBytes
+    ))
+    #expect(validBlobs.imageData == validImageBytes)
+    #expect(validBlobs.iconData == validIconBytes)
+
+    let fetchedLinkPreview = try #require(try runtime.fetchLinkPreview(url: previewURL))
+    #expect(fetchedLinkPreview.url == previewURL)
+    #expect(fetchedLinkPreview.title == "Preserved Title")
+    #expect(fetchedLinkPreview.imageData == nil)
+    #expect(fetchedLinkPreview.iconData == nil)
+  }
+
+  @Test
+  func `recovers from post-finalize crash via pending marker and skips copying corrupt TextRules json`() async throws {
+    let workspace = try TestWorkspace()
+    defer { workspace.cleanup() }
+    let fileManager = FileManager.default
+    let pendingMarkerURL = workspace.paths.dbDirectory.appendingPathComponent(
+      SwiftDataFingerprint.postFinalizePendingFileName,
+      isDirectory: false
+    )
+
+    let fixture = try seedHistoricalStore(workspace: workspace)
+    let migrator = LegacySwiftDataMigrator()
+    let initial = try await migrator.migrate(
+      paths: workspace.paths,
+      defaultsSuiteName: workspace.defaultsSuiteName,
+      now: Date(timeIntervalSince1970: 1_750_000_000)
+    )
+    #expect(!fileManager.fileExists(atPath: pendingMarkerURL.path))
+
+    try SwiftDataFingerprint.writePostFinalizePendingMarker(in: workspace.paths.dbDirectory)
+    try fileManager.removeItem(at: workspace.paths.rustTextRulesURL)
+    workspace.defaults.removeObject(forKey: PersistenceKeys.lastConnectedRadioID)
+
+    #expect(
+      SwiftDataFingerprint.probeBootstrap(
+        legacyStoreURL: workspace.paths.legacyStoreURL,
+        dbDirectory: workspace.paths.dbDirectory,
+        isProtectedDataAvailable: true
+      ) == .requiresSlowVerification
+    )
+
+    try fileManager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: workspace.paths.legacyStoreURL.path)
+    defer { try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: workspace.paths.legacyStoreURL.path) }
+    #expect(
+      SwiftDataFingerprint.probeBootstrap(
+        legacyStoreURL: workspace.paths.legacyStoreURL,
+        dbDirectory: workspace.paths.dbDirectory,
+        isProtectedDataAvailable: false
+      ) == .protectedDataInaccessible
+    )
+    try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: workspace.paths.legacyStoreURL.path)
+
+    let statusWhilePending = try SwiftDataFingerprint.check(
+      legacyStoreURL: workspace.paths.legacyStoreURL,
+      dbDirectory: workspace.paths.dbDirectory,
+      stagingDirectory: workspace.paths.stagingDirectory
+    )
+    #expect(statusWhilePending == .needsMigration(
+      fingerprint: initial.fingerprint,
+      priorFingerprint: initial.fingerprint
+    ))
+
+    let recovered = try await migrator.migrate(
+      paths: workspace.paths,
+      defaultsSuiteName: workspace.defaultsSuiteName,
+      now: Date(timeIntervalSince1970: 1_750_000_100)
+    )
+    #expect(recovered.archivedPriorDatabaseName != nil)
+    #expect(recovered.migratedTextRulesCount == 1)
+    #expect(fileManager.fileExists(atPath: workspace.paths.rustTextRulesURL.path))
+    #expect(!fileManager.fileExists(atPath: pendingMarkerURL.path))
+
+    let expectedRadioID = LegacySwiftDataMigrator.derivePreMigrationRadioID(forDeviceID: fixture.oldDeviceID)
+    #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == expectedRadioID.uuidString)
+
+    let postRecoveryStatus = try SwiftDataFingerprint.check(
+      legacyStoreURL: workspace.paths.legacyStoreURL,
+      dbDirectory: workspace.paths.dbDirectory,
+      stagingDirectory: workspace.paths.stagingDirectory
+    )
+    #expect(postRecoveryStatus == .upToDate(fingerprint: initial.fingerprint, usedFastPath: true))
+    #expect(
+      SwiftDataFingerprint.probeBootstrap(
+        legacyStoreURL: workspace.paths.legacyStoreURL,
+        dbDirectory: workspace.paths.dbDirectory,
+        isProtectedDataAvailable: true
+      ) == .upToDateFastPath(fingerprint: initial.fingerprint)
+    )
+
+    let corruptWorkspace = try TestWorkspace()
+    defer { corruptWorkspace.cleanup() }
+    _ = try seedHistoricalStore(workspace: corruptWorkspace)
+    try Data("{corrupt".utf8).write(to: corruptWorkspace.paths.legacyTextRulesURL, options: .atomic)
+
+    let corruptResult = try await migrator.migrate(
+      paths: corruptWorkspace.paths,
+      defaultsSuiteName: corruptWorkspace.defaultsSuiteName,
+      now: Date(timeIntervalSince1970: 1_750_000_200)
+    )
+    #expect(corruptResult.migratedTextRulesCount == 0)
+    #expect(!fileManager.fileExists(atPath: corruptWorkspace.paths.rustTextRulesURL.path))
+    let corruptSqliteURL = corruptWorkspace.paths.dbDirectory.appendingPathComponent(SwiftDataFingerprint.sqliteFileName)
+    #expect(fileManager.fileExists(atPath: corruptSqliteURL.path))
+  }
+
+  @Test
+  func `clears stale favorite bit in contact flags when isFavorite is false while preserving other flags`() async throws {
+    let workspace = try TestWorkspace()
+    defer { workspace.cleanup() }
+
+    workspace.defaults.set(true, forKey: "hasPopulatedRadioIDs")
+    workspace.defaults.set(true, forKey: "hasSplitChatPins")
+    workspace.defaults.set(true, forKey: "hasResetMessageSortDate")
+
+    let radioID = UUID()
+    let unfavoritedContactID = UUID()
+    let favoritedContactID = UUID()
+
+    do {
+      let config = ModelConfiguration(schema: LegacySchema.schema, url: workspace.paths.legacyStoreURL, allowsSave: true)
+      let container = try ModelContainer(for: LegacySchema.schema, configurations: [config])
+      let context = ModelContext(container)
+
+      context.insert(MC1LegacyMigration.Device(
+        id: UUID(),
+        radioID: radioID,
+        publicKey: Data(repeating: 0x61, count: 32),
+        nodeName: "Flags Radio",
+        isActive: true
+      ))
+
+      context.insert(MC1LegacyMigration.Contact(
+        id: unfavoritedContactID,
+        radioID: radioID,
+        publicKey: Data(repeating: 0x62, count: 32),
+        name: "Unfavorited With Stale Flag",
+        typeRawValue: 1,
+        flags: 0x11,
+        isFavorite: false
+      ))
+
+      context.insert(MC1LegacyMigration.Contact(
+        id: favoritedContactID,
+        radioID: radioID,
+        publicKey: Data(repeating: 0x63, count: 32),
+        name: "Favorited Witness",
+        typeRawValue: 1,
+        flags: 0x10,
+        isFavorite: true
+      ))
+
+      try context.save()
+    }
+
+    _ = try await LegacySwiftDataMigrator().migrate(
+      paths: workspace.paths,
+      defaultsSuiteName: workspace.defaultsSuiteName,
+      now: Date(timeIntervalSince1970: 1_750_000_500)
+    )
+
+    let runtime = try Mc1Runtime.open(
+      dbDir: workspace.paths.dbDirectory.path,
+      stagingDir: workspace.paths.stagingDirectory.path,
+      observer: NoopEventObserver(),
+      secretStore: NoopSecretStore(),
+      initialDeviceLocked: false
+    )
+    defer { runtime.shutdown() }
+
+    let contacts = try runtime.fetchContacts(radioId: radioID.ffiBytes, filter: .all)
+    let unfavorited = try #require(contacts.first(where: { $0.contact.id == unfavoritedContactID.ffiBytes }))
+    #expect(unfavorited.contact.isFavorite == false)
+    #expect((unfavorited.contact.flags & 0x01) == 0)
+    #expect(unfavorited.contact.flags == 0x10)
+
+    let favorited = try #require(contacts.first(where: { $0.contact.id == favoritedContactID.ffiBytes }))
+    #expect(favorited.contact.isFavorite == true)
+    #expect((favorited.contact.flags & 0x01) == 0x01)
+    #expect(favorited.contact.flags == 0x11)
+  }
+
+  @Test
+  func `drops malformed pending send ackCodes during migration while retaining valid 4-byte codes`() async throws {
+    let workspace = try TestWorkspace()
+    defer { workspace.cleanup() }
+
+    workspace.defaults.set(true, forKey: "hasPopulatedRadioIDs")
+    workspace.defaults.set(true, forKey: "hasSplitChatPins")
+    workspace.defaults.set(true, forKey: "hasResetMessageSortDate")
+
+    let radioID = UUID()
+    let contactID = UUID()
+    let msg1ID = UUID()
+    let msg2ID = UUID()
+    let mixedPendingID = UUID()
+    let allMalformedPendingID = UUID()
+
+    do {
+      let config = ModelConfiguration(schema: LegacySchema.schema, url: workspace.paths.legacyStoreURL, allowsSave: true)
+      let container = try ModelContainer(for: LegacySchema.schema, configurations: [config])
+      let context = ModelContext(container)
+
+      context.insert(MC1LegacyMigration.Device(
+        id: UUID(),
+        radioID: radioID,
+        publicKey: Data(repeating: 0x71, count: 32),
+        nodeName: "PendingSend Radio",
+        isActive: true
+      ))
+      context.insert(MC1LegacyMigration.Contact(
+        id: contactID,
+        radioID: radioID,
+        publicKey: Data(repeating: 0x72, count: 32),
+        name: "Peer",
+        typeRawValue: 1
+      ))
+
+      let msg1 = MC1LegacyMigration.Message(
+        id: msg1ID,
+        radioID: radioID,
+        text: "Mixed ack codes",
+        timestamp: 1_750_000_600,
+        createdAt: Date(timeIntervalSince1970: 1_750_000_600),
+        directionRawValue: MessageDirection.outgoing.rawValue,
+        statusRawValue: MessageStatus.sending.rawValue
+      )
+      msg1.contactID = contactID
+      context.insert(msg1)
+
+      let msg2 = MC1LegacyMigration.Message(
+        id: msg2ID,
+        radioID: radioID,
+        text: "Only malformed ack codes",
+        timestamp: 1_750_000_601,
+        createdAt: Date(timeIntervalSince1970: 1_750_000_601),
+        directionRawValue: MessageDirection.outgoing.rawValue,
+        statusRawValue: MessageStatus.sending.rawValue
+      )
+      msg2.contactID = contactID
+      context.insert(msg2)
+
+      let mixedSend = MC1LegacyMigration.PendingSend(
+        id: mixedPendingID,
+        radioID: radioID,
+        messageID: msg1ID,
+        kindRawValue: 0,
+        isResend: false,
+        messageText: "Mixed ack codes",
+        messageTimestamp: 1_750_000_600,
+        sequence: 1,
+        enqueuedAt: Date(timeIntervalSince1970: 1_750_000_600)
+      )
+      mixedSend.contactID = contactID
+      mixedSend.attemptCount = 1
+      mixedSend.nextWireAttempt = 1
+      mixedSend.ackCodes = [
+        Data([0xAA, 0xBB]),
+        Data([0x11, 0x22, 0x33, 0x44]),
+        Data([0xDE, 0xAD, 0xBE, 0xEF, 0x99]),
+        Data([0x55, 0x66, 0x77, 0x88])
+      ]
+      context.insert(mixedSend)
+
+      let malformedOnlySend = MC1LegacyMigration.PendingSend(
+        id: allMalformedPendingID,
+        radioID: radioID,
+        messageID: msg2ID,
+        kindRawValue: 0,
+        isResend: false,
+        messageText: "Only malformed ack codes",
+        messageTimestamp: 1_750_000_601,
+        sequence: 2,
+        enqueuedAt: Date(timeIntervalSince1970: 1_750_000_601)
+      )
+      malformedOnlySend.contactID = contactID
+      malformedOnlySend.attemptCount = 1
+      malformedOnlySend.nextWireAttempt = 0
+      malformedOnlySend.ackCodes = [Data([0x01, 0x02]), Data([0x03, 0x04, 0x05])]
+      context.insert(malformedOnlySend)
+
+      try context.save()
+    }
+
+    _ = try await LegacySwiftDataMigrator().migrate(
+      paths: workspace.paths,
+      defaultsSuiteName: workspace.defaultsSuiteName,
+      now: Date(timeIntervalSince1970: 1_750_000_700)
+    )
+
+    let sqliteURL = workspace.paths.dbDirectory.appendingPathComponent(SwiftDataFingerprint.sqliteFileName)
+    var db: OpaquePointer?
+    guard sqlite3_open_v2(sqliteURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+          let handle = db else {
+      if let handle = db { sqlite3_close_v2(handle) }
+      Issue.record("Failed to open migrated SQLite database")
+      return
+    }
+    defer { sqlite3_close_v2(handle) }
+
+    var stmt: OpaquePointer?
+    guard sqlite3_prepare_v2(handle, "SELECT id, ack_codes FROM pending_sends;", -1, &stmt, nil) == SQLITE_OK,
+          let statement = stmt else {
+      Issue.record("Failed to prepare pending_sends query")
+      return
+    }
+    defer { sqlite3_finalize(statement) }
+
+    var ackCodesByID: [Data: Data?] = [:]
+    while sqlite3_step(statement) == SQLITE_ROW {
+      let id = Data(bytes: sqlite3_column_blob(statement, 0), count: Int(sqlite3_column_bytes(statement, 0)))
+      let ackBlob: Data? = sqlite3_column_type(statement, 1) == SQLITE_NULL
+        ? nil
+        : Data(bytes: sqlite3_column_blob(statement, 1), count: Int(sqlite3_column_bytes(statement, 1)))
+      ackCodesByID[id] = ackBlob
+    }
+
+    #expect(ackCodesByID.count == 2)
+    #expect(ackCodesByID[mixedPendingID.ffiBytes] == Data([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]))
+    #expect(ackCodesByID[allMalformedPendingID.ffiBytes] == Data?.none)
+  }
+
+  @Test
+  func `remaps lastConnectedDeviceID, derives deterministic pre-migration radioID with orphan healing, and guards True BFU fresh upgrade`() async throws {
+    let migrator = LegacySwiftDataMigrator()
+
+    do {
+      let workspace = try TestWorkspace()
+      defer { workspace.cleanup() }
+      workspace.defaults.set(true, forKey: "hasPopulatedRadioIDs")
+      workspace.defaults.set(true, forKey: "hasSplitChatPins")
+      workspace.defaults.set(true, forKey: "hasResetMessageSortDate")
+
+      let sharedRadioID = UUID()
+      let sharedPK = Data(repeating: 0x81, count: 32)
+      let survivorDeviceID = UUID()
+      let duplicateDeviceID = UUID()
+      workspace.defaults.set(duplicateDeviceID.uuidString, forKey: PersistenceKeys.lastConnectedDeviceID)
+      workspace.defaults.set(sharedRadioID.uuidString, forKey: PersistenceKeys.lastConnectedRadioID)
+
+      do {
+        let config = ModelConfiguration(schema: LegacySchema.schema, url: workspace.paths.legacyStoreURL, allowsSave: true)
+        let container = try ModelContainer(for: LegacySchema.schema, configurations: [config])
+        let context = ModelContext(container)
+        context.insert(MC1LegacyMigration.Device(
+          id: survivorDeviceID,
+          radioID: sharedRadioID,
+          publicKey: sharedPK,
+          nodeName: "Survivor",
+          lastConnected: Date(timeIntervalSince1970: 1_750_002_000),
+          isActive: true
+        ))
+        context.insert(MC1LegacyMigration.Device(
+          id: duplicateDeviceID,
+          radioID: sharedRadioID,
+          publicKey: sharedPK,
+          nodeName: "Duplicate Same RadioID",
+          lastConnected: Date(timeIntervalSince1970: 1_750_001_000),
+          isActive: false
+        ))
+        context.insert(MC1LegacyMigration.PendingRadioErase(
+          radioID: sharedRadioID,
+          deviceID: duplicateDeviceID,
+          pairingID: UUID(),
+          radioName: "Duplicate Same RadioID",
+          isFactoryReset: false
+        ))
+        try context.save()
+      }
+
+      _ = try await migrator.migrate(
+        paths: workspace.paths,
+        defaultsSuiteName: workspace.defaultsSuiteName
+      )
+      #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedDeviceID) == survivorDeviceID.uuidString)
+      #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == sharedRadioID.uuidString)
+
+      let runtime = try Mc1Runtime.open(
+        dbDir: workspace.paths.dbDirectory.path,
+        stagingDir: workspace.paths.stagingDirectory.path,
+        observer: NoopEventObserver(),
+        secretStore: NoopSecretStore(),
+        initialDeviceLocked: false
+      )
+      defer { runtime.shutdown() }
+      let erases = try runtime.fetchPendingRadioErases()
+      #expect(erases.count == 1)
+      #expect(erases.first?.radioId == sharedRadioID.ffiBytes)
+      #expect(erases.first?.deviceId == survivorDeviceID.ffiBytes)
+    }
+
+    do {
+      let workspace = try TestWorkspace()
+      defer { workspace.cleanup() }
+      workspace.defaults.set(false, forKey: "hasPopulatedRadioIDs")
+      workspace.defaults.set(true, forKey: "hasSplitChatPins")
+      workspace.defaults.set(true, forKey: "hasResetMessageSortDate")
+
+      let legacyDeviceID = UUID()
+      let orphanRadioID = UUID()
+      let expectedDerivedRadioID = LegacySwiftDataMigrator.derivePreMigrationRadioID(forDeviceID: legacyDeviceID)
+      workspace.defaults.set(legacyDeviceID.uuidString, forKey: PersistenceKeys.lastConnectedDeviceID)
+      workspace.defaults.set(orphanRadioID.uuidString, forKey: PersistenceKeys.lastConnectedRadioID)
+
+      do {
+        let config = ModelConfiguration(schema: LegacySchema.schema, url: workspace.paths.legacyStoreURL, allowsSave: true)
+        let container = try ModelContainer(for: LegacySchema.schema, configurations: [config])
+        let context = ModelContext(container)
+        context.insert(MC1LegacyMigration.Device(
+          id: legacyDeviceID,
+          radioID: legacyDeviceID,
+          publicKey: Data(repeating: 0x82, count: 32),
+          nodeName: "Pre-RadioID Device",
+          isActive: true
+        ))
+        try context.save()
+      }
+
+      _ = try await migrator.migrate(
+        paths: workspace.paths,
+        defaultsSuiteName: workspace.defaultsSuiteName,
+        now: Date(timeIntervalSince1970: 1_750_003_000)
+      )
+      #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == expectedDerivedRadioID.uuidString)
+
+      let firstRuntime = try Mc1Runtime.open(
+        dbDir: workspace.paths.dbDirectory.path,
+        stagingDir: workspace.paths.stagingDirectory.path,
+        observer: NoopEventObserver(),
+        secretStore: NoopSecretStore(),
+        initialDeviceLocked: false
+      )
+      let firstRadioID = try #require(try firstRuntime.fetchDevices().first?.radioId)
+      firstRuntime.shutdown()
+      #expect(firstRadioID == expectedDerivedRadioID.ffiBytes)
+
+      workspace.defaults.set("not-a-valid-uuid", forKey: PersistenceKeys.lastConnectedRadioID)
+      _ = try await migrator.migrate(
+        paths: workspace.paths,
+        defaultsSuiteName: workspace.defaultsSuiteName,
+        now: Date(timeIntervalSince1970: 1_750_003_100)
+      )
+      #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == expectedDerivedRadioID.uuidString)
+
+      let secondRuntime = try Mc1Runtime.open(
+        dbDir: workspace.paths.dbDirectory.path,
+        stagingDir: workspace.paths.stagingDirectory.path,
+        observer: NoopEventObserver(),
+        secretStore: NoopSecretStore(),
+        initialDeviceLocked: false
+      )
+      let secondRadioID = try #require(try secondRuntime.fetchDevices().first?.radioId)
+      secondRuntime.shutdown()
+      #expect(secondRadioID == firstRadioID)
+    }
+
+    do {
+      let workspace = try TestWorkspace()
+      defer { workspace.cleanup() }
+      let fileManager = FileManager.default
+      let sqliteURL = workspace.paths.dbDirectory.appendingPathComponent(SwiftDataFingerprint.sqliteFileName)
+
+      _ = try seedHistoricalStore(workspace: workspace)
+      #expect(
+        SwiftDataFingerprint.probeBootstrap(
+          legacyStoreURL: workspace.paths.legacyStoreURL,
+          dbDirectory: workspace.paths.dbDirectory,
+          isProtectedDataAvailable: true
+        ) == .needsMigrationNoRustStore
+      )
+
+      try fileManager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: workspace.paths.legacyStoreURL.path)
+      defer { try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: workspace.paths.legacyStoreURL.path) }
+
+      #expect(
+        SwiftDataFingerprint.probeBootstrap(
+          legacyStoreURL: workspace.paths.legacyStoreURL,
+          dbDirectory: workspace.paths.dbDirectory,
+          isProtectedDataAvailable: false
+        ) == .protectedDataInaccessible
+      )
+
+      try fileManager.createDirectory(at: workspace.paths.dbDirectory, withIntermediateDirectories: true)
+      try Data().write(to: sqliteURL)
+      #expect(
+        SwiftDataFingerprint.probeBootstrap(
+          legacyStoreURL: workspace.paths.legacyStoreURL,
+          dbDirectory: workspace.paths.dbDirectory,
+          isProtectedDataAvailable: false
+        ) == .protectedDataInaccessible
+      )
+    }
+  }
+
   // MARK: - Fixture Seeding & Assertions
 
   private func seedHistoricalStore(workspace: TestWorkspace) throws -> HistoricalFixtureIDs {
