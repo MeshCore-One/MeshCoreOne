@@ -601,13 +601,12 @@ struct ChatConversationView: View {
     switch conversationType {
     case let .dm(contact):
       if service?.activeContactID == contact.id {
-        service?.activeContactID = nil
+        service?.setActiveConversation()
       }
     case let .channel(channel):
       if service?.activeChannelIndex == channel.index,
          service?.activeChannelRadioID == channel.radioID {
-        service?.activeChannelIndex = nil
-        service?.activeChannelRadioID = nil
+        service?.setActiveConversation()
       }
     }
 

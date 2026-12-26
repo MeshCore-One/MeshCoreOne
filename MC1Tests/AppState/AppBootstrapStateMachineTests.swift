@@ -163,7 +163,7 @@ struct AppBootstrapStateMachineTests {
     #expect(!machine.pendingBluetoothRestoration)
     #expect(machine.requestBluetoothRestoration().isEmpty)
     #expect(machine.protectedDataDidBecomeAvailable().isEmpty)
-    #expect(machine.sceneBecameActive().isEmpty)
+    #expect(machine.sceneBecameActive(isProtectedDataAvailable: true).isEmpty)
   }
 
   @Test
@@ -172,7 +172,7 @@ struct AppBootstrapStateMachineTests {
     var machine = AppBootstrapStateMachine()
 
     _ = machine.applyInitialProbe(.needsMigrationNoRustStore, paths: paths, isProtectedDataAvailable: true)
-    _ = machine.sceneBecameActive()
+    _ = machine.sceneBecameActive(isProtectedDataAvailable: true)
     #expect(machine.hasEnteredActiveScene)
     #expect(machine.isSceneActive)
 
@@ -190,7 +190,7 @@ struct AppBootstrapStateMachineTests {
     #expect(machine.state == .migrationFailed(paths: paths, message: LegacyMigrationError.cancelled.userFacingMessage))
     #expect(machine.migrationAttempt == 0)
 
-    _ = machine.sceneBecameActive()
+    _ = machine.sceneBecameActive(isProtectedDataAvailable: true)
     #expect(!machine.resumeOnNextActive)
     #expect(machine.state == .needsMigration(paths))
     #expect(machine.migrationAttempt == 1)
@@ -201,12 +201,62 @@ struct AppBootstrapStateMachineTests {
       message: LegacyMigrationError.cancelled.userFacingMessage
     )
     #expect(!machine.resumeOnNextActive)
-    _ = machine.sceneBecameActive()
+    _ = machine.sceneBecameActive(isProtectedDataAvailable: true)
     #expect(machine.state == .migrationFailed(paths: paths, message: LegacyMigrationError.cancelled.userFacingMessage))
 
     _ = machine.retryMigration(isSceneActive: true)
     #expect(machine.state == .needsMigration(paths))
     #expect(machine.migrationAttempt == 2)
+  }
+
+  @Test
+  func `sceneBecameActive with protected data advances awaitingProtectedData once without duplicate deferred unlock`() {
+    let paths = Self.makePaths()
+    var machine = AppBootstrapStateMachine()
+
+    #expect(machine.sceneBecameActive(isProtectedDataAvailable: true).isEmpty)
+    #expect(!machine.isDeferredUnlockBootstrapInFlight)
+
+    let initialActions = machine.applyInitialProbe(
+      .protectedDataInaccessible,
+      paths: paths,
+      isProtectedDataAvailable: false
+    )
+    #expect(machine.state == .awaitingProtectedData)
+    #expect(initialActions == [.installProtectedDataObserver])
+    #expect(machine.applyInitialProbe(.noLegacyStore, paths: paths, isProtectedDataAvailable: true).isEmpty)
+
+    let activeActions = machine.sceneBecameActive(isProtectedDataAvailable: true)
+    #expect(activeActions == [.removeProtectedDataObserver, .runDeferredUnlockBootstrap])
+    #expect(machine.isDeferredUnlockBootstrapInFlight)
+    #expect(machine.sceneBecameActive(isProtectedDataAvailable: true).isEmpty)
+    #expect(machine.protectedDataDidBecomeAvailable().isEmpty)
+
+    let probeActions = machine.applyDeferredUnlockProbe(.noLegacyStore, paths: paths, isProtectedDataAvailable: true)
+    #expect(probeActions == [.openRuntimeOffMain(isProtectedDataAvailable: true)])
+    _ = machine.runtimeOpened()
+    #expect(machine.state == .ready)
+    #expect(!machine.isDeferredUnlockBootstrapInFlight)
+  }
+
+  @Test
+  func `sceneBecameActive without protected data stays in awaitingProtectedData and preserves pending BLE restoration`() {
+    let paths = Self.makePaths()
+    var machine = AppBootstrapStateMachine()
+
+    _ = machine.applyInitialProbe(
+      .protectedDataInaccessible,
+      paths: paths,
+      isProtectedDataAvailable: false
+    )
+    #expect(machine.requestBluetoothRestoration().isEmpty)
+    #expect(machine.pendingBluetoothRestoration)
+
+    let actions = machine.sceneBecameActive(isProtectedDataAvailable: false)
+    #expect(actions.isEmpty)
+    #expect(machine.state == .awaitingProtectedData)
+    #expect(!machine.isDeferredUnlockBootstrapInFlight)
+    #expect(machine.pendingBluetoothRestoration)
   }
 
   @Test

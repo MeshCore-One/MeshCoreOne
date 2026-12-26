@@ -37,6 +37,7 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
   private(set) var migrationAttempt: UInt64 = 0
   private(set) var isDeferredUnlockBootstrapInFlight = false
   private(set) var hasAttemptedUnlockedProbe = false
+  private(set) var hasStartedInitialBootstrap = false
 
   mutating func configureForUnitTestHost() -> [AppBootstrapAction] {
     state = .unitTestHost
@@ -44,6 +45,7 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
     resumeOnNextActive = false
     isDeferredUnlockBootstrapInFlight = false
     hasAttemptedUnlockedProbe = false
+    hasStartedInitialBootstrap = true
     return [.removeProtectedDataObserver]
   }
 
@@ -52,7 +54,9 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
     paths: LegacyMigrationPaths?,
     isProtectedDataAvailable: Bool
   ) -> [AppBootstrapAction] {
-    applyProbe(
+    guard state != .unitTestHost, !hasStartedInitialBootstrap else { return [] }
+    hasStartedInitialBootstrap = true
+    return applyProbe(
       probe,
       paths: paths,
       isProtectedDataAvailable: isProtectedDataAvailable,
@@ -170,7 +174,9 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
   }
 
   mutating func protectedDataDidBecomeAvailable() -> [AppBootstrapAction] {
-    guard state == .awaitingProtectedData, !isDeferredUnlockBootstrapInFlight else { return [] }
+    guard hasStartedInitialBootstrap,
+          state == .awaitingProtectedData,
+          !isDeferredUnlockBootstrapInFlight else { return [] }
     isDeferredUnlockBootstrapInFlight = true
     return [.removeProtectedDataObserver, .runDeferredUnlockBootstrap]
   }
@@ -218,7 +224,7 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
     return []
   }
 
-  mutating func sceneBecameActive() -> [AppBootstrapAction] {
+  mutating func sceneBecameActive(isProtectedDataAvailable: Bool) -> [AppBootstrapAction] {
     guard state != .unitTestHost else { return [] }
     isSceneActive = true
     hasEnteredActiveScene = true
@@ -226,6 +232,14 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
       resumeOnNextActive = false
       migrationAttempt &+= 1
       state = .needsMigration(paths)
+      return []
+    }
+    if hasStartedInitialBootstrap,
+       state == .awaitingProtectedData,
+       isProtectedDataAvailable,
+       !isDeferredUnlockBootstrapInFlight {
+      isDeferredUnlockBootstrapInFlight = true
+      return [.removeProtectedDataObserver, .runDeferredUnlockBootstrap]
     }
     return []
   }

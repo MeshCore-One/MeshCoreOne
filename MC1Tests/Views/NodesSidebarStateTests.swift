@@ -111,6 +111,38 @@ struct NodesSidebarStateTests {
   }
 
   @Test
+  func `reloadIfNeeded with nil currentRadioID clears contacts and marks loaded`() async throws {
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let suiteName = "NodesSidebarStateTests.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
+    #expect(appState.currentRadioID == nil)
+
+    let model = ContactsViewModel()
+    let staleContact = makeContact(isFavorite: true)
+    model.contacts = [staleContact]
+    model.inboundHopByKey = [staleContact.publicKey: 2]
+    model.pendingRemovalIDs = [staleContact.id]
+    model.deletingIDs = [staleContact.id]
+    model.isLoading = true
+    #expect(!model.hasLoadedOnce)
+
+    let state = ContactsSidebarState(viewModel: model)
+    defer { state.end() }
+    state.configure(appState: appState)
+    state.reloadIfNeeded(appState: appState)
+    await state.waitForLoadForTesting()
+
+    #expect(model.contacts.isEmpty)
+    #expect(model.inboundHopByKey.isEmpty)
+    #expect(model.pendingRemovalIDs.isEmpty)
+    #expect(model.deletingIDs.isEmpty)
+    #expect(!model.isLoading)
+    #expect(model.hasLoadedOnce)
+  }
+
+  @Test
   func `sidebar loads once per data identity and ignores reload requests after ending`() async throws {
     let fixture = try makeFixture()
     defer { fixture.cleanUp() }

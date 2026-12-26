@@ -73,6 +73,7 @@ public final class ServiceContainer {
   private var eventMonitoringStartTask: Task<Void, Never>?
   private var eventMonitoringStopTask: Task<Void, Never>?
   private var tearDownTask: Task<Void, Never>?
+  private var activeConversationSyncTask: Task<Void, Never>?
   private var activeDiscoverTasks: [UUID: Task<Void, Never>] = [:]
   private var isTornDown = false
 
@@ -263,6 +264,21 @@ public final class ServiceContainer {
       roomServerService: resolvedRoomServerService,
       syncCoordinator: resolvedSyncCoordinator
     )
+
+    resolvedNotificationService.onActiveConversationChanged = { [weak self] contactID, channelIndex, channelRadioID in
+      guard let self, operationGate.isActive(for: self.radioID) else { return }
+      let scopedChannelIndex = channelRadioID == self.radioID ? channelIndex : nil
+      let previous = activeConversationSyncTask
+      previous?.cancel()
+      activeConversationSyncTask = Task { [facades = self.facades] in
+        await previous?.value
+        guard !Task.isCancelled else { return }
+        try? await facades.messageFacade.setActiveConversation(
+          contactID: contactID,
+          channelIndex: scopedChannelIndex
+        )
+      }
+    }
   }
 
   // MARK: - Event Monitoring
@@ -368,6 +384,9 @@ public final class ServiceContainer {
     await advertisementService.stopEventMonitoring()
     await syncCoordinator.retire()
 
+    notificationService.onActiveConversationChanged = nil
+    activeConversationSyncTask?.cancel()
+    activeConversationSyncTask = nil
     notificationService.isSuppressingNotifications = false
     notificationService.cancelPendingBadgeUpdate()
     notificationService.getBadgeCount = nil

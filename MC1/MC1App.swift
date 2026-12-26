@@ -16,28 +16,44 @@ private struct MigrationRunKey: Equatable {
 
 @MainActor
 private final class MC1LaunchDelegate: NSObject, UIApplicationDelegate {
+  private struct PendingLaunch {
+    let isProtectedDataAvailable: Bool
+    let requestsBluetoothRestoration: Bool
+  }
+
   private weak static var controller: AppBootstrapController?
-  private static var pendingRestorationBeforeAttach = false
+  private static var pendingLaunchBeforeAttach: PendingLaunch?
 
   static func attach(_ controller: AppBootstrapController) {
     self.controller = controller
-    guard pendingRestorationBeforeAttach else { return }
-    pendingRestorationBeforeAttach = false
-    controller.requestBluetoothRestoration()
+    guard let pending = pendingLaunchBeforeAttach else { return }
+    pendingLaunchBeforeAttach = nil
+    controller.startInitialBootstrap(isProtectedDataAvailable: pending.isProtectedDataAvailable)
+    if pending.requestsBluetoothRestoration {
+      controller.requestBluetoothRestoration()
+    }
   }
 
   func application(
-    _: UIApplication,
+    _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
-    guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
-          (launchOptions?[.bluetoothCentrals] as? [String])?.contains(ConnectionManager.bleCentralRestorationIdentifier) == true else {
+    guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else {
       return true
     }
+    let isProtected = application.isProtectedDataAvailable
+    let requestsBLE = (launchOptions?[.bluetoothCentrals] as? [String])?
+      .contains(ConnectionManager.bleCentralRestorationIdentifier) == true
     if let controller = Self.controller {
-      controller.requestBluetoothRestoration()
+      controller.startInitialBootstrap(isProtectedDataAvailable: isProtected)
+      if requestsBLE {
+        controller.requestBluetoothRestoration()
+      }
     } else {
-      Self.pendingRestorationBeforeAttach = true
+      Self.pendingLaunchBeforeAttach = PendingLaunch(
+        isProtectedDataAvailable: isProtected,
+        requestsBluetoothRestoration: requestsBLE
+      )
     }
     return true
   }
@@ -47,7 +63,7 @@ private final class MC1LaunchDelegate: NSObject, UIApplicationDelegate {
 @MainActor
 private final class AppBootstrapController {
   private enum PostMigrationOpenResult: Sendable {
-    case ready(RustRuntimeHost)
+    case ready(RustRuntimeHost, openedWithProtectedData: Bool)
     case deferredUntilUnlock
   }
 
@@ -74,13 +90,13 @@ private final class AppBootstrapController {
     self.notificationRouter = notificationRouter
   }
 
-  func startInitialBootstrap(isUnitTestHost: Bool) {
-    if isUnitTestHost {
-      execute(machine.configureForUnitTestHost())
-      return
-    }
+  func configureForUnitTestHost() {
+    execute(machine.configureForUnitTestHost())
+  }
 
-    let isProtected = UIApplication.shared.isProtectedDataAvailable
+  func startInitialBootstrap(isProtectedDataAvailable: Bool) {
+    guard machine.state != .unitTestHost, !machine.hasStartedInitialBootstrap else { return }
+
     let paths: LegacyMigrationPaths?
     do {
       paths = try LegacyMigrationPaths.defaultApplicationSupport()
@@ -93,13 +109,19 @@ private final class AppBootstrapController {
       SwiftDataFingerprint.probeBootstrap(
         legacyStoreURL: paths.legacyStoreURL,
         dbDirectory: paths.dbDirectory,
-        isProtectedDataAvailable: isProtected
+        isProtectedDataAvailable: isProtectedDataAvailable
       )
     } else {
-      isProtected ? .noLegacyStore : .protectedDataInaccessible
+      isProtectedDataAvailable ? .noLegacyStore : .protectedDataInaccessible
     }
 
-    execute(machine.applyInitialProbe(probe, paths: paths, isProtectedDataAvailable: isProtected))
+    execute(
+      machine.applyInitialProbe(
+        probe,
+        paths: paths,
+        isProtectedDataAvailable: isProtectedDataAvailable
+      )
+    )
   }
 
   func requestBluetoothRestoration() {
@@ -107,7 +129,11 @@ private final class AppBootstrapController {
   }
 
   func sceneBecameActive() {
-    execute(machine.sceneBecameActive())
+    let isProtected = UIApplication.shared.isProtectedDataAvailable
+    execute(machine.sceneBecameActive(isProtectedDataAvailable: isProtected))
+    if isProtected, machine.state == .ready {
+      appState.connectionManager.rustHost?.enqueueProtectedDataAvailableNotification()
+    }
   }
 
   func sceneLeftActive() {
@@ -172,8 +198,8 @@ private final class AppBootstrapController {
       }
 
       switch openResult {
-      case let .ready(host):
-        adoptReadyRuntime(host)
+      case let .ready(host, openedWithProtectedData):
+        adoptReadyRuntime(host, openedWithProtectedData: openedWithProtectedData)
         if !machine.isSceneActive,
            latestScenePhase == .background || UIApplication.shared.applicationState == .background {
           enterBackground(host: host)
@@ -259,8 +285,14 @@ private final class AppBootstrapController {
     execute(machine.protectedDataDidBecomeAvailable())
   }
 
-  private func adoptReadyRuntime(_ host: RustRuntimeHost) {
+  private func adoptReadyRuntime(_ host: RustRuntimeHost, openedWithProtectedData: Bool) {
     appState.attachRuntime(host)
+    let isProtectedNow = UIApplication.shared.isProtectedDataAvailable
+    if isProtectedNow, !openedWithProtectedData {
+      host.enqueueProtectedDataAvailableNotification()
+    } else if !isProtectedNow, openedWithProtectedData {
+      host.enqueueDeviceLockedNotification()
+    }
     intentBridge.adopt(appState)
     notificationRouter.adopt(appState)
     migrationProgress = nil
@@ -270,7 +302,7 @@ private final class AppBootstrapController {
   private func openRuntimeSynchronously(isProtectedDataAvailable: Bool) {
     do {
       let host = try Self.openRuntimeHost(isProtectedDataAvailable: isProtectedDataAvailable)
-      adoptReadyRuntime(host)
+      adoptReadyRuntime(host, openedWithProtectedData: isProtectedDataAvailable)
     } catch {
       if Self.shouldDeferRuntimeOpen(error, isProtectedDataAvailable: isProtectedDataAvailable) {
         logger.warning("RustRuntimeHost open failed while locked; deferring until unlock: \(error.localizedDescription)")
@@ -286,7 +318,7 @@ private final class AppBootstrapController {
       let host = try await Self.runOnBootstrapQueue {
         try Self.openRuntimeHost(isProtectedDataAvailable: isProtectedDataAvailable)
       }
-      adoptReadyRuntime(host)
+      adoptReadyRuntime(host, openedWithProtectedData: isProtectedDataAvailable)
     } catch {
       if Self.shouldDeferRuntimeOpen(error, isProtectedDataAvailable: isProtectedDataAvailable) {
         logger.warning("RustRuntimeHost open failed while locked; deferring until unlock: \(error.localizedDescription)")
@@ -303,7 +335,7 @@ private final class AppBootstrapController {
       let host = try await Self.runOnBootstrapQueue {
         try Self.openRuntimeHost(isProtectedDataAvailable: isProtected)
       }
-      return .ready(host)
+      return .ready(host, openedWithProtectedData: isProtected)
     } catch {
       if Self.shouldDeferRuntimeOpen(error, isProtectedDataAvailable: isProtected) {
         logger.warning("RustRuntimeHost open failed while locked after migration; deferring until unlock: \(error.localizedDescription)")
@@ -528,14 +560,15 @@ struct MC1App: App {
     )
     bootstrap = controller
 
-    if !isUnitTestHost {
+    if isUnitTestHost {
+      controller.configureForUnitTestHost()
+    } else {
       MacSuspendLockMarker.markIfNeeded()
       UNUserNotificationCenter.current().delegate = notificationRouter
       NotificationService.registerCategories(stringProvider: NotificationStringProviderImpl())
     }
 
     MC1LaunchDelegate.attach(controller)
-    controller.startInitialBootstrap(isUnitTestHost: isUnitTestHost)
   }
 
   var body: some Scene {
@@ -566,7 +599,15 @@ struct MC1App: App {
     case .unitTestHost:
       Color.clear
 
-    case .awaitingProtectedData, .verifyingMigration:
+    case .awaitingProtectedData:
+      ProgressView()
+        .onAppear {
+          if scenePhase == .active || UIApplication.shared.applicationState == .active {
+            bootstrap.sceneBecameActive()
+          }
+        }
+
+    case .verifyingMigration:
       ProgressView()
 
     case let .needsMigration(paths):

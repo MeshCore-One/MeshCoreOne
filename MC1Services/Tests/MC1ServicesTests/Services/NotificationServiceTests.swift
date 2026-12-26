@@ -130,6 +130,37 @@ struct NotificationServiceTests {
 
   @Test
   @MainActor
+  func `onActiveConversationChanged emits exact tuples across DM, channel, room, and clear transitions`() {
+    struct Snapshot: Equatable {
+      let contactID: UUID?
+      let channelIndex: UInt8?
+      let channelRadioID: UUID?
+    }
+
+    let service = NotificationService()
+    let contactID = UUID()
+    let channelRadioID = UUID()
+    let roomSessionID = UUID()
+    var recorded: [Snapshot] = []
+    service.onActiveConversationChanged = { contact, channel, radio in
+      recorded.append(Snapshot(contactID: contact, channelIndex: channel, channelRadioID: radio))
+    }
+
+    service.setActiveConversation(contactID: contactID)
+    service.setActiveConversation(channelIndex: 4, channelRadioID: channelRadioID)
+    service.setActiveConversation(roomSessionID: roomSessionID)
+    service.setActiveConversation()
+
+    #expect(recorded == [
+      Snapshot(contactID: contactID, channelIndex: nil, channelRadioID: nil),
+      Snapshot(contactID: nil, channelIndex: 4, channelRadioID: channelRadioID),
+      Snapshot(contactID: nil, channelIndex: nil, channelRadioID: nil),
+      Snapshot(contactID: nil, channelIndex: nil, channelRadioID: nil)
+    ])
+  }
+
+  @Test
+  @MainActor
   func `low battery notification is keyed by radio and uses the current message`() async throws {
     let fixture = try LowBatteryNotificationFixture()
     defer { fixture.cleanup() }

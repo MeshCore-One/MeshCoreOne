@@ -889,4 +889,86 @@ struct SyncCoordinatorTests {
     await Task { @MainActor in }.value
     #expect(conversationEvents.withLock { $0 } == countAtRetire)
   }
+
+  @Test
+  @MainActor
+  func `ServiceContainer syncs active conversation to Rust to suppress and restore DM unread counts`() async throws {
+    let fixture = try TestRustRuntime()
+    defer { fixture.shutdown() }
+
+    let aliceKey = Data(repeating: 0x41, count: ProtocolLimits.publicKeySize)
+    let messageQueue = Mutex<[Data]>([])
+    let link = TestMeshLink(nodeName: "ActiveConvRadio")
+    link.setCommandInterceptor { command, _ in
+      switch command {
+      case TestMeshLink.cmdGetContacts:
+        return [
+          Data([TestMeshLink.respContactsStart]) + TestMeshLink.littleEndianBytes(UInt32(0)),
+          Self.contactFrame(publicKey: aliceKey, name: "Alice", type: .chat),
+          Data([TestMeshLink.respEndOfContacts]) + TestMeshLink.littleEndianBytes(TestMeshLink.defaultUnixSeconds)
+        ]
+      case TestMeshLink.cmdGetMessage:
+        if let next = messageQueue.withLock({ queue -> Data? in
+          queue.isEmpty ? nil : queue.removeFirst()
+        }) {
+          return [next]
+        }
+        return [Data([TestMeshLink.respNoMoreMessages])]
+      default:
+        return nil
+      }
+    }
+
+    let (generation, radioID) = try await fixture.connectLink(link)
+    let store = RustDataStore(host: fixture.host)
+    let alice = try #require(try await store.fetchContact(radioID: radioID, publicKey: aliceKey))
+    let services = ServiceContainer.forTesting(
+      host: fixture.host,
+      radioID: radioID,
+      connectionGeneration: generation,
+      dataStore: store
+    )
+    let receivedTexts = Mutex<[String]>([])
+    let stream = services.syncCoordinator.dataEvents()
+    let collector = Task {
+      for await event in stream {
+        if case let .directMessageReceived(message, contact, _) = event, contact.id == alice.id {
+          receivedTexts.withLock { $0.append(message.text) }
+        }
+      }
+    }
+    defer { collector.cancel() }
+
+    services.notificationService.setActiveConversation(contactID: alice.id)
+    await Task.yield()
+    await Task.yield()
+    try await fixture.host.runWrite { _ in }
+
+    messageQueue.withLock {
+      $0.append(Self.inboundDMFrame(senderKey: aliceKey, text: "While viewing", timestamp: TestMeshLink.defaultUnixSeconds + 10))
+    }
+    link.pushInboundFrame(Data([ResponseCode.messagesWaiting.rawValue]))
+    try await waitUntil("inbound DM while viewing should be persisted") {
+      receivedTexts.withLock { $0.contains("While viewing") }
+    }
+    let aliceWhileViewing = try #require(try await store.fetchContact(id: alice.id))
+    #expect(aliceWhileViewing.unreadCount == 0)
+
+    services.notificationService.setActiveConversation()
+    await Task.yield()
+    await Task.yield()
+    try await fixture.host.runWrite { _ in }
+
+    messageQueue.withLock {
+      $0.append(Self.inboundDMFrame(senderKey: aliceKey, text: "After leaving", timestamp: TestMeshLink.defaultUnixSeconds + 20))
+    }
+    link.pushInboundFrame(Data([ResponseCode.messagesWaiting.rawValue]))
+    try await waitUntil("inbound DM after leaving should be persisted") {
+      receivedTexts.withLock { $0.contains("After leaving") }
+    }
+    let aliceAfterLeaving = try #require(try await store.fetchContact(id: alice.id))
+    #expect(aliceAfterLeaving.unreadCount == 1)
+
+    await services.tearDown()
+  }
 }

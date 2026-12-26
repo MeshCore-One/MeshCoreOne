@@ -545,6 +545,22 @@ struct ChatViewModelTests {
   }
 
   @Test
+  func `requestConversationReload with nil currentRadioID clears conversations and marks loaded`() {
+    let viewModel = ChatViewModel()
+    viewModel.conversations = [createTestContact(name: "Alice")]
+    viewModel.recomputeSnapshot()
+    #expect(!viewModel.allConversations.isEmpty)
+    #expect(!viewModel.hasLoadedOnce)
+
+    let task = viewModel.requestConversationReload()
+
+    #expect(task == nil)
+    #expect(viewModel.conversations.isEmpty)
+    #expect(viewModel.allConversations.isEmpty)
+    #expect(viewModel.hasLoadedOnce)
+  }
+
+  @Test
   func `isLoading starts false`() {
     let viewModel = ChatViewModel()
     #expect(viewModel.isLoading == false)

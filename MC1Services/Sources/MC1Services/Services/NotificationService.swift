@@ -75,6 +75,8 @@ public final class NotificationService {
   /// Currently active room session ID (user is viewing this room)
   public var activeRoomSessionID: UUID?
 
+  @ObservationIgnored public var onActiveConversationChanged: ((UUID?, UInt8?, UUID?) -> Void)?
+
   /// Atomically sets the active conversation, clearing every slot the caller
   /// does not pass. Opening one conversation type therefore clears the other
   /// types in a single assignment, so a foreground banner is never suppressed
@@ -90,6 +92,7 @@ public final class NotificationService {
     activeChannelIndex = channelIndex
     activeChannelRadioID = channelRadioID
     activeRoomSessionID = roomSessionID
+    onActiveConversationChanged?(contactID, channelIndex, channelRadioID)
   }
 
   // MARK: - Badge Management

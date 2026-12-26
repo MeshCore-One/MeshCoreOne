@@ -312,6 +312,7 @@ extension ChatViewModel {
     guard let radioID = currentRadioIDProvider() else {
       reloadTask = nil
       clearConversations()
+      hasLoadedOnce = true
       return nil
     }
     let task = Task { @MainActor [weak self] in

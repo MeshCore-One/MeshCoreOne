@@ -139,6 +139,18 @@ final class ContactsViewModel {
 
   // MARK: - Load Contacts
 
+  func clearContacts() {
+    loadGeneration += 1
+    contacts = []
+    inboundHopByKey = [:]
+    loadedRadioIdentity = nil
+    pendingAdmissions = [:]
+    pendingRemovalIDs = []
+    deletingIDs = []
+    isLoading = false
+    hasLoadedOnce = true
+  }
+
   /// Load contacts from local database
   func loadContacts(radioID: UUID) async {
     guard let dataStore else { return }
