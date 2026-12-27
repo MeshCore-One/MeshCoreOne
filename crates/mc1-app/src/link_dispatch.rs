@@ -157,25 +157,6 @@ impl AppEngine {
         self.link_enqueue(lq, |l| l.enqueue(tag, cmd, flood_scope, clock.monotonic))
     }
 
-    pub(crate) fn enqueue_raw_cli_command_into(
-        &mut self,
-        tag: CommandTag,
-        command: &str,
-        clock: EngineClock,
-        lq: &mut Lq,
-    ) -> AppRes<CommandHandle> {
-        self.link_enqueue(lq, |l| l.enqueue_raw_cli(tag, command, clock.monotonic))
-    }
-
-    pub(crate) fn enqueue_poweroff_cli_into(
-        &mut self,
-        tag: CommandTag,
-        clock: EngineClock,
-        lq: &mut Lq,
-    ) -> AppRes<CommandHandle> {
-        self.link_enqueue(lq, |l| l.enqueue_poweroff_cli(tag, clock.monotonic))
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn enqueue_mesh_command_into(
         &mut self,

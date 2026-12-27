@@ -27,8 +27,15 @@ fn login_session(
     t: u64,
     u: u32,
 ) -> mc1_store::codec::uuid_v4::UuidBytes {
-    let fx = engine.step(input, clk(t, u)).unwrap();
-    let _ = ack_all_writes(engine, &fx, clk(t + 5, u));
+    let mut fx = engine.step(input, clk(t, u)).unwrap();
+    let _ = ack_all_writes(engine, &fx, clk(t + 2, u));
+    if send_frames(&fx)
+        .iter()
+        .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
+    {
+        fx = rx(engine, g, ok_frame(), clk(t + 4, u));
+        let _ = ack_all_writes(engine, &fx, clk(t + 6, u));
+    }
     let _ = rx(
         engine,
         g,
@@ -151,7 +158,7 @@ fn retry_room_message_advances_wire_ts_after_reconnect_relogin_and_room_cli() {
     let g2 = ready(&mut engine, 4_000, 25);
 
     let retry_ts = |e: &mut AppEngine, op_id: u64, t: u64, u: u32, fail: bool| -> u32 {
-        let fx = e
+        let mut fx = e
             .step(
                 EngineInput::RetryRoomMessage {
                     op_id: RemoteOpId(op_id),
@@ -160,6 +167,21 @@ fn retry_room_message_advances_wire_ts_after_reconnect_relogin_and_room_cli() {
                 clk(t, u),
             )
             .unwrap();
+        if send_frames(&fx)
+            .iter()
+            .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
+        {
+            let _ = ack_all_writes(e, &fx, clk(t + 1, u));
+            fx = e
+                .step(
+                    EngineInput::InboundFrame {
+                        generation: g2,
+                        bytes: ok_frame(),
+                    },
+                    clk(t + 2, u),
+                )
+                .unwrap();
+        }
         let (_, wid, frame) = send_frames(&fx).into_iter().next().unwrap();
         if fail {
             let _ = write_completed(
@@ -525,7 +547,7 @@ fn room_server_status_persists_none_for_repeater_only_metrics() {
         ),
         (951, rep_pk, ContactType::Repeater, rep_tail, 2_000, 20),
     ] {
-        let fx = engine
+        let mut fx = engine
             .step(
                 EngineInput::BinaryQuery {
                     op_id: RemoteOpId(op_id),
@@ -539,7 +561,14 @@ fn room_server_status_persists_none_for_repeater_only_metrics() {
                 clk(t, u),
             )
             .unwrap();
-        let _ = ack_all_writes(&mut engine, &fx, clk(t + 5, u));
+        let _ = ack_all_writes(&mut engine, &fx, clk(t + 2, u));
+        if send_frames(&fx)
+            .iter()
+            .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
+        {
+            fx = rx(&mut engine, g, ok_frame(), clk(t + 4, u));
+            let _ = ack_all_writes(&mut engine, &fx, clk(t + 6, u));
+        }
         let _ = rx(
             &mut engine,
             g,
@@ -574,5 +603,86 @@ fn room_server_status_persists_none_for_repeater_only_metrics() {
             rep_snap.post_push_count
         ),
         (Some(777), Some(3), None, None)
+    );
+}
+
+#[test]
+fn remote_cli_rejects_region_load_upfront_and_allows_space_only_terminator_on_sensor() {
+    let sensor = typed_contact(0x95, ContactType::Sensor, "FieldSensor", 0xAA);
+    let chat = typed_contact(0x96, ContactType::Chat, "PeerNode", 0xBB);
+    let sensor_pk = sensor.public_key;
+    let (_dir, store, mut engine, g, rid) =
+        open_ready_engine(14, "v1.19.0", pk(0x94), "Me", &[sensor, chat]);
+    let chat_cid = contact_id_for(&store, rid, &pk(0x96));
+    let sid = login_session(
+        &mut engine,
+        g,
+        960,
+        EngineInput::LoginRemoteNode {
+            op_id: RemoteOpId(960),
+            public_key: PublicKey(sensor_pk),
+            role: REMOTE_NODE_ROLE_SENSOR,
+            name: "FieldSensor".into(),
+            password: LoginPasswordSource::Explicit(SecretString::new("admin")),
+            password_persistence: LoginPasswordPersistence::PreserveStored,
+            require_admin: true,
+            priority: MeshRequestPriority::Interactive,
+            use_flood_override: false,
+        },
+        sensor_pk[..6].try_into().unwrap(),
+        1_000,
+        10,
+    );
+
+    for (idx, cmd) in ["region load", "01|region load", "  REGION LOAD "]
+        .into_iter()
+        .enumerate()
+    {
+        for (op_id, inp) in [
+            (
+                RemoteOpId(961 + idx as u64),
+                EngineInput::SendRemoteCliCommand {
+                    op_id: RemoteOpId(961 + idx as u64),
+                    session_id: sid,
+                    command: SecretString::new(cmd),
+                    timeout_ms: None,
+                    accepts_any_response: false,
+                },
+            ),
+            (
+                RemoteOpId(970 + idx as u64),
+                EngineInput::SendContactCliCommand {
+                    op_id: RemoteOpId(970 + idx as u64),
+                    contact_id: chat_cid,
+                    command: SecretString::new(cmd),
+                    timeout_ms: None,
+                },
+            ),
+        ] {
+            let fx = engine
+                .step(inp, clk(2_000 + (idx as u64) * 10, 20))
+                .unwrap();
+            assert!(send_frames(&fx).is_empty());
+            assert!(fx.iter().any(|e| matches!(e, EngineEffect::Op(OpCompletion::RemoteCliCompleted { op_id: id, result: Err(OpError::InvalidInput), .. }) if *id == op_id)));
+        }
+    }
+
+    let fx_blank = engine
+        .step(
+            EngineInput::SendRemoteCliCommand {
+                op_id: RemoteOpId(980),
+                session_id: sid,
+                command: SecretString::new(" "),
+                timeout_ms: None,
+                accepts_any_response: false,
+            },
+            clk(3_000, 30),
+        )
+        .unwrap();
+    let f = send_frames(&fx_blank);
+    assert!(
+        f.len() == 1
+            && f[0].2[0] == CommandCode::SendMessage.as_byte()
+            && f[0].2.last() == Some(&b' ')
     );
 }

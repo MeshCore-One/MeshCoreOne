@@ -275,7 +275,6 @@ extension ConnectionManager {
         }
       #endif
       try await pairing.removeDevice(pairingID)
-      await clearBondVerification(for: pairingID)
       pairingRemovalOutcomes[radioID] = .removed
       pairingRemovalErrors[radioID] = nil
       return .removed

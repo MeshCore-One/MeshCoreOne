@@ -92,7 +92,7 @@ final class RoomStatusViewModel {
       operationName: "status",
       setLoading: { self.helper.isLoadingStatus = $0 },
       setError: { self.helper.statusSectionError = $0 },
-      operation: { [roomAdminService] _ in
+      operation: { [roomAdminService] in
         #if DEBUG
           if let hookedStatus {
             return try await hookedStatus(session.id)
@@ -125,7 +125,7 @@ final class RoomStatusViewModel {
       operationName: "telemetry",
       setLoading: { self.helper.isLoadingTelemetry = $0 },
       setError: { self.helper.telemetrySectionError = $0 },
-      operation: { [roomAdminService] _ in
+      operation: { [roomAdminService] in
         try await roomAdminService.requestTelemetry(sessionID: session.id, priority: .interactive)
       },
       onSuccess: { await self.helper.handleTelemetryResponse($0) }

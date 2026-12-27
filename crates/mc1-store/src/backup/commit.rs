@@ -381,6 +381,14 @@ fn execute_import_dag(
     cancel: &AtomicBool,
 ) -> Result<ImportResult, BackupError> {
     check_cancel(cancel)?;
+    let has_erase: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pending_radio_erases);",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_erase {
+        return Err(StorageError::RadioErasePending.into());
+    }
     let mut result = ImportResult::default();
     let (radio_plan, max_ch_by_radio, valid_radios) = commit_devices(tx, cancel, &mut result)?;
     let mut ctx = CommitCtx {

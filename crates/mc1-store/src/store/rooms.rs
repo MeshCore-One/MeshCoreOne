@@ -60,10 +60,10 @@ const SESSION_BY_PREFIX_UNBOUNDED_LOCAL_SQL: &str = concat!(
     session_select_cols!(),
     ", text_rules_override FROM remote_node_sessions WHERE radio_id = ?1 AND public_key >= ?2 ORDER BY public_key ASC;"
 );
-const SESSION_BY_ID_VISIBLE_LOCAL_SQL: &str = concat!(
+const SESSION_BY_ID_LOCAL_SQL: &str = concat!(
     "SELECT ",
     session_select_cols!(),
-    ", text_rules_override FROM remote_node_sessions WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM pending_radio_erases p WHERE p.radio_id = remote_node_sessions.radio_id) LIMIT 1;"
+    ", text_rules_override FROM remote_node_sessions WHERE id = ?1 LIMIT 1;"
 );
 
 #[derive(Debug, Clone, PartialEq)]
@@ -137,14 +137,14 @@ impl SqliteStore {
         self.with_read(|conn| fetch_session_by_id_conn(conn, &id))
     }
 
-    pub fn fetch_remote_node_session_with_local_meta_by_id_visible(
+    pub fn fetch_remote_node_session_with_local_meta_by_id(
         &self,
         id: UuidBytes,
     ) -> Result<Option<RemoteNodeSessionWithLocalMeta>, StorageError> {
         self.with_read(|conn| {
             query_opt(
                 conn,
-                SESSION_BY_ID_VISIBLE_LOCAL_SQL,
+                SESSION_BY_ID_LOCAL_SQL,
                 [&id[..]],
                 map_session_with_local_row,
             )
@@ -548,11 +548,6 @@ const ROOM_MESSAGE_BY_ID_SQL: &str = concat!(
     room_message_select_cols!(),
     " FROM room_messages WHERE id = ?1 LIMIT 1;"
 );
-const ROOM_MESSAGE_BY_ID_VISIBLE_SQL: &str = concat!(
-    "SELECT ",
-    room_message_select_cols!(),
-    " FROM room_messages WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM remote_node_sessions s JOIN pending_radio_erases p ON p.radio_id = s.radio_id WHERE s.id = room_messages.session_id) LIMIT 1;"
-);
 const ROOM_MESSAGES_PAGED_SQL: &str = concat!(
     "SELECT ",
     room_message_select_cols!(),
@@ -615,7 +610,6 @@ fn find_room_author_name_conn(
             "SELECT COALESCE(NULLIF(TRIM(nickname), ''), name)
              FROM contacts
              WHERE radio_id = ?1 AND public_key >= ?2 AND public_key < ?3
-               AND NOT EXISTS (SELECT 1 FROM pending_radio_erases p WHERE p.radio_id = contacts.radio_id)
              ORDER BY last_heard_timestamp DESC, id ASC
              LIMIT 1;",
             params![&radio_id[..], prefix, hi.as_slice()],
@@ -627,7 +621,6 @@ fn find_room_author_name_conn(
             "SELECT COALESCE(NULLIF(TRIM(nickname), ''), name)
              FROM contacts
              WHERE radio_id = ?1 AND public_key >= ?2
-               AND NOT EXISTS (SELECT 1 FROM pending_radio_erases p WHERE p.radio_id = contacts.radio_id)
              ORDER BY last_heard_timestamp DESC, id ASC
              LIMIT 1;",
             params![&radio_id[..], prefix],
@@ -738,20 +731,6 @@ impl SqliteStore {
             query_opt(
                 conn,
                 ROOM_MESSAGE_BY_ID_SQL,
-                [&id[..]],
-                map_room_message_row,
-            )
-        })
-    }
-
-    pub fn fetch_room_message_visible(
-        &self,
-        id: UuidBytes,
-    ) -> Result<Option<RoomMessageDto>, StorageError> {
-        self.with_read(|conn| {
-            query_opt(
-                conn,
-                ROOM_MESSAGE_BY_ID_VISIBLE_SQL,
                 [&id[..]],
                 map_room_message_row,
             )

@@ -124,10 +124,16 @@ struct ConnectionManagerPreferencesTests {
       let maxSingleAttemptBody = String(repeating: "x", count: Self.wireMaxDirectMessageBytes)
 
       await #expect(throws: (any Error).self) {
-        try await snapshot.services.facades.messageFacade.enqueueDirectMessage(
-          messageID: UUID(),
-          contactID: contact.id,
-          text: maxSingleAttemptBody
+        try await harness.runtime.host.dispatch(
+          .enqueueDirectMessage(
+            messageId: UUID().ffiBytes,
+            contactId: contact.id.ffiBytes,
+            text: maxSingleAttemptBody,
+            textType: TextType.plain.rawValue,
+            replyToId: nil,
+            isResend: false,
+            isSingleAttempt: false
+          )
         )
       }
 
@@ -140,10 +146,16 @@ struct ConnectionManagerPreferencesTests {
       }
 
       let messageID = UUID()
-      try await snapshot.services.facades.messageFacade.enqueueDirectMessage(
-        messageID: messageID,
-        contactID: contact.id,
-        text: maxSingleAttemptBody
+      try await harness.runtime.host.dispatch(
+        .enqueueDirectMessage(
+          messageId: messageID.ffiBytes,
+          contactId: contact.id.ffiBytes,
+          text: maxSingleAttemptBody,
+          textType: TextType.plain.rawValue,
+          replyToId: nil,
+          isResend: false,
+          isSingleAttempt: false
+        )
       )
       try await waitUntil("updated DM budget allows 160-byte DM to reach wire") {
         harness.bleResponder.sentFrames.contains {

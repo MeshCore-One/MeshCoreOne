@@ -1,10 +1,63 @@
 {
-  "unwired_commands": {},
-  "unwired_events": {
-    "PushEvent.AdvertContactSyncCompleted": "Folded into dirty_scopes_bits by mc1-ffi EventDispatcher; not forwarded to host observers",
-    "PushEvent.ContactsChanged": "Folded into dirty_scopes_bits by mc1-ffi EventDispatcher; not forwarded to host observers",
-    "PushEvent.DirtyScopes": "Folded into dirty_scopes_bits by mc1-ffi EventDispatcher; not forwarded to host observers"
+  "common": {
+    "unwired_events": {
+      "PushEvent.AdvertContactSyncCompleted": "Folded into dirty_scopes_bits by mc1-ffi EventDispatcher; not forwarded to host observers",
+      "PushEvent.ContactsChanged": "Folded into dirty_scopes_bits by mc1-ffi EventDispatcher; not forwarded to host observers",
+      "PushEvent.DirtyScopes": "Folded into dirty_scopes_bits by mc1-ffi EventDispatcher; not forwarded to host observers"
+    }
   },
-  "unwired_mutations": {},
-  "unwired_methods": {}
+  "kotlin": {
+    "unwired_commands": {},
+    "unwired_events": {
+      "TransportDirective.PrepareForBackground": "Apple-only iOS background suspension directive; Android uses a foreground service"
+    },
+    "unwired_mutations": {},
+    "unwired_methods": {
+      "FfiCancelToken.is_cancelled": "Apple-only pre-execution cancellation probe on GCD queues; Android uses structured coroutines",
+      "Mc1Runtime.cancel_background_work": "Apple-only iOS background expiration cancellation hook",
+      "Mc1Runtime.handle_device_locked": "Apple-only iOS Class C file protection lock lifecycle hook",
+      "Mc1Runtime.notify_protected_data_available": "Apple-only iOS protected data unlock lifecycle hook",
+      "Mc1Runtime.remove_bluetooth_method": "Apple-only AccessorySetupKit/BLE method removal",
+      "top_level.is_cli_plausible_response": "Apple-only CLIResponse heuristic delegation",
+      "top_level.is_cli_read_only_query": "Apple-only CLIResponse read-only query classification",
+      "top_level.rewrite_remote_cli_command": "Apple-only RemoteCLICommandRewriter delegation",
+      "top_level.split_cli_echoed_prefix": "Apple-only CLIResponse echoed-prefix stripping"
+    }
+  },
+  "swift": {
+    "unwired_commands": {},
+    "unwired_events": {
+      "PushEvent.MeshBattery": "Android battery push update; Apple polls battery via SettingsService.getBattery()",
+      "PushEvent.RadioWiFiChanged": "Android RadioWiFiStateStore push invalidation; Apple reads live status via SettingsService.readRadioWiFiStatus()"
+    },
+    "unwired_mutations": {
+      "DisconnectRadioSessions": "Android transport-disconnect session cleanup mutation; Apple relies on Rust disconnect handling",
+      "MarkSessionDisconnected": "Android local session disconnect mutation; unused on Apple",
+      "PruneLinkPreviews": "Android periodic link-preview cache pruning; unused on Apple",
+      "SetTextRulesOverride": "Android per-conversation text-rules override mutation; Apple updates text rules via FfiSessionAction.SetTextRulesPreference",
+      "UpdateDeviceWifiEndpoint": "Android WiFi endpoint update mutation; Apple persists device endpoints via saveDevice",
+      "UpdateMessageText": "Android local message text edit mutation; unused on Apple"
+    },
+    "unwired_methods": {
+      "Mc1Runtime.fetch_room_messages_before": "Android cursor-paged room history query; Apple uses fetch_room_messages",
+      "Mc1Runtime.fetch_room_messages_newest": "Android cursor-paged room history query; Apple uses fetch_room_messages",
+      "Mc1Runtime.has_recently_blocked_identity": "Android blocked-identity check; Apple reads fetch_recently_blocked_messages",
+      "Mc1Runtime.has_recently_blocked_messages": "Android per-conversation blocked-message badge query; Apple reads fetch_recently_blocked_messages",
+      "top_level.channel_reaction_target_for_transport": "Android reaction target formatter; Apple formats reaction targets via ChannelReactionTarget",
+      "top_level.compute_mco_reaction_hash": "Android MCO reaction hash helper; Apple computes channel reaction hashes via compute_channel_reaction_hash",
+      "top_level.encode_base91": "Android Base91 encoder helper; Apple keeps Swift Base91 encoder for MCOImageCodec",
+      "top_level.infer_message_transport": "Android transport inference helper; unused on Apple",
+      "top_level.is_base91_text": "Android Base91 validator helper; Apple keeps Swift Base91 validator for MCOImageCodec",
+      "top_level.is_mco_image_channel_data_text": "Android MCO image channel-data detector; Apple uses MCOImageCodec helpers",
+      "top_level.is_mco_image_text": "Android MCO image text detector; Apple uses MCOImageCodec.isMCOImageText",
+      "top_level.is_reaction_text": "Android reaction text classifier; Apple parses via parse_channel_reaction / parse_dm_reaction",
+      "top_level.match_text_rules": "Android text-rules matcher helper; Rust evaluates text rules on inbound messages on Apple",
+      "top_level.mco_image_app_payload_from_text": "Android MCO image payload extractor; Apple uses decode_mco_image_text / encode_mco_image_text",
+      "top_level.parse_mco_reaction": "Android MCO reaction parser; Apple uses parse_channel_reaction / parse_dm_reaction",
+      "top_level.parse_mesh_seq_pasted": "Android pasted MeshSeq parser; Apple uses parse_mesh_seq_text",
+      "top_level.reconcile_radio_preset_id": "Android radio preset reconciliation helper; Apple uses match_radio_preset_id",
+      "top_level.room_message_dedup_key": "Android room message dedup helper; unused on Apple",
+      "top_level.validate_radio_params": "Android radio parameter validator helper; Rust validates on apply_radio_write on Apple"
+    }
+  }
 }

@@ -70,8 +70,6 @@ public actor MockBLEStateMachine: BLEStateMachineProtocol {
   private var bluetoothPoweredOnHandler: (@Sendable () -> Void)?
   private var bluetoothStateChangeHandler: (@Sendable (CBManagerState) -> Void)?
   private var deviceDiscoveredHandler: (@Sendable (UUID, String?, Int) -> Void)?
-  public private(set) var recordedBondVerifications: [UUID: Date] = [:]
-  public private(set) var appSessionLiveDeviceID: UUID?
   public private(set) var writePacingDelay: TimeInterval = 0
   private var currentSessionBinding: SessionTransportBinding?
 
@@ -116,53 +114,6 @@ public actor MockBLEStateMachine: BLEStateMachineProtocol {
 
   public func setBluetoothPoweredOnHandler(_ handler: @escaping @Sendable () -> Void) {
     bluetoothPoweredOnHandler = handler
-  }
-
-  public func recordBondVerification(deviceID: UUID, at date: Date) {
-    recordedBondVerifications[deviceID] = date
-  }
-
-  public func recordBondVerification(deviceID: UUID, at date: Date, sessionBinding: SessionTransportBinding) {
-    try? sessionBinding.performIfActive {
-      currentSessionBinding = sessionBinding
-      recordedBondVerifications[deviceID] = date
-    }
-  }
-
-  public func clearBondVerification(deviceID: UUID) {
-    recordedBondVerifications[deviceID] = nil
-  }
-
-  public func setAppSessionLive(deviceID: UUID?) {
-    appSessionLiveDeviceID = deviceID
-  }
-
-  public func setAppSessionLive(deviceID: UUID?, sessionBinding: SessionTransportBinding) {
-    if deviceID == nil {
-      guard currentSessionBinding === sessionBinding else { return }
-      appSessionLiveDeviceID = nil
-    } else {
-      try? sessionBinding.performIfActive {
-        currentSessionBinding = sessionBinding
-        appSessionLiveDeviceID = deviceID
-      }
-    }
-  }
-
-  public func hasBondVerification(deviceID: UUID) -> Bool {
-    recordedBondVerifications[deviceID] != nil
-  }
-
-  public func isAppSessionLive(deviceID: UUID) -> Bool {
-    appSessionLiveDeviceID == deviceID
-  }
-
-  public func shouldPersistBondRefresh(deviceID: UUID) -> Bool {
-    recordedBondVerifications[deviceID] != nil && appSessionLiveDeviceID == deviceID
-  }
-
-  public func setBondRefreshedHandler(_ handler: (@Sendable (UUID) -> Void)?) {
-    // Empty stub — RSSI bond-refresh tests use the real BLEStateMachine actor.
   }
 
   public func setBluetoothStateChangeHandler(_ handler: @escaping @Sendable (CBManagerState) -> Void) {
@@ -237,8 +188,6 @@ public actor MockBLEStateMachine: BLEStateMachineProtocol {
     bluetoothPoweredOnHandler = nil
     bluetoothStateChangeHandler = nil
     deviceDiscoveredHandler = nil
-    recordedBondVerifications = [:]
-    appSessionLiveDeviceID = nil
     currentSessionBinding = nil
     writePacingDelay = 0
   }

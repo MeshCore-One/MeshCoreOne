@@ -105,62 +105,6 @@ struct BLEIngressDiagnosticsTests {
     }
   }
 
-  @Test
-  func `liveness records distinguish a rejected binding from its successor`() async throws {
-    struct Outcome {
-      let deviceID: UUID
-      let oldBinding: String
-      let currentBinding: String
-      let stillLiveForOldBinding: Bool
-      let liveAfterRevoke: UUID?
-      let messages: [String]
-
-      var isComplete: Bool {
-        messages.contains { $0.contains("Session revoked") && $0.contains("binding=\(currentBinding)") }
-      }
-    }
-
-    let outcome = try await runWithOwnedBuffer(isComplete: \.isComplete) { fixture in
-      let oldBinding = String(describing: ObjectIdentifier(fixture.binding))
-      await fixture.machine.setAppSessionLive(deviceID: fixture.native.deviceID, sessionBinding: fixture.binding)
-      let replacement = SessionTransportBinding()
-      let currentBinding = String(describing: ObjectIdentifier(replacement))
-      _ = await fixture.adapter.makeSessionTransport(deviceID: fixture.native.deviceID, binding: replacement)
-      await fixture.machine.setAppSessionLive(deviceID: fixture.native.deviceID, sessionBinding: replacement)
-      await fixture.machine.setAppSessionLive(deviceID: nil, sessionBinding: fixture.binding)
-      let stillLiveForOldBinding = await fixture.machine.isAppSessionLive(deviceID: fixture.native.deviceID)
-      replacement.revoke()
-      await fixture.machine.setAppSessionLive(deviceID: fixture.native.deviceID, sessionBinding: replacement)
-      await fixture.machine.setAppSessionLive(deviceID: nil, sessionBinding: replacement)
-      let liveAfterRevoke = await fixture.machine.currentAppSessionLiveDeviceID
-      let messages = try await fixture.records { records in
-        records.contains { $0.contains("Session revoked") && $0.contains("binding=\(currentBinding)") }
-      }
-      return Outcome(
-        deviceID: fixture.native.deviceID,
-        oldBinding: oldBinding,
-        currentBinding: currentBinding,
-        stillLiveForOldBinding: stillLiveForOldBinding,
-        liveAfterRevoke: liveAfterRevoke,
-        messages: messages
-      )
-    }
-
-    #expect(outcome.stillLiveForOldBinding)
-    #expect(outcome.liveAfterRevoke == nil)
-    #expect(outcome.messages.contains {
-      $0.contains("Session live binding=\(outcome.currentBinding)") && $0.contains("device=\(outcome.deviceID.uuidString.prefix(8))")
-    })
-    #expect(outcome.messages.contains {
-      $0.contains("Session live rejected") && $0.contains("binding=\(outcome.oldBinding)")
-        && $0.contains("currentBinding=\(outcome.currentBinding)") && $0.contains("reason=bindingMismatch")
-    })
-    #expect(outcome.messages.contains {
-      $0.contains("Session live rejected") && $0.contains("binding=\(outcome.currentBinding)") && $0.contains("reason=revoked")
-    })
-    #expect(outcome.messages.contains { $0.contains("Session revoked binding=\(outcome.currentBinding)") })
-  }
-
   @MainActor
   private struct Fixture {
     let native: BLETransportHarness

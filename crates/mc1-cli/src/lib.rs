@@ -308,7 +308,7 @@ fn dispatch<S: CliStream>(h: &mut Host<S>, st: &SqliteStore, args: &CliArgs) -> 
             let c = resolve(st, rid, to)?;
             let fl = u8::from(c.out_path_length == FLOOD_PATH_LEN_SENTINEL);
             let o = h.login(&c, pw, false)?;
-            json!({ "to_prefix_hex": pfx(&c.public_key), "succeeded": true, "is_admin": o.is_admin, "permissions": o.permission_level, "budget_ms": login_timeout_ms(fl, 0, c.out_path_length) })
+            json!({ "to_prefix_hex": pfx(&c.public_key), "succeeded": true, "is_admin": o.is_admin, "permissions": o.permission_level, "budget_ms": login_timeout_ms(fl, 0) })
         }
         S::RemoteCli(to, pw, cmd, timeout_ms) => {
             let c = resolve(st, rid, to)?;

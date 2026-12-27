@@ -2,6 +2,34 @@ import Foundation
 
 @MainActor
 struct AccessoryPickerState {
+  struct Attempt {
+    let id: UUID
+    let presentedAt: Date
+    let filteredDiscovery: Bool
+    var hasPresented = false
+    var outcome: Outcome
+  }
+
+  enum Outcome: String {
+    case presented
+    case selected
+    case cancelled
+    case cancelledAfterSelection
+    case orphanedAfterCancellation
+    case pairingFailed
+    case pickerRestricted
+    case pickerAlreadyActive
+    case discoveryTimeout
+    case connectionFailed
+  }
+
+  enum SelectionDisposition {
+    case selected
+    case removeAccessory
+    case unclaimed
+    case ignored
+  }
+
   private enum Phase {
     case idle
     case awaitingSelection(Attempt, CheckedContinuation<UUID, Error>)

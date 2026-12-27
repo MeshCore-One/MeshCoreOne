@@ -337,21 +337,4 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, Codable, 
   public var resolvableName: String {
     displayName
   }
-
-  /// Converts to a protocol ContactFrame for sending to device
-  public func toContactFrame() -> ContactFrame {
-    ContactFrame(
-      publicKey: publicKey,
-      type: type,
-      typeRawValue: typeRawValue,
-      flags: flags,
-      outPathLength: outPathLength,
-      outPath: outPath,
-      name: name,
-      lastAdvertTimestamp: lastAdvertTimestamp,
-      latitude: latitude,
-      longitude: longitude,
-      lastModified: lastModified
-    )
-  }
 }

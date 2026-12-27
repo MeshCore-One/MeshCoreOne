@@ -309,23 +309,13 @@ public final class RustRuntimeHost: Sendable {
   public let clock: any RustBridgeClock
 
   private let logger = PersistentLogger(subsystem: "com.mc1", category: "RustRuntimeHost")
-  /// Cap concurrent reads at 2 lanes so UI queries leave headroom inside mc1-store's 4-slot RO pool.
-  private let readExecutor = BoundedDispatchExecutor(
-    label: "com.mc1.rust.read",
-    maxConcurrency: RustRuntimeHost.readPoolConcurrency,
-    qos: .userInitiated
+  private let readQueues = (
+    DispatchQueue(label: "com.mc1.rust.read.0", qos: .userInitiated),
+    DispatchQueue(label: "com.mc1.rust.read.1", qos: .userInitiated)
   )
-  /// Keep writes and session actions off the reader pool so FfiSecretStore callbacks cannot deadlock.
-  private let writeExecutor = BoundedDispatchExecutor(
-    label: "com.mc1.rust.write",
-    maxConcurrency: RustRuntimeHost.serialPoolConcurrency,
-    qos: .userInitiated
-  )
-  private let backupExecutor = BoundedDispatchExecutor(
-    label: "com.mc1.rust.backup",
-    maxConcurrency: RustRuntimeHost.serialPoolConcurrency,
-    qos: .userInitiated
-  )
+  private let readLaneToggle = Mutex(false)
+  private let writeQueue = DispatchQueue(label: "com.mc1.rust.write", qos: .userInitiated)
+  private let backupQueue = DispatchQueue(label: "com.mc1.rust.backup", qos: .userInitiated)
   private let lifecycleQueue = DispatchQueue(
     label: "com.mc1.rust.lifecycle",
     qos: .userInitiated,
@@ -337,7 +327,7 @@ public final class RustRuntimeHost: Sendable {
   )
 
   private let transportRelay: TransportRelay
-  private let pushEventHub: StreamBroadcastHub<PushEvent>
+  private let pushEventHub: PushEventBroadcastHub
   private let rxLogHub: StreamBroadcastHub<RxLogEntryDto>
   private let connectionStateHub: ReplayStreamHub<EngineConnectionState>
   private let dirtyEpochHub: ReplayStreamHub<DirtyScopeEpochs>
@@ -351,7 +341,7 @@ public final class RustRuntimeHost: Sendable {
     secretStore: KeychainFfiSecretStore,
     clock: any RustBridgeClock,
     transportRelay: TransportRelay,
-    pushEventHub: StreamBroadcastHub<PushEvent>,
+    pushEventHub: PushEventBroadcastHub,
     rxLogHub: StreamBroadcastHub<RxLogEntryDto>,
     connectionStateHub: ReplayStreamHub<EngineConnectionState>,
     dirtyEpochHub: ReplayStreamHub<DirtyScopeEpochs>
@@ -467,7 +457,7 @@ public final class RustRuntimeHost: Sendable {
     _ = loggingInitialized
     let paths = try configureStorageDirectories(rootDirectory: rootDirectory, fileManager: fileManager)
     let transportRelay = TransportRelay()
-    let pushEventHub = StreamBroadcastHub<PushEvent>(bufferingPolicy: .unbounded)
+    let pushEventHub = PushEventBroadcastHub()
     let rxLogHub = StreamBroadcastHub<RxLogEntryDto>(
       bufferingPolicy: .bufferingNewest(rxLogBufferCapacity)
     )
@@ -656,11 +646,20 @@ public final class RustRuntimeHost: Sendable {
     return try await Self.runWithCancelToken(work.ffiCancelToken, operation: operation)
   }
 
+  private func nextReadQueue() -> DispatchQueue {
+    let useSecond = readLaneToggle.withLock { flag -> Bool in
+      let current = flag
+      flag.toggle()
+      return current
+    }
+    return useSecond ? readQueues.1 : readQueues.0
+  }
+
   func runRead<T: Sendable>(
     _ body: @escaping @Sendable (Mc1Runtime) throws -> T
   ) async throws -> T {
     try checkOpen()
-    return try await readExecutor.run { [self] in
+    return try await Self.runOnQueue(nextReadQueue()) { [self] in
       try withOpenRuntime(body)
     }
   }
@@ -669,7 +668,7 @@ public final class RustRuntimeHost: Sendable {
     _ body: @escaping @Sendable (Mc1Runtime, FfiCancelToken) throws -> T
   ) async throws -> T {
     try await withCancelToken { token in
-      try await readExecutor.run { [self] in
+      try await Self.runOnQueue(nextReadQueue()) { [self] in
         if token.isCancelled() {
           throw CancellationError()
         }
@@ -684,7 +683,7 @@ public final class RustRuntimeHost: Sendable {
     _ body: @escaping @Sendable (Mc1Runtime) throws -> T
   ) async throws -> T {
     try checkOpen()
-    return try await writeExecutor.run { [self] in
+    return try await Self.runOnQueue(writeQueue) { [self] in
       try withOpenRuntime(body)
     }
   }
@@ -693,7 +692,7 @@ public final class RustRuntimeHost: Sendable {
     _ body: @escaping @Sendable (Mc1Runtime, FfiCancelToken) throws -> T
   ) async throws -> T {
     try await withBackgroundCancelToken { token in
-      try await backupExecutor.run { [self] in
+      try await Self.runOnQueue(backupQueue) { [self] in
         if token.isCancelled() {
           throw CancellationError()
         }
@@ -758,6 +757,16 @@ public final class RustRuntimeHost: Sendable {
   func dispatch(_ action: FfiSessionAction) async throws {
     try await runWrite { [self] runtime in
       try runtime.dispatchSessionAction(action: action, clock: currentClock())
+    }
+  }
+
+  public func clearWatchlistFailure(radioID: UUID, contactID: UUID) async throws {
+    do {
+      try await dispatch(
+        .clearWatchlistFailure(radioId: radioID.ffiBytes, contactId: contactID.ffiBytes)
+      )
+    } catch {
+      throw RustErrorBridge.mapContactError(error)
     }
   }
 
@@ -834,7 +843,7 @@ public final class RustRuntimeHost: Sendable {
       try checkOpen()
       let mono = clock.monotonicMilliseconds()
       let unix = clock.unixSeconds()
-      let report = try await runThrowingOnLifecycleQueue { [self] in
+      let report = try await Self.runOnQueue(lifecycleQueue) { [self] in
         try withOpenRuntime { runtime in
           try runtime.prepareForBackground(
             timeoutMs: timeoutMilliseconds,
@@ -925,25 +934,26 @@ public final class RustRuntimeHost: Sendable {
     return try body(runtime)
   }
 
-  private func runOnLifecycleQueue(_ work: @escaping @Sendable () -> Void) async {
-    await withCheckedContinuation { continuation in
-      lifecycleQueue.async {
-        work()
-        continuation.resume()
-      }
-    }
-  }
-
-  private func runThrowingOnLifecycleQueue<T: Sendable>(
+  private static func runOnQueue<T: Sendable>(
+    _ queue: DispatchQueue,
     _ work: @escaping @Sendable () throws -> T
   ) async throws -> T {
     try await withCheckedThrowingContinuation { continuation in
-      lifecycleQueue.async {
+      queue.async {
         do {
           try continuation.resume(returning: work())
         } catch {
           continuation.resume(throwing: error)
         }
+      }
+    }
+  }
+
+  private func runOnLifecycleQueue(_ work: @escaping @Sendable () -> Void) async {
+    await withCheckedContinuation { continuation in
+      lifecycleQueue.async {
+        work()
+        continuation.resume()
       }
     }
   }
@@ -999,78 +1009,6 @@ public final class RustRuntimeHost: Sendable {
       return .refreshFinished(radioID: radioID, cancelled: cancelled, completed: Int(completed), total: Int(total))
     default:
       return nil
-    }
-  }
-}
-
-private final class BoundedDispatchExecutor: Sendable {
-  private static let compactionThreshold = 32
-
-  private struct State: Sendable {
-    var activeCount = 0
-    var pending: [@Sendable () -> Void] = []
-    var headIndex = 0
-  }
-
-  private let queue: DispatchQueue
-  private let maxConcurrency: Int
-  private let state = Mutex(State())
-
-  init(label: String, maxConcurrency: Int, qos: DispatchQoS) {
-    self.maxConcurrency = max(1, maxConcurrency)
-    if self.maxConcurrency > 1 {
-      queue = DispatchQueue(label: label, qos: qos, attributes: .concurrent)
-    } else {
-      queue = DispatchQueue(label: label, qos: qos)
-    }
-  }
-
-  func run<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
-    try await withCheckedThrowingContinuation { continuation in
-      enqueue {
-        do {
-          try continuation.resume(returning: work())
-        } catch {
-          continuation.resume(throwing: error)
-        }
-      }
-    }
-  }
-
-  private func enqueue(_ job: @escaping @Sendable () -> Void) {
-    let shouldSpawnWorker = state.withLock { state -> Bool in
-      state.pending.append(job)
-      guard state.activeCount < maxConcurrency else { return false }
-      state.activeCount += 1
-      return true
-    }
-    if shouldSpawnWorker {
-      queue.async { [self] in
-        drainLoop()
-      }
-    }
-  }
-
-  private func drainLoop() {
-    while true {
-      let nextJob = state.withLock { state -> (@Sendable () -> Void)? in
-        guard state.headIndex < state.pending.count else {
-          state.pending.removeAll(keepingCapacity: true)
-          state.headIndex = 0
-          state.activeCount -= 1
-          return nil
-        }
-        let job = state.pending[state.headIndex]
-        state.headIndex += 1
-        if state.headIndex >= Self.compactionThreshold,
-           state.headIndex * 2 >= state.pending.count {
-          state.pending.removeFirst(state.headIndex)
-          state.headIndex = 0
-        }
-        return job
-      }
-      guard let nextJob else { return }
-      nextJob()
     }
   }
 }
@@ -1175,8 +1113,6 @@ final class StreamBroadcastHub<Element: Sendable>: Sendable {
   private struct State: Sendable {
     var nextID: UInt64 = 1
     var continuations: [UInt64: AsyncStream<Element>.Continuation] = [:]
-    var activeSyncStage: RustRuntimeHost.ActiveSyncStage = .idle
-    var activeSyncRadioID: UUID?
     var closed = false
   }
 
@@ -1210,8 +1146,56 @@ final class StreamBroadcastHub<Element: Sendable>: Sendable {
     }
   }
 
-  func makeStreamWithSyncStage(for radioID: UUID? = nil) -> (RustRuntimeHost.ActiveSyncStage, AsyncStream<Element>) {
-    let (stream, continuation) = AsyncStream.makeStream(of: Element.self, bufferingPolicy: bufferingPolicy)
+  @discardableResult
+  func publish(_ element: Element) -> Bool {
+    let continuations = state.withLock { current -> [AsyncStream<Element>.Continuation] in
+      guard !current.closed, !current.continuations.isEmpty else { return [] }
+      return Array(current.continuations.values)
+    }
+    var didDropOldest = false
+    for continuation in continuations {
+      if case .dropped = continuation.yield(element) {
+        didDropOldest = true
+      }
+    }
+    return didDropOldest
+  }
+
+  func close() {
+    let active = state.withLock { current -> [AsyncStream<Element>.Continuation] in
+      guard !current.closed else { return [] }
+      current.closed = true
+      let all = Array(current.continuations.values)
+      current.continuations.removeAll()
+      return all
+    }
+    for continuation in active {
+      continuation.finish()
+    }
+  }
+}
+
+private final class PushEventBroadcastHub: Sendable {
+  private struct State: Sendable {
+    var nextID: UInt64 = 1
+    var continuations: [UInt64: AsyncStream<PushEvent>.Continuation] = [:]
+    var activeSyncStage: RustRuntimeHost.ActiveSyncStage = .idle
+    var activeSyncRadioID: UUID?
+    var closed = false
+  }
+
+  private let state = Mutex(State())
+
+  deinit {
+    close()
+  }
+
+  func makeStream() -> AsyncStream<PushEvent> {
+    makeStreamWithSyncStage().1
+  }
+
+  func makeStreamWithSyncStage(for radioID: UUID? = nil) -> (RustRuntimeHost.ActiveSyncStage, AsyncStream<PushEvent>) {
+    let (stream, continuation) = AsyncStream.makeStream(of: PushEvent.self, bufferingPolicy: .unbounded)
     let (initialStage, registeredID) = state.withLock { current -> (RustRuntimeHost.ActiveSyncStage, UInt64?) in
       guard !current.closed else { return (.idle, nil) }
       let stage: RustRuntimeHost.ActiveSyncStage = if let radioID,
@@ -1279,9 +1263,9 @@ final class StreamBroadcastHub<Element: Sendable>: Sendable {
     }
   }
 
-  func publish(_ elements: [Element], to targetIDs: [UInt64]) {
+  func publish(_ elements: [PushEvent], to targetIDs: [UInt64]) {
     guard !targetIDs.isEmpty, !elements.isEmpty else { return }
-    let continuations = state.withLock { current -> [AsyncStream<Element>.Continuation] in
+    let continuations = state.withLock { current -> [AsyncStream<PushEvent>.Continuation] in
       guard !current.closed else { return [] }
       return targetIDs.compactMap { current.continuations[$0] }
     }
@@ -1292,23 +1276,8 @@ final class StreamBroadcastHub<Element: Sendable>: Sendable {
     }
   }
 
-  @discardableResult
-  func publish(_ element: Element) -> Bool {
-    let continuations = state.withLock { current -> [AsyncStream<Element>.Continuation] in
-      guard !current.closed, !current.continuations.isEmpty else { return [] }
-      return Array(current.continuations.values)
-    }
-    var didDropOldest = false
-    for continuation in continuations {
-      if case .dropped = continuation.yield(element) {
-        didDropOldest = true
-      }
-    }
-    return didDropOldest
-  }
-
   func close() {
-    let active = state.withLock { current -> [AsyncStream<Element>.Continuation] in
+    let active = state.withLock { current -> [AsyncStream<PushEvent>.Continuation] in
       guard !current.closed else { return [] }
       current.closed = true
       current.activeSyncStage = .idle
@@ -1419,14 +1388,14 @@ final class ReplayStreamHub<Element: Sendable>: Sendable {
 
 private final class EventObserver: Mc1EventObserver, Sendable {
   private let transportRelay: TransportRelay
-  private let pushEventHub: StreamBroadcastHub<PushEvent>
+  private let pushEventHub: PushEventBroadcastHub
   private let rxLogHub: StreamBroadcastHub<RxLogEntryDto>
   private let connectionStateHub: ReplayStreamHub<EngineConnectionState>
   private let dirtyEpochHub: ReplayStreamHub<RustRuntimeHost.DirtyScopeEpochs>
 
   init(
     transportRelay: TransportRelay,
-    pushEventHub: StreamBroadcastHub<PushEvent>,
+    pushEventHub: PushEventBroadcastHub,
     rxLogHub: StreamBroadcastHub<RxLogEntryDto>,
     connectionStateHub: ReplayStreamHub<EngineConnectionState>,
     dirtyEpochHub: ReplayStreamHub<RustRuntimeHost.DirtyScopeEpochs>

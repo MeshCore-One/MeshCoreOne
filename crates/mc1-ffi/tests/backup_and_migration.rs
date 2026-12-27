@@ -8,11 +8,9 @@ use mc1_ffi::events::{EngineConnectionState, PushEvent};
 #[cfg(feature = "apple-swiftdata-migration")]
 use mc1_ffi::migration::{FfiLocalMigrationWriter, FfiMigrationTable};
 use mc1_ffi::mutations::FfiStoreMutation;
-#[cfg(feature = "apple-swiftdata-migration")]
-use mc1_ffi::read_migration_fingerprint_at_path;
 use mc1_ffi::runtime::FfiCancelToken;
 use mc1_store::backup::preferences::BackupUserDefaultsDto;
-use mc1_store::db::{MIGRATION_COPY_DIR_PREFIX, ROLLBACK_ARCHIVE_PREFIX};
+use mc1_store::db::MIGRATION_COPY_DIR_PREFIX;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -230,14 +228,12 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
     env.rt.shutdown();
     let st = Path::new(&env.st);
     fs::create_dir_all(st).unwrap();
-    let (orphan_tmp, orphan_copy, archive) = (
+    let (orphan_tmp, orphan_copy) = (
         st.join("stale.mc1backup.tmp"),
         st.join(format!("{MIGRATION_COPY_DIR_PREFIX}old")),
-        st.join(format!("{ROLLBACK_ARCHIVE_PREFIX}1700000000.sqlite")),
     );
     fs::write(&orphan_tmp, b"tmp").unwrap();
     fs::create_dir_all(&orphan_copy).unwrap();
-    fs::write(&archive, b"archive").unwrap();
 
     let reopened = mc1_ffi::runtime::Mc1Runtime::open(
         env.db.clone(),
@@ -247,22 +243,16 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
         false,
     )
     .unwrap();
-    assert!(!orphan_tmp.exists() && !orphan_copy.exists() && archive.exists());
+    assert!(!orphan_tmp.exists() && !orphan_copy.exists());
     reopened.shutdown();
 }
 
 #[cfg(feature = "apple-swiftdata-migration")]
 #[test]
-fn local_migration_writer_lifecycle_and_pre_open_fingerprint() {
+fn local_migration_writer_lifecycle() {
     let (_tmp, db, st) = temp_paths();
-    let (db_p, st_p, c) = (Path::new(&db), Path::new(&st), FfiCancelToken::new());
+    let (db_p, c) = (Path::new(&db), FfiCancelToken::new());
     let now = f64::from(UNIX);
-
-    assert_eq!(
-        read_migration_fingerprint_at_path(db.clone(), st.clone()).unwrap(),
-        None
-    );
-    assert!(!db_p.exists() && !st_p.exists());
 
     let aborted = FfiLocalMigrationWriter::create(db.clone(), st.clone(), now).unwrap();
     aborted.abort();
@@ -271,10 +261,6 @@ fn local_migration_writer_lifecycle_and_pre_open_fingerprint() {
         Err(FfiError::InvalidState { .. })
     ));
     assert!(!db_p.join("mc1.sqlite").exists());
-    assert_eq!(
-        read_migration_fingerprint_at_path(db.clone(), st.clone()).unwrap(),
-        None
-    );
 
     let w = FfiLocalMigrationWriter::create(db.clone(), st.clone(), now).unwrap();
     assert!(matches!(
@@ -284,20 +270,12 @@ fn local_migration_writer_lifecycle_and_pre_open_fingerprint() {
 
     let dev = dev_row(id(0x32), id(0x31), pk(0x31), "Migrated");
     assert_eq!(ingest_json(&w, FfiMigrationTable::Devices, &[dev], &c), 1);
-    assert_eq!(
-        w.finalize("fp-ffi".into(), None, Arc::clone(&c)).unwrap(),
-        None
-    );
+    w.finalize("fp-ffi".into(), Arc::clone(&c)).unwrap();
     assert!(matches!(
         w.ingest_json_batch(FfiMigrationTable::Devices, "[]".into(), c),
         Err(FfiError::InvalidState { .. })
     ));
-    assert_eq!(
-        read_migration_fingerprint_at_path(db.clone(), st.clone())
-            .unwrap()
-            .as_deref(),
-        Some("fp-ffi")
-    );
+    assert!(db_p.join("mc1.sqlite").exists());
 
     let rt = open_rt(db.clone(), st.clone(), TestObserver::new()).unwrap();
     assert!(matches!(

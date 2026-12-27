@@ -294,35 +294,14 @@ extension ChatViewModel {
       let existing = bake.decodedPreviewAssets[id]
       let needsImageDecode = message.linkPreviewImageData != nil && existing?.image == nil
       let needsIconDecode = message.linkPreviewIconData != nil && existing?.icon == nil
-      let needsBlobFetch = message.hasLegacyPreviewBlobs
-        && message.linkPreviewImageData == nil
-        && message.linkPreviewIconData == nil
-        && existing == nil
-      guard needsImageDecode || needsIconDecode || needsBlobFetch,
+      guard needsImageDecode || needsIconDecode,
             !bake.legacyPreviewDecodeInFlight.contains(id) else { continue }
 
-      let inlineImageData = message.linkPreviewImageData
-      let inlineIconData = message.linkPreviewIconData
-      let radioID = message.radioID
-      let dataStore = dataStore
+      let imageData = message.linkPreviewImageData
+      let iconData = message.linkPreviewIconData
 
       bake.legacyPreviewDecodeInFlight.insert(id)
       Task { [weak self] in
-        var imageData = inlineImageData
-        var iconData = inlineIconData
-        var blobFetchTerminal = false
-        if needsBlobFetch, let dataStore {
-          if let blobs = try? await dataStore.fetchLegacyMessagePreviewBlobs(
-            radioID: radioID,
-            messageID: id
-          ) {
-            imageData = blobs.imageData
-            iconData = blobs.iconData
-            blobFetchTerminal = true
-          } else {
-            blobFetchTerminal = false
-          }
-        }
         async let heroResult: UIImage? = if let imageData, existing?.image == nil {
           await Task.detached { ImageURLDetector.downsampledImage(from: imageData) }.value
         } else {
@@ -337,10 +316,7 @@ extension ChatViewModel {
         if hero != nil || icon != nil {
           self?.timeline.apply(.previewAssetsDecoded(messageID: id, assets: DecodedPreviewAssets(image: hero, icon: icon)))
         }
-        // Keep empty or undecodable legacy blob fetches marked in-flight so repeated postApply passes do not re-query SQLite.
-        if !(needsBlobFetch && blobFetchTerminal && hero == nil && icon == nil) {
-          self?.bake.legacyPreviewDecodeInFlight.remove(id)
-        }
+        self?.bake.legacyPreviewDecodeInFlight.remove(id)
       }
     }
   }

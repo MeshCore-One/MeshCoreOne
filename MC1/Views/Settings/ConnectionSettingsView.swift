@@ -40,7 +40,7 @@ struct ConnectionSettingsView: View {
         connectedDevice: { appState.connectedDevice },
         currentTransportType: { appState.connectionManager.currentTransportType }
       )
-      await radioWiFi.noteSessionReadiness()
+      await radioWiFi.load()
     }
   }
 
@@ -83,8 +83,8 @@ struct ConnectionSettingsView: View {
   private var radioWiFiRefreshID: RadioWiFiRefreshID {
     RadioWiFiRefreshID(
       service: (appState.services?.settingsService).map(ObjectIdentifier.init),
-      isReady: appState.connectionState == .ready,
-      settingsRevision: appState.radioWiFiSettingsRevision
+      radioID: appState.connectedDevice?.radioID,
+      isReady: appState.connectionState == .ready
     )
   }
 
@@ -100,8 +100,8 @@ struct ConnectionSettingsView: View {
 
   private struct RadioWiFiRefreshID: Equatable {
     var service: ObjectIdentifier?
+    var radioID: UUID?
     var isReady: Bool
-    var settingsRevision: UInt64
   }
 }
 

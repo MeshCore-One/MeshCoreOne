@@ -469,4 +469,45 @@ struct CLIToolViewModelTests {
     #expect(viewModel.tabSuggestions == nil)
     #expect(viewModel.tabSelectionIndex == nil)
   }
+
+  @Test
+  func `Sensor contacts are listed by nodes and accepted by login`() async throws {
+    let container = try TestRustContainer()
+    defer { container.shutdown() }
+    let radio = ConnectionTestRadioTransport()
+    let (bridge, radioID) = try await container.connectTestRadio(radio)
+    defer { bridge.close() }
+    let store = PersistenceStore(modelContainer: container)
+    let services = ServiceContainer.forTesting(host: container.host, radioID: radioID, dataStore: store)
+    defer { Task { await services.tearDown() } }
+
+    let sensor = ContactDTO.testFixture(
+      radioID: radioID,
+      publicKey: Data(repeating: 0x77, count: ProtocolLimits.publicKeySize),
+      name: "WeatherSensor",
+      typeRawValue: ContactType.sensor.rawValue
+    )
+    try await store.saveContact(sensor)
+
+    let viewModel = CLIToolViewModel()
+    viewModel.configure(
+      dependencies: makeDependencies(
+        remoteNodeService: { services.remoteNodeService },
+        dataStore: { store },
+        radioID: { radioID }
+      ),
+      localDeviceName: "TestDevice",
+      sendSelfAdvert: { _ in }
+    )
+    viewModel.activeSession = .local(deviceName: "TestDevice")
+    defer { viewModel.cleanup() }
+
+    await viewModel.handleNodesCommand()
+    let nodesOutput = viewModel.outputLines.map(\.text).joined(separator: "\n")
+    #expect(nodesOutput.contains("WeatherSensor"))
+    #expect(nodesOutput.contains(L10n.Contacts.Contacts.NodeKind.sensor))
+
+    await viewModel.handleLogin("WeatherSensor")
+    #expect(viewModel.pendingLoginContact?.id == sensor.id)
+  }
 }

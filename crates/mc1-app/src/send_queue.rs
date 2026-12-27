@@ -10,8 +10,8 @@ use crate::types::{
     SEND_QUEUE_PARK_TIMEOUT_MS,
 };
 use mc1_codecs::media::{
-    ChannelMessagePreflightError, is_mco_image_channel_data_text, parse_channel_mesh_seq,
-    prepare_channel_message,
+    ChannelMessagePreflightError, MessageTransport, is_mco_image_channel_data_text,
+    parse_channel_mesh_seq, prepare_channel_message,
 };
 use mc1_codecs::reactions::generate_message_hash;
 use mc1_codecs::{MonotonicMillis, PublicKey, RadioId};
@@ -23,8 +23,8 @@ use mc1_store::store::messages::{
     MESSAGE_STATUS_PENDING, PENDING_SEND_KIND_CHANNEL, PENDING_SEND_KIND_DM,
 };
 use mc1_store::store::reactions::channel_reaction_target;
+use meshcore::ContactType;
 use meshcore::protocol_limits::{MAX_DIRECT_MESSAGE_LENGTH, MAX_DM_TEXT_BYTES};
-use meshcore::{ContactType, ErrorCode};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 fn emit_msg_enqueued(fx: &mut Fx, has_contact: bool, has_channel: bool) {
@@ -55,21 +55,6 @@ pub(crate) const fn is_transport_error(err: &SessionError) -> bool {
             | SessionError::ConnectionLost
             | SessionError::WriteFailed(WriteError::Failed)
     )
-}
-
-pub const fn is_transient_dm_session_error(err: &SessionError) -> bool {
-    is_transport_error(err)
-        || matches!(err, SessionError::DeviceError { code } if *code == ErrorCode::TableFull.as_byte())
-}
-
-pub const fn is_transient_channel_session_error(err: &SessionError, sent_datagram: bool) -> bool {
-    let retryable = if sent_datagram {
-        ErrorCode::TableFull.as_byte()
-    } else {
-        ErrorCode::NotFound.as_byte()
-    };
-    is_transport_error(err)
-        || matches!(err, SessionError::DeviceError { code } if *code == retryable)
 }
 
 #[derive(Debug, Clone)]
@@ -247,7 +232,7 @@ pub(crate) fn outgoing_message_dto(
         text_type: 0,
         timestamp,
         timestamp_corrected: false,
-        transport_raw_value: None,
+        transport_raw_value: Some(MessageTransport::Text.as_i64() as u8),
     }
 }
 
@@ -562,15 +547,18 @@ impl AppEngine {
                 ChannelMessagePreflightError::NotConnected => AppEngineError::NotConnected,
             })?;
         let text = prepared.canonical_text;
-        let sender_name = if prepared.force_group_text
-            && (parse_channel_mesh_seq(&text).is_some() || is_mco_image_channel_data_text(&text))
-        {
-            None
+        let transport = if prepared.force_group_text {
+            MessageTransport::Text
+        } else if is_mco_image_channel_data_text(&text) {
+            MessageTransport::ChannelDataMcoImage
+        } else if parse_channel_mesh_seq(&text).is_some() {
+            MessageTransport::ChannelDataMeshSeq
         } else {
-            prepared
-                .sender_node_name
-                .or_else(|| local_node_name.clone())
+            MessageTransport::Text
         };
+        let sender_name = prepared
+            .sender_node_name
+            .or_else(|| local_node_name.clone());
         let existed = existing.is_some();
         let is_replacement = existed || req.is_resend;
         if !existed {
@@ -579,6 +567,7 @@ impl AppEngine {
             msg.channel_index = Some(req.channel_index);
             msg.text_type = req.text_type;
             msg.sender_node_name = sender_name;
+            msg.transport_raw_value = Some(transport.as_i64() as u8);
             let datagram = classify_outgoing_channel_datagram(
                 req.channel_index,
                 fw,

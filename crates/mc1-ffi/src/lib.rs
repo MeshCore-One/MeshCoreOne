@@ -17,10 +17,6 @@ use crate::runtime::FfiCancelToken;
 use mc1_app::radio_presets::{self as presets, RadioRegionFilter};
 use mc1_app::{NoReplyCommandKind, RadioPresetCatalog, RadioRegion, SensorSettingsPage};
 use mc1_codecs::{ContactId, dedup, media, reactions};
-#[cfg(feature = "apple-swiftdata-migration")]
-use mc1_store::db::StoragePaths;
-#[cfg(feature = "apple-swiftdata-migration")]
-use mc1_store::migration::read_migration_fingerprint_at_path as store_read_fingerprint_at_path;
 use mc1_store::store::{TextRuleMatch, TextRulesPreference};
 use meshcore::{CliResponse, generate_identity_seeded};
 use std::sync::Arc;
@@ -89,19 +85,38 @@ impl FfiStreamFramer {
     }
 }
 
-#[cfg(feature = "apple-swiftdata-migration")]
-#[uniffi::export]
-pub fn read_migration_fingerprint_at_path(
-    db_dir: String,
-    staging_dir: String,
-) -> Result<Option<String>, FfiError> {
-    let paths = StoragePaths::new(db_dir, staging_dir);
-    Ok(store_read_fingerprint_at_path(&paths)?)
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSplitCliPrefix {
+    pub prefix: String,
+    pub body: String,
 }
 
 #[uniffi::export]
 pub fn parse_cli_response(text: String, query: Option<String>) -> CliResponse {
     CliResponse::parse(&text, query.as_deref())
+}
+
+#[uniffi::export]
+pub fn is_cli_read_only_query(command: String) -> bool {
+    meshcore::is_read_only_query(&command)
+}
+
+#[uniffi::export]
+pub fn is_cli_plausible_response(response: String, query: String) -> bool {
+    meshcore::is_plausible_response(&response, &query)
+}
+
+#[uniffi::export]
+pub fn split_cli_echoed_prefix(text: String) -> Option<FfiSplitCliPrefix> {
+    meshcore::split_echoed_prefix(&text).map(|(prefix, body)| FfiSplitCliPrefix {
+        prefix: prefix.to_owned(),
+        body: body.to_owned(),
+    })
+}
+
+#[uniffi::export]
+pub fn rewrite_remote_cli_command(command: String, unix_secs: i64) -> String {
+    mc1_app::rewrite_remote_cli_command(&command, unix_secs)
 }
 
 #[uniffi::export]

@@ -142,7 +142,8 @@ public final class LegacyMigrationCancelHandle: Sendable {
 public struct LegacySwiftDataMigrator: Sendable {
   public static let maxRowsPerBatch = 250
   public static let maxBlobBytesPerBatch = 512 * 1024
-  public static let diskSpaceMultiplier = 2.5
+  public static let diskSpaceMultiplier = 1.2
+  public static let minimumRequiredDiskSpaceBytes: UInt64 = 32 * 1024 * 1024
 
   private static let logger = Logger(subsystem: "com.mc1", category: "LegacySwiftDataMigrator")
   private static let staleClonePrefix = "swiftdata-clone-"
@@ -230,14 +231,7 @@ public struct LegacySwiftDataMigrator: Sendable {
     let requiredBytes = try preflightDiskSpace(paths: paths)
     try checkCancelled(cancel)
 
-    let preCloneStat = SwiftDataFingerprint.captureStatSnapshot(legacyStoreURL: paths.legacyStoreURL)
-    let fingerprint: String
-    do {
-      fingerprint = try SwiftDataFingerprint.computeDigest(at: paths.legacyStoreURL)
-    } catch {
-      throw LegacyMigrationError.fingerprintFailed(error.localizedDescription)
-    }
-    try checkCancelled(cancel)
+    let fingerprint = SwiftDataFingerprint.oneWayMigrationMarker
 
     onProgress?(LegacyMigrationProgress(phase: .cloningStore, completedRows: 0, totalRows: 0))
     do {
@@ -382,38 +376,6 @@ public struct LegacySwiftDataMigrator: Sendable {
     onProgress?(LegacyMigrationProgress(phase: .finalizing, completedRows: completedRows, totalRows: totalRows))
     try checkCancelled(cancel)
 
-    let pendingMarkerPath = paths.dbDirectory.appendingPathComponent(
-      SwiftDataFingerprint.postFinalizePendingFileName,
-      isDirectory: false
-    ).path
-    let pendingMarkerExistedBeforeFinalize = fileManager.fileExists(atPath: pendingMarkerPath)
-    var postFinalizeCompleted = false
-    do {
-      try SwiftDataFingerprint.writePostFinalizePendingMarker(in: paths.dbDirectory)
-    } catch {
-      if Self.isOutOfDiskSpaceError(error) {
-        throw insufficientDiskSpaceError(requiredBytes: requiredBytes, targetURL: paths.dbDirectory)
-      }
-      throw LegacyMigrationError.writerFailed("Failed to write post-finalize marker: \(error.localizedDescription)")
-    }
-    defer {
-      if (!finalized && !pendingMarkerExistedBeforeFinalize) || postFinalizeCompleted {
-        SwiftDataFingerprint.removePostFinalizePendingMarker(in: paths.dbDirectory)
-      }
-    }
-
-    let archivedName: String?
-    do {
-      archivedName = try writer.finalize(
-        fingerprint: fingerprint,
-        archivePriorEpochSecs: Int64(nowSecs),
-        cancel: cancel
-      )
-      finalized = true
-    } catch {
-      throw mapFfiError(error, requiredBytes: requiredBytes, targetURL: paths.dbDirectory)
-    }
-
     if let stagedTextRules {
       try commitStagedTextRulesFile(
         from: stagedTextRules.stagedURL,
@@ -423,21 +385,22 @@ public struct LegacySwiftDataMigrator: Sendable {
     }
     applyUserDefaultsBackfill(state: state, defaults: defaults)
 
-    protectMigratedDatabaseFiles(in: paths.dbDirectory)
-
-    SwiftDataFingerprint.removePostFinalizePendingMarker(in: paths.dbDirectory)
-    postFinalizeCompleted = true
-
-    if let preCloneStat,
-       let postStat = SwiftDataFingerprint.captureStatSnapshot(legacyStoreURL: paths.legacyStoreURL),
-       preCloneStat == postStat {
-      try? SwiftDataFingerprint.writeStatCache(postStat, fingerprint: fingerprint, in: paths.dbDirectory)
+    do {
+      try writer.finalize(
+        fingerprint: fingerprint,
+        cancel: cancel
+      )
+      finalized = true
+    } catch {
+      throw mapFfiError(error, requiredBytes: requiredBytes, targetURL: paths.dbDirectory)
     }
+
+    protectMigratedDatabaseFiles(in: paths.dbDirectory)
 
     onProgress?(LegacyMigrationProgress(phase: .completed, completedRows: max(completedRows, totalRows), totalRows: totalRows))
     return LegacyMigrationResult(
       fingerprint: fingerprint,
-      archivedPriorDatabaseName: archivedName,
+      archivedPriorDatabaseName: nil,
       migratedTableCounts: counts,
       migratedTextRulesCount: stagedTextRules?.ruleCount ?? 0
     )
@@ -460,7 +423,8 @@ public struct LegacySwiftDataMigrator: Sendable {
 
   private func preflightDiskSpace(paths: LegacyMigrationPaths) throws -> UInt64 {
     let sourceBytes = calculateLegacyStoreTotalBytes(legacyStoreURL: paths.legacyStoreURL)
-    let requiredBytes = UInt64(ceil(Double(sourceBytes) * Self.diskSpaceMultiplier))
+    let scaledBytes = UInt64(ceil(Double(sourceBytes) * Self.diskSpaceMultiplier))
+    let requiredBytes = max(scaledBytes, Self.minimumRequiredDiskSpaceBytes)
     let probeURL = existingAncestor(of: paths.dbDirectory)
     let availableBytes: UInt64
     do {
@@ -959,64 +923,6 @@ public struct LegacySwiftDataMigrator: Sendable {
     counts: inout [String: Int],
     reportProgress: (LegacyMigrationPhase, Int) -> Void
   ) throws {
-    counts["rx_log_entries"] = try streamModelTable(
-      RxLogEntry.self,
-      table: .rxLogEntries,
-      context: context,
-      blobBytes: { $0.rawPayload.count + $0.packetPayload.count },
-      transform: { entry in
-        RxLogEntryRowPayload(
-          id: entry.id,
-          radioID: state.resolveRadioID(entry.radioID),
-          receivedAt: sanitizeFinite(entry.receivedAt.timeIntervalSince1970),
-          snr: sanitizeOptionalFinite(entry.snr),
-          rssi: entry.rssi.map(Int64.init),
-          routeType: Int64(entry.routeType),
-          payloadType: Int64(entry.payloadType),
-          payloadVersion: Int64(entry.payloadVersion),
-          transportCode: entry.transportCode,
-          pathLength: Int64(entry.pathLength),
-          pathNodes: entry.pathNodes,
-          packetPayload: entry.packetPayload,
-          rawPayload: entry.rawPayload,
-          packetHash: entry.packetHash,
-          channelIndex: entry.channelIndex.map(Int64.init),
-          channelName: entry.channelName,
-          decryptStatus: Int64(entry.decryptStatus),
-          fromContactName: entry.fromContactName,
-          toContactName: entry.toContactName,
-          senderTimestamp: entry.senderTimestamp.map(Int64.init),
-          regionScope: entry.regionScope,
-          regionScopeMatches: entry.regionScopeMatches,
-          payloadTypeBits: Int64(entry.payloadTypeBits),
-          decodedText: nil,
-          datagramDataType: nil,
-          datagramData: nil
-        )
-      }
-    ) { delta in
-      reportProgress(.migratingMetadata, delta)
-    }
-
-    counts["debug_log_entries"] = try streamModelTable(
-      DebugLogEntry.self,
-      table: .debugLogEntries,
-      context: context,
-      blobBytes: { _ in 0 },
-      transform: { entry in
-        DebugLogEntryRowPayload(
-          id: entry.id,
-          timestamp: sanitizeFinite(entry.timestamp.timeIntervalSince1970),
-          level: Int64(entry.level),
-          subsystem: entry.subsystem,
-          category: entry.category,
-          message: entry.message
-        )
-      }
-    ) { delta in
-      reportProgress(.migratingMetadata, delta)
-    }
-
     counts["link_preview_data"] = try streamModelTable(
       LinkPreviewData.self,
       table: .linkPreviewData,
@@ -1034,24 +940,6 @@ public struct LegacySwiftDataMigrator: Sendable {
           imageWidth: preview.imageWidth.map(Int64.init),
           imageHeight: preview.imageHeight.map(Int64.init),
           fetchedAt: sanitizeFinite(preview.fetchedAt.timeIntervalSince1970)
-        )
-      }
-    ) { delta in
-      reportProgress(.migratingMetadata, delta)
-    }
-
-    counts["pending_radio_erases"] = try streamModelTable(
-      PendingRadioErase.self,
-      table: .pendingRadioErases,
-      context: context,
-      blobBytes: { _ in 0 },
-      transform: { erase in
-        PendingRadioEraseRowPayload(
-          radioID: state.resolveRadioID(erase.radioID),
-          deviceID: state.resolveDeviceID(erase.deviceID),
-          pairingID: erase.pairingID,
-          radioName: erase.radioName,
-          isFactoryReset: erase.isFactoryReset
         )
       }
     ) { delta in
@@ -1083,41 +971,6 @@ public struct LegacySwiftDataMigrator: Sendable {
           ackCodes: send.ackCodes,
           ackSentAt: sanitizeOptionalFinite(send.ackSentAt?.timeIntervalSince1970),
           ackDeadline: sanitizeOptionalFinite(send.ackDeadline?.timeIntervalSince1970)
-        )
-      }
-    ) { delta in
-      reportProgress(.migratingMetadata, delta)
-    }
-
-    counts["recently_blocked_messages"] = try streamModelTable(
-      RecentlyBlockedMessage.self,
-      table: .recentlyBlockedMessages,
-      context: context,
-      blobBytes: { $0.wireText.count + $0.matchData.count },
-      transform: { blocked in
-        let resolvedRadioID = state.resolveRadioID(blocked.radioID)
-        let rewrittenConversationID = blocked.conversationID.map {
-          state.resolveTextRulesConversationID(
-            originalRadioID: blocked.radioID,
-            resolvedRadioID: resolvedRadioID,
-            conversationID: $0
-          )
-        }
-        return RecentlyBlockedMessageRowPayload(
-          id: blocked.id,
-          radioID: resolvedRadioID,
-          conversationID: rewrittenConversationID,
-          senderPrefix: blocked.senderPrefix,
-          senderTimestamp: blocked.senderTimestamp,
-          textTypeRawValue: blocked.textTypeRawValue,
-          wireText: blocked.wireText,
-          arrivedAt: sanitizeFinite(blocked.arrivedAt.timeIntervalSince1970),
-          body: blocked.body,
-          sender: blocked.sender,
-          conversationName: blocked.conversationName,
-          radioName: blocked.radioName,
-          matchData: blocked.matchData,
-          contactID: blocked.contactID.map { state.resolveContactID($0) }
         )
       }
     ) { delta in
@@ -1267,10 +1120,7 @@ public struct LegacySwiftDataMigrator: Sendable {
     try collect(SavedTracePath.self) { $0.radioID }
     try collect(DiscoveredNode.self) { $0.radioID }
     try collect(BlockedChannelSender.self) { $0.radioID }
-    try collect(RxLogEntry.self) { $0.radioID }
     try collect(PendingSend.self) { $0.radioID }
-    try collect(PendingRadioErase.self) { $0.radioID }
-    try collect(RecentlyBlockedMessage.self) { $0.radioID }
     try collect(NodeStatusSnapshot.self) { $0.selfRadioID }
 
     return radioIDs
@@ -2079,12 +1929,8 @@ public struct LegacySwiftDataMigrator: Sendable {
       (try? context.fetchCount(FetchDescriptor<BlockedChannelSender>())) ?? 0,
       (try? context.fetchCount(FetchDescriptor<NodeStatusSnapshot>())) ?? 0,
       (try? context.fetchCount(FetchDescriptor<DiscoveredNode>())) ?? 0,
-      (try? context.fetchCount(FetchDescriptor<RxLogEntry>())) ?? 0,
-      (try? context.fetchCount(FetchDescriptor<DebugLogEntry>())) ?? 0,
       (try? context.fetchCount(FetchDescriptor<LinkPreviewData>())) ?? 0,
-      (try? context.fetchCount(FetchDescriptor<PendingRadioErase>())) ?? 0,
-      (try? context.fetchCount(FetchDescriptor<PendingSend>())) ?? 0,
-      (try? context.fetchCount(FetchDescriptor<RecentlyBlockedMessage>())) ?? 0
+      (try? context.fetchCount(FetchDescriptor<PendingSend>())) ?? 0
     ]
     return counts.reduce(0, +)
   }
@@ -3059,73 +2905,6 @@ private struct DiscoveredNodeRowPayload: Encodable {
   }
 }
 
-private struct RxLogEntryRowPayload: Encodable {
-  let id: UUID
-  let radioID: UUID
-  let receivedAt: Double
-  let snr: Double?
-  let rssi: Int64?
-  let routeType: Int64
-  let payloadType: Int64
-  let payloadVersion: Int64
-  let transportCode: Data?
-  let pathLength: Int64
-  let pathNodes: Data
-  let packetPayload: Data
-  let rawPayload: Data
-  let packetHash: String
-  let channelIndex: Int64?
-  let channelName: String?
-  let decryptStatus: Int64
-  let fromContactName: String?
-  let toContactName: String?
-  let senderTimestamp: Int64?
-  let regionScope: String?
-  let regionScopeMatches: [String]
-  let payloadTypeBits: Int64
-  let decodedText: String?
-  let datagramDataType: UInt16?
-  let datagramData: Data?
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case radioID = "radio_id"
-    case receivedAt = "received_at"
-    case snr
-    case rssi
-    case routeType = "route_type"
-    case payloadType = "payload_type"
-    case payloadVersion = "payload_version"
-    case transportCode = "transport_code"
-    case pathLength = "path_length"
-    case pathNodes = "path_nodes"
-    case packetPayload = "packet_payload"
-    case rawPayload = "raw_payload"
-    case packetHash = "packet_hash"
-    case channelIndex = "channel_index"
-    case channelName = "channel_name"
-    case decryptStatus = "decrypt_status"
-    case fromContactName = "from_contact_name"
-    case toContactName = "to_contact_name"
-    case senderTimestamp = "sender_timestamp"
-    case regionScope = "region_scope"
-    case regionScopeMatches = "region_scope_matches"
-    case payloadTypeBits = "payload_type_bits"
-    case decodedText = "decoded_text"
-    case datagramDataType = "datagram_data_type"
-    case datagramData = "datagram_data"
-  }
-}
-
-private struct DebugLogEntryRowPayload: Encodable {
-  let id: UUID
-  let timestamp: Double
-  let level: Int64
-  let subsystem: String
-  let category: String
-  let message: String
-}
-
 private struct LinkPreviewDataRowPayload: Encodable {
   let url: String
   let title: String?
@@ -3143,22 +2922,6 @@ private struct LinkPreviewDataRowPayload: Encodable {
     case imageWidth = "image_width"
     case imageHeight = "image_height"
     case fetchedAt = "fetched_at"
-  }
-}
-
-private struct PendingRadioEraseRowPayload: Encodable {
-  let radioID: UUID
-  let deviceID: UUID
-  let pairingID: UUID
-  let radioName: String
-  let isFactoryReset: Bool?
-
-  private enum CodingKeys: String, CodingKey {
-    case radioID = "radio_id"
-    case deviceID = "device_id"
-    case pairingID = "pairing_id"
-    case radioName = "radio_name"
-    case isFactoryReset = "is_factory_reset"
   }
 }
 
@@ -3201,39 +2964,5 @@ private struct PendingSendRowPayload: Encodable {
     case ackCodes = "ack_codes"
     case ackSentAt = "ack_sent_at"
     case ackDeadline = "ack_deadline"
-  }
-}
-
-private struct RecentlyBlockedMessageRowPayload: Encodable {
-  let id: UUID
-  let radioID: UUID
-  let conversationID: UUID?
-  let senderPrefix: Data?
-  let senderTimestamp: UInt32
-  let textTypeRawValue: UInt8?
-  let wireText: Data
-  let arrivedAt: Double
-  let body: String
-  let sender: String?
-  let conversationName: String?
-  let radioName: String?
-  let matchData: Data
-  let contactID: UUID?
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case radioID = "radio_id"
-    case conversationID = "conversation_id"
-    case senderPrefix = "sender_prefix"
-    case senderTimestamp = "sender_timestamp"
-    case textTypeRawValue = "text_type_raw_value"
-    case wireText = "wire_text"
-    case arrivedAt = "arrived_at"
-    case body
-    case sender
-    case conversationName = "conversation_name"
-    case radioName = "radio_name"
-    case matchData = "match_data"
-    case contactID = "contact_id"
   }
 }

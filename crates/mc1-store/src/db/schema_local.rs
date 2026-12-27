@@ -154,13 +154,3 @@ CREATE TABLE IF NOT EXISTS watchlist_failures (
 );
 "#
 );
-
-#[cfg(feature = "apple-swiftdata-migration")]
-pub const LEGACY_PREVIEW_BLOBS_DDL: &str = r#"
-CREATE TABLE IF NOT EXISTS legacy_message_preview_blobs (
-    message_id BLOB PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-    radio_id BLOB NOT NULL REFERENCES radios(radio_id) ON DELETE CASCADE,
-    image_data BLOB,
-    icon_data BLOB
-);
-"#;

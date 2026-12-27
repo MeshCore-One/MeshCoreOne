@@ -1325,10 +1325,6 @@ final class LineOfSightViewModel {
   // MARK: - Testing Helpers
 
   #if DEBUG
-    var analysisTaskForTesting: Task<Void, Never>? {
-      analysisTask
-    }
-
     /// Testing helper to set analysis status directly
     func setAnalysisStatusForTesting(_ result: PathAnalysisResult) {
       analysisStatus = .result(result)

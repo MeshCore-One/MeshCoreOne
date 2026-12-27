@@ -536,8 +536,7 @@ struct RadioPresetEncodingTests {
       frequencyMHz: frequencyMHz,
       bandwidthKHz: bandwidthKHz,
       spreadingFactor: 7,
-      codingRate: 5,
-      availability: .continent(.northAmerica)
+      codingRate: 5
     )
   }
 
@@ -564,8 +563,7 @@ struct RadioPresetPathHashSizeTests {
       bandwidthKHz: 62.5,
       spreadingFactor: 7,
       codingRate: 5,
-      pathHashSize: pathHashSize,
-      availability: .countries(["NL"])
+      pathHashSize: pathHashSize
     )
   }
 

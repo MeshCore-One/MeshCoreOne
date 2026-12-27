@@ -82,8 +82,6 @@ extension AppState {
           self.connectionManager.allowedRepeatFreqRanges = ranges
         case let .defaultFloodScopeUpdated(name):
           self.connectionManager.updateDefaultFloodScopeName(name)
-        case .radioWiFiChanged:
-          radioWiFiSettingsRevision &+= 1
         }
       }
     }

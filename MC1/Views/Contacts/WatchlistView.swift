@@ -71,7 +71,6 @@ struct WatchlistView: View {
         hasAppearedOnce = true
       }
     }
-    .modifier(WatchlistAnnouncementModifier(coordinator: coordinator))
     .navigationTitle(L10n.Contacts.Contacts.List.watchlist)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
@@ -90,17 +89,6 @@ private struct LoadReadingsKey: Equatable {
   let radioID: UUID
   let rowIDs: [UUID]
   let reloadTick: Int
-}
-
-private struct WatchlistAnnouncementModifier: ViewModifier {
-  let coordinator: WatchlistRefreshCoordinator
-
-  func body(content: Content) -> some View {
-    content.onChange(of: coordinator.activePhase) { _, newPhase in
-      guard newPhase == .retryingViaFlood else { return }
-      AccessibilityNotification.Announcement(L10n.Contacts.Contacts.Watchlist.phaseRetryingViaFlood).post()
-    }
-  }
 }
 
 private struct WatchlistProgressSection: View {
@@ -394,7 +382,7 @@ private struct WatchlistRow: View {
             .controlSize(.mini)
           Text(WatchlistReading.phaseText(activePhase ?? .checkingStatus))
             .font(.footnote)
-            .foregroundStyle(activePhase == .retryingViaFlood ? .orange : .secondary)
+            .foregroundStyle(.secondary)
         }
       }
     }

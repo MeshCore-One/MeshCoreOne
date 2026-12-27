@@ -6,7 +6,7 @@ use crate::sync::ActiveSyncWork;
 use crate::sync_contacts::{
     AdvertSyncRun, classify_contact_watermark, plan_advert_contact_sync_since,
 };
-use crate::types::{ADVERT_SYNC_DEBOUNCE_MS, ContactWatermarkKind, EngineClock, EngineEffect};
+use crate::types::{ADVERT_SYNC_DEBOUNCE_MS, EngineClock, EngineEffect};
 use mc1_codecs::{MonotonicMillis, PublicKey, RadioId};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::mc1_log;
@@ -15,43 +15,20 @@ use meshcore::{Command, MeshContact};
 use std::collections::BTreeSet;
 use tracing::Level;
 
-const CONTACT_MUTATION_QUIET_WINDOW_MS: u64 = 5_500;
-
 #[derive(Default)]
 pub(crate) struct LiveDiscoveryState {
     pending_unknown_adverts: BTreeSet<[u8; 32]>,
     pending_path_updates: BTreeSet<[u8; 32]>,
     needs_delta_sync: bool,
     debounce_deadline: Option<MonotonicMillis>,
-    contact_quiet_until: Option<MonotonicMillis>,
+    deferred_by_contact_mutation: bool,
     has_pending_fg_update: bool,
 }
 
 impl LiveDiscoveryState {
     fn arm(&mut self, now: MonotonicMillis) {
         let debounce = MonotonicMillis(now.0.saturating_add(ADVERT_SYNC_DEBOUNCE_MS));
-        let target = match self.contact_quiet_until {
-            Some(quiet) if quiet > debounce => quiet,
-            _ => debounce,
-        };
-        self.debounce_deadline.get_or_insert(target);
-    }
-
-    pub(crate) fn arm_contact_quiet_window(&mut self, now: MonotonicMillis) {
-        let until = MonotonicMillis(now.0.saturating_add(CONTACT_MUTATION_QUIET_WINDOW_MS));
-        self.contact_quiet_until = Some(match self.contact_quiet_until {
-            Some(prev) if prev > until => prev,
-            _ => until,
-        });
-        if let Some(dl) = self.debounce_deadline
-            && dl < until
-        {
-            self.debounce_deadline = Some(until);
-        }
-    }
-
-    pub(crate) fn contact_quiet_until(&self) -> Option<MonotonicMillis> {
-        self.contact_quiet_until
+        self.debounce_deadline.get_or_insert(debounce);
     }
 
     pub(crate) fn next_deadline(&self, fg: bool, can_delta: bool) -> Option<MonotonicMillis> {
@@ -233,7 +210,13 @@ impl AppEngine {
                     &[contact],
                     f64::from(cx.clock.unix.0),
                 )?;
-                self.refresh_rx_log_contacts_and_reprocess(rid, cx.fx)?;
+                if !self
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.rx_log.has_contact_key(&pk))
+                {
+                    self.refresh_rx_log_contacts_and_reprocess(rid, cx.fx)?;
+                }
                 cx.fx.push(EngineEffect::Push(
                     crate::types::PushEvent::ContactsChanged { radio_id: rid },
                 ));
@@ -354,6 +337,21 @@ impl AppEngine {
         self.maybe_rearm_or_fire_live_delta_sync(cx)
     }
 
+    pub(crate) fn resume_live_delta_sync_after_contact_mutation(&mut self, cx: &mut Cx) -> AppRes {
+        let resume = self.active.as_mut().is_some_and(|a| {
+            if std::mem::take(&mut a.live_discovery.deferred_by_contact_mutation) {
+                a.live_discovery.debounce_deadline = None;
+                true
+            } else {
+                false
+            }
+        });
+        if resume {
+            self.maybe_rearm_or_fire_live_delta_sync(cx)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn maybe_rearm_or_fire_live_delta_sync(&mut self, cx: &mut Cx) -> AppRes {
         if !self.is_in_foreground {
             return Ok(());
@@ -361,7 +359,7 @@ impl AppEngine {
         let Some((rid, _)) = self.discovery_scope() else {
             return Ok(());
         };
-        let Some((full_done, unknown)) = self.active.as_mut().and_then(|a| {
+        let Some(unknown) = self.active.as_mut().and_then(|a| {
             let ld = &mut a.live_discovery;
             if !ld.needs_delta_sync
                 || ld
@@ -383,22 +381,13 @@ impl AppEngine {
                 )
             });
             if has_active_contact_mutation {
-                ld.arm_contact_quiet_window(cx.clock.monotonic);
-                ld.debounce_deadline = ld.contact_quiet_until;
+                ld.deferred_by_contact_mutation = true;
+                ld.arm(cx.clock.monotonic);
                 return None;
             }
-            if let Some(until) = ld.contact_quiet_until {
-                if cx.clock.monotonic < until {
-                    ld.debounce_deadline = Some(until);
-                    return None;
-                }
-                ld.contact_quiet_until = None;
-            }
+            ld.deferred_by_contact_mutation = false;
             ld.needs_delta_sync = false;
-            Some((
-                a.sync.full_contact_sync_completed,
-                std::mem::take(&mut ld.pending_unknown_adverts),
-            ))
+            Some(std::mem::take(&mut ld.pending_unknown_adverts))
         }) else {
             return Ok(());
         };
@@ -406,16 +395,7 @@ impl AppEngine {
             .store
             .fetch_device_by_radio_id(rid.0)?
             .map(|d| d.last_contact_sync);
-        let wm = classify_contact_watermark(stored);
-        if matches!(wm, ContactWatermarkKind::None) && !full_done {
-            if let Some(ld) = self.active.as_mut().map(|a| &mut a.live_discovery) {
-                ld.needs_delta_sync = true;
-                ld.pending_unknown_adverts.extend(unknown);
-                ld.arm(cx.clock.monotonic);
-            }
-            return Ok(());
-        }
-        let since_secs = plan_advert_contact_sync_since(wm, false);
+        let since_secs = plan_advert_contact_sync_since(classify_contact_watermark(stored), false);
         if let Some(a) = self.active.as_mut() {
             a.sync.work = ActiveSyncWork::Advert(AdvertSyncRun {
                 since_secs,

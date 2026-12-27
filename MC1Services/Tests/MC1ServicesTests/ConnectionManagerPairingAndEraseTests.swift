@@ -10,7 +10,7 @@ import Testing
 @MainActor
 struct ConnectionManagerPairingAndEraseTests {
   @Test
-  func `pairNewDevice guards re-entry stops BLE scan before picker polls other-app reconnection and prunes orphaned system accessories`() async throws {
+  func `pairNewDevice guards re-entry stops BLE scan before picker and prunes orphaned system accessories`() async throws {
     try await ConnectionManagerTestHarness.withHarness(requiresActivePairingSession: true) { harness in
       let manager = harness.manager
       let ask = harness.accessorySetupKit
@@ -21,39 +21,6 @@ struct ConnectionManagerPairingAndEraseTests {
       }
       #expect(manager.isPairingInProgress)
       manager.setTestState(isPairingInProgress: false)
-
-      await harness.stateMachine.setStubbedIsDeviceConnectedToSystem(true)
-      #expect(await manager.waitForOtherAppReconnection(harness.peripheralID) == true)
-      #expect(await harness.stateMachine.isDeviceConnectedToSystemCalls.count == 1)
-
-      let checkCounter = Mutex(0)
-      await harness.stateMachine.setIsDeviceConnectedToSystemHandler { _ in
-        checkCounter.withLock { count in
-          count += 1
-          return count >= 3
-        }
-      }
-      var delayedDetected: Bool?
-      let delayedPoll = Task { @MainActor in
-        delayedDetected = await manager.waitForOtherAppReconnection(harness.peripheralID)
-      }
-      try await waitUntilClockAdvances(harness.reconnectionClock, "delayed other-app poll should finish") {
-        delayedDetected != nil
-      }
-      await delayedPoll.value
-      #expect(delayedDetected == true)
-
-      await harness.stateMachine.setIsDeviceConnectedToSystemHandler(nil)
-      await harness.stateMachine.setStubbedIsDeviceConnectedToSystem(false)
-      var exhaustedDetected: Bool?
-      let exhaustedPoll = Task { @MainActor in
-        exhaustedDetected = await manager.waitForOtherAppReconnection(harness.peripheralID)
-      }
-      try await waitUntilClockAdvances(harness.reconnectionClock, "6-check other-app poll should exhaust") {
-        exhaustedDetected != nil
-      }
-      await exhaustedPoll.value
-      #expect(exhaustedDetected == false)
 
       let scanConsumer = Task { @MainActor in
         for await _ in manager.startBLEScanning() {}
@@ -69,7 +36,6 @@ struct ConnectionManagerPairingAndEraseTests {
       ask.pickerGate = pickerGate.stream
       ask.setPairedAccessories([ASAccessory(bluetoothIdentifier: harness.peripheralID, displayName: "PairedRadio")])
       ask.setPickerResult(.success(harness.peripheralID))
-      manager.otherAppWaitStrategyOverride = { _ in false }
 
       let pairTask = Task { @MainActor in
         try await manager.pairNewDevice()
@@ -155,7 +121,6 @@ struct ConnectionManagerPairingAndEraseTests {
       ask.removeAccessoryError = nil
       try await manager.deleteDevice(id: otherDeviceID)
       #expect(manager.lastConnectedDeviceID == harness.peripheralID)
-      #expect(LastConnectionStore(defaults: harness.defaults).bondVerifiedDeviceID == harness.peripheralID)
       #expect(clearedLastConnectedCount == 0)
 
       let confirmContext = try #require(manager.captureCurrentRemoval())
@@ -167,7 +132,6 @@ struct ConnectionManagerPairingAndEraseTests {
       #expect(manager.connectedDevice == nil)
       #expect(manager.connectionIntent == .userDisconnected)
       #expect(manager.lastConnectedDeviceID == nil)
-      #expect(LastConnectionStore(defaults: harness.defaults).bondVerifiedDeviceID == nil)
       #expect(clearedLastConnectedCount == 1)
       #expect(ask.accessory(for: harness.peripheralID) == nil)
 
@@ -199,7 +163,6 @@ struct ConnectionManagerPairingAndEraseTests {
       #expect(manager.currentTransportType == .wifi)
       let retainedDevice = try #require(try await manager.persistenceStore.fetchDevice(radioID: radioID))
       #expect(retainedDevice.connectionMethods == [.wifi(host: "192.168.1.77", port: 5000, displayName: nil)])
-      #expect(LastConnectionStore(defaults: harness.defaults).bondVerifiedDeviceID == nil)
     }
   }
 

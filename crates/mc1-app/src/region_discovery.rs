@@ -583,7 +583,17 @@ mod tests {
                 clk(1_000),
             )
             .unwrap();
-        ack_writes(&mut e, &fx1, 1_005);
+        ack_writes(&mut e, &fx1, 1_002);
+        let fx_disc = e
+            .step(
+                EngineInput::InboundFrame {
+                    generation: g,
+                    bytes: vec![ResponseCode::Ok.as_byte()],
+                },
+                clk(1_004),
+            )
+            .unwrap();
+        ack_writes(&mut e, &fx_disc, 1_006);
         e.step(
             EngineInput::InboundFrame {
                 generation: g,

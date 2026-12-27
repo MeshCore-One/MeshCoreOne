@@ -194,7 +194,11 @@ final class ConnectionManagerTestHarness {
               return [Data([Self.respCliReply]) + Data(reply.utf8)]
             }
           }
-          return [Data([Self.respCliReply]) + Data(RadioWiFiFirmware.reflectedReply("> OK", to: text).utf8)]
+          let bytes = Array(text.utf8.drop(while: { $0 == 0x20 }))
+          let prefix = bytes.count > 4 && bytes[2] == 0x7C
+            ? String(decoding: bytes.prefix(3), as: UTF8.self)
+            : ""
+          return [Data([Self.respCliReply]) + Data((prefix + "> OK").utf8)]
 
         default:
           return nil
@@ -316,28 +320,49 @@ final class ConnectionManagerTestHarness {
       return SessionBoundTransport(transport: self, binding: binding)
     }
 
-    func connect(sessionBinding: SessionTransportBinding) async throws {
-      guard currentBinding === sessionBinding else { throw CancellationError() }
-      try sessionBinding.performIfActive {
-        connectInvocations.append(currentDeviceID)
-        if let connectError { throw connectError }
-        lifecycleGeneration &+= 1
-        lifecycleEventTime = CFAbsoluteTimeGetCurrent()
-        recovering = false
-        connected = true
+    func connect(sessionBinding: SessionTransportBinding?) async throws {
+      if let sessionBinding {
+        guard currentBinding === sessionBinding else { throw CancellationError() }
+        try sessionBinding.performIfActive {
+          connectInvocations.append(currentDeviceID)
+          if let connectError { throw connectError }
+          lifecycleGeneration &+= 1
+          lifecycleEventTime = CFAbsoluteTimeGetCurrent()
+          recovering = false
+          connected = true
+        }
+        return
       }
+      connectInvocations.append(currentDeviceID)
+      if let connectError { throw connectError }
+      lifecycleGeneration &+= 1
+      lifecycleEventTime = CFAbsoluteTimeGetCurrent()
+      recovering = false
+      connected = true
     }
 
-    func disconnect(sessionBinding: SessionTransportBinding) async {
-      guard currentBinding === sessionBinding else { return }
-      await disconnect()
+    func disconnect(sessionBinding: SessionTransportBinding?) async {
+      if let sessionBinding {
+        guard currentBinding === sessionBinding else { return }
+      }
+      disconnectInvocations += 1
+      connected = false
+      recovering = false
     }
 
     func cancelPendingEstablishment(sessionBinding: SessionTransportBinding) {}
     func cancelUnsubmittedWrites(sessionBinding: SessionTransportBinding) {}
 
-    func send(_ data: Data) async throws {
+    func send(
+      _ data: Data,
+      sessionBinding: SessionTransportBinding?,
+      notifyingSubmitted: (@Sendable () -> Void)?
+    ) async throws {
+      if let sessionBinding {
+        guard currentBinding === sessionBinding, sessionBinding.isActive else { throw CancellationError() }
+      }
       guard connected else { throw MeshTransportError.notConnected }
+      notifyingSubmitted?()
       if dropOnFirstSendArmed {
         dropOnFirstSendArmed = false
         let dropError = dropOnFirstSendError
@@ -361,26 +386,21 @@ final class ConnectionManagerTestHarness {
       }
     }
 
-    func send(_ data: Data, sessionBinding: SessionTransportBinding) async throws {
-      guard currentBinding === sessionBinding, sessionBinding.isActive else { throw CancellationError() }
-      try await send(data)
-    }
-
-    func receivedData(sessionBinding: SessionTransportBinding) -> AsyncStream<Data> {
-      guard currentBinding === sessionBinding, sessionBinding.isActive else {
-        return AsyncStream { $0.finish() }
+    func receivedData(sessionBinding: SessionTransportBinding?) -> AsyncStream<Data> {
+      if let sessionBinding {
+        guard currentBinding === sessionBinding, sessionBinding.isActive else {
+          return AsyncStream { $0.finish() }
+        }
       }
       return dataStream
     }
 
-    func refreshDataStream() {
+    func refreshDataStream(sessionBinding: SessionTransportBinding?) {
+      if let sessionBinding {
+        guard currentBinding === sessionBinding, sessionBinding.isActive else { return }
+      }
       dataContinuation.finish()
       (dataStream, dataContinuation) = AsyncStream.makeStream(of: Data.self)
-    }
-
-    func refreshDataStream(sessionBinding: SessionTransportBinding) {
-      guard currentBinding === sessionBinding, sessionBinding.isActive else { return }
-      refreshDataStream()
     }
 
     func setLifecycleHandler(_ handler: @escaping @Sendable (BLELifecycleEvent) -> Void) {
@@ -414,7 +434,7 @@ final class ConnectionManagerTestHarness {
       currentDeviceID = deviceID
       connected = true
       recovering = false
-      refreshDataStream()
+      refreshDataStream(sessionBinding: nil)
       let origin = BLELifecycleOrigin(
         deviceID: deviceID,
         generation: lifecycleGeneration,
@@ -454,27 +474,38 @@ final class ConnectionManagerTestHarness {
       dataContinuation = continuation
     }
 
-    var receivedData: AsyncStream<Data> { dataStream }
+    func receivedData(sessionBinding: SessionTransportBinding?) -> AsyncStream<Data> {
+      guard sessionBinding?.isActive ?? true else { return AsyncStream { $0.finish() } }
+      return dataStream
+    }
+
     var isConnected: Bool { connected }
     func setConnectError(_ error: (any Error)?) { connectError = error }
     func setConnectionInfo(host: String, port: UInt16) { connectionInfo = (host, port) }
     func setDisconnectionHandler(_ handler: @escaping @Sendable (Error?, CFAbsoluteTime) -> Void) { disconnectionHandler = handler }
 
-    func connect() async throws {
+    func connect(sessionBinding: SessionTransportBinding?) async throws {
+      try sessionBinding?.checkActive()
       if let connectError { throw connectError }
       dataContinuation.finish()
       (dataStream, dataContinuation) = AsyncStream.makeStream(of: Data.self)
       connected = true
     }
 
-    func disconnect() async {
+    func disconnect(sessionBinding: SessionTransportBinding?) async {
       if connected { disconnectCount += 1 }
       connected = false
       dataContinuation.finish()
     }
 
-    func send(_ data: Data) async throws {
+    func send(
+      _ data: Data,
+      sessionBinding: SessionTransportBinding?,
+      notifyingSubmitted: (@Sendable () -> Void)?
+    ) async throws {
+      try sessionBinding?.checkActive()
       guard connected else { throw WiFiTransportError.notConnected }
+      notifyingSubmitted?()
       let replies = await responder.handleOutboundFrame(data)
       guard !replies.isEmpty else { return }
       let continuation = dataContinuation
@@ -595,7 +626,6 @@ final class ConnectionManagerTestHarness {
     await manager.stopBLEScanning()
     manager.stopReconnectionWatchdog()
     manager.cancelWiFiReconnection()
-    manager.stopWiFiHeartbeat()
     if manager.rustHost != nil, !runtime.host.isClosed {
       _ = await manager.disconnect(reason: .userInitiated)
       await manager.retirementTask?.value

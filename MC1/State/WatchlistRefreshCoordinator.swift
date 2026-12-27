@@ -26,8 +26,6 @@ final class WatchlistRefreshCoordinator {
   enum RefreshPhase: Equatable {
     case checkingStatus
     case loggingInDirect
-    case loggingInFlood
-    case retryingViaFlood
     case fetchingStatus
     case fetchingFirmware
     case fetchingTelemetry
@@ -203,9 +201,8 @@ final class WatchlistRefreshCoordinator {
       guard let self else { return }
       if let service = dependencies?.contactService() {
         try? await service.clearWatchlistFailure(radioID: contact.radioID, contactID: contact.id)
-      } else if let store, let host = dependencies?.host() {
-        try? await RustContactFacade(host: host, dataStore: store)
-          .clearWatchlistFailure(radioID: contact.radioID, contactID: contact.id)
+      } else if let host = dependencies?.host() {
+        try? await host.clearWatchlistFailure(radioID: contact.radioID, contactID: contact.id)
       }
     }
   }

@@ -163,9 +163,8 @@ struct RustDataStoreTests {
     )
     let cancel = FfiCancelToken()
     try configure(writer, cancel)
-    _ = try writer.finalize(
+    try writer.finalize(
       fingerprint: "slice-3c-seed-\(UUID().uuidString)",
-      archivePriorEpochSecs: nil,
       cancel: cancel
     )
     return root
@@ -285,9 +284,6 @@ struct RustDataStoreTests {
     }
     #expect(receivedNotification == true)
 
-    #expect(try await store.hasRecentlyBlockedMessages(radioID: radioID, conversationID: conversationID))
-    #expect(try await store.hasRecentlyBlockedMessage(entry.identity))
-
     let storedEntries = try await store.recentlyBlockedMessages()
     #expect(storedEntries.count == 1)
     let roundTripped = try #require(storedEntries.first)
@@ -326,10 +322,8 @@ struct RustDataStoreTests {
     )
   }
 
-  // MARK: - Bug-Locking Test #10b: Legacy Preview Blobs Lazy Hydration
-
   @Test
-  func `Bug-Locking #10b: MessageSummaryRow maps hasLegacyPreviewBlobs and hydrates via fetchLegacyMessagePreviewBlobs`() async throws {
+  func `Migrated inline link preview blobs populate link_preview_data`() async throws {
     let radioID = UUID()
     let deviceID = UUID()
     let contactID = UUID()
@@ -421,24 +415,19 @@ struct RustDataStoreTests {
     let legacySummary = try #require(try await store.fetchMessage(id: legacyMessageID))
     #expect(legacySummary.linkPreviewURL == "https://meshcore.one/legacy")
     #expect(legacySummary.linkPreviewTitle == "Legacy Guide")
-    #expect(legacySummary.hasLegacyPreviewBlobs == true)
+    #expect(legacySummary.hasLegacyPreviewBlobs == false)
     #expect(legacySummary.linkPreviewImageData == nil)
     #expect(legacySummary.linkPreviewIconData == nil)
+
+    let migratedPreview = try #require(try await store.fetchLinkPreview(url: "https://meshcore.one/legacy"))
+    #expect(migratedPreview.title == "Legacy Guide")
+    #expect(migratedPreview.imageData == heroBytes)
+    #expect(migratedPreview.iconData == iconBytes)
 
     let modernSummary = try #require(try await store.fetchMessage(id: modernMessageID))
     #expect(modernSummary.linkPreviewURL == "https://meshcore.one/modern")
     #expect(modernSummary.hasLegacyPreviewBlobs == false)
-    #expect(try await store.fetchLegacyMessagePreviewBlobs(radioID: radioID, messageID: modernMessageID) == nil)
-
-    let blobs = try #require(
-      try await store.fetchLegacyMessagePreviewBlobs(radioID: radioID, messageID: legacyMessageID)
-    )
-    #expect(blobs.imageData == heroBytes)
-    #expect(blobs.iconData == iconBytes)
-
-    let hydrated = try await store.hydrateLegacyPreviewBlobs(for: legacySummary)
-    #expect(hydrated.linkPreviewImageData == heroBytes)
-    #expect(hydrated.linkPreviewIconData == iconBytes)
+    #expect(try await store.fetchLinkPreview(url: "https://meshcore.one/modern") == nil)
   }
 
   // MARK: - Bug-Locking Test #10c: ContactDTO.hasAvatar & Lazy Avatar Hydration
@@ -774,20 +763,20 @@ struct RustDataStoreTests {
     }
   }
 
-  // MARK: - RustServiceFacades, Prefix Guards & Cancellable Ops
+  // MARK: - Domain Services, Prefix Guards & Cancellable Ops
 
   @Test
-  func `RustServiceFacades prefix guards DataStore mutations and cancellable ops work end to end`() async throws {
-    #expect(!RustMediaPrefixGuards.hasMCOImagePrefix("hello mesh"))
-    #expect(!RustMediaPrefixGuards.hasLeadingMeshSeqPrefix("hello mesh"))
-    #expect(RustMediaPrefixGuards.hasMCOImagePrefix("  im4:AbCdEf"))
-    #expect(RustMediaPrefixGuards.hasLeadingMeshSeqPrefix("  sq1:AAAA"))
-    #expect(!RustMediaPrefixGuards.hasLeadingMeshSeqPrefix("tune sq1:AAAA"))
+  func `domain services prefix guards DataStore mutations and cancellable ops work end to end`() async throws {
+    #expect(!MCOImageCodec.isMCOImageText("hello mesh"))
+    #expect(!MessageService.hasLeadingMeshSeqPrefix("hello mesh"))
+    #expect(MCOImageCodec.isMCOImageText("  im4:AbCdEf"))
+    #expect(MessageService.hasLeadingMeshSeqPrefix("  sq1:AAAA"))
+    #expect(!MessageService.hasLeadingMeshSeqPrefix("tune sq1:AAAA"))
 
     let fixture = try TestRustRuntime()
     defer { fixture.shutdown() }
-    let facades = RustServiceFacades(host: fixture.host)
-    let store = facades.dataStore
+    let store = RustDataStore(host: fixture.host)
+    let messageService = MessageService(host: fixture.host, dataStore: store)
 
     let plainMessage = MessageDTO(
       id: UUID(),
@@ -812,16 +801,18 @@ struct RustDataStoreTests {
       retryAttempt: 0,
       maxRetryAttempts: 0
     )
-    let untouched = try await facades.messageFacade.prepareMCOImageForResend(plainMessage)
+    let untouched = try await messageService.prepareMCOImageForResend(plainMessage)
     #expect(untouched == plainMessage)
 
     let link = TestMeshLink(nodeName: "FacadeRadio", batteryMillivolts: 4095)
     link.setLoginBehavior(.stallAfterSentAck(suggestedTimeoutMs: 10000))
     let (_, liveRadioID) = try await fixture.connectLink(link)
 
-    let battery = try await facades.settingsFacade.getBattery()
+    let settingsService = SettingsService(host: fixture.host, radioID: liveRadioID, dataStore: store)
+    let remoteService = RemoteNodeService(host: fixture.host, dataStore: store)
+    let battery = try await settingsService.getBattery()
     #expect(battery.level == 4095)
-    let capabilities = try await facades.settingsFacade.queryDevice()
+    let capabilities = try await settingsService.queryDevice()
     #expect(capabilities.maxChannels == Int(TestMeshLink.defaultMaxChannels))
 
     let run = TracePathRunDTO(
@@ -859,11 +850,16 @@ struct RustDataStoreTests {
     #expect(loadedPreview.imageWidth == 640)
 
     let remoteKey = Data(repeating: 0xCC, count: TestMeshLink.publicKeyLength)
+    let remoteContact = ContactDTO.testContact(
+      radioID: liveRadioID,
+      publicKey: remoteKey,
+      name: "StalledRepeater",
+      typeRawValue: MC1Services.ContactType.repeater.rawValue
+    )
     let loginTask = Task {
-      try await facades.remoteNodeFacade.loginNode(
-        publicKey: remoteKey,
-        role: .repeater,
-        name: "StalledRepeater",
+      try await remoteService.loginContact(
+        radioID: liveRadioID,
+        contact: remoteContact,
         password: "secret"
       )
     }
@@ -1204,9 +1200,12 @@ struct RustDataStoreTests {
   }
 
   @Test
-  func `facade dispatch errors never leak MC1FFIBindings errors`() async throws {
+  func `service dispatch errors never leak MC1FFIBindings errors`() async throws {
     let fixture = try TestRustRuntime()
-    let facades = RustServiceFacades(host: fixture.host)
+    let store = RustDataStore(host: fixture.host)
+    let contactService = ContactService(host: fixture.host, dataStore: store)
+    let remoteService = RemoteNodeService(host: fixture.host, dataStore: store)
+    let settingsService = SettingsService(host: fixture.host, radioID: UUID(), dataStore: store)
     fixture.shutdown()
 
     func expectMapped<E: Error>(_ expectedType: E.Type, _ op: () async throws -> Void) async {
@@ -1220,50 +1219,35 @@ struct RustDataStoreTests {
       }
     }
 
-    await expectMapped(MessageServiceError.self) {
-      try await facades.messageFacade.setDmSendBudget(directAttempts: 2, floodAttempts: 2)
-    }
-    await expectMapped(MessageServiceError.self) {
-      try await facades.messageFacade.setActiveConversation(contactID: nil, channelIndex: 0)
-    }
-    await expectMapped(MessageServiceError.self) {
-      try await facades.messageFacade.setActiveRoomSession(sessionID: nil)
-    }
-    await expectMapped(MessageServiceError.self) {
-      try await facades.messageFacade.setTextRulesPreference(nil)
+    await expectMapped(ContactServiceError.self) {
+      try await contactService.startWatchlistRefreshAll()
     }
     await expectMapped(ContactServiceError.self) {
-      try await facades.contactFacade.startWatchlistRefreshAll()
+      try await contactService.startWatchlistRefreshSkippingFailed()
     }
     await expectMapped(ContactServiceError.self) {
-      try await facades.contactFacade.startWatchlistRefreshSkippingFailed()
+      try await contactService.startWatchlistRefreshFailedOnly()
     }
     await expectMapped(ContactServiceError.self) {
-      try await facades.contactFacade.startWatchlistRefreshFailedOnly()
+      try await contactService.startWatchlistRefresh(contactIDs: [UUID()])
     }
     await expectMapped(ContactServiceError.self) {
-      try await facades.contactFacade.startWatchlistRefresh(contactIDs: [UUID()])
+      try await contactService.cancelWatchlistRefresh()
     }
     await expectMapped(ContactServiceError.self) {
-      try await facades.contactFacade.cancelWatchlistRefresh()
+      try await contactService.clearWatchlistFailure(radioID: UUID(), contactID: UUID())
     }
     await expectMapped(ContactServiceError.self) {
-      try await facades.contactFacade.clearWatchlistFailure(radioID: UUID(), contactID: UUID())
+      try await fixture.host.clearWatchlistFailure(radioID: UUID(), contactID: UUID())
     }
     await expectMapped(RemoteNodeError.self) {
-      try await facades.remoteNodeFacade.logout(sessionID: UUID())
+      try await remoteService.logout(sessionID: UUID())
     }
     await expectMapped(RemoteNodeError.self) {
-      try await facades.remoteNodeFacade.removeSession(sessionID: UUID())
+      try await remoteService.removeSession(id: UUID(), publicKey: Data())
     }
     await expectMapped(SettingsServiceError.self) {
-      try await facades.settingsFacade.beginRadioErase(deviceID: UUID(), radioID: UUID(), isFactoryReset: false)
-    }
-    await expectMapped(SettingsServiceError.self) {
-      try await facades.settingsFacade.setRemoteFloodFallbackEnabled(true)
-    }
-    await expectMapped(SettingsServiceError.self) {
-      try await facades.settingsFacade.triggerFullSync(forceFullSync: true)
+      _ = try await settingsService.getBattery()
     }
   }
 
@@ -1312,25 +1296,23 @@ struct RustDataStoreTests {
 
     let (_, radioID) = try await fixture.connectLink(link)
     let store = RustDataStore(host: fixture.host)
-    let facades = RustServiceFacades(host: fixture.host, dataStore: store)
-    let remoteService = RemoteNodeService(host: fixture.host, dataStore: store, remoteNodeFacade: facades.remoteNodeFacade)
+    let remoteService = RemoteNodeService(host: fixture.host, dataStore: store)
     let repeaterAdmin = RepeaterAdminService(
       host: fixture.host,
       remoteNodeService: remoteService,
       dataStore: store,
-      remoteNodeFacade: facades.remoteNodeFacade,
       radioID: radioID
     )
+    let roomServer = RoomServerService(host: fixture.host, dataStore: store, radioID: radioID)
 
     let repeater = try #require(try await store.fetchContact(radioID: radioID, publicKey: repeaterKey))
     let sensor = try #require(try await store.fetchContact(radioID: radioID, publicKey: sensorKey))
     let room = try #require(try await store.fetchContact(radioID: radioID, publicKey: roomKey))
 
     await #expect {
-      _ = try await facades.remoteNodeFacade.loginNode(
-        publicKey: repeaterKey,
-        role: .repeater,
-        name: "RepeaterOne",
+      _ = try await remoteService.loginContact(
+        radioID: radioID,
+        contact: repeater,
         password: nil
       )
     } throws: { error in
@@ -1338,14 +1320,14 @@ struct RustDataStoreTests {
       return false
     }
     await #expect {
-      _ = try await facades.remoteNodeFacade.connectSensor(contactID: sensor.id, password: nil)
+      _ = try await remoteService.connectSensor(radioID: radioID, contact: sensor, password: nil)
     } throws: { error in
       if case RemoteNodeError.passwordNotFound = error { return true }
       return false
     }
     #expect(loginFrameCount.withLock { $0 } == 0)
 
-    _ = try await facades.remoteNodeFacade.joinRoom(contactID: room.id, password: nil)
+    _ = try await roomServer.joinRoom(radioID: radioID, contact: room, password: nil)
     #expect(loginFrameCount.withLock { $0 } == 1)
 
     try await remoteService.storePassword("saved-secret", forNodeKey: repeaterKey)
@@ -1486,22 +1468,22 @@ struct RustDataStoreTests {
     }
     let (_, connectedLongRadioID) = try await seededFixture.connectLink(longNameLink)
     #expect(connectedLongRadioID == longRadioID)
-    let facades = RustServiceFacades(host: seededFixture.host, dataStore: seededStore)
+    let seededMessageService = MessageService(host: seededFixture.host, dataStore: seededStore)
 
     let shortSenderMessage = try #require(try await seededStore.fetchMessage(id: shortSenderMsgID))
-    let preparedShort = try await facades.messageFacade.prepareMCOImageForResend(shortSenderMessage)
+    let preparedShort = try await seededMessageService.prepareMCOImageForResend(shortSenderMessage)
     #expect(preparedShort.text != v4Text)
     #expect(preparedShort.text.hasPrefix("im4:"))
     #expect(try await seededStore.fetchMessage(id: shortSenderMsgID)?.text == v4Text)
 
     let groupTextMessage = try #require(try await seededStore.fetchMessage(id: groupTextMsgID))
-    let preparedGroupText = try await facades.messageFacade.prepareMCOImageForResend(groupTextMessage)
+    let preparedGroupText = try await seededMessageService.prepareMCOImageForResend(groupTextMessage)
     #expect(preparedGroupText.text != v3Text)
     #expect(preparedGroupText.text.hasPrefix("im3:"))
     #expect(try await seededStore.fetchMessage(id: groupTextMsgID)?.text == v3Text)
 
     let dmMessage = try #require(try await seededStore.fetchMessage(id: dmMsgID))
-    let preparedDM = try await facades.messageFacade.prepareMCOImageForResend(dmMessage)
+    let preparedDM = try await seededMessageService.prepareMCOImageForResend(dmMessage)
     #expect(preparedDM.text != v3Text)
     #expect(preparedDM.text.hasPrefix("im3:"))
     #expect(try await seededStore.fetchMessage(id: dmMsgID)?.text == v3Text)
@@ -1510,7 +1492,7 @@ struct RustDataStoreTests {
     defer { shortNameFixture.shutdown() }
     let shortNameLink = TestMeshLink(nodeName: "Al", firmwareVersion: 14)
     let (_, shortRadioID) = try await shortNameFixture.connectLink(shortNameLink)
-    let shortFacades = RustServiceFacades(host: shortNameFixture.host)
+    let shortMessageService = MessageService(host: shortNameFixture.host)
 
     let oversizedSenderMessage = MessageDTO.testChannelMessage(
       radioID: shortRadioID,
@@ -1520,7 +1502,7 @@ struct RustDataStoreTests {
       senderNodeName: "VeryLongStoredAuthor"
     )
     await #expect {
-      _ = try await shortFacades.messageFacade.prepareMCOImageForResend(oversizedSenderMessage)
+      _ = try await shortMessageService.prepareMCOImageForResend(oversizedSenderMessage)
     } throws: { error in
       if case MessageServiceError.messageTooLong = error { return true }
       return false
@@ -1528,7 +1510,7 @@ struct RustDataStoreTests {
   }
 
   @Test
-  func `retirement and active radioID guards reject cross-radio mutations across services and facades`() async throws {
+  func `active radioID guards reject cross-radio mutations across services`() async throws {
     let fixture = try TestRustRuntime()
     defer { fixture.shutdown() }
 
@@ -1536,10 +1518,7 @@ struct RustDataStoreTests {
     let (_, activeRadioID) = try await fixture.connectLink(link)
     let foreignRadioID = UUID()
     let store = RustDataStore(host: fixture.host)
-    let facades = RustServiceFacades(host: fixture.host, dataStore: store)
 
-    let retiredSettings = SettingsService(host: fixture.host, radioID: activeRadioID, dataStore: store)
-    await retiredSettings.retire()
     let foreignSettings = SettingsService(host: fixture.host, radioID: foreignRadioID, dataStore: store)
 
     func isSettingsNotConnected(_ error: any Error) -> Bool {
@@ -1547,22 +1526,21 @@ struct RustDataStoreTests {
       return false
     }
 
-    for service in [retiredSettings, foreignSettings] {
-      await #expect(performing: { _ = try await service.setRadioFrequencyVerified(frequencyKHz: 915_000) }, throws: isSettingsNotConnected)
-      await #expect(performing: { _ = try await service.setTxPowerVerified(10) }, throws: isSettingsNotConnected)
-      await #expect(performing: { _ = try await service.setNodeNameVerified("Wrong") }, throws: isSettingsNotConnected)
-      await #expect(performing: { _ = try await service.setLocationVerified(latitude: 1.0, longitude: 2.0) }, throws: isSettingsNotConnected)
-      await #expect(performing: { try await service.setOtherParamsVerified(autoAddContacts: true) }, throws: isSettingsNotConnected)
-      await #expect(performing: { try await service.setBlePin(123_456) }, throws: isSettingsNotConnected)
-      await #expect(performing: { _ = try await service.getRadioCLIValue("wifi.enabled") }, throws: isSettingsNotConnected)
-      await #expect(performing: { try await service.setRadioCLIValue("wifi.enabled", to: "1") }, throws: isSettingsNotConnected)
-      await #expect(performing: { try await service.powerOff() }, throws: isSettingsNotConnected)
-      await #expect(performing: { try await service.reboot() }, throws: isSettingsNotConnected)
-      await #expect(performing: { _ = try await service.getDeviceGPSState() }, throws: isSettingsNotConnected)
-      await #expect(performing: { _ = try await service.setDeviceGPSEnabledVerified(true) }, throws: isSettingsNotConnected)
-    }
+    await #expect(performing: { _ = try await foreignSettings.setRadioFrequencyVerified(frequencyKHz: 915_000) }, throws: isSettingsNotConnected)
+    await #expect(performing: { _ = try await foreignSettings.setTxPowerVerified(10) }, throws: isSettingsNotConnected)
+    await #expect(performing: { _ = try await foreignSettings.setNodeNameVerified("Wrong") }, throws: isSettingsNotConnected)
+    await #expect(performing: { _ = try await foreignSettings.setLocationVerified(latitude: 1.0, longitude: 2.0) }, throws: isSettingsNotConnected)
+    await #expect(performing: { try await foreignSettings.setOtherParamsVerified(autoAddContacts: true) }, throws: isSettingsNotConnected)
+    await #expect(performing: { try await foreignSettings.setBlePin(123_456) }, throws: isSettingsNotConnected)
+    await #expect(performing: { _ = try await foreignSettings.readRadioWiFiStatus() }, throws: isSettingsNotConnected)
+    await #expect(performing: { try await foreignSettings.setRadioWiFiEnabled(true) }, throws: isSettingsNotConnected)
+    await #expect(performing: { _ = try await foreignSettings.runCliCommand("ver") }, throws: isSettingsNotConnected)
+    await #expect(performing: { try await foreignSettings.powerOff() }, throws: isSettingsNotConnected)
+    await #expect(performing: { try await foreignSettings.reboot() }, throws: isSettingsNotConnected)
+    await #expect(performing: { _ = try await foreignSettings.getDeviceGPSState() }, throws: isSettingsNotConnected)
+    await #expect(performing: { _ = try await foreignSettings.setDeviceGPSEnabledVerified(true) }, throws: isSettingsNotConnected)
 
-    let messageService = MessageService(host: fixture.host, dataStore: store, messageFacade: facades.messageFacade)
+    let messageService = MessageService(host: fixture.host, dataStore: store)
     let foreignContact = ContactDTO.testContact(
       radioID: foreignRadioID,
       publicKey: Data(repeating: 0x77, count: ProtocolLimits.publicKeySize),
@@ -1583,8 +1561,9 @@ struct RustDataStoreTests {
       return false
     }
 
+    let channelService = ChannelService(host: fixture.host, dataStore: store)
     await #expect {
-      try await facades.channelFacade.setChannelWithSecret(
+      try await channelService.setChannelWithSecret(
         radioID: foreignRadioID,
         index: 1,
         name: "CrossRadio",
@@ -1595,7 +1574,7 @@ struct RustDataStoreTests {
       return false
     }
     await #expect {
-      try await facades.channelFacade.clearChannel(radioID: foreignRadioID, index: 1)
+      try await channelService.clearChannel(radioID: foreignRadioID, index: 1)
     } throws: { error in
       if case ChannelServiceError.notConnected = error { return true }
       return false
@@ -1630,30 +1609,9 @@ struct RustDataStoreTests {
       if case RemoteNodeError.notConnected = error { return true }
       return false
     }
-    await #expect {
-      try await facades.contactFacade.addOrUpdateContact(foreignContact)
-    } throws: { error in
-      if case ContactServiceError.notConnected = error { return true }
-      return false
-    }
     #expect(link.sentFrames.count == framesBefore)
 
     await container.tearDown()
-
-    await #expect(performing: { _ = try await container.settingsService.setNodeNameVerified("AfterTearDown") }, throws: isSettingsNotConnected)
-    await #expect {
-      _ = try await container.messageService.sendChannelMessage(text: "AfterTearDown", channelIndex: 0, radioID: activeRadioID)
-    } throws: { error in
-      if case MessageServiceError.notConnected = error { return true }
-      return false
-    }
-    await #expect {
-      _ = try await container.contactService.syncContactsForRefresh(radioID: activeRadioID)
-    } throws: { error in
-      if case ContactServiceError.notConnected = error { return true }
-      return false
-    }
-    #expect(link.sentFrames.count == framesBefore)
 
     let offlineRadioID = UUID()
     let offlineContactID = UUID()
@@ -1712,48 +1670,243 @@ struct RustDataStoreTests {
   }
 
   @Test
-  func `radio CLI reply parsing and media prefix guard align with Rust core`() async throws {
-    #expect(RustMediaPrefixGuards.hasMCOImagePrefix("  im4:AbCdEf"))
-    #expect(!RustMediaPrefixGuards.hasMCOImagePrefix("im99:AbCdEf"))
-    #expect(!RustMediaPrefixGuards.hasMCOImagePrefix("im4:bad space"))
+  func `transportRawValue drives datagram classification reaction target and resend across fw versions`() async throws {
+    let v3Payload = try #require(Data(base64Encoded: "E3oBjQBCvgE="))
+    let v3Text = try MCOImageCodec.text(fromAppPayload: v3Payload)
+    let v4Payload = try MCOImageCodec.channelAppPayload(fromText: v3Text)
+    let v4Text = try MCOImageCodec.text(fromAppPayload: v4Payload)
+    let sq1Text = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
+
+    func queuedMessage(_ admission: ChatSendAdmission) throws -> MessageDTO {
+      guard case let .queued(message) = admission else {
+        Issue.record("Expected queued channel message")
+        throw CancellationError()
+      }
+      return message
+    }
+
+    let publicKey = Data(repeating: 0x73, count: ProtocolLimits.publicKeySize)
+    let fixture = try TestRustRuntime()
+    defer { fixture.shutdown() }
+    let store = RustDataStore(host: fixture.host)
+
+    let fw10Link = TestMeshLink(publicKey: publicKey, nodeName: "Alice", firmwareVersion: 10)
+    let (_, connectedID) = try await fixture.connectLink(fw10Link)
+    let queue10 = ChatSendQueueService(radioID: connectedID, host: fixture.host, dataStore: store)
+    let msgService10 = MessageService(host: fixture.host, dataStore: store)
+    let channel = ChannelDTO.testChannel(radioID: connectedID, index: 0, name: "Public", secret: TestMeshLink.publicChannelSecret)
+
+    let sq1Row = try await queuedMessage(queue10.enqueueChannelMessage(text: sq1Text, to: channel))
+    let im3Row = try await queuedMessage(queue10.enqueueChannelMessage(text: v3Text, to: channel))
+    #expect(sq1Row.transportRawValue == MC1Services.MessageTransport.text.rawValue)
+    #expect(!sq1Row.isDatagramMeshSeq && !sq1Row.isChannelDatagram)
+    #expect(sq1Row.channelReactionTarget(localNodeName: "Alice") == ChannelReactionTarget(senderName: "Alice", text: sq1Row.text, timestamp: sq1Row.timestamp))
+    #expect(im3Row.transportRawValue == MC1Services.MessageTransport.text.rawValue)
+    #expect(!im3Row.isDatagramMCOImage && !im3Row.isChannelDatagram)
+
+    let forcedIm4 = MessageDTO.testChannelMessage(radioID: connectedID, channelIndex: 0, text: v4Text, timestamp: 1_700_000_050, senderNodeName: "Alice").copy {
+      $0.transportRawValue = MC1Services.MessageTransport.text.rawValue
+    }
+    #expect(!forcedIm4.isDatagramMCOImage && !forcedIm4.isChannelDatagram)
+    #expect(forcedIm4.channelReactionTarget(localNodeName: nil) == ChannelReactionTarget(senderName: "Alice", text: v4Text, timestamp: 1_700_000_050))
+    let preparedForcedIm4 = try await msgService10.prepareMCOImageForResend(forcedIm4)
+    #expect(preparedForcedIm4.text.hasPrefix("im4:") && preparedForcedIm4.text != v4Text)
+
+    fw10Link.drop()
+    let fw14Link = TestMeshLink(publicKey: publicKey, nodeName: "Alice", firmwareVersion: 14)
+    let (_, reconnectedID) = try await fixture.connectLink(fw14Link)
+    #expect(reconnectedID == connectedID)
+
+    let queue14 = ChatSendQueueService(radioID: reconnectedID, host: fixture.host, dataStore: store)
+    let msgService14 = MessageService(host: fixture.host, dataStore: store)
+    let resentIm3 = try await msgService14.prepareMCOImageForResend(im3Row)
+    #expect(resentIm3.text.hasPrefix("im3:") && resentIm3.text != v3Text)
+
+    let framesBefore = fw14Link.sentFrames.count
+    try await queue14.enqueueChannel(ChannelMessageEnvelope(messageID: sq1Row.id, channelIndex: 0, isResend: true, messageText: sq1Row.text, messageTimestamp: sq1Row.timestamp, localNodeName: "Alice"))
+    try await queue14.enqueueChannel(ChannelMessageEnvelope(messageID: im3Row.id, channelIndex: 0, isResend: true, messageText: resentIm3.text, messageTimestamp: im3Row.timestamp, localNodeName: "Alice"))
+    try await waitUntil { fw14Link.sentFrames.count >= framesBefore + 2 }
+    let sentResendCodes = fw14Link.sentFrames.dropFirst(framesBefore).compactMap(\.first)
+    #expect(sentResendCodes.allSatisfy { $0 == CommandCode.sendChannelMessage.rawValue })
+    #expect(try await store.fetchMessage(id: im3Row.id)?.transportRawValue == MC1Services.MessageTransport.text.rawValue)
+    #expect(try await store.fetchMessage(id: sq1Row.id)?.transportRawValue == MC1Services.MessageTransport.text.rawValue)
+
+    var tightV4Bits = [Int](repeating: 0, count: 15)
+    for _ in 0..<144 {
+      tightV4Bits += [0, 0, 1, 0, 1, 0, 1, 0]
+    }
+    tightV4Bits += [0, 0, 0, 0]
+    var tightV4Bytes = [UInt8](repeating: 0, count: (tightV4Bits.count + 7) / 8)
+    for (index, bit) in tightV4Bits.enumerated() where bit != 0 {
+      tightV4Bytes[index / 8] |= 1 << (index % 8)
+    }
+    let tightV4Payload = Data([MCOImageCodec.v4Subtype, 0] + tightV4Bytes)
+    let tightV4Text = try MCOImageCodec.text(fromAppPayload: tightV4Payload)
+    let renamedNodeName = "VeryLongRenamedNode!"
+    #expect(MCOImageTransport.framedByteCount(appPayloadByteCount: tightV4Payload.count, senderNameByteCount: "Alice".utf8.count) <= MCOImageWireBudget.maximumChannelDataBytes)
+    #expect(MCOImageTransport.framedByteCount(appPayloadByteCount: tightV4Payload.count, senderNameByteCount: renamedNodeName.utf8.count) > MCOImageWireBudget.maximumChannelDataBytes)
+
+    let datagramSq1 = try await queuedMessage(queue14.enqueueChannelMessage(text: sq1Text, to: channel))
+    let datagramIm4 = try await queuedMessage(queue14.enqueueChannelMessage(text: tightV4Text, to: channel))
+    #expect(datagramSq1.transportRawValue == MC1Services.MessageTransport.channelDataMeshSeq.rawValue)
+    #expect(datagramSq1.isDatagramMeshSeq && datagramSq1.isChannelDatagram)
+    #expect(datagramIm4.transportRawValue == MC1Services.MessageTransport.channelDataMCOImage.rawValue)
+    #expect(datagramIm4.isDatagramMCOImage && datagramIm4.isChannelDatagram)
+    try await waitUntil {
+      let sq1Status = try await store.fetchMessage(id: datagramSq1.id)?.status
+      let im4Status = try await store.fetchMessage(id: datagramIm4.id)?.status
+      return sq1Status == .sent && im4Status == .sent
+    }
+
+    fw14Link.drop()
+    let renamedFw14Link = TestMeshLink(publicKey: publicKey, nodeName: renamedNodeName, firmwareVersion: 14)
+    let (_, renamedID) = try await fixture.connectLink(renamedFw14Link)
+    #expect(renamedID == connectedID)
+    #expect(try await store.fetchDevice(radioID: renamedID)?.nodeName == renamedNodeName)
+
+    let renamedQueue14 = ChatSendQueueService(radioID: renamedID, host: fixture.host, dataStore: store)
+    let datagramResendFramesBefore = renamedFw14Link.sentFrames.count
+    try await renamedQueue14.enqueueChannel(ChannelMessageEnvelope(messageID: datagramSq1.id, channelIndex: 0, isResend: true, messageText: datagramSq1.text, messageTimestamp: datagramSq1.timestamp, localNodeName: renamedNodeName))
+    try await renamedQueue14.enqueueChannel(ChannelMessageEnvelope(messageID: datagramIm4.id, channelIndex: 0, isResend: true, messageText: datagramIm4.text, messageTimestamp: datagramIm4.timestamp, localNodeName: renamedNodeName))
+    try await waitUntil { renamedFw14Link.sentFrames.count >= datagramResendFramesBefore + 2 }
+    let datagramResendCodes = renamedFw14Link.sentFrames.dropFirst(datagramResendFramesBefore).compactMap(\.first)
+    #expect(datagramResendCodes.allSatisfy { $0 == CommandCode.sendChannelData.rawValue })
+    #expect(try await store.fetchMessage(id: datagramSq1.id)?.transportRawValue == MC1Services.MessageTransport.channelDataMeshSeq.rawValue)
+    #expect(try await store.fetchMessage(id: datagramIm4.id)?.transportRawValue == MC1Services.MessageTransport.channelDataMCOImage.rawValue)
+  }
+
+  @Test
+  func `remote and binary protocol actors enforce active radioID scoping`() async throws {
+    let activeRadioID = UUID()
+    let foreignRadioID = UUID()
+    let activeKey = Data(repeating: 0x81, count: ProtocolLimits.publicKeySize)
+    let foreignContactID = UUID()
+    let foreignRepeaterSessionID = UUID()
+    let foreignRoomSessionID = UUID()
+    let foreignSensorSessionID = UUID()
+    let foreignRoomMsgID = UUID()
+    let peerKey = Data(repeating: 0x82, count: ProtocolLimits.publicKeySize)
+
+    let (fixture, store) = try TestRustSeed.open(
+      devices: [
+        .init(radioID: activeRadioID, publicKey: activeKey, nodeName: "ActiveRadio"),
+        .init(radioID: foreignRadioID, publicKey: Data(repeating: 0x83, count: ProtocolLimits.publicKeySize), nodeName: "ForeignRadio", isActive: false)
+      ],
+      contacts: [
+        .init(id: foreignContactID, radioID: foreignRadioID, publicKey: peerKey, name: "ForeignNode", typeRawValue: MC1Services.ContactType.repeater.rawValue)
+      ],
+      remoteNodeSessions: [
+        .init(id: foreignRepeaterSessionID, radioID: foreignRadioID, publicKey: peerKey, name: "ForeignRepeater", role: .repeater),
+        .init(id: foreignRoomSessionID, radioID: foreignRadioID, publicKey: Data(repeating: 0x84, count: ProtocolLimits.publicKeySize), name: "ForeignRoom", role: .roomServer),
+        .init(id: foreignSensorSessionID, radioID: foreignRadioID, publicKey: Data(repeating: 0x85, count: ProtocolLimits.publicKeySize), name: "ForeignSensor", role: .sensor)
+      ],
+      roomMessages: [
+        .init(id: foreignRoomMsgID, sessionID: foreignRoomSessionID, text: "StaleRoomMsg")
+      ]
+    )
+    defer { fixture.shutdown() }
+
+    let link = TestMeshLink(publicKey: activeKey, nodeName: "ActiveRadio")
+    let (_, connectedID) = try await fixture.connectLink(link)
+    #expect(connectedID == activeRadioID)
+    let framesBefore = link.sentFrames.count
+
+    let remote = RemoteNodeService(host: fixture.host, dataStore: store)
+    let repeater = RepeaterAdminService(host: fixture.host, remoteNodeService: remote, dataStore: store, radioID: activeRadioID)
+    let roomAdmin = RoomAdminService(host: fixture.host, remoteNodeService: remote, dataStore: store, radioID: activeRadioID)
+    let roomServer = RoomServerService(host: fixture.host, dataStore: store, radioID: activeRadioID)
+    let foreignBinary = BinaryProtocolService(host: fixture.host, radioID: foreignRadioID)
+    let foreignContact = try #require(try await store.fetchContact(id: foreignContactID))
+
+    func isRemoteNotConnected(_ error: any Error) -> Bool {
+      if case RemoteNodeError.notConnected = error { return true }
+      return false
+    }
+    func isRoomNotConnected(_ error: any Error) -> Bool {
+      if case RoomServerError.notConnected = error { return true }
+      return false
+    }
+    func isBinaryNotConnected(_ error: any Error) -> Bool {
+      if case BinaryProtocolError.notConnected = error { return true }
+      return false
+    }
+
+    await #expect(performing: { _ = try await remote.requireSensorAdmin(sessionID: foreignSensorSessionID) }, throws: isRemoteNotConnected)
+    await #expect(performing: { _ = try await remote.sendCLICommand(sessionID: foreignRepeaterSessionID, command: "ver") }, throws: isRemoteNotConnected)
+    await #expect(performing: { _ = try await remote.sendRawCLICommand(sessionID: foreignRepeaterSessionID, command: "ver") }, throws: isRemoteNotConnected)
+    await #expect(performing: { _ = try await remote.sendContactCLICommand(contactID: foreignContactID, command: "ver") }, throws: isRemoteNotConnected)
+    await #expect(performing: { _ = try await remote.requestStatus(sessionID: foreignRepeaterSessionID) }, throws: isRemoteNotConnected)
+    await #expect(performing: { _ = try await remote.requestTelemetry(sessionID: foreignRepeaterSessionID) }, throws: isRemoteNotConnected)
+    await #expect(performing: { _ = try await remote.requestOwnerInfo(sessionID: foreignRepeaterSessionID) }, throws: isRemoteNotConnected)
+    await #expect(performing: { _ = try await repeater.connectAsAdmin(radioID: foreignRadioID, contact: foreignContact, password: "pw") }, throws: isRemoteNotConnected)
+    await #expect(performing: { _ = try await repeater.requestNeighbors(sessionID: foreignRepeaterSessionID) }, throws: isRemoteNotConnected)
+    await #expect(performing: { _ = try await repeater.fetchAllNeighbors(sessionID: foreignRepeaterSessionID) }, throws: isRemoteNotConnected)
+    await #expect(performing: { _ = try await repeater.requestStatus(sessionID: foreignRepeaterSessionID) }, throws: isRemoteNotConnected)
+    await #expect(performing: { _ = try await roomAdmin.requestTelemetry(sessionID: foreignRoomSessionID) }, throws: isRemoteNotConnected)
+    await #expect(performing: { _ = try await roomAdmin.sendCommand(sessionID: foreignRoomSessionID, command: "ver") }, throws: isRemoteNotConnected)
+    await #expect(performing: { _ = try await roomServer.joinRoom(radioID: foreignRadioID, contact: foreignContact, password: "pw") }, throws: isRoomNotConnected)
+    await #expect(performing: { _ = try await roomServer.reconnectRoom(sessionID: foreignRoomSessionID) }, throws: isRoomNotConnected)
+    await #expect(performing: { try await roomServer.leaveRoom(sessionID: foreignRoomSessionID, publicKey: peerKey) }, throws: isRoomNotConnected)
+    await #expect(performing: { _ = try await roomServer.postMessage(sessionID: foreignRoomSessionID, text: "blocked") }, throws: isRoomNotConnected)
+    await #expect(performing: { _ = try await roomServer.retryMessage(id: foreignRoomMsgID) }, throws: isRoomNotConnected)
+    await #expect(performing: { _ = try await foreignBinary.getSelfTelemetry() }, throws: isBinaryNotConnected)
+    await #expect(performing: { _ = try await foreignBinary.requestTelemetry(from: peerKey) }, throws: isBinaryNotConnected)
+    await #expect(performing: { _ = try await foreignBinary.sendTrace(path: Data([0xAA])) }, throws: isBinaryNotConnected)
+    #expect(link.sentFrames.count == framesBefore)
+  }
+
+  @Test
+  func `radio WiFi status, writes, and media prefix guard align with Rust core`() async throws {
+    #expect(MCOImageCodec.isMCOImageText("  im4:AbCdEf"))
+    #expect(!MCOImageCodec.isMCOImageText("im99:AbCdEf"))
+    #expect(!MCOImageCodec.isMCOImageText("im4:bad space"))
 
     let fixture = try TestRustRuntime()
     defer { fixture.shutdown() }
 
-    let nextReply = Mutex<String>(">")
+    let replies = Mutex<[String: String]>([
+      "get wifi.enabled": "> 1",
+      "get wifi.ssid": "> HomeNet",
+      "get wifi.status": "> connected",
+      "get wifi.ip": "> 10.0.0.8",
+      "get wifi.pwd": "> secret",
+    ])
+    let nextWriteReply = Mutex<String>("> OK")
     let link = TestMeshLink(nodeName: "CLIDriftRadio")
     link.setCommandInterceptor { command, frame in
       guard command == CommandCode.runCliCommand.rawValue else { return nil }
       let rawCommand = String(decoding: frame.dropFirst(), as: UTF8.self)
-      let prefix = rawCommand.count >= 3 && rawCommand[rawCommand.index(rawCommand.startIndex, offsetBy: 2)] == "|"
-        ? String(rawCommand.prefix(3))
-        : ""
-      let reply = prefix + nextReply.withLock { $0 }
+      let hasPrefix = rawCommand.count >= 3
+        && rawCommand[rawCommand.index(rawCommand.startIndex, offsetBy: 2)] == "|"
+      let prefix = hasPrefix ? String(rawCommand.prefix(3)) : ""
+      let body = hasPrefix ? String(rawCommand.dropFirst(3)) : rawCommand
+      let reply = prefix + (replies.withLock { $0[body] } ?? nextWriteReply.withLock { $0 })
       return [Data([ResponseCode.cliReply.rawValue]) + Data(reply.utf8)]
     }
 
     let (_, radioID) = try await fixture.connectLink(link)
     let settings = SettingsService(host: fixture.host, radioID: radioID)
 
-    nextReply.withLock { $0 = ">" }
-    #expect(try await settings.getRadioCLIValue("foo") == "")
+    let status = try await settings.readRadioWiFiStatus()
+    #expect(status == .supported(enabled: true, networkName: "HomeNet", associated: true, ipAddress: "10.0.0.8"))
 
-    for unknownReply in ["??:foo", "??: foo", "unknown config: foo", "Unknown command"] {
-      nextReply.withLock { $0 = unknownReply }
-      #expect(try await settings.getRadioCLIValue("foo") == nil)
-    }
+    let creds = try await settings.readRadioWiFiCredentials()
+    #expect(creds == RustRadioWiFiCredentials(ssid: "HomeNet", password: "secret"))
 
-    nextReply.withLock { $0 = ">" }
-    try await settings.setRadioCLIValue("foo", to: "1")
+    nextWriteReply.withLock { $0 = "> OK" }
+    try await settings.setRadioWiFiEnabled(false)
 
-    for rejectedReply in ["??:foo", "??: foo", "unknown config: foo", "Unknown command", "ERR: denied"] {
-      nextReply.withLock { $0 = rejectedReply }
+    for rejectedReply in ["??:wifi.enabled", "unknown config: wifi.enabled", "Unknown command", "ERR: denied"] {
+      nextWriteReply.withLock { $0 = rejectedReply }
       await #expect {
-        try await settings.setRadioCLIValue("foo", to: "1")
+        try await settings.setRadioWiFiEnabled(false)
       } throws: { error in
         if case SettingsServiceError.radioCLIRejected = error { return true }
         return false
       }
     }
+
+    replies.withLock { $0["get wifi.enabled"] = "Unknown command" }
+    #expect(try await settings.readRadioWiFiStatus() == .unavailable)
   }
 }

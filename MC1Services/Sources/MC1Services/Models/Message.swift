@@ -16,6 +16,12 @@ public enum MessageDirection: Int, Sendable, Codable {
   case outgoing = 1
 }
 
+public enum MessageTransport: UInt8, Sendable, Codable {
+  case text = 0
+  case channelDataMCOImage = 1
+  case channelDataMeshSeq = 2
+}
+
 // MARK: - Sendable DTO
 
 /// A sendable snapshot of Message for cross-actor transfers
@@ -63,6 +69,7 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable, Codable {
   public var regionScope: String?
   /// Sorted multi-match set. Empty when the backup key is missing.
   public var regionScopeMatches: [String]
+  public var transportRawValue: UInt8?
   public var hasLegacyPreviewBlobs: Bool = false
 
   /// Explicit Codable so backups predating ``sortDate`` decode cleanly.
@@ -78,7 +85,7 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable, Codable {
          linkPreviewIconData, linkPreviewFetched, containsSelfMention, mentionSeen,
          failureSeen, timestampCorrected, senderTimestamp, reactionSummary,
          reactionTargetMessageID, reactionSenderName, routeType,
-         regionScope, regionScopeMatches
+         regionScope, regionScopeMatches, transportRawValue
   }
 
   public init(from decoder: Decoder) throws {
@@ -127,6 +134,7 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable, Codable {
     regionScope = try container.decodeIfPresent(String.self, forKey: .regionScope)
     // Missing key → []; do not invent matches from regionScope.
     regionScopeMatches = try container.decodeIfPresent([String].self, forKey: .regionScopeMatches) ?? []
+    transportRawValue = try container.decodeIfPresent(UInt8.self, forKey: .transportRawValue)
     hasLegacyPreviewBlobs = false
   }
 
@@ -174,6 +182,7 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable, Codable {
     routeType: RouteType? = nil,
     regionScope: String? = nil,
     regionScopeMatches: [String] = [],
+    transportRawValue: UInt8? = nil,
     hasLegacyPreviewBlobs: Bool = false
   ) {
     self.id = id
@@ -218,7 +227,13 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable, Codable {
     self.routeType = routeType
     self.regionScope = regionScope
     self.regionScopeMatches = regionScopeMatches
+    self.transportRawValue = transportRawValue
     self.hasLegacyPreviewBlobs = hasLegacyPreviewBlobs
+  }
+
+  public var resolvedTransport: MessageTransport? {
+    guard let transportRawValue else { return nil }
+    return MessageTransport(rawValue: transportRawValue) ?? .text
   }
 
   public var isOutgoing: Bool {

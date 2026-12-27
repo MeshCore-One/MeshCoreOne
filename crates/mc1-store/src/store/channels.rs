@@ -6,8 +6,7 @@ use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
 use crate::db::{SqliteStore, query_all, query_opt};
 use crate::error::StorageError;
 use crate::store::{
-    TextRulesOverride, blob_uuid, check_opt_finite, devices::is_radio_erase_pending_tx,
-    text_rules::parse_opt_override,
+    TextRulesOverride, blob_uuid, check_opt_finite, text_rules::parse_opt_override,
 };
 use mc1_codecs::{ChannelId, ChannelSlotIndex};
 use meshcore::ChannelSecret;
@@ -79,8 +78,6 @@ fn fetch_channel_meta_opt(
     store.with_read(|conn| query_opt(conn, &sql, params, map_channel_with_local_row))
 }
 
-const NOT_ERASING_CHANNEL: &str = "id = ?1 AND NOT EXISTS (SELECT 1 FROM pending_radio_erases p WHERE p.radio_id = channels.radio_id)";
-
 impl SqliteStore {
     pub fn fetch_channels(&self, radio_id: UuidBytes) -> Result<Vec<ChannelDto>, StorageError> {
         Ok(self
@@ -111,7 +108,7 @@ impl SqliteStore {
         radio_id: UuidBytes,
     ) -> Result<Vec<ChannelWithLocalMeta>, StorageError> {
         let sql = format!(
-            "SELECT {CHANNEL_SELECT_COLS_WITH_LOCAL} FROM channels WHERE radio_id = ?1 AND NOT EXISTS (SELECT 1 FROM pending_radio_erases p WHERE p.radio_id = channels.radio_id) ORDER BY channel_index ASC;"
+            "SELECT {CHANNEL_SELECT_COLS_WITH_LOCAL} FROM channels WHERE radio_id = ?1 ORDER BY channel_index ASC;"
         );
         self.with_read(|conn| query_all(conn, &sql, [&radio_id[..]], map_channel_with_local_row))
     }
@@ -132,7 +129,7 @@ impl SqliteStore {
         &self,
         id: UuidBytes,
     ) -> Result<Option<ChannelWithLocalMeta>, StorageError> {
-        fetch_channel_meta_opt(self, NOT_ERASING_CHANNEL, [&id[..]])
+        fetch_channel_meta_opt(self, "id = ?1", [&id[..]])
     }
 }
 
@@ -176,9 +173,6 @@ impl SqliteStore {
         plan: &ChannelBatchSyncPlan,
     ) -> Result<Vec<PersistedChannelSlot>, StorageError> {
         self.with_write_tx(|tx| {
-            if is_radio_erase_pending_tx(tx, &radio_id)? {
-                return Ok(Vec::new());
-            }
             for &slot in &plan.message_wipes {
                 delete_messages_for_channel_tx(tx, &radio_id, slot.0)?;
             }

@@ -4,10 +4,9 @@ use super::uid;
 use mc1_store::backup::dto::{NeighborSnapshotEntryDto, TelemetrySnapshotEntryDto};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::migration::{
-    BlockedChannelSenderMigrationRow, DebugLogEntryMigrationRow, DiscoveredNodeMigrationRow,
-    LinkPreviewDataMigrationRow, NodeStatusSnapshotMigrationRow, PendingRadioEraseMigrationRow,
-    PendingSendMigrationRow, RecentlyBlockedMessageMigrationRow, RxLogEntryMigrationRow,
-    SavedTracePathMigrationRow, TracePathRunMigrationRow,
+    BlockedChannelSenderMigrationRow, DiscoveredNodeMigrationRow, LinkPreviewDataMigrationRow,
+    NodeStatusSnapshotMigrationRow, PendingSendMigrationRow, SavedTracePathMigrationRow,
+    TracePathRunMigrationRow,
 };
 
 pub fn trace_path_row(id: UuidBytes, rid: UuidBytes) -> SavedTracePathMigrationRow {
@@ -102,49 +101,6 @@ pub fn discovered_node_row(
     }
 }
 
-pub fn rx_log_row(id: UuidBytes, rid: UuidBytes) -> RxLogEntryMigrationRow {
-    RxLogEntryMigrationRow {
-        id,
-        radio_id: rid,
-        received_at: 800.0,
-        snr: Some(5.0),
-        rssi: Some(-75),
-        route_type: 1,
-        payload_type: 5,
-        payload_version: 0,
-        transport_code: Some(vec![9, 8]),
-        path_length: 1,
-        path_nodes: vec![0x11],
-        packet_payload: vec![1, 2, 3],
-        raw_payload: vec![0, 1, 2, 3],
-        packet_hash: "hash1".to_owned(),
-        channel_index: Some(0),
-        channel_name: Some("Public".to_owned()),
-        decrypt_status: 1,
-        from_contact_name: Some("Alice".to_owned()),
-        to_contact_name: None,
-        sender_timestamp: Some(799),
-        region_scope: Some("bay".to_owned()),
-        region_scope_matches: vec!["bay".to_owned()],
-        payload_type_bits: 0x5,
-        decoded_text: None,
-        datagram_data_type: None,
-        datagram_data: None,
-        summary: Default::default(),
-    }
-}
-
-pub fn debug_log_row(id: UuidBytes) -> DebugLogEntryMigrationRow {
-    DebugLogEntryMigrationRow {
-        id,
-        timestamp: 900.0,
-        level: 2,
-        subsystem: "com.mc1".to_owned(),
-        category: "sync".to_owned(),
-        message: "ok".to_owned(),
-    }
-}
-
 pub fn link_preview_row(url: &str) -> LinkPreviewDataMigrationRow {
     LinkPreviewDataMigrationRow {
         url: url.to_owned(),
@@ -154,16 +110,6 @@ pub fn link_preview_row(url: &str) -> LinkPreviewDataMigrationRow {
         image_width: Some(640),
         image_height: Some(480),
         fetched_at: 910.0,
-    }
-}
-
-pub fn pending_erase_row(rid: UuidBytes, dev_id: UuidBytes) -> PendingRadioEraseMigrationRow {
-    PendingRadioEraseMigrationRow {
-        radio_id: rid,
-        device_id: dev_id,
-        pairing_id: uid(18, 1),
-        radio_name: "Ops".to_owned(),
-        is_factory_reset: Some(false),
     }
 }
 
@@ -191,24 +137,5 @@ pub fn pending_send_row(
         ack_codes: Some(vec![vec![1, 2, 3, 4], vec![5, 6, 7, 8]]),
         ack_sent_at: Some(921.0),
         ack_deadline: Some(951.0),
-    }
-}
-
-pub fn recently_blocked_row(id: UuidBytes, rid: UuidBytes) -> RecentlyBlockedMessageMigrationRow {
-    RecentlyBlockedMessageMigrationRow {
-        id,
-        radio_id: rid,
-        conversation_id: None,
-        sender_prefix: Some(vec![0x21; 6]),
-        sender_timestamp: 930,
-        text_type_raw_value: Some(0),
-        wire_text: b"wire".to_vec(),
-        arrived_at: 930.0,
-        body: "blocked body".to_owned(),
-        sender: Some("Peer".to_owned()),
-        conversation_name: None,
-        radio_name: Some("Ops".to_owned()),
-        match_data: b"{}".to_vec(),
-        contact_id: None,
     }
 }

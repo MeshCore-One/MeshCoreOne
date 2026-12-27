@@ -66,13 +66,9 @@ public extension ConnectionManager {
     case .userInitiated, .statusMenuDisconnectTap, .forgetDevice, .deviceRemovedFromSettings, .factoryReset, .switchingDevice, .powerOff:
       connectionIntent = .userDisconnected
       surfacedAuthFailureDeviceID = nil
-      lastCleanChannelSync = nil
-      lastAttemptedChannelSync = nil
     case .identityImportFailed:
       connectionIntent = .none
       surfacedAuthFailureDeviceID = nil
-      lastCleanChannelSync = nil
-      lastAttemptedChannelSync = nil
     case .resyncFailed, .wifiAddressChange, .wifiReconnectPrep, .bluetoothConnectPrep, .pairingFailed:
       break
     }
@@ -87,8 +83,7 @@ public extension ConnectionManager {
     previous?.worker?.cancel()
     previous?.binding?.revoke()
     if reason != .powerOff { invalidatePowerOffForConnectionChange() }
-    cancelExpectedWiFiReboots()
-    reconnectionCoordinator.clear()
+    clearBLERecovery()
     cancelWiFiReconnection()
     stopReconnectionWatchdog()
     persistIntent()
@@ -126,7 +121,6 @@ public extension ConnectionManager {
       attempt.resource = resource
       publishPending(request, phase: .connecting)
 
-      let pushEvents = host.pushEvents()
       let physical = SimulatorMockTransport(respondsToCommands: true)
       let rustGeneration: UInt64
       do {
@@ -151,7 +145,6 @@ public extension ConnectionManager {
         attempt: attempt,
         resource: resource,
         host: host,
-        pushEvents: pushEvents,
         synthetic: true
       )
     } catch {

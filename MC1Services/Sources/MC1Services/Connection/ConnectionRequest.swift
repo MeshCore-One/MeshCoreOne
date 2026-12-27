@@ -37,7 +37,6 @@ final class ConnectionRequest {
   }
 
   let id = UUID()
-  let radioCLICorrelationScope = RadioCLIPrefixScope()
   let admittedAt = CFAbsoluteTimeGetCurrent()
   let targets: [Target]
   let origin: Origin

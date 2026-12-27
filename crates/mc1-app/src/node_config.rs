@@ -587,8 +587,7 @@ impl AppEngine {
             ImportAction::Contact(c) => {
                 imp.contacts_written = true;
                 if let Some(a) = self.active.as_mut() {
-                    a.live_discovery
-                        .arm_contact_quiet_window(cx.clock.monotonic);
+                    a.note_contact_write(cx.clock.monotonic);
                 }
                 if let Err(err) = self.store.save_contact_from_frame(radio_id.0, &c) {
                     mc1_log!(Level::WARN, "imported contact local save failed; next sync will reconcile", pub error = %err);
@@ -740,20 +739,12 @@ impl AppEngine {
         let Some(op) = self.take_active_node_config() else {
             return Ok(());
         };
+        let had_node_config_import = matches!(op, ActiveNodeConfigOp::Import(_));
         let post_rid = self.finish_aborted_node_config(op, err, Some((cx.clock, cx.sq)), cx.fx);
         if resume_post_switchover
-            && self.active.as_ref().is_some_and(|a| {
-                matches!(
-                    &a.lifecycle,
-                    ConnectionLifecycle::Switchover(sw)
-                        if matches!(
-                            sw.stage,
-                            crate::identity::IdentitySwitchoverStage::WaitingContactQuiet { .. }
-                        )
-                )
-            })
+            && self.cancel_waiting_quiet_switchover(had_node_config_import, true, cx)?
         {
-            return self.teardown_active_connection(true, false, cx.fx);
+            return Ok(());
         }
         if resume_post_switchover
             && let Some(rid) = post_rid

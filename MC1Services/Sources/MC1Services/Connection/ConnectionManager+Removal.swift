@@ -102,9 +102,7 @@ extension ConnectionManager {
       // A newer pairing of the same handle owns its new association and row.
       if !sourceIsCurrent, self.pairing.isDeviceConnectable(context.deviceID) { return nil }
       if !sourceIsCurrent, self.removalMatchesCurrent(context, policy: .wholeDevice(deleteData: false)) {
-        let kept = try await store.removeBluetoothMethod(peripheralID: context.deviceID)
-        await self.clearBondVerification(for: context.deviceID)
-        return kept
+        return try await store.removeBluetoothMethod(peripheralID: context.deviceID)
       }
       switch policy {
       case .wholeDevice:
@@ -119,7 +117,6 @@ extension ConnectionManager {
           return nil
         }
         if let kept = try await store.removeBluetoothMethod(peripheralID: context.deviceID) {
-          await self.clearBondVerification(for: context.deviceID)
           return kept
         }
         if let current = try await self.resolveRemovalDevice(context.identity, store: store) {

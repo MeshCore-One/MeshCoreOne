@@ -1,4 +1,6 @@
 import Foundation
+internal import MC1FFIBindings
+import Security
 
 /// Errors that can occur during key generation.
 public enum KeyGenerationError: Error, LocalizedError, Sendable {
@@ -28,25 +30,66 @@ public enum KeyGenerationError: Error, LocalizedError, Sendable {
   }
 }
 
-/// Generates Ed25519 keypairs compatible with MeshCore's 64-byte expanded format.
-///
-/// Generation delegates to ``RustKeyGenerationFacade`` to produce a 32-byte Ed25519
-/// seed expanded with SHA-512 and RFC 8032 scalar clamping.
 public enum KeyGenerationService: Sendable {
-  /// Generates a new Ed25519 identity, optionally matching a vanity hex prefix.
-  ///
-  /// - Parameter hexPrefix: Optional 1–4 uppercase hex characters the public key should start with.
-  ///   Pass `nil` to accept any valid key. Prefixes of 2+ characters starting with `"00"` or `"FF"`
-  ///   are rejected as reserved by firmware.
-  /// - Returns: A tuple of the 64-byte expanded private key and 32-byte public key.
-  /// - Throws: ``KeyGenerationError/reservedPrefix`` if the prefix maps to a reserved byte,
-  ///   ``KeyGenerationError/maxAttemptsExceeded`` if no matching key is found,
-  ///   or `CancellationError` if the task is cancelled.
+  private static let seedByteCount = 32
+  private static let keygenQueue = DispatchQueue(
+    label: "com.mc1.rust.keygen",
+    qos: .userInitiated,
+    attributes: .concurrent
+  )
+
   public static func generateIdentity(
     hexPrefix: String?,
     host: RustRuntimeHost? = nil
   ) async throws -> (expandedPrivateKey: Data, publicKey: Data) {
-    try await RustKeyGenerationFacade.generateIdentity(hexPrefix: hexPrefix, host: host)
+    let normalized = hexPrefix?.uppercased()
+    if let normalized, normalized.count >= 2,
+       normalized.hasPrefix("00") || normalized.hasPrefix("FF") {
+      throw KeyGenerationError.reservedPrefix
+    }
+
+    var seed = Data(count: seedByteCount)
+    let status = seed.withUnsafeMutableBytes { rawBuffer -> OSStatus in
+      guard let base = rawBuffer.baseAddress else { return errSecParam }
+      return SecRandomCopyBytes(kSecRandomDefault, seedByteCount, base)
+    }
+    guard status == errSecSuccess else {
+      throw KeyGenerationError.randomGenerationFailed
+    }
+    let seedCopy = seed
+
+    let run: (FfiCancelToken) async throws -> (expandedPrivateKey: Data, publicKey: Data) = { cancelToken in
+      try await withCheckedThrowingContinuation { continuation in
+        keygenQueue.async {
+          do {
+            let generated = try generateVanityKeypair(
+              seed32: seedCopy,
+              prefixHex: normalized,
+              cancel: cancelToken
+            )
+            continuation.resume(
+              returning: (
+                expandedPrivateKey: generated.expandedPrivateKey,
+                publicKey: generated.publicKey
+              )
+            )
+          } catch FfiError.Cancelled {
+            continuation.resume(throwing: CancellationError())
+          } catch FfiError.InvalidArgument {
+            continuation.resume(throwing: KeyGenerationError.invalidKey)
+          } catch FfiError.Keygen {
+            continuation.resume(throwing: KeyGenerationError.maxAttemptsExceeded)
+          } catch {
+            continuation.resume(throwing: KeyGenerationError.maxAttemptsExceeded)
+          }
+        }
+      }
+    }
+
+    if let host {
+      return try await host.withBackgroundCancelToken(run)
+    }
+    return try await RustRuntimeHost.withCancelToken(run)
   }
 
   /// Validates that the given data is a properly clamped 64-byte Ed25519 expanded private key.

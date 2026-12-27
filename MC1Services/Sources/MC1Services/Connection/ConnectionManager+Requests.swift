@@ -60,10 +60,10 @@ extension ConnectionManager {
     let forceRecovery = origin == .recovery && forceReconnect
     if !forceRecovery,
        let request = desiredRequest, request.target == targets.first,
-       let cycle = reconnectionCoordinator.currentCycle, cycle.requestID == request.id,
-       !forceReconnect || connectionState != .disconnected || reconnectionCoordinator.isRebuilding(cycle) {
-      if connectionState == .connecting, !reconnectionCoordinator.isRebuilding(cycle) {
-        reconnectionCoordinator.restartTimeout(deviceID: cycle.deviceID)
+       let recovery = activeBLERecovery, recovery.requestID == request.id,
+       !forceReconnect || connectionState != .disconnected || isRebuildingBLERecovery(recovery) {
+      if connectionState == .connecting, !isRebuildingBLERecovery(recovery) {
+        restartBLERecoveryTimeout(deviceID: recovery.deviceID)
       }
       return .handoff(requestID: request.id)
     }
@@ -77,15 +77,13 @@ extension ConnectionManager {
       targets: targets, origin: origin, forceFullSync: forceFullSync, forceReconnect: forceReconnect,
       continuing: origin == .recovery || origin == .launch ? previous : nil
     )
-    if origin == .explicit || origin == .pairing { cancelExpectedWiFiReboots() }
     desiredRequest = request
     deferredBLERecovery = nil
     logLifecycle("admitted", context: lifecycleContext(request: request, attempt: nil, link: nil))
     invalidatePowerOffForConnectionChange()
     previous?.binding?.revoke()
     previous?.worker?.cancel()
-    reconnectionCoordinator.cancelTimeout()
-    reconnectionCoordinator.clear()
+    clearBLERecovery()
     stopReconnectionWatchdog()
     cancelWiFiReconnection()
     connectionIntent = .wantsConnection(forceFullSync: forceFullSync)
@@ -254,7 +252,7 @@ extension ConnectionManager {
     logLifecycle("attemptStarted", context: lifecycleContext(request: request, attempt: attempt, link: nil))
     let binding = attempt.binding
     do {
-      let (resource, pushEvents) = try await openRustConnectionResource(
+      let resource = try await openRustConnectionResource(
         request,
         attempt: attempt,
         host: host,
@@ -266,7 +264,6 @@ extension ConnectionManager {
         attempt: attempt,
         resource: resource,
         host: host,
-        pushEvents: pushEvents,
         synthetic: false
       )
     } catch {

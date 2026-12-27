@@ -85,7 +85,8 @@ final class RetainedConversationPartitionHarness {
         createdAt: Date(timeIntervalSince1970: TimeInterval(originalTimestamp)),
         direction: .outgoing, status: .failed, textType: .plain, ackCode: nil, pathLength: 0,
         snr: nil, senderKeyPrefix: nil, senderNodeName: nil, isRead: true, replyToID: nil,
-        roundTripTime: nil, heardRepeats: 0, retryAttempt: 0, maxRetryAttempts: 0
+        roundTripTime: nil, heardRepeats: 0, retryAttempt: 0, maxRetryAttempts: 0,
+        transportRawValue: MessageTransport.text.rawValue
       )
       let channelMessage = MessageDTO(
         id: UUID(), radioID: env.device.radioID, contactID: nil, channelIndex: channelIndex,

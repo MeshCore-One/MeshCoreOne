@@ -5,6 +5,94 @@ import Synchronization
 
 private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
+enum PendingSendKind: Int {
+  case dm = 0
+  case channel = 1
+}
+
+struct PendingSendDTO: Sendable, Hashable, Identifiable {
+  let id: UUID
+  let radioID: UUID
+  let messageID: UUID
+  let kind: PendingSendKind
+  let contactID: UUID?
+  let channelIndex: UInt8?
+  let isResend: Bool
+  let isSingleAttempt: Bool
+  let messageText: String
+  let messageTimestamp: UInt32
+  let localNodeName: String?
+  let sequence: Int
+  let enqueuedAt: Date
+  let attemptCount: Int?
+  let nextWireAttempt: UInt8
+  let ackCodes: [Data]?
+  let ackSentAt: Date?
+  let ackDeadline: Date?
+
+  init(
+    id: UUID,
+    radioID: UUID,
+    messageID: UUID,
+    kind: PendingSendKind,
+    contactID: UUID?,
+    channelIndex: UInt8?,
+    isResend: Bool,
+    messageText: String,
+    messageTimestamp: UInt32,
+    localNodeName: String?,
+    sequence: Int,
+    enqueuedAt: Date,
+    attemptCount: Int? = 0,
+    nextWireAttempt: UInt8 = 0,
+    ackCodes: [Data]? = nil,
+    ackSentAt: Date? = nil,
+    ackDeadline: Date? = nil,
+    isSingleAttempt: Bool = false
+  ) {
+    self.id = id
+    self.radioID = radioID
+    self.messageID = messageID
+    self.kind = kind
+    self.contactID = contactID
+    self.channelIndex = channelIndex
+    self.isResend = isResend
+    self.isSingleAttempt = isSingleAttempt
+    self.messageText = messageText
+    self.messageTimestamp = messageTimestamp
+    self.localNodeName = localNodeName
+    self.sequence = sequence
+    self.enqueuedAt = enqueuedAt
+    self.attemptCount = attemptCount
+    self.nextWireAttempt = nextWireAttempt
+    self.ackCodes = ackCodes
+    self.ackSentAt = ackSentAt
+    self.ackDeadline = ackDeadline
+  }
+
+  init(
+    id: UUID = UUID(),
+    envelope: ChannelMessageEnvelope,
+    radioID: UUID,
+    enqueuedAt: Date = Date()
+  ) {
+    self.init(
+      id: id,
+      radioID: radioID,
+      messageID: envelope.messageID,
+      kind: .channel,
+      contactID: nil,
+      channelIndex: envelope.channelIndex,
+      isResend: envelope.isResend,
+      messageText: envelope.messageText,
+      messageTimestamp: envelope.messageTimestamp,
+      localNodeName: envelope.localNodeName,
+      sequence: 0,
+      enqueuedAt: enqueuedAt
+    )
+  }
+}
+
 private enum TestSQLiteError: Error, LocalizedError {
   case hostDetached
   case sqlite(code: Int32, message: String)
@@ -184,8 +272,7 @@ private final class SQLiteTestConnection {
             let cstr = sqlite3_column_text(stmt, 0) else { continue }
       let text = String(cString: cstr)
       guard let emoji = ReactionParser.parse(text)?.emoji
-        ?? ReactionParser.parseDM(text)?.emoji
-        ?? MeshCoreOpenReactionParser.parse(text)?.emoji else { continue }
+        ?? ReactionParser.parseDM(text)?.emoji else { continue }
       if counts[emoji] == nil {
         order.append(emoji)
       }
@@ -671,7 +758,7 @@ extension RustDataStore {
         bindInt(stmt, 37, dto.routeType.map { Int64($0.rawValue) })
         bindText(stmt, 38, dto.regionScope)
         bindText(stmt, 39, matchesJSON)
-        bindInt(stmt, 40, 0)
+        bindInt(stmt, 40, Int64(dto.transportRawValue ?? (dto.isDatagramMCOImage ? 1 : dto.isDatagramMeshSeq ? 2 : 0)))
       }
       if let targetID = dto.reactionTargetMessageID {
         try conn.recomputeReactionSummary(targetID: targetID.ffiBytes)

@@ -138,9 +138,6 @@ private final class AppBootstrapController {
   func sceneBecameActive() {
     let isProtected = UIApplication.shared.isProtectedDataAvailable
     execute(machine.sceneBecameActive(isProtectedDataAvailable: isProtected))
-    if isProtected, machine.state == .ready {
-      appState.connectionManager.rustHost?.enqueueProtectedDataAvailableNotification()
-    }
   }
 
   func sceneLeftActive() {
@@ -775,10 +772,6 @@ struct MC1App: App {
     let appState = bootstrap.appState
 
     appState.updateScenePhase(newPhase)
-    appState.logToolbarResumeProbe(
-      source: "scenePhase",
-      scene: "\(scenePhaseName(oldPhase))->\(scenePhaseName(newPhase))"
-    )
     if newPhase != .background {
       Self.configureTipsIfNeeded()
     }
@@ -793,15 +786,6 @@ struct MC1App: App {
       break
     @unknown default:
       break
-    }
-  }
-
-  private func scenePhaseName(_ phase: ScenePhase) -> String {
-    switch phase {
-    case .active: "active"
-    case .inactive: "inactive"
-    case .background: "background"
-    @unknown default: "unknown"
     }
   }
 

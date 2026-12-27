@@ -951,7 +951,22 @@ pub(crate) mod tests {
                 &mut fx,
             )
             .unwrap();
-            ack_writes(&mut e, &fx, ms + 5);
+            ack_writes(&mut e, &fx, ms + 2);
+            if send_frames(&fx)
+                .iter()
+                .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
+            {
+                let fx_login = e
+                    .step(
+                        EngineInput::InboundFrame {
+                            generation: g,
+                            bytes: vec![ResponseCode::Ok.as_byte()],
+                        },
+                        clk(ms + 4),
+                    )
+                    .unwrap();
+                ack_writes(&mut e, &fx_login, ms + 6);
+            }
             let mut sent = vec![ResponseCode::MessageSent.as_byte(), 0, 1, 2, 3, 4];
             sent.extend_from_slice(&2_000u32.to_le_bytes());
             e.step(
@@ -1094,7 +1109,22 @@ pub(crate) mod tests {
             &mut fx,
         )
         .unwrap();
-        ack_writes(&mut e, &fx, 1_005);
+        ack_writes(&mut e, &fx, 1_002);
+        if send_frames(&fx)
+            .iter()
+            .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
+        {
+            let fx_login = e
+                .step(
+                    EngineInput::InboundFrame {
+                        generation: g,
+                        bytes: vec![ResponseCode::Ok.as_byte()],
+                    },
+                    clk(1_004),
+                )
+                .unwrap();
+            ack_writes(&mut e, &fx_login, 1_006);
+        }
 
         let fx_nf = e
             .step(

@@ -36,7 +36,8 @@ fn sync_clock_is_forward_only_and_skips_get_message_when_erase_pending() {
         send_frames(&fx_s)[0].2,
         vec![CommandCode::SetFloodScope.as_byte(), 0]
     );
-    let cmds = send_frames(&rx(&mut engine, g, ok_frame(), clk(15, 0)));
+    let fx_fs = rx(&mut engine, g, ok_frame(), clk(12, 0));
+    let cmds = send_frames(&fx_fs);
     assert_eq!(cmds[0].2[0], CommandCode::GetTime.as_byte());
     let rid = engine.active().unwrap().radio_id().unwrap();
     let dev_id = engine.active().unwrap().device_id().unwrap();
@@ -352,4 +353,79 @@ fn handshake_survives_flood_scope_disabled_reconciles_channels_and_allows_tx() {
         store.fetch_message(ch_id).unwrap().unwrap().status,
         MESSAGE_STATUS_SENT
     );
+}
+
+#[test]
+fn handshake_flood_scope_reset_runs_on_fw8_skips_below_fw8_and_tolerates_error_or_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap());
+    let mut engine = AppEngine::new(Arc::clone(&store));
+
+    let fx0 = connect_bt(&mut engine, "Fw7", clk(0, 0));
+    let g7 = send_frames(&fx0)[0].0;
+    let _ = rx(
+        &mut engine,
+        g7,
+        device_info_frame(7, 100, 1, "v1.7.0"),
+        clk(5, 0),
+    );
+    let fx_si7 = rx(
+        &mut engine,
+        g7,
+        self_info_frame(pk(0x71), "Fw7"),
+        clk(10, 0),
+    );
+    assert_eq!(send_frames(&fx_si7)[0].2[0], CommandCode::GetTime.as_byte());
+    assert!(engine.active().unwrap().radio_id().is_some());
+    let _ = engine
+        .step(
+            EngineInput::TransportDisconnected { generation: g7 },
+            clk(20, 0),
+        )
+        .unwrap();
+
+    for (idx, mode) in ["ok", "device_error", "timeout"].into_iter().enumerate() {
+        let (t, u) = (1_000 + (idx as u64) * 20_000, 10 + (idx as u32) * 20);
+        let g = send_frames(&connect_bt(&mut engine, "Fw8", clk(t, u)))[0].0;
+        let _ = rx(
+            &mut engine,
+            g,
+            device_info_frame(8, 100, 1, "v1.8.0"),
+            clk(t + 5, u),
+        );
+        let fx_si = rx(
+            &mut engine,
+            g,
+            self_info_frame(pk(0x80 + idx as u8), "Fw8"),
+            clk(t + 10, u),
+        );
+        assert_eq!(
+            send_frames(&fx_si)[0].2,
+            vec![CommandCode::SetFloodScope.as_byte(), 0]
+        );
+        assert!(engine.active().unwrap().radio_id().is_none());
+        let fx_reg = match mode {
+            "ok" => rx(&mut engine, g, ok_frame(), clk(t + 15, u)),
+            "device_error" => rx(
+                &mut engine,
+                g,
+                common::err_frame(meshcore::ErrorCode::IllegalArgument),
+                clk(t + 15, u),
+            ),
+            _ => engine
+                .step(
+                    EngineInput::Tick,
+                    clk(engine.next_deadline().unwrap().0 + 1, u + 10),
+                )
+                .unwrap(),
+        };
+        assert_eq!(send_frames(&fx_reg)[0].2[0], CommandCode::GetTime.as_byte());
+        assert!(engine.active().unwrap().radio_id().is_some());
+        let _ = engine
+            .step(
+                EngineInput::TransportDisconnected { generation: g },
+                clk(t + 15_000, u + 15),
+            )
+            .unwrap();
+    }
 }

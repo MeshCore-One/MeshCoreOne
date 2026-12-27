@@ -1,9 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftUI
 import Testing
-import UIKit
 
 @Suite("NoiseFloorQuality")
 struct NoiseFloorQualityTests {
@@ -291,94 +289,4 @@ private func makeRadioStatsPacket(
   packet.append(UInt8(bitPattern: lastSNRQuarterDB))
   packet.append(contentsOf: Data(repeating: 0, count: 8))
   return packet
-}
-
-@Observable
-@MainActor
-private final class NoiseFloorHostModel {
-  var scenePhase: ScenePhase = .active
-}
-
-@Suite("NoiseFloorView Lifecycle", .serialized, .timeLimit(.minutes(1)))
-@MainActor
-struct NoiseFloorViewLifecycleTests {
-  private struct HostView: View {
-    let appState: AppState
-    let model: NoiseFloorHostModel
-
-    var body: some View {
-      NoiseFloorView()
-        .environment(\.appState, appState)
-        .environment(\.scenePhase, model.scenePhase)
-    }
-  }
-
-  @Test
-  func `polling stops while inactive and resumes when active`() async throws {
-    let suite = "test.noisefloor.lifecycle.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-
-    let container = try TestRustContainer()
-    let radio = ConnectionTestRadioTransport()
-    await radio.setResponsePackets(for: .getStats, packets: [makeRadioStatsPacket()])
-    let pairing = MockAccessorySetupKitService()
-    pairing.isSessionActive = false
-    let manager = ConnectionManager(
-      modelContainer: container,
-      defaults: defaults,
-      stateMachine: MockBLEStateMachine(),
-      transport: radio,
-      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
-    )
-    let appState = AppState(
-      modelContainer: container,
-      isPlaceholder: true,
-      defaults: defaults,
-      injectedConnectionManager: manager
-    )
-    do {
-      _ = try await manager.connect(to: UUID())
-      appState.navigation.selectedTab = AppTab.tools.rawValue
-      appState.navigation.selectedTool = .noiseFloor
-
-      let model = NoiseFloorHostModel()
-      let host = try HostedWindow(
-        frame: CGRect(x: 0, y: 0, width: 390, height: 844),
-        root: HostView(appState: appState, model: model)
-      )
-      defer { host.close() }
-
-      let statsCommand = PacketBuilder.getStatsRadio()
-      func statsRequestCount() async -> Int {
-        await radio.sentData.count { $0 == statsCommand }
-      }
-
-      try await waitUntil(timeout: .seconds(2), "active NoiseFloorView should request stats") {
-        await statsRequestCount() >= 1
-      }
-
-      model.scenePhase = .inactive
-      host.layout()
-      try await Task.sleep(for: .milliseconds(100))
-      let countWhileInactive = await statsRequestCount()
-      try await Task.sleep(for: .milliseconds(1700))
-      #expect(await statsRequestCount() == countWhileInactive)
-
-      model.scenePhase = .active
-      host.layout()
-      try await waitUntil(timeout: .seconds(2), "returning to active should resume stats polling") {
-        await statsRequestCount() > countWhileInactive
-      }
-
-      _ = await manager.disconnect(reason: .userInitiated)
-      appState.shutdown()
-      container.shutdown()
-    } catch {
-      _ = await manager.disconnect(reason: .userInitiated)
-      appState.shutdown()
-      container.shutdown()
-      throw error
-    }
-  }
 }

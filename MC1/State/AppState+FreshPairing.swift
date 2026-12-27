@@ -94,7 +94,7 @@ extension AppState {
     finishFreshPairingOperation(actionID)
   }
 
-  private func finishFreshPairingOperation(_ actionID: UUID) {
+  func finishFreshPairingOperation(_ actionID: UUID) {
     guard freshPairingOperation?.actionID == actionID else { return }
     freshPairingOperation = nil
     freshPairingForegroundRetryTask?.cancel()

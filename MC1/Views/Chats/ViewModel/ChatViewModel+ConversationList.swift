@@ -342,10 +342,6 @@ extension ChatViewModel {
       logger.error("performConversationReload fetchConversations failed: \(error.localizedDescription)")
     }
     if Task.isCancelled { return }
-    #if DEBUG
-      await reloadInterleaveHook?()
-      if Task.isCancelled { return }
-    #endif
 
     let fetchedChannels = try? await dataStore.fetchChannels(radioID: radioID)
     if Task.isCancelled { return }
@@ -486,9 +482,6 @@ extension ChatViewModel {
         try failedSendRefreshFaultInjection?()
       #endif
       let keys = try await dataStore.fetchFailedSendConversationKeys(radioID: radioID)
-      #if DEBUG
-        await failedSendRefreshInterleaveHook?()
-      #endif
       guard generation == failedSendRefreshGeneration, !Task.isCancelled else { return }
       applyFailedSendKeys(keys)
     } catch is CancellationError {

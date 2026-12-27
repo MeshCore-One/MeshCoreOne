@@ -511,7 +511,7 @@ struct ConnectionManagerIdentityTests {
 
       #expect(manager.radioCleanup[radioID] == nil)
       #expect(manager.deferredBLERecovery == nil)
-      #expect(manager.reconnectionCoordinator.currentCycle?.requestID == source.requestID)
+      #expect(manager.activeBLERecovery?.requestID == source.requestID)
       #expect(manager.installedLink == nil)
       #expect(manager.connectionState == .connecting)
       #expect(autoReconnectCount == 1)
@@ -558,7 +558,7 @@ struct ConnectionManagerIdentityTests {
         return
       }
       #expect(autoReconnectCount == 0)
-      #expect(manager.reconnectionCoordinator.currentCycle == nil)
+      #expect(manager.activeBLERecovery == nil)
       #expect(manager.deferredBLERecovery == nil)
       #expect(manager.installedLink == nil)
       #expect(manager.connectionState == .disconnected)

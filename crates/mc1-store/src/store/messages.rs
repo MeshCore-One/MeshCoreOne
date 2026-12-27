@@ -73,17 +73,6 @@ macro_rules! message_select_no_preview {
     };
 }
 
-#[cfg(feature = "apple-swiftdata-migration")]
-macro_rules! message_select_no_preview_with_blob_flag {
-    ($tail:literal) => {
-        $crate::store::messages::message_select_cols!(
-            ", EXISTS (SELECT 1 FROM legacy_message_preview_blobs b WHERE b.message_id = messages.id)",
-            $tail
-        )
-    };
-}
-
-#[cfg(not(feature = "apple-swiftdata-migration"))]
 macro_rules! message_select_no_preview_with_blob_flag {
     ($tail:literal) => {
         $crate::store::messages::message_select_cols!(", 0", $tail)
@@ -109,14 +98,6 @@ pub struct MessageStatusUpdate {
 pub struct MessageSummaryRow {
     pub message: MessageDto,
     pub has_legacy_preview_blobs: bool,
-}
-
-#[cfg(feature = "apple-swiftdata-migration")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct LegacyMessagePreviewBlobs {
-    pub image_data: Option<Vec<u8>>,
-    pub icon_data: Option<Vec<u8>>,
 }
 
 pub(crate) fn map_message_summary_row(row: &Row<'_>) -> Result<MessageSummaryRow, StorageError> {
@@ -379,9 +360,7 @@ impl SqliteStore {
         self.with_read(|conn| {
             query_opt(
                 conn,
-                message_select_no_preview_with_blob_flag!(
-                    "WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM pending_radio_erases p WHERE p.radio_id = messages.radio_id) LIMIT 1;"
-                ),
+                message_select_no_preview_with_blob_flag!("WHERE id = ?1 LIMIT 1;"),
                 [&id[..]],
                 map_message_summary_row,
             )
@@ -463,22 +442,6 @@ impl SqliteStore {
                 "SELECT transport_raw_value FROM messages WHERE id = ?1 LIMIT 1;",
                 [&id[..]],
                 |r| Ok(MessageTransport::from_i64(r.get(0)?)),
-            )
-        })
-    }
-
-    #[cfg(feature = "apple-swiftdata-migration")]
-    pub fn fetch_legacy_message_preview_blobs(
-        &self,
-        radio_id: UuidBytes,
-        message_id: UuidBytes,
-    ) -> Result<Option<LegacyMessagePreviewBlobs>, StorageError> {
-        self.with_read(|conn| {
-            query_opt(
-                conn,
-                "SELECT image_data, icon_data FROM legacy_message_preview_blobs WHERE message_id = ?1 AND radio_id = ?2 LIMIT 1;",
-                params![&message_id[..], &radio_id[..]],
-                |r| crate::db::row_dto!(r => LegacyMessagePreviewBlobs { image_data: g 0, icon_data: g 1 }),
             )
         })
     }

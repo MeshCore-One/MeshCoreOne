@@ -84,21 +84,12 @@ actor iOSBLETransport: MeshTransport {
     get async { await stateMachine.isConnected }
   }
 
-  /// Async stream of data received from the connected device.
-  ///
-  /// Returns an empty stream if not connected.
-  var receivedData: AsyncStream<Data> {
-    dataStreamLock.withLock { $0 } ?? AsyncStream { $0.finish() }
-  }
-
   /// Connects to the configured radio; repeated connects to the same Device ID are no-ops.
   /// Connecting to a different Device ID requires disconnecting first.
-  func connect() async throws {
-    try await performConnect(sessionBinding: nil)
-  }
-
-  func connect(sessionBinding: SessionTransportBinding) async throws {
-    guard self.sessionBinding === sessionBinding else { throw CancellationError() }
+  func connect(sessionBinding: SessionTransportBinding?) async throws {
+    if let sessionBinding {
+      guard self.sessionBinding === sessionBinding else { throw CancellationError() }
+    }
     try await performConnect(sessionBinding: sessionBinding)
   }
 
@@ -132,12 +123,10 @@ actor iOSBLETransport: MeshTransport {
   }
 
   /// Disconnects from the current device.
-  func disconnect() async {
-    await closePhysicalTransport()
-  }
-
-  func disconnect(sessionBinding: SessionTransportBinding) async {
-    guard self.sessionBinding === sessionBinding else { return }
+  func disconnect(sessionBinding: SessionTransportBinding?) async {
+    if let sessionBinding {
+      guard self.sessionBinding === sessionBinding else { return }
+    }
     await closePhysicalTransport()
   }
 
@@ -174,16 +163,25 @@ actor iOSBLETransport: MeshTransport {
     physicalCloseTask = nil
   }
 
-  func receivedData(sessionBinding: SessionTransportBinding) -> AsyncStream<Data> {
-    guard self.sessionBinding === sessionBinding, sessionBinding.isActive else {
-      return AsyncStream { $0.finish() }
+  func receivedData(sessionBinding: SessionTransportBinding?) -> AsyncStream<Data> {
+    if let sessionBinding {
+      guard self.sessionBinding === sessionBinding, sessionBinding.isActive else {
+        return AsyncStream { $0.finish() }
+      }
     }
-    return receivedData
+    return dataStreamLock.withLock { $0 } ?? AsyncStream { $0.finish() }
   }
 
   /// Renews the receive stream before reusing a connected link for a new session.
   /// Stopping the previous session cancelled the old stream's shared storage.
-  func refreshDataStream() async {
+  func refreshDataStream(sessionBinding: SessionTransportBinding?) async {
+    if let sessionBinding {
+      guard self.sessionBinding === sessionBinding, sessionBinding.isActive,
+            let stream = await stateMachine.renewDataStream(sessionBinding: sessionBinding),
+            self.sessionBinding === sessionBinding, sessionBinding.isActive else { return }
+      dataStreamLock.withLock { $0 = stream }
+      return
+    }
     guard let stream = await stateMachine.renewDataStream() else {
       let phaseName = await stateMachine.currentPhase.name
       logger.warning("[BLE] Data stream refresh declined, phase: \(phaseName)")
@@ -193,38 +191,24 @@ actor iOSBLETransport: MeshTransport {
     dataStreamLock.withLock { $0 = stream }
   }
 
-  func refreshDataStream(sessionBinding: SessionTransportBinding) async {
-    guard self.sessionBinding === sessionBinding, sessionBinding.isActive,
-          let stream = await stateMachine.renewDataStream(sessionBinding: sessionBinding),
-          self.sessionBinding === sessionBinding, sessionBinding.isActive else { return }
-    dataStreamLock.withLock { $0 = stream }
-  }
-
   /// Sends data to the connected device.
   ///
   /// - Parameter data: The data to send.
   /// - Throws: `MeshTransportError.notConnected` before `writeValue`, or `BLEError.notConnected` after it.
   /// - Throws: `BLEError.writeError` if the write fails.
-  func send(_ data: Data) async throws {
-    try await stateMachine.send(data)
-  }
-
-  func send(_ data: Data, notifyingSubmitted: @escaping @Sendable () -> Void) async throws {
-    try await stateMachine.send(data, sessionBinding: sessionBinding, notifyingSubmitted: notifyingSubmitted)
-  }
-
-  func send(_ data: Data, sessionBinding: SessionTransportBinding) async throws {
-    guard self.sessionBinding === sessionBinding else { throw CancellationError() }
-    try await stateMachine.send(data, sessionBinding: sessionBinding)
-  }
-
   func send(
     _ data: Data,
-    sessionBinding: SessionTransportBinding,
-    notifyingSubmitted: @escaping @Sendable () -> Void
+    sessionBinding: SessionTransportBinding?,
+    notifyingSubmitted: (@Sendable () -> Void)?
   ) async throws {
-    guard self.sessionBinding === sessionBinding else { throw CancellationError() }
-    try await stateMachine.send(data, sessionBinding: sessionBinding, notifyingSubmitted: notifyingSubmitted)
+    if let sessionBinding {
+      guard self.sessionBinding === sessionBinding else { throw CancellationError() }
+      try await stateMachine.send(data, sessionBinding: sessionBinding, notifyingSubmitted: notifyingSubmitted)
+    } else if let notifyingSubmitted {
+      try await stateMachine.send(data, sessionBinding: self.sessionBinding, notifyingSubmitted: notifyingSubmitted)
+    } else {
+      try await stateMachine.send(data)
+    }
   }
 
   /// Whether the connected radio's write characteristic advertises Write-Without-Response.
@@ -236,30 +220,19 @@ actor iOSBLETransport: MeshTransport {
   ///
   /// - Parameter data: The data to send.
   /// - Throws: `MeshTransportError.notConnected` before `writeValue`, or `BLEError.notConnected` after it.
-  func sendWithoutResponse(_ data: Data) async throws {
-    try await stateMachine.sendWithoutResponse(data)
-  }
-
-  func sendWithoutResponse(_ data: Data, notifyingSubmitted: @escaping @Sendable () -> Void) async throws {
-    try await stateMachine.sendWithoutResponse(data, notifyingSubmitted: notifyingSubmitted)
-  }
-
-  func sendWithoutResponse(_ data: Data, sessionBinding: SessionTransportBinding) async throws {
-    guard self.sessionBinding === sessionBinding else { throw CancellationError() }
-    try await stateMachine.sendWithoutResponse(data, sessionBinding: sessionBinding)
-  }
-
   func sendWithoutResponse(
     _ data: Data,
-    sessionBinding: SessionTransportBinding,
-    notifyingSubmitted: @escaping @Sendable () -> Void
+    sessionBinding: SessionTransportBinding?,
+    notifyingSubmitted: (@Sendable () -> Void)?
   ) async throws {
-    guard self.sessionBinding === sessionBinding else { throw CancellationError() }
-    try await stateMachine.sendWithoutResponse(
-      data,
-      sessionBinding: sessionBinding,
-      notifyingSubmitted: notifyingSubmitted
-    )
+    if let sessionBinding {
+      guard self.sessionBinding === sessionBinding else { throw CancellationError() }
+      try await stateMachine.sendWithoutResponse(data, sessionBinding: sessionBinding, notifyingSubmitted: notifyingSubmitted)
+    } else if let notifyingSubmitted {
+      try await stateMachine.sendWithoutResponse(data, notifyingSubmitted: notifyingSubmitted)
+    } else {
+      try await stateMachine.sendWithoutResponse(data)
+    }
   }
 
   // MARK: - Extended API

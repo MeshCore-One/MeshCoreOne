@@ -40,23 +40,11 @@ final class ChatTimeline {
     /// When set, `open` returns populate's failure contract without a process-global hook.
     var testPopulateError: Error?
 
-    /// Awaited in `loadOlder` after the fetch so a test can queue populate behind it.
-    @ObservationIgnored
-    var loadOlderInterleaveHook: (@MainActor () async -> Void)?
-
-    /// When set, `loadOlder` throws this after the interleave hook.
+    /// When set, `loadOlder` throws this after the fetch.
     var loadOlderTestError: Error?
 
-    /// Awaited in `loadNewer` after the fetch so tests can interleave mid-fetch arrivals.
-    @ObservationIgnored
-    var loadNewerInterleaveHook: (@MainActor () async -> Void)?
-
-    /// When set, `loadNewer` throws this after the interleave hook.
+    /// When set, `loadNewer` throws this after the fetch.
     var loadNewerTestError: Error?
-
-    /// Awaited immediately after `precomputeOffMain` and before cancellation checks during page loads.
-    @ObservationIgnored
-    var loadPageAfterPrecomputeHook: (@MainActor () async -> Void)?
 
     /// When set, populate throws this after the entry spinner clear.
     var testPopulateFetchError: Error?

@@ -1,52 +1,6 @@
 import Foundation
 
 extension ConnectionManager {
-  func startWiFiHeartbeat() {
-    guard let link = installedLink, link.target.transportType == .wifi else { return }
-    stopWiFiHeartbeat()
-    let slot = UUID()
-    heartbeatSlotID = slot
-    wifiHeartbeatTask = Task { @MainActor [weak self] in
-      guard let self else { return }
-      defer {
-        if self.heartbeatSlotID == slot { self.wifiHeartbeatTask = nil; self.heartbeatSlotID = nil }
-      }
-      while !Task.isCancelled {
-        do { try await self.sleepForWiFiHeartbeat() } catch { return }
-        guard self.installedLink === link, self.heartbeatSlotID == slot else { return }
-        if self.shouldPauseWiFiHeartbeatProbe { continue }
-        do {
-          _ = try await link.services.settingsService.getTime()
-        } catch {
-          guard !Task.isCancelled, self.installedLink === link, !self.shouldPauseWiFiHeartbeatProbe else { continue }
-          Task { @MainActor [weak self] in
-            guard let self, self.installedLink === link else { return }
-            await self.handleWiFiDisconnection(error: error, remoteLossAt: nil, isHeartbeat: true, source: link.resource.wifi)
-          }
-          return
-        }
-      }
-    }
-  }
-
-  var shouldPauseWiFiHeartbeatProbe: Bool {
-    powerOffBlocksReconnect || radioEraseBlocksReconnect || connectionState == .syncing
-  }
-
-  private func sleepForWiFiHeartbeat() async throws {
-    #if DEBUG
-      if let clock = testWiFiHeartbeatClock { try await clock.sleep(for: Self.wifiHeartbeatInterval); return }
-    #endif
-    try await Task.sleep(for: Self.wifiHeartbeatInterval)
-  }
-
-  func stopWiFiHeartbeat() {
-    if let wifiHeartbeatTask { retiringWorkers.append(wifiHeartbeatTask) }
-    heartbeatSlotID = nil
-    wifiHeartbeatTask?.cancel()
-    wifiHeartbeatTask = nil
-  }
-
   func handleBridgeLinkDropped(reason _: AppleRustEngineBridge.LinkDropReason, rustGeneration: UInt64) async {
     guard let link = installedLink,
           link.rustGeneration == rustGeneration,
@@ -60,7 +14,7 @@ extension ConnectionManager {
   }
 
   func handleWiFiDisconnection(
-    error: Error?, remoteLossAt: CFAbsoluteTime?, isHeartbeat: Bool = false, source: (any WiFiMeshTransport)? = nil
+    error: Error?, remoteLossAt: CFAbsoluteTime?, source: (any WiFiMeshTransport)? = nil
   ) async {
     guard let link = installedLink, link.target.transportType == .wifi,
           let request = desiredRequest, request.id == link.requestID else { return }
@@ -68,7 +22,6 @@ extension ConnectionManager {
     guard !radioEraseBlocksReconnect else { return }
     if let remoteLossAt { notePowerOffRemoteLoss(deviceID: link.device.id, eventTime: remoteLossAt) }
     guard connectionIntent.wantsConnection else { return }
-    if isHeartbeat, powerOffBlocksReconnect { return }
     let barrier = beginOwnedRetirement(previousRequest: request, phase: .connecting, closePhysical: true, retainMembership: true)
     wifiDisconnectionReceipt = barrier.receipt
     defer {

@@ -6,7 +6,7 @@ private enum ConnectionManagerActivationRegistry {
 
 public extension ConnectionManager {
   internal var activeConnectionAttemptDeviceID: UUID? {
-    desiredRequest?.attempt?.identity.deviceID ?? desiredRequest?.target.deviceID ?? reconnectionCoordinator.reconnectingDeviceID
+    desiredRequest?.attempt?.identity.deviceID ?? desiredRequest?.target.deviceID ?? activeBLERecovery?.deviceID
   }
 
   // MARK: - App Lifecycle

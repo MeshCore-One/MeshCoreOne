@@ -31,9 +31,6 @@ struct CanonicalIdentityCallerTests {
       try await env.manager.persistenceStore.saveDevice(ghost)
       let source = try #require(env.manager.currentConnection)
       let settings = source.services.settingsService
-      let originalState = settings.radioWiFiState
-      let originalContext = settings.radioWiFiContextID
-      _ = try await settings.runCliCommand("set wifi.enabled 0")
       await env.bluetooth.setPublicKey(canonicalKey, for: env.device.id)
       let contactKey = Data(repeating: 0xC9, count: ProtocolLimits.publicKeySize)
       model.acceptInput(MeshCoreNodeConfig(
@@ -57,18 +54,14 @@ struct CanonicalIdentityCallerTests {
       #expect(env.manager.connectedDevice?.radioID == ghost.radioID)
       let canonicalSettings = try #require(env.manager.services?.settingsService)
       #expect(canonicalSettings !== settings)
-      #expect(settings.radioWiFiState === originalState)
-      #expect(settings.radioWiFiContextID == originalContext)
-      #expect(settings.radioWiFiState.radioID == source.device.radioID)
-      #expect(settings.radioWiFiState.rebootPending)
-      #expect(canonicalSettings.radioWiFiState === env.manager.radioWiFiState(for: ghost.radioID))
-      #expect(canonicalSettings.radioWiFiContextID != originalContext)
-      #expect(canonicalSettings.radioWiFiState.radioID == ghost.radioID)
-      #expect(canonicalSettings.radioWiFiState.rebootPending)
+      #expect(canonicalSettings.radioID == ghost.radioID)
       let cliFramesBefore = await env.bluetooth.sentData.filter { $0.first == CommandCode.runCliCommand.rawValue }.count
       await #expect {
         try await settings.runCliCommand("get wifi.enabled")
-      } throws: { $0 is CancellationError }
+      } throws: { error in
+        if case SettingsServiceError.notConnected = error { return true }
+        return false
+      }
       let cliFramesAfter = await env.bluetooth.sentData.filter { $0.first == CommandCode.runCliCommand.rawValue }.count
       #expect(cliFramesAfter == cliFramesBefore)
       let settingsTime = try await canonicalSettings.getTime()

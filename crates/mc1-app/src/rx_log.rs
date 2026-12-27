@@ -9,8 +9,8 @@ use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::store::RxLogEntryDto;
 use mc1_store::store::diagnostics::{
     ChannelMessageRegionUpdate, DECRYPT_STATUS_DM_NO_MATCHING_KEY, DECRYPT_STATUS_NO_MATCHING_KEY,
-    DECRYPT_STATUS_NOT_APPLICABLE, DECRYPT_STATUS_PENDING, DECRYPT_STATUS_SUCCESS,
-    DmMessageRegionUpdate, RX_LOG_KEEP_COUNT, RxLogDecryptionUpdate, RxLogRegionUpdate,
+    DECRYPT_STATUS_NOT_APPLICABLE, DECRYPT_STATUS_SUCCESS, DmMessageRegionUpdate,
+    RX_LOG_KEEP_COUNT, RxLogDecryptionUpdate, RxLogRegionUpdate,
 };
 use mc1_store::store::messages::{
     IncomingCanonicalContext, IncomingPathAdmission, MESSAGE_DIRECTION_INCOMING,
@@ -141,8 +141,8 @@ pub(crate) struct RxLogState {
     pub(crate) channel_secrets: BTreeMap<u8, ChannelSecret>,
     pub(crate) channel_indices_by_hash: BTreeMap<u8, Vec<u8>>,
     pub(crate) channel_names: BTreeMap<u8, String>,
-    pub(crate) contact_x25519_by_prefix: BTreeMap<u8, Vec<X25519PublicKey>>,
-    pub(crate) contact_dm_secrets_by_prefix: BTreeMap<u8, Vec<Secret<[u8; 32]>>>,
+    pub(crate) contact_x25519_by_key: BTreeMap<[u8; 32], X25519PublicKey>,
+    pub(crate) contact_dm_secrets_by_key: BTreeMap<[u8; 32], Secret<[u8; 32]>>,
     pub(crate) scope_key_cache: Vec<(String, [u8; 16])>,
 }
 
@@ -154,7 +154,6 @@ pub(crate) enum RxLogDecryptOutcome {
         decoded: DecodedChannelPayload,
     },
     ChannelNoKey,
-    ChannelPending,
     DirectMessage {
         sender_timestamp: u32,
         text: Option<String>,
@@ -164,6 +163,10 @@ pub(crate) enum RxLogDecryptOutcome {
 }
 
 impl RxLogState {
+    pub(crate) fn has_contact_key(&self, pk: &[u8; 32]) -> bool {
+        self.contact_x25519_by_key.contains_key(pk)
+    }
+
     pub(crate) fn classify_and_decrypt(
         &self,
         payload_type: PayloadType,
@@ -174,7 +177,7 @@ impl RxLogState {
         match payload_type {
             PayloadType::GroupText | PayloadType::GroupData => {
                 if packet_payload.len() < MIN_CHANNEL_RX_PAYLOAD_LEN {
-                    RxLogDecryptOutcome::ChannelPending
+                    RxLogDecryptOutcome::NotApplicable
                 } else if let Some((channel_index, channel_name, decoded)) =
                     self.decrypt_channel_payload(payload_type, packet_payload)
                 {
@@ -196,11 +199,11 @@ impl RxLogState {
                 if radio_private_key.is_none() {
                     return RxLogDecryptOutcome::DirectMessageNoKey;
                 }
-                let Some(secrets) = self.contact_dm_secrets_by_prefix.get(&packet_payload[1])
-                else {
-                    return RxLogDecryptOutcome::DirectMessageNoKey;
-                };
-                for shared in secrets {
+                let mut start = [0u8; 32];
+                start[0] = packet_payload[1];
+                let mut end = [0xFFu8; 32];
+                end[0] = packet_payload[1];
+                for (_, shared) in self.contact_dm_secrets_by_key.range(start..=end) {
                     if let Ok(dm) = decrypt_dm_with_shared(packet_payload, shared) {
                         return if dm.text_type == TextType::PlainText {
                             RxLogDecryptOutcome::DirectMessage {
@@ -240,38 +243,54 @@ impl RxLogState {
         &mut self,
         raw_by_prefix: impl IntoIterator<Item = (u8, Vec<Vec<u8>>)>,
         radio_private_key: Option<&ExpandedPrivateKey>,
-    ) {
-        self.contact_x25519_by_prefix.clear();
-        for (prefix, mut raw_keys) in raw_by_prefix {
-            raw_keys.sort();
-            raw_keys.dedup();
-            let converted: Vec<_> = raw_keys
-                .into_iter()
-                .filter_map(|pk| {
-                    let ed: [u8; 32] = pk.try_into().ok()?;
-                    ed25519_public_to_x25519(&ed).ok()
-                })
-                .collect();
-            if !converted.is_empty() {
-                self.contact_x25519_by_prefix.insert(prefix, converted);
+    ) -> bool {
+        let mut next_keys = BTreeSet::new();
+        for (_, raw_keys) in raw_by_prefix {
+            for pk in raw_keys {
+                if let Ok(ed) = <[u8; 32]>::try_from(pk) {
+                    next_keys.insert(ed);
+                }
             }
         }
-        self.rebuild_dm_secrets(radio_private_key);
+        self.contact_x25519_by_key
+            .retain(|k, _| next_keys.contains(k));
+        self.contact_dm_secrets_by_key
+            .retain(|k, _| next_keys.contains(k));
+        let x25519_secret = radio_private_key.map(ExpandedPrivateKey::x25519_secret);
+        let mut added = false;
+        for ed in next_keys {
+            if let Some(peer) = self.contact_x25519_by_key.get(&ed) {
+                if let Some(ref secret) = x25519_secret
+                    && !self.contact_dm_secrets_by_key.contains_key(&ed)
+                    && let Ok(shared) = x25519_diffie_hellman(secret, peer)
+                {
+                    self.contact_dm_secrets_by_key.insert(ed, shared);
+                    added = true;
+                }
+                continue;
+            }
+            if let Ok(peer) = ed25519_public_to_x25519(&ed) {
+                if let Some(ref secret) = x25519_secret
+                    && let Ok(shared) = x25519_diffie_hellman(secret, &peer)
+                {
+                    self.contact_dm_secrets_by_key.insert(ed, shared);
+                }
+                self.contact_x25519_by_key.insert(ed, peer);
+                added = true;
+            }
+        }
+        added
     }
 
     pub(crate) fn rebuild_dm_secrets(&mut self, radio_private_key: Option<&ExpandedPrivateKey>) {
-        self.contact_dm_secrets_by_prefix.clear();
+        self.contact_dm_secrets_by_key.clear();
         let Some(priv_key) = radio_private_key else {
             return;
         };
         let x25519_secret = priv_key.x25519_secret();
-        for (&prefix, peers) in &self.contact_x25519_by_prefix {
-            let shared: Vec<_> = peers
-                .iter()
-                .filter_map(|pk| x25519_diffie_hellman(&x25519_secret, pk).ok())
-                .collect();
-            if !shared.is_empty() {
-                self.contact_dm_secrets_by_prefix.insert(prefix, shared);
+        for (&ed, peer) in &self.contact_x25519_by_key {
+            if let Ok(shared) = x25519_diffie_hellman(&x25519_secret, peer) {
+                self.contact_dm_secrets_by_key.insert(ed, shared);
             }
         }
     }
@@ -466,9 +485,12 @@ impl AppEngine {
         fx: &mut Fx,
     ) -> AppRes {
         let raw_keys = self.store.fetch_contact_public_keys_by_prefix(radio_id.0)?;
-        if let Some(a) = self.active.as_mut() {
+        let added = self.active.as_mut().is_some_and(|a| {
             a.rx_log
-                .set_contact_keys_from_raw(raw_keys, a.radio_private_key.as_ref());
+                .set_contact_keys_from_raw(raw_keys, a.radio_private_key.as_ref())
+        });
+        if !added {
+            return Ok(());
         }
         self.reprocess_dm_rx_log_entries(radio_id, fx)
     }
@@ -736,9 +758,6 @@ impl AppEngine {
                 Some((channel_index, decoded)),
                 None,
             ),
-            RxLogDecryptOutcome::ChannelPending => {
-                (None, None, None, DECRYPT_STATUS_PENDING, None, None)
-            }
             RxLogDecryptOutcome::ChannelNoKey => {
                 (None, None, None, DECRYPT_STATUS_NO_MATCHING_KEY, None, None)
             }

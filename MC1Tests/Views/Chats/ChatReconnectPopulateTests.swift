@@ -360,58 +360,6 @@ struct ChatReconnectPopulateTests {
   }
 
   @Test
-  func `loadOlder then refreshWindow serializes and keeps both pages`() async throws {
-    let env = try await makeLoadedEnvironment(extraOlderCount: ChatCoordinator.pageSize * 2 + 12)
-    let coordinator = try #require(env.viewModel.coordinator)
-    let countBefore = env.viewModel.messages.count
-    let oldestID = try #require(env.viewModel.messages.first?.id)
-    let newestLoaded = try #require(env.viewModel.messages.last?.timestamp)
-    #expect(env.viewModel.hasMoreMessages == true)
-
-    let arrived = AsyncGate()
-    let gate = AsyncGate()
-    env.viewModel.timeline.loadOlderInterleaveHook = {
-      await arrived.open()
-      await gate.wait()
-    }
-    defer { env.viewModel.timeline.loadOlderInterleaveHook = nil }
-
-    let olderTask = Task {
-      await env.viewModel.loadOlderMessages()
-    }
-    await arrived.wait()
-
-    let newer = makeMessage(
-      radioID: env.contact.radioID,
-      contactID: env.contact.id,
-      timestamp: newestLoaded + 1
-    )
-    try await env.dataStore.saveMessage(newer)
-
-    let populateTask = Task {
-      await env.viewModel.primeInitialMessages(
-        for: env.contact,
-        populateMode: .refreshWindow
-      )
-    }
-
-    #expect(env.viewModel.messages.count == countBefore)
-    #expect(env.viewModel.messages.contains { $0.id == oldestID })
-
-    await gate.open()
-    await olderTask.value
-    let loaded = await populateTask.value
-    await coordinator.windowOperationTask?.value
-
-    #expect(loaded)
-    #expect(env.viewModel.messages.contains { $0.id == oldestID })
-    #expect(env.viewModel.messages.contains { $0.id == newer.id })
-    #expect(env.viewModel.messages.count == countBefore + ChatCoordinator.pageSize + 1)
-    #expect(env.viewModel.errorBannerMessage == nil)
-    #expect(env.viewModel.isLoadingOlder == false)
-  }
-
-  @Test
   func `hardReset preserves the paged-in window so the next loadOlder abuts it`() async throws {
     let extraOlderCount = ChatCoordinator.pageSize + 12
     let env = try await makeLoadedEnvironment(extraOlderCount: extraOlderCount)
@@ -577,48 +525,6 @@ struct ChatReconnectPopulateTests {
     #expect(env.viewModel.messages.count == ChatCoordinator.pageSize + 1)
     #expect(env.viewModel.totalFetchedCount == ChatCoordinator.pageSize + 1)
     #expect(env.viewModel.hasMoreMessages == false)
-  }
-
-  @Test
-  func `cancelled populate after a parked loadOlder commits nothing`() async throws {
-    let env = try await makeLoadedEnvironment(extraOlderCount: ChatCoordinator.pageSize * 2 + 12)
-    let coordinator = try #require(env.viewModel.coordinator)
-    let countBefore = env.viewModel.messages.count
-    let oldestID = try #require(env.viewModel.messages.first?.id)
-
-    let arrived = AsyncGate()
-    let gate = AsyncGate()
-    env.viewModel.timeline.loadOlderInterleaveHook = {
-      await arrived.open()
-      await gate.wait()
-    }
-    defer { env.viewModel.timeline.loadOlderInterleaveHook = nil }
-
-    let olderTask = Task {
-      await env.viewModel.loadOlderMessages()
-    }
-    await arrived.wait()
-
-    let populateTask = Task {
-      await env.viewModel.timeline.open(
-        .dm(env.contact),
-        populateMode: .refreshWindow
-      )
-    }
-    #expect(env.viewModel.messages.count == countBefore)
-
-    populateTask.cancel()
-    await gate.open()
-    await olderTask.value
-    let outcome = await populateTask.value
-    await coordinator.windowOperationTask?.value
-
-    guard case .cancelled = outcome else {
-      Issue.record("expected .cancelled, got \(outcome)")
-      return
-    }
-    #expect(env.viewModel.messages.contains { $0.id == oldestID })
-    #expect(env.viewModel.messages.count == countBefore + ChatCoordinator.pageSize)
   }
 
   @Test

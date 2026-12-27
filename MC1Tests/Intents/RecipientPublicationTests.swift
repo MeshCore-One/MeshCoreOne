@@ -41,7 +41,6 @@ struct RecipientPublicationTests {
   private func decide(
     previous: Set<String>?,
     captured: Set<String>,
-    fresh: Set<String>? = nil,
     capturedRadioID: UUID? = RecipientPublicationTests.radioA,
     currentRadioID: UUID? = RecipientPublicationTests.radioA
   ) -> Bool {
@@ -49,8 +48,7 @@ struct RecipientPublicationTests {
       previous: previous,
       capturedRadioID: capturedRadioID,
       captured: captured,
-      currentRadioID: currentRadioID,
-      fresh: fresh ?? captured
+      currentRadioID: currentRadioID
     )
   }
 
@@ -129,9 +127,8 @@ struct RecipientPublicationTests {
     #expect(decide(previous: repeaterIDs, captured: promotedIDs))
   }
 
-  @Test func `a stale fresh read or a different radio does not publish`() {
+  @Test func `a different or missing radio does not publish`() {
     let captured: Set = ["a"]
-    #expect(!decide(previous: nil, captured: captured, fresh: ["b"]))
     #expect(!decide(previous: nil, captured: captured, currentRadioID: Self.radioB))
     #expect(!decide(previous: nil, captured: captured, currentRadioID: nil))
     #expect(!decide(previous: nil, captured: captured, capturedRadioID: nil, currentRadioID: Self.radioA))

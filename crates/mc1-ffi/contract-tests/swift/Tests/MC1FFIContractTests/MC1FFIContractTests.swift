@@ -308,7 +308,7 @@ private func seedMigratedStore(dbDir: String, stagingDir: String, cancel: FfiCan
     text: "Room beacon copy", ts: 1_700_000_200, createdAt: 1_700_000_200, dedup: "swift-rm-1"
   )
   _ = try writer.ingestJsonBatch(table: .roomMessages, rowsJson: "[\(rm)]", cancel: cancel)
-  #expect(try writer.finalize(fingerprint: "swift-fp-1", archivePriorEpochSecs: nil, cancel: cancel) == nil)
+  try writer.finalize(fingerprint: "swift-fp-1", cancel: cancel)
   #expect(throws: FfiError.self) { _ = try writer.ingestJsonBatch(table: .devices, rowsJson: "[]", cancel: cancel) }
   return (radioId, contactId, roomId, msgId)
 }
@@ -316,15 +316,11 @@ private func seedMigratedStore(dbDir: String, stagingDir: String, cancel: FfiCan
 @Suite("MC1FFI Swift 6 Binding Contract")
 struct MC1FFIContractTests {
   @Test
-  func `Migration, pre-open fingerprint, queries, search, mutations, and radio smoke`() async throws {
+  func `Migration, queries, search, mutations, and radio smoke`() async throws {
     initLogging()
     try await withTempDirs { tmp, dbDir, stagingDir in
-      #expect(try readMigrationFingerprintAtPath(dbDir: dbDir, stagingDir: stagingDir) == nil)
-      #expect(!FileManager.default.fileExists(atPath: dbDir))
-
       let cancel = FfiCancelToken()
       let (radioId, contactId, roomId, _) = try seedMigratedStore(dbDir: dbDir, stagingDir: stagingDir, cancel: cancel)
-      #expect(try readMigrationFingerprintAtPath(dbDir: dbDir, stagingDir: stagingDir) == "swift-fp-1")
 
       let observer = RecordingObserver()
       let runtime = try Mc1Runtime.open(dbDir: dbDir, stagingDir: stagingDir, observer: observer, secretStore: NoopSecretStore())
@@ -463,7 +459,7 @@ struct MC1FFIContractTests {
       let specs: [(UInt8, UInt32, Double, String)] = [(0x51, 1_700_000_100, 10, "m1"), (0x52, 1_700_000_200, 20, "m2"), (0x53, 1_700_000_200, 30, "m3"), (0x54, 1_700_000_300, 40, "m4")]
       let rowsJson = "[" + specs.map { roomMsgJson(id: Data(repeating: $0.0, count: 16), sessionId: roomId, prefix: Data([1, 2, 3, 4]), text: $0.3, ts: $0.1, createdAt: $0.2, dedup: "ord-\($0.3)") }.joined(separator: ",") + "]"
       _ = try writer.ingestJsonBatch(table: .roomMessages, rowsJson: rowsJson, cancel: cancel)
-      _ = try writer.finalize(fingerprint: "swift-room-order", archivePriorEpochSecs: nil, cancel: cancel)
+      try writer.finalize(fingerprint: "swift-room-order", cancel: cancel)
 
       let runtime = try Mc1Runtime.open(dbDir: dbDir, stagingDir: stagingDir, observer: RecordingObserver(), secretStore: NoopSecretStore())
       defer { runtime.shutdown() }

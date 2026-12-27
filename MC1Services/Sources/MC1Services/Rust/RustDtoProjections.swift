@@ -1,16 +1,6 @@
 import Foundation
 internal import MC1FFIBindings
 
-public struct LegacyPreviewBlobs: Sendable, Equatable {
-  public let imageData: Data?
-  public let iconData: Data?
-
-  public init(imageData: Data?, iconData: Data?) {
-    self.imageData = imageData
-    self.iconData = iconData
-  }
-}
-
 public struct RustNeighborBaseline: Sendable, Equatable {
   public let previousSnapshot: NodeStatusSnapshotDTO?
   public let seenPrefixes: Set<Data>
@@ -581,6 +571,7 @@ extension MessageDTO {
       routeType: m.routeType.flatMap(RouteType.init(rawValue:)),
       regionScope: m.regionScope,
       regionScopeMatches: m.regionScopeMatches,
+      transportRawValue: m.transportRawValue,
       hasLegacyPreviewBlobs: row.hasLegacyPreviewBlobs
     )
   }
@@ -953,12 +944,6 @@ extension FailedSendConversationKeys {
       channelIDs: Set(ffi.channelIds.compactMap(UUID.init(ffiBytes:))),
       roomSessionIDs: Set(ffi.roomSessionIds.compactMap(UUID.init(ffiBytes:)))
     )
-  }
-}
-
-extension LegacyPreviewBlobs {
-  init(ffi: MC1FFIBindings.LegacyMessagePreviewBlobs) {
-    self.init(imageData: ffi.imageData, iconData: ffi.iconData)
   }
 }
 

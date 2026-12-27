@@ -1,18 +1,17 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 
 use crate::link_types::{MeshRequestPriority, SessionError, WriteError, WriteId};
 use crate::remote_timeout::{
-    FAILED_REPAIR_WINDOW_MS, REQUEST_DIRECT_FLOOR_MS, REQUEST_FLOOD_FLOOR_MS, login_timeout_ms,
-    mesh_retransmit_wait_ms,
+    REQUEST_DIRECT_FLOOR_MS, REQUEST_FLOOD_FLOOR_MS, login_timeout_ms, mesh_retransmit_wait_ms,
 };
 use crate::types::RADIO_ERASE_REBOOT_GRACE_MS;
 use mc1_codecs::MonotonicMillis;
 use meshcore::{
-    Command, CommandCode, ContactType, ErrorCode, ExpectedReply, FLOOD_PATH_LEN_SENTINEL,
-    FloodScopeKey, InboundPacket, LocalReplyMatch, LoginInfo, MAX_FRAME_PAYLOAD_LEN, MeshContact,
-    NeighboursResponse, OwnerInfoResponse, ResponseCode, SelfInfo, StatusResponse,
-    TelemetryResponse, cli_wire_prefix, encode_command, match_local_reply, parse_neighbours,
-    parse_owner_info, parse_packet, parse_regions, parse_status_body,
+    Command, ContactType, ErrorCode, ExpectedReply, FLOOD_PATH_LEN_SENTINEL, FloodScopeKey,
+    InboundPacket, LocalReplyMatch, LoginInfo, MeshContact, NeighboursResponse, OwnerInfoResponse,
+    ResponseCode, SelfInfo, StatusResponse, TelemetryResponse, cli_wire_prefix, encode_command,
+    match_local_reply, parse_neighbours, parse_owner_info, parse_packet, parse_regions,
+    parse_status_body,
 };
 use zeroize::Zeroizing;
 
@@ -266,7 +265,7 @@ fn has_same_peer_prefix_hazard<T>(
 
 fn mesh_command_wait_ms(cmd: &Command, route: u8, suggested_timeout_ms: u32, min_ms: u64) -> u64 {
     if matches!(cmd, Command::SendLogin { .. }) {
-        login_timeout_ms(route, suggested_timeout_ms, 0).max(min_ms)
+        login_timeout_ms(route, suggested_timeout_ms).max(min_ms)
     } else {
         let floor = if route == 1 {
             REQUEST_FLOOD_FLOOR_MS
@@ -453,7 +452,6 @@ pub(crate) struct RadioLink<T: Copy> {
     local_queue: VecDeque<LocalEntry<T>>,
     active_mesh: Option<MeshEntry<T>>,
     mesh_queue: VecDeque<MeshEntry<T>>,
-    failed_repair_deadlines: BTreeMap<[u8; 32], MonotonicMillis>,
     in_flight_writes: BTreeSet<WriteId>,
     pending_cancel_writes: Vec<WriteId>,
     next_handle: u64,
@@ -480,7 +478,6 @@ impl<T: Copy> RadioLink<T> {
             local_queue: VecDeque::new(),
             active_mesh: None,
             mesh_queue: VecDeque::new(),
-            failed_repair_deadlines: BTreeMap::new(),
             in_flight_writes: BTreeSet::new(),
             pending_cancel_writes: Vec::new(),
             next_handle: 0,
@@ -585,23 +582,6 @@ impl<T: Copy> RadioLink<T> {
             .is_some_and(|s| s.handle == target)
     }
 
-    pub fn record_failed_repair(&mut self, public_key: [u8; 32], now: MonotonicMillis) {
-        self.failed_repair_deadlines
-            .insert(public_key, plus(now, FAILED_REPAIR_WINDOW_MS));
-    }
-
-    pub fn has_active_failed_repair(&mut self, public_key: [u8; 32], now: MonotonicMillis) -> bool {
-        if self
-            .failed_repair_deadlines
-            .get(&public_key)
-            .is_some_and(|d| d.0 > now.0)
-        {
-            return true;
-        }
-        self.failed_repair_deadlines.remove(&public_key);
-        false
-    }
-
     fn is_mesh_slot_active_local(&self, job: &MeshEntry<T>) -> bool {
         matches!(
             job.repair,
@@ -689,60 +669,6 @@ impl<T: Copy> RadioLink<T> {
         let entry = self.plan_local(handle, SlotOwner::Caller(owner), cmd, flood_scope)?;
         let mut effects = Vec::new();
         self.push_local(entry, now, &mut effects);
-        Ok((handle, effects))
-    }
-
-    pub fn enqueue_raw_cli(
-        &mut self,
-        owner: T,
-        command: &str,
-        now: MonotonicMillis,
-    ) -> Result<(CommandHandle, Vec<LinkEffect<T>>), SessionError> {
-        self.enqueue_raw_cli_inner(owner, command, None, now)
-    }
-
-    pub fn enqueue_poweroff_cli(
-        &mut self,
-        owner: T,
-        now: MonotonicMillis,
-    ) -> Result<(CommandHandle, Vec<LinkEffect<T>>), SessionError> {
-        self.enqueue_raw_cli_inner(owner, "poweroff", Some(ExpectedReply::Reboot), now)
-    }
-
-    fn enqueue_raw_cli_inner(
-        &mut self,
-        owner: T,
-        command: &str,
-        reply_override: Option<ExpectedReply>,
-        now: MonotonicMillis,
-    ) -> Result<(CommandHandle, Vec<LinkEffect<T>>), SessionError> {
-        if !self.connected {
-            return Err(SessionError::NotConnected);
-        }
-        let b = command.as_bytes();
-        if !(2..=MAX_FRAME_PAYLOAD_LEN - 1).contains(&b.len()) {
-            return Err(SessionError::InvalidParameter);
-        }
-        let handle = CommandHandle(next_id(&mut self.next_handle));
-        let mut frame = Zeroizing::new(Vec::with_capacity(1 + b.len()));
-        frame.push(CommandCode::RunCliCommand.as_byte());
-        frame.extend_from_slice(b);
-        let reply = ExpectedReply::Cli {
-            prefix: cli_wire_prefix(command),
-        };
-        let mut effects = Vec::new();
-        self.push_local(
-            LocalEntry::new(
-                handle,
-                SlotOwner::Caller(owner),
-                Expect::Simple(reply_override.unwrap_or(reply)),
-                frame,
-                ScopeRequirement::Unchanged,
-                self.config.default_timeout_ms,
-            ),
-            now,
-            &mut effects,
-        );
         Ok((handle, effects))
     }
 
@@ -1009,7 +935,7 @@ impl<T: Copy> RadioLink<T> {
                 if s.len() < 2 {
                     return Err(SessionError::InvalidParameter);
                 }
-                *command = if cli_wire_prefix(s).is_some() {
+                *command = if s == "poweroff" || cli_wire_prefix(s).is_some() {
                     meshcore::Secret::new(s.to_owned())
                 } else {
                     meshcore::Secret::new(format!("{}{s}", self.next_cli_wire_prefix()))
@@ -1038,6 +964,10 @@ impl<T: Copy> RadioLink<T> {
             }
             _ => SessionError::Wire(e),
         })?;
+        let reply = match &cmd {
+            Command::RunCli { command } if command.as_str() == "poweroff" => ExpectedReply::Reboot,
+            _ => reply,
+        };
         let expect = Expect::from_command_reply(&cmd, reply);
         Ok(LocalEntry::new(
             handle,
@@ -1191,19 +1121,13 @@ impl<T: Copy> RadioLink<T> {
                 let can_repair = job.route_repair == RouteRepairPolicy::FallbackOnTimeout
                     && !job.last_send_was_flood
                     && pk.is_some();
-                if can_repair
-                    && let Some(pk) = pk
-                    && !self.has_active_failed_repair(pk, now)
-                {
+                if can_repair && let Some(pk) = pk {
                     self.start_mesh_lookup(pk, true, true, now, effects);
                     return;
                 }
                 self.finish_mesh(Err(SessionError::Timeout), now, effects);
             }
             MeshRepairPhase::FloodAttempt { .. } => {
-                if let Some(pk) = pk {
-                    self.record_failed_repair(pk, now);
-                }
                 self.start_mesh_rollback(Err(SessionError::Timeout), now, effects);
             }
             _ => self.finish_mesh(Err(SessionError::Timeout), now, effects),
@@ -1700,10 +1624,6 @@ impl<T: Copy> RadioLink<T> {
         if let RouteRepairPolicy::FloodOverride { require_direct } = entry.route_repair
             && let Some(pk) = command_public_key(&entry.cmd)
         {
-            if require_direct && self.has_active_failed_repair(pk, now) {
-                push_fin(effects, entry.owner, Err(SessionError::Timeout));
-                return Ok(());
-            }
             self.active_mesh = Some(entry);
             self.start_mesh_lookup(pk, false, require_direct, now, effects);
             return Ok(());
@@ -1764,58 +1684,3 @@ impl<T: Copy> RadioLink<T> {
 #[cfg(test)]
 #[path = "radio_link_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-mod raw_cli_tests {
-    use super::*;
-
-    #[test]
-    fn enqueue_raw_cli_preserves_embedded_nul_bytes_and_enforces_length_bounds() {
-        let mut link = RadioLink::<u32>::default();
-        link.on_transport_connected();
-        let now = MonotonicMillis(1_000);
-
-        assert_eq!(
-            link.enqueue_raw_cli(1, "x", now),
-            Err(SessionError::InvalidParameter)
-        );
-        let too_long = "a".repeat(MAX_FRAME_PAYLOAD_LEN);
-        assert_eq!(
-            link.enqueue_raw_cli(2, &too_long, now),
-            Err(SessionError::InvalidParameter)
-        );
-
-        let raw = "  n0|set wifi.ssid raw-network\0ignored";
-        let (_handle, effects) = link
-            .enqueue_raw_cli(3, raw, now)
-            .expect("raw CLI should accept embedded NUL bytes within frame bounds");
-        let Some(LinkEffect::SendFrame { write_id, bytes }) = effects.first() else {
-            panic!("expected SendFrame effect");
-        };
-        let mut expected = vec![CommandCode::RunCliCommand.as_byte()];
-        expected.extend_from_slice(raw.as_bytes());
-        assert_eq!(bytes.as_slice(), expected.as_slice());
-
-        assert!(
-            link.handle_write_completed(*write_id, Ok(()), now)
-                .is_empty()
-        );
-        let mut stray = vec![ResponseCode::CliReply.as_byte()];
-        stray.extend_from_slice(b"zz|NOPE");
-        assert!(
-            link.handle_inbound_frame(&stray, MonotonicMillis(1_005))
-                .is_empty()
-        );
-
-        let mut reply = vec![ResponseCode::CliReply.as_byte()];
-        reply.extend_from_slice(b"n0|OK");
-        let done = link.handle_inbound_frame(&reply, MonotonicMillis(1_010));
-        assert_eq!(
-            done,
-            vec![LinkEffect::CommandFinished {
-                owner: 3,
-                outcome: Ok(CommandOutput::CliReply("OK".into())),
-            }]
-        );
-    }
-}

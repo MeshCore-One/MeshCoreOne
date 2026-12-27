@@ -89,7 +89,7 @@ struct BLEStateMachineWriteWithoutResponseTests {
       await Task.yield()
     }
     let detector = Task {
-      let result = await completesWithin(.seconds(1), sleep: clock.clock.sleep) { await parkedTask.value }
+      let result = await completesWithin(.seconds(1), sleep: { try await clock.clock.sleep(for: $0) }) { await parkedTask.value }
       await observation.record(result)
     }
 

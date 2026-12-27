@@ -1,7 +1,6 @@
 use crate::codec::uuid_v4::UuidBytes;
 use crate::db::{SqliteStore, blob_uuid, opt_blob_uuid, query_all, query_exists};
 use crate::error::StorageError;
-use crate::store::devices::is_radio_erase_pending_tx;
 use crate::store::messages::MESSAGE_DIRECTION_OUTGOING;
 use crate::store::reactions::is_hidden_reaction_row;
 use crate::store::rooms::REMOTE_NODE_ROLE_ROOM_SERVER;
@@ -514,9 +513,6 @@ impl SqliteStore {
         let empty = HashSet::new();
         let hits = self.with_read_tx(|tx| {
             let mut hits = HitCollector::default();
-            if is_radio_erase_pending_tx(tx, &radio_id)? {
-                return Ok(hits);
-            }
             ctx.query_table(
                 tx,
                 TableQuery {
@@ -546,9 +542,6 @@ impl SqliteStore {
             return Ok(Vec::new());
         };
         let hits = self.with_read_tx(|tx| {
-            if is_radio_erase_pending_tx(tx, &radio_id)? {
-                return Ok(HitCollector::default());
-            }
             let row: Option<(String, Vec<u8>)> = tx
                 .query_row(
                     "SELECT name, secret FROM channels WHERE radio_id = ?1 AND channel_index = ?2 LIMIT 1;",
@@ -592,9 +585,6 @@ impl SqliteStore {
         let empty = HashSet::new();
         let hits = self.with_read_tx(|tx| {
             let mut hits = HitCollector::default();
-            if is_radio_erase_pending_tx(tx, &radio_id)? {
-                return Ok(hits);
-            }
             let sql = "SELECT EXISTS(SELECT 1 FROM remote_node_sessions WHERE id = ?1 AND radio_id = ?2 AND role_raw_value = ?3);";
             if query_exists(
                 tx,
@@ -629,9 +619,6 @@ impl SqliteStore {
             return Ok(Vec::new());
         };
         let hits = self.with_read_tx(|tx| {
-            if is_radio_erase_pending_tx(tx, &radio_id)? {
-                return Ok(HitCollector::default());
-            }
             let contacts = if include_direct {
                 fetch_contacts(tx, radio_id)?
             } else {

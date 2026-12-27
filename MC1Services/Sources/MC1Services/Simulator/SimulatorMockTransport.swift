@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 internal import MC1FFIBindings
 import Synchronization
@@ -109,9 +110,19 @@ actor SimulatorMockTransport: MeshTransport, RustMeshLink {
     listenerBox.withLock { $0 = listener }
   }
 
+  func receivedData(sessionBinding: SessionTransportBinding?) -> AsyncStream<Data> {
+    guard sessionBinding?.isActive ?? true else { return AsyncStream { $0.finish() } }
+    return receivedData
+  }
+
   func connect() async throws {
     _isConnected = true
     connectedFlag.withLock { $0 = true }
+  }
+
+  func connect(sessionBinding: SessionTransportBinding?) async throws {
+    try sessionBinding?.checkActive()
+    try await connect()
   }
 
   func disconnect() async {
@@ -120,10 +131,20 @@ actor SimulatorMockTransport: MeshTransport, RustMeshLink {
     continuation.finish()
   }
 
-  func send(_ data: Data) async throws {
+  func disconnect(sessionBinding: SessionTransportBinding?) async {
+    await disconnect()
+  }
+
+  func send(
+    _ data: Data,
+    sessionBinding: SessionTransportBinding?,
+    notifyingSubmitted: (@Sendable () -> Void)?
+  ) async throws {
+    try sessionBinding?.checkActive()
     guard _isConnected else {
       throw MeshTransportError.notConnected
     }
+    notifyingSubmitted?()
     if respondsToCommands {
       emit(buildReplies(to: data))
     }
@@ -201,8 +222,8 @@ actor SimulatorMockTransport: MeshTransport, RustMeshLink {
     let attempt = data[Self.sendMessageAttemptOffset]
     let timestamp = readUInt32LE(from: data, at: Self.sendMessageTimestampOffset)
     let text = String(decoding: data[Self.sendMessageHeaderLength...], as: UTF8.self)
-    let expectedAck: Data = if attempt < AckCodeBuilder.attemptCount {
-      AckCodeBuilder.expectedAck(
+    let expectedAck: Data = if attempt < Self.maxAttemptCount {
+      Self.expectedAck(
         timestamp: timestamp,
         attempt: attempt,
         text: text,
@@ -224,6 +245,24 @@ actor SimulatorMockTransport: MeshTransport, RustMeshLink {
       replies.append(ackFrame)
     }
     return replies
+  }
+
+  private static let maxAttemptCount: UInt8 = 8
+  private static let attemptMask: UInt8 = 0x03
+
+  private static func expectedAck(
+    timestamp: UInt32,
+    attempt: UInt8,
+    text: String,
+    senderPublicKey: Data
+  ) -> Data {
+    var input = Data()
+    var le = timestamp.littleEndian
+    withUnsafeBytes(of: &le) { input.append(contentsOf: $0) }
+    input.append(attempt & attemptMask)
+    input.append(contentsOf: text.utf8)
+    input.append(senderPublicKey)
+    return Data(SHA256.hash(data: input).prefix(fallbackAckByteCount))
   }
 
   private func buildDeviceInfoFrame() -> Data {

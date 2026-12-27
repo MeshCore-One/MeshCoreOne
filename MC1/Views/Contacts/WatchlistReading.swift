@@ -62,8 +62,6 @@ enum WatchlistReading {
     switch phase {
     case .checkingStatus: L10n.Contacts.Contacts.Watchlist.phaseCheckingStatus
     case .loggingInDirect: L10n.Contacts.Contacts.Watchlist.phaseLoggingInDirect
-    case .loggingInFlood: L10n.Contacts.Contacts.Watchlist.phaseLoggingInFlood
-    case .retryingViaFlood: L10n.Contacts.Contacts.Watchlist.phaseRetryingViaFlood
     case .fetchingStatus: L10n.Contacts.Contacts.Watchlist.phaseFetchingStatus
     case .fetchingFirmware: L10n.Contacts.Contacts.Watchlist.phaseFetchingFirmware
     case .fetchingTelemetry: L10n.Contacts.Contacts.Watchlist.phaseFetchingTelemetry

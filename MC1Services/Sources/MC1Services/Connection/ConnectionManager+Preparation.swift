@@ -21,7 +21,7 @@ extension ConnectionManager {
     host: RustRuntimeHost,
     bridge: AppleRustEngineBridge,
     preservePhysicalBLE: Bool
-  ) async throws -> (resource: ConnectionResource, pushEvents: AsyncStream<PushEvent>) {
+  ) async throws -> ConnectionResource {
     let binding = attempt.binding
     await pushRuntimePreferences(to: host, force: true)
     try requireAttemptOwnership(request, attempt)
@@ -46,7 +46,6 @@ extension ConnectionManager {
       publishPending(request, phase: .connecting)
       await wireTransportHandlers()
       try requireAttemptOwnership(request, attempt)
-      let pushEvents = host.pushEvents()
       let rustGeneration: UInt64
       do {
         rustGeneration = try await bridge.attachBLE(
@@ -70,7 +69,7 @@ extension ConnectionManager {
       try requireAttemptOwnership(request, attempt)
       request.physicalOrigin = origin
       publishPending(request, phase: .connected)
-      return (resource, pushEvents)
+      return resource
 
     case let .wifi(hostName, port):
       let socket = makeWiFiTransport()
@@ -83,7 +82,6 @@ extension ConnectionManager {
       )
       attempt.resource = resource
       publishPending(request, phase: .connecting)
-      let pushEvents = host.pushEvents()
       let rustGeneration: UInt64
       do {
         rustGeneration = try await bridge.attachWiFi(
@@ -109,7 +107,7 @@ extension ConnectionManager {
       resource.rustGeneration = rustGeneration
       try requireAttemptOwnership(request, attempt)
       publishPending(request, phase: .connected)
-      return (resource, pushEvents)
+      return resource
 
     case .simulator, .disconnected:
       preconditionFailure("Simulator and disconnected targets do not open physical resources")
@@ -121,17 +119,25 @@ extension ConnectionManager {
     attempt: ConnectionAttempt,
     resource: ConnectionResource,
     host: RustRuntimeHost,
-    pushEvents: AsyncStream<PushEvent>,
     synthetic: Bool
   ) async throws -> ConnectionResult {
     let rustGeneration = resource.rustGeneration
-    var iterator = pushEvents.makeAsyncIterator()
-    var resolvedRadioID: UUID?
-    var didObserveReady = false
-    var lastSyncResult: SyncResult?
+    let pending = registerPendingEstablishment(for: rustGeneration)
+    defer {
+      if pendingEstablishment === pending {
+        pendingEstablishment = nil
+      }
+    }
 
-    while resolvedRadioID == nil {
-      guard let event = await iterator.next() else {
+    while pending.resolvedRadioID == nil {
+      if pending.didObserveDisconnected {
+        throw errorForDisconnectedGeneration(
+          rustGeneration,
+          attempt: attempt,
+          fallback: ConnectionError.initializationFailed("Failed to initialize radio session")
+        )
+      }
+      if pending.didStreamEnd {
         try Task.checkCancellation()
         throw errorForDisconnectedGeneration(
           rustGeneration,
@@ -139,54 +145,16 @@ extension ConnectionManager {
           fallback: ConnectionError.notConnected
         )
       }
+      try await pending.waitForSignal()
       try requireAttemptOwnership(request, attempt)
-      switch event {
-      case let .connectionStateChanged(.syncing(generation, rawRadioID))
-        where generation == rustGeneration:
-        resolvedRadioID = UUID(ffiBytes: rawRadioID)
-
-      case let .connectionStateChanged(.ready(generation, _, rawRadioID, _))
-        where generation == rustGeneration:
-        resolvedRadioID = UUID(ffiBytes: rawRadioID)
-        didObserveReady = true
-
-      case let .syncCompleted(rawRadioID, summary):
-        lastSyncResult = summary
-        if let syncRadioID = UUID(ffiBytes: rawRadioID) {
-          recordChannelSyncOutcome(radioID: syncRadioID, status: summary.channels)
-        }
-
-      case let .connectionStateChanged(.disconnected(generation))
-        where generation == nil || generation == rustGeneration:
-        throw errorForDisconnectedGeneration(
-          rustGeneration,
-          attempt: attempt,
-          fallback: ConnectionError.initializationFailed("Failed to initialize radio session")
-        )
-
-      default:
-        continue
-      }
     }
 
-    guard let radioID = resolvedRadioID,
+    guard let radioID = pending.resolvedRadioID,
           let device = try await persistenceStore.fetchDevice(radioID: radioID) else {
       throw ConnectionError.initializationFailed("Device record missing after handshake")
     }
     attempt.identity = ConnectionDeviceIdentity(device)
     try requireAttemptOwnership(request, attempt)
-
-    if !synthetic {
-      if attempt.target.transportType == .bluetooth {
-        guard let bluetoothID = attempt.target.deviceID else { throw CancellationError() }
-        await recordBondVerification(deviceID: bluetoothID, binding: attempt.binding)
-        try requireAttemptOwnership(request, attempt)
-        await configureBLEPacing(model: device.manufacturerName, binding: attempt.binding)
-      } else {
-        detectAndStorePlatform(model: device.manufacturerName, transportType: .wifi)
-      }
-      try requireAttemptOwnership(request, attempt)
-    }
 
     let container = try await buildServiceContainer(
       host: host,
@@ -213,11 +181,10 @@ extension ConnectionManager {
       resource: resource,
       services: container,
       device: device,
-      synthetic: synthetic,
-      isAwaitingInitialPromotion: true
+      synthetic: synthetic
     )
-    defer {
-      link.isAwaitingInitialPromotion = false
+    if let summary = pending.lastSyncSummary, summary.radioID == device.radioID {
+      link.pendingCleanRecipientData = summary.summary.contacts == .clean && summary.summary.channels == .clean
     }
 
     persistConnection(deviceID: link.device.id, radioID: link.device.radioID, deviceName: link.device.nodeName)
@@ -234,9 +201,18 @@ extension ConnectionManager {
       return resultForRetiredLink(request)
     }
 
-    var syncDeferredInBackground = false
-    while !didObserveReady, !syncDeferredInBackground {
-      guard let event = await iterator.next() else {
+    while !pending.didObserveReady, !pending.syncDeferredInBackground, !pending.didObserveSyncExhausted {
+      if pending.didObserveDisconnected {
+        guard owns(request), installedLink === link else {
+          return resultForRetiredLink(request)
+        }
+        throw errorForDisconnectedGeneration(
+          rustGeneration,
+          attempt: attempt,
+          fallback: ConnectionError.notConnected
+        )
+      }
+      if pending.didStreamEnd {
         try Task.checkCancellation()
         guard owns(request), installedLink === link else {
           return resultForRetiredLink(request)
@@ -247,48 +223,38 @@ extension ConnectionManager {
           fallback: ConnectionError.notConnected
         )
       }
+      try await pending.waitForSignal()
       guard owns(request), installedLink === link else {
         return resultForRetiredLink(request)
       }
-
-      switch event {
-      case let .syncCompleted(rawRadioID, summary)
-        where UUID(ffiBytes: rawRadioID) == link.device.radioID:
-        lastSyncResult = summary
-        recordChannelSyncOutcome(radioID: link.device.radioID, status: summary.channels)
-        if summary.contacts != .clean {
-          syncDeferredInBackground = true
-        }
-
-      case let .connectionStateChanged(.ready(generation, _, _, _))
-        where generation == rustGeneration:
-        didObserveReady = true
-
-      case let .syncExhausted(_, generation)
-        where generation == rustGeneration:
-        onResyncFailed?(link.snapshot)
-        syncDeferredInBackground = true
-
-      case let .connectionStateChanged(.disconnected(generation))
-        where generation == nil || generation == rustGeneration:
-        guard owns(request), installedLink === link else {
-          return resultForRetiredLink(request)
-        }
-        throw errorForDisconnectedGeneration(
-          rustGeneration,
-          attempt: attempt,
-          fallback: ConnectionError.notConnected
-        )
-
-      default:
-        continue
-      }
     }
 
+    if pending.didObserveDisconnected {
+      guard owns(request), installedLink === link else {
+        return resultForRetiredLink(request)
+      }
+      throw errorForDisconnectedGeneration(
+        rustGeneration,
+        attempt: attempt,
+        fallback: ConnectionError.notConnected
+      )
+    }
+
+    let didObserveReady = pending.didObserveReady
+    let didObserveSyncExhausted = pending.didObserveSyncExhausted
+    let hasCleanRecipientData = link.pendingCleanRecipientData
+      ?? pending.lastSyncSummary.flatMap {
+        $0.radioID == link.device.radioID ? ($0.summary.contacts == .clean && $0.summary.channels == .clean) : nil
+      }
+      ?? true
+    if pendingEstablishment === pending {
+      pendingEstablishment = nil
+    }
+
+    if didObserveSyncExhausted {
+      onResyncFailed?(link.snapshot)
+    }
     if didObserveReady {
-      let hasCleanRecipientData = lastSyncResult.map {
-        $0.contacts == .clean && $0.channels == .clean
-      } ?? true
       await promoteLinkToReady(link, hasCleanRecipientData: hasCleanRecipientData)
     }
 
@@ -310,17 +276,19 @@ extension ConnectionManager {
     rustGeneration: UInt64,
     device: DeviceDTO
   ) async throws -> ServiceContainer {
-    let wifiState = radioWiFiState(for: device.radioID)
-    wifiState.openAdmission()
-    let cliCorrelationScope = (request ?? desiredRequest)?.radioCLICorrelationScope
+    #if DEBUG
+      let notificationService = testNotificationSystemOperations.map {
+        NotificationService(notificationDefaults: .standard, systemOperations: $0)
+      }
+    #else
+      let notificationService: NotificationService? = nil
+    #endif
     let container = ServiceContainer(
       host: host,
       dataStore: persistenceStore,
       radioID: device.radioID,
       connectionGeneration: rustGeneration,
-      radioWiFiState: wifiState,
-      radioCLICorrelationScope: cliCorrelationScope,
-      notificationService: notificationServiceForTesting()
+      notificationService: notificationService
     )
     if let attempt {
       attempt.preparedServices = container
@@ -333,19 +301,6 @@ extension ConnectionManager {
       try requireAttemptOwnership(request, attempt)
     }
     return container
-  }
-
-  func recordChannelSyncOutcome(radioID: UUID, status: MC1FFIBindings.SyncPhaseStatus) {
-    let now = Date()
-    switch status {
-    case .clean:
-      lastAttemptedChannelSync = (radioID: radioID, attemptedAt: now)
-      lastCleanChannelSync = (radioID: radioID, completedAt: now)
-    case .failed:
-      lastAttemptedChannelSync = (radioID: radioID, attemptedAt: now)
-    case .skipped:
-      break
-    }
   }
 
   static func mapBridgeConnectError(_ error: AppleRustEngineBridge.ConnectError) -> any Error {

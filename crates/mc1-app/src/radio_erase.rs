@@ -30,8 +30,10 @@ impl AppEngine {
             .is_some_and(|a| a.radio_id == Some(radio_id));
         if is_active {
             self.with_sq(clock, fx, |this, cx| {
+                let had_node_config_import = this.is_node_config_import_running();
                 this.abort_all_remote_ops_for_switchover_or_erase(OpError::Cancelled, cx)?;
                 this.abort_settings_for_switchover_or_erase(false, true, cx)?;
+                this.cancel_waiting_quiet_switchover(had_node_config_import, false, cx)?;
                 this.end_sync_activity_once(cx.fx);
                 if let Some(a) = this.active.as_mut() {
                     let sync_cancels = a
@@ -62,7 +64,7 @@ impl AppEngine {
             ) {
                 Ok(handle) => {
                     if let Some(a) = self.active.as_mut() {
-                        a.awaiting_factory_reset = Some((target.pairing_id, handle, false));
+                        a.awaiting_factory_reset = Some((target.pairing_id, handle));
                     }
                     self.drain_link_queue(sq, clock, fx)?;
                 }
@@ -93,7 +95,7 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let Some((pairing_id, _, _)) = self
+        let Some((pairing_id, _)) = self
             .active
             .as_mut()
             .filter(|a| a.radio_id == Some(radio_id))
@@ -127,7 +129,7 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let Some((is_syncing, is_ready, initial_force_full_sync)) = self
+        let Some((is_syncing, is_ready)) = self
             .active
             .as_mut()
             .filter(|a| a.radio_id == Some(radio_id))
@@ -136,7 +138,6 @@ impl AppEngine {
                 (
                     matches!(a.lifecycle, ConnectionLifecycle::Syncing),
                     matches!(a.lifecycle, ConnectionLifecycle::Ready),
-                    a.initial_force_full_sync,
                 )
             })
         else {
@@ -144,7 +145,7 @@ impl AppEngine {
         };
         if is_syncing {
             self.with_sq(clock, fx, |this, cx| {
-                this.begin_ordinary_sync(initial_force_full_sync, true, cx)
+                this.begin_ordinary_sync(false, true, cx)
             })?;
         } else if is_ready {
             self.with_sq(clock, fx, |this, cx| {

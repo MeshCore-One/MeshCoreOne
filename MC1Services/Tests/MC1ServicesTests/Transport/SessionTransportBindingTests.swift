@@ -136,30 +136,44 @@ private actor GatedPhysicalTransport: MeshTransport {
     true
   }
 
-  var receivedData: AsyncStream<Data> {
+  func receivedData(sessionBinding: SessionTransportBinding?) -> AsyncStream<Data> {
     AsyncStream { $0.finish() }
   }
 
-  func connect() {}
-  func disconnect() {}
-  func send(_ data: Data) {
-    submissions.append(data)
-  }
-
-  func send(_ data: Data, sessionBinding: SessionTransportBinding) async throws {
-    try await send(data, sessionBinding: sessionBinding, notifyingSubmitted: {})
-  }
+  func connect(sessionBinding: SessionTransportBinding?) {}
+  func disconnect(sessionBinding: SessionTransportBinding?) {}
 
   func send(
     _ data: Data,
-    sessionBinding: SessionTransportBinding,
-    notifyingSubmitted: @escaping @Sendable () -> Void
+    sessionBinding: SessionTransportBinding?,
+    notifyingSubmitted: (@Sendable () -> Void)?
   ) async throws {
     await withCheckedContinuation { waiter = $0 }
-    try sessionBinding.performIfActive {
-      submissions.append(data)
-      notifyingSubmitted()
+    if let sessionBinding {
+      try sessionBinding.performIfActive {
+        submissions.append(data)
+        notifyingSubmitted?()
+      }
+      return
     }
+    submissions.append(data)
+    notifyingSubmitted?()
+  }
+
+  func sendWithoutResponse(
+    _ data: Data,
+    sessionBinding: SessionTransportBinding?,
+    notifyingSubmitted: (@Sendable () -> Void)?
+  ) async throws {
+    if let sessionBinding {
+      try sessionBinding.performIfActive {
+        submissions.append(data)
+        notifyingSubmitted?()
+      }
+      return
+    }
+    submissions.append(data)
+    notifyingSubmitted?()
   }
 
   func releaseSend() {

@@ -390,10 +390,6 @@ final class AppState {
   /// Task chain that joins each BLE lifecycle transition before starting the next.
   var bleLifecycleTransitionTask: Task<Void, Never>?
 
-  /// Fallback task that re-runs foreground recovery shortly after activation when the
-  /// app is still disconnected. Covers edge cases where scene-phase callbacks are missed.
-  var activeRecoveryFallbackTask: Task<Void, Never>?
-
   var staleNodeCleanupTask: Task<Void, Never>?
   var staleNodeCleanupServiceID: ObjectIdentifier?
   var staleNodeCleanupRadioID: UUID?
@@ -404,18 +400,11 @@ final class AppState {
   /// Nil until the first publish. A new process starts nil again.
   @ObservationIgnored var lastPublishedRecipientIDs: Set<String>?
 
-  #if DEBUG
-    @ObservationIgnored var updateShortcutParametersForTesting: (@MainActor () -> Void)?
-    @ObservationIgnored var beforeShortcutRecipientRereadForTesting: (@MainActor () -> Void)?
-    @ObservationIgnored var beforeShortcutRecipientCleanupAwaitForTesting: (@MainActor () -> Void)?
-  #endif
-
   /// Task consuming SettingsService event stream, canceled on disconnect
   var settingsEventsTask: Task<Void, Never>?
 
-  private var connectionWiringJob: AppConnectionWiringJob?
+  private var connectionWiringTask: (generation: UUID, task: Task<Void, Never>)?
   private var wiredConnectionGeneration: UUID?
-  var radioWiFiSettingsRevision: UInt64 = 0
 
   /// Task consuming SyncCoordinator's data event stream, canceled on disconnect
   var syncDataEventsTask: Task<Void, Never>?
@@ -462,7 +451,6 @@ final class AppState {
     var bleBecomeActiveOverride: (@MainActor () async -> Void)?
     /// Parks power-off cleanup at the Live Activity await. Nil uses the real activity end.
     var powerOffEndActivityOverride: (@MainActor () async -> Void)?
-    var connectionWiringAfterCallbacks: (@MainActor (ConnectionSnapshot) async -> Void)?
   #endif
 
   // MARK: - Onboarding State
@@ -882,8 +870,8 @@ final class AppState {
   /// Cancels event tasks; the coordinator registry stays so an open chat
   /// keeps its timeline.
   func tearDownAppStateSessionState(clearNavigationLinks: Bool = true) {
-    connectionWiringJob?.cancel()
-    connectionWiringJob = nil
+    connectionWiringTask?.task.cancel()
+    connectionWiringTask = nil
     wiredConnectionGeneration = nil
     cleanRecipientServiceID = nil
     cancelStaleNodeCleanup()
@@ -958,24 +946,24 @@ final class AppState {
       await restartLiveActivityIfMissing()
       return
     }
-    if let job = connectionWiringJob, job.generation == snapshot.generation {
-      await job.wait()
+    if let active = connectionWiringTask, active.generation == snapshot.generation {
+      await active.task.value
       return
     }
-    connectionWiringJob?.cancel()
-    let jobID = UUID()
-    let job = AppConnectionWiringJob(id: jobID, generation: snapshot.generation) { [weak self] in
+    connectionWiringTask?.task.cancel()
+    let generation = snapshot.generation
+    let task = Task { @MainActor [weak self] in
       guard let self else { return }
       defer {
-        if connectionWiringJob?.id == jobID { connectionWiringJob = nil }
+        if connectionWiringTask?.generation == generation { connectionWiringTask = nil }
       }
       guard !Task.isCancelled, connectionManager.isCurrent(snapshot) else { return }
       await performConnectionWiring(snapshot)
       guard !Task.isCancelled, connectionManager.isCurrent(snapshot) else { return }
       wiredConnectionGeneration = snapshot.generation
     }
-    connectionWiringJob = job
-    await job.wait()
+    connectionWiringTask = (generation, task)
+    await task.value
   }
 
   func handleConnectionLoss(_ receipt: ConnectionLossReceipt) async {
@@ -1011,9 +999,6 @@ final class AppState {
     }
     connectionUI.clearPairingFailure()
     await connectionUI.wireCallbacks(snapshot: snapshot, connectionManager: connectionManager)
-    #if DEBUG
-      await connectionWiringAfterCallbacks?(snapshot)
-    #endif
     guard !Task.isCancelled, context.isCurrent(connectionManager) else { return }
 
     if let previous = lastWiredDevice,

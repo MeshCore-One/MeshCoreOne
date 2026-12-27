@@ -5,7 +5,7 @@ use crate::backup::{
     serde_codecs::serialize_finite_number,
 };
 use crate::db::{SqliteStore, blob_uuid};
-use crate::error::BackupError;
+use crate::error::{BackupError, StorageError};
 use crate::store::{
     channels::{CHANNEL_SELECT_COLS, map_channel_row},
     contacts::map_contact_row as store_map_contact_row,
@@ -31,17 +31,11 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-const LIVE_RADIO_FILTER: &str = "radio_id NOT IN (SELECT radio_id FROM pending_radio_erases)";
-const LIVE_SNAPSHOT_FILTER: &str =
-    "self_radio_id IS NULL OR self_radio_id NOT IN (SELECT radio_id FROM pending_radio_erases)";
-const LIVE_MESSAGE_REPEAT_FILTER: &str = "EXISTS (SELECT 1 FROM messages m WHERE m.id = mr.message_id AND m.radio_id NOT IN (SELECT radio_id FROM pending_radio_erases))";
-const LIVE_REACTION_FILTER: &str = "radio_id NOT IN (SELECT radio_id FROM pending_radio_erases) AND EXISTS (SELECT 1 FROM messages m WHERE m.id = reactions.message_id AND m.radio_id NOT IN (SELECT radio_id FROM pending_radio_erases))";
-const LIVE_ROOM_MESSAGE_FILTER: &str = "EXISTS (SELECT 1 FROM remote_node_sessions s WHERE s.id = rm.session_id AND s.radio_id NOT IN (SELECT radio_id FROM pending_radio_erases))";
-
-pub(crate) const SELECT_CONTACTS: &str = "SELECT c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.last_modified, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, ca.image_data FROM contacts c LEFT JOIN contact_avatars ca ON ca.public_key = c.public_key WHERE c.radio_id NOT IN (SELECT radio_id FROM pending_radio_erases);";
-pub(crate) const SELECT_MESSAGE_REPEATS: &str = "SELECT mr.id, mr.message_id, mr.received_at, mr.path_nodes, mr.path_length, mr.snr, mr.rssi, mr.rx_log_entry_id FROM message_repeats mr WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id = mr.message_id AND m.radio_id NOT IN (SELECT radio_id FROM pending_radio_erases));";
-pub(crate) const SELECT_ROOM_MESSAGES: &str = "SELECT rm.id, rm.session_id, rm.author_key_prefix, rm.author_name, rm.text, rm.timestamp, rm.created_at, rm.is_from_self, rm.deduplication_key, rm.status_raw_value, rm.ack_code, rm.round_trip_time, rm.retry_attempt, rm.max_retry_attempts, rm.failure_seen FROM room_messages rm WHERE EXISTS (SELECT 1 FROM remote_node_sessions s WHERE s.id = rm.session_id AND s.radio_id NOT IN (SELECT radio_id FROM pending_radio_erases));";
-pub(crate) const SELECT_SAVED_TRACE_PATHS: &str = "SELECT id, radio_id, name, path_bytes, hash_size, created_date FROM saved_trace_paths WHERE radio_id NOT IN (SELECT radio_id FROM pending_radio_erases);";
+pub(crate) const SELECT_CONTACTS: &str = "SELECT c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.last_modified, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, ca.image_data FROM contacts c LEFT JOIN contact_avatars ca ON ca.public_key = c.public_key;";
+pub(crate) const SELECT_MESSAGE_REPEATS: &str = "SELECT mr.id, mr.message_id, mr.received_at, mr.path_nodes, mr.path_length, mr.snr, mr.rssi, mr.rx_log_entry_id FROM message_repeats mr WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id = mr.message_id);";
+pub(crate) const SELECT_ROOM_MESSAGES: &str = "SELECT rm.id, rm.session_id, rm.author_key_prefix, rm.author_name, rm.text, rm.timestamp, rm.created_at, rm.is_from_self, rm.deduplication_key, rm.status_raw_value, rm.ack_code, rm.round_trip_time, rm.retry_attempt, rm.max_retry_attempts, rm.failure_seen FROM room_messages rm WHERE EXISTS (SELECT 1 FROM remote_node_sessions s WHERE s.id = rm.session_id);";
+pub(crate) const SELECT_SAVED_TRACE_PATHS: &str =
+    "SELECT id, radio_id, name, path_bytes, hash_size, created_date FROM saved_trace_paths;";
 pub(crate) const SELECT_TRACE_PATH_RUNS: &str = "SELECT id, date, success, round_trip_ms, hops_data, end_snr FROM trace_path_runs WHERE saved_path_id = ?1 ORDER BY date ASC, id ASC;";
 
 const CANCEL_POLL_INTERVAL: usize = 500;
@@ -111,42 +105,38 @@ pub(crate) fn query_version_and_manifest(
     tx: &Transaction<'_>,
 ) -> Result<(i64, BackupManifest), BackupError> {
     let has_self_radio: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM node_status_snapshots WHERE self_radio_id IS NOT NULL AND self_radio_id NOT IN (SELECT radio_id FROM pending_radio_erases));",
+        "SELECT EXISTS(SELECT 1 FROM node_status_snapshots WHERE self_radio_id IS NOT NULL);",
         [],
         |r| r.get(0),
     )?;
-    let count = |sql: &str| -> Result<u64, BackupError> {
+    let count_sql = |sql: &str| -> Result<u64, BackupError> {
         let n: i64 = tx.query_row(sql, [], |r| r.get(0))?;
         u64::try_from(n).map_err(|_| BackupError::CorruptedManifest)
     };
-    let count_live = |table: &str| -> Result<u64, BackupError> {
-        count(&format!(
-            "SELECT COUNT(*) FROM {table} WHERE {LIVE_RADIO_FILTER};"
-        ))
+    let count = |table: &str| -> Result<u64, BackupError> {
+        count_sql(&format!("SELECT COUNT(*) FROM {table};"))
     };
     Ok((
         if has_self_radio { 2 } else { 1 },
         BackupManifest {
-            blocked_channel_sender_count: count_live("blocked_channel_senders")?,
-            channel_count: count_live("channels")?,
-            contact_count: count_live("contacts")?,
-            device_count: count_live("radios")?,
-            discovered_node_count: count_live("discovered_nodes")?,
-            message_count: count_live("messages")?,
-            message_repeat_count: count(&format!(
-                "SELECT COUNT(*) FROM message_repeats mr WHERE {LIVE_MESSAGE_REPEAT_FILTER};"
-            ))?,
-            node_status_snapshot_count: count(&format!(
-                "SELECT COUNT(*) FROM node_status_snapshots WHERE {LIVE_SNAPSHOT_FILTER};"
-            ))?,
-            reaction_count: count(&format!(
-                "SELECT COUNT(*) FROM reactions WHERE {LIVE_REACTION_FILTER};"
-            ))?,
-            remote_node_session_count: count_live("remote_node_sessions")?,
-            room_message_count: count(&format!(
-                "SELECT COUNT(*) FROM room_messages rm WHERE {LIVE_ROOM_MESSAGE_FILTER};"
-            ))?,
-            saved_trace_path_count: count_live("saved_trace_paths")?,
+            blocked_channel_sender_count: count("blocked_channel_senders")?,
+            channel_count: count("channels")?,
+            contact_count: count("contacts")?,
+            device_count: count("radios")?,
+            discovered_node_count: count("discovered_nodes")?,
+            message_count: count("messages")?,
+            message_repeat_count: count_sql(
+                "SELECT COUNT(*) FROM message_repeats mr WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id = mr.message_id);",
+            )?,
+            node_status_snapshot_count: count("node_status_snapshots")?,
+            reaction_count: count_sql(
+                "SELECT COUNT(*) FROM reactions WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id = reactions.message_id);",
+            )?,
+            remote_node_session_count: count("remote_node_sessions")?,
+            room_message_count: count_sql(
+                "SELECT COUNT(*) FROM room_messages rm WHERE EXISTS (SELECT 1 FROM remote_node_sessions s WHERE s.id = rm.session_id);",
+            )?,
+            saved_trace_path_count: count("saved_trace_paths")?,
         },
     ))
 }
@@ -258,10 +248,22 @@ pub fn export_backup<W: Write>(
     let _token_guard = store.register_cancel_token(&bg_cancel)?;
     check_export_cancel(cancel, &bg_cancel)?;
 
-    let mut buf_writer = BufWriter::new(DeflateEncoder::new(writer, Compression::default()));
-    let exported = store.try_with_read_tx::<ExportResult, BackupError, _>(|tx| {
-        write_envelope(tx, &mut buf_writer, meta, cancel, &bg_cancel)
-    })?;
+    let (exported, buf_writer) = store
+        .try_with_read_tx::<(ExportResult, BufWriter<DeflateEncoder<W>>), BackupError, _>(|tx| {
+            check_export_cancel(cancel, &bg_cancel)?;
+            let has_erase: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pending_radio_erases);",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_erase {
+                return Err(StorageError::RadioErasePending.into());
+            }
+            let mut buf_writer =
+                BufWriter::new(DeflateEncoder::new(writer, Compression::default()));
+            let exported = write_envelope(tx, &mut buf_writer, meta, cancel, &bg_cancel)?;
+            Ok((exported, buf_writer))
+        })?;
     finish_deflate_writer(buf_writer)?;
     Ok(exported)
 }
@@ -303,23 +305,15 @@ fn write_envelope<W: Write>(
 ) -> Result<ExportResult, BackupError> {
     check_export_cancel(cancel, bg_cancel)?;
     let (version, manifest) = query_version_and_manifest(tx)?;
-    let channels_sql =
-        format!("SELECT {CHANNEL_SELECT_COLS} FROM channels WHERE {LIVE_RADIO_FILTER};");
-    let devices_sql = format!("SELECT {RADIO_SELECT_COLS} FROM radios WHERE {LIVE_RADIO_FILTER};");
-    let discovered_sql = format!(
-        "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM discovered_nodes WHERE {LIVE_RADIO_FILTER};"
+    let channels_sql = format!("SELECT {CHANNEL_SELECT_COLS} FROM channels;");
+    let devices_sql = format!("SELECT {RADIO_SELECT_COLS} FROM radios;");
+    let discovered_sql = format!("SELECT {DISCOVERED_NODE_SELECT_COLS} FROM discovered_nodes;");
+    let snapshots_sql = format!("SELECT {SNAPSHOT_SELECT_COLS} FROM node_status_snapshots;");
+    let reactions_sql = format!(
+        "SELECT {REACTION_SELECT_COLS} FROM reactions WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id = reactions.message_id);"
     );
-    let snapshots_sql = format!(
-        "SELECT {SNAPSHOT_SELECT_COLS} FROM node_status_snapshots WHERE {LIVE_SNAPSHOT_FILTER};"
-    );
-    let reactions_sql =
-        format!("SELECT {REACTION_SELECT_COLS} FROM reactions WHERE {LIVE_REACTION_FILTER};");
-    let sessions_sql = format!(
-        "SELECT {SESSION_SELECT_COLS} FROM remote_node_sessions WHERE {LIVE_RADIO_FILTER};"
-    );
-    let blocked_sql = format!(
-        "SELECT {BLOCKED_SENDER_SELECT_COLS} FROM blocked_channel_senders WHERE {LIVE_RADIO_FILTER};"
-    );
+    let sessions_sql = format!("SELECT {SESSION_SELECT_COLS} FROM remote_node_sessions;");
+    let blocked_sql = format!("SELECT {BLOCKED_SENDER_SELECT_COLS} FROM blocked_channel_senders;");
 
     let mut first = true;
     w.write_all(b"{")?;
@@ -376,9 +370,7 @@ fn write_envelope<W: Write>(
     );
     emit_table!(
         "messages",
-        message_select_no_preview!(
-            "WHERE radio_id NOT IN (SELECT radio_id FROM pending_radio_erases);"
-        ),
+        message_select_no_preview!(";"),
         map_export_message_row
     );
     emit_table!("nodeStatusSnapshots", &snapshots_sql, map_snapshot_row);

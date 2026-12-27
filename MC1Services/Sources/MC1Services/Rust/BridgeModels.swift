@@ -11,38 +11,6 @@ public struct RustRadioWiFiCredentials: Sendable, Equatable {
   }
 }
 
-public struct RustDecodedTelemetry: Sendable, Equatable {
-  public let response: MC1Services.TelemetryResponse
-  public let dataPoints: [MC1Services.LPPDataPoint]
-
-  public init(response: MC1Services.TelemetryResponse, dataPoints: [MC1Services.LPPDataPoint]) {
-    self.response = response
-    self.dataPoints = dataPoints
-  }
-}
-
-public struct RustRemoteLoginResult: Sendable, Equatable {
-  public let sessionID: UUID
-  public let isAdmin: Bool
-  public let permissionLevel: RoomPermissionLevel
-  public let aclPermissions: UInt8
-  public let firmwareLevel: UInt8?
-
-  public init(
-    sessionID: UUID,
-    isAdmin: Bool,
-    permissionLevel: RoomPermissionLevel,
-    aclPermissions: UInt8,
-    firmwareLevel: UInt8?
-  ) {
-    self.sessionID = sessionID
-    self.isAdmin = isAdmin
-    self.permissionLevel = permissionLevel
-    self.aclPermissions = aclPermissions
-    self.firmwareLevel = firmwareLevel
-  }
-}
-
 extension MC1FFIBindings.ContactType {
   var wireRawValue: UInt8 {
     switch self {
@@ -365,15 +333,6 @@ extension MC1Services.TelemetryResponse {
   }
 }
 
-extension RustDecodedTelemetry {
-  init(ffi: MC1FFIBindings.DecodedTelemetry) {
-    self.init(
-      response: MC1Services.TelemetryResponse(ffi: ffi.raw),
-      dataPoints: ffi.points.compactMap(MC1Services.LPPDataPoint.init(ffi:))
-    )
-  }
-}
-
 extension MC1Services.TraceNode {
   init(ffi: MC1FFIBindings.TraceNode) {
     self.init(
@@ -489,21 +448,6 @@ extension RustRadioWiFiCredentials {
   }
 }
 
-extension RustRemoteLoginResult {
-  init(ffi: MC1FFIBindings.RemoteLoginOutcome) throws {
-    guard let sessionID = UUID(ffiBytes: ffi.sessionId) else {
-      throw RemoteNodeError.invalidResponse
-    }
-    self.init(
-      sessionID: sessionID,
-      isAdmin: ffi.isAdmin,
-      permissionLevel: RoomPermissionLevel(rawValue: ffi.permissionLevel) ?? .guest,
-      aclPermissions: ffi.aclPermissions,
-      firmwareLevel: ffi.firmwareLevel
-    )
-  }
-}
-
 extension ContactDTO {
   var ffiMeshContact: MC1FFIBindings.MeshContact {
     MC1FFIBindings.MeshContact(
@@ -587,19 +531,26 @@ enum RustErrorBridge {
     return error.localizedDescription
   }
 
-  static func mapRuntimeError(_ error: any Error) -> any Error {
-    if error is CancellationError {
-      return CancellationError()
-    }
-    if error is RustRuntimeError {
-      return error
-    }
-    guard let ffiError = error as? FfiError else {
-      return error
-    }
-    switch ffiError {
+  private static func unwrapFfiError(_ error: any Error) -> FfiError? {
+    guard let ffiError = error as? FfiError else { return nil }
+    return ffiError
+  }
+
+  private static func isCancellation(_ error: any Error) -> Bool {
+    if error is CancellationError { return true }
+    switch error as? FfiError {
     case .Cancelled, .Op(error: .cancelled):
-      return CancellationError()
+      return true
+    default:
+      return false
+    }
+  }
+
+  static func mapRuntimeError(_ error: any Error) -> any Error {
+    if isCancellation(error) { return CancellationError() }
+    if error is RustRuntimeError { return error }
+    guard let ffiError = unwrapFfiError(error) else { return error }
+    switch ffiError {
     case .DeviceLocked, .Op(error: .deviceLocked):
       return RustRuntimeError.deviceLocked
     case .DiskFull:
@@ -759,57 +710,31 @@ enum RustErrorBridge {
     isWrite: Bool,
     notFoundError: (any Error)? = nil
   ) -> any Error {
-    if error is CancellationError {
-      return CancellationError()
-    }
-    if error is PersistenceStoreError {
-      return error
-    }
-    guard let ffiError = error as? FfiError else {
-      return error
-    }
+    if isCancellation(error) { return CancellationError() }
+    if error is PersistenceStoreError { return error }
+    guard let ffiError = unwrapFfiError(error) else { return error }
     switch ffiError {
-    case .Cancelled, .Op(error: .cancelled):
-      return CancellationError()
     case .NotFound:
-      if let notFoundError {
-        return notFoundError
-      }
-      let description = describeFfiError(ffiError)
-      return isWrite
-        ? PersistenceStoreError.saveFailed(description)
-        : PersistenceStoreError.fetchFailed(description)
+      if let notFoundError { return notFoundError }
     case .Op(error: .contactNotFound):
       return notFoundError ?? PersistenceStoreError.contactNotFound
     default:
-      let description = describeFfiError(ffiError)
-      return isWrite
-        ? PersistenceStoreError.saveFailed(description)
-        : PersistenceStoreError.fetchFailed(description)
+      break
     }
+    let description = describeFfiError(ffiError)
+    return isWrite
+      ? PersistenceStoreError.saveFailed(description)
+      : PersistenceStoreError.fetchFailed(description)
   }
 
   static func mapMeshCoreError(_ error: any Error) -> any Error {
-    if error is CancellationError {
-      return CancellationError()
-    }
-    guard let ffiError = error as? FfiError else {
-      return error
-    }
-    switch ffiError {
-    case .Cancelled, .Op(error: .cancelled):
-      return CancellationError()
-    case let .Op(opError):
-      return mapNonCancelledOpToMeshCoreError(opError)
-    default:
-      return mapNonCancelledFfiToMeshCoreError(ffiError)
-    }
+    if isCancellation(error) { return CancellationError() }
+    guard let ffiError = unwrapFfiError(error) else { return error }
+    return mapNonCancelledFfiToMeshCoreError(ffiError)
   }
 
   static func mapOpToMeshCoreError(_ op: OpError) -> any Error {
-    if case .cancelled = op {
-      return CancellationError()
-    }
+    if case .cancelled = op { return CancellationError() }
     return mapNonCancelledOpToMeshCoreError(op)
   }
 
@@ -895,212 +820,175 @@ enum RustErrorBridge {
   }
 
   static func mapSettingsError(_ error: any Error) -> any Error {
-    if error is CancellationError {
-      return CancellationError()
-    }
-    guard let ffiError = error as? FfiError else {
-      return error
-    }
+    if isCancellation(error) { return CancellationError() }
+    guard let ffiError = unwrapFfiError(error) else { return error }
     switch ffiError {
-    case .Cancelled:
-      return CancellationError()
-    case .NotConnected, .Closed:
+    case .NotConnected, .Closed, .Op(error: .notConnected):
       return SettingsServiceError.notConnected
-    case let .Op(opError):
-      switch opError {
-      case .cancelled:
-        return CancellationError()
-      case .notConnected:
-        return SettingsServiceError.notConnected
-      case .writeFailed, .writeRejected:
-        return SettingsServiceError.sendFailed
-      case .invalidResponse, .parseError:
-        return SettingsServiceError.invalidResponse
-      case let .radioCliRejected(text):
-        return SettingsServiceError.radioCLIRejected(text)
-      case .powerOffUnsupported:
-        return SettingsServiceError.powerOffUnsupported
-      default:
-        return SettingsServiceError.sessionError(mapNonCancelledOpToMeshCoreError(opError))
-      }
+    case .Op(error: .writeFailed), .Op(error: .writeRejected):
+      return SettingsServiceError.sendFailed
+    case .Op(error: .invalidResponse), .Op(error: .parseError):
+      return SettingsServiceError.invalidResponse
+    case let .Op(error: .radioCliRejected(text)):
+      return SettingsServiceError.radioCLIRejected(text)
+    case .Op(error: .powerOffUnsupported):
+      return SettingsServiceError.powerOffUnsupported
     default:
       return SettingsServiceError.sessionError(mapNonCancelledFfiToMeshCoreError(ffiError))
     }
   }
 
-  static func mapContactError(_ error: any Error) -> any Error {
-    if error is CancellationError {
-      return CancellationError()
+  static func mapAdvertisementError(_ error: any Error) -> any Error {
+    if isCancellation(error) { return CancellationError() }
+    if error is AdvertisementError { return error }
+    if let meshError = error as? MeshCoreError { return AdvertisementError.sessionError(meshError) }
+    guard let ffiError = unwrapFfiError(error) else { return AdvertisementError.sendFailed }
+    switch ffiError {
+    case .NotConnected, .Closed, .Op(error: .notConnected):
+      return AdvertisementError.notConnected
+    case .Op(error: .invalidResponse), .Op(error: .parseError):
+      return AdvertisementError.invalidResponse
+    case .Op(error: .writeFailed), .Op(error: .writeRejected):
+      return AdvertisementError.sendFailed
+    default:
+      return AdvertisementError.sessionError(mapNonCancelledFfiToMeshCoreError(ffiError))
     }
-    guard let ffiError = error as? FfiError else {
-      return error
+  }
+
+  static func mapBinaryProtocolError(_ error: any Error) -> any Error {
+    if isCancellation(error) { return CancellationError() }
+    if error is BinaryProtocolError { return error }
+    if let meshError = error as? MeshCoreError {
+      if case .notConnected = meshError { return BinaryProtocolError.notConnected }
+      return BinaryProtocolError.sessionError(meshError)
+    }
+    guard let ffiError = unwrapFfiError(error) else {
+      if case RemoteNodeError.notConnected = error { return BinaryProtocolError.notConnected }
+      if case RemoteNodeError.timeout = error { return BinaryProtocolError.sessionError(.timeout) }
+      if case RemoteNodeError.invalidResponse = error { return BinaryProtocolError.invalidResponse }
+      if case let RemoteNodeError.sessionError(meshError) = error {
+        if case .notConnected = meshError { return BinaryProtocolError.notConnected }
+        return BinaryProtocolError.sessionError(meshError)
+      }
+      return BinaryProtocolError.sendFailed
     }
     switch ffiError {
-    case .Cancelled:
-      return CancellationError()
-    case .NotConnected, .Closed:
+    case .NotConnected, .Closed, .Op(error: .notConnected):
+      return BinaryProtocolError.notConnected
+    case .Op(error: .timeout):
+      return BinaryProtocolError.sessionError(.timeout)
+    case .Op(error: .invalidResponse), .Op(error: .parseError):
+      return BinaryProtocolError.invalidResponse
+    case .Op(error: .writeFailed), .Op(error: .writeRejected):
+      return BinaryProtocolError.sendFailed
+    default:
+      return BinaryProtocolError.sessionError(mapNonCancelledFfiToMeshCoreError(ffiError))
+    }
+  }
+
+  static func mapContactError(_ error: any Error) -> any Error {
+    if isCancellation(error) { return CancellationError() }
+    guard let ffiError = unwrapFfiError(error) else { return error }
+    switch ffiError {
+    case .NotConnected, .Closed, .Op(error: .notConnected):
       return ContactServiceError.notConnected
-    case .NotFound:
+    case .NotFound, .Op(error: .contactNotFound):
       return ContactServiceError.contactNotFound
-    case let .Op(opError):
-      switch opError {
-      case .cancelled:
-        return CancellationError()
-      case .notConnected:
-        return ContactServiceError.notConnected
-      case .contactNotFound:
-        return ContactServiceError.contactNotFound
-      case .radioContactsFull:
-        return ContactServiceError.contactTableFull
-      case .removeFromWatchlistBeforeUnfavorite:
-        return ContactServiceError.removeFromWatchlistBeforeUnfavorite
-      case .invalidResponse, .parseError:
-        return ContactServiceError.invalidResponse
-      case .writeFailed, .writeRejected:
-        return ContactServiceError.sendFailed
-      case let .deviceError(code) where code == ErrorCode.tableFull.rawValue:
-        return ContactServiceError.contactTableFull
-      case let .deviceError(code) where code == ErrorCode.notFound.rawValue:
-        return ContactServiceError.contactNotFound
-      default:
-        return ContactServiceError.sessionError(mapNonCancelledOpToMeshCoreError(opError))
-      }
+    case .Op(error: .radioContactsFull):
+      return ContactServiceError.contactTableFull
+    case .Op(error: .removeFromWatchlistBeforeUnfavorite):
+      return ContactServiceError.removeFromWatchlistBeforeUnfavorite
+    case .Op(error: .invalidResponse), .Op(error: .parseError):
+      return ContactServiceError.invalidResponse
+    case .Op(error: .writeFailed), .Op(error: .writeRejected):
+      return ContactServiceError.sendFailed
+    case let .Op(error: .deviceError(code)) where code == ErrorCode.tableFull.rawValue:
+      return ContactServiceError.contactTableFull
+    case let .Op(error: .deviceError(code)) where code == ErrorCode.notFound.rawValue:
+      return ContactServiceError.contactNotFound
     default:
       return ContactServiceError.sessionError(mapNonCancelledFfiToMeshCoreError(ffiError))
     }
   }
 
   static func mapChannelError(_ error: any Error) -> any Error {
-    if error is CancellationError {
-      return CancellationError()
-    }
-    guard let ffiError = error as? FfiError else {
-      return error
-    }
+    if isCancellation(error) { return CancellationError() }
+    guard let ffiError = unwrapFfiError(error) else { return error }
     switch ffiError {
-    case .Cancelled:
-      return CancellationError()
-    case .NotConnected, .Closed:
+    case .NotConnected, .Closed, .Op(error: .notConnected):
       return ChannelServiceError.notConnected
     case .NotFound:
       return ChannelServiceError.channelNotFound
-    case .InvalidArgument:
+    case .InvalidArgument, .Op(error: .invalidInput):
       return ChannelServiceError.invalidChannelIndex
-    case let .Storage(detail):
+    case let .Storage(detail), let .Op(error: .storageError(detail)):
       return ChannelServiceError.saveFailed(detail)
-    case let .Op(opError):
-      switch opError {
-      case .cancelled:
-        return CancellationError()
-      case .notConnected:
-        return ChannelServiceError.notConnected
-      case .invalidInput:
-        return ChannelServiceError.invalidChannelIndex
-      case let .storageError(detail):
-        return ChannelServiceError.saveFailed(detail)
-      case .writeFailed, .writeRejected:
-        return ChannelServiceError.sendFailed("Failed to write channel configuration.")
-      default:
-        return ChannelServiceError.sessionError(mapNonCancelledOpToMeshCoreError(opError))
-      }
+    case .Op(error: .writeFailed), .Op(error: .writeRejected):
+      return ChannelServiceError.sendFailed("Failed to write channel configuration.")
     default:
       return ChannelServiceError.sessionError(mapNonCancelledFfiToMeshCoreError(ffiError))
     }
   }
 
   static func mapRemoteNodeError(_ error: any Error) -> any Error {
-    if error is CancellationError {
-      return CancellationError()
-    }
-    guard let ffiError = error as? FfiError else {
-      return error
-    }
+    if isCancellation(error) { return CancellationError() }
+    guard let ffiError = unwrapFfiError(error) else { return error }
     switch ffiError {
-    case .Cancelled:
-      return CancellationError()
-    case .NotConnected, .Closed:
+    case .NotConnected, .Closed, .Op(error: .notConnected):
       return RemoteNodeError.notConnected
-    case .NotFound:
+    case .NotFound, .Op(error: .sessionNotFound):
       return RemoteNodeError.sessionNotFound
-    case let .Op(opError):
-      switch opError {
-      case .cancelled:
-        return CancellationError()
-      case .notConnected:
-        return RemoteNodeError.notConnected
-      case .timeout:
-        return RemoteNodeError.timeout
-      case .invalidResponse, .parseError:
-        return RemoteNodeError.invalidResponse
-      case .sessionNotFound:
-        return RemoteNodeError.sessionNotFound
-      case .contactNotFound:
-        return RemoteNodeError.contactNotFound
-      case .permissionDenied:
-        return RemoteNodeError.permissionDenied
-      case .invalidPasswordLength:
-        return RemoteNodeError.invalidPasswordLength
-      case .passwordNotFound:
-        return RemoteNodeError.passwordNotFound
-      case .radioContactsFull:
-        return RemoteNodeError.radioContactsFull
-      case let .loginFailed(reason):
-        return RemoteNodeError.loginFailed(reason)
-      case .floodRouted:
-        return RemoteNodeError.floodRouted
-      case .invalidSensorSetting:
-        return RemoteNodeError.invalidSensorSetting
-      case .sensorSettingRejected:
-        return RemoteNodeError.sensorSettingRejected
-      case .sensorOutcomeUnknown:
-        return RemoteNodeError.sensorOutcomeUnknown
-      case .writeFailed, .writeRejected:
-        return RemoteNodeError.sendFailed("Transport write failed.")
-      default:
-        return RemoteNodeError.sessionError(mapNonCancelledOpToMeshCoreError(opError))
-      }
+    case .Op(error: .timeout):
+      return RemoteNodeError.timeout
+    case .Op(error: .invalidResponse), .Op(error: .parseError):
+      return RemoteNodeError.invalidResponse
+    case .Op(error: .contactNotFound):
+      return RemoteNodeError.contactNotFound
+    case .Op(error: .permissionDenied):
+      return RemoteNodeError.permissionDenied
+    case .Op(error: .invalidPasswordLength):
+      return RemoteNodeError.invalidPasswordLength
+    case .Op(error: .passwordNotFound):
+      return RemoteNodeError.passwordNotFound
+    case .Op(error: .radioContactsFull):
+      return RemoteNodeError.radioContactsFull
+    case let .Op(error: .loginFailed(reason)):
+      return RemoteNodeError.loginFailed(reason)
+    case .Op(error: .floodRouted):
+      return RemoteNodeError.floodRouted
+    case .Op(error: .invalidSensorSetting):
+      return RemoteNodeError.invalidSensorSetting
+    case .Op(error: .sensorSettingRejected):
+      return RemoteNodeError.sensorSettingRejected
+    case .Op(error: .sensorOutcomeUnknown):
+      return RemoteNodeError.sensorOutcomeUnknown
+    case .Op(error: .writeFailed), .Op(error: .writeRejected):
+      return RemoteNodeError.sendFailed("Transport write failed.")
     default:
       return RemoteNodeError.sessionError(mapNonCancelledFfiToMeshCoreError(ffiError))
     }
   }
 
   static func mapMessageError(_ error: any Error) -> any Error {
-    if error is CancellationError {
-      return CancellationError()
-    }
-    guard let ffiError = error as? FfiError else {
-      return error
-    }
+    if isCancellation(error) { return CancellationError() }
+    guard let ffiError = unwrapFfiError(error) else { return error }
     switch ffiError {
-    case .Cancelled:
-      return CancellationError()
-    case .NotConnected, .Closed:
+    case .NotConnected, .Closed, .Op(error: .notConnected):
       return MessageServiceError.notConnected
-    case .MessageTooLong:
+    case .MessageTooLong, .Op(error: .messageTooLong), .Op(error: .dataTooLarge):
       return MessageServiceError.messageTooLong
     case .ChannelDataUnsupported:
       return MessageServiceError.channelDataUnsupported
-    case .NotFound:
+    case .NotFound, .Op(error: .contactNotFound):
       return MessageServiceError.contactNotFound
     case let .InvalidArgument(detail):
       return MessageServiceError.sendFailed(detail)
+    case .Op(error: .invalidInput):
+      return MessageServiceError.invalidRecipient
+    case let .Op(opError) where opError == .writeFailed || opError == .writeRejected:
+      return MessageServiceError.sendFailed(describeOpError(opError))
     case let .Op(opError):
-      switch opError {
-      case .cancelled:
-        return CancellationError()
-      case .notConnected:
-        return MessageServiceError.notConnected
-      case .contactNotFound:
-        return MessageServiceError.contactNotFound
-      case .messageTooLong, .dataTooLarge:
-        return MessageServiceError.messageTooLong
-      case .invalidInput:
-        return MessageServiceError.invalidRecipient
-      case .writeFailed, .writeRejected:
-        return MessageServiceError.sendFailed(describeOpError(opError))
-      default:
-        return MessageServiceError.sessionError(mapNonCancelledOpToMeshCoreError(opError))
-      }
+      return MessageServiceError.sessionError(mapNonCancelledOpToMeshCoreError(opError))
     default:
       return MessageServiceError.persistenceError(
         PersistenceStoreError.saveFailed(describeFfiError(ffiError))
@@ -1109,50 +997,40 @@ enum RustErrorBridge {
   }
 
   static func mapNodeConfigError(_ error: any Error) -> any Error {
-    if error is CancellationError {
-      return CancellationError()
+    if isCancellation(error) { return CancellationError() }
+    guard let ffiError = unwrapFfiError(error) else { return error }
+    guard case let .Op(opError) = ffiError else {
+      return mapSettingsError(ffiError)
     }
-    guard let ffiError = error as? FfiError else {
-      return error
-    }
-    switch ffiError {
-    case .Cancelled:
-      return CancellationError()
-    case let .Op(opError):
-      switch opError {
-      case .cancelled:
-        return CancellationError()
-      case let .invalidChannelSecret(index, hexLength):
-        return NodeConfigServiceError.invalidChannelSecret(index: Int(index), hexLength: Int(hexLength))
-      case let .invalidContactPublicKey(name):
-        return NodeConfigServiceError.invalidContactPublicKey(name: name)
-      case let .invalidPathHashMode(name, mode):
-        return NodeConfigServiceError.invalidPathHashMode(name: name, mode: mode)
-      case let .invalidPrivateKey(hexLength):
-        return NodeConfigServiceError.invalidPrivateKey(hexLength: Int(hexLength))
-      case let .invalidRadioSettings(field):
-        return NodeConfigServiceError.invalidRadioSettings(field: RadioField(ffi: field))
-      case let .noAvailableChannelSlot(name):
-        return NodeConfigServiceError.noAvailableChannelSlot(name: name)
-      case let .invalidCoordinate(field):
-        return NodeConfigServiceError.invalidCoordinate(field: CoordinateField(ffi: field))
-      case let .invalidOutPath(name):
-        return NodeConfigServiceError.invalidOutPath(name: name)
-      case let .contactCapacityExceeded(needed, available):
-        return NodeConfigServiceError.contactCapacityExceeded(needed: Int(needed), available: Int(available))
-      case let .identityImportFailed(failure):
-        switch failure {
-        case .staleSource:
-          return ConnectionError.deviceNotFound
-        case let .deviceError(code):
-          return SettingsServiceError.sessionError(.deviceError(code: code))
-        case .featureDisabled:
-          return SettingsServiceError.sessionError(.featureDisabled)
-        case .identityImportFailed:
-          return ConnectionError.notConnected
-        }
-      default:
-        return mapSettingsError(ffiError)
+    switch opError {
+    case let .invalidChannelSecret(index, hexLength):
+      return NodeConfigServiceError.invalidChannelSecret(index: Int(index), hexLength: Int(hexLength))
+    case let .invalidContactPublicKey(name):
+      return NodeConfigServiceError.invalidContactPublicKey(name: name)
+    case let .invalidPathHashMode(name, mode):
+      return NodeConfigServiceError.invalidPathHashMode(name: name, mode: mode)
+    case let .invalidPrivateKey(hexLength):
+      return NodeConfigServiceError.invalidPrivateKey(hexLength: Int(hexLength))
+    case let .invalidRadioSettings(field):
+      return NodeConfigServiceError.invalidRadioSettings(field: RadioField(ffi: field))
+    case let .noAvailableChannelSlot(name):
+      return NodeConfigServiceError.noAvailableChannelSlot(name: name)
+    case let .invalidCoordinate(field):
+      return NodeConfigServiceError.invalidCoordinate(field: CoordinateField(ffi: field))
+    case let .invalidOutPath(name):
+      return NodeConfigServiceError.invalidOutPath(name: name)
+    case let .contactCapacityExceeded(needed, available):
+      return NodeConfigServiceError.contactCapacityExceeded(needed: Int(needed), available: Int(available))
+    case let .identityImportFailed(failure):
+      switch failure {
+      case .staleSource:
+        return ConnectionError.deviceNotFound
+      case let .deviceError(code):
+        return SettingsServiceError.sessionError(.deviceError(code: code))
+      case .featureDisabled:
+        return SettingsServiceError.sessionError(.featureDisabled)
+      case .identityImportFailed:
+        return ConnectionError.notConnected
       }
     default:
       return mapSettingsError(ffiError)

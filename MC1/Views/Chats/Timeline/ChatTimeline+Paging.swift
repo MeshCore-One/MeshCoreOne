@@ -182,9 +182,6 @@ extension ChatTimeline {
             .filter { !existingIDs.contains($0.id) }
 
           await bake.precomputeOffMain(for: pageMessages, envInputs: envInputs, priority: .userInitiated)
-          #if DEBUG
-            await loadPageAfterPrecomputeHook?()
-          #endif
           try Task.checkCancellation()
           guard self.writer === writer, writer.isCurrent else { throw CancellationError() }
 
@@ -333,10 +330,8 @@ extension ChatTimeline {
     #if DEBUG
       switch direction {
       case .older:
-        await loadOlderInterleaveHook?()
         if let error = loadOlderTestError { throw error }
       case .newer:
-        await loadNewerInterleaveHook?()
         if let error = loadNewerTestError { throw error }
       }
     #endif

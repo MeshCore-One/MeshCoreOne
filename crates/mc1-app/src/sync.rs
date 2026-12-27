@@ -37,7 +37,7 @@ pub(crate) enum SyncRunStage {
     SyncingClockSetTime,
     GettingAutoAddConfig,
     ExportingPrivateKey,
-    SyncingContacts(Option<u32>),
+    SyncingContacts,
     SyncingChannels(Box<ChannelSyncProgress>),
     PollingMessages { anchor: UnixSeconds },
     StartingAutoFetch,
@@ -82,7 +82,6 @@ pub(crate) struct SyncState {
     pub(crate) suppress_notifications: bool,
     pub(crate) blocked_names: BTreeSet<String>,
     pub(crate) sync_activity_active: bool,
-    pub(crate) full_contact_sync_completed: bool,
     pub(crate) last_clock_sync_at: Option<MonotonicMillis>,
     pub(crate) auto_add_config_synced: bool,
     pub(crate) contacts_iter_may_be_dirty: bool,
@@ -135,7 +134,7 @@ impl SyncState {
         matches!(
             &self.work,
             ActiveSyncWork::Ordinary(ActiveSyncRun {
-                stage: SyncRunStage::SyncingContacts(_),
+                stage: SyncRunStage::SyncingContacts,
                 ..
             }) | ActiveSyncWork::Advert(_)
         )
@@ -149,10 +148,10 @@ impl SyncState {
 
 impl AppEngine {
     pub(crate) fn start_connection_established_sync(&mut self, cx: &mut Cx) -> AppRes {
-        let Some((generation, radio_id, force_full_sync)) = self
+        let Some((generation, radio_id)) = self
             .active
             .as_ref()
-            .and_then(|a| Some((a.generation, a.radio_id?, a.initial_force_full_sync)))
+            .and_then(|a| Some((a.generation, a.radio_id?)))
         else {
             return Ok(());
         };
@@ -165,7 +164,7 @@ impl AppEngine {
                 radio_id,
             }),
         ));
-        self.begin_ordinary_sync(force_full_sync, true, cx)
+        self.begin_ordinary_sync(false, true, cx)
     }
 
     pub(crate) fn handle_trigger_full_sync(

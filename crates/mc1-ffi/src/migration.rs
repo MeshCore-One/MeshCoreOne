@@ -1,17 +1,14 @@
-use crate::custom_types::UuidBytes;
 use crate::error::{FfiError, lock_unpoisoned};
-use crate::runtime::{FfiCancelToken, Mc1Runtime};
+use crate::runtime::FfiCancelToken;
 use mc1_store::db::StoragePaths;
 use mc1_store::migration::{
     BlockedChannelSenderMigrationRow, ChannelMigrationRow, ContactAvatarMigrationRow,
-    ContactMigrationRow, DebugLogEntryMigrationRow, DeviceMigrationRow, DiscoveredNodeMigrationRow,
+    ContactMigrationRow, DeviceMigrationRow, DiscoveredNodeMigrationRow,
     LinkPreviewDataMigrationRow, LocalMigrationWriter, MessageMigrationRow,
-    MessageRepeatMigrationRow, NodeStatusSnapshotMigrationRow, PendingRadioEraseMigrationRow,
-    PendingSendMigrationRow, ReactionMigrationRow, RecentlyBlockedMessageMigrationRow,
-    RemoteNodeSessionMigrationRow, RoomMessageMigrationRow, RxLogEntryMigrationRow,
+    MessageRepeatMigrationRow, NodeStatusSnapshotMigrationRow, PendingSendMigrationRow,
+    ReactionMigrationRow, RemoteNodeSessionMigrationRow, RoomMessageMigrationRow,
     SavedTracePathMigrationRow, TracePathRunMigrationRow,
 };
-use mc1_store::store::messages::LegacyMessagePreviewBlobs;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -30,12 +27,8 @@ pub enum FfiMigrationTable {
     BlockedChannelSenders,
     NodeStatusSnapshots,
     DiscoveredNodes,
-    RxLogEntries,
-    DebugLogEntries,
     LinkPreviewData,
-    PendingRadioErases,
     PendingSends,
-    RecentlyBlockedMessages,
 }
 
 #[derive(uniffi::Object)]
@@ -124,29 +117,11 @@ impl FfiLocalMigrationWriter {
             FfiMigrationTable::DiscoveredNodes => {
                 ingest!(DiscoveredNodeMigrationRow, ingest_discovered_nodes_batch)
             }
-            FfiMigrationTable::RxLogEntries => {
-                ingest!(RxLogEntryMigrationRow, ingest_rx_log_entries_batch)
-            }
-            FfiMigrationTable::DebugLogEntries => {
-                ingest!(DebugLogEntryMigrationRow, ingest_debug_log_entries_batch)
-            }
             FfiMigrationTable::LinkPreviewData => {
                 ingest!(LinkPreviewDataMigrationRow, ingest_link_preview_data_batch)
             }
-            FfiMigrationTable::PendingRadioErases => {
-                ingest!(
-                    PendingRadioEraseMigrationRow,
-                    ingest_pending_radio_erases_batch
-                )
-            }
             FfiMigrationTable::PendingSends => {
                 ingest!(PendingSendMigrationRow, ingest_pending_sends_batch)
-            }
-            FfiMigrationTable::RecentlyBlockedMessages => {
-                ingest!(
-                    RecentlyBlockedMessageMigrationRow,
-                    ingest_recently_blocked_messages_batch
-                )
             }
         };
         Ok(u32::try_from(count).unwrap_or(u32::MAX))
@@ -155,30 +130,18 @@ impl FfiLocalMigrationWriter {
     pub fn finalize(
         &self,
         fingerprint: String,
-        archive_prior_epoch_secs: Option<i64>,
         cancel: Arc<FfiCancelToken>,
-    ) -> Result<Option<String>, FfiError> {
+    ) -> Result<(), FfiError> {
         let writer = lock_unpoisoned(&self.inner)
             .take()
             .ok_or_else(|| FfiError::InvalidState {
                 detail: "migration writer has already been finalized or aborted".to_owned(),
             })?;
-        Ok(writer.finalize_with_archive(&fingerprint, archive_prior_epoch_secs, cancel.flag())?)
+        Ok(writer.finalize(&fingerprint, cancel.flag())?)
     }
 
     pub fn abort(&self) {
         drop(lock_unpoisoned(&self.inner).take());
-    }
-}
-
-#[uniffi::export]
-impl Mc1Runtime {
-    pub fn fetch_legacy_message_preview_blobs(
-        &self,
-        radio_id: UuidBytes,
-        message_id: UuidBytes,
-    ) -> Result<Option<LegacyMessagePreviewBlobs>, FfiError> {
-        self.with_store(|s| Ok(s.fetch_legacy_message_preview_blobs(radio_id, message_id)?))
     }
 }
 

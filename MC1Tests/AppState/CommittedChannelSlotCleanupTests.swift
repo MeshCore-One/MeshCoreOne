@@ -124,7 +124,6 @@ struct CommittedChannelSlotCleanupTests {
         pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false),
         makeWiFiTransport: { otherRadio }
       )
-      manager.otherAppWaitStrategyOverride = { _ in false }
       app = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager)
     }
 

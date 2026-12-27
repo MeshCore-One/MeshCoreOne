@@ -32,7 +32,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
 
   private final class HostRef: Sendable {
     private let box: Mutex<RustRuntimeHost?>
-    private let pendingEpochWaiters = Mutex<[UUID: CheckedContinuation<RustRuntimeHost?, Never>]>([:])
 
     init(_ initial: RustRuntimeHost?) {
       box = Mutex(initial)
@@ -44,14 +43,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
 
     func bind(_ newHost: RustRuntimeHost) {
       box.withLock { $0 = newHost }
-      let waiters = pendingEpochWaiters.withLock { dict -> [CheckedContinuation<RustRuntimeHost?, Never>] in
-        let values = Array(dict.values)
-        dict.removeAll()
-        return values
-      }
-      for waiter in waiters {
-        waiter.resume(returning: newHost)
-      }
     }
 
     func require(isWrite: Bool = false) throws -> RustRuntimeHost {
@@ -72,51 +63,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     }
 
     func dirtyEpochUpdates() -> AsyncStream<RustRuntimeHost.DirtyScopeEpochs> {
-      if let resolved = box.withLock({ $0 }) {
-        return resolved.dirtyEpochUpdates()
-      }
-      return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-        let waiterID = UUID()
-        let relay = Task { [weak self] in
-          guard let self else {
-            continuation.finish()
-            return
-          }
-          let boundHost = await self.waitForHost(id: waiterID)
-          guard let boundHost, !Task.isCancelled else {
-            continuation.finish()
-            return
-          }
-          for await epochs in boundHost.dirtyEpochUpdates() {
-            guard !Task.isCancelled else { break }
-            continuation.yield(epochs)
-          }
-          continuation.finish()
-        }
-        continuation.onTermination = { [weak self] _ in
-          relay.cancel()
-          self?.cancelHostWaiter(id: waiterID)
-        }
-      }
-    }
-
-    private func waitForHost(id: UUID) async -> RustRuntimeHost? {
-      await withCheckedContinuation { continuation in
-        if let existing = box.withLock({ $0 }) {
-          continuation.resume(returning: existing)
-          return
-        }
-        pendingEpochWaiters.withLock { $0[id] = continuation }
-        if let raced = box.withLock({ $0 }),
-           let claimed = pendingEpochWaiters.withLock({ $0.removeValue(forKey: id) }) {
-          claimed.resume(returning: raced)
-        }
-      }
-    }
-
-    private func cancelHostWaiter(id: UUID) {
-      let removed = pendingEpochWaiters.withLock { $0.removeValue(forKey: id) }
-      removed?.resume(returning: nil)
+      box.withLock { $0 }?.dirtyEpochUpdates() ?? AsyncStream { $0.finish() }
     }
 
     func runRead<T: Sendable>(
@@ -329,14 +276,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     }
   }
 
-  public func fetchContact(radioID: UUID, id: UUID) async throws -> ContactDTO? {
-    let rawRadioID = radioID.ffiBytes
-    let rawID = id.ffiBytes
-    return try await host.runRead { runtime in
-      try runtime.fetchContact(query: .byId(radioId: rawRadioID, contactId: rawID)).map(ContactDTO.init(ffi:))
-    }
-  }
-
   public func fetchContact(radioID: UUID, publicKey: Data) async throws -> ContactDTO? {
     let rawRadioID = radioID.ffiBytes
     return try await host.runRead { runtime in
@@ -386,14 +325,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
       }
       return contact.with(avatarImageData: data)
     }
-  }
-
-  public func hydrateAvatar(for contact: ContactDTO) async throws -> ContactDTO {
-    guard contact.hasAvatar, contact.avatarImageData == nil else { return contact }
-    guard let data = try await fetchContactAvatar(publicKey: contact.publicKey) else {
-      return contact
-    }
-    return contact.with(avatarImageData: data)
   }
 
   @discardableResult
@@ -843,20 +774,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     )
   }
 
-  public func fetchCenteredMessageWindow(
-    conversation: ChatConversationID,
-    messageID: UUID,
-    olderCount: Int,
-    newerCount: Int
-  ) async throws -> CenteredMessageWindow? {
-    try await fetchCenteredWindow(
-      target: conversation.ffiConversationKey,
-      messageID: messageID,
-      olderCount: olderCount,
-      newerCount: newerCount
-    )
-  }
-
   private func fetchCenteredWindow(
     target: FfiConversationKey,
     messageID: UUID,
@@ -1084,36 +1001,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     return combined
   }
 
-  public func fetchLegacyMessagePreviewBlobs(
-    radioID: UUID,
-    messageID: UUID
-  ) async throws -> LegacyPreviewBlobs? {
-    let rawRadioID = radioID.ffiBytes
-    let rawMessageID = messageID.ffiBytes
-    return try await host.runRead { runtime in
-      try runtime.fetchLegacyMessagePreviewBlobs(radioId: rawRadioID, messageId: rawMessageID)
-        .map(LegacyPreviewBlobs.init(ffi:))
-    }
-  }
-
-  public func hydrateLegacyPreviewBlobs(for message: MessageDTO) async throws -> MessageDTO {
-    guard message.hasLegacyPreviewBlobs,
-          message.linkPreviewImageData == nil,
-          message.linkPreviewIconData == nil else {
-      return message
-    }
-    guard let blobs = try await fetchLegacyMessagePreviewBlobs(
-      radioID: message.radioID,
-      messageID: message.id
-    ) else {
-      return message
-    }
-    return message.copy {
-      $0.linkPreviewImageData = blobs.imageData
-      $0.linkPreviewIconData = blobs.iconData
-    }
-  }
-
   public func fetchMessageRepeats(messageID: UUID) async throws -> [MessageRepeatDTO] {
     let rawID = messageID.ffiBytes
     return try await host.runRead { runtime in
@@ -1167,10 +1054,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     try await host.applyMutation(.markMessageAsRead(messageId: id.ffiBytes))
   }
 
-  public func updateMessageText(id: UUID, text: String) async throws {
-    try await host.applyMutation(.updateMessageText(messageId: id.ffiBytes, text: text))
-  }
-
   public func deleteMessage(id: UUID) async throws {
     try await host.applyMutation(.deleteMessage(messageId: id.ffiBytes))
   }
@@ -1200,7 +1083,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     let resolvedHost = try host.require(isWrite: true)
     let refreshedText: String?
     do {
-      if let existingText, RustMediaPrefixGuards.hasMCOImagePrefix(existingText) {
+      if let existingText, MCOImageCodec.isMCOImageText(existingText) {
         refreshedText = try MCOImageCodec.refreshNonce(in: existingText)
       } else {
         refreshedText = nil
@@ -1260,10 +1143,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
         query: .byRadio(radioId: rawRadioID, connectedOnly: false)
       ).map(RemoteNodeSessionDTO.init(ffi:))
     }
-  }
-
-  public func markSessionDisconnected(_ sessionID: UUID) async throws {
-    try await host.applyMutation(.markSessionDisconnected(sessionId: sessionID.ffiBytes))
   }
 
   public func setSessionPinned(_ sessionID: UUID, isPinned: Bool) async throws {
@@ -1341,45 +1220,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
         sessionId: rawSessionID,
         limit: clampedLimit,
         offset: clampedOffset
-      ).map(RoomMessageDTO.init(ffi:))
-    }
-  }
-
-  public func fetchRoomMessagesNewest(
-    radioID: UUID,
-    sessionID: UUID,
-    limit: Int
-  ) async throws -> [RoomMessageDTO] {
-    guard limit > 0 else { return [] }
-    let rawRadioID = radioID.ffiBytes
-    let rawSessionID = sessionID.ffiBytes
-    let clampedLimit = UInt32(clamping: limit)
-    return try await host.runRead { runtime in
-      try runtime.fetchRoomMessagesNewest(
-        radioId: rawRadioID,
-        sessionId: rawSessionID,
-        limit: clampedLimit
-      ).map(RoomMessageDTO.init(ffi:))
-    }
-  }
-
-  public func fetchRoomMessagesBefore(
-    radioID: UUID,
-    sessionID: UUID,
-    before cursor: MessagePageCursor,
-    limit: Int
-  ) async throws -> [RoomMessageDTO] {
-    guard limit > 0 else { return [] }
-    let rawRadioID = radioID.ffiBytes
-    let rawSessionID = sessionID.ffiBytes
-    let ffiCursor = cursor.ffiValue
-    let clampedLimit = UInt32(clamping: limit)
-    return try await host.runRead { runtime in
-      try runtime.fetchRoomMessagesBefore(
-        radioId: rawRadioID,
-        sessionId: rawSessionID,
-        before: ffiCursor,
-        limit: clampedLimit
       ).map(RoomMessageDTO.init(ffi:))
     }
   }
@@ -1836,29 +1676,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     }
   }
 
-  public func textRulesConversation(
-    kind: TextRulesPreference.Kind,
-    key: TextRulesPreference.Key
-  ) async throws -> TextRulesPreference.Conversation? {
-    let matches = try await textRulesConversations(kind: kind)
-    return matches.first { $0.key == key }
-  }
-
-  public func setTextRulesOverride(
-    _ choice: TextRulesPreference.Override,
-    kind: TextRulesPreference.Kind,
-    key: TextRulesPreference.Key
-  ) async throws {
-    try await host.applyMutation(
-      .setTextRulesOverride(
-        radioId: key.radioID.ffiBytes,
-        conversationId: key.conversationID.ffiBytes,
-        kind: kind.ffiValue,
-        overrideValue: choice.ffiValue
-      )
-    )
-  }
-
   public func recentlyBlockedUpdates() -> AsyncStream<Void> {
     let epochsStream = host.dirtyEpochUpdates()
     return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
@@ -1888,37 +1705,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   public func recentlyBlockedCount() async throws -> Int {
     let rows = try await recentlyBlockedMessages()
     return rows.count
-  }
-
-  public func hasRecentlyBlockedMessages(
-    radioID: UUID,
-    conversationID: UUID
-  ) async throws -> Bool {
-    let rawRadioID = radioID.ffiBytes
-    let rawConversationID = conversationID.ffiBytes
-    return try await host.runRead { runtime in
-      try runtime.hasRecentlyBlockedMessages(
-        radioId: rawRadioID,
-        conversationId: rawConversationID
-      )
-    }
-  }
-
-  public func hasRecentlyBlockedMessage(
-    _ identity: RecentlyBlockedMessageDTO.Identity
-  ) async throws -> Bool {
-    let rawRadioID = identity.radioID.ffiBytes
-    let rawConversationID = identity.conversationID?.ffiBytes
-    return try await host.runRead { runtime in
-      try runtime.hasRecentlyBlockedIdentity(
-        radioId: rawRadioID,
-        conversationId: rawConversationID,
-        senderPrefix: identity.senderPrefix,
-        senderTimestamp: identity.senderTimestamp,
-        textTypeRawValue: identity.textType,
-        wireText: identity.wireText
-      )
-    }
   }
 
   public func recordRecentlyBlockedMessage(_ entry: RecentlyBlockedMessageDTO) async throws {

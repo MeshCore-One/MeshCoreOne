@@ -259,31 +259,14 @@ pub(crate) enum LocalRadioOp {
         contact: Box<MeshContact>,
     },
     ContactMutation(Box<ContactMutationOp>),
-    RunCli {
-        is_secret: bool,
-    },
-    PowerOff {
-        dispatched: bool,
-    },
 }
 
 impl LocalRadioOp {
-    pub(crate) fn is_secret(&self) -> bool {
-        matches!(self, Self::RunCli { is_secret: true })
-    }
-
     pub(crate) fn emit_error(&self, op_id: RemoteOpId, err: OpError, fx: &mut Fx) {
         match self {
             Self::ContactMutation(m) => {
                 let _ = emit_cm_done(fx, op_id, m.contact_id, Err(err));
             }
-            Self::RunCli { .. } => fx.push(EngineEffect::Op(
-                crate::types::OpCompletion::RadioCliCompleted {
-                    op_id,
-                    result: Err(err),
-                },
-            )),
-            Self::PowerOff { .. } => emit_settings_done(fx, op_id, Err(err)),
             _ => {
                 let _ = emit_rc_err(fx, op_id, err);
             }
@@ -323,7 +306,6 @@ impl LaneTask {
 }
 
 pub(crate) enum LaneState {
-    Command(Box<Command>),
     CoordReadingGps {
         lat: Option<f64>,
         lon: Option<f64>,
@@ -348,17 +330,29 @@ pub(crate) enum LaneState {
         quarter_hours: i32,
         writing: bool,
     },
+    Single(Box<Command>),
+    RunCli {
+        is_secret: bool,
+    },
+    PowerOff,
 }
 
 impl LaneState {
     pub(crate) fn is_secret(&self) -> bool {
         matches!(self, Self::Wifi(w) if w.is_secret())
+            || matches!(self, Self::RunCli { is_secret: true })
     }
 
     pub(crate) fn emit_error(&self, op_id: Option<RemoteOpId>, err: OpError, fx: &mut Fx) {
         let Some(op_id) = op_id else { return };
         match self {
             Self::Wifi(w) => w.emit_error(op_id, err, fx),
+            Self::RunCli { .. } => fx.push(EngineEffect::Op(
+                crate::types::OpCompletion::RadioCliCompleted {
+                    op_id,
+                    result: Err(err),
+                },
+            )),
             Self::Timezone { .. } => {}
             _ => emit_settings_done(fx, op_id, Err(err)),
         }
@@ -369,7 +363,6 @@ pub(crate) struct ActiveLaneOp {
     pub(crate) op_id: Option<RemoteOpId>,
     pub(crate) state: LaneState,
     pub(crate) handle: CommandHandle,
-    pub(crate) dispatched: bool,
 }
 
 #[derive(Default)]
@@ -692,28 +685,6 @@ impl AppEngine {
         })
     }
 
-    fn enqueue_local_with(
-        &mut self,
-        op_id: RemoteOpId,
-        op: LocalRadioOp,
-        clock: EngineClock,
-        fx: &mut Fx,
-        enqueue: impl FnOnce(&mut Self, CommandTag, EngineClock, &mut Lq) -> AppRes<CommandHandle>,
-    ) -> AppRes {
-        let mut lq = VecDeque::new();
-        let handle = match enqueue(self, CommandTag::LocalRadioOp(op_id), clock, &mut lq) {
-            Ok(h) => h,
-            Err(err) => {
-                op.emit_error(op_id, map_enqueue_err(err), fx);
-                return Ok(());
-            }
-        };
-        if let Some(a) = self.active.as_mut() {
-            a.settings.local_ops.insert(op_id, (handle, op));
-        }
-        self.drain_link_queue(lq, clock, fx)
-    }
-
     fn enqueue_local_radio_op(
         &mut self,
         op_id: RemoteOpId,
@@ -730,9 +701,19 @@ impl AppEngine {
             op.emit_error(op_id, OpError::Cancelled, fx);
             return Ok(());
         }
-        self.enqueue_local_with(op_id, op, clock, fx, |this, tag, clk, lq| {
-            this.enqueue_command_into(tag, cmd, clk, lq)
-        })
+        let mut lq = VecDeque::new();
+        let handle =
+            match self.enqueue_command_into(CommandTag::LocalRadioOp(op_id), cmd, clock, &mut lq) {
+                Ok(h) => h,
+                Err(err) => {
+                    op.emit_error(op_id, map_enqueue_err(err), fx);
+                    return Ok(());
+                }
+            };
+        if let Some(a) = self.active.as_mut() {
+            a.settings.local_ops.insert(op_id, (handle, op));
+        }
+        self.drain_link_queue(lq, clock, fx)
     }
 
     pub(crate) fn handle_simple_radio_command(
@@ -950,30 +931,8 @@ impl AppEngine {
             return Ok(());
         };
         use {CommandOutput as O, LocalRadioOp as L, RadioCommandOutput as R};
-        match op {
-            L::ContactMutation(m) => return self.on_contact_mutation_finished(op_id, *m, out, cx),
-            L::RunCli { .. } => {
-                let result = match out {
-                    Ok(O::CliReply(r)) => Ok(r),
-                    Ok(_) => Err(OpError::InvalidResponse),
-                    Err(e) => Err(OpError::from_session_error(e)),
-                };
-                cx.fx.push(EngineEffect::Op(
-                    crate::types::OpCompletion::RadioCliCompleted { op_id, result },
-                ));
-                return Ok(());
-            }
-            L::PowerOff { .. } => {
-                let result = match out {
-                    Ok(O::Unit) => Ok(SettingsOutput::Unit),
-                    Ok(O::CliReply(_)) => Err(OpError::PowerOffUnsupported),
-                    Ok(_) => Err(OpError::InvalidResponse),
-                    Err(e) => Err(OpError::from_session_error(e)),
-                };
-                emit_settings_done(cx.fx, op_id, result);
-                return Ok(());
-            }
-            _ => {}
+        if let L::ContactMutation(m) = op {
+            return self.on_contact_mutation_finished(op_id, *m, out, cx);
         }
         let output = match out {
             Ok(out) => out,
@@ -1022,8 +981,7 @@ impl AppEngine {
                 self.store.save_contact_from_frame(radio_id.0, &contact)?;
                 let keys = self.store.fetch_contact_public_keys_by_prefix(radio_id.0)?;
                 if let Some(a) = self.active.as_mut() {
-                    a.live_discovery
-                        .arm_contact_quiet_window(cx.clock.monotonic);
+                    a.note_contact_write(cx.clock.monotonic);
                     a.rx_log
                         .set_contact_keys_from_raw(keys, a.radio_private_key.as_ref());
                 }
@@ -1080,6 +1038,103 @@ impl AppEngine {
         self.apply_channel_slot_batch(radio_id, &batch, refresh_rx_log, fx)
     }
 
+    fn finish_single_settings_command(
+        &mut self,
+        cmd: Command,
+        out: CmdOut,
+        fx: &mut Fx,
+    ) -> AppRes<Result<SettingsOutput, OpError>> {
+        let res = match cmd {
+            Command::Start { .. } => match expect_packet(out, |p| match p {
+                InboundPacket::SelfInfo(info) => Some(info),
+                _ => None,
+            }) {
+                Ok(info) => {
+                    self.commit_self_info(&info, fx)?;
+                    Ok(SettingsOutput::SelfInfo(info))
+                }
+                Err(err) => Err(err),
+            },
+            Command::GetAutoAddConfig => match expect_packet(out, |p| match p {
+                InboundPacket::AutoAddConfig(c) => Some(c),
+                _ => None,
+            }) {
+                Ok(cfg) => {
+                    let out_cfg = AutoAddConfig {
+                        bitmask: cfg.bitmask,
+                        max_hops: cfg.max_hops.min(AUTO_ADD_MAX_HOPS_LIMIT),
+                    };
+                    self.commit_active_device(fx, |d| {
+                        d.auto_add_config = out_cfg.bitmask;
+                        d.auto_add_max_hops = out_cfg.max_hops;
+                    })?;
+                    Ok(SettingsOutput::AutoAddConfig(out_cfg))
+                }
+                Err(err) => Err(err),
+            },
+            Command::GetDefaultFloodScope => match expect_packet(out, |p| match p {
+                InboundPacket::DefaultFloodScope(s) => Some(s.map(|x| x.name)),
+                _ => None,
+            }) {
+                Ok(actual) => {
+                    self.commit_active_device(fx, |d| d.default_flood_scope_name = actual.clone())?;
+                    Ok(SettingsOutput::DefaultFloodScope(actual))
+                }
+                Err(err) => Err(err),
+            },
+            Command::Reboot => match out {
+                Ok(CommandOutput::Unit) | Err(SessionError::WriteFailed(WriteError::Failed)) => {
+                    Ok(SettingsOutput::Unit)
+                }
+                Ok(_) => Err(OpError::InvalidResponse),
+                Err(err) => Err(OpError::from_session_error(err)),
+            },
+            other => match expect_unit(out) {
+                Err(err) => Err(err),
+                Ok(()) => Ok(match other {
+                    Command::SetName { name } => {
+                        self.commit_node_name(name, fx)?;
+                        SettingsOutput::Unit
+                    }
+                    Command::SetTxPower { power } => {
+                        self.commit_tx_power(power, fx)?;
+                        SettingsOutput::Unit
+                    }
+                    Command::SetAutoAddConfig(cfg) => {
+                        let out_cfg = AutoAddConfig {
+                            bitmask: cfg.bitmask,
+                            max_hops: cfg.max_hops.min(AUTO_ADD_MAX_HOPS_LIMIT),
+                        };
+                        self.commit_active_device(fx, |d| {
+                            d.auto_add_config = out_cfg.bitmask;
+                            d.auto_add_max_hops = out_cfg.max_hops;
+                        })?;
+                        SettingsOutput::AutoAddConfig(out_cfg)
+                    }
+                    Command::SetPathHashMode { mode } => {
+                        self.commit_active_device(fx, |d| d.path_hash_mode = mode)?;
+                        SettingsOutput::PathHashMode(mode)
+                    }
+                    Command::SetDefaultFloodScope { name, scope_key } => {
+                        let saved = scope_key.is_some().then_some(name);
+                        self.commit_active_device(fx, |d| {
+                            d.default_flood_scope_name = saved.clone()
+                        })?;
+                        SettingsOutput::DefaultFloodScope(saved)
+                    }
+                    Command::SetCustomVar { value, .. } => {
+                        SettingsOutput::DeviceGpsState(DeviceGpsState {
+                            is_supported: true,
+                            is_enabled: value.as_str() == "1",
+                        })
+                    }
+                    _ => unreachable!(),
+                }),
+            },
+        };
+        Ok(res)
+    }
+
     pub(crate) fn handle_settings_command(
         &mut self,
         op_id: RemoteOpId,
@@ -1095,36 +1150,10 @@ impl AppEngine {
             command.emit_error(op_id, OpError::Cancelled, fx);
             return Ok(());
         }
-        match command {
-            SettingsCommand::RunRadioCli { command } => {
-                let is_secret = is_secret_cli_command(command.as_str());
-                mc1_log!(Level::DEBUG, "enqueue radio CLI command", pub cmd = %LogRedaction::cli_command(command.as_str()));
-                return self.enqueue_local_with(
-                    op_id,
-                    LocalRadioOp::RunCli { is_secret },
-                    clock,
-                    fx,
-                    |this, tag, clk, lq| {
-                        this.enqueue_raw_cli_command_into(tag, command.as_str(), clk, lq)
-                    },
-                );
-            }
-            SettingsCommand::PowerOffRadio => {
-                return self.enqueue_local_with(
-                    op_id,
-                    LocalRadioOp::PowerOff { dispatched: false },
-                    clock,
-                    fx,
-                    |this, tag, clk, lq| this.enqueue_poweroff_cli_into(tag, clk, lq),
-                );
-            }
-            cmd => {
-                if let Some(a) = self.active.as_mut() {
-                    a.settings
-                        .queue
-                        .push_back((Some(op_id), LaneTask::Settings(cmd)));
-                }
-            }
+        if let Some(a) = self.active.as_mut() {
+            a.settings
+                .queue
+                .push_back((Some(op_id), LaneTask::Settings(command)));
         }
         self.with_sq(clock, fx, |this, cx| this.pump_radio_lane(cx))
     }
@@ -1143,7 +1172,6 @@ impl AppEngine {
                         op_id,
                         state,
                         handle,
-                        dispatched: false,
                     });
                     true
                 } else {
@@ -1190,7 +1218,7 @@ impl AppEngine {
         task: LaneTask,
         cx: &mut Cx,
     ) -> AppRes<bool> {
-        use {Command as W, SettingsCommand as C};
+        use SettingsCommand as C;
         let cmd = match task {
             LaneTask::Timezone {
                 offset_secs,
@@ -1209,7 +1237,6 @@ impl AppEngine {
             }
             LaneTask::Settings(cmd) => cmd,
         };
-        let simple = |wire: W| Ok(Some((LaneState::Command(Box::new(wire.clone())), wire)));
         let planned: Result<Option<(LaneState, Command)>, OpError> = match cmd {
             C::ReadWiFiStatus => return Ok(self.start_wifi_op(op_id, WifiOp::read(false), cx)),
             C::ReadWiFiCredentials => return Ok(self.start_wifi_op(op_id, WifiOp::read(true), cx)),
@@ -1238,32 +1265,6 @@ impl AppEngine {
                 longitude,
                 disable_gps,
             } => return Ok(self.start_coord(op_id, latitude, longitude, disable_gps, cx)),
-            C::RebootRadio => simple(W::Reboot),
-            C::SetNodeName { name } => simple(W::SetName {
-                name: truncate_node_name(&name),
-            }),
-            C::SetDeviceGpsEnabled { enabled } => simple(set_gps_cmd(enabled)),
-            C::RefreshDeviceInfo => simple(W::Start { client_id: None }),
-            C::SetTxPower { power } => simple(W::SetTxPower { power }),
-            C::GetAutoAddConfig => simple(W::GetAutoAddConfig),
-            C::SetAutoAddConfig { config } => simple(W::SetAutoAddConfig(config)),
-            C::SetPathHashMode { mode } => simple(W::SetPathHashMode { mode }),
-            C::GetDefaultFloodScope => simple(W::GetDefaultFloodScope),
-            C::SetDefaultFloodScope { name } => {
-                match truncate_default_flood_scope_name(name.as_deref()) {
-                    Some(s) => match meshcore::derive_scope_key(&s) {
-                        Some(k) => simple(W::SetDefaultFloodScope {
-                            name: s,
-                            scope_key: Some(Secret::new(k)),
-                        }),
-                        None => Err(OpError::InvalidInput),
-                    },
-                    None => simple(W::SetDefaultFloodScope {
-                        name: String::new(),
-                        scope_key: None,
-                    }),
-                }
-            }
             C::SetRadioParams {
                 frequency_khz,
                 bandwidth_hz,
@@ -1365,7 +1366,55 @@ impl AppEngine {
                         })
                 }
             }
-            C::RunRadioCli { .. } | C::PowerOffRadio => unreachable!(),
+            C::RunRadioCli { command } => {
+                let is_secret = is_secret_cli_command(command.as_str());
+                mc1_log!(Level::DEBUG, "enqueue radio CLI command", pub cmd = %LogRedaction::cli_command(command.as_str()));
+                Ok(Some((
+                    LaneState::RunCli { is_secret },
+                    Command::RunCli {
+                        command: Secret::new(command.as_str().to_owned()),
+                    },
+                )))
+            }
+            C::PowerOffRadio => Ok(Some((
+                LaneState::PowerOff,
+                Command::RunCli {
+                    command: Secret::new("poweroff".to_owned()),
+                },
+            ))),
+            single_cmd => {
+                let single =
+                    |wire: Command| Ok(Some((LaneState::Single(Box::new(wire.clone())), wire)));
+                match single_cmd {
+                    C::RebootRadio => single(Command::Reboot),
+                    C::SetNodeName { name } => single(Command::SetName {
+                        name: truncate_node_name(&name),
+                    }),
+                    C::SetDeviceGpsEnabled { enabled } => single(set_gps_cmd(enabled)),
+                    C::RefreshDeviceInfo => single(Command::Start { client_id: None }),
+                    C::SetTxPower { power } => single(Command::SetTxPower { power }),
+                    C::GetAutoAddConfig => single(Command::GetAutoAddConfig),
+                    C::SetAutoAddConfig { config } => single(Command::SetAutoAddConfig(config)),
+                    C::SetPathHashMode { mode } => single(Command::SetPathHashMode { mode }),
+                    C::GetDefaultFloodScope => single(Command::GetDefaultFloodScope),
+                    C::SetDefaultFloodScope { name } => {
+                        match truncate_default_flood_scope_name(name.as_deref()) {
+                            Some(s) => match meshcore::derive_scope_key(&s) {
+                                Some(k) => single(Command::SetDefaultFloodScope {
+                                    name: s,
+                                    scope_key: Some(Secret::new(k)),
+                                }),
+                                None => Err(OpError::InvalidInput),
+                            },
+                            None => single(Command::SetDefaultFloodScope {
+                                name: String::new(),
+                                scope_key: None,
+                            }),
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
         };
         match planned {
             Ok(Some((state, wire))) => Ok(self.enqueue_lane_step(op_id, state, wire, cx)),
@@ -1489,97 +1538,6 @@ impl AppEngine {
             return Ok(());
         };
         let done: Result<Option<SettingsOutput>, OpError> = match state {
-            LaneState::Command(cmd) => match *cmd {
-                Command::Start { .. } => match expect_packet(out, |p| match p {
-                    InboundPacket::SelfInfo(info) => Some(info),
-                    _ => None,
-                }) {
-                    Ok(info) => {
-                        self.commit_self_info(&info, cx.fx)?;
-                        Ok(Some(SettingsOutput::SelfInfo(info)))
-                    }
-                    Err(err) => Err(err),
-                },
-                Command::GetAutoAddConfig => match expect_packet(out, |p| match p {
-                    InboundPacket::AutoAddConfig(c) => Some(c),
-                    _ => None,
-                }) {
-                    Ok(cfg) => {
-                        let out_cfg = AutoAddConfig {
-                            bitmask: cfg.bitmask,
-                            max_hops: cfg.max_hops.min(AUTO_ADD_MAX_HOPS_LIMIT),
-                        };
-                        self.commit_active_device(cx.fx, |d| {
-                            d.auto_add_config = out_cfg.bitmask;
-                            d.auto_add_max_hops = out_cfg.max_hops;
-                        })?;
-                        Ok(Some(SettingsOutput::AutoAddConfig(out_cfg)))
-                    }
-                    Err(err) => Err(err),
-                },
-                Command::GetDefaultFloodScope => match expect_packet(out, |p| match p {
-                    InboundPacket::DefaultFloodScope(s) => Some(s.map(|x| x.name)),
-                    _ => None,
-                }) {
-                    Ok(actual) => {
-                        self.commit_active_device(cx.fx, |d| {
-                            d.default_flood_scope_name = actual.clone()
-                        })?;
-                        Ok(Some(SettingsOutput::DefaultFloodScope(actual)))
-                    }
-                    Err(err) => Err(err),
-                },
-                Command::Reboot => match out {
-                    Ok(CommandOutput::Unit)
-                    | Err(SessionError::WriteFailed(WriteError::Failed)) => {
-                        Ok(Some(SettingsOutput::Unit))
-                    }
-                    Ok(_) => Err(OpError::InvalidResponse),
-                    Err(err) => Err(OpError::from_session_error(err)),
-                },
-                other => match expect_unit(out) {
-                    Err(err) => Err(err),
-                    Ok(()) => Ok(Some(match other {
-                        Command::SetName { name } => {
-                            self.commit_node_name(name, cx.fx)?;
-                            SettingsOutput::Unit
-                        }
-                        Command::SetTxPower { power } => {
-                            self.commit_tx_power(power, cx.fx)?;
-                            SettingsOutput::Unit
-                        }
-                        Command::SetAutoAddConfig(cfg) => {
-                            let out_cfg = AutoAddConfig {
-                                bitmask: cfg.bitmask,
-                                max_hops: cfg.max_hops.min(AUTO_ADD_MAX_HOPS_LIMIT),
-                            };
-                            self.commit_active_device(cx.fx, |d| {
-                                d.auto_add_config = out_cfg.bitmask;
-                                d.auto_add_max_hops = out_cfg.max_hops;
-                            })?;
-                            SettingsOutput::AutoAddConfig(out_cfg)
-                        }
-                        Command::SetPathHashMode { mode } => {
-                            self.commit_active_device(cx.fx, |d| d.path_hash_mode = mode)?;
-                            SettingsOutput::PathHashMode(mode)
-                        }
-                        Command::SetDefaultFloodScope { name, scope_key } => {
-                            let saved = scope_key.is_some().then_some(name);
-                            self.commit_active_device(cx.fx, |d| {
-                                d.default_flood_scope_name = saved.clone()
-                            })?;
-                            SettingsOutput::DefaultFloodScope(saved)
-                        }
-                        Command::SetCustomVar { value, .. } => {
-                            SettingsOutput::DeviceGpsState(DeviceGpsState {
-                                is_supported: true,
-                                is_enabled: value.as_str() == "1",
-                            })
-                        }
-                        _ => unreachable!(),
-                    })),
-                },
-            },
             LaneState::Wifi(w) => {
                 if let Some((w, cmd)) = op_id.and_then(|id| self.advance_wifi_op(id, w, out, cx.fx))
                     && self.enqueue_lane_step(op_id, LaneState::Wifi(w), cmd, cx)
@@ -1702,6 +1660,29 @@ impl AppEngine {
                 }
                 Err(err) => Err(err),
             },
+            LaneState::Single(cmd) => self
+                .finish_single_settings_command(*cmd, out, cx.fx)?
+                .map(Some),
+            LaneState::RunCli { .. } => {
+                if let Some(id) = op_id {
+                    let result = match out {
+                        Ok(CommandOutput::CliReply(r)) => Ok(r),
+                        Ok(CommandOutput::Unit) => Ok(String::new()),
+                        Ok(_) => Err(OpError::InvalidResponse),
+                        Err(e) => Err(OpError::from_session_error(e)),
+                    };
+                    cx.fx.push(EngineEffect::Op(
+                        crate::types::OpCompletion::RadioCliCompleted { op_id: id, result },
+                    ));
+                }
+                Ok(None)
+            }
+            LaneState::PowerOff => match out {
+                Ok(CommandOutput::Unit) => Ok(Some(SettingsOutput::Unit)),
+                Ok(CommandOutput::CliReply(_)) => Err(OpError::PowerOffUnsupported),
+                Ok(_) => Err(OpError::InvalidResponse),
+                Err(e) => Err(OpError::from_session_error(e)),
+            },
         };
         if let Some(id) = op_id {
             match done {
@@ -1718,8 +1699,7 @@ impl AppEngine {
     }
 
     pub(crate) fn purge_radio_lane_secrets_on_lock(&mut self, cx: &mut Cx) {
-        let (mut cancel, mut active_purged, mut queued_purged, mut local_purged) =
-            (None, None, Vec::new(), Vec::new());
+        let (mut cancel, mut active_purged, mut queued_purged) = (None, None, Vec::new());
         if let Some(a) = self.active.as_mut() {
             if let Some(op) = a.settings.active.take_if(|o| o.state.is_secret()) {
                 cancel = Some(op.handle);
@@ -1732,17 +1712,6 @@ impl AppEngine {
                     a.settings.queue.push_back(item);
                 }
             }
-            let secret_ids: Vec<RemoteOpId> = a
-                .settings
-                .local_ops
-                .iter()
-                .filter_map(|(&id, (_, op))| op.is_secret().then_some(id))
-                .collect();
-            for id in secret_ids {
-                if let Some((handle, op)) = a.settings.local_ops.remove(&id) {
-                    local_purged.push((id, handle, op));
-                }
-            }
         }
         if let Some(h) = cancel {
             self.cancel_session_handle_into(h, cx.clock, cx.sq);
@@ -1753,10 +1722,6 @@ impl AppEngine {
         }
         for (op_id, task) in queued_purged {
             task.emit_error(op_id, OpError::DeviceLocked, cx.fx);
-        }
-        for (op_id, handle, op) in local_purged {
-            self.cancel_session_handle_into(handle, cx.clock, cx.sq);
-            op.emit_error(op_id, OpError::DeviceLocked, cx.fx);
         }
     }
 
@@ -1795,33 +1760,24 @@ impl AppEngine {
         };
         let is_disconnect = live_cancel.is_none();
         let active_op = a.settings.active.take().map(|op| {
-            let is_reboot = matches!(
-                &op.state,
-                LaneState::Command(cmd) if matches!(cmd.as_ref(), Command::Reboot)
-            );
-            let reboot_ok = is_disconnect
-                && is_reboot
-                && (op.dispatched || a.link.is_handle_dispatched(op.handle));
-            (op, reboot_ok)
+            let disconnect_ok = is_disconnect
+                && match &op.state {
+                    LaneState::PowerOff => true,
+                    LaneState::Single(cmd) => matches!(cmd.as_ref(), Command::Reboot),
+                    _ => false,
+                }
+                && a.link.is_handle_dispatched(op.handle);
+            (op, disconnect_ok)
         });
         let queued = std::mem::take(&mut a.settings.queue);
         let local_ops: Vec<_> = std::mem::take(&mut a.settings.local_ops)
             .into_iter()
-            .map(|(op_id, (handle, op))| {
-                let poweroff_ok = is_disconnect
-                    && matches!(
-                        op,
-                        LocalRadioOp::PowerOff { dispatched }
-                            if dispatched || a.link.is_handle_dispatched(handle)
-                    );
-                (op_id, handle, op, poweroff_ok)
-            })
             .collect();
-        if let Some((op, reboot_ok)) = active_op {
+        if let Some((op, disconnect_ok)) = active_op {
             if let Some((clock, queue)) = live_cancel.as_mut() {
                 self.cancel_session_handle_into(op.handle, *clock, queue);
             }
-            if reboot_ok {
+            if disconnect_ok {
                 if let Some(op_id) = op.op_id {
                     emit_settings_done(fx, op_id, Ok(SettingsOutput::Unit));
                 }
@@ -1832,15 +1788,11 @@ impl AppEngine {
         for (op_id, task) in queued {
             task.emit_error(op_id, err.clone(), fx);
         }
-        for (op_id, handle, op, poweroff_ok) in local_ops {
+        for (op_id, (handle, op)) in local_ops {
             if let Some((clock, queue)) = live_cancel.as_mut() {
                 self.cancel_session_handle_into(handle, *clock, queue);
             }
-            if poweroff_ok {
-                emit_settings_done(fx, op_id, Ok(SettingsOutput::Unit));
-            } else {
-                op.emit_error(op_id, err.clone(), fx);
-            }
+            op.emit_error(op_id, err.clone(), fx);
         }
     }
 }

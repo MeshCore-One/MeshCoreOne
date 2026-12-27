@@ -39,44 +39,6 @@ extension ChatScrollRequestDeliveryTests {
     var token: UUID?
   }
 
-  @Test
-  func `admitting the target during a failed page delivers it without another write`() async throws {
-    let fixture = try await makeFixture(isChannel: false)
-    let target = try #require(fixture.messages.first)
-    let run = try beginFailedPage(fixture, targetID: target.id) { _ = fixture.timeline.admit(target) }
-    defer { clearDeliveryHooks(fixture, coordinator: run.coordinator) { run.task.cancel() } }
-    try await awaitPage(run, fixture: fixture)
-    try #require(run.coordinator.scrollRenderWaiter == nil, "the failed page installed a scroll waiter")
-    try await awaitDelivery(run, "the admitted target was not delivered")
-    try await expectConsumed(run, id: target.id, installed: false)
-  }
-
-  @Test
-  func `a canonical-only target after a failed page is delivered by the bake branch`() async throws {
-    let fixture = try await makeFixture(isChannel: false)
-    let target = try #require(fixture.messages.first)
-    let coordinator = try #require(fixture.timeline.coordinator)
-    let writer = try #require(fixture.timeline.writer)
-    let releaseBake = Signal()
-    let run = try beginFailedPage(fixture, targetID: target.id) {
-      _ = writer.append(target)
-      let item = fixture.timeline.makeItem(for: target, previous: nil, next: nil)
-      coordinator.buildItemsTask = Task {
-        await releaseBake.wait()
-        writer.updateRenderState { $0.appendingItem(item) }
-      }
-    }
-    defer { clearDeliveryHooks(fixture, coordinator: coordinator, release: releaseBake) { run.task.cancel() } }
-    try await awaitPage(run, fixture: fixture)
-    #expect(fixture.timeline.messagesByID[target.id] != nil)
-    #expect(fixture.timeline.itemIndexByID[target.id] == nil)
-    #expect(run.navigation.pendingScrollTarget == run.request)
-    try #require(run.coordinator.scrollRenderWaiter == nil, "the failed page installed a scroll waiter")
-    releaseBake.open()
-    try await awaitDelivery(run, "the bake did not deliver the canonical target")
-    try await expectConsumed(run, id: target.id, installed: false)
-  }
-
   @Test(arguments: [false, true])
   func `a ready scroll wait returns without installing a waiter`(historyExhausted: Bool) async throws {
     let fixture = try await makeFixture(isChannel: false)
@@ -241,8 +203,7 @@ extension ChatScrollRequestDeliveryTests {
 
   private func beginFailedPage(
     _ fixture: Fixture,
-    targetID: UUID,
-    hook: (@MainActor () async -> Void)? = nil
+    targetID: UUID
   ) throws -> FailedPageRun {
     let coordinator = try #require(fixture.timeline.coordinator)
     try #require(!fixture.timeline.items.contains { $0.id == targetID })
@@ -251,7 +212,6 @@ extension ChatScrollRequestDeliveryTests {
     navigate(navigation, to: fixture.conversation, messageID: targetID)
     let probe = DeliveryProbe()
     fixture.timeline.loadOlderTestError = FixtureError.failedToPopulate
-    fixture.timeline.loadOlderInterleaveHook = hook
     coordinator.scrollRenderWaitInstalledHook = { probe.installed = true }
     return FailedPageRun(
       coordinator: coordinator,
@@ -270,14 +230,6 @@ extension ChatScrollRequestDeliveryTests {
       probe.installed
     }
     run.token = try #require(coordinator.scrollRenderWaiter?.token)
-  }
-
-  private func awaitPage(_ run: FailedPageRun, fixture: Fixture) async throws {
-    try await waitUntil(timeout: WaitTiming.readinessTimeout, "the failed page did not return") {
-      run.probe.pageReturned
-    }
-    #expect(run.probe.calls == 1)
-    #expect(fixture.timeline.renderState.totalFetchedCount == run.initialCount)
   }
 
   private func awaitDelivery(_ run: FailedPageRun, _ message: String) async throws {
@@ -331,13 +283,10 @@ extension ChatScrollRequestDeliveryTests {
   private func clearDeliveryHooks(
     _ fixture: Fixture,
     coordinator: ChatCoordinator,
-    release: Signal? = nil,
     cancelTask: (() -> Void)? = nil
   ) {
-    fixture.timeline.loadOlderInterleaveHook = nil
     fixture.timeline.loadOlderTestError = nil
     coordinator.scrollRenderWaitInstalledHook = nil
-    release?.open()
     coordinator.buildItemsTask?.cancel()
     coordinator.buildItemsTask = nil
     cancelTask?()

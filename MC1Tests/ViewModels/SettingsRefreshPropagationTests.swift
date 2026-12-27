@@ -663,7 +663,8 @@ private func savedDevice(catalogID: String?) throws -> DeviceDTO {
 private func expectPreservedMetadata(_ device: DeviceDTO, matches original: DeviceDTO) {
   #expect(device.id == original.id)
   #expect(device.radioID == original.radioID)
-  #expect(device.lastContactSync == original.lastContactSync)
+  #expect(device.lastContactSync >= original.lastContactSync)
+  #expect(device.lastContactSync > 0)
   #expect(device.isActive == original.isActive)
   #expect(device.ocvPreset == original.ocvPreset)
   #expect(device.connectionMethods == original.connectionMethods)
@@ -771,61 +772,63 @@ private actor PropagationRadio: iOSMeshTransport {
     return SessionBoundTransport(transport: self, binding: binding)
   }
 
-  func connect() async throws {
-    if streamNeedsRenewal { refreshDataStream() }
+  func connect(sessionBinding: SessionTransportBinding?) async throws {
+    if let sessionBinding {
+      try sessionBinding.performIfActive {
+        if binding !== sessionBinding { binding?.revoke(); binding = sessionBinding }
+      }
+    }
+    if streamNeedsRenewal { refreshDataStream(sessionBinding: nil) }
     isConnected = true
     generation += 1
     originTime = CFAbsoluteTimeGetCurrent()
   }
 
-  func connect(sessionBinding: SessionTransportBinding) async throws {
-    try sessionBinding.performIfActive {
-      if binding !== sessionBinding { binding?.revoke(); binding = sessionBinding }
+  func disconnect(sessionBinding: SessionTransportBinding?) async {
+    if let sessionBinding {
+      guard binding === sessionBinding else { return }
     }
-    try await connect()
-  }
-
-  func disconnect() async {
     isConnected = false
     continuation.finish()
     streamNeedsRenewal = true
   }
 
-  func disconnect(sessionBinding: SessionTransportBinding) async {
-    guard binding === sessionBinding else { return }
-    await disconnect()
-  }
-
   func cancelPendingEstablishment(sessionBinding _: SessionTransportBinding) {}
   func cancelUnsubmittedWrites(sessionBinding _: SessionTransportBinding) {}
 
-  func refreshDataStream() {
+  func refreshDataStream(sessionBinding: SessionTransportBinding?) {
+    if let sessionBinding {
+      guard binding === sessionBinding, sessionBinding.isActive else { return }
+    }
     continuation.finish()
     (stream, continuation) = AsyncStream.makeStream(of: Data.self)
     streamNeedsRenewal = false
   }
 
-  func refreshDataStream(sessionBinding: SessionTransportBinding) {
-    guard binding === sessionBinding, sessionBinding.isActive else { return }
-    refreshDataStream()
-  }
-
-  func receivedData(sessionBinding: SessionTransportBinding) -> AsyncStream<Data> {
-    guard binding === sessionBinding, sessionBinding.isActive else { return AsyncStream { $0.finish() } }
+  func receivedData(sessionBinding: SessionTransportBinding?) -> AsyncStream<Data> {
+    if let sessionBinding {
+      guard binding === sessionBinding, sessionBinding.isActive else { return AsyncStream { $0.finish() } }
+    }
     return stream
   }
 
-  func send(_ data: Data) async throws {
+  func send(
+    _ data: Data,
+    sessionBinding: SessionTransportBinding?,
+    notifyingSubmitted: (@Sendable () -> Void)?
+  ) async throws {
+    try sessionBinding?.checkActive()
+    notifyingSubmitted?()
     try await handleSend(data)
   }
 
-  func send(_ data: Data, sessionBinding: SessionTransportBinding) async throws {
-    try sessionBinding.checkActive()
-    try await handleSend(data)
-  }
-
-  func sendWithoutResponse(_ data: Data, sessionBinding: SessionTransportBinding) async throws {
-    try sessionBinding.checkActive()
+  func sendWithoutResponse(
+    _ data: Data,
+    sessionBinding: SessionTransportBinding?,
+    notifyingSubmitted: (@Sendable () -> Void)?
+  ) async throws {
+    try sessionBinding?.checkActive()
+    notifyingSubmitted?()
     try await handleSend(data)
   }
 

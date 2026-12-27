@@ -207,6 +207,7 @@ impl SqliteStore {
         let WriterState {
             conn,
             pending_inbound_hops,
+            ..
         } = &mut *writer;
 
         let mut drained_pks: Vec<Vec<u8>> = Vec::new();
@@ -298,6 +299,7 @@ impl SqliteStore {
         let WriterState {
             conn,
             pending_inbound_hops,
+            ..
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let row: Option<(UuidBytes, Option<i64>, Option<u32>)> = tx
@@ -340,6 +342,7 @@ impl SqliteStore {
         let WriterState {
             conn,
             pending_inbound_hops,
+            ..
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let meta: Option<(UuidBytes, Vec<u8>)> = tx
@@ -368,6 +371,7 @@ impl SqliteStore {
         let WriterState {
             conn,
             pending_inbound_hops,
+            ..
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let changed = tx.execute(
@@ -386,6 +390,7 @@ impl SqliteStore {
         let WriterState {
             conn,
             pending_inbound_hops,
+            ..
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute(

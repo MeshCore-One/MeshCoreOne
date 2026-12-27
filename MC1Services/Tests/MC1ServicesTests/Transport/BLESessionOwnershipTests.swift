@@ -79,7 +79,7 @@ struct BLESessionOwnershipTests {
   }
 
   @Test
-  func `stale session binding cannot renew a stream or reset a replacement live flag`() async {
+  func `stale session binding cannot renew a stream or change pacing`() async {
     let native = BLETransportHarness(supportsWriteWithoutResponse: true)
     let machine = BLEStateMachine(centralManager: native.central)
     let peripheral = native.peripheral
@@ -89,18 +89,10 @@ struct BLESessionOwnershipTests {
     await machine.setSessionBinding(old)
     old.revoke()
     await machine.setSessionBinding(replacement)
-    await machine.setAppSessionLive(deviceID: peripheral.identifier, sessionBinding: replacement)
     await machine.setWritePacingDelay(0, sessionBinding: replacement)
-    let staleDeviceID = UUID()
-    await machine.recordBondVerification(deviceID: peripheral.identifier, at: Date(), sessionBinding: replacement)
     await machine.setSessionBinding(old)
     await machine.setWritePacingDelay(1, sessionBinding: old)
-    await machine.recordBondVerification(deviceID: staleDeviceID, at: Date(), sessionBinding: old)
-    await machine.setAppSessionLive(deviceID: nil, sessionBinding: old)
-    #expect(await machine.isAppSessionLive(deviceID: peripheral.identifier))
     #expect(await machine.writePacingDelay == 0)
-    #expect(await machine.hasBondVerification(deviceID: peripheral.identifier))
-    #expect(await !machine.hasBondVerification(deviceID: staleDeviceID))
     #expect(await machine.renewDataStream(sessionBinding: old) == nil)
     #expect(await machine.renewDataStream(sessionBinding: replacement) != nil)
     await machine.shutdown()

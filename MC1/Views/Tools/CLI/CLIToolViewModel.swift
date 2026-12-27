@@ -10,12 +10,6 @@ final class CLIToolViewModel {
   private static let maxHistoryEntries = 100
   static let logger = Logger(subsystem: "com.mc1", category: "CLIToolViewModel")
 
-  struct RadioCLIIntent {
-    let serviceID: ObjectIdentifier
-    let contextID: UUID
-    let radioID: UUID
-  }
-
   // MARK: - State
 
   private(set) var outputLines: [CLIOutputLine] = []
@@ -293,7 +287,6 @@ final class CLIToolViewModel {
 
     let isRadioCLI = activeSession?.isLocal == true
       && connectedDevice?.supportsRadioCLI == true && RadioCLIPassthrough.shouldSend(trimmed)
-    let intent = isRadioCLI ? captureRadioCLIIntent() : nil
     let recorded = isRadioCLI ? command : trimmed
     addToHistory(recorded)
     appendOutput("\(promptPrefix) \(recorded)", type: .command)
@@ -310,7 +303,7 @@ final class CLIToolViewModel {
     task = Task {
       defer { clearWaitingIfCurrent(task) }
       if isRadioCLI {
-        await runRadioCLI(recorded, intent: intent)
+        await runRadioCLI(recorded)
       } else {
         await handleCommand(cmd, args: args, raw: recorded)
       }
@@ -345,23 +338,6 @@ final class CLIToolViewModel {
     guard currentCommandTask == task else { return }
     currentCommandTask = nil
     isWaitingForResponse = false
-  }
-
-  func captureRadioCLIIntent() -> RadioCLIIntent? {
-    guard let settingsService, let radioID = connectedDevice?.radioID else { return nil }
-    let binding = settingsService.radioWiFiBinding
-    guard binding.state.radioID == radioID else { return nil }
-    return RadioCLIIntent(
-      serviceID: ObjectIdentifier(settingsService), contextID: binding.contextID, radioID: radioID
-    )
-  }
-
-  func isCurrent(_ intent: RadioCLIIntent) -> Bool {
-    guard activeSession?.isLocal == true, connectedDevice?.radioID == intent.radioID,
-          let settingsService else { return false }
-    let binding = settingsService.radioWiFiBinding
-    return ObjectIdentifier(settingsService) == intent.serviceID
-      && binding.contextID == intent.contextID && binding.state.radioID == intent.radioID
   }
 
   private func addToHistory(_ command: String) {

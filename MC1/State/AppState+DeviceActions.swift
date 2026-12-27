@@ -43,41 +43,6 @@ extension AppState {
     }
   }
 
-  /// Called by View when scenePhase becomes active.
-  func handleBecameActive() {
-    locationService.activateIfNeeded()
-    offlineMapService.startNetworkMonitoringIfNeeded()
-    activateStoreIfNeeded()
-    logToolbarResumeProbe(source: "becameActive")
-    if storeState.service.loadState == .loaded {
-      // Re-walk currentEntitlements: a refund may never arrive on Transaction.updates.
-      Task { await storeState.service.refreshEntitlements() }
-    }
-    // Clear the auth-failure latch so a still-invalid bond re-surfaces fresh
-    // from the foreground reconnect instead of staying silenced from background.
-    connectionManager.clearSurfacedAuthenticationFailure()
-
-    if shouldCompleteFreshPairingOnForeground {
-      resumeFreshPairingIfNeeded()
-      return
-    }
-
-    activeRecoveryFallbackTask?.cancel()
-    activeRecoveryFallbackTask = Task { @MainActor [weak self] in
-      guard let self else { return }
-      try? await Task.sleep(for: .seconds(1))
-      guard !Task.isCancelled,
-            !connectionManager.shouldDeferOpportunisticReconnect,
-            connectionUI.pendingSystemPairingSetup == nil,
-            connectionUI.queuedSystemPairingSetup == nil,
-            connectionState == .disconnected,
-            connectionManager.lastConnectedDeviceID != nil else { return }
-
-      logger.info("[BLE] Active fallback: disconnected after activation, running foreground reconciliation")
-      await handleReturnToForeground()
-    }
-  }
-
   /// Disconnect from device
   /// - Parameter reason: The reason for disconnecting (for debugging)
   func disconnect(reason: DisconnectReason = .userInitiated) async {

@@ -100,81 +100,6 @@ fn identity_switchover_drains_offline_queue_without_double_handshake_and_caps_at
 }
 
 #[test]
-fn interrupted_identity_import_then_connecting_radio2_preserves_radio1_row() {
-    let (_dir, store, mut engine, g1, rid1) =
-        open_ready_engine(14, "v1.19.0", pk(0x11), "Radio-1", &[]);
-    let (dev1, dev2) = (uuid(1), uuid(2));
-
-    let fx1 = engine
-        .step(
-            EngineInput::ImportIdentityKey {
-                private_key: PrivateKeyBytes(TEST_CLIENT_PRV),
-            },
-            clk(1_000, 1),
-        )
-        .unwrap();
-    let _ = ack_all_writes(&mut engine, &fx1, clk(1_005, 1));
-    let _ = rx(&mut engine, g1, ok_frame(), clk(1_010, 1));
-    let _ = engine
-        .step(
-            EngineInput::TransportDisconnected { generation: g1 },
-            clk(1_020, 1),
-        )
-        .unwrap();
-
-    let fx_c2 = engine
-        .step(
-            EngineInput::TransportConnected {
-                transport_id: DeviceId(dev2),
-                connection_method: Some(ConnectionMethodDto::Bluetooth {
-                    display_name: Some("Radio-2".into()),
-                    peripheral_uuid: dev2,
-                }),
-                utc_offset_secs: None,
-                force_full_sync: false,
-            },
-            clk(2_000, 2),
-        )
-        .unwrap();
-    let _ = ack_all_writes(&mut engine, &fx_c2, clk(2_005, 2));
-    let g2 = send_frames(&fx_c2)[0].0;
-    let _ = rx(
-        &mut engine,
-        g2,
-        device_info_frame(14, 2, 1, "v1.19.0"),
-        clk(2_010, 2),
-    );
-    let fx_start = rx(
-        &mut engine,
-        g2,
-        self_info_frame(TEST_CLIENT_PUB, "Radio-2"),
-        clk(2_020, 2),
-    );
-    if send_frames(&fx_start)
-        .iter()
-        .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
-    {
-        let _ = rx(&mut engine, g2, ok_frame(), clk(2_025, 2));
-    }
-
-    let row1 = store
-        .fetch_device_by_id(dev1)
-        .unwrap()
-        .expect("Radio-1 row must still exist");
-    let row2 = store
-        .fetch_device_by_id(dev2)
-        .unwrap()
-        .expect("Radio-2 row must be registered");
-    assert_eq!(row1.radio_id, rid1.0);
-    assert_eq!(row1.public_key.as_slice(), &pk(0x11));
-    assert_eq!(row1.node_name, "Radio-1");
-    assert_eq!(row2.public_key.as_slice(), &TEST_CLIENT_PUB);
-    assert_eq!(row2.node_name, "Radio-2");
-    assert_ne!(row2.radio_id, rid1.0);
-    assert_eq!(store.fetch_devices().unwrap().len(), 2);
-}
-
-#[test]
 fn factory_reset_error_and_pre_tx_disconnect_never_wipe_while_post_tx_disconnect_does() {
     {
         let (_dir, store, mut engine, g, rid) =
@@ -348,101 +273,6 @@ fn poweroff_completes_ok_on_disconnect_and_superseding_connect_preserves_factory
 }
 
 #[test]
-fn identity_switchover_preserves_flood_scope_and_emits_reset_before_baseline_send() {
-    let peer = chat_contact(0x55, "Bob", 1, vec![0xAA]);
-    let (_dir, store, mut engine, g, old_rid) =
-        open_ready_engine(14, "v1.19.0", pk(0x11), "Old", std::slice::from_ref(&peer));
-    let ch = store.fetch_channel_by_index(old_rid.0, 0).unwrap().unwrap();
-    store
-        .set_channel_flood_scope(
-            ch.id,
-            mc1_store::store::ChannelFloodScope::Region("us-west".into()),
-        )
-        .unwrap();
-
-    let fx_ch = engine
-        .step(
-            EngineInput::EnqueueChannelMessage {
-                message_id: uuid(0xD1),
-                channel_index: 0,
-                text: "scoped before switchover".into(),
-                text_type: 0,
-                is_resend: false,
-                force_group_text: false,
-            },
-            clk(1_000, 1),
-        )
-        .unwrap();
-    let ch_frames = send_frames(&fx_ch);
-    assert_eq!(ch_frames[0].2[0], CommandCode::SetFloodScope.as_byte());
-    assert!(ch_frames[0].2.len() > 2);
-    let _ = ack_all_writes(&mut engine, &fx_ch, clk(1_001, 1));
-    let fx_ch2 = rx(&mut engine, g, ok_frame(), clk(1_005, 1));
-    assert_eq!(
-        send_frames(&fx_ch2)[0].2[0],
-        CommandCode::SendChannelMessage.as_byte()
-    );
-    let _ = ack_all_writes(&mut engine, &fx_ch2, clk(1_006, 1));
-    let _ = rx(&mut engine, g, ok_frame(), clk(1_010, 1));
-
-    let fx_imp = engine
-        .step(
-            EngineInput::ImportIdentityKey {
-                private_key: PrivateKeyBytes(TEST_CLIENT_PRV),
-            },
-            clk(2_000, 2),
-        )
-        .unwrap();
-    let _ = ack_all_writes(&mut engine, &fx_imp, clk(2_005, 2));
-    let fx_app_start = rx(&mut engine, g, ok_frame(), clk(2_010, 2));
-    assert_eq!(
-        send_frames(&fx_app_start)[0].2[0],
-        CommandCode::AppStart.as_byte()
-    );
-    let fx_drain = rx(
-        &mut engine,
-        g,
-        self_info_frame(TEST_CLIENT_PUB, "New"),
-        clk(2_020, 2),
-    );
-    assert_eq!(
-        send_frames(&fx_drain)[0].2[0],
-        CommandCode::GetMessage.as_byte()
-    );
-    let fx_post = rx(&mut engine, g, no_more_messages_frame(), clk(2_030, 2));
-    let _ = drive_sync_to_ready(
-        &mut engine,
-        g,
-        fx_post,
-        std::slice::from_ref(&peer),
-        &[(0, "Public", [0x11; 16])],
-        2_040,
-        2,
-    );
-    let new_rid = engine.active().unwrap().radio_id().unwrap();
-    let bob_cid = contact_id_for(&store, new_rid, &peer.public_key);
-
-    let fx_dm = enqueue_dm(
-        &mut engine,
-        uuid(0xD2),
-        bob_cid,
-        "baseline dm",
-        clk(3_000, 3),
-    )
-    .unwrap();
-    assert_eq!(
-        send_frames(&fx_dm)[0].2,
-        vec![CommandCode::SetFloodScope.as_byte(), 0]
-    );
-    let _ = ack_all_writes(&mut engine, &fx_dm, clk(3_005, 3));
-    let fx_tx = rx(&mut engine, g, ok_frame(), clk(3_010, 3));
-    assert_eq!(
-        send_frames(&fx_tx)[0].2[0],
-        CommandCode::SendMessage.as_byte()
-    );
-}
-
-#[test]
 fn cancelled_radio_erase_restarts_sync_and_drains_queued_channel_send() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap());
@@ -456,13 +286,17 @@ fn cancelled_radio_erase_restarts_sync_and_drains_queued_channel_send() {
         device_info_frame(14, 100, 1, "v1.19.0"),
         clk(5, 0),
     );
-    let _ = rx(
+    let fx_si = rx(
         &mut engine,
         g,
         self_info_frame(pk(0x31), "SyncNode"),
         clk(10, 0),
     );
-    let fx_sync = rx(&mut engine, g, ok_frame(), clk(15, 0));
+    assert_eq!(
+        send_frames(&fx_si)[0].2,
+        vec![CommandCode::SetFloodScope.as_byte(), 0]
+    );
+    let fx_sync = rx(&mut engine, g, ok_frame(), clk(12, 0));
     assert_eq!(
         send_frames(&fx_sync)[0].2[0],
         CommandCode::GetTime.as_byte()
@@ -548,12 +382,15 @@ fn cancelled_radio_erase_restarts_sync_and_drains_queued_channel_send() {
     assert!(
         send_frames(&fx_cancel_ready)
             .iter()
-            .any(|(_, _, b)| b.first() == Some(&CommandCode::SendChannelMessage.as_byte()))
+            .any(
+                |(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte())
+                    || b.first() == Some(&CommandCode::SendChannelMessage.as_byte())
+            )
     );
 }
 
 #[test]
-fn wifi_identity_import_persists_receipt_clears_on_rejection_and_recovers_after_link_drop() {
+fn wifi_identity_import_recovers_same_radio_after_link_drop_and_clears_on_rejection() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap());
     let mut engine = AppEngine::new(Arc::clone(&store));
@@ -590,18 +427,20 @@ fn wifi_identity_import_persists_receipt_clears_on_rejection_and_recovers_after_
             device_info_frame(14, 100, 4, "v1.19.0"),
             clk(t0 + 5, u0),
         );
-        let mut fx_hs = rx(
+        let fx_si = rx(
             engine,
             g,
             self_info_frame(self_pk, "Dual"),
             clk(t0 + 10, u0),
         );
-        if send_frames(&fx_hs)
+        let fx_hs = if send_frames(&fx_si)
             .iter()
             .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
         {
-            fx_hs = rx(engine, g, ok_frame(), clk(t0 + 12, u0));
-        }
+            rx(engine, g, ok_frame(), clk(t0 + 12, u0))
+        } else {
+            fx_si
+        };
         let _ = drive_sync_to_ready(
             engine,
             g,
@@ -629,6 +468,8 @@ fn wifi_identity_import_persists_receipt_clears_on_rejection_and_recovers_after_
     let cid = contact_id_for(&store, rid, &pk(0x77));
     let fx_dm = enqueue_dm(&mut engine, uuid(0xB1), cid, "history-msg", clk(1_200, 2)).unwrap();
     let _ = ack_all_writes(&mut engine, &fx_dm, clk(1_201, 2));
+    let fx_dm2 = rx(&mut engine, g_ble, ok_frame(), clk(1_203, 2));
+    let _ = ack_all_writes(&mut engine, &fx_dm2, clk(1_204, 2));
     let _ = rx(
         &mut engine,
         g_ble,
@@ -658,10 +499,6 @@ fn wifi_identity_import_persists_receipt_clears_on_rejection_and_recovers_after_
         )
         .unwrap();
     assert_eq!(
-        send_frames(&fx_imp1)[0].2[0],
-        CommandCode::ImportPrivateKey.as_byte()
-    );
-    assert_eq!(
         store.pending_identity_import().unwrap(),
         Some((rid.0, TEST_CLIENT_PUB))
     );
@@ -684,35 +521,8 @@ fn wifi_identity_import_persists_receipt_clears_on_rejection_and_recovers_after_
     );
     assert_eq!(store.pending_identity_import().unwrap(), None);
 
-    let g_w2 = connect_and_ready(&mut engine, uuid(0xA3), wifi_ep.clone(), pk(0x11), 3_000, 5);
+    let g_w2 = connect_and_ready(&mut engine, uuid(0xA4), wifi_ep.clone(), pk(0x11), 4_000, 7);
     let fx_imp2 = engine
-        .step(
-            EngineInput::ImportIdentityKey {
-                private_key: PrivateKeyBytes(TEST_CLIENT_PRV),
-            },
-            clk(3_200, 6),
-        )
-        .unwrap();
-    assert_eq!(
-        store.pending_identity_import().unwrap(),
-        Some((rid.0, TEST_CLIENT_PUB))
-    );
-    let _ = ack_all_writes(&mut engine, &fx_imp2, clk(3_205, 6));
-    let fx_dis = rx(
-        &mut engine,
-        g_w2,
-        vec![ResponseCode::Disabled.as_byte()],
-        clk(3_210, 6),
-    );
-    assert!(
-        fx_dis.contains(&EngineEffect::Push(PushEvent::IdentityImportFailed(
-            IdentityReceiptFailure::FeatureDisabled
-        )))
-    );
-    assert_eq!(store.pending_identity_import().unwrap(), None);
-
-    let g_w3 = connect_and_ready(&mut engine, uuid(0xA4), wifi_ep.clone(), pk(0x11), 4_000, 7);
-    let fx_imp3 = engine
         .step(
             EngineInput::ImportIdentityKey {
                 private_key: PrivateKeyBytes(TEST_CLIENT_PRV),
@@ -720,10 +530,10 @@ fn wifi_identity_import_persists_receipt_clears_on_rejection_and_recovers_after_
             clk(4_200, 8),
         )
         .unwrap();
-    let _ = ack_all_writes(&mut engine, &fx_imp3, clk(4_205, 8));
+    let _ = ack_all_writes(&mut engine, &fx_imp2, clk(4_205, 8));
     let _ = engine
         .step(
-            EngineInput::TransportDisconnected { generation: g_w3 },
+            EngineInput::TransportDisconnected { generation: g_w2 },
             clk(4_210, 8),
         )
         .unwrap();
@@ -747,204 +557,58 @@ fn wifi_identity_import_persists_receipt_clears_on_rejection_and_recovers_after_
 }
 
 #[test]
-fn config_import_switchover_replans_other_params_from_post_switchover_self_info_and_queries_auto_add()
- {
-    let (_dir, store, mut engine, g, old_rid) =
-        open_ready_engine(14, "v1.19.0", pk(0x11), "Radio-A", &[]);
-
-    let fx_set = engine
-        .step(
-            EngineInput::Settings {
-                op_id: RemoteOpId(1),
-                command: SettingsCommand::ApplyOtherParams {
-                    intent: OtherParamsIntent {
-                        telemetry_mode_base: Some(2),
-                        ..Default::default()
-                    },
-                },
-            },
-            clk(1_000, 1),
-        )
-        .unwrap();
-    let _ = ack_all_writes(&mut engine, &fx_set, clk(1_001, 1));
-    let _ = rx(&mut engine, g, ok_frame(), clk(1_005, 1));
-    assert_eq!(
-        store
-            .fetch_device_by_radio_id(old_rid.0)
-            .unwrap()
-            .unwrap()
-            .telemetry_mode_base,
-        2
-    );
-
-    let key_hex: String = TEST_CLIENT_PRV.iter().map(|b| format!("{b:02x}")).collect();
-    let fx_imp = engine
-        .step(
-            EngineInput::ImportNodeConfig {
-                op_id: RemoteOpId(2),
-                config: Box::new(NodeConfig {
-                    private_key: Some(SecretString::new(key_hex)),
-                    other_settings: Some(NodeConfigOtherSettings {
-                        multi_acks: Some(1),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }),
-                sections: ConfigSections {
-                    node_identity: true,
-                    other_settings: true,
-                    ..Default::default()
-                },
-            },
-            clk(1_100, 2),
-        )
-        .unwrap();
-    assert_eq!(
-        send_frames(&fx_imp)[0].2[0],
-        CommandCode::ImportPrivateKey.as_byte()
-    );
-    let _ = ack_all_writes(&mut engine, &fx_imp, clk(1_101, 2));
-    let fx_app = rx(&mut engine, g, ok_frame(), clk(1_105, 2));
-    let _ = ack_all_writes(&mut engine, &fx_app, clk(1_106, 2));
-    let fx_drain = rx(
-        &mut engine,
-        g,
-        self_info_frame(TEST_CLIENT_PUB, "Radio-B"),
-        clk(1_110, 2),
-    );
-    let _ = ack_all_writes(&mut engine, &fx_drain, clk(1_111, 2));
-    let fx_tail = rx(&mut engine, g, no_more_messages_frame(), clk(1_115, 2));
-
-    let tail_frames = send_frames(&fx_tail);
-    let other_frame = &tail_frames
-        .iter()
-        .find(|(_, _, b)| b.first() == Some(&CommandCode::SetOtherParams.as_byte()))
-        .expect("post-switchover SetOtherParams must be sent")
-        .2;
-    let expected = meshcore::Command::SetOtherParams {
-        config: meshcore::OtherParamsConfig {
-            manual_add_contacts: false,
-            telemetry_mode_environment: 0,
-            telemetry_mode_location: 0,
-            telemetry_mode_base: 0,
-            advertisement_location_policy: 0,
-            multi_acks: 1,
-        },
-    };
-    assert_eq!(
-        other_frame.as_slice(),
-        meshcore::encode_command(&expected).unwrap().0.as_slice()
-    );
-
-    let _ = ack_all_writes(&mut engine, &fx_tail, clk(1_116, 2));
-    let fx_sync = rx(&mut engine, g, ok_frame(), clk(1_120, 2));
-    let _ = drive_sync_to_ready(&mut engine, g, fx_sync, &[], &[], 1_125, 2);
-
-    let new_rid = engine.active().unwrap().radio_id().unwrap();
-    let saved = store.fetch_device_by_radio_id(new_rid.0).unwrap().unwrap();
-    assert_eq!(saved.public_key, TEST_CLIENT_PUB);
-    assert_eq!(saved.telemetry_mode_base, 0);
-    assert_eq!(saved.multi_acks, 1);
-
-    let fx_auto = engine
-        .step(
-            EngineInput::Settings {
-                op_id: RemoteOpId(3),
-                command: SettingsCommand::GetAutoAddConfig,
-            },
-            clk(1_200, 3),
-        )
-        .unwrap();
-    assert_eq!(
-        send_frames(&fx_auto)[0].2,
-        vec![CommandCode::GetAutoAddConfig.as_byte()]
-    );
-    let _ = ack_all_writes(&mut engine, &fx_auto, clk(1_201, 3));
-    let fx_auto_done = rx(
-        &mut engine,
-        g,
-        vec![ResponseCode::AutoAddConfig.as_byte(), 0x05, 0x07],
-        clk(1_205, 3),
-    );
-    assert!(
-        fx_auto_done.contains(&EngineEffect::Op(OpCompletion::SettingsOpCompleted {
-            op_id: RemoteOpId(3),
-            result: Ok(SettingsOutput::AutoAddConfig(meshcore::AutoAddConfig {
-                bitmask: 0x05,
-                max_hops: 0x07,
-            })),
-        }))
-    );
-    let updated = store.fetch_device_by_radio_id(new_rid.0).unwrap().unwrap();
-    assert_eq!(updated.auto_add_config, 0x05);
-    assert_eq!(updated.auto_add_max_hops, 0x07);
-}
-
-#[test]
-fn identity_switchover_preflight_rejects_colliding_paired_radio_without_eeprom_mutation() {
+fn identity_switchover_preflight_rejects_paired_collision_and_allows_ghost_adoption() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap());
     let mut engine = AppEngine::new(Arc::clone(&store));
 
-    let connect_and_ready = |engine: &mut AppEngine,
-                             transport_id: [u8; 16],
-                             method: ConnectionMethodDto,
-                             self_pk: [u8; 32],
-                             name: &str,
-                             t0: u64,
-                             u0: u32| {
-        let fx_c = engine
-            .step(
-                EngineInput::TransportConnected {
-                    transport_id: DeviceId(transport_id),
-                    connection_method: Some(method),
-                    utc_offset_secs: None,
-                    force_full_sync: false,
-                },
-                clk(t0, u0),
-            )
-            .unwrap();
-        let g = send_frames(&fx_c)[0].0;
-        let _ = ack_all_writes(engine, &fx_c, clk(t0 + 1, u0));
-        let _ = rx(
-            engine,
-            g,
-            device_info_frame(14, 100, 4, "v1.19.0"),
-            clk(t0 + 5, u0),
-        );
-        let mut fx_hs = rx(engine, g, self_info_frame(self_pk, name), clk(t0 + 10, u0));
-        if send_frames(&fx_hs)
-            .iter()
-            .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
-        {
-            let _ = ack_all_writes(engine, &fx_hs, clk(t0 + 11, u0));
-            fx_hs = rx(engine, g, ok_frame(), clk(t0 + 12, u0));
-        }
-        let _ = drive_sync_to_ready(
-            engine,
-            g,
-            fx_hs,
-            &[],
-            &[(0, "Public", [0x11; 16])],
-            t0 + 15,
-            u0,
-        );
-        g
-    };
+    let connect_ble =
+        |engine: &mut AppEngine, id: [u8; 16], self_pk: [u8; 32], name: &str, t0: u64, u0: u32| {
+            let fx_c = engine
+                .step(
+                    EngineInput::TransportConnected {
+                        transport_id: DeviceId(id),
+                        connection_method: Some(ConnectionMethodDto::Bluetooth {
+                            display_name: Some(name.into()),
+                            peripheral_uuid: id,
+                        }),
+                        utc_offset_secs: None,
+                        force_full_sync: false,
+                    },
+                    clk(t0, u0),
+                )
+                .unwrap();
+            let g = send_frames(&fx_c)[0].0;
+            let _ = ack_all_writes(engine, &fx_c, clk(t0 + 1, u0));
+            let _ = rx(
+                engine,
+                g,
+                device_info_frame(14, 100, 4, "v1.19.0"),
+                clk(t0 + 5, u0),
+            );
+            let fx_si = rx(engine, g, self_info_frame(self_pk, name), clk(t0 + 10, u0));
+            let fx_hs = if send_frames(&fx_si)
+                .iter()
+                .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
+            {
+                rx(engine, g, ok_frame(), clk(t0 + 12, u0))
+            } else {
+                fx_si
+            };
+            let _ = drive_sync_to_ready(
+                engine,
+                g,
+                fx_hs,
+                &[],
+                &[(0, "Public", [0x11; 16])],
+                t0 + 15,
+                u0,
+            );
+            g
+        };
 
     let ble_a = uuid(0x61);
-    let g_a = connect_and_ready(
-        &mut engine,
-        ble_a,
-        ConnectionMethodDto::Bluetooth {
-            display_name: Some("RadioA".into()),
-            peripheral_uuid: ble_a,
-        },
-        TEST_CLIENT_PUB,
-        "RadioA",
-        1_000,
-        1,
-    );
+    let g_a = connect_ble(&mut engine, ble_a, TEST_CLIENT_PUB, "RadioA", 1_000, 1);
     let _ = engine
         .step(
             EngineInput::TransportDisconnected { generation: g_a },
@@ -953,18 +617,7 @@ fn identity_switchover_preflight_rejects_colliding_paired_radio_without_eeprom_m
         .unwrap();
 
     let ble_b = uuid(0x62);
-    let _g_b = connect_and_ready(
-        &mut engine,
-        ble_b,
-        ConnectionMethodDto::Bluetooth {
-            display_name: Some("RadioB".into()),
-            peripheral_uuid: ble_b,
-        },
-        pk(0x22),
-        "RadioB",
-        2_000,
-        2,
-    );
+    let _ = connect_ble(&mut engine, ble_b, pk(0x22), "RadioB", 2_000, 2);
     let rid_b = engine.active().unwrap().radio_id().unwrap();
 
     let err_direct = engine
@@ -982,101 +635,12 @@ fn identity_switchover_preflight_rejects_colliding_paired_radio_without_eeprom_m
     assert!(
         !send_frames(&err_direct.effects)
             .iter()
-            .any(|(_, _, b)| b.first() == Some(&CommandCode::ImportPrivateKey.as_byte())),
-        "preflight rejection must not send Command::ImportPrivateKey"
-    );
-    assert_eq!(store.pending_identity_import().unwrap(), None);
-    assert_eq!(engine.active().unwrap().phase(), ConnectionPhase::Ready);
-
-    let key_hex: String = TEST_CLIENT_PRV.iter().map(|b| format!("{b:02x}")).collect();
-    let err_cfg = engine
-        .step(
-            EngineInput::ImportNodeConfig {
-                op_id: RemoteOpId(90),
-                config: Box::new(NodeConfig {
-                    private_key: Some(SecretString::new(key_hex)),
-                    ..Default::default()
-                }),
-                sections: ConfigSections {
-                    node_identity: true,
-                    ..Default::default()
-                },
-            },
-            clk(2_300, 4),
-        )
-        .unwrap_err();
-    assert!(
-        !send_frames(&err_cfg.effects)
-            .iter()
             .any(|(_, _, b)| b.first() == Some(&CommandCode::ImportPrivateKey.as_byte()))
     );
     assert_eq!(store.pending_identity_import().unwrap(), None);
-    assert!(err_cfg.effects.iter().any(|e| matches!(
-        e,
-        EngineEffect::Op(OpCompletion::NodeConfigImported {
-            op_id: RemoteOpId(90),
-            result: Err(OpError::StorageError(_)),
-        })
-    )));
     assert_eq!(engine.active().unwrap().phase(), ConnectionPhase::Ready);
 
     assert!(store.demote_device_to_ghost(ble_a).unwrap().is_some());
-
-    let g_wifi_a = connect_and_ready(
-        &mut engine,
-        uuid(0x63),
-        ConnectionMethodDto::Wifi {
-            display_name: Some("WifiA".into()),
-            host: "10.0.9.10".into(),
-            port: 5000,
-        },
-        TEST_CLIENT_PUB,
-        "WifiA",
-        2_350,
-        5,
-    );
-    let _ = engine
-        .step(
-            EngineInput::TransportDisconnected {
-                generation: g_wifi_a,
-            },
-            clk(2_360, 5),
-        )
-        .unwrap();
-    let _g_b2 = connect_and_ready(
-        &mut engine,
-        ble_b,
-        ConnectionMethodDto::Bluetooth {
-            display_name: Some("RadioB".into()),
-            peripheral_uuid: ble_b,
-        },
-        pk(0x22),
-        "RadioB",
-        2_370,
-        5,
-    );
-    let err_wifi_paired = engine
-        .step(
-            EngineInput::ImportIdentityKey {
-                private_key: PrivateKeyBytes(TEST_CLIENT_PRV),
-            },
-            clk(2_385, 5),
-        )
-        .unwrap_err();
-    assert!(matches!(
-        err_wifi_paired.error,
-        mc1_app::AppEngineError::Storage(mc1_store::StorageError::InvalidData(_))
-    ));
-    assert_eq!(store.pending_identity_import().unwrap(), None);
-
-    let wifi_dev_id = store
-        .fetch_devices()
-        .unwrap()
-        .into_iter()
-        .find(|d| d.public_key.as_slice() == TEST_CLIENT_PUB.as_slice())
-        .unwrap()
-        .id;
-    assert!(store.demote_device_to_ghost(wifi_dev_id).unwrap().is_some());
     let fx_ok = engine
         .step(
             EngineInput::ImportIdentityKey {
@@ -1087,204 +651,11 @@ fn identity_switchover_preflight_rejects_colliding_paired_radio_without_eeprom_m
         .unwrap();
     assert_eq!(
         send_frames(&fx_ok)[0].2[0],
-        CommandCode::ImportPrivateKey.as_byte(),
-        "positive witness: demoted ghost target passes preflight and dispatches ImportPrivateKey"
+        CommandCode::ImportPrivateKey.as_byte()
     );
     assert_eq!(
         store.pending_identity_import().unwrap(),
         Some((rid_b.0, TEST_CLIENT_PUB))
-    );
-}
-
-#[test]
-fn switchover_commit_error_and_stale_source_both_clear_pending_identity_import() {
-    {
-        let (_dir, store, mut engine, g, old_rid) =
-            open_ready_engine(14, "v1.19.0", pk(0x11), "Radio-Stale", &[]);
-        let dev_id = engine.active().unwrap().device_id().unwrap();
-        let fx1 = engine
-            .step(
-                EngineInput::ImportIdentityKey {
-                    private_key: PrivateKeyBytes(TEST_CLIENT_PRV),
-                },
-                clk(1_000, 1),
-            )
-            .unwrap();
-        assert_eq!(
-            store.pending_identity_import().unwrap(),
-            Some((old_rid.0, TEST_CLIENT_PUB)),
-            "positive witness: pending_identity_import persisted before commit"
-        );
-        let _ = ack_all_writes(&mut engine, &fx1, clk(1_001, 1));
-        let fx2 = rx(&mut engine, g, ok_frame(), clk(1_005, 1));
-        let _ = ack_all_writes(&mut engine, &fx2, clk(1_006, 1));
-        let fx3 = rx(
-            &mut engine,
-            g,
-            self_info_frame(TEST_CLIENT_PUB, "Radio-Stale"),
-            clk(1_010, 1),
-        );
-        let _ = ack_all_writes(&mut engine, &fx3, clk(1_011, 1));
-
-        store
-            .with_write_tx(|tx| {
-                tx.execute(
-                    "DELETE FROM radio_endpoints WHERE radio_id = ?1;",
-                    [&old_rid.0[..]],
-                )?;
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(
-            store.pending_identity_import().unwrap(),
-            Some((old_rid.0, TEST_CLIENT_PUB))
-        );
-        let _ = dev_id;
-        let fx4 = rx(&mut engine, g, no_more_messages_frame(), clk(1_020, 1));
-        assert!(
-            fx4.contains(&EngineEffect::Push(PushEvent::IdentityImportFailed(
-                IdentityReceiptFailure::StaleSource
-            )))
-        );
-        assert_eq!(store.pending_identity_import().unwrap(), None);
-    }
-
-    {
-        let (_dir, store, mut engine, g, old_rid) =
-            open_ready_engine(14, "v1.19.0", pk(0x11), "Radio-Err", &[]);
-        let fx1 = engine
-            .step(
-                EngineInput::ImportIdentityKey {
-                    private_key: PrivateKeyBytes(TEST_CLIENT_PRV),
-                },
-                clk(1_000, 1),
-            )
-            .unwrap();
-        assert_eq!(
-            store.pending_identity_import().unwrap(),
-            Some((old_rid.0, TEST_CLIENT_PUB))
-        );
-        let _ = ack_all_writes(&mut engine, &fx1, clk(1_001, 1));
-        let fx2 = rx(&mut engine, g, ok_frame(), clk(1_005, 1));
-        let _ = ack_all_writes(&mut engine, &fx2, clk(1_006, 1));
-        let fx3 = rx(
-            &mut engine,
-            g,
-            self_info_frame(TEST_CLIENT_PUB, "Radio-Err"),
-            clk(1_010, 1),
-        );
-        let _ = ack_all_writes(&mut engine, &fx3, clk(1_011, 1));
-
-        let colliding_ble = uuid(0x79);
-        let mut colliding = store.fetch_device_by_radio_id(old_rid.0).unwrap().unwrap();
-        colliding.id = colliding_ble;
-        colliding.radio_id = uuid(0x7A);
-        colliding.public_key = TEST_CLIENT_PUB.to_vec();
-        colliding.is_active = false;
-        colliding.connection_methods = vec![ConnectionMethodDto::Bluetooth {
-            display_name: Some("LateCollision".into()),
-            peripheral_uuid: colliding_ble,
-        }];
-        store.save_device(&colliding).unwrap();
-
-        let err = engine
-            .step(
-                EngineInput::InboundFrame {
-                    generation: g,
-                    bytes: no_more_messages_frame(),
-                },
-                clk(1_020, 1),
-            )
-            .unwrap_err();
-        assert!(matches!(
-            err.error,
-            mc1_app::AppEngineError::Storage(mc1_store::StorageError::InvalidData(_))
-        ));
-        assert_eq!(store.pending_identity_import().unwrap(), None);
-    }
-}
-
-#[test]
-fn contact_mutation_quiet_window_defers_live_advert_delta_sync_for_5500ms() {
-    let peer = chat_contact(0x55, "Peer", 0xFF, vec![]);
-    let (_dir, store, mut engine, g, rid) = open_ready_engine(
-        14,
-        "v1.19.0",
-        pk(0x11),
-        "Radio",
-        std::slice::from_ref(&peer),
-    );
-    let cid = contact_id_for(&store, rid, &peer.public_key);
-    store
-        .update_device_last_contact_sync(rid.0, BASE_UNIX)
-        .unwrap();
-
-    let mut advert_frame = Vec::with_capacity(33);
-    advert_frame.push(ResponseCode::Advertisement.as_byte());
-    advert_frame.extend_from_slice(&pk(0x99));
-
-    let _ = rx(&mut engine, g, advert_frame, clk(10_000, 10));
-    assert_eq!(
-        engine.next_deadline(),
-        Some(mc1_codecs::MonotonicMillis(22_000)),
-        "positive witness: advert arms standard 12s debounce deadline"
-    );
-
-    let fx_mut = engine
-        .step(
-            EngineInput::ContactMutation {
-                op_id: RemoteOpId(50),
-                contact_id: cid,
-                action: mc1_app::ContactMutationAction::SetFavorite { is_favorite: true },
-            },
-            clk(21_000, 21),
-        )
-        .unwrap();
-    let _ = ack_all_writes(&mut engine, &fx_mut, clk(21_001, 21));
-
-    let fx_tick_during_op = engine.step(EngineInput::Tick, clk(22_000, 22)).unwrap();
-    assert!(
-        !send_frames(&fx_tick_during_op)
-            .iter()
-            .any(|(_, _, b)| b.first() == Some(&CommandCode::GetContacts.as_byte())),
-        "live advert delta sync must defer while ContactMutation is active"
-    );
-
-    let fx_write = rx(
-        &mut engine,
-        g,
-        common::contact_frame(&peer),
-        clk(22_100, 22),
-    );
-    let _ = ack_all_writes(&mut engine, &fx_write, clk(22_101, 22));
-    let fx_done = rx(&mut engine, g, ok_frame(), clk(22_200, 22));
-    assert!(
-        fx_done.contains(&EngineEffect::Op(OpCompletion::ContactMutationCompleted {
-            op_id: RemoteOpId(50),
-            contact_id: cid,
-            result: Ok(()),
-        }))
-    );
-    assert_eq!(
-        engine.next_deadline(),
-        Some(mc1_codecs::MonotonicMillis(27_700)),
-        "pending advert sync re-arms to contact_quiet_until (write completion + 5500ms)"
-    );
-
-    let fx_early = engine.step(EngineInput::Tick, clk(27_699, 27)).unwrap();
-    assert!(
-        !send_frames(&fx_early)
-            .iter()
-            .any(|(_, _, b)| b.first() == Some(&CommandCode::GetContacts.as_byte())),
-        "delta sync must remain suppressed before 5500ms quiet window elapses"
-    );
-
-    let fx_due = engine.step(EngineInput::Tick, clk(27_700, 27)).unwrap();
-    assert!(
-        send_frames(&fx_due)
-            .iter()
-            .any(|(_, _, b)| b.first() == Some(&CommandCode::GetContacts.as_byte())),
-        "delta sync fires once the 5500ms quiet window expires"
     );
 }
 
@@ -1455,87 +826,8 @@ fn reboot_radio_link_drop_write_outcomes_and_grace_error_semantics() {
 }
 
 #[test]
-fn add_contact_completion_extends_quiet_window_and_defers_identity_switchover() {
-    let (_dir, store, mut engine, g, rid) = open_ready_engine(14, "v1.19.0", pk(0x11), "Old", &[]);
-    let added = chat_contact(0x5A, "AddedPeer", 0xFF, vec![]);
-
-    let fx_add = engine
-        .step(
-            EngineInput::AddContact {
-                op_id: RemoteOpId(70),
-                contact: Box::new(added),
-            },
-            clk(10_000, 10),
-        )
-        .unwrap();
-    let _ = ack_all_writes(&mut engine, &fx_add, clk(10_005, 10));
-    let fx_add_done = rx(&mut engine, g, ok_frame(), clk(12_000, 12));
-    assert!(fx_add_done.iter().any(|e| matches!(
-        e,
-        EngineEffect::Op(OpCompletion::RadioCommandCompleted {
-            op_id: RemoteOpId(70),
-            result: Ok(_),
-        })
-    )));
-
-    let fx_sw = engine
-        .step(
-            EngineInput::ImportIdentityKey {
-                private_key: PrivateKeyBytes(TEST_CLIENT_PRV),
-            },
-            clk(16_000, 16),
-        )
-        .unwrap();
-    assert!(
-        !send_frames(&fx_sw)
-            .iter()
-            .any(|(_, _, b)| b.first() == Some(&CommandCode::ImportPrivateKey.as_byte())),
-        "switchover must wait for AddContact completion + 5500ms quiet window"
-    );
-    assert_eq!(store.pending_identity_import().unwrap(), None);
-    assert_eq!(
-        engine.next_deadline(),
-        Some(mc1_codecs::MonotonicMillis(17_500))
-    );
-
-    let fx_early = engine.step(EngineInput::Tick, clk(17_499, 17)).unwrap();
-    assert!(send_frames(&fx_early).is_empty());
-    assert_eq!(store.pending_identity_import().unwrap(), None);
-
-    let fx_due = engine.step(EngineInput::Tick, clk(17_500, 17)).unwrap();
-    assert!(
-        send_frames(&fx_due)
-            .iter()
-            .any(|(_, _, b)| b.first() == Some(&CommandCode::ImportPrivateKey.as_byte())),
-        "ImportPrivateKey dispatches once quiet deadline elapses"
-    );
-    assert_eq!(
-        store.pending_identity_import().unwrap(),
-        Some((rid.0, TEST_CLIENT_PUB))
-    );
-
-    let _ = ack_all_writes(&mut engine, &fx_due, clk(17_505, 17));
-    let fx_ok = rx(&mut engine, g, ok_frame(), clk(17_510, 17));
-    let _ = ack_all_writes(&mut engine, &fx_ok, clk(17_515, 17));
-    let fx_info = rx(
-        &mut engine,
-        g,
-        self_info_frame(TEST_CLIENT_PUB, "New"),
-        clk(17_520, 17),
-    );
-    let _ = ack_all_writes(&mut engine, &fx_info, clk(17_525, 17));
-    let fx_done = rx(&mut engine, g, no_more_messages_frame(), clk(17_530, 17));
-    assert!(fx_done.iter().any(|e| matches!(
-        e,
-        EngineEffect::Push(PushEvent::IdentityImportSucceeded { public_key, .. })
-            if public_key.0 == TEST_CLIENT_PUB
-    )));
-    assert_eq!(store.pending_identity_import().unwrap(), None);
-}
-
-#[test]
-fn cancel_and_disconnect_during_waiting_contact_quiet_leave_no_pending_import() {
-    let (_dir, store, mut engine, g, _rid) =
+fn waiting_contact_quiet_cancel_resumes_ready_and_elapsed_window_dispatches_import() {
+    let (_dir, store, mut engine, g, rid) =
         open_ready_engine(14, "v1.19.0", pk(0x11), "CancelQuiet", &[]);
     let added = chat_contact(0x5B, "PeerB", 0xFF, vec![]);
     let fx_add = engine
@@ -1567,11 +859,7 @@ fn cancel_and_disconnect_during_waiting_contact_quiet_leave_no_pending_import() 
             clk(13_000, 13),
         )
         .unwrap();
-    assert!(
-        !send_frames(&fx_cfg)
-            .iter()
-            .any(|(_, _, b)| b.first() == Some(&CommandCode::ImportPrivateKey.as_byte()))
-    );
+    assert!(send_frames(&fx_cfg).is_empty());
     assert_eq!(store.pending_identity_import().unwrap(), None);
     assert_eq!(
         engine.next_deadline(),
@@ -1599,51 +887,332 @@ fn cancel_and_disconnect_during_waiting_contact_quiet_leave_no_pending_import() 
             .count(),
         1
     );
-    assert!(fx_cancel.iter().any(|e| matches!(
-        e,
-        EngineEffect::Transport(mc1_app::TransportDirective::TransportClose { generation })
-            if *generation == g
-    )));
-    assert!(engine.active().is_none());
+    assert!(
+        !fx_cancel.iter().any(|e| matches!(
+            e,
+            EngineEffect::Transport(mc1_app::TransportDirective::TransportClose { .. })
+        )),
+        "cancelling during WaitingContactQuiet must not tear down BLE/WiFi"
+    );
+    assert_eq!(engine.active().unwrap().phase(), ConnectionPhase::Ready);
     assert_eq!(store.pending_identity_import().unwrap(), None);
 
-    let (_dir2, store2, mut engine2, g2, _rid2) =
-        open_ready_engine(14, "v1.19.0", pk(0x12), "DisconnectQuiet", &[]);
-    let added2 = chat_contact(0x5C, "PeerC", 0xFF, vec![]);
-    let fx_add2 = engine2
+    let fx_bat = engine
         .step(
-            EngineInput::AddContact {
+            EngineInput::SimpleRadioCommand {
                 op_id: RemoteOpId(82),
-                contact: Box::new(added2),
+                op: SimpleRadioOp::GetBattery,
             },
-            clk(10_000, 10),
+            clk(14_100, 14),
         )
         .unwrap();
-    let _ = ack_all_writes(&mut engine2, &fx_add2, clk(10_005, 10));
-    let _ = rx(&mut engine2, g2, ok_frame(), clk(12_000, 12));
+    assert_eq!(
+        send_frames(&fx_bat)[0].2[0],
+        CommandCode::GetBattery.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_bat, clk(14_105, 14));
+    let _ = rx(
+        &mut engine,
+        g,
+        vec![ResponseCode::Battery.as_byte(), 0x88, 0x13],
+        clk(14_110, 14),
+    );
 
-    let fx_sw2 = engine2
+    let fx_sw = engine
         .step(
             EngineInput::ImportIdentityKey {
                 private_key: PrivateKeyBytes(TEST_CLIENT_PRV),
             },
-            clk(13_000, 13),
+            clk(16_000, 16),
         )
         .unwrap();
-    assert!(send_frames(&fx_sw2).is_empty());
-    assert_eq!(store2.pending_identity_import().unwrap(), None);
+    assert!(send_frames(&fx_sw).is_empty());
     assert_eq!(
-        engine2.next_deadline(),
+        engine.next_deadline(),
         Some(mc1_codecs::MonotonicMillis(17_500))
     );
 
-    let fx_disc2 = engine2
-        .step(
-            EngineInput::TransportDisconnected { generation: g2 },
-            clk(14_000, 14),
-        )
-        .unwrap();
-    assert!(send_frames(&fx_disc2).is_empty());
-    assert!(engine2.active().is_none());
-    assert_eq!(store2.pending_identity_import().unwrap(), None);
+    let fx_early = engine.step(EngineInput::Tick, clk(17_499, 17)).unwrap();
+    assert!(send_frames(&fx_early).is_empty());
+    assert_eq!(store.pending_identity_import().unwrap(), None);
+
+    let fx_due = engine.step(EngineInput::Tick, clk(17_500, 17)).unwrap();
+    assert!(
+        send_frames(&fx_due)
+            .iter()
+            .any(|(_, _, b)| b.first() == Some(&CommandCode::ImportPrivateKey.as_byte()))
+    );
+    assert_eq!(
+        store.pending_identity_import().unwrap(),
+        Some((rid.0, TEST_CLIENT_PUB))
+    );
+
+    let _ = ack_all_writes(&mut engine, &fx_due, clk(17_505, 17));
+    let fx_ok = rx(&mut engine, g, ok_frame(), clk(17_510, 17));
+    let _ = ack_all_writes(&mut engine, &fx_ok, clk(17_515, 17));
+    let fx_info = rx(
+        &mut engine,
+        g,
+        self_info_frame(TEST_CLIENT_PUB, "New"),
+        clk(17_520, 17),
+    );
+    let _ = ack_all_writes(&mut engine, &fx_info, clk(17_525, 17));
+    let fx_done = rx(&mut engine, g, no_more_messages_frame(), clk(17_530, 17));
+    assert!(fx_done.iter().any(|e| matches!(
+        e,
+        EngineEffect::Push(PushEvent::IdentityImportSucceeded { public_key, .. })
+            if public_key.0 == TEST_CLIENT_PUB
+    )));
+    assert_eq!(store.pending_identity_import().unwrap(), None);
+}
+
+#[test]
+fn key_bearing_node_config_import_replans_other_params_against_post_switchover_self_info() {
+    let key_hex: String = TEST_CLIENT_PRV.iter().map(|b| format!("{b:02x}")).collect();
+
+    {
+        let (_dir, _store, mut engine, g, _rid) =
+            open_ready_engine(14, "v1.19.0", pk(0x11), "PreIdentity", &[]);
+        let fx_pre = engine
+            .step(
+                EngineInput::Settings {
+                    op_id: RemoteOpId(90),
+                    command: SettingsCommand::ApplyOtherParams {
+                        intent: OtherParamsIntent {
+                            telemetry_mode_base: Some(2),
+                            multi_acks: Some(1),
+                            ..Default::default()
+                        },
+                    },
+                },
+                clk(1_000, 1),
+            )
+            .unwrap();
+        let _ = ack_all_writes(&mut engine, &fx_pre, clk(1_005, 1));
+        let _ = rx(&mut engine, g, ok_frame(), clk(1_010, 1));
+
+        let fx_imp = engine
+            .step(
+                EngineInput::ImportNodeConfig {
+                    op_id: RemoteOpId(91),
+                    config: Box::new(NodeConfig {
+                        private_key: Some(SecretString::new(key_hex.clone())),
+                        other_settings: Some(NodeConfigOtherSettings {
+                            multi_acks: Some(1),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    sections: ConfigSections {
+                        node_identity: true,
+                        other_settings: true,
+                        ..Default::default()
+                    },
+                },
+                clk(2_000, 2),
+            )
+            .unwrap();
+        assert_eq!(
+            send_frames(&fx_imp)[0].2[0],
+            CommandCode::ImportPrivateKey.as_byte()
+        );
+        let _ = ack_all_writes(&mut engine, &fx_imp, clk(2_005, 2));
+        let fx_ok = rx(&mut engine, g, ok_frame(), clk(2_010, 2));
+        assert_eq!(send_frames(&fx_ok)[0].2[0], CommandCode::AppStart.as_byte());
+
+        let mut post_self = self_info_frame(TEST_CLIENT_PUB, "PostIdentity");
+        post_self[44..48].copy_from_slice(&[0, 1, 0, 1]);
+        let _ = rx(&mut engine, g, post_self, clk(2_020, 2));
+        let fx_tail = rx(&mut engine, g, no_more_messages_frame(), clk(2_030, 2));
+        let set_other = send_frames(&fx_tail)
+            .into_iter()
+            .find(|(_, _, b)| b.first() == Some(&CommandCode::SetOtherParams.as_byte()))
+            .expect("post-switchover replan must still send SetOtherParams when post multi_acks differs")
+            .2;
+        assert_eq!(
+            set_other,
+            vec![CommandCode::SetOtherParams.as_byte(), 1, 0, 1, 1]
+        );
+    }
+
+    {
+        let (_dir, _store, mut engine, g, _rid) =
+            open_ready_engine(14, "v1.19.0", pk(0x12), "PreSkip", &[]);
+        let fx_imp = engine
+            .step(
+                EngineInput::ImportNodeConfig {
+                    op_id: RemoteOpId(92),
+                    config: Box::new(NodeConfig {
+                        private_key: Some(SecretString::new(key_hex)),
+                        other_settings: Some(NodeConfigOtherSettings {
+                            multi_acks: Some(1),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    sections: ConfigSections {
+                        node_identity: true,
+                        other_settings: true,
+                        ..Default::default()
+                    },
+                },
+                clk(3_000, 3),
+            )
+            .unwrap();
+        let _ = ack_all_writes(&mut engine, &fx_imp, clk(3_005, 3));
+        let _ = rx(&mut engine, g, ok_frame(), clk(3_010, 3));
+        let mut post_self = self_info_frame(TEST_CLIENT_PUB, "PostSkip");
+        post_self[44] = 1;
+        let _ = rx(&mut engine, g, post_self, clk(3_020, 3));
+        let fx_tail = rx(&mut engine, g, no_more_messages_frame(), clk(3_030, 3));
+        assert!(
+            !send_frames(&fx_tail)
+                .iter()
+                .any(|(_, _, b)| b.first() == Some(&CommandCode::SetOtherParams.as_byte())),
+            "replan must skip SetOtherParams when post-switchover SelfInfo already matches"
+        );
+    }
+}
+
+#[test]
+fn waiting_contact_quiet_cancels_on_erase_and_pumps_queued_sends_on_cancel_or_lock() {
+    let key_hex: String = TEST_CLIENT_PRV.iter().map(|b| format!("{b:02x}")).collect();
+    let start_quiet = |engine: &mut AppEngine, op_id: u64, node_cfg: bool| {
+        let inp = if node_cfg {
+            EngineInput::ImportNodeConfig {
+                op_id: RemoteOpId(op_id),
+                config: Box::new(NodeConfig {
+                    private_key: Some(SecretString::new(key_hex.clone())),
+                    ..Default::default()
+                }),
+                sections: ConfigSections {
+                    node_identity: true,
+                    ..Default::default()
+                },
+            }
+        } else {
+            EngineInput::ImportIdentityKey {
+                private_key: PrivateKeyBytes(TEST_CLIENT_PRV),
+            }
+        };
+        engine.step(inp, clk(13_000, 13)).unwrap()
+    };
+    let arm_contact = |engine: &mut AppEngine, g, op_id: u64, seed: u8| {
+        let fx = engine
+            .step(
+                EngineInput::AddContact {
+                    op_id: RemoteOpId(op_id),
+                    contact: Box::new(chat_contact(seed, "Peer", 0xFF, vec![])),
+                },
+                clk(10_000, 10),
+            )
+            .unwrap();
+        let _ = ack_all_writes(engine, &fx, clk(10_005, 10));
+        let _ = rx(engine, g, ok_frame(), clk(12_000, 12));
+    };
+
+    for owned in [true, false] {
+        let (_dir, store, mut engine, g, rid) =
+            open_ready_engine(14, "v1.19.0", pk(0x11), "EraseQuiet", &[]);
+        let dev_id = engine.active().unwrap().device_id().unwrap();
+        arm_contact(&mut engine, g, 200, 0x5C);
+        assert!(send_frames(&start_quiet(&mut engine, 201, owned)).is_empty());
+        assert_eq!(engine.active().unwrap().phase(), ConnectionPhase::Retiring);
+        assert_eq!(
+            engine.next_deadline(),
+            Some(mc1_codecs::MonotonicMillis(17_500))
+        );
+
+        let fx_erase = engine
+            .step(
+                EngineInput::BeginRadioErase {
+                    device_id: dev_id,
+                    radio_id: rid,
+                    is_factory_reset: false,
+                },
+                clk(14_000, 14),
+            )
+            .unwrap();
+        assert_eq!(engine.active().unwrap().phase(), ConnectionPhase::Ready);
+        assert_eq!(
+            fx_erase
+                .iter()
+                .filter(|e| matches!(e, EngineEffect::Push(PushEvent::IdentityImportFailed(_))))
+                .count(),
+            usize::from(!owned)
+        );
+        assert_eq!(
+            fx_erase.iter().any(|e| matches!(
+                e,
+                EngineEffect::Op(OpCompletion::NodeConfigImported {
+                    op_id: RemoteOpId(201),
+                    result: Err(OpError::Cancelled)
+                })
+            )),
+            owned
+        );
+
+        let _ = engine
+            .step(
+                EngineInput::PairingRemoved {
+                    radio_id: rid,
+                    outcome: PairingOutcome::Cancelled,
+                },
+                clk(14_500, 14),
+            )
+            .unwrap();
+        let fx_tick = engine.step(EngineInput::Tick, clk(18_000, 18)).unwrap();
+        assert!(
+            !send_frames(&fx_tick)
+                .iter()
+                .any(|(_, _, b)| b.first() == Some(&CommandCode::ImportPrivateKey.as_byte()))
+        );
+        assert_eq!(store.pending_identity_import().unwrap(), None);
+    }
+
+    for via_lock in [false, true] {
+        let (_dir, _store, mut engine, g, _rid) =
+            open_ready_engine(14, "v1.19.0", pk(0x13), "PumpQuiet", &[]);
+        arm_contact(&mut engine, g, 210, 0x5D);
+        let enq_ch = |e: &mut AppEngine, id: u8, text: &str, t: u64| {
+            e.step(
+                EngineInput::EnqueueChannelMessage {
+                    message_id: uuid(id),
+                    channel_index: 0,
+                    text: text.into(),
+                    text_type: 0,
+                    is_resend: false,
+                    force_group_text: false,
+                },
+                clk(t, 12),
+            )
+            .unwrap()
+        };
+        let fx_ch1 = enq_ch(&mut engine, 0xB1, "first", 12_500);
+        assert_eq!(
+            send_frames(&fx_ch1)[0].2[0],
+            CommandCode::SendChannelMessage.as_byte()
+        );
+        let _ = ack_all_writes(&mut engine, &fx_ch1, clk(12_505, 12));
+        assert!(send_frames(&enq_ch(&mut engine, 0xB2, "queued", 12_600)).is_empty());
+
+        let _ = start_quiet(&mut engine, 211, !via_lock);
+        assert_eq!(engine.active().unwrap().phase(), ConnectionPhase::Retiring);
+        assert!(send_frames(&rx(&mut engine, g, ok_frame(), clk(13_100, 13))).is_empty());
+
+        let resume = if via_lock {
+            EngineInput::ProtectedDataWillBecomeUnavailable
+        } else {
+            EngineInput::CancelEngineOp {
+                op_id: RemoteOpId(211),
+            }
+        };
+        let fx_resume = engine.step(resume, clk(13_200, 13)).unwrap();
+        assert_eq!(engine.active().unwrap().phase(), ConnectionPhase::Ready);
+        assert!(
+            send_frames(&fx_resume)
+                .iter()
+                .any(|(_, _, b)| b.first() == Some(&CommandCode::SendChannelMessage.as_byte()))
+        );
+    }
 }

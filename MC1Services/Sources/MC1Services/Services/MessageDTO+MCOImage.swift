@@ -13,6 +13,9 @@ public extension MessageDTO {
   /// An incoming row stores sender time 0 and a key that is not the group-text key at wire time 0.
   var isDatagramMCOImage: Bool {
     guard isChannelMCOImage, let channelIndex else { return false }
+    if let resolvedTransport {
+      return resolvedTransport == .channelDataMCOImage
+    }
     if isOutgoing { return MCOImageCodec.isChannelDataText(text) }
     guard senderTimestamp == 0 else { return false }
     let groupTextKey = DeduplicationKey.contentBased(

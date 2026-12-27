@@ -2,9 +2,7 @@ import AccessorySetupKit
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftUI
 import Testing
-import UIKit
 
 @Suite("Pairing recovery ownership", .serialized, .timeLimit(.minutes(1)))
 @MainActor
@@ -60,7 +58,7 @@ struct PairingRecoveryOwnershipTests {
 
       let result = try await env.manager.connectViaWiFi(host: "successor.local", port: 4242)
       #expect(env.manager.isCurrent(result))
-      env.app.handleBecameActive()
+      await env.app.handleReturnToForeground()
       #expect(!env.app.isRecoveringPairing)
       #expect(!env.manager.isPairingFlowActive)
       #expect(!env.app.connectionUI.isBusy)
@@ -109,7 +107,7 @@ struct PairingRecoveryOwnershipTests {
         Issue.record("the replacement must install a real operational connection")
         return
       }
-      env.app.handleBecameActive()
+      await env.app.handleReturnToForeground()
       try await waitUntil("the obsolete foreground flow must settle") {
         !env.app.shouldCompleteFreshPairingOnForeground && !env.app.connectionUI.isBusy
       }
@@ -182,53 +180,6 @@ struct PairingRecoveryOwnershipTests {
     }
   }
 
-  @Test(arguments: PresentationSurface.allCases)
-  func `recovery replaces the scan control on each real presentation`(surface: PresentationSurface) async throws {
-    try await withHarness(hasWiFi: surface == .savedSelection) { env in
-      let gate = AsyncStream<Void>.makeStream()
-      defer { gate.continuation.finish() }
-      env.picker.setPickerResult(.failure(AccessorySetupKitError.pickerRestricted))
-      env.picker.beforePickerResultAsync = {
-        if env.picker.showPickerCallCount > 1 {
-          for await _ in gate.stream {
-            break
-          }
-        }
-      }
-      let operation = try #require(env.app.removeFailedPairingAndRetry())
-      await operation.value
-      #expect(env.app.isRecoveringPairing)
-      let host = try SettingsTabHarness.make(connected: false, injectedAppState: env.app)
-      defer { host.tearDown() }
-      let content: AnyView = surface == .onboarding ? AnyView(DeviceScanView()) : AnyView(DeviceSelectionSheet())
-      host.window.rootViewController = UIHostingController(rootView: content.environment(\.appState, env.app))
-      host.window.makeKeyAndVisible()
-      host.window.layoutIfNeeded()
-      let status = L10n.Settings.DeviceSelection.rePairing
-      let showedRecovery = try await host.waitUntil {
-        let labels = host.labels(in: host.window)
-        guard labels.contains(status) else { return false }
-        switch surface {
-        case .onboarding: return true
-        case .emptySelection: return labels.contains { $0.contains(L10n.Settings.DeviceSelection.noPairedDevices) }
-        case .savedSelection: return labels.contains { $0.contains(env.device.nodeName) }
-        }
-      }
-      try #require(showedRecovery, "The rendered recovery control must carry its localized label")
-      let labels = host.labels(in: host.window)
-      #expect(!labels.contains(L10n.Onboarding.DeviceScan.addDevice))
-      #expect(!labels.contains(L10n.Settings.DeviceSelection.scanForDevices))
-      #expect(!labels.contains(L10n.Settings.DeviceSelection.scanBluetooth))
-
-      env.app.cancelFreshPairingOperation()
-      gate.continuation.finish()
-      let clearedRecovery = try await host.waitUntil { !host.labels(in: host.window).contains(status) }
-      #expect(clearedRecovery)
-      #expect(!env.manager.isPairingFlowActive)
-      #expect(!env.app.connectionUI.isBusy)
-    }
-  }
-
   @Test
   func `cancelling an admitted pairing lets the next scan start`() async throws {
     try await withHarness(connected: false) { env in
@@ -260,12 +211,6 @@ struct PairingRecoveryOwnershipTests {
           && !env.manager.isPairingInProgress && !env.app.connectionUI.showingConnectionFailedAlert
       }
     }
-  }
-
-  enum PresentationSurface: CaseIterable, Sendable {
-    case onboarding
-    case emptySelection
-    case savedSelection
   }
 
   private func withHarness(
@@ -314,7 +259,6 @@ struct PairingRecoveryOwnershipTests {
         pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false),
         makeWiFiTransport: { wifi }
       )
-      manager.otherAppWaitStrategyOverride = { _ in false }
       app = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager)
       if connected {
         try await manager.persistenceStore.saveDevice(device)

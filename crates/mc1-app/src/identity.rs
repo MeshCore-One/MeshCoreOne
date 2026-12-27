@@ -14,6 +14,7 @@ use tracing::Level;
 use zeroize::Zeroizing;
 
 const MAX_SWITCHOVER_OFFLINE_QUEUE_DRAIN: u8 = 16;
+pub(crate) const CONTACT_WRITE_QUIET_WINDOW_MS: u64 = 5_500;
 
 fn derive_public_key_from_private_key(private_key: &[u8; 64]) -> PublicKey {
     let mut scalar = Zeroizing::new([0u8; 32]);
@@ -116,38 +117,55 @@ impl AppEngine {
         let target_public_key = derive_public_key_from_private_key(&private_key.0);
         self.store
             .validate_identity_import_target(dev_id.0, rid.0, pk.0, target_public_key.0)?;
-        self.abort_all_remote_ops_for_switchover_or_erase(OpError::Cancelled, cx)?;
-        self.abort_settings_for_switchover_or_erase(preserve_node_config_import, false, cx)?;
-        self.end_sync_activity_once(cx.fx);
-        let mut immediate_key = Some(private_key);
+        let quiet_until = self
+            .active
+            .as_ref()
+            .and_then(|a| a.contact_quiet_until())
+            .filter(|&until| until > cx.clock.monotonic);
+        if let Some(deadline) = quiet_until {
+            if let Some(active) = self.active.as_mut() {
+                active.lifecycle =
+                    ConnectionLifecycle::Switchover(Box::new(IdentitySwitchoverState {
+                        source_device_id: dev_id,
+                        source_radio_id: rid,
+                        source_public_key: pk,
+                        target_public_key,
+                        stage: IdentitySwitchoverStage::WaitingContactQuiet {
+                            private_key: Box::new(private_key),
+                            deadline,
+                        },
+                        new_info: None,
+                    }));
+            }
+            return Ok(());
+        }
+        self.teardown_session_for_identity_import(preserve_node_config_import, cx)?;
         if let Some(active) = self.active.as_mut() {
-            let quiet_until = active
-                .live_discovery
-                .contact_quiet_until()
-                .filter(|&until| until > cx.clock.monotonic);
-            let _ = active.link.set_auto_fetch(false, cx.clock.monotonic);
-            active.send_queue.clear_for_hydration();
-            active.sync = crate::sync::SyncState::default();
-            active.live_discovery = crate::live_discovery::LiveDiscoveryState::default();
-            let stage = if let Some(deadline) = quiet_until {
-                IdentitySwitchoverStage::WaitingContactQuiet {
-                    private_key: Box::new(immediate_key.take().expect("private key present")),
-                    deadline,
-                }
-            } else {
-                IdentitySwitchoverStage::Importing
-            };
             active.lifecycle = ConnectionLifecycle::Switchover(Box::new(IdentitySwitchoverState {
                 source_device_id: dev_id,
                 source_radio_id: rid,
                 source_public_key: pk,
                 target_public_key,
-                stage,
+                stage: IdentitySwitchoverStage::Importing,
                 new_info: None,
             }));
         }
-        if let Some(key) = immediate_key {
-            self.start_identity_key_import(rid, target_public_key, &key, cx)?;
+        self.start_identity_key_import(rid, target_public_key, &private_key, cx)
+    }
+
+    fn teardown_session_for_identity_import(
+        &mut self,
+        preserve_node_config_import: bool,
+        cx: &mut Cx,
+    ) -> AppRes {
+        self.abort_all_remote_ops_for_switchover_or_erase(OpError::Cancelled, cx)?;
+        self.abort_settings_for_switchover_or_erase(preserve_node_config_import, false, cx)?;
+        self.end_sync_activity_once(cx.fx);
+        if let Some(active) = self.active.as_mut() {
+            let _ = active.link.set_auto_fetch(false, cx.clock.monotonic);
+            active.send_queue.clear_for_hydration();
+            active.sync = crate::sync::SyncState::default();
+            active.live_discovery = crate::live_discovery::LiveDiscoveryState::default();
         }
         Ok(())
     }
@@ -188,6 +206,40 @@ impl AppEngine {
         Ok(())
     }
 
+    pub(crate) fn cancel_waiting_quiet_switchover(
+        &mut self,
+        had_node_config_import: bool,
+        pump_sends: bool,
+        cx: &mut Cx,
+    ) -> AppRes<bool> {
+        let was_waiting_quiet = self.active.as_mut().is_some_and(|a| {
+            let is_waiting = matches!(
+                &a.lifecycle,
+                ConnectionLifecycle::Switchover(sw)
+                    if matches!(sw.stage, IdentitySwitchoverStage::WaitingContactQuiet { .. })
+            );
+            if is_waiting {
+                a.lifecycle = ConnectionLifecycle::Ready;
+            }
+            is_waiting
+        });
+        if !was_waiting_quiet {
+            return Ok(false);
+        }
+        if !had_node_config_import {
+            cx.fx.push(EngineEffect::Push(
+                crate::types::PushEvent::IdentityImportFailed(
+                    IdentityReceiptFailure::IdentityImportFailed,
+                ),
+            ));
+        }
+        if pump_sends {
+            self.pump_unacked_sends(cx)?;
+            self.try_start_next_channel_send(cx)?;
+        }
+        Ok(true)
+    }
+
     pub(crate) fn fire_due_identity_switchover_timers(
         &mut self,
         clock: EngineClock,
@@ -197,15 +249,21 @@ impl AppEngine {
             if active.erase_in_progress {
                 return None;
             }
+            let extended_quiet = active
+                .contact_quiet_until()
+                .filter(|&until| until > clock.monotonic);
             let ConnectionLifecycle::Switchover(sw) = &mut active.lifecycle else {
                 return None;
             };
-            let is_due = matches!(
-                sw.stage,
-                IdentitySwitchoverStage::WaitingContactQuiet { deadline, .. }
-                    if clock.monotonic >= deadline
-            );
-            if !is_due {
+            if let IdentitySwitchoverStage::WaitingContactQuiet { deadline, .. } = &mut sw.stage {
+                if clock.monotonic < *deadline {
+                    return None;
+                }
+                if let Some(until) = extended_quiet {
+                    *deadline = until;
+                    return None;
+                }
+            } else {
                 return None;
             }
             let prev = std::mem::replace(&mut sw.stage, IdentitySwitchoverStage::Importing);
@@ -219,7 +277,9 @@ impl AppEngine {
         let Some((rid, target_public_key, private_key)) = ready else {
             return Ok(());
         };
+        let preserve_node_config_import = self.is_node_config_import_running();
         if let Err(err) = self.with_sq(clock, fx, |this, cx| {
+            this.teardown_session_for_identity_import(preserve_node_config_import, cx)?;
             this.start_identity_key_import(rid, target_public_key, &private_key, cx)
         }) {
             mc1_log!(
@@ -753,8 +813,7 @@ mod tests {
             .active
             .as_mut()
             .unwrap()
-            .live_discovery
-            .arm_contact_quiet_window(MonotonicMillis(10_000));
+            .note_contact_write(MonotonicMillis(10_000));
         let fx_start = engine2
             .step(
                 EngineInput::ImportNodeConfig {

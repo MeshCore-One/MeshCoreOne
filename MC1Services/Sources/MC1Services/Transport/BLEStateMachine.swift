@@ -50,21 +50,10 @@ actor BLEStateMachine: BLEStateMachineProtocol {
   var connectionGenerationStartTime: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
 
   /// Classifies link failures as transient or escalating. Owns the failure
-  /// tallies, the discovery-extension budget, and bond-verification recency;
-  /// this actor executes its decisions.
+  /// tallies and the discovery-extension budget; this actor executes its decisions.
   var reconnectPolicy = ReconnectPolicy()
-
-  /// Device ID for which ConnectionManager reports a live app-layer session.
-  /// RSSI bond refresh requires this match so a preserved dead stack cannot
-  /// extend the bond shield. Cleared in cleanupPhaseResources on exit from
-  /// `.connected` and explicitly on preserve-path stack teardown.
-  var appSessionLiveDeviceID: UUID?
   var activeSessionBinding: SessionTransportBinding?
   private var dataStreamSequence: UInt64 = 0
-
-  private var appSessionLogContext: String {
-    "instance=\(instanceID) generation=\(connectionGeneration) stream=\(dataStreamSequence)"
-  }
 
   /// Expose current phase for testing
   var currentPhase: BLEPhase {
@@ -86,16 +75,6 @@ actor BLEStateMachine: BLEStateMachineProtocol {
     reconnectPolicy.autoReconnectConnectFailures
   }
 
-  /// Expose bond-verification stamps for testing.
-  func bondVerificationDate(for deviceID: UUID) -> Date? {
-    reconnectPolicy.bondVerificationDate(for: deviceID)
-  }
-
-  /// Expose the session-live signal for testing.
-  var currentAppSessionLiveDeviceID: UUID? {
-    appSessionLiveDeviceID
-  }
-
   // MARK: - CoreBluetooth
 
   /// The central manager instance.
@@ -112,22 +91,32 @@ actor BLEStateMachine: BLEStateMachineProtocol {
 
   // MARK: - Configuration
 
-  let operationClock: BLEOperationClock
+  struct ClockMark: Sendable {
+    private let remaining: @Sendable () -> Duration
+
+    init<C: Clock<Duration>>(clock: C, target: C.Instant) {
+      remaining = { clock.now.duration(to: target) }
+    }
+
+    func remainingDuration() -> Duration {
+      remaining()
+    }
+  }
+
+  let operationClock: any Clock<Duration>
   private let stateRestorationID = "com.pocketmesh.ble.central"
   private let connectionTimeout: TimeInterval
   let serviceDiscoveryTimeout: TimeInterval
   private let autoReconnectDiscoveryTimeout: TimeInterval
   private let writeTimeout: TimeInterval
   static let defaultWriteTimeout: TimeInterval = 8.0
-  static let defaultBondRefreshPersistInterval: TimeInterval = 15 * 60
-  let bondRefreshPersistInterval: TimeInterval
 
   /// Delay between write operations for ESP32 compatibility (0 = no pacing)
   var writePacingDelay: TimeInterval = 0
 
-  /// Next write blocked until this instant. Checked in claimWriteSlot
+  /// Next write blocked until this mark. Checked in claimWriteSlot
   /// so both queued and sequential writes are paced.
-  var earliestNextWrite: ContinuousClock.Instant = .now
+  var earliestNextWrite: ClockMark?
 
   /// Tracks consecutive queued writes for diagnostic logging
   var consecutiveQueuedWrites = 0
@@ -237,9 +226,6 @@ actor BLEStateMachine: BLEStateMachineProtocol {
   // MARK: - Callbacks
 
   var onLifecycleEvent: (@Sendable (BLELifecycleEvent, AsyncStream<Data>?) -> Void)?
-  /// Fired when an existing bond verification was refreshed while a live app
-  /// session is present. Installed by `ConnectionManager.wireTransportHandlers`.
-  var onBondRefreshed: (@Sendable (UUID) -> Void)?
   /// Installed by `ConnectionManager.init`.
   var onBluetoothStateChange: (@Sendable (CBManagerState) -> Void)?
   /// Installed by `ConnectionManager.init`.
@@ -267,8 +253,7 @@ actor BLEStateMachine: BLEStateMachineProtocol {
     writeTimeout: TimeInterval = BLEStateMachine.defaultWriteTimeout,
     writePacingDelay: TimeInterval = 0,
     centralManager: CBCentralManager? = nil,
-    operationClock: BLEOperationClock = .continuous,
-    bondRefreshPersistInterval: TimeInterval = defaultBondRefreshPersistInterval
+    operationClock: any Clock<Duration> = ContinuousClock()
   ) {
     self.operationClock = operationClock
     self.connectionTimeout = connectionTimeout
@@ -276,9 +261,8 @@ actor BLEStateMachine: BLEStateMachineProtocol {
     self.autoReconnectDiscoveryTimeout = autoReconnectDiscoveryTimeout
     self.writeTimeout = writeTimeout
     self.writePacingDelay = writePacingDelay
-    self.bondRefreshPersistInterval = bondRefreshPersistInterval
     delegateHandler = BLEDelegateHandler()
-    earliestNextWrite = operationClock.now()
+    earliestNextWrite = nil
     if let centralManager {
       self.centralManager = centralManager
       isActivated = true
@@ -466,30 +450,6 @@ actor BLEStateMachine: BLEStateMachineProtocol {
     onBluetoothPoweredOn = handler
   }
 
-  /// Records a verified encrypted session. An exhausted encryption-timeout
-  /// budget within the grace window then continues the episode rather than
-  /// tearing down. `ConnectionManager` seeds and refreshes this stamp.
-  func recordBondVerification(deviceID: UUID, at date: Date) {
-    reconnectPolicy.recordBondVerification(deviceID: deviceID, at: date)
-  }
-
-  func recordBondVerification(deviceID: UUID, at date: Date, sessionBinding: SessionTransportBinding) {
-    guard activeSessionBinding === sessionBinding else { return }
-    try? sessionBinding.performIfActive {
-      reconnectPolicy.recordBondVerification(deviceID: deviceID, at: date)
-    }
-  }
-
-  /// Clears a device's bond-verification record when its pairing is
-  /// forgotten, so a stale verification cannot shield the next episode.
-  func clearBondVerification(deviceID: UUID) {
-    reconnectPolicy.clearBondVerification(deviceID: deviceID)
-  }
-
-  func setAppSessionLive(deviceID: UUID?) {
-    appSessionLiveDeviceID = deviceID
-  }
-
   func setSessionBinding(_ binding: SessionTransportBinding) {
     try? binding.performIfActive {
       if let previous = activeSessionBinding, previous !== binding {
@@ -500,41 +460,11 @@ actor BLEStateMachine: BLEStateMachineProtocol {
     }
   }
 
-  func setAppSessionLive(deviceID: UUID?, sessionBinding: SessionTransportBinding) {
-    let binding = String(describing: ObjectIdentifier(sessionBinding))
-    let currentBinding = activeSessionBinding.map { String(describing: ObjectIdentifier($0)) } ?? "none"
-    guard activeSessionBinding === sessionBinding else {
-      logger.info("[BLE] Session live rejected binding=\(binding) currentBinding=\(currentBinding) reason=bindingMismatch \(appSessionLogContext)")
-      return
+  func markNextWrite(after delay: Duration) {
+    func make(_ clock: some Clock<Duration>) -> ClockMark {
+      ClockMark(clock: clock, target: clock.now.advanced(by: delay))
     }
-    if let deviceID {
-      do {
-        try sessionBinding.performIfActive { appSessionLiveDeviceID = deviceID }
-        logger.info("[BLE] Session live binding=\(binding) device=\(deviceID.uuidString.prefix(8)) \(appSessionLogContext)")
-      } catch {
-        logger.info("[BLE] Session live rejected binding=\(binding) currentBinding=\(currentBinding) reason=revoked \(appSessionLogContext)")
-      }
-    } else {
-      appSessionLiveDeviceID = nil
-      logger.info("[BLE] Session revoked binding=\(binding) \(appSessionLogContext)")
-    }
-  }
-
-  func hasBondVerification(deviceID: UUID) -> Bool {
-    reconnectPolicy.bondVerificationDate(for: deviceID) != nil
-  }
-
-  func isAppSessionLive(deviceID: UUID) -> Bool {
-    appSessionLiveDeviceID == deviceID
-  }
-
-  func shouldPersistBondRefresh(deviceID: UUID) -> Bool {
-    reconnectPolicy.bondVerificationDate(for: deviceID) != nil
-      && appSessionLiveDeviceID == deviceID
-  }
-
-  func setBondRefreshedHandler(_ handler: (@Sendable (UUID) -> Void)?) {
-    onBondRefreshed = handler
+    earliestNextWrite = make(operationClock)
   }
 
   // MARK: - BLE Scanning
@@ -838,8 +768,10 @@ actor BLEStateMachine: BLEStateMachineProtocol {
       }
 
       // Pacing: wait until earliestNextWrite.
-      if writePacingDelay > 0, operationClock.now() < earliestNextWrite {
-        try await operationClock.sleep(operationClock.now().duration(to: earliestNextWrite))
+      if writePacingDelay > 0,
+         let remaining = earliestNextWrite?.remainingDuration(),
+         remaining > .zero {
+        try await operationClock.sleep(for: remaining)
         try Task.checkCancellation()
         guard connectionGeneration == myGeneration else {
           throw MeshTransportError.notConnected
@@ -917,7 +849,7 @@ actor BLEStateMachine: BLEStateMachineProtocol {
         let seq = self.pendingWriteSequence
         self.writeTimeoutTask?.cancel()
         self.writeTimeoutTask = Task {
-          try? await self.operationClock.sleep(.seconds(self.writeTimeout))
+          try? await self.operationClock.sleep(for: .seconds(self.writeTimeout))
           guard !Task.isCancelled, self.pendingWriteSequence == seq else { return }
           if let pending = self.pendingWriteContinuation {
             self.logger.warning("[BLE] Write timeout: seq=\(seq), elapsed=\(self.writeTimeout)s")
@@ -925,7 +857,7 @@ actor BLEStateMachine: BLEStateMachineProtocol {
             self.consecutiveQueuedWrites = 0
             pending.resume(throwing: BLEError.operationTimeout)
             self.writeTimeoutTask = nil
-            self.earliestNextWrite = operationClock.now().advanced(by: .seconds(self.writePacingDelay))
+            self.markNextWrite(after: .seconds(self.writePacingDelay))
             self.resumeNextWriteWaiter()
           }
         }
@@ -964,7 +896,7 @@ actor BLEStateMachine: BLEStateMachineProtocol {
           return
         }
         let timeoutTask = Task { [weak self] in
-          try? await self?.operationClock.sleep(.seconds(timeout))
+          try? await self?.operationClock.sleep(for: .seconds(timeout))
           guard !Task.isCancelled else { return }
           await self?.timeoutWriteWithoutResponseReadiness(id: waitID)
         }
@@ -1203,7 +1135,7 @@ actor BLEStateMachine: BLEStateMachineProtocol {
 
     // Reset queue tracking
     consecutiveQueuedWrites = 0
-    earliestNextWrite = operationClock.now()
+    earliestNextWrite = nil
 
     // The pending continuation already called writeValue. Queued waiters have not.
     if let pending = pendingWriteContinuation {
@@ -1231,7 +1163,7 @@ actor BLEStateMachine: BLEStateMachineProtocol {
       centralManager.cancelPeripheralConnection(peripheral)
 
       // Wait briefly for disconnection to complete
-      try? await operationClock.sleep(Self.disconnectSettleDelay)
+      try? await operationClock.sleep(for: Self.disconnectSettleDelay)
     }
 
     guard generation == connectionGeneration,
@@ -1392,10 +1324,6 @@ extension BLEStateMachine {
       timeoutTask.cancel()
 
     case let .connected(_, _, _, dataContinuation):
-      // Drop session-live on `.connected` exit so pre-handshake GATT traffic cannot
-      // refresh a stale bond stamp; preserve-path teardown clears it explicitly.
-      appSessionLiveDeviceID = nil
-      // Clear delegate handler's continuation first to stop data flow
       delegateHandler.clearDataContinuation()
       dataContinuation.finish()
 
@@ -1411,7 +1339,7 @@ extension BLEStateMachine {
     writeTimeoutTask?.cancel()
     writeTimeoutTask = nil
     consecutiveQueuedWrites = 0
-    earliestNextWrite = operationClock.now()
+    earliestNextWrite = nil
     // Outstanding write callbacks either never arrive (link dropped) or
     // find no continuation; their recorded sequences must not survive to
     // mis-tag the next connection's first write callback.

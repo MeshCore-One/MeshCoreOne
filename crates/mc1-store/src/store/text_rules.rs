@@ -4,8 +4,7 @@ use crate::db::{SqliteStore, query_all, query_exists, query_opt};
 use crate::error::StorageError;
 use crate::store::{
     RecentlyBlockedMessageDto, TextRuleMatch, TextRulesConversation, TextRulesKey, TextRulesKind,
-    TextRulesOverride, TextRulesPreference, blob_uuid, check_finite,
-    devices::{is_radio_erase_pending_tx, query_device_opt},
+    TextRulesOverride, TextRulesPreference, blob_uuid, check_finite, devices::query_device_opt,
     rooms::REMOTE_NODE_ROLE_ROOM_SERVER,
 };
 use meshcore::ContactType;
@@ -133,9 +132,7 @@ impl SqliteStore {
         key: TextRulesKey,
     ) -> Result<(), StorageError> {
         self.with_write_tx(|tx| {
-            if is_radio_erase_pending_tx(tx, &key.radio_id)?
-                || query_device_opt(tx, "radio_id = ?1", &&key.radio_id[..])?.is_none()
-            {
+            if query_device_opt(tx, "radio_id = ?1", &&key.radio_id[..])?.is_none() {
                 return Err(StorageError::DeviceNotFound);
             }
             let (table, not_found) = table_for_kind(kind);
@@ -243,7 +240,7 @@ impl SqliteStore {
     }
 }
 
-fn collect_non_erasing_radios(
+fn collect_radios(
     conn: &Connection,
 ) -> Result<(Vec<UuidBytes>, HashMap<UuidBytes, String>), StorageError> {
     let mut names_by_radio = HashMap::new();
@@ -254,8 +251,8 @@ fn collect_non_erasing_radios(
         [],
         |r| Ok((blob_uuid(r, 0)?, r.get::<_, String>(1)?)),
     )? {
-        if !names_by_radio.contains_key(&rid) && !is_radio_erase_pending_tx(conn, &rid)? {
-            names_by_radio.insert(rid, name);
+        if let std::collections::hash_map::Entry::Vacant(e) = names_by_radio.entry(rid) {
+            e.insert(name);
             ordered_radios.push(rid);
         }
     }
@@ -375,7 +372,7 @@ impl SqliteStore {
         kind: Option<TextRulesKind>,
     ) -> Result<Vec<TextRulesConversation>, StorageError> {
         self.with_read_tx(|tx| {
-            let (ordered_radios, names_by_radio) = collect_non_erasing_radios(tx)?;
+            let (ordered_radios, names_by_radio) = collect_radios(tx)?;
             query_text_rules_conversations_conn(tx, &ordered_radios, &names_by_radio, kind)
         })
     }
@@ -559,9 +556,7 @@ impl SqliteStore {
     ) -> Result<bool, StorageError> {
         check_finite(entry.arrived_at, "arrived_at")?;
         self.with_write_tx(|tx| {
-            if is_radio_erase_pending_tx(tx, &entry.radio_id)?
-                || query_device_opt(tx, "radio_id = ?1", &&entry.radio_id[..])?.is_none()
-            {
+            if query_device_opt(tx, "radio_id = ?1", &&entry.radio_id[..])?.is_none() {
                 return Ok(false);
             }
             if let Some(conv_id) = entry.conversation_id {
@@ -641,9 +636,6 @@ macro_rules! recently_blocked_params {
         ]
     };
 }
-#[cfg(feature = "apple-swiftdata-migration")]
-pub(crate) use recently_blocked_params;
-
 pub(crate) fn record_recently_blocked_message_tx(
     tx: &Transaction<'_>,
     entry: &RecentlyBlockedMessageDto,

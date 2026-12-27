@@ -29,7 +29,7 @@ struct RadioWiFiEditSheet: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button(L10n.Localizable.Common.cancel) {
-            Task { await viewModel.closeEditor() }
+            viewModel.closeEditor()
           }
           .disabled(viewModel.isWriting)
         }

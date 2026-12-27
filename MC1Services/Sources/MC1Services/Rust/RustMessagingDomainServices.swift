@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 internal import MC1FFIBindings
 import Synchronization
@@ -10,63 +11,27 @@ public actor ContactService {
   private static let contactURIPublicKeyKey = "public_key"
   private static let contactURITypeKey = "type"
   private static let telemetryFlagsMask: UInt8 = 0x0E
+  public static let staleCleanupBatchLimit = 20
+  private static let secondsPerDay = 86400
 
+  private let logger = PersistentLogger(subsystem: "com.mc1", category: "ContactService")
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
-  public let contactFacade: RustContactFacade
-  public let settingsFacade: RustSettingsFacade
   private let syncCoordinator: SyncCoordinator?
-  private let serviceLifetime = ReceiveScope.Lifetime()
-  private let operationGate: RadioOperationGate
   private let eventHub = StreamBroadcastHub<ContactServiceEvent>(bufferingPolicy: .unbounded)
-  private var pushEventsTask: Task<Void, Never>?
-
-  init(
-    host: RustRuntimeHost,
-    dataStore: RustDataStore? = nil,
-    contactFacade: RustContactFacade? = nil,
-    settingsFacade: RustSettingsFacade? = nil,
-    syncCoordinator: SyncCoordinator? = nil,
-    operationGate: RadioOperationGate
-  ) {
-    let resolvedStore = dataStore ?? RustDataStore(host: host)
-    self.host = host
-    self.dataStore = resolvedStore
-    self.contactFacade = contactFacade ?? RustContactFacade(host: host, dataStore: resolvedStore)
-    self.settingsFacade = settingsFacade ?? RustSettingsFacade(host: host)
-    self.syncCoordinator = syncCoordinator
-    self.operationGate = operationGate.with(serviceLifetime: serviceLifetime)
-
-    let pushStream = host.pushEvents()
-    let hub = eventHub
-    pushEventsTask = Task {
-      for await event in pushStream {
-        if case let .contactsDeleted(_, _, clearStorageFull) = event, clearStorageFull {
-          hub.publish(.nodeDeleted)
-        }
-      }
-    }
-  }
 
   public init(
     host: RustRuntimeHost,
     dataStore: RustDataStore? = nil,
-    contactFacade: RustContactFacade? = nil,
-    settingsFacade: RustSettingsFacade? = nil,
     syncCoordinator: SyncCoordinator? = nil
   ) {
-    self.init(
-      host: host,
-      dataStore: dataStore,
-      contactFacade: contactFacade,
-      settingsFacade: settingsFacade,
-      syncCoordinator: syncCoordinator,
-      operationGate: RadioOperationGate(host: host)
-    )
+    let resolvedStore = dataStore ?? RustDataStore(host: host)
+    self.host = host
+    self.dataStore = resolvedStore
+    self.syncCoordinator = syncCoordinator
   }
 
   deinit {
-    pushEventsTask?.cancel()
     eventHub.close()
   }
 
@@ -74,10 +39,11 @@ public actor ContactService {
     eventHub.makeStream()
   }
 
+  nonisolated func publishNodeDeleted() {
+    eventHub.publish(.nodeDeleted)
+  }
+
   public func stopEventMonitoring() {
-    serviceLifetime.retire()
-    pushEventsTask?.cancel()
-    pushEventsTask = nil
     eventHub.close()
   }
 
@@ -104,18 +70,12 @@ public actor ContactService {
 
   @discardableResult
   public func syncContactsForRefresh(radioID: UUID) async throws -> ContactSyncResult {
-    try operationGate.requireActive(radioID: radioID, throwing: ContactServiceError.notConnected)
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw ContactServiceError.notConnected
+    }
     let pushStream = host.pushEvents()
     do {
-      try await settingsFacade.triggerFullSync(forceFullSync: true)
-    } catch SettingsServiceError.notConnected {
-      throw ContactServiceError.notConnected
-    } catch SettingsServiceError.sendFailed {
-      throw ContactServiceError.sendFailed
-    } catch SettingsServiceError.invalidResponse {
-      throw ContactServiceError.invalidResponse
-    } catch let SettingsServiceError.sessionError(meshError) {
-      throw ContactServiceError.sessionError(meshError)
+      try await host.dispatch(.triggerFullSync(forceFullSync: true))
     } catch {
       throw RustErrorBridge.mapContactError(error)
     }
@@ -157,7 +117,9 @@ public actor ContactService {
     contact: ContactFrame,
     radioIDAtInsert: (@MainActor () -> UUID?)? = nil
   ) async throws {
-    try operationGate.requireActive(radioID: radioID, throwing: ContactServiceError.notConnected)
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw ContactServiceError.notConnected
+    }
     if let radioIDAtInsert {
       let liveRadioID = await radioIDAtInsert()
       guard liveRadioID == radioID else {
@@ -165,7 +127,9 @@ public actor ContactService {
       }
     }
     let existing = try await dataStore.fetchContact(radioID: radioID, publicKey: contact.publicKey)
-    try operationGate.requireActive(radioID: radioID, throwing: ContactServiceError.notConnected)
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw ContactServiceError.notConnected
+    }
     let dto = ContactDTO(
       id: existing?.id ?? UUID(),
       radioID: radioID,
@@ -196,20 +160,28 @@ public actor ContactService {
       hasAvatar: existing?.hasAvatar,
       avatarUpdatedAt: existing?.avatarUpdatedAt
     )
-    try await contactFacade.addOrUpdateContact(dto)
+    let meshContact = dto.ffiMeshContact
+    do {
+      try await host.runAsyncOp { runtime, clock in
+        try await runtime.applyRadioWrite(write: .addContact(contact: meshContact), clock: clock)
+      }
+    } catch {
+      throw RustErrorBridge.mapContactError(error)
+    }
     syncCoordinator?.notifyContactsChanged()
   }
 
   public func removeContact(radioID: UUID, publicKey: Data) async throws {
-    try operationGate.requireActive(radioID: radioID, throwing: ContactServiceError.notConnected)
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw ContactServiceError.notConnected
+    }
     if try await isProtectedVContact(radioID: radioID, publicKey: publicKey) {
       return
     }
     guard let contact = try await dataStore.fetchContact(radioID: radioID, publicKey: publicKey) else {
       throw ContactServiceError.contactNotFound
     }
-    try operationGate.requireActive(radioID: radioID, throwing: ContactServiceError.notConnected)
-    try await contactFacade.removeContact(contactID: contact.id)
+    try await performContactMutation(contactID: contact.id, action: .removeContact)
     eventHub.publish(.nodeDeleted)
     syncCoordinator?.notifyContactsChanged()
     syncCoordinator?.notifyConversationsChanged()
@@ -220,9 +192,140 @@ public actor ContactService {
        try await isProtectedVContact(radioID: existing.radioID, publicKey: publicKey) {
       return
     }
-    try await contactFacade.removeLocalContact(contactID: contactID)
+    try await dataStore.deleteContact(id: contactID)
     syncCoordinator?.notifyContactsChanged()
     syncCoordinator?.notifyConversationsChanged()
+  }
+
+  public func unfavoritedNodeCount(radioID: UUID) async throws -> Int {
+    let allContacts = try await dataStore.fetchContacts(radioID: radioID)
+    return allContacts.count(where: { !$0.isFavorite })
+  }
+
+  public func removeUnfavoritedNodes(
+    radioID: UUID,
+    selfPublicKey: Data?,
+    isStillConnected: @escaping @MainActor @Sendable () -> Bool = { true }
+  ) async throws -> RemoveUnfavoritedResult {
+    try await removeContacts(
+      radioID: radioID,
+      selfPublicKey: selfPublicKey,
+      matching: { !$0.isFavorite },
+      sortOldestFirst: false,
+      maxBatchSize: nil,
+      shouldContinue: { true },
+      isStillConnected: isStillConnected
+    )
+  }
+
+  public func removeStaleNodes(
+    radioID: UUID,
+    selfPublicKey: Data?,
+    olderThanDays days: Int,
+    maxBatchSize: Int = ContactService.staleCleanupBatchLimit,
+    shouldContinue: @escaping @MainActor @Sendable () -> Bool = { true },
+    isStillConnected: @escaping @MainActor @Sendable () -> Bool = { true }
+  ) async throws -> RemoveUnfavoritedResult {
+    let cutoff = UInt32(Date().addingTimeInterval(-Double(days) * Double(Self.secondsPerDay)).timeIntervalSince1970)
+    return try await removeContacts(
+      radioID: radioID,
+      selfPublicKey: selfPublicKey,
+      matching: { $0.matchesStaleNodePrune(cutoff: cutoff) },
+      sortOldestFirst: true,
+      maxBatchSize: maxBatchSize,
+      shouldContinue: shouldContinue,
+      isStillConnected: isStillConnected
+    ) { [logger] contact in
+      let ageDays = (Int(Date().timeIntervalSince1970) - Int(contact.recencyTimestamp)) / Self.secondsPerDay
+      let keyPrefix = contact.publicKeyHex.prefix(8)
+      logger.info("Auto-removed stale node '\(contact.name)' [\(keyPrefix)] (last heard \(ageDays)d ago)")
+    }
+  }
+
+  private func removeContacts(
+    radioID: UUID,
+    selfPublicKey: Data?,
+    matching predicate: (ContactDTO) -> Bool,
+    sortOldestFirst: Bool,
+    maxBatchSize: Int?,
+    shouldContinue: @escaping @MainActor @Sendable () -> Bool,
+    isStillConnected: @escaping @MainActor @Sendable () -> Bool,
+    onRemove: ((_ contact: ContactDTO) -> Void)? = nil
+  ) async throws -> RemoveUnfavoritedResult {
+    let allContacts = try await dataStore.fetchContacts(radioID: radioID)
+    try Task.checkCancellation()
+    guard await isStillConnected() else {
+      throw ConnectionError.notConnected
+    }
+    // Never bulk-remove the ZephCore V-contact: CMD_REMOVE turns firmware v.contact off.
+    var targets = allContacts.filter { contact in
+      guard predicate(contact) else { return false }
+      if let selfPublicKey,
+         VContactIdentity.isVContact(publicKey: contact.publicKey, selfPublicKey: selfPublicKey) {
+        return false
+      }
+      return true
+    }
+
+    if sortOldestFirst {
+      targets.sort { ($0.recencyTimestamp, $0.id.uuidString) < ($1.recencyTimestamp, $1.id.uuidString) }
+    }
+
+    let batchTargets = maxBatchSize.map { Array(targets.prefix($0)) } ?? targets
+    var deferredCount = targets.count - batchTargets.count
+
+    if batchTargets.isEmpty {
+      return RemoveUnfavoritedResult(removed: 0, total: 0, deferredCount: deferredCount)
+    }
+
+    var removedCount = 0
+    var totalCount = batchTargets.count
+
+    for (index, target) in batchTargets.enumerated() {
+      if await !shouldContinue() {
+        let remaining = batchTargets.count - index
+        totalCount -= remaining
+        deferredCount += remaining
+        break
+      }
+      try Task.checkCancellation()
+      guard await isStillConnected() else {
+        break
+      }
+      guard let contact = try await dataStore.fetchContact(id: target.id), predicate(contact) else {
+        totalCount -= 1
+        continue
+      }
+      try Task.checkCancellation()
+      guard await isStillConnected() else {
+        break
+      }
+
+      do {
+        try await removeContact(radioID: radioID, publicKey: contact.publicKey)
+        removedCount += 1
+        onRemove?(contact)
+      } catch ContactServiceError.contactNotFound {
+        do {
+          try await removeLocalContact(contactID: contact.id, publicKey: contact.publicKey)
+          removedCount += 1
+          logger.info("Contact not found on device, cleaned up locally: \(contact.name)")
+        } catch is CancellationError {
+          try Task.checkCancellation()
+          break
+        } catch {
+          logger.warning("Failed to clean up local data for \(contact.name): \(RustErrorBridge.describeError(error))")
+        }
+      } catch is CancellationError {
+        try Task.checkCancellation()
+        break
+      } catch {
+        logger.warning("Failed to remove contact \(contact.name): \(RustErrorBridge.describeError(error))")
+        break
+      }
+    }
+    try Task.checkCancellation()
+    return RemoveUnfavoritedResult(removed: removedCount, total: totalCount, deferredCount: deferredCount)
   }
 
   public func clearContactMessages(contactID: UUID) async throws {
@@ -233,12 +336,13 @@ public actor ContactService {
   }
 
   public func resetPath(radioID: UUID, publicKey: Data) async throws {
-    try operationGate.requireActive(radioID: radioID, throwing: ContactServiceError.notConnected)
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw ContactServiceError.notConnected
+    }
     guard let contact = try await dataStore.fetchContact(radioID: radioID, publicKey: publicKey) else {
       throw ContactServiceError.contactNotFound
     }
-    try operationGate.requireActive(radioID: radioID, throwing: ContactServiceError.notConnected)
-    try await contactFacade.resetPath(contactID: contact.id)
+    try await performContactMutation(contactID: contact.id, action: .resetPath)
     syncCoordinator?.notifyContactsChanged()
   }
 
@@ -247,35 +351,57 @@ public actor ContactService {
     publicKey: Data,
     priority: MeshRequestPriority = .interactive
   ) async throws -> MC1Services.PathInfo {
-    try operationGate.requireActive(radioID: radioID, throwing: ContactServiceError.notConnected)
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw ContactServiceError.notConnected
+    }
     guard let contact = try await dataStore.fetchContact(radioID: radioID, publicKey: publicKey) else {
       throw ContactServiceError.contactNotFound
     }
-    try operationGate.requireActive(radioID: radioID, throwing: ContactServiceError.notConnected)
-    let result = try await contactFacade.discoverPath(
-      contactID: contact.id,
-      isBackground: priority == .background
-    )
+    let rawID = contact.id.ffiBytes
+    let isBackground = priority == .background
+    let result: MC1Services.PathInfo
+    do {
+      let ffiPath = try await host.runCancellableAsyncOp { runtime, clock, cancel in
+        try await runtime.discoverContactPath(
+          contactId: rawID,
+          isBackground: isBackground,
+          clock: clock,
+          cancel: cancel
+        )
+      }
+      result = MC1Services.PathInfo(ffi: ffiPath)
+    } catch {
+      throw RustErrorBridge.mapContactError(error)
+    }
     syncCoordinator?.notifyContactsChanged()
     return result
   }
 
   public func setPath(radioID: UUID, publicKey: Data, path: Data, pathLength: UInt8) async throws {
-    try operationGate.requireActive(radioID: radioID, throwing: ContactServiceError.notConnected)
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw ContactServiceError.notConnected
+    }
     guard let contact = try await dataStore.fetchContact(radioID: radioID, publicKey: publicKey) else {
       throw ContactServiceError.contactNotFound
     }
-    try operationGate.requireActive(radioID: radioID, throwing: ContactServiceError.notConnected)
-    try await contactFacade.setPath(contactID: contact.id, outPathLength: pathLength, outPath: path)
+    try await performContactMutation(
+      contactID: contact.id,
+      action: .setPath(outPathLength: pathLength, outPath: path)
+    )
     syncCoordinator?.notifyContactsChanged()
   }
 
   public func shareContact(publicKey: Data) async throws {
-    try operationGate.requireActiveBound(throwing: ContactServiceError.notConnected)
     do {
-      try await contactFacade.shareContact(publicKey: publicKey)
-    } catch ContactServiceError.contactTableFull {
-      throw ContactServiceError.shareContactUnavailable
+      try await host.runAsyncOp { runtime, clock in
+        try await runtime.applyRadioWrite(write: .shareContact(publicKey: publicKey), clock: clock)
+      }
+    } catch {
+      let mapped = RustErrorBridge.mapContactError(error)
+      if case ContactServiceError.contactTableFull = mapped {
+        throw ContactServiceError.shareContactUnavailable
+      }
+      throw mapped
     }
   }
 
@@ -289,8 +415,8 @@ public actor ContactService {
       throw ContactServiceError.contactNotFound
     }
     let favoriteChanged = isFavorite.map { $0 != existing.isFavorite } ?? false
-    if favoriteChanged {
-      try operationGate.requireActive(radioID: existing.radioID, throwing: ContactServiceError.notConnected)
+    if favoriteChanged, host.connectionState.radioIDOrNil != existing.radioID {
+      throw ContactServiceError.notConnected
     }
     let nicknameUpdate: ContactNicknameUpdate
     if let nickname {
@@ -302,9 +428,12 @@ public actor ContactService {
     if isBlocked == true,
        !existing.isBlocked,
        Self.hasRemoteCLIAllowed(flags: existing.flags),
-       operationGate.isActive(for: existing.radioID) {
+       host.connectionState.radioIDOrNil == existing.radioID {
       do {
-        try await contactFacade.setRemoteCLIAllowed(contactID: contactID, allowed: false)
+        try await performContactMutation(
+          contactID: contactID,
+          action: .setRemoteCliAllowed(allowed: false)
+        )
       } catch ContactServiceError.contactNotFound {}
     }
     if nicknameUpdate != .unchanged || isBlocked != nil {
@@ -321,8 +450,10 @@ public actor ContactService {
       }
     }
     if let isFavorite, isFavorite != existing.isFavorite {
-      try operationGate.requireActive(radioID: existing.radioID, throwing: ContactServiceError.notConnected)
-      try await contactFacade.setContactFavorite(contactID: contactID, isFavorite: isFavorite)
+      try await performContactMutation(
+        contactID: contactID,
+        action: .setFavorite(isFavorite: isFavorite)
+      )
     }
     syncCoordinator?.notifyContactsChanged()
     if isBlocked != nil || nicknameUpdate != .unchanged {
@@ -359,12 +490,10 @@ public actor ContactService {
 
   @discardableResult
   public func setContactFavorite(_ contactID: UUID, isFavorite: Bool) async throws -> ContactDTO {
-    try operationGate.requireActiveBound(throwing: ContactServiceError.notConnected)
-    guard let existing = try await dataStore.fetchContact(id: contactID) else {
-      throw ContactServiceError.contactNotFound
-    }
-    try operationGate.requireActive(radioID: existing.radioID, throwing: ContactServiceError.notConnected)
-    try await contactFacade.setContactFavorite(contactID: contactID, isFavorite: isFavorite)
+    try await performContactMutation(
+      contactID: contactID,
+      action: .setFavorite(isFavorite: isFavorite)
+    )
     guard let updated = try await dataStore.fetchContact(id: contactID) else {
       throw ContactServiceError.contactNotFound
     }
@@ -379,8 +508,13 @@ public actor ContactService {
     isMember: Bool
   ) async throws -> ContactDTO {
     if isMember {
-      try operationGate.requireActive(radioID: radioID, throwing: ContactServiceError.notConnected)
-      try await contactFacade.setWatchlistMembership(contactID: contactID, isMember: true)
+      guard host.connectionState.radioIDOrNil == radioID else {
+        throw ContactServiceError.notConnected
+      }
+      try await performContactMutation(
+        contactID: contactID,
+        action: .setWatchlistWrite(isMember: true)
+      )
     } else {
       do {
         try await dataStore.removeContactFromWatchlist(radioID: radioID, contactID: contactID)
@@ -400,16 +534,13 @@ public actor ContactService {
     _ contactID: UUID,
     telemetryBits: MC1Services.ContactFlags
   ) async throws -> ContactDTO {
-    try operationGate.requireActiveBound(throwing: ContactServiceError.notConnected)
-    guard let existing = try await dataStore.fetchContact(id: contactID) else {
-      throw ContactServiceError.contactNotFound
-    }
-    try operationGate.requireActive(radioID: existing.radioID, throwing: ContactServiceError.notConnected)
-    try await contactFacade.setTelemetryPermissions(
+    try await performContactMutation(
       contactID: contactID,
-      shareLocation: telemetryBits.contains(.telemetryLocation),
-      shareEnvironment: telemetryBits.contains(.telemetryEnvironment),
-      shareBase: telemetryBits.contains(.telemetryBase)
+      action: .setTelemetryPermissions(
+        shareLocation: telemetryBits.contains(.telemetryLocation),
+        shareEnvironment: telemetryBits.contains(.telemetryEnvironment),
+        shareBase: telemetryBits.contains(.telemetryBase)
+      )
     )
     guard let updated = try await dataStore.fetchContact(id: contactID) else {
       throw ContactServiceError.contactNotFound
@@ -419,42 +550,63 @@ public actor ContactService {
   }
 
   public func setRemoteCLIAllowed(_ contactID: UUID, granted: Bool) async throws {
-    try operationGate.requireActiveBound(throwing: ContactServiceError.notConnected)
-    guard let existing = try await dataStore.fetchContact(id: contactID) else {
-      throw ContactServiceError.contactNotFound
-    }
-    try operationGate.requireActive(radioID: existing.radioID, throwing: ContactServiceError.notConnected)
-    try await contactFacade.setRemoteCLIAllowed(contactID: contactID, allowed: granted)
+    try await performContactMutation(
+      contactID: contactID,
+      action: .setRemoteCliAllowed(allowed: granted)
+    )
     syncCoordinator?.notifyContactsChanged()
   }
 
   public func startWatchlistRefreshAll() async throws {
-    try operationGate.requireActiveBound(throwing: ContactServiceError.notConnected)
-    try await contactFacade.startWatchlistRefreshAll()
+    try await dispatchContactAction(.startWatchlistRefresh(scope: .all))
   }
 
   public func startWatchlistRefreshSkippingFailed() async throws {
-    try operationGate.requireActiveBound(throwing: ContactServiceError.notConnected)
-    try await contactFacade.startWatchlistRefreshSkippingFailed()
+    try await dispatchContactAction(.startWatchlistRefresh(scope: .skippingFailed))
   }
 
   public func startWatchlistRefreshFailedOnly() async throws {
-    try operationGate.requireActiveBound(throwing: ContactServiceError.notConnected)
-    try await contactFacade.startWatchlistRefreshFailedOnly()
+    try await dispatchContactAction(.startWatchlistRefresh(scope: .failedOnly))
   }
 
   public func startWatchlistRefresh(contactIDs: [UUID]) async throws {
-    try operationGate.requireActiveBound(throwing: ContactServiceError.notConnected)
-    try await contactFacade.startWatchlistRefresh(contactIDs: contactIDs)
+    guard !contactIDs.isEmpty else { return }
+    try await dispatchContactAction(.startWatchlistRefresh(scope: .contacts(contactIDs.map(\.ffiBytes))))
   }
 
   public func cancelWatchlistRefresh() async throws {
-    try operationGate.requireActiveBound(throwing: ContactServiceError.notConnected)
-    try await contactFacade.cancelWatchlistRefresh()
+    try await dispatchContactAction(.cancelWatchlistRefresh)
   }
 
   public func clearWatchlistFailure(radioID: UUID, contactID: UUID) async throws {
-    try await contactFacade.clearWatchlistFailure(radioID: radioID, contactID: contactID)
+    try await host.clearWatchlistFailure(radioID: radioID, contactID: contactID)
+  }
+
+  private func dispatchContactAction(_ action: FfiSessionAction) async throws {
+    do {
+      try await host.dispatch(action)
+    } catch {
+      throw RustErrorBridge.mapContactError(error)
+    }
+  }
+
+  private func performContactMutation(
+    contactID: UUID,
+    action: ContactMutationAction
+  ) async throws {
+    let rawID = contactID.ffiBytes
+    do {
+      try await host.runCancellableAsyncOp { runtime, clock, cancel in
+        try await runtime.mutateContact(
+          contactId: rawID,
+          action: action,
+          clock: clock,
+          cancel: cancel
+        )
+      }
+    } catch {
+      throw RustErrorBridge.mapContactError(error)
+    }
   }
 
   private func isProtectedVContact(radioID: UUID, publicKey: Data) async throws -> Bool {
@@ -466,7 +618,10 @@ public actor ContactService {
 }
 
 public actor ChannelService {
-  public static let publicChannelSecret = RustChannelFacade.publicChannelSecret
+  public static let publicChannelSecret = Data([
+    0x8B, 0x33, 0x87, 0xE9, 0xC5, 0xCD, 0xEA, 0x6A,
+    0xC9, 0xE5, 0xED, 0xBA, 0xA1, 0x15, 0xCD, 0x72
+  ])
   private static let secretByteCount = 16
   private static let channelURIScheme = "meshcore"
   private static let channelURIHost = "channel"
@@ -477,66 +632,22 @@ public actor ChannelService {
 
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
-  public let channelFacade: RustChannelFacade
-  private let serviceLifetime = ReceiveScope.Lifetime()
-  private let operationGate: RadioOperationGate
   private var slotOccupantChangedHandler: (@Sendable (UUID, Set<UInt8>) async -> Void)?
-  private let pushEventsTask = Mutex<Task<Void, Never>?>(nil)
-
-  init(
-    host: RustRuntimeHost,
-    dataStore: RustDataStore? = nil,
-    channelFacade: RustChannelFacade? = nil,
-    operationGate: RadioOperationGate
-  ) {
-    let resolvedStore = dataStore ?? RustDataStore(host: host)
-    self.host = host
-    self.dataStore = resolvedStore
-    self.channelFacade = channelFacade ?? RustChannelFacade(host: host, dataStore: resolvedStore)
-    self.operationGate = operationGate.with(serviceLifetime: serviceLifetime)
-
-    let pushStream = host.pushEvents()
-    let task = Task { [weak self] in
-      for await event in pushStream {
-        guard let self, !Task.isCancelled else { return }
-        if case let .channelSlotOccupantsChanged(rawRadioID, changedSlots) = event,
-           let radioID = UUID(ffiBytes: rawRadioID),
-           !changedSlots.isEmpty {
-          await self.forwardSlotOccupantsChanged(radioID: radioID, slots: Set(changedSlots))
-        }
-      }
-    }
-    pushEventsTask.withLock { $0 = task }
-  }
 
   public init(
     host: RustRuntimeHost,
-    dataStore: RustDataStore? = nil,
-    channelFacade: RustChannelFacade? = nil
+    dataStore: RustDataStore? = nil
   ) {
-    self.init(
-      host: host,
-      dataStore: dataStore,
-      channelFacade: channelFacade,
-      operationGate: RadioOperationGate(host: host)
-    )
-  }
-
-  deinit {
-    pushEventsTask.withLock { $0?.cancel() }
+    self.host = host
+    self.dataStore = dataStore ?? RustDataStore(host: host)
   }
 
   public func stopEventMonitoring() {
-    serviceLifetime.retire()
-    pushEventsTask.withLock {
-      $0?.cancel()
-      $0 = nil
-    }
     slotOccupantChangedHandler = nil
   }
 
   public static func hashSecret(_ passphrase: String) -> Data {
-    RustChannelFacade.deriveSecret(from: passphrase)
+    Data(SHA256.hash(data: Data(passphrase.utf8)).prefix(secretByteCount))
   }
 
   public static func validateSecret(_ secret: Data) -> Bool {
@@ -576,12 +687,11 @@ public actor ChannelService {
     name: String,
     passphrase: String
   ) async throws {
-    try operationGate.requireActive(radioID: radioID, throwing: ChannelServiceError.notConnected)
-    try await channelFacade.setChannel(
+    try await setChannelWithSecret(
       radioID: radioID,
       index: index,
       name: name,
-      passphrase: passphrase
+      secret: Self.hashSecret(passphrase)
     )
   }
 
@@ -591,45 +701,58 @@ public actor ChannelService {
     name: String,
     secret: Data
   ) async throws {
-    try operationGate.requireActive(radioID: radioID, throwing: ChannelServiceError.notConnected)
-    try await channelFacade.setChannelWithSecret(
-      radioID: radioID,
-      index: index,
-      name: name,
-      secret: secret
-    )
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw ChannelServiceError.notConnected
+    }
+    guard secret.count == Self.secretByteCount else {
+      throw ChannelServiceError.secretHashingFailed
+    }
+    do {
+      try await host.runAsyncOp { runtime, clock in
+        try await runtime.applyRadioWrite(
+          write: .setChannel(channelIndex: index, name: name, secret16: secret),
+          clock: clock
+        )
+      }
+    } catch {
+      throw RustErrorBridge.mapChannelError(error)
+    }
   }
 
   public func clearChannel(radioID: UUID, index: UInt8) async throws {
-    try operationGate.requireActive(radioID: radioID, throwing: ChannelServiceError.notConnected)
-    try await channelFacade.clearChannel(radioID: radioID, index: index)
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw ChannelServiceError.notConnected
+    }
+    do {
+      try await host.runAsyncOp { runtime, clock in
+        try await runtime.applyRadioWrite(
+          write: .clearChannel(channelIndex: index),
+          clock: clock
+        )
+      }
+    } catch {
+      throw RustErrorBridge.mapChannelError(error)
+    }
   }
 
   public func clearChannelMessages(radioID: UUID, channelIndex: UInt8) async throws {
-    try await channelFacade.clearChannelMessages(radioID: radioID, channelIndex: channelIndex)
+    try await dataStore.deleteMessagesForChannel(radioID: radioID, channelIndex: channelIndex)
+    if let channel = try await dataStore.fetchChannel(radioID: radioID, index: channelIndex) {
+      try await dataStore.clearChannelUnreadCount(channelID: channel.id)
+      _ = try await dataStore.markMentionsSeen(radioID: radioID, channelIndex: channelIndex)
+    }
   }
 
   public func setupPublicChannel(radioID: UUID) async throws {
-    try operationGate.requireActive(radioID: radioID, throwing: ChannelServiceError.notConnected)
-    try await channelFacade.setupPublicChannel(radioID: radioID)
+    try await setChannelWithSecret(
+      radioID: radioID,
+      index: 0,
+      name: "Public",
+      secret: Self.publicChannelSecret
+    )
   }
 
-  public func getChannels(radioID: UUID) async throws -> [ChannelDTO] {
-    try await channelFacade.getChannels(radioID: radioID)
-  }
-
-  public func getChannel(radioID: UUID, index: UInt8) async throws -> ChannelDTO? {
-    try await channelFacade.getChannel(radioID: radioID, index: index)
-  }
-
-  public func hasPublicChannel(radioID: UUID) async throws -> Bool {
-    guard let channel = try await channelFacade.getChannel(radioID: radioID, index: 0) else {
-      return false
-    }
-    return !channel.name.isEmpty && channel.secret == Self.publicChannelSecret
-  }
-
-  private func forwardSlotOccupantsChanged(radioID: UUID, slots: Set<UInt8>) async {
+  func handleSlotOccupantsChanged(radioID: UUID, slots: Set<UInt8>) async {
     await slotOccupantChangedHandler?(radioID, slots)
   }
 }
@@ -637,41 +760,99 @@ public actor ChannelService {
 public actor MessageService {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
-  public let messageFacade: RustMessageFacade
-  private let operationGate: RadioOperationGate
-
-  init(
-    host: RustRuntimeHost,
-    dataStore: RustDataStore? = nil,
-    messageFacade: RustMessageFacade? = nil,
-    operationGate: RadioOperationGate
-  ) {
-    let resolvedStore = dataStore ?? RustDataStore(host: host)
-    self.host = host
-    self.dataStore = resolvedStore
-    self.messageFacade = messageFacade ?? RustMessageFacade(host: host, dataStore: resolvedStore)
-    self.operationGate = operationGate
-  }
+  private let statusEventHub = StreamBroadcastHub<MessageStatusEvent>(bufferingPolicy: .unbounded)
 
   public init(
     host: RustRuntimeHost,
-    dataStore: RustDataStore? = nil,
-    messageFacade: RustMessageFacade? = nil
+    dataStore: RustDataStore? = nil
   ) {
-    self.init(
-      host: host,
-      dataStore: dataStore,
-      messageFacade: messageFacade,
-      operationGate: RadioOperationGate(host: host)
-    )
+    self.host = host
+    self.dataStore = dataStore ?? RustDataStore(host: host)
+  }
+
+  deinit {
+    statusEventHub.close()
   }
 
   public nonisolated func statusEvents() -> AsyncStream<MessageStatusEvent> {
-    messageFacade.statusEvents()
+    statusEventHub.makeStream()
+  }
+
+  nonisolated func closeEventStreams() {
+    statusEventHub.close()
+  }
+
+  nonisolated func publishStatusEvent(_ event: MessageStatusEvent) {
+    statusEventHub.publish(event)
+  }
+
+  nonisolated func publishStatusResolved(
+    rawID: Data,
+    rawStatus: Int64,
+    roundTripTime: UInt32?,
+    timestampUpdated: Bool
+  ) {
+    guard let messageID = UUID(ffiBytes: rawID) else { return }
+    let status = MessageStatus(rawValue: Int(rawStatus)) ?? .pending
+    if status == .failed {
+      statusEventHub.publish(.failed(messageID: messageID))
+    } else {
+      statusEventHub.publish(
+        .statusResolved(
+          messageID: messageID,
+          status: status,
+          roundTripTime: roundTripTime,
+          timestampUpdated: timestampUpdated
+        )
+      )
+    }
+  }
+
+  func handleRoutingChanged(rawContactID: Data) async {
+    guard let contactID = UUID(ffiBytes: rawContactID),
+          let contact = try? await dataStore.fetchContact(id: contactID) else {
+      return
+    }
+    statusEventHub.publish(.routingChanged(contactID: contactID, isFlood: contact.isFloodRouted))
   }
 
   public func prepareMCOImageForResend(_ message: MessageDTO) async throws -> MessageDTO {
-    try await messageFacade.prepareMCOImageForResend(message)
+    guard MCOImageCodec.isMCOImageText(message.text),
+          message.mcoImage != nil else {
+      return message
+    }
+    var refreshed = message
+    do {
+      if message.channelIndex != nil {
+        let device = try await dataStore.fetchDevice(radioID: message.radioID)
+        let forceGroupText = Self.shouldForceGroupTextOnResend(for: message)
+        if !forceGroupText, device?.supportsChannelData == true {
+          let senderName = (message.senderNodeName?.isEmpty == false ? message.senderNodeName : nil)
+            ?? device?.nodeName ?? ""
+          let canonical = try Self.prepareMCOImageDatagramText(message.text, senderNodeName: senderName)
+          refreshed.text = try MCOImageCodec.refreshNonce(in: canonical)
+        } else {
+          let prepared = try await Self.prepareChannelMessage(
+            message.text,
+            radioID: message.radioID,
+            forceGroupText: forceGroupText,
+            host: host
+          )
+          refreshed.text = try MCOImageCodec.refreshNonce(in: prepared.canonicalText)
+          guard refreshed.text.utf8.count <= Int(prepared.maxWireBytes) else {
+            throw MessageServiceError.messageTooLong
+          }
+        }
+      } else {
+        refreshed.text = try MCOImageCodec.refreshNonce(in: message.text)
+        guard refreshed.text.utf8.count <= ProtocolLimits.maxDirectMessageLength else {
+          throw MessageServiceError.messageTooLong
+        }
+      }
+    } catch let error as MCOImageCodecError {
+      throw Self.mapMCOImageCodecError(error)
+    }
+    return refreshed
   }
 
   @discardableResult
@@ -681,14 +862,26 @@ public actor MessageService {
     textType: TextType = .plain,
     replyToID: UUID? = nil
   ) async throws -> MessageDTO {
-    try operationGate.requireActive(radioID: contact.radioID, throwing: MessageServiceError.notConnected)
+    guard host.connectionState.radioIDOrNil == contact.radioID else {
+      throw MessageServiceError.notConnected
+    }
     let preparedText = try Self.prepareDirectMessageText(text, to: contact)
-    let messageID = try await messageFacade.enqueueDirectMessage(
-      contactID: contact.id,
-      text: preparedText,
-      textType: textType,
-      replyToID: replyToID
-    )
+    let messageID = UUID()
+    do {
+      try await host.dispatch(
+        .enqueueDirectMessage(
+          messageId: messageID.ffiBytes,
+          contactId: contact.id.ffiBytes,
+          text: preparedText,
+          textType: textType.rawValue,
+          replyToId: replyToID?.ffiBytes,
+          isResend: false,
+          isSingleAttempt: false
+        )
+      )
+    } catch {
+      throw RustErrorBridge.mapMessageError(error)
+    }
     guard let persisted = try await dataStore.fetchMessage(id: messageID) else {
       throw MessageServiceError.notConnected
     }
@@ -702,19 +895,52 @@ public actor MessageService {
     radioID: UUID,
     textType: TextType = .plain
   ) async throws -> (id: UUID, timestamp: UInt32) {
-    try operationGate.requireActive(radioID: radioID, throwing: MessageServiceError.notConnected)
-    let prepared = try await messageFacade.prepareChannelMessage(text, radioID: radioID)
-    try operationGate.requireActive(radioID: radioID, throwing: MessageServiceError.notConnected)
-    let messageID = try await messageFacade.enqueueChannelMessage(
-      channelIndex: channelIndex,
-      text: prepared.canonicalText,
-      textType: textType,
-      forceGroupText: prepared.forceGroupText
-    )
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw MessageServiceError.notConnected
+    }
+    let prepared = try await Self.prepareChannelMessage(text, radioID: radioID, host: host)
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw MessageServiceError.notConnected
+    }
+    let messageID = UUID()
+    do {
+      try await host.dispatch(
+        .enqueueChannelMessage(
+          messageId: messageID.ffiBytes,
+          channelIndex: channelIndex,
+          text: prepared.canonicalText,
+          textType: textType.rawValue,
+          isResend: false,
+          forceGroupText: prepared.forceGroupText
+        )
+      )
+    } catch {
+      throw RustErrorBridge.mapMessageError(error)
+    }
     guard let persisted = try await dataStore.fetchMessage(id: messageID) else {
       throw MessageServiceError.notConnected
     }
     return (id: messageID, timestamp: persisted.timestamp)
+  }
+
+  static func prepareChannelMessage(
+    _ text: String,
+    radioID: UUID,
+    forceGroupText: Bool = false,
+    host: RustRuntimeHost
+  ) async throws -> PreparedChannelMessage {
+    let rawRadioID = radioID.ffiBytes
+    do {
+      return try await host.runRead { runtime in
+        try runtime.prepareChannelMessage(
+          radioId: rawRadioID,
+          text: text,
+          forceGroupText: forceGroupText
+        )
+      }
+    } catch {
+      throw RustErrorBridge.mapMessageError(error)
+    }
   }
 
   static func prepareDirectMessageText(_ text: String, to contact: ContactDTO) throws -> String {
@@ -729,11 +955,100 @@ public actor MessageService {
   }
 
   static func canonicalizedPastedMeshSeq(_ text: String) -> String {
-    guard RustMediaPrefixGuards.hasLeadingMeshSeqPrefix(text) else {
+    guard hasLeadingMeshSeqPrefix(text) else {
       return text
     }
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     return MeshSeqCodec.content(from: trimmed) != nil ? trimmed : text
+  }
+
+  static func hasLeadingMeshSeqPrefix(_ text: String) -> Bool {
+    let utf8 = text.utf8
+    var index = utf8.startIndex
+    while index < utf8.endIndex,
+          utf8[index] == 0x20 || utf8[index] == 0x09 || utf8[index] == 0x0A || utf8[index] == 0x0D {
+      index = utf8.index(after: index)
+    }
+    return text[index...].hasPrefix(MeshSeqCodec.textPrefix)
+  }
+
+  static func prepareChannelTextForSend(
+    _ text: String,
+    radioID: UUID,
+    forceGroupText: Bool,
+    storedSenderName: String?,
+    dataStore: RustDataStore,
+    host: RustRuntimeHost
+  ) async throws -> (canonicalText: String, forceGroupText: Bool) {
+    if !forceGroupText,
+       let storedSenderName,
+       let device = try await dataStore.fetchDevice(radioID: radioID),
+       device.supportsChannelData {
+      let senderName = storedSenderName.isEmpty ? device.nodeName : storedSenderName
+      if MCOImageCodec.isMCOImageText(text) {
+        return try (prepareMCOImageDatagramText(text, senderNodeName: senderName), false)
+      }
+      if let canonical = try? MeshSeqCodec.canonicalText(from: text),
+         let raw = try? MeshSeqCodec.validatedRawPayload(fromText: canonical) {
+        let wireBytes = try MeshSeqTransport.encode(rawPayload: raw, senderName: senderName, sendTime: 0).count
+        guard wireBytes <= ChannelAppDataEnvelope.maximumChannelDataBytes else {
+          throw MessageServiceError.messageTooLong
+        }
+        return (canonical, false)
+      }
+    }
+    let prepared = try await prepareChannelMessage(
+      text,
+      radioID: radioID,
+      forceGroupText: forceGroupText,
+      host: host
+    )
+    return (prepared.canonicalText, prepared.forceGroupText)
+  }
+
+  static func shouldForceGroupTextOnResend(for message: MessageDTO) -> Bool {
+    message.resolvedTransport == .text
+      || (message.resolvedTransport == nil && message.senderNodeName == nil)
+  }
+
+  static func prepareMCOImageDatagramText(
+    _ text: String,
+    senderNodeName: String
+  ) throws -> String {
+    do {
+      let datagramPayload = try MCOImageCodec.channelAppPayload(fromText: text)
+      let canonical = try MCOImageCodec.text(fromAppPayload: datagramPayload)
+      try requireChannelDatagramWireBudget(
+        payloadByteCount: datagramPayload.count,
+        senderNodeName: senderNodeName
+      )
+      return canonical
+    } catch let error as MCOImageCodecError {
+      throw mapMCOImageCodecError(error)
+    }
+  }
+
+  private static func mapMCOImageCodecError(_ error: MCOImageCodecError) -> MessageServiceError {
+    switch error {
+    case .unsupported:
+      .sendFailed("Unsupported MCO image payload.")
+    case .damaged:
+      .sendFailed("Damaged MCO image payload.")
+    }
+  }
+
+  private static func requireChannelDatagramWireBudget(
+    payloadByteCount: Int,
+    senderNodeName: String
+  ) throws {
+    let wireBytes = MCOImageTransport.framedByteCount(
+      appPayloadByteCount: payloadByteCount,
+      senderNameByteCount: senderNodeName.utf8.count
+    )
+    guard !senderNodeName.isEmpty,
+          wireBytes <= MCOImageWireBudget.maximumChannelDataBytes else {
+      throw MessageServiceError.messageTooLong
+    }
   }
 }
 
@@ -741,47 +1056,18 @@ public final class ChatSendQueueService: Sendable {
   public let radioID: UUID
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
-  public let messageFacade: RustMessageFacade
-  private let serviceLifetime = ReceiveScope.Lifetime()
-  private let operationGate: RadioOperationGate
 
-  init(
+  public init(
     radioID: UUID,
     host: RustRuntimeHost,
-    dataStore: RustDataStore? = nil,
-    messageFacade: RustMessageFacade? = nil,
-    operationGate: RadioOperationGate
+    dataStore: RustDataStore? = nil
   ) {
-    let resolvedStore = dataStore ?? RustDataStore(host: host)
     self.radioID = radioID
     self.host = host
-    self.dataStore = resolvedStore
-    self.messageFacade = messageFacade ?? RustMessageFacade(host: host, dataStore: resolvedStore)
-    self.operationGate = operationGate.with(serviceLifetime: serviceLifetime)
+    self.dataStore = dataStore ?? RustDataStore(host: host)
   }
 
-  public convenience init(
-    radioID: UUID,
-    host: RustRuntimeHost,
-    dataStore: RustDataStore? = nil,
-    messageFacade: RustMessageFacade? = nil
-  ) {
-    self.init(
-      radioID: radioID,
-      host: host,
-      dataStore: dataStore,
-      messageFacade: messageFacade,
-      operationGate: RadioOperationGate(host: host, boundRadioID: radioID)
-    )
-  }
-
-  public func shutdown() async {
-    serviceLifetime.retire()
-  }
-
-  public func beginRetirement() {
-    serviceLifetime.retire()
-  }
+  public func shutdown() async {}
 
   public func enqueueDirectMessage(
     text: String,
@@ -789,20 +1075,29 @@ public final class ChatSendQueueService: Sendable {
     replyToID: UUID? = nil,
     onMessageCreated: (@MainActor (MessageDTO) -> Void)? = nil
   ) async throws -> ChatSendAdmission {
-    try operationGate.requireActive(radioID: contact.radioID, throwing: ChatSendQueueServiceError.notConnected)
+    guard host.connectionState.radioIDOrNil == contact.radioID else {
+      throw ChatSendQueueServiceError.notConnected
+    }
     let preparedText = try MessageService.prepareDirectMessageText(text, to: contact)
     let messageID = UUID()
     do {
-      try await messageFacade.enqueueDirectMessage(
-        messageID: messageID,
-        contactID: contact.id,
-        text: preparedText,
-        replyToID: replyToID
+      try await host.dispatch(
+        .enqueueDirectMessage(
+          messageId: messageID.ffiBytes,
+          contactId: contact.id.ffiBytes,
+          text: preparedText,
+          textType: TextType.plain.rawValue,
+          replyToId: replyToID?.ffiBytes,
+          isResend: false,
+          isSingleAttempt: false
+        )
       )
-    } catch MessageServiceError.notConnected {
-      throw ChatSendQueueServiceError.notConnected
     } catch {
-      throw ChatSendQueueServiceError.persistFailed(underlying: error)
+      let mapped = RustErrorBridge.mapMessageError(error)
+      if case MessageServiceError.notConnected = mapped {
+        throw ChatSendQueueServiceError.notConnected
+      }
+      throw ChatSendQueueServiceError.persistFailed(underlying: mapped)
     }
 
     guard let message = try await dataStore.fetchMessage(id: messageID) else {
@@ -820,23 +1115,38 @@ public final class ChatSendQueueService: Sendable {
     localNodeName _: String? = nil,
     onMessageCreated: (@MainActor (MessageDTO) -> Void)? = nil
   ) async throws -> ChatSendAdmission {
-    try operationGate.requireActive(radioID: channel.radioID, throwing: ChatSendQueueServiceError.notConnected)
-    let prepared = try await messageFacade.prepareChannelMessage(text, radioID: channel.radioID)
-    try operationGate.requireActive(radioID: channel.radioID, throwing: ChatSendQueueServiceError.notConnected)
+    guard host.connectionState.radioIDOrNil == channel.radioID else {
+      throw ChatSendQueueServiceError.notConnected
+    }
+    let prepared = try await MessageService.prepareChannelMessage(
+      text,
+      radioID: channel.radioID,
+      host: host
+    )
+    guard host.connectionState.radioIDOrNil == channel.radioID else {
+      throw ChatSendQueueServiceError.notConnected
+    }
     let messageID = UUID()
     do {
-      try await messageFacade.enqueueChannelMessage(
-        messageID: messageID,
-        channelIndex: channel.index,
-        text: prepared.canonicalText,
-        forceGroupText: prepared.forceGroupText
+      try await host.dispatch(
+        .enqueueChannelMessage(
+          messageId: messageID.ffiBytes,
+          channelIndex: channel.index,
+          text: prepared.canonicalText,
+          textType: TextType.plain.rawValue,
+          isResend: false,
+          forceGroupText: prepared.forceGroupText
+        )
       )
-    } catch MessageServiceError.notConnected {
-      throw ChatSendQueueServiceError.notConnected
-    } catch let error as MessageServiceError {
-      throw error
     } catch {
-      throw ChatSendQueueServiceError.persistFailed(underlying: error)
+      let mapped = RustErrorBridge.mapMessageError(error)
+      if case MessageServiceError.notConnected = mapped {
+        throw ChatSendQueueServiceError.notConnected
+      }
+      if let messageError = mapped as? MessageServiceError {
+        throw messageError
+      }
+      throw ChatSendQueueServiceError.persistFailed(underlying: mapped)
     }
 
     guard let message = try await dataStore.fetchMessage(id: messageID) else {
@@ -849,19 +1159,38 @@ public final class ChatSendQueueService: Sendable {
   }
 
   public func enqueueChannel(_ envelope: ChannelMessageEnvelope) async throws {
-    try operationGate.requireActive(radioID: radioID, throwing: ChatSendQueueServiceError.notConnected)
-    let prepared = try await messageFacade.prepareChannelMessage(
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw ChatSendQueueServiceError.notConnected
+    }
+    let existing = envelope.isResend
+      ? try await dataStore.fetchMessage(id: envelope.messageID)
+      : nil
+    let forceGroupText = existing.map(MessageService.shouldForceGroupTextOnResend) ?? false
+    let (canonicalText, resolvedForceGroupText) = try await MessageService.prepareChannelTextForSend(
       envelope.messageText,
-      radioID: radioID
+      radioID: radioID,
+      forceGroupText: forceGroupText,
+      storedSenderName: existing?.senderNodeName,
+      dataStore: dataStore,
+      host: host
     )
-    try operationGate.requireActive(radioID: radioID, throwing: ChatSendQueueServiceError.notConnected)
-    try await messageFacade.enqueueChannelMessage(
-      messageID: envelope.messageID,
-      channelIndex: envelope.channelIndex,
-      text: prepared.canonicalText,
-      isResend: envelope.isResend,
-      forceGroupText: prepared.forceGroupText
-    )
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw ChatSendQueueServiceError.notConnected
+    }
+    do {
+      try await host.dispatch(
+        .enqueueChannelMessage(
+          messageId: envelope.messageID.ffiBytes,
+          channelIndex: envelope.channelIndex,
+          text: canonicalText,
+          textType: TextType.plain.rawValue,
+          isResend: envelope.isResend,
+          forceGroupText: resolvedForceGroupText
+        )
+      )
+    } catch {
+      throw RustErrorBridge.mapMessageError(error)
+    }
   }
 
   public func enqueueReaction(
@@ -869,7 +1198,9 @@ public final class ChatSendQueueService: Sendable {
     emoji: String,
     senderName: String
   ) async throws -> MessageDTO? {
-    try operationGate.requireActive(radioID: target.radioID, throwing: ChatSendQueueServiceError.notConnected)
+    guard host.connectionState.radioIDOrNil == target.radioID else {
+      throw ChatSendQueueServiceError.notConnected
+    }
     if try await dataStore.reactionExists(
       messageID: target.id,
       senderName: senderName,
@@ -877,23 +1208,27 @@ public final class ChatSendQueueService: Sendable {
     ) {
       return nil
     }
-    try operationGate.requireActive(radioID: target.radioID, throwing: ChatSendQueueServiceError.notConnected)
-    let messageID = try await messageFacade.enqueueReaction(
-      targetMessageID: target.id,
-      emoji: emoji,
-      contactID: target.contactID,
-      channelIndex: target.channelIndex,
-      senderName: senderName
-    )
+    let messageID = UUID()
+    do {
+      try await host.dispatch(
+        .enqueueReaction(
+          messageId: messageID.ffiBytes,
+          targetMessageId: target.id.ffiBytes,
+          emoji: emoji,
+          contactId: target.contactID?.ffiBytes,
+          channelIndex: target.channelIndex,
+          senderName: senderName
+        )
+      )
+    } catch {
+      throw RustErrorBridge.mapMessageError(error)
+    }
     return try await dataStore.fetchMessage(id: messageID)
   }
 }
 
 public actor ReactionService {
-  public init(
-    dataStore _: RustDataStore? = nil,
-    messageFacade _: RustMessageFacade? = nil
-  ) {}
+  public init(dataStore _: RustDataStore? = nil) {}
 
   public init(host _: RustRuntimeHost) {}
 

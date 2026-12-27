@@ -34,9 +34,6 @@ extension ConnectionManager {
     oldLink?.resource.revoke()
     candidate?.revoke()
     previousRequest?.binding?.revoke()
-    oldLink?.services.chatSendQueueService.beginRetirement()
-    candidateServices?.chatSendQueueService.beginRetirement()
-    stopWiFiHeartbeat()
     let workers = retiringWorkers
     retiringWorkers.removeAll()
     if !retainMembership {
@@ -57,20 +54,13 @@ extension ConnectionManager {
         await self.simulatorMode.disconnect()
       }
       if let oldLink {
-        oldLink.services.settingsService.radioWiFiState.noteLinkEnded(
-          contextID: oldLink.services.settingsService.radioWiFiContextID
-        )
-        async let settingsRetired: Void = oldLink.services.settingsService.retireRadioWiFiOperations()
         await oldLink.resource.retire(closePhysical: closePhysical)
-        await settingsRetired
         await oldLink.services.tearDown()
       }
       if let candidateServices, candidateServices !== oldLink?.services {
-        async let settingsRetired: Void = candidateServices.settingsService.retireRadioWiFiOperations()
         if let candidate, candidate !== oldLink?.resource {
           await candidate.retire(closePhysical: closePhysical)
         }
-        await settingsRetired
         await candidateServices.tearDown()
       } else if let candidate, candidate !== oldLink?.resource {
         await candidate.retire(closePhysical: closePhysical)
@@ -81,9 +71,6 @@ extension ConnectionManager {
         await worker.value
       }
       if closeUnboundBLE { await self.transport.disconnect() }
-      if let binding = oldLink?.resource.binding ?? candidate?.binding {
-        await self.stateMachine.setAppSessionLive(deviceID: nil, sessionBinding: binding)
-      }
       if let oldContext { self.logLifecycle("retired", context: oldContext, reason: retirementReason) }
       if let candidateContext, candidate !== oldLink?.resource {
         self.logLifecycle("candidateRetired", context: candidateContext, reason: retirementReason)
@@ -119,13 +106,10 @@ extension ConnectionManager {
     let retirementReason = closePhysical ? "closePhysical" : "preservePhysical"
     logLifecycle("candidateDispose", context: context, reason: retirementReason)
     attempt.binding.revoke()
-    prepared?.chatSendQueueService.beginRetirement()
     #if DEBUG
       await testCandidateRetirementHandler?(attempt.binding)
     #endif
-    async let settingsRetired: Void? = prepared?.settingsService.retireRadioWiFiOperations()
     await resource?.retire(closePhysical: closePhysical)
-    await settingsRetired
     await prepared?.tearDown()
     logLifecycle("candidateRetired", context: context, reason: retirementReason)
   }

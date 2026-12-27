@@ -195,7 +195,7 @@ struct ConnectionManagerBLERecoveryTests {
 
       try await waitUntil("autoReconnecting should enter recovery and arm presentation timer") {
         manager.connectionState == .connecting
-          && manager.reconnectionCoordinator.currentCycle != nil
+          && manager.activeBLERecovery != nil
           && harness.reconnectionClock.sleeperCount == 1
       }
       #expect(autoReconnectReceipts.count == 1)
@@ -210,7 +210,7 @@ struct ConnectionManagerBLERecoveryTests {
       await harness.bleTransport.simulateReconnected(deviceID: harness.peripheralID)
 
       try await waitUntil("reconnected signal should rebuild session to ready") {
-        manager.connectionState == .ready && manager.reconnectionCoordinator.currentCycle == nil
+        manager.connectionState == .ready && manager.activeBLERecovery == nil
       }
       let rebuiltGen = try #require(manager.currentConnection?.generation)
       #expect(rebuiltGen != firstGen)
@@ -239,20 +239,20 @@ struct ConnectionManagerBLERecoveryTests {
         manager.connectionState == .disconnected && lostReceipts.count == 1
       }
       #expect(manager.connectionActivity?.phase == .waitingToReconnect)
-      #expect(manager.reconnectionCoordinator.currentCycle != nil)
+      #expect(manager.activeBLERecovery != nil)
       #expect(await harness.bleTransport.disconnectInvocations == 0)
 
       let request = try #require(manager.desiredRequest)
       for failureIndex in 1...ConnectionManager.maxRebuildFailuresPreservingLink {
-        let cycle = manager.reconnectionCoordinator.begin(deviceID: harness.peripheralID, requestID: request.id)
-        await manager.finishBLERecoveryFailure(cycle)
+        let recovery = manager.beginBLERecovery(deviceID: harness.peripheralID, requestID: request.id)
+        await manager.finishBLERecoveryFailure(recovery)
         #expect(manager.consecutiveRebuildFailures == failureIndex)
         #expect(await harness.bleTransport.disconnectInvocations == 0)
       }
 
       await harness.bleTransport.primePhysicalLink(deviceID: harness.peripheralID, generation: 9, recovering: true)
-      let exhaustingCycle = manager.reconnectionCoordinator.begin(deviceID: harness.peripheralID, requestID: request.id)
-      await manager.finishBLERecoveryFailure(exhaustingCycle)
+      let exhaustingRecovery = manager.beginBLERecovery(deviceID: harness.peripheralID, requestID: request.id)
+      await manager.finishBLERecoveryFailure(exhaustingRecovery)
       #expect((manager.lastDisconnectDiagnostic ?? "").localizedStandardContains("source=ble.preserveBudgetExhausted"))
       #expect(await harness.bleTransport.disconnectInvocations == 1)
 
@@ -313,7 +313,7 @@ struct ConnectionManagerBLERecoveryTests {
         return
       }
       #expect(manager.connectionState == .connecting)
-      #expect(manager.reconnectionCoordinator.currentCycle?.deviceID == harness.peripheralID)
+      #expect(manager.activeBLERecovery?.deviceID == harness.peripheralID)
       #expect(await harness.bleTransport.connectInvocations.isEmpty)
       #expect(await harness.bleTransport.disconnectInvocations == 0)
     }

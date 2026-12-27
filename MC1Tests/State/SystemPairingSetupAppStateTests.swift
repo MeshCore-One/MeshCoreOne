@@ -115,7 +115,7 @@ struct SystemPairingSetupAppStateTests {
     #expect(harness.appState.connectionManager.shouldDeferOpportunisticReconnect)
 
     harness.mockASK.setPickerResult(.failure(AccessorySetupKitError.pickerDismissed))
-    harness.appState.handleBecameActive()
+    await harness.appState.handleReturnToForeground()
     try await waitUntil(timeout: .seconds(2), "foreground retry should present the picker") {
       harness.mockASK.showPickerCallCount == 2
         && !harness.appState.connectionUI.isBusy
@@ -136,7 +136,7 @@ struct SystemPairingSetupAppStateTests {
     await harness.appState.freshPairingTask?.value
     #expect(harness.appState.shouldCompleteFreshPairingOnForeground)
 
-    harness.appState.handleBecameActive()
+    await harness.appState.handleReturnToForeground()
     await harness.appState.freshPairingTask?.value
 
     #expect(harness.mockASK.showPickerCallCount == 2)
@@ -145,7 +145,7 @@ struct SystemPairingSetupAppStateTests {
     #expect(!harness.appState.shouldCompleteFreshPairingOnForeground)
     #expect(!harness.appState.connectionUI.isBusy)
     #expect(!harness.appState.connectionManager.shouldDeferOpportunisticReconnect)
-    harness.appState.handleBecameActive()
+    await harness.appState.handleReturnToForeground()
     #expect(harness.mockASK.showPickerCallCount == 2)
     harness.appState.shutdown()
   }
@@ -167,12 +167,12 @@ struct SystemPairingSetupAppStateTests {
       }
     }
     harness.mockASK.setPickerResult(.failure(AccessorySetupKitError.pickerDismissed))
-    harness.appState.handleBecameActive()
-    harness.appState.handleBecameActive()
+    await harness.appState.handleReturnToForeground()
+    await harness.appState.handleReturnToForeground()
     try await waitUntil(timeout: .seconds(2), "the retry should enter the picker") {
       harness.mockASK.showPickerCallCount == 2
     }
-    harness.appState.handleBecameActive()
+    await harness.appState.handleReturnToForeground()
 
     #expect(harness.appState.connectionUI.isBusy)
     #expect(!harness.appState.shouldCompleteFreshPairingOnForeground)
@@ -194,7 +194,6 @@ struct SystemPairingSetupAppStateTests {
     harness.mockASK.setPickerResult(.success(idB))
     harness.mockASK.isSessionActive = false
     await harness.transport?.setConnectError(BLEError.authenticationFailed)
-    harness.appState.connectionManager.otherAppWaitStrategyOverride = { _ in false }
     harness.appState.connectionManager.setTestState(
       connectionState: .disconnected,
       currentTransportType: .bluetooth,
@@ -348,7 +347,7 @@ struct SystemPairingSetupAppStateTests {
   }
 
   @Test
-  func `became-active picker retry is skipped while setup is pending`() throws {
+  func `became-active picker retry is skipped while setup is pending`() async throws {
     let harness = try makeHarness()
     defer { harness.cleanup() }
     let id = UUID()
@@ -360,7 +359,7 @@ struct SystemPairingSetupAppStateTests {
     )
     harness.appState.connectionManager.isPairingFlowActive = true
 
-    harness.appState.handleBecameActive()
+    await harness.appState.handleReturnToForeground()
 
     #expect(harness.appState.connectionUI.pendingSystemPairingSetup?.accessories.map(\.id) == [id])
     #expect(harness.appState.connectionUI.isBusy == false)
@@ -368,17 +367,65 @@ struct SystemPairingSetupAppStateTests {
   }
 
   @Test
-  func `became-active without a pairing operation does not open a picker`() throws {
+  func `became-active without a pairing operation does not open a picker`() async throws {
     let harness = try makeHarness()
     defer { harness.cleanup() }
     let id = UUID()
     harness.mockASK.setPairedAccessories([ASAccessory(bluetoothIdentifier: id, displayName: "B")])
 
-    harness.appState.handleBecameActive()
+    await harness.appState.handleReturnToForeground()
 
     #expect(harness.appState.connectionUI.pendingSystemPairingSetup == nil)
     #expect(!harness.appState.connectionUI.isBusy)
     #expect(harness.mockASK.showPickerCallCount == 0)
+  }
+
+  @Test
+  func `foreground restoration runs before resuming a pending picker retry`() async throws {
+    let harness = try makeHarness()
+    defer { harness.cleanup() }
+    var events: [String] = []
+    harness.appState.setBLELifecycleOverridesForTesting(becomeActive: {
+      events.append("becomeActive")
+    })
+    harness.mockASK.setPickerResult(.failure(AccessorySetupKitError.pickerRestricted))
+    harness.appState.startDeviceScan()
+    await harness.appState.freshPairingTask?.value
+    #expect(harness.appState.shouldCompleteFreshPairingOnForeground)
+
+    harness.mockASK.beforePickerResultAsync = {
+      events.append("picker")
+    }
+    harness.mockASK.setPickerResult(.failure(AccessorySetupKitError.pickerDismissed))
+    await harness.appState.handleReturnToForeground()
+    await harness.appState.freshPairingTask?.value
+
+    #expect(events == ["becomeActive", "picker"])
+    #expect(!harness.appState.shouldCompleteFreshPairingOnForeground)
+    #expect(!harness.appState.connectionManager.isPairingFlowActive)
+  }
+
+  @Test
+  func `foreground restoration clears a superseded pairing claim before become-active`() async throws {
+    let harness = try makeHarness()
+    defer { harness.cleanup() }
+    var pairingFlowDuringBecomeActive: Bool?
+    harness.appState.setBLELifecycleOverridesForTesting(becomeActive: {
+      pairingFlowDuringBecomeActive = harness.appState.connectionManager.isPairingFlowActive
+    })
+    harness.mockASK.setPickerResult(.failure(AccessorySetupKitError.pickerRestricted))
+    harness.appState.startDeviceScan()
+    await harness.appState.freshPairingTask?.value
+    #expect(harness.appState.shouldCompleteFreshPairingOnForeground)
+
+    let next = harness.appState.connectionUI.beginConnectionAction()
+    defer { harness.appState.connectionUI.finishConnectionAction(next) }
+    await harness.appState.handleReturnToForeground()
+
+    #expect(pairingFlowDuringBecomeActive == false)
+    #expect(!harness.appState.shouldCompleteFreshPairingOnForeground)
+    #expect(!harness.appState.connectionManager.isPairingFlowActive)
+    #expect(harness.mockASK.showPickerCallCount == 1)
   }
 
   @Test
@@ -451,6 +498,78 @@ struct SystemPairingSetupAppStateTests {
       !harness.appState.connectionUI.isBusy
     }
     #expect(!harness.appState.connectionManager.shouldDeferOpportunisticReconnect)
+  }
+
+  @Test(arguments: [false, true])
+  func `foreground return preserves an in-flight pairing request`(fails: Bool) async throws {
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let suite = "test.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defaults.set(false, forKey: AppStorageKey.hasCompletedOnboarding.rawValue)
+    let mockASK = MockAccessorySetupKitService()
+    let deviceID = UUID()
+    mockASK.isSessionActive = false
+    mockASK.setPickerResult(.success(deviceID))
+    let ble = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize))
+    if fails { await ble.setConnectError(BLEError.authenticationFailed) }
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: ble,
+      pairing: AccessorySetupPairingService(accessorySetupKit: mockASK, requiresActiveSession: false)
+    )
+    let appState = AppState(
+      modelContainer: container,
+      isPlaceholder: true,
+      defaults: defaults,
+      injectedConnectionManager: manager
+    )
+    var bodyError: (any Error)?
+    do {
+      await ble.holdConnect()
+      appState.startDeviceScan()
+      try await waitUntil(timeout: .seconds(2), "pairing should reach the held connect") {
+        let held = await ble.connectIsHeld
+        return manager.admittedPairingRequestID != nil && held
+      }
+      let operation = try #require(appState.freshPairingOperation)
+      let admittedID = try #require(manager.admittedPairingRequestID)
+      #expect(manager.connectionRequestID == admittedID)
+      #expect(operation.requestID != admittedID)
+
+      await appState.handleReturnToForeground()
+
+      #expect(appState.freshPairingOperation?.actionID == operation.actionID)
+      #expect(manager.isPairingFlowActive)
+      #expect(appState.connectionUI.isBusy)
+
+      await ble.releaseConnect()
+      await appState.freshPairingTask?.value
+
+      if fails {
+        #expect(appState.connectionUI.showingConnectionFailedAlert)
+        #expect(appState.connectionUI.pairingFailureKind == .pinRejected)
+        #expect(appState.connectionUI.failedPairingDeviceID == deviceID)
+        #expect(!appState.onboarding.onboardingPath.contains(.region))
+      } else {
+        #expect(appState.onboarding.onboardingPath.contains(.region))
+        #expect(!appState.connectionUI.showingConnectionFailedAlert)
+      }
+      #expect(appState.freshPairingOperation == nil)
+      #expect(!manager.isPairingFlowActive)
+      #expect(!appState.connectionUI.isBusy)
+    } catch {
+      bodyError = error
+    }
+    await ble.releaseAllGates()
+    await appState.freshPairingTask?.value
+    _ = await appState.disconnect(reason: .userInitiated)
+    appState.tearDownAppStateSessionState()
+    appState.shutdown()
+    await manager.retirementTask?.value
+    UserDefaults().removePersistentDomain(forName: suite)
+    if let bodyError { throw bodyError }
   }
 
   private func makeDevice(id: UUID) -> DeviceDTO {

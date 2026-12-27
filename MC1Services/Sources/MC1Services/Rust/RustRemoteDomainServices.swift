@@ -2,71 +2,51 @@ import Foundation
 internal import MC1FFIBindings
 import Synchronization
 
+private final class FloodRetryBridgeObserver: FfiFloodRetryObserver {
+  private let callback: @Sendable () -> Void
+
+  init(callback: @escaping @Sendable () -> Void) {
+    self.callback = callback
+  }
+
+  func onRetryingViaFlood() {
+    callback()
+  }
+}
+
+private func makeRemoteTarget(
+  publicKey: Data,
+  priority: MeshRequestPriority
+) -> FfiRemoteTarget {
+  FfiRemoteTarget(
+    publicKey: publicKey,
+    isBackground: priority == .background,
+    allowFloodFallback: true
+  )
+}
+
 public actor RemoteNodeService {
   private static let prefixByteCount = 6
+  private static let sensorListCommand = "sensor list"
+  private static let sensorGetPrefix = "sensor get "
+  private static let sensorValuePrefix = "> "
+  private static let missingSensorValueResponse = "null"
 
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
-  public let remoteNodeFacade: RustRemoteNodeFacade
-  public let messageFacade: RustMessageFacade
   private let auditLogger = CommandAuditLogger()
-  private let serviceLifetime = ReceiveScope.Lifetime()
-  private let operationGate: RadioOperationGate
   private let eventHub = StreamBroadcastHub<RemoteNodeEvent>(bufferingPolicy: .unbounded)
-  private var pushEventsTask: Task<Void, Never>?
   private var activeKeepAliveSessionID: UUID?
-
-  init(
-    host: RustRuntimeHost,
-    dataStore: RustDataStore? = nil,
-    remoteNodeFacade: RustRemoteNodeFacade? = nil,
-    messageFacade: RustMessageFacade? = nil,
-    operationGate: RadioOperationGate
-  ) {
-    let resolvedStore = dataStore ?? RustDataStore(host: host)
-    self.host = host
-    self.dataStore = resolvedStore
-    self.remoteNodeFacade = remoteNodeFacade ?? RustRemoteNodeFacade(host: host, dataStore: resolvedStore)
-    self.messageFacade = messageFacade ?? RustMessageFacade(host: host, dataStore: resolvedStore)
-    self.operationGate = operationGate.with(serviceLifetime: serviceLifetime)
-
-    let pushStream = host.pushEvents()
-    let hub = eventHub
-    pushEventsTask = Task {
-      for await event in pushStream {
-        switch event {
-        case let .remoteSessionUpdated(rawSessionID, isConnected, _):
-          if let sessionID = UUID(ffiBytes: rawSessionID) {
-            hub.publish(.sessionStateChanged(sessionID: sessionID, isConnected: isConnected))
-          }
-        case let .remoteSessionRemoved(rawSessionID):
-          if let sessionID = UUID(ffiBytes: rawSessionID) {
-            hub.publish(.sessionStateChanged(sessionID: sessionID, isConnected: false))
-          }
-        default:
-          continue
-        }
-      }
-    }
-  }
 
   public init(
     host: RustRuntimeHost,
-    dataStore: RustDataStore? = nil,
-    remoteNodeFacade: RustRemoteNodeFacade? = nil,
-    messageFacade: RustMessageFacade? = nil
+    dataStore: RustDataStore? = nil
   ) {
-    self.init(
-      host: host,
-      dataStore: dataStore,
-      remoteNodeFacade: remoteNodeFacade,
-      messageFacade: messageFacade,
-      operationGate: RadioOperationGate(host: host)
-    )
+    self.host = host
+    self.dataStore = dataStore ?? RustDataStore(host: host)
   }
 
   deinit {
-    pushEventsTask?.cancel()
     eventHub.close()
   }
 
@@ -74,10 +54,12 @@ public actor RemoteNodeService {
     eventHub.makeStream()
   }
 
+  nonisolated func publishSessionState(rawSessionID: Data, isConnected: Bool) {
+    guard let sessionID = UUID(ffiBytes: rawSessionID) else { return }
+    eventHub.publish(.sessionStateChanged(sessionID: sessionID, isConnected: isConnected))
+  }
+
   public func stopEventMonitoring() async {
-    serviceLifetime.retire()
-    pushEventsTask?.cancel()
-    pushEventsTask = nil
     eventHub.close()
   }
 
@@ -86,7 +68,8 @@ public actor RemoteNodeService {
   }
 
   public func hasPassword(forNodeKey publicKey: Data) async -> Bool {
-    (try? remoteNodeFacade.hasStoredPassword(publicKey: publicKey)) ?? false
+    guard !publicKey.isEmpty else { return false }
+    return (try? host.secretStore.hasPassword(forNodeKey: publicKey)) ?? false
   }
 
   public func retrievePassword(forContact contact: ContactDTO) async -> String? {
@@ -139,10 +122,9 @@ public actor RemoteNodeService {
     useFloodOverride: Bool = false,
     onRetryingViaFlood: (@Sendable () -> Void)? = nil
   ) async throws -> (sessionID: UUID, loginResult: LoginResult) {
-    guard contact.radioID == radioID else {
+    guard contact.radioID == radioID, host.connectionState.radioIDOrNil == radioID else {
       throw RemoteNodeError.notConnected
     }
-    try operationGate.requireActive(radioID: radioID, throwing: RemoteNodeError.notConnected)
     guard contact.publicKey.count == ProtocolLimits.publicKeySize else {
       throw RemoteNodeError.loginFailed(
         "Invalid public key length: expected \(ProtocolLimits.publicKeySize) bytes, got \(contact.publicKey.count)"
@@ -151,7 +133,7 @@ public actor RemoteNodeService {
     guard let role = RemoteNodeRole(contactType: contact.type) else {
       throw RemoteNodeError.invalidResponse
     }
-    let outcome = try await remoteNodeFacade.loginNode(
+    let outcome = try await performNodeLogin(
       publicKey: contact.publicKey,
       role: role,
       name: contact.displayName,
@@ -182,16 +164,22 @@ public actor RemoteNodeService {
     pathLength: UInt8 = 0,
     onRetryingViaFlood: (@Sendable () -> Void)? = nil
   ) async throws -> RemoteNodeSessionDTO {
-    guard contact.radioID == radioID else {
+    guard contact.radioID == radioID, host.connectionState.radioIDOrNil == radioID else {
       throw RemoteNodeError.notConnected
     }
-    try operationGate.requireActive(radioID: radioID, throwing: RemoteNodeError.notConnected)
-    let outcome = try await remoteNodeFacade.connectSensor(
-      contactID: contact.id,
-      password: password,
-      rememberPassword: rememberPassword,
-      requireAdmin: requireAdmin,
-      useFloodOverride: pathLength == ProtocolLimits.floodPathSentinel,
+    let source = Self.makePasswordSource(password: password, requireStoredWhenNil: true)
+    let persistence: LoginPasswordPersistence = password != nil
+      ? .storeOrDelete(remember: rememberPassword)
+      : .preserveStored
+    let outcome = try await Self.performLogin(
+      host: host,
+      target: .sensor(
+        contactId: contact.id.ffiBytes,
+        password: source,
+        passwordPersistence: persistence,
+        requireAdmin: requireAdmin,
+        useFloodOverride: pathLength == ProtocolLimits.floodPathSentinel
+      ),
       onRetryingViaFlood: onRetryingViaFlood
     )
     guard let session = try await dataStore.fetchRemoteNodeSession(id: outcome.sessionID) else {
@@ -201,10 +189,45 @@ public actor RemoteNodeService {
   }
 
   public func fetchSensorSettings(sessionID: UUID) async throws -> [SensorSetting] {
-    try operationGate.requireActiveBound(throwing: RemoteNodeError.notConnected)
     let session = try await requireSensorAdmin(sessionID: sessionID)
-    try operationGate.requireActive(radioID: session.radioID, throwing: RemoteNodeError.notConnected)
-    return try await remoteNodeFacade.fetchSensorSettings(sessionID: sessionID)
+    var settings: [SensorSetting] = []
+    var keys: Set<String> = []
+    var expectedTotal: UInt32?
+    var offset: UInt32 = 0
+    var visitedOffsets: Set<UInt32> = []
+
+    while visitedOffsets.insert(offset).inserted {
+      try Task.checkCancellation()
+      let command = offset == 0 ? Self.sensorListCommand : "\(Self.sensorListCommand) \(offset)"
+      let rawResponse = try await performRemoteCLI(
+        radioID: session.radioID,
+        target: .session(sessionId: sessionID.ffiBytes, acceptsAnyResponse: true),
+        command: command,
+        timeout: nil
+      )
+      let page: SensorSettingsPage
+      do {
+        page = try parseSensorSettingsPage(response: rawResponse, offset: offset)
+      } catch {
+        throw RustErrorBridge.mapRemoteNodeError(error)
+      }
+      guard expectedTotal == nil || expectedTotal == page.total else {
+        throw RemoteNodeError.invalidResponse
+      }
+      expectedTotal = page.total
+      for ffiSetting in page.settings {
+        let setting = SensorSetting(ffi: ffiSetting)
+        guard keys.insert(setting.key).inserted else {
+          throw RemoteNodeError.invalidResponse
+        }
+        settings.append(setting)
+      }
+      guard let nextOffset = page.next, nextOffset > offset else {
+        break
+      }
+      offset = nextOffset
+    }
+    return settings
   }
 
   public func setSensorSetting(
@@ -212,28 +235,63 @@ public actor RemoteNodeService {
     setting: SensorSetting,
     value: String
   ) async throws -> SensorSetting {
-    _ = try setting.command(setting: value)
-    try operationGate.requireActiveBound(throwing: RemoteNodeError.notConnected)
+    let command = try setting.command(setting: value)
     let session = try await requireSensorAdmin(sessionID: sessionID)
-    try operationGate.requireActive(radioID: session.radioID, throwing: RemoteNodeError.notConnected)
-    return try await remoteNodeFacade.setSensorSetting(
-      sessionID: sessionID,
-      setting: setting,
-      value: value
-    )
+    let target = FfiCliTarget.session(sessionId: sessionID.ffiBytes, acceptsAnyResponse: true)
+    let response: String
+    do {
+      response = try await performRemoteCLI(
+        radioID: session.radioID,
+        target: target,
+        command: command,
+        timeout: nil
+      )
+    } catch RemoteNodeError.timeout, RemoteNodeError.sessionError {
+      throw RemoteNodeError.sensorOutcomeUnknown
+    }
+    do {
+      try validateSensorSettingReply(response: response)
+    } catch {
+      let mapped = RustErrorBridge.mapRemoteNodeError(error)
+      if case RemoteNodeError.sensorSettingRejected = mapped {
+        throw RemoteNodeError.sensorSettingRejected
+      }
+      throw RemoteNodeError.sensorOutcomeUnknown
+    }
+    do {
+      let verified = try await performRemoteCLI(
+        radioID: session.radioID,
+        target: target,
+        command: Self.sensorGetPrefix + setting.key,
+        timeout: nil
+      )
+      guard try Self.parseSensorGetValue(verified) == value else {
+        throw RemoteNodeError.sensorOutcomeUnknown
+      }
+      return SensorSetting(key: setting.key, value: value)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch RemoteNodeError.cancelled {
+      throw RemoteNodeError.cancelled
+    } catch {
+      throw RemoteNodeError.sensorOutcomeUnknown
+    }
   }
 
   public func rebootSensor(sessionID: UUID) async throws {
-    try operationGate.requireActiveBound(throwing: RemoteNodeError.notConnected)
     let session = try await requireSensorAdmin(sessionID: sessionID)
-    try operationGate.requireActive(radioID: session.radioID, throwing: RemoteNodeError.notConnected)
-    try await remoteNodeFacade.rebootSensor(sessionID: sessionID)
+    _ = try await performRemoteCLI(
+      radioID: session.radioID,
+      target: .session(sessionId: sessionID.ffiBytes, acceptsAnyResponse: true),
+      command: "reboot",
+      timeout: nil
+    )
   }
 
   public func requireSensorAdmin(sessionID: UUID) async throws -> RemoteNodeSessionDTO {
     try Task.checkCancellation()
-    guard let session = try await dataStore.fetchRemoteNodeSession(id: sessionID),
-          session.role == .sensor else {
+    let session = try await requireActiveSession(sessionID)
+    guard session.role == .sensor else {
       throw RemoteNodeError.sessionNotFound
     }
     try Task.checkCancellation()
@@ -249,15 +307,14 @@ public actor RemoteNodeService {
   public func sendCLICommand(
     sessionID: UUID,
     command: String,
-    timeout: Duration = RemoteOperationTimeoutPolicy.defaultCLITimeout
+    timeout: Duration = RemoteOperationTimeoutPolicy.defaultCLITimeout,
+    expectedRadioID: UUID? = nil
   ) async throws -> String {
-    try operationGate.requireActiveBound(throwing: RemoteNodeError.notConnected)
-    let session = try await requireSession(sessionID)
-    try operationGate.requireActive(radioID: session.radioID, throwing: RemoteNodeError.notConnected)
-    return try await remoteNodeFacade.sendRawCLICommand(
-      sessionID: sessionID,
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    return try await performRemoteCLI(
+      radioID: session.radioID,
+      target: .session(sessionId: sessionID.ffiBytes, acceptsAnyResponse: false),
       command: command,
-      acceptsAnyResponse: false,
       timeout: timeout
     )
   }
@@ -265,15 +322,14 @@ public actor RemoteNodeService {
   public func sendRawCLICommand(
     sessionID: UUID,
     command: String,
-    timeout: Duration = RemoteOperationTimeoutPolicy.defaultCLITimeout
+    timeout: Duration = RemoteOperationTimeoutPolicy.defaultCLITimeout,
+    expectedRadioID: UUID? = nil
   ) async throws -> String {
-    try operationGate.requireActiveBound(throwing: RemoteNodeError.notConnected)
-    let session = try await requireSession(sessionID)
-    try operationGate.requireActive(radioID: session.radioID, throwing: RemoteNodeError.notConnected)
-    return try await remoteNodeFacade.sendRawCLICommand(
-      sessionID: sessionID,
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    return try await performRemoteCLI(
+      radioID: session.radioID,
+      target: .session(sessionId: sessionID.ffiBytes, acceptsAnyResponse: true),
       command: command,
-      acceptsAnyResponse: true,
       timeout: timeout
     )
   }
@@ -284,17 +340,16 @@ public actor RemoteNodeService {
     command: String,
     timeout: Duration = RemoteOperationTimeoutPolicy.defaultCLITimeout
   ) async throws -> String {
-    try operationGate.requireActiveBound(throwing: RemoteNodeError.notConnected)
     guard let contact = try await dataStore.fetchContact(id: contactID) else {
       throw RemoteNodeError.contactNotFound
     }
-    try operationGate.requireActive(radioID: contact.radioID, throwing: RemoteNodeError.notConnected)
+    try requireActiveRadio(contact.radioID)
     if let publicKey {
       await auditLogger.logCLICommand(publicKey: publicKey, command: command, target: .contact)
     }
-    try operationGate.requireActive(radioID: contact.radioID, throwing: RemoteNodeError.notConnected)
-    return try await remoteNodeFacade.sendContactCLICommand(
-      contactID: contactID,
+    return try await performRemoteCLI(
+      radioID: contact.radioID,
+      target: .contact(contactId: contactID.ffiBytes),
       command: command,
       timeout: timeout
     )
@@ -302,23 +357,25 @@ public actor RemoteNodeService {
 
   public func requestStatus(
     sessionID: UUID,
-    priority: MeshRequestPriority = .interactive
+    priority: MeshRequestPriority = .interactive,
+    expectedRadioID: UUID? = nil
   ) async throws -> MC1Services.StatusResponse {
-    try operationGate.requireActiveBound(throwing: RemoteNodeError.notConnected)
-    let session = try await requireSession(sessionID)
-    try operationGate.requireActive(radioID: session.radioID, throwing: RemoteNodeError.notConnected)
-    guard session.role != .sensor else {
-      throw RemoteNodeError.invalidResponse
-    }
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    guard session.role != .sensor else { throw RemoteNodeError.invalidResponse }
     let contactType: ContactType = session.role == .roomServer ? .room : .repeater
     let target = CommandAuditLogger.target(for: session.role)
     await auditLogger.logStatusRequest(target: target, publicKey: session.publicKey)
-    try operationGate.requireActive(radioID: session.radioID, throwing: RemoteNodeError.notConnected)
-    let response = try await remoteNodeFacade.requestStatus(
-      publicKey: session.publicKey,
-      contactTypeRaw: contactType.rawValue,
-      isBackground: priority == .background
-    )
+    try requireActiveRadio(session.radioID)
+    let ffiTarget = makeRemoteTarget(publicKey: session.publicKey, priority: priority)
+    let ffiResponse = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.requestRemoteStatus(
+        target: ffiTarget,
+        contactTypeRaw: contactType.rawValue,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+    let response = MC1Services.StatusResponse(ffi: ffiResponse)
     await auditLogger.logStatusResponse(
       target: target,
       publicKey: session.publicKey,
@@ -330,50 +387,45 @@ public actor RemoteNodeService {
 
   public func requestTelemetry(
     sessionID: UUID,
-    priority: MeshRequestPriority = .interactive
+    priority: MeshRequestPriority = .interactive,
+    expectedRadioID: UUID? = nil
   ) async throws -> MC1Services.TelemetryResponse {
-    try operationGate.requireActiveBound(throwing: RemoteNodeError.notConnected)
-    let session = try await requireSession(sessionID)
-    try operationGate.requireActive(radioID: session.radioID, throwing: RemoteNodeError.notConnected)
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
     let target = CommandAuditLogger.target(for: session.role)
     await auditLogger.logTelemetryRequest(target: target, publicKey: session.publicKey)
-    try operationGate.requireActive(radioID: session.radioID, throwing: RemoteNodeError.notConnected)
-    let decoded = try await remoteNodeFacade.requestTelemetry(
-      publicKey: session.publicKey,
-      isBackground: priority == .background
-    )
+    try requireActiveRadio(session.radioID)
+    let ffiTarget = makeRemoteTarget(publicKey: session.publicKey, priority: priority)
+    let decoded = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.requestRemoteTelemetry(target: ffiTarget, clock: clock, cancel: cancel)
+    }
     await auditLogger.logTelemetryResponse(
       target: target,
       publicKey: session.publicKey,
-      pointCount: decoded.dataPoints.count
+      pointCount: decoded.points.count
     )
-    return decoded.response
+    return MC1Services.TelemetryResponse(ffi: decoded.raw)
   }
 
   public func requestOwnerInfo(
     sessionID: UUID,
-    priority: MeshRequestPriority = .interactive
+    priority: MeshRequestPriority = .interactive,
+    expectedRadioID: UUID? = nil
   ) async throws -> MC1Services.OwnerInfoResponse {
-    try operationGate.requireActiveBound(throwing: RemoteNodeError.notConnected)
-    let session = try await requireSession(sessionID)
-    try operationGate.requireActive(radioID: session.radioID, throwing: RemoteNodeError.notConnected)
-    guard session.role != .sensor else {
-      throw RemoteNodeError.invalidResponse
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    guard session.role != .sensor else { throw RemoteNodeError.invalidResponse }
+    let ffiTarget = makeRemoteTarget(publicKey: session.publicKey, priority: priority)
+    let info = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.requestRemoteOwnerInfo(target: ffiTarget, clock: clock, cancel: cancel)
     }
-    return try await remoteNodeFacade.requestOwnerInfo(
-      publicKey: session.publicKey,
-      isBackground: priority == .background
-    )
+    return MC1Services.OwnerInfoResponse(ffi: info)
   }
 
   public func logout(sessionID: UUID) async throws {
-    try operationGate.requireActiveBound(throwing: RemoteNodeError.notConnected)
-    if let session = try await dataStore.fetchRemoteNodeSession(id: sessionID) {
-      try operationGate.requireActive(radioID: session.radioID, throwing: RemoteNodeError.notConnected)
-    } else {
-      try operationGate.requireActiveBound(throwing: RemoteNodeError.notConnected)
+    do {
+      try await host.dispatch(.logoutRemoteNode(sessionId: sessionID.ffiBytes))
+    } catch {
+      throw RustErrorBridge.mapRemoteNodeError(error)
     }
-    try await remoteNodeFacade.logout(sessionID: sessionID)
     eventHub.publish(.sessionStateChanged(sessionID: sessionID, isConnected: false))
   }
 
@@ -382,186 +434,379 @@ public actor RemoteNodeService {
   }
 
   public func removeSession(id: UUID, publicKey _: Data) async throws {
-    try await remoteNodeFacade.removeSession(sessionID: id)
+    do {
+      try await host.dispatch(.removeRemoteNodeSession(sessionId: id.ffiBytes))
+    } catch {
+      throw RustErrorBridge.mapRemoteNodeError(error)
+    }
   }
 
   public func startSessionKeepAlive(sessionID: UUID, publicKey _: Data) async {
     guard let session = try? await dataStore.fetchRemoteNodeSession(id: sessionID),
-          operationGate.isActive(for: session.radioID) else {
+          host.connectionState.radioIDOrNil == session.radioID else {
       return
     }
     activeKeepAliveSessionID = sessionID
-    try? await messageFacade.setActiveRoomSession(sessionID: sessionID)
+    try? await host.dispatch(.setActiveRoomSession(sessionId: sessionID.ffiBytes))
   }
 
   public func stopSessionKeepAlive(sessionID: UUID) async {
     guard activeKeepAliveSessionID == sessionID else { return }
     activeKeepAliveSessionID = nil
-    try? await messageFacade.setActiveRoomSession(sessionID: nil)
+    try? await host.dispatch(.setActiveRoomSession(sessionId: nil))
   }
 
   public func stopAllKeepAlives() async {
     activeKeepAliveSessionID = nil
-    try? await messageFacade.setActiveRoomSession(sessionID: nil)
+    try? await host.dispatch(.setActiveRoomSession(sessionId: nil))
   }
 
-  fileprivate func requireSession(_ sessionID: UUID) async throws -> RemoteNodeSessionDTO {
+  fileprivate func requireActiveSession(
+    _ sessionID: UUID,
+    expectedRadioID: UUID? = nil
+  ) async throws -> RemoteNodeSessionDTO {
     guard let session = try await dataStore.fetchRemoteNodeSession(id: sessionID) else {
+      throw RemoteNodeError.sessionNotFound
+    }
+    guard host.connectionState.radioIDOrNil == session.radioID,
+          expectedRadioID == nil || expectedRadioID == session.radioID else {
+      throw RemoteNodeError.notConnected
+    }
+    return session
+  }
+
+  fileprivate func performNodeLogin(
+    publicKey: Data,
+    role: RemoteNodeRole,
+    name: String,
+    password: String?,
+    rememberPassword: Bool,
+    preserveStoredWhenNotRemembered: Bool,
+    requireAdmin: Bool,
+    isBackground: Bool,
+    useFloodOverride: Bool,
+    onRetryingViaFlood: (@Sendable () -> Void)?
+  ) async throws -> (sessionID: UUID, isAdmin: Bool, aclPermissions: UInt8, firmwareLevel: UInt8?) {
+    let source = Self.makePasswordSource(password: password, requireStoredWhenNil: true)
+    let persistence: LoginPasswordPersistence = if password == nil {
+      .preserveStored
+    } else if rememberPassword {
+      .storeOrDelete(remember: true)
+    } else if preserveStoredWhenNotRemembered {
+      .preserveStored
+    } else {
+      .storeOrDelete(remember: false)
+    }
+    return try await Self.performLogin(
+      host: host,
+      target: .node(
+        publicKey: publicKey,
+        role: role.rawValue,
+        name: name,
+        password: source,
+        passwordPersistence: persistence,
+        requireAdmin: requireAdmin,
+        isBackground: isBackground,
+        useFloodOverride: useFloodOverride
+      ),
+      onRetryingViaFlood: onRetryingViaFlood
+    )
+  }
+
+  fileprivate func requestNeighbours(
+    sessionID: UUID,
+    page: FfiNeighboursPage?,
+    orderBy: UInt8,
+    pubkeyPrefixLength: UInt8,
+    priority: MeshRequestPriority,
+    expectedRadioID: UUID? = nil
+  ) async throws -> MC1Services.NeighboursResponse {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    let target = makeRemoteTarget(publicKey: session.publicKey, priority: priority)
+    let result = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.requestRemoteNeighbours(
+        target: target,
+        page: page,
+        orderBy: orderBy,
+        pubkeyPrefixLength: pubkeyPrefixLength,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+    return MC1Services.NeighboursResponse(ffi: result)
+  }
+
+  fileprivate static func performLogin(
+    host: RustRuntimeHost,
+    target: FfiRemoteLoginTarget,
+    onRetryingViaFlood: (@Sendable () -> Void)?
+  ) async throws -> (sessionID: UUID, isAdmin: Bool, aclPermissions: UInt8, firmwareLevel: UInt8?) {
+    let observer = onRetryingViaFlood.map(FloodRetryBridgeObserver.init)
+    let outcome = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.loginRemote(
+        target: target,
+        onFloodRetry: observer,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+    guard let sessionID = UUID(ffiBytes: outcome.sessionId) else {
+      throw RemoteNodeError.invalidResponse
+    }
+    return (sessionID, outcome.isAdmin, outcome.aclPermissions, outcome.firmwareLevel)
+  }
+
+  fileprivate static func makePasswordSource(
+    password: String?,
+    requireStoredWhenNil: Bool
+  ) -> LoginPasswordSource {
+    if let password {
+      return .explicit(Data(password.utf8))
+    }
+    return requireStoredWhenNil ? .storedRequired : .storedOrEmpty
+  }
+
+  private func requireActiveRadio(_ radioID: UUID) throws {
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw RemoteNodeError.notConnected
+    }
+  }
+
+  private func performRemoteCLI(
+    radioID: UUID,
+    target: FfiCliTarget,
+    command: String,
+    timeout: Duration?
+  ) async throws -> String {
+    try requireActiveRadio(radioID)
+    let timeoutMs = timeout.map(Self.durationToMilliseconds)
+    return try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.sendRemoteCli(
+        target: target,
+        command: command,
+        timeoutMs: timeoutMs,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+  }
+
+  private static func parseSensorGetValue(_ response: String) throws -> String? {
+    if response == missingSensorValueResponse {
+      return nil
+    }
+    guard response.hasPrefix(sensorValuePrefix) else {
+      throw RemoteNodeError.invalidResponse
+    }
+    return String(response.dropFirst(sensorValuePrefix.count))
+  }
+
+  private static func durationToMilliseconds(_ duration: Duration) -> UInt64 {
+    let (seconds, attoseconds) = duration.components
+    guard seconds >= 0 else { return 1 }
+    let wholeMs = UInt64(seconds) * 1000
+    let fracMs = UInt64(max(0, attoseconds) / 1_000_000_000_000_000)
+    return max(1, wholeMs + fracMs)
+  }
+}
+
+public actor RepeaterAdminService {
+  public static let defaultPubkeyPrefixLength: UInt8 = 6
+
+  public let host: RustRuntimeHost
+  public let dataStore: RustDataStore
+  public let remoteNodeService: RemoteNodeService
+  public let radioID: UUID
+
+  private var telemetryResponseHandler: (@Sendable (TelemetryResponse) async -> Void)?
+  private var statusResponseHandler: (@Sendable (StatusResponse) async -> Void)?
+  private var neighboursResponseHandler: (@Sendable (NeighboursResponse) async -> Void)?
+  private var cliResponseHandler: (@Sendable (ContactMessage, ContactDTO) async -> Void)?
+
+  public init(
+    host: RustRuntimeHost,
+    remoteNodeService: RemoteNodeService,
+    dataStore: RustDataStore? = nil,
+    radioID: UUID
+  ) {
+    self.host = host
+    self.dataStore = dataStore ?? RustDataStore(host: host)
+    self.remoteNodeService = remoteNodeService
+    self.radioID = radioID
+  }
+
+  public func stopEventMonitoring() async {
+    clearHandlers()
+  }
+
+  public func connectAsAdmin(
+    radioID: UUID,
+    contact: ContactDTO,
+    password: String?,
+    rememberPassword: Bool = true,
+    pathLength: UInt8 = 0,
+    onRetryingViaFlood: (@Sendable () -> Void)? = nil
+  ) async throws -> RemoteNodeSessionDTO {
+    guard radioID == self.radioID,
+          contact.radioID == radioID,
+          host.connectionState.radioIDOrNil == radioID else {
+      throw RemoteNodeError.notConnected
+    }
+    let outcome = try await remoteNodeService.performNodeLogin(
+      publicKey: contact.publicKey,
+      role: .repeater,
+      name: contact.displayName,
+      password: password,
+      rememberPassword: rememberPassword,
+      preserveStoredWhenNotRemembered: false,
+      requireAdmin: true,
+      isBackground: false,
+      useFloodOverride: pathLength == ProtocolLimits.floodPathSentinel,
+      onRetryingViaFlood: onRetryingViaFlood
+    )
+    guard let session = try await dataStore.fetchRemoteNodeSession(id: outcome.sessionID) else {
       throw RemoteNodeError.sessionNotFound
     }
     return session
   }
-}
 
-private actor RemoteAdminBridge {
-  private let dataStore: RustDataStore
-  private let remoteNodeService: RemoteNodeService
-  private let radioID: UUID
-  private let role: RemoteNodeRole
-  private let contactType: ContactType
-  private let serviceLifetime: ReceiveScope.Lifetime
-  private let operationGate: RadioOperationGate
-
-  private var telemetryResponseHandler: (@Sendable (TelemetryResponse) async -> Void)?
-  private var statusResponseHandler: (@Sendable (StatusResponse) async -> Void)?
-  private var cliResponseHandler: (@Sendable (ContactMessage, ContactDTO) async -> Void)?
-  private let pushEventsTask = Mutex<Task<Void, Never>?>(nil)
-
-  init(
-    host: RustRuntimeHost,
-    remoteNodeService: RemoteNodeService,
-    dataStore: RustDataStore,
-    radioID: UUID,
-    role: RemoteNodeRole,
-    contactType: ContactType,
-    serviceLifetime: ReceiveScope.Lifetime,
-    operationGate: RadioOperationGate
-  ) {
-    self.dataStore = dataStore
-    self.remoteNodeService = remoteNodeService
-    self.radioID = radioID
-    self.role = role
-    self.contactType = contactType
-    self.serviceLifetime = serviceLifetime
-    self.operationGate = operationGate.with(serviceLifetime: serviceLifetime)
-
-    let pushStream = host.pushEvents()
-    let task = Task { [weak self] in
-      for await event in pushStream {
-        guard let self, !Task.isCancelled else { return }
-        if case let .inboundCliResponse(rawRadioID, senderPrefix, text) = event,
-           UUID(ffiBytes: rawRadioID) == radioID {
-          await self.handleInboundCLI(senderPrefix: senderPrefix, text: text)
-        }
-      }
-    }
-    pushEventsTask.withLock { $0 = task }
+  public func disconnect(sessionID: UUID, publicKey _: Data) async throws {
+    try await remoteNodeService.logout(sessionID: sessionID)
   }
 
-  deinit {
-    pushEventsTask.withLock { $0?.cancel() }
-  }
-
-  func stopEventMonitoring() {
-    serviceLifetime.retire()
-    pushEventsTask.withLock {
-      $0?.cancel()
-      $0 = nil
-    }
-    clearHandlers()
-  }
-
-  func requireActiveRadio() throws {
-    try operationGate.requireActive(radioID: radioID, throwing: RemoteNodeError.notConnected)
-  }
-
-  func requestStatus(
+  public func requestNeighbors(
     sessionID: UUID,
+    count: UInt8 = 20,
+    offset: UInt16 = 0,
+    orderBy: NeighborSortOrder = .newestFirst,
+    pubkeyPrefixLength: UInt8 = defaultPubkeyPrefixLength,
+    priority: MeshRequestPriority = .interactive
+  ) async throws -> MC1Services.NeighboursResponse {
+    try await fetchNeighbors(
+      sessionID: sessionID,
+      page: FfiNeighboursPage(count: count, offset: offset),
+      orderBy: orderBy,
+      pubkeyPrefixLength: pubkeyPrefixLength,
+      priority: priority
+    )
+  }
+
+  public func fetchAllNeighbors(
+    sessionID: UUID,
+    orderBy: NeighborSortOrder = .newestFirst,
+    pubkeyPrefixLength: UInt8 = defaultPubkeyPrefixLength,
+    priority: MeshRequestPriority = .interactive
+  ) async throws -> MC1Services.NeighboursResponse {
+    try await fetchNeighbors(
+      sessionID: sessionID,
+      page: nil,
+      orderBy: orderBy,
+      pubkeyPrefixLength: pubkeyPrefixLength,
+      priority: priority
+    )
+  }
+
+  private func fetchNeighbors(
+    sessionID: UUID,
+    page: FfiNeighboursPage?,
+    orderBy: NeighborSortOrder,
+    pubkeyPrefixLength: UInt8,
     priority: MeshRequestPriority
+  ) async throws -> MC1Services.NeighboursResponse {
+    let response = try await remoteNodeService.requestNeighbours(
+      sessionID: sessionID,
+      page: page,
+      orderBy: orderBy.rawValue,
+      pubkeyPrefixLength: pubkeyPrefixLength,
+      priority: priority,
+      expectedRadioID: radioID
+    )
+    await neighboursResponseHandler?(response)
+    return response
+  }
+
+  public func requestStatus(
+    sessionID: UUID,
+    priority: MeshRequestPriority = .interactive
   ) async throws -> MC1Services.StatusResponse {
-    try requireActiveRadio()
-    let response = try await remoteNodeService.requestStatus(sessionID: sessionID, priority: priority)
+    let response = try await remoteNodeService.requestStatus(sessionID: sessionID, priority: priority, expectedRadioID: radioID)
     await statusResponseHandler?(response)
     return response
   }
 
-  func requestTelemetry(
+  public func requestTelemetry(
     sessionID: UUID,
-    priority: MeshRequestPriority
+    priority: MeshRequestPriority = .interactive
   ) async throws -> MC1Services.TelemetryResponse {
-    try requireActiveRadio()
-    let response = try await remoteNodeService.requestTelemetry(sessionID: sessionID, priority: priority)
+    let response = try await remoteNodeService.requestTelemetry(sessionID: sessionID, priority: priority, expectedRadioID: radioID)
     await telemetryResponseHandler?(response)
     return response
   }
 
-  func sendCommand(
+  public func requestOwnerInfo(
+    sessionID: UUID,
+    priority: MeshRequestPriority = .interactive
+  ) async throws -> MC1Services.OwnerInfoResponse {
+    try await remoteNodeService.requestOwnerInfo(sessionID: sessionID, priority: priority, expectedRadioID: radioID)
+  }
+
+  public func sendCommand(
     sessionID: UUID,
     command: String,
-    timeout: Duration
+    timeout: Duration = RemoteOperationTimeoutPolicy.defaultCLITimeout
   ) async throws -> String {
-    try requireActiveRadio()
-    return try await remoteNodeService.sendCLICommand(sessionID: sessionID, command: command, timeout: timeout)
+    try await remoteNodeService.sendCLICommand(sessionID: sessionID, command: command, timeout: timeout, expectedRadioID: radioID)
   }
 
-  func sendRawCommand(
+  public func sendRawCommand(
     sessionID: UUID,
     command: String,
-    timeout: Duration
+    timeout: Duration = RemoteOperationTimeoutPolicy.defaultCLITimeout
   ) async throws -> String {
-    try requireActiveRadio()
-    return try await remoteNodeService.sendRawCLICommand(sessionID: sessionID, command: command, timeout: timeout)
+    try await remoteNodeService.sendRawCLICommand(sessionID: sessionID, command: command, timeout: timeout, expectedRadioID: radioID)
   }
 
-  func getConnectedSession(publicKeyPrefix: Data) async throws -> RemoteNodeSessionDTO? {
-    guard let session = try await dataStore.fetchRemoteNodeSession(
-      radioID: radioID,
-      publicKeyPrefix: publicKeyPrefix
-    ), session.isConnected, session.role == role else {
-      return nil
-    }
-    return session
-  }
-
-  func invokeStatusHandler(_ status: StatusResponse) async {
+  public func invokeStatusHandler(_ status: StatusResponse) async {
     await statusResponseHandler?(status)
   }
 
-  func invokeTelemetryHandler(_ response: TelemetryResponse) async {
-    await telemetryResponseHandler?(response)
-  }
-
-  func invokeCLIHandler(_ message: ContactMessage, fromContact contact: ContactDTO) async {
+  public func invokeCLIHandler(_ message: ContactMessage, fromContact contact: ContactDTO) async {
     await cliResponseHandler?(message, contact)
   }
 
-  func setStatusHandler(_ handler: @escaping @Sendable (StatusResponse) async -> Void) {
+  public func setStatusHandler(_ handler: @escaping @Sendable (StatusResponse) async -> Void) {
     statusResponseHandler = handler
   }
 
-  func setTelemetryHandler(_ handler: @escaping @Sendable (TelemetryResponse) async -> Void) {
+  public func setNeighboursHandler(_ handler: @escaping @Sendable (NeighboursResponse) async -> Void) {
+    neighboursResponseHandler = handler
+  }
+
+  public func setTelemetryHandler(_ handler: @escaping @Sendable (TelemetryResponse) async -> Void) {
     telemetryResponseHandler = handler
   }
 
-  func setCLIHandler(_ handler: @escaping @Sendable (ContactMessage, ContactDTO) async -> Void) {
+  public func setCLIHandler(_ handler: @escaping @Sendable (ContactMessage, ContactDTO) async -> Void) {
     cliResponseHandler = handler
   }
 
-  func clearHandlers() {
+  public func clearHandlers() {
     telemetryResponseHandler = nil
     statusResponseHandler = nil
+    neighboursResponseHandler = nil
     cliResponseHandler = nil
   }
 
-  func clearStatusHandlers() {
+  public func clearStatusHandlers() {
     telemetryResponseHandler = nil
     statusResponseHandler = nil
+    neighboursResponseHandler = nil
   }
 
-  private func handleInboundCLI(senderPrefix: Data, text: String) async {
+  func handleInboundCLI(senderPrefix: Data, text: String) async {
     guard let handler = cliResponseHandler,
           let contact = try? await dataStore.fetchContact(radioID: radioID, publicKeyPrefix: senderPrefix),
-          contact.type == contactType else {
+          contact.type == .repeater else {
       return
     }
     let message = ContactMessage(
@@ -577,262 +822,15 @@ private actor RemoteAdminBridge {
   }
 }
 
-public actor RepeaterAdminService {
-  public static let defaultPubkeyPrefixLength: UInt8 = 6
-
-  public let host: RustRuntimeHost
-  public let dataStore: RustDataStore
-  public let remoteNodeService: RemoteNodeService
-  public let remoteNodeFacade: RustRemoteNodeFacade
-  public let radioID: UUID
-
-  private let bridge: RemoteAdminBridge
-  private let serviceLifetime = ReceiveScope.Lifetime()
-  private let operationGate: RadioOperationGate
-  private var neighboursResponseHandler: (@Sendable (NeighboursResponse) async -> Void)?
-
-  init(
-    host: RustRuntimeHost,
-    remoteNodeService: RemoteNodeService,
-    dataStore: RustDataStore? = nil,
-    remoteNodeFacade: RustRemoteNodeFacade? = nil,
-    radioID: UUID,
-    operationGate: RadioOperationGate
-  ) {
-    let resolvedStore = dataStore ?? RustDataStore(host: host)
-    let scopedGate = operationGate.with(serviceLifetime: serviceLifetime)
-    self.host = host
-    self.dataStore = resolvedStore
-    self.remoteNodeService = remoteNodeService
-    self.remoteNodeFacade = remoteNodeFacade ?? RustRemoteNodeFacade(host: host, dataStore: resolvedStore)
-    self.radioID = radioID
-    self.operationGate = scopedGate
-    bridge = RemoteAdminBridge(
-      host: host,
-      remoteNodeService: remoteNodeService,
-      dataStore: resolvedStore,
-      radioID: radioID,
-      role: .repeater,
-      contactType: .repeater,
-      serviceLifetime: serviceLifetime,
-      operationGate: scopedGate
-    )
-  }
-
-  public init(
-    host: RustRuntimeHost,
-    remoteNodeService: RemoteNodeService,
-    dataStore: RustDataStore? = nil,
-    remoteNodeFacade: RustRemoteNodeFacade? = nil,
-    radioID: UUID
-  ) {
-    self.init(
-      host: host,
-      remoteNodeService: remoteNodeService,
-      dataStore: dataStore,
-      remoteNodeFacade: remoteNodeFacade,
-      radioID: radioID,
-      operationGate: RadioOperationGate(host: host, boundRadioID: radioID)
-    )
-  }
-
-  public func stopEventMonitoring() async {
-    neighboursResponseHandler = nil
-    await bridge.stopEventMonitoring()
-  }
-
-  public func connectAsAdmin(
-    radioID: UUID,
-    contact: ContactDTO,
-    password: String?,
-    rememberPassword: Bool = true,
-    pathLength: UInt8 = 0,
-    onRetryingViaFlood: (@Sendable () -> Void)? = nil
-  ) async throws -> RemoteNodeSessionDTO {
-    guard contact.radioID == radioID else {
-      throw RemoteNodeError.notConnected
-    }
-    try operationGate.requireActive(radioID: radioID, throwing: RemoteNodeError.notConnected)
-    let outcome = try await remoteNodeFacade.loginNode(
-      publicKey: contact.publicKey,
-      role: .repeater,
-      name: contact.displayName,
-      password: password,
-      rememberPassword: rememberPassword,
-      requireAdmin: true,
-      isBackground: false,
-      useFloodOverride: pathLength == ProtocolLimits.floodPathSentinel,
-      onRetryingViaFlood: onRetryingViaFlood
-    )
-    guard let session = try await dataStore.fetchRemoteNodeSession(id: outcome.sessionID) else {
-      throw RemoteNodeError.sessionNotFound
-    }
-    return session
-  }
-
-  public func disconnect(sessionID: UUID, publicKey _: Data) async throws {
-    try operationGate.requireActive(radioID: radioID, throwing: RemoteNodeError.notConnected)
-    try await remoteNodeService.logout(sessionID: sessionID)
-  }
-
-  public func requestNeighbors(
-    sessionID: UUID,
-    count: UInt8 = 20,
-    offset: UInt16 = 0,
-    orderBy: NeighborSortOrder = .newestFirst,
-    pubkeyPrefixLength: UInt8 = defaultPubkeyPrefixLength,
-    priority: MeshRequestPriority = .interactive
-  ) async throws -> MC1Services.NeighboursResponse {
-    try operationGate.requireActive(radioID: radioID, throwing: RemoteNodeError.notConnected)
-    let session = try await remoteNodeService.requireSession(sessionID)
-    try operationGate.requireActive(radioID: session.radioID, throwing: RemoteNodeError.notConnected)
-    let response = try await remoteNodeFacade.requestNeighbours(
-      publicKey: session.publicKey,
-      count: count,
-      offset: offset,
-      orderBy: orderBy.rawValue,
-      pubkeyPrefixLength: pubkeyPrefixLength,
-      isBackground: priority == .background
-    )
-    await invokeNeighboursHandler(response)
-    return response
-  }
-
-  public func fetchAllNeighbors(
-    sessionID: UUID,
-    orderBy: NeighborSortOrder = .newestFirst,
-    pubkeyPrefixLength: UInt8 = defaultPubkeyPrefixLength,
-    priority: MeshRequestPriority = .interactive
-  ) async throws -> MC1Services.NeighboursResponse {
-    try operationGate.requireActive(radioID: radioID, throwing: RemoteNodeError.notConnected)
-    let session = try await remoteNodeService.requireSession(sessionID)
-    try operationGate.requireActive(radioID: session.radioID, throwing: RemoteNodeError.notConnected)
-    let response = try await remoteNodeFacade.fetchAllNeighbours(
-      publicKey: session.publicKey,
-      orderBy: orderBy.rawValue,
-      pubkeyPrefixLength: pubkeyPrefixLength,
-      isBackground: priority == .background
-    )
-    await invokeNeighboursHandler(response)
-    return response
-  }
-
-  public func requestStatus(
-    sessionID: UUID,
-    priority: MeshRequestPriority = .interactive
-  ) async throws -> MC1Services.StatusResponse {
-    try await bridge.requestStatus(sessionID: sessionID, priority: priority)
-  }
-
-  public func requestTelemetry(
-    sessionID: UUID,
-    priority: MeshRequestPriority = .interactive
-  ) async throws -> MC1Services.TelemetryResponse {
-    try await bridge.requestTelemetry(sessionID: sessionID, priority: priority)
-  }
-
-  public func requestOwnerInfo(
-    sessionID: UUID,
-    priority: MeshRequestPriority = .interactive
-  ) async throws -> MC1Services.OwnerInfoResponse {
-    try operationGate.requireActive(radioID: radioID, throwing: RemoteNodeError.notConnected)
-    return try await remoteNodeService.requestOwnerInfo(sessionID: sessionID, priority: priority)
-  }
-
-  public func sendCommand(
-    sessionID: UUID,
-    command: String,
-    timeout: Duration = RemoteOperationTimeoutPolicy.defaultCLITimeout
-  ) async throws -> String {
-    try await bridge.sendCommand(sessionID: sessionID, command: command, timeout: timeout)
-  }
-
-  public func sendRawCommand(
-    sessionID: UUID,
-    command: String,
-    timeout: Duration = RemoteOperationTimeoutPolicy.defaultCLITimeout
-  ) async throws -> String {
-    try await bridge.sendRawCommand(sessionID: sessionID, command: command, timeout: timeout)
-  }
-
-  public func getConnectedSession(publicKeyPrefix: Data) async throws -> RemoteNodeSessionDTO? {
-    try await bridge.getConnectedSession(publicKeyPrefix: publicKeyPrefix)
-  }
-
-  public func invokeStatusHandler(_ status: StatusResponse) async {
-    await bridge.invokeStatusHandler(status)
-  }
-
-  public func invokeNeighboursHandler(_ response: NeighboursResponse) async {
-    await neighboursResponseHandler?(response)
-  }
-
-  public func invokeTelemetryHandler(_ response: TelemetryResponse) async {
-    await bridge.invokeTelemetryHandler(response)
-  }
-
-  public func invokeCLIHandler(_ message: ContactMessage, fromContact contact: ContactDTO) async {
-    await bridge.invokeCLIHandler(message, fromContact: contact)
-  }
-
-  public func setStatusHandler(_ handler: @escaping @Sendable (StatusResponse) async -> Void) async {
-    await bridge.setStatusHandler(handler)
-  }
-
-  public func setNeighboursHandler(_ handler: @escaping @Sendable (NeighboursResponse) async -> Void) {
-    neighboursResponseHandler = handler
-  }
-
-  public func setTelemetryHandler(_ handler: @escaping @Sendable (TelemetryResponse) async -> Void) async {
-    await bridge.setTelemetryHandler(handler)
-  }
-
-  public func setCLIHandler(_ handler: @escaping @Sendable (ContactMessage, ContactDTO) async -> Void) async {
-    await bridge.setCLIHandler(handler)
-  }
-
-  public func clearHandlers() async {
-    neighboursResponseHandler = nil
-    await bridge.clearHandlers()
-  }
-
-  public func clearStatusHandlers() async {
-    neighboursResponseHandler = nil
-    await bridge.clearStatusHandlers()
-  }
-}
-
 public actor RoomAdminService {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   public let remoteNodeService: RemoteNodeService
   public let radioID: UUID
 
-  private let bridge: RemoteAdminBridge
-
-  init(
-    host: RustRuntimeHost,
-    remoteNodeService: RemoteNodeService,
-    dataStore: RustDataStore? = nil,
-    radioID: UUID,
-    operationGate: RadioOperationGate
-  ) {
-    let resolvedStore = dataStore ?? RustDataStore(host: host)
-    self.host = host
-    self.dataStore = resolvedStore
-    self.remoteNodeService = remoteNodeService
-    self.radioID = radioID
-    bridge = RemoteAdminBridge(
-      host: host,
-      remoteNodeService: remoteNodeService,
-      dataStore: resolvedStore,
-      radioID: radioID,
-      role: .roomServer,
-      contactType: .room,
-      serviceLifetime: ReceiveScope.Lifetime(),
-      operationGate: operationGate
-    )
-  }
+  private var telemetryResponseHandler: (@Sendable (TelemetryResponse) async -> Void)?
+  private var statusResponseHandler: (@Sendable (StatusResponse) async -> Void)?
+  private var cliResponseHandler: (@Sendable (ContactMessage, ContactDTO) async -> Void)?
 
   public init(
     host: RustRuntimeHost,
@@ -840,31 +838,32 @@ public actor RoomAdminService {
     dataStore: RustDataStore? = nil,
     radioID: UUID
   ) {
-    self.init(
-      host: host,
-      remoteNodeService: remoteNodeService,
-      dataStore: dataStore,
-      radioID: radioID,
-      operationGate: RadioOperationGate(host: host, boundRadioID: radioID)
-    )
+    self.host = host
+    self.dataStore = dataStore ?? RustDataStore(host: host)
+    self.remoteNodeService = remoteNodeService
+    self.radioID = radioID
   }
 
   public func stopEventMonitoring() async {
-    await bridge.stopEventMonitoring()
+    clearHandlers()
   }
 
   public func requestStatus(
     sessionID: UUID,
     priority: MeshRequestPriority = .interactive
   ) async throws -> MC1Services.StatusResponse {
-    try await bridge.requestStatus(sessionID: sessionID, priority: priority)
+    let response = try await remoteNodeService.requestStatus(sessionID: sessionID, priority: priority, expectedRadioID: radioID)
+    await statusResponseHandler?(response)
+    return response
   }
 
   public func requestTelemetry(
     sessionID: UUID,
     priority: MeshRequestPriority = .interactive
   ) async throws -> MC1Services.TelemetryResponse {
-    try await bridge.requestTelemetry(sessionID: sessionID, priority: priority)
+    let response = try await remoteNodeService.requestTelemetry(sessionID: sessionID, priority: priority, expectedRadioID: radioID)
+    await telemetryResponseHandler?(response)
+    return response
   }
 
   public func sendCommand(
@@ -872,7 +871,7 @@ public actor RoomAdminService {
     command: String,
     timeout: Duration = RemoteOperationTimeoutPolicy.defaultCLITimeout
   ) async throws -> String {
-    try await bridge.sendCommand(sessionID: sessionID, command: command, timeout: timeout)
+    try await remoteNodeService.sendCLICommand(sessionID: sessionID, command: command, timeout: timeout, expectedRadioID: radioID)
   }
 
   public func sendRawCommand(
@@ -880,113 +879,76 @@ public actor RoomAdminService {
     command: String,
     timeout: Duration = RemoteOperationTimeoutPolicy.defaultCLITimeout
   ) async throws -> String {
-    try await bridge.sendRawCommand(sessionID: sessionID, command: command, timeout: timeout)
-  }
-
-  public func getConnectedSession(publicKeyPrefix: Data) async throws -> RemoteNodeSessionDTO? {
-    try await bridge.getConnectedSession(publicKeyPrefix: publicKeyPrefix)
+    try await remoteNodeService.sendRawCLICommand(sessionID: sessionID, command: command, timeout: timeout, expectedRadioID: radioID)
   }
 
   public func invokeStatusHandler(_ status: StatusResponse) async {
-    await bridge.invokeStatusHandler(status)
-  }
-
-  public func invokeTelemetryHandler(_ response: TelemetryResponse) async {
-    await bridge.invokeTelemetryHandler(response)
+    await statusResponseHandler?(status)
   }
 
   public func invokeCLIHandler(_ message: ContactMessage, fromContact contact: ContactDTO) async {
-    await bridge.invokeCLIHandler(message, fromContact: contact)
+    await cliResponseHandler?(message, contact)
   }
 
-  public func setStatusHandler(_ handler: @escaping @Sendable (StatusResponse) async -> Void) async {
-    await bridge.setStatusHandler(handler)
+  public func setStatusHandler(_ handler: @escaping @Sendable (StatusResponse) async -> Void) {
+    statusResponseHandler = handler
   }
 
-  public func setTelemetryHandler(_ handler: @escaping @Sendable (TelemetryResponse) async -> Void) async {
-    await bridge.setTelemetryHandler(handler)
+  public func setTelemetryHandler(_ handler: @escaping @Sendable (TelemetryResponse) async -> Void) {
+    telemetryResponseHandler = handler
   }
 
-  public func setCLIHandler(_ handler: @escaping @Sendable (ContactMessage, ContactDTO) async -> Void) async {
-    await bridge.setCLIHandler(handler)
+  public func setCLIHandler(_ handler: @escaping @Sendable (ContactMessage, ContactDTO) async -> Void) {
+    cliResponseHandler = handler
   }
 
-  public func clearHandlers() async {
-    await bridge.clearHandlers()
+  public func clearHandlers() {
+    telemetryResponseHandler = nil
+    statusResponseHandler = nil
+    cliResponseHandler = nil
   }
 
-  public func clearStatusHandlers() async {
-    await bridge.clearStatusHandlers()
+  public func clearStatusHandlers() {
+    telemetryResponseHandler = nil
+    statusResponseHandler = nil
+  }
+
+  func handleInboundCLI(senderPrefix: Data, text: String) async {
+    guard let handler = cliResponseHandler,
+          let contact = try? await dataStore.fetchContact(radioID: radioID, publicKeyPrefix: senderPrefix),
+          contact.type == .room else {
+      return
+    }
+    let message = ContactMessage(
+      senderPublicKeyPrefix: senderPrefix,
+      pathLength: contact.outPathLength,
+      textType: MeshTextType.cliData.rawValue,
+      senderTimestamp: Date(),
+      signature: nil,
+      text: text,
+      snr: nil
+    )
+    await handler(message, contact)
   }
 }
 
 public actor RoomServerService {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
-  public let roomServerFacade: RustRoomServerFacade
   public let radioID: UUID
-  private let serviceLifetime = ReceiveScope.Lifetime()
-  private let operationGate: RadioOperationGate
   private let eventHub = StreamBroadcastHub<RoomServerEvent>(bufferingPolicy: .unbounded)
-  private var pushEventsTask: Task<Void, Never>?
-
-  init(
-    host: RustRuntimeHost,
-    dataStore: RustDataStore? = nil,
-    roomServerFacade: RustRoomServerFacade? = nil,
-    radioID: UUID,
-    operationGate: RadioOperationGate
-  ) {
-    let resolvedStore = dataStore ?? RustDataStore(host: host)
-    let resolvedRemote = RustRemoteNodeFacade(host: host, dataStore: resolvedStore)
-    self.host = host
-    self.dataStore = resolvedStore
-    self.roomServerFacade = roomServerFacade ?? RustRoomServerFacade(
-      host: host,
-      dataStore: resolvedStore,
-      remoteNodeFacade: resolvedRemote
-    )
-    self.radioID = radioID
-    self.operationGate = operationGate.with(serviceLifetime: serviceLifetime)
-
-    let pushStream = host.pushEvents()
-    let hub = eventHub
-    pushEventsTask = Task {
-      for await event in pushStream {
-        switch event {
-        case let .roomMessageStatusUpdated(_, rawMessageID, rawStatus):
-          if let messageID = UUID(ffiBytes: rawMessageID),
-             let status = MessageStatus(rawValue: Int(rawStatus)) {
-            hub.publish(.statusUpdated(messageID: messageID, status: status))
-          }
-        case let .roomConnectionRecovered(rawSessionID):
-          if let sessionID = UUID(ffiBytes: rawSessionID) {
-            hub.publish(.connectionRecovered(sessionID: sessionID))
-          }
-        default:
-          continue
-        }
-      }
-    }
-  }
 
   public init(
     host: RustRuntimeHost,
     dataStore: RustDataStore? = nil,
-    roomServerFacade: RustRoomServerFacade? = nil,
     radioID: UUID
   ) {
-    self.init(
-      host: host,
-      dataStore: dataStore,
-      roomServerFacade: roomServerFacade,
-      radioID: radioID,
-      operationGate: RadioOperationGate(host: host, boundRadioID: radioID)
-    )
+    self.host = host
+    self.dataStore = dataStore ?? RustDataStore(host: host)
+    self.radioID = radioID
   }
 
   deinit {
-    pushEventsTask?.cancel()
     eventHub.close()
   }
 
@@ -994,10 +956,20 @@ public actor RoomServerService {
     eventHub.makeStream()
   }
 
-  public func retire() async {
-    serviceLifetime.retire()
-    pushEventsTask?.cancel()
-    pushEventsTask = nil
+  nonisolated func publishMessageStatus(rawMessageID: Data, rawStatus: Int64) {
+    guard let messageID = UUID(ffiBytes: rawMessageID),
+          let status = MessageStatus(rawValue: Int(rawStatus)) else {
+      return
+    }
+    eventHub.publish(.statusUpdated(messageID: messageID, status: status))
+  }
+
+  nonisolated func publishConnectionRecovered(rawSessionID: Data) {
+    guard let sessionID = UUID(ffiBytes: rawSessionID) else { return }
+    eventHub.publish(.connectionRecovered(sessionID: sessionID))
+  }
+
+  nonisolated func closeEvents() {
     eventHub.close()
   }
 
@@ -1009,15 +981,23 @@ public actor RoomServerService {
     pathLength: UInt8 = 0,
     onRetryingViaFlood: (@Sendable () -> Void)? = nil
   ) async throws -> RemoteNodeSessionDTO {
-    guard contact.radioID == radioID else {
+    guard radioID == self.radioID,
+          contact.radioID == radioID,
+          host.connectionState.radioIDOrNil == radioID else {
       throw RoomServerError.notConnected
     }
-    try operationGate.requireActive(radioID: radioID, throwing: RoomServerError.notConnected)
-    let outcome = try await roomServerFacade.joinRoom(
-      contactID: contact.id,
-      password: password,
-      rememberPassword: rememberPassword,
-      useFloodOverride: pathLength == ProtocolLimits.floodPathSentinel,
+    let source = RemoteNodeService.makePasswordSource(password: password, requireStoredWhenNil: false)
+    let persistence: LoginPasswordPersistence = password != nil
+      ? .storeOrDelete(remember: rememberPassword)
+      : .preserveStored
+    let outcome = try await RemoteNodeService.performLogin(
+      host: host,
+      target: .joinRoom(
+        contactId: contact.id.ffiBytes,
+        password: source,
+        passwordPersistence: persistence,
+        useFloodOverride: pathLength == ProtocolLimits.floodPathSentinel
+      ),
       onRetryingViaFlood: onRetryingViaFlood
     )
     guard let session = try await dataStore.fetchRemoteNodeSession(id: outcome.sessionID) else {
@@ -1031,10 +1011,13 @@ public actor RoomServerService {
     pathLength: UInt8 = 0,
     onRetryingViaFlood: (@Sendable () -> Void)? = nil
   ) async throws -> RemoteNodeSessionDTO {
-    try operationGate.requireActive(radioID: radioID, throwing: RoomServerError.notConnected)
-    let outcome = try await roomServerFacade.reconnectRoom(
-      sessionID: sessionID,
-      useFloodOverride: pathLength == ProtocolLimits.floodPathSentinel,
+    _ = try await requireActiveSession(sessionID)
+    let outcome = try await RemoteNodeService.performLogin(
+      host: host,
+      target: .reconnectRoom(
+        sessionId: sessionID.ffiBytes,
+        useFloodOverride: pathLength == ProtocolLimits.floodPathSentinel
+      ),
       onRetryingViaFlood: onRetryingViaFlood
     )
     guard let session = try await dataStore.fetchRemoteNodeSession(id: outcome.sessionID) else {
@@ -1044,21 +1027,48 @@ public actor RoomServerService {
   }
 
   public func leaveRoom(sessionID: UUID, publicKey _: Data) async throws {
-    try operationGate.requireActive(radioID: radioID, throwing: RoomServerError.notConnected)
-    try await roomServerFacade.leaveRoom(sessionID: sessionID)
+    _ = try await requireActiveSession(sessionID)
+    let rawID = sessionID.ffiBytes
+    do {
+      try await host.runAsyncOp { runtime, clock in
+        try await runtime.leaveRoom(sessionId: rawID, clock: clock)
+      }
+    } catch {
+      throw RustErrorBridge.mapRemoteNodeError(error)
+    }
   }
 
   public func refreshMessages(for room: RemoteNodeSessionDTO) async throws {
-    guard room.radioID == radioID else {
+    guard room.radioID == radioID, host.connectionState.radioIDOrNil == radioID else {
       throw RoomServerError.notConnected
     }
-    try operationGate.requireActive(radioID: radioID, throwing: RoomServerError.notConnected)
-    try await roomServerFacade.refreshMessages(sessionID: room.id)
+    let rawID = room.id.ffiBytes
+    try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.refreshRoomMessages(
+        sessionId: rawID,
+        clock: clock,
+        cancel: cancel
+      )
+    }
   }
 
   public func postMessage(sessionID: UUID, text: String) async throws -> RoomMessageDTO {
-    try operationGate.requireActive(radioID: radioID, throwing: RoomServerError.notConnected)
-    let messageID = try await roomServerFacade.postMessage(sessionID: sessionID, text: text)
+    _ = try await requireActiveSession(sessionID)
+    let messageID = UUID()
+    let rawSessionID = sessionID.ffiBytes
+    let rawMessageID = messageID.ffiBytes
+    do {
+      try await host.runAsyncOp { runtime, clock in
+        try await runtime.sendRoomMessage(
+          sessionId: rawSessionID,
+          messageId: rawMessageID,
+          text: text,
+          clock: clock
+        )
+      }
+    } catch {
+      throw RustErrorBridge.mapRemoteNodeError(error)
+    }
     guard let saved = try await dataStore.fetchRoomMessage(id: messageID) else {
       throw RoomServerError.invalidResponse
     }
@@ -1066,8 +1076,21 @@ public actor RoomServerService {
   }
 
   public func retryMessage(id: UUID) async throws -> RoomMessageDTO {
-    try operationGate.requireActive(radioID: radioID, throwing: RoomServerError.notConnected)
-    try await roomServerFacade.retryMessage(messageID: id)
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw RoomServerError.notConnected
+    }
+    guard let message = try await dataStore.fetchRoomMessage(id: id) else {
+      throw RoomServerError.invalidResponse
+    }
+    _ = try await requireActiveSession(message.sessionID)
+    let rawMessageID = id.ffiBytes
+    do {
+      try await host.runAsyncOp { runtime, clock in
+        try await runtime.retryRoomMessage(messageId: rawMessageID, clock: clock)
+      }
+    } catch {
+      throw RustErrorBridge.mapRemoteNodeError(error)
+    }
     guard let updated = try await dataStore.fetchRoomMessage(id: id) else {
       throw RoomServerError.invalidResponse
     }
@@ -1079,7 +1102,7 @@ public actor RoomServerService {
     limit: Int? = nil,
     offset: Int? = nil
   ) async throws -> [RoomMessageDTO] {
-    try await roomServerFacade.fetchMessages(
+    try await dataStore.fetchRoomMessages(
       radioID: radioID,
       sessionID: sessionID,
       limit: limit,
@@ -1088,92 +1111,48 @@ public actor RoomServerService {
   }
 
   public func markAsRead(sessionID: UUID) async throws {
-    try await roomServerFacade.markAsRead(sessionID: sessionID)
+    try await dataStore.resetRoomUnreadCount(sessionID)
   }
 
-  public func getConnectedSession(publicKeyPrefix: Data) async throws -> RemoteNodeSessionDTO? {
-    guard let session = try await dataStore.fetchRemoteNodeSession(
-      radioID: radioID,
-      publicKeyPrefix: publicKeyPrefix
-    ), session.isConnected, session.role == .roomServer else {
-      return nil
+  private func requireActiveSession(_ sessionID: UUID) async throws -> RemoteNodeSessionDTO {
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw RoomServerError.notConnected
+    }
+    guard let session = try await dataStore.fetchRemoteNodeSession(id: sessionID) else {
+      throw RoomServerError.sessionNotFound
+    }
+    guard session.radioID == radioID, host.connectionState.radioIDOrNil == radioID else {
+      throw RoomServerError.notConnected
     }
     return session
   }
 }
 
 public actor BinaryProtocolService {
-  public static let defaultPubkeyPrefixLength: UInt8 = 6
-
   public let host: RustRuntimeHost
-  public let settingsFacade: RustSettingsFacade
-  public let remoteNodeFacade: RustRemoteNodeFacade
-  private let operationGate: RadioOperationGate
+  public let radioID: UUID?
 
-  init(
-    host: RustRuntimeHost,
-    settingsFacade: RustSettingsFacade? = nil,
-    remoteNodeFacade: RustRemoteNodeFacade? = nil,
-    operationGate: RadioOperationGate
-  ) {
-    let store = RustDataStore(host: host)
+  public init(host: RustRuntimeHost, radioID: UUID? = nil) {
     self.host = host
-    self.settingsFacade = settingsFacade ?? RustSettingsFacade(host: host)
-    self.remoteNodeFacade = remoteNodeFacade ?? RustRemoteNodeFacade(host: host, dataStore: store)
-    self.operationGate = operationGate
+    self.radioID = radioID
   }
 
-  public init(
-    host: RustRuntimeHost,
-    settingsFacade: RustSettingsFacade? = nil,
-    remoteNodeFacade: RustRemoteNodeFacade? = nil
-  ) {
-    self.init(
-      host: host,
-      settingsFacade: settingsFacade,
-      remoteNodeFacade: remoteNodeFacade,
-      operationGate: RadioOperationGate(host: host)
-    )
+  private func requireActiveRadio() throws {
+    guard let activeRadioID = host.connectionState.radioIDOrNil,
+          radioID == nil || radioID == activeRadioID else {
+      throw BinaryProtocolError.notConnected
+    }
   }
 
   public func getSelfTelemetry() async throws -> MC1Services.TelemetryResponse {
-    try operationGate.requireActiveBound(throwing: BinaryProtocolError.notConnected)
+    try requireActiveRadio()
     do {
-      return try await settingsFacade.getSelfTelemetry().response
+      let decoded = try await host.runCancellableAsyncOp { runtime, clock, cancel in
+        try await runtime.getSelfTelemetry(clock: clock, cancel: cancel)
+      }
+      return MC1Services.TelemetryResponse(ffi: decoded.raw)
     } catch {
-      throw Self.mapBinaryProtocolError(error)
-    }
-  }
-
-  public func requestStatus(
-    from publicKey: Data,
-    priority: MeshRequestPriority = .interactive
-  ) async throws -> MC1Services.StatusResponse {
-    try operationGate.requireActiveBound(throwing: BinaryProtocolError.notConnected)
-    do {
-      return try await remoteNodeFacade.requestStatus(
-        publicKey: publicKey,
-        isBackground: priority == .background
-      )
-    } catch {
-      throw Self.mapBinaryProtocolError(error)
-    }
-  }
-
-  public func requestStatus(
-    from publicKey: Data,
-    type: ContactType,
-    priority: MeshRequestPriority = .interactive
-  ) async throws -> MC1Services.StatusResponse {
-    try operationGate.requireActiveBound(throwing: BinaryProtocolError.notConnected)
-    do {
-      return try await remoteNodeFacade.requestStatus(
-        publicKey: publicKey,
-        contactTypeRaw: type.rawValue,
-        isBackground: priority == .background
-      )
-    } catch {
-      throw Self.mapBinaryProtocolError(error)
+      throw RustErrorBridge.mapBinaryProtocolError(error)
     }
   }
 
@@ -1181,56 +1160,19 @@ public actor BinaryProtocolService {
     from publicKey: Data,
     priority: MeshRequestPriority = .interactive
   ) async throws -> MC1Services.TelemetryResponse {
-    try operationGate.requireActiveBound(throwing: BinaryProtocolError.notConnected)
+    try requireActiveRadio()
+    let target = makeRemoteTarget(publicKey: publicKey, priority: priority)
     do {
-      return try await remoteNodeFacade.requestTelemetry(
-        publicKey: publicKey,
-        isBackground: priority == .background
-      ).response
+      let decoded = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+        try await runtime.requestRemoteTelemetry(
+          target: target,
+          clock: clock,
+          cancel: cancel
+        )
+      }
+      return MC1Services.TelemetryResponse(ffi: decoded.raw)
     } catch {
-      throw Self.mapBinaryProtocolError(error)
-    }
-  }
-
-  public func requestNeighbours(
-    from publicKey: Data,
-    count: UInt8 = 255,
-    offset: UInt16 = 0,
-    orderBy: UInt8 = 0,
-    pubkeyPrefixLength: UInt8 = defaultPubkeyPrefixLength,
-    priority: MeshRequestPriority = .interactive
-  ) async throws -> MC1Services.NeighboursResponse {
-    try operationGate.requireActiveBound(throwing: BinaryProtocolError.notConnected)
-    do {
-      return try await remoteNodeFacade.requestNeighbours(
-        publicKey: publicKey,
-        count: count,
-        offset: offset,
-        orderBy: orderBy,
-        pubkeyPrefixLength: pubkeyPrefixLength,
-        isBackground: priority == .background
-      )
-    } catch {
-      throw Self.mapBinaryProtocolError(error)
-    }
-  }
-
-  public func fetchAllNeighbours(
-    from publicKey: Data,
-    orderBy: UInt8 = 0,
-    pubkeyPrefixLength: UInt8 = defaultPubkeyPrefixLength,
-    priority: MeshRequestPriority = .interactive
-  ) async throws -> MC1Services.NeighboursResponse {
-    try operationGate.requireActiveBound(throwing: BinaryProtocolError.notConnected)
-    do {
-      return try await remoteNodeFacade.fetchAllNeighbours(
-        publicKey: publicKey,
-        orderBy: orderBy,
-        pubkeyPrefixLength: pubkeyPrefixLength,
-        isBackground: priority == .background
-      )
-    } catch {
-      throw Self.mapBinaryProtocolError(error)
+      throw RustErrorBridge.mapBinaryProtocolError(error)
     }
   }
 
@@ -1240,44 +1182,24 @@ public actor BinaryProtocolService {
     flags: UInt8 = 0,
     path: Data? = nil
   ) async throws -> MC1Services.MessageSentInfo {
-    try operationGate.requireActiveBound(throwing: BinaryProtocolError.notConnected)
+    try requireActiveRadio()
+    let resolvedTag = tag ?? host.nextTraceTag()
+    let resolvedAuth = authCode ?? 0
+    let resolvedPath = path ?? Data()
     do {
-      return try await settingsFacade.sendTrace(
-        tag: tag,
-        authCode: authCode ?? 0,
-        flags: flags,
-        path: path ?? Data()
-      )
+      let sent = try await host.runCancellableAsyncOp { runtime, clock, cancel in
+        try await runtime.sendTrace(
+          tag: resolvedTag,
+          authCode: resolvedAuth,
+          flags: flags,
+          path: resolvedPath,
+          clock: clock,
+          cancel: cancel
+        )
+      }
+      return MC1Services.MessageSentInfo(ffi: sent)
     } catch {
-      throw Self.mapBinaryProtocolError(error)
-    }
-  }
-
-  private static func mapBinaryProtocolError(_ error: any Error) -> any Error {
-    if error is CancellationError {
-      return CancellationError()
-    }
-    switch error {
-    case let binaryError as BinaryProtocolError:
-      return binaryError
-    case RemoteNodeError.notConnected, SettingsServiceError.notConnected:
-      return BinaryProtocolError.notConnected
-    case RemoteNodeError.timeout:
-      return BinaryProtocolError.sessionError(.timeout)
-    case RemoteNodeError.invalidResponse, SettingsServiceError.invalidResponse:
-      return BinaryProtocolError.invalidResponse
-    case let RemoteNodeError.sessionError(meshError),
-         let SettingsServiceError.sessionError(meshError),
-         let meshError as MeshCoreError:
-      if case .timeout = meshError {
-        return BinaryProtocolError.sessionError(.timeout)
-      }
-      if case .notConnected = meshError {
-        return BinaryProtocolError.notConnected
-      }
-      return BinaryProtocolError.sessionError(meshError)
-    default:
-      return BinaryProtocolError.sendFailed
+      throw RustErrorBridge.mapBinaryProtocolError(error)
     }
   }
 }

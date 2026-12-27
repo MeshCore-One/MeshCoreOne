@@ -55,11 +55,9 @@ impl LocalMigrationWriter {
                 region_scope_matches_json=excluded.region_scope_matches_json,
                 transport_raw_value=excluded.transport_raw_value;",
             )?;
-            let mut blob_stmt = tx.prepare(
-                "INSERT OR REPLACE INTO legacy_message_preview_blobs (message_id, radio_id, image_data, icon_data) VALUES (?1, ?2, ?3, ?4);",
+            let mut preview_stmt = tx.prepare(
+                "INSERT OR IGNORE INTO link_preview_data (url, title, image_data, icon_data, image_width, image_height, fetched_at) VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5);",
             )?;
-            let mut del_blob_stmt =
-                tx.prepare("DELETE FROM legacy_message_preview_blobs WHERE message_id = ?1;")?;
             for row in rows {
                 check_cancel(cancel)?;
                 check_finite(row.created_at, "created_at")?;
@@ -132,15 +130,19 @@ impl LocalMigrationWriter {
                     &matches_json,
                     transport.as_i64(),
                 ])?;
-                if row.link_preview_image_data.is_some() || row.link_preview_icon_data.is_some() {
-                    blob_stmt.execute(params![
-                        &row.id[..],
-                        &row.radio_id[..],
+                if (row.link_preview_image_data.is_some() || row.link_preview_icon_data.is_some())
+                    && let Some(url) = row
+                        .link_preview_url
+                        .as_deref()
+                        .filter(|u| !u.trim().is_empty())
+                {
+                    preview_stmt.execute(params![
+                        url,
+                        row.link_preview_title.as_deref(),
                         row.link_preview_image_data.as_deref(),
                         row.link_preview_icon_data.as_deref(),
+                        row.created_at,
                     ])?;
-                } else {
-                    del_blob_stmt.execute([&row.id[..]])?;
                 }
             }
         }

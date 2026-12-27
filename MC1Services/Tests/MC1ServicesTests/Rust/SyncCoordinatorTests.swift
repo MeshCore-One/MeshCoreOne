@@ -289,10 +289,9 @@ struct SyncCoordinatorTests {
       radioID: radioID,
       notificationService: notifications.service
     )
-    let settingsFacade = RustSettingsFacade(host: fixture.host)
 
     shouldHoldContacts.withLock { $0 = true }
-    try await settingsFacade.triggerFullSync(forceFullSync: true)
+    try await fixture.host.dispatch(.triggerFullSync(forceFullSync: true))
     await contactsArrived.wait()
     try await waitUntil { notifications.service.isSuppressingNotifications }
     #expect(notifications.service.isSuppressingNotifications)
@@ -317,7 +316,7 @@ struct SyncCoordinatorTests {
       onEnded: { recorder.recordEnded($0) },
       onPhaseChanged: { recorder.recordPhase($0) }
     )
-    try await settingsFacade.triggerFullSync(forceFullSync: true)
+    try await fixture.host.dispatch(.triggerFullSync(forceFullSync: true))
     await secondArrived.wait()
     try await waitUntil { notifications.service.isSuppressingNotifications }
     #expect(notifications.service.isSuppressingNotifications)
@@ -358,7 +357,7 @@ struct SyncCoordinatorTests {
       return nil
     }
 
-    try await settingsFacade.triggerFullSync(forceFullSync: true)
+    try await fixture.host.dispatch(.triggerFullSync(forceFullSync: true))
     await thirdArrived.wait()
     try await waitUntil { notifications.service.isSuppressingNotifications }
 
@@ -422,8 +421,7 @@ struct SyncCoordinatorTests {
     }
     defer { pushWatcher.cancel() }
 
-    let settingsFacade = RustSettingsFacade(host: fixture.host)
-    try await settingsFacade.triggerFullSync(forceFullSync: true)
+    try await fixture.host.dispatch(.triggerFullSync(forceFullSync: true))
 
     for attempt in 1...4 {
       try await waitUntil { completedCount.withLock { $0 >= attempt } }
@@ -493,12 +491,8 @@ struct SyncCoordinatorTests {
     )
 
     let roomContact = try #require(try await store.fetchContact(radioID: radioID, publicKey: roomKey))
-    let roomFacade = RustRoomServerFacade(
-      host: fixture.host,
-      dataStore: store,
-      remoteNodeFacade: RustRemoteNodeFacade(host: fixture.host, dataStore: store)
-    )
-    _ = try await roomFacade.joinRoom(contactID: roomContact.id, password: "roompw")
+    let roomService = RoomServerService(host: fixture.host, dataStore: store, radioID: radioID)
+    _ = try await roomService.joinRoom(radioID: radioID, contact: roomContact, password: "roompw")
 
     let coordinator = SyncCoordinator(
       host: fixture.host,
@@ -696,7 +690,7 @@ struct SyncCoordinatorTests {
     }
 
     includeOrphanContact.withLock { $0 = true }
-    try await RustSettingsFacade(host: fixture.host).triggerFullSync(forceFullSync: true)
+    try await fixture.host.dispatch(.triggerFullSync(forceFullSync: true))
     try await waitUntil {
       guard let adoptedContact = try? await store.fetchContact(radioID: radioID, publicKey: orphanKey) else {
         return false
@@ -744,7 +738,7 @@ struct SyncCoordinatorTests {
       }
     }
     let badgesBeforeBarrier = notifications.badgeCounts.count
-    try await RustSettingsFacade(host: fixture.host).triggerFullSync(forceFullSync: true)
+    try await fixture.host.dispatch(.triggerFullSync(forceFullSync: true))
     try await waitUntil {
       recordedEvents.withLock { events in
         events.count {
@@ -822,12 +816,8 @@ struct SyncCoordinatorTests {
     let store = RustDataStore(host: fixture.host)
     let publicChannel = try #require(try await store.fetchChannel(radioID: radioID, index: 0))
     let roomContact = try #require(try await store.fetchContact(radioID: radioID, publicKey: roomKey))
-    let roomFacade = RustRoomServerFacade(
-      host: fixture.host,
-      dataStore: store,
-      remoteNodeFacade: RustRemoteNodeFacade(host: fixture.host, dataStore: store)
-    )
-    let joinedRoom = try await roomFacade.joinRoom(contactID: roomContact.id, password: "roompw")
+    let roomService = RoomServerService(host: fixture.host, dataStore: store, radioID: radioID)
+    let joinedRoom = try await roomService.joinRoom(radioID: radioID, contact: roomContact, password: "roompw")
 
     let linkLifetime = ReceiveScope.Lifetime()
     let scope = ReceiveScope(radioID: radioID, link: linkLifetime, partition: ReceiveScope.Lifetime())
@@ -873,7 +863,7 @@ struct SyncCoordinatorTests {
     }
 
     let beforeRooms = conversationEvents.withLock { $0 }
-    try await store.setSessionNotificationLevel(joinedRoom.sessionID, level: .muted)
+    try await store.setSessionNotificationLevel(joinedRoom.id, level: .muted)
     try await waitUntil("rooms dirty epoch should publish conversationsChanged") {
       conversationEvents.withLock { $0 } > beforeRooms
     }

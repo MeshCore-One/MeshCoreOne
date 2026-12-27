@@ -22,7 +22,7 @@ extension SettingsIdentityMetadataProvenanceTests {
   static let continuationPreset = RadioPreset(
     id: "continuation-source", name: "Continuation source", region: .northAmerica,
     frequencyMHz: 915, bandwidthKHz: 125, spreadingFactor: 7, codingRate: 5,
-    pathHashSize: 1, availability: .countries(["US"])
+    pathHashSize: 1
   )
 
   static func telemetryPacket(publicKey: Data) -> Data {

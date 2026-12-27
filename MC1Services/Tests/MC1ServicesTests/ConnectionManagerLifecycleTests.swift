@@ -1,4 +1,5 @@
 import Foundation
+import MC1FFIBindings
 @testable import MC1Services
 import Synchronization
 import Testing
@@ -126,22 +127,12 @@ struct ConnectionManagerLifecycleTests {
       #expect(sawNonNilServicesOnReadyCallback)
       #expect(manager.connectionState == .ready)
       #expect(manager.currentTransportType == transportType)
-      #expect(manager.detectedPlatform == .esp32)
       #expect(manager.lastConnectedDeviceID == snapshot.device.id)
       #expect(manager.lastConnectedRadioID == snapshot.device.radioID)
 
-      let bondStore = LastConnectionStore(defaults: harness.defaults)
-      if transportType == .bluetooth {
-        #expect(bondStore.bondVerifiedDeviceID == harness.peripheralID)
-        #expect(await harness.stateMachine.hasBondVerification(deviceID: harness.peripheralID))
-        #expect(await harness.stateMachine.appSessionLiveDeviceID == harness.peripheralID)
-        #expect(await harness.stateMachine.writePacingDelay > 0)
-        #expect(manager.wifiHeartbeatTask == nil)
-      } else {
+      if transportType == .wifi {
         #expect(await harness.wifiTransport.connectionInfo?.host == "192.168.1.50")
         #expect(await harness.wifiTransport.connectionInfo?.port == 5000)
-        #expect(bondStore.bondVerifiedDeviceID == nil)
-        #expect(manager.wifiHeartbeatTask != nil)
       }
 
       let establishedSteps = timeline.withLock { $0 }
@@ -170,14 +161,12 @@ struct ConnectionManagerLifecycleTests {
       #expect(manager.connectedDevice == nil)
       #expect(manager.services == nil)
       #expect(manager.currentTransportType == nil)
-      #expect(manager.wifiHeartbeatTask == nil)
       #expect(manager.connectionIntent == .userDisconnected)
       #expect(manager.shouldSuppressDisconnectedPill)
       #expect(timeline.withLock { $0.contains(.connectionLost(snapshot.generation)) })
 
       if transportType == .bluetooth {
         #expect(await harness.bleTransport.disconnectInvocations == 1)
-        #expect(await harness.stateMachine.appSessionLiveDeviceID == nil)
       } else {
         #expect(await harness.wifiTransport.disconnectCount == 1)
       }
@@ -329,6 +318,92 @@ struct ConnectionManagerLifecycleTests {
       await manager.reconnectLastUsedTransport(device: wifiOnlyDevice, lastDeviceID: wifiOnlyID)
       #expect(manager.connectionState == .disconnected)
       #expect(!manager.isReconnectionWatchdogRunning)
+    }
+  }
+
+  @Test
+  func `retired generation syncCompleted does not poison successor generation establishment`() async throws {
+    try await ConnectionManagerTestHarness.withHarness { harness in
+      let manager = harness.manager
+      let radioID = UUID()
+      let deferredSummary = SyncResult(
+        contacts: .skipped,
+        channels: .clean,
+        messages: .clean,
+        failedChannelIndices: Data()
+      )
+
+      manager.handleSyncingPush(generation: 1, rawRadioID: radioID.ffiBytes)
+      await manager.handleDisconnectedPush(generation: 1)
+      #expect(manager.earlyGenerationSignals[1]?.didObserveDisconnected == true)
+
+      manager.handleSyncCompletedPush(rawRadioID: radioID.ffiBytes, summary: deferredSummary)
+      #expect(manager.earlyGenerationSignals[1]?.lastSyncSummary == nil)
+
+      let gen2 = manager.registerPendingEstablishment(for: 2)
+      #expect(manager.earlyGenerationSignals[1] == nil)
+      #expect(gen2.lastSyncSummary == nil)
+      #expect(!gen2.syncDeferredInBackground)
+
+      manager.handleSyncingPush(generation: 2, rawRadioID: radioID.ffiBytes)
+      #expect(gen2.resolvedRadioID == radioID)
+      #expect(gen2.lastSyncSummary == nil)
+      #expect(!gen2.syncDeferredInBackground)
+
+      manager.handleSyncCompletedPush(rawRadioID: radioID.ffiBytes, summary: deferredSummary)
+      #expect(gen2.lastSyncSummary?.radioID == radioID)
+      #expect(gen2.syncDeferredInBackground)
+      manager.pendingEstablishment = nil
+
+      manager.handleSyncingPush(generation: 3, rawRadioID: radioID.ffiBytes)
+      manager.handleSyncCompletedPush(rawRadioID: radioID.ffiBytes, summary: deferredSummary)
+      #expect(manager.earlyGenerationSignals[3]?.lastSyncSummary?.radioID == radioID)
+
+      let gen4 = manager.registerPendingEstablishment(for: 4)
+      #expect(manager.earlyGenerationSignals[3] == nil)
+      #expect(gen4.lastSyncSummary == nil)
+      #expect(!gen4.syncDeferredInBackground)
+    }
+  }
+
+  @Test
+  func `early syncCompleted for mismatched radioID does not defer or poison target radio establishment`() async throws {
+    try await ConnectionManagerTestHarness.withHarness { harness in
+      let manager = harness.manager
+      let radioA = UUID()
+      let radioB = UUID()
+      let deferredSummary = SyncResult(
+        contacts: .skipped,
+        channels: .clean,
+        messages: .clean,
+        failedChannelIndices: Data()
+      )
+
+      manager.handleSyncingPush(generation: 5, rawRadioID: radioA.ffiBytes)
+      manager.handleSyncCompletedPush(rawRadioID: radioB.ffiBytes, summary: deferredSummary)
+      #expect(manager.earlyGenerationSignals[5]?.radioID == radioA)
+      #expect(manager.earlyGenerationSignals[5]?.lastSyncSummary == nil)
+
+      let pending = manager.registerPendingEstablishment(for: 5)
+      #expect(pending.resolvedRadioID == radioA)
+      #expect(pending.lastSyncSummary == nil)
+      #expect(!pending.syncDeferredInBackground)
+
+      manager.handleSyncCompletedPush(rawRadioID: radioB.ffiBytes, summary: deferredSummary)
+      #expect(pending.lastSyncSummary == nil)
+      #expect(!pending.syncDeferredInBackground)
+
+      manager.handleSyncCompletedPush(rawRadioID: radioA.ffiBytes, summary: deferredSummary)
+      #expect(pending.lastSyncSummary?.radioID == radioA)
+      #expect(pending.syncDeferredInBackground)
+
+      let pendingLateID = manager.registerPendingEstablishment(for: 6)
+      manager.handleSyncCompletedPush(rawRadioID: radioB.ffiBytes, summary: deferredSummary)
+      #expect(pendingLateID.lastSyncSummary?.radioID == radioB)
+      manager.handleSyncingPush(generation: 6, rawRadioID: radioA.ffiBytes)
+      #expect(pendingLateID.resolvedRadioID == radioA)
+      #expect(pendingLateID.lastSyncSummary == nil)
+      #expect(!pendingLateID.syncDeferredInBackground)
     }
   }
 }

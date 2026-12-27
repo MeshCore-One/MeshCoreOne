@@ -14,7 +14,14 @@ final class TracePathViewModel {
   var outboundPath: [PathHop] = []
   var availableRepeaters: [ContactDTO] = []
   var availableRooms: [ContactDTO] = []
-  var autoReturnPath = true
+  var autoReturnPath = true {
+    didSet {
+      if autoReturnPath != oldValue {
+        clampOutboundPathIfNeeded()
+      }
+    }
+  }
+
   private var allContacts: [ContactDTO] = []
   var discoveredRepeaters: [DiscoveredNodeDTO] = []
 
@@ -497,6 +504,7 @@ final class TracePathViewModel {
     if connectedDevice?.supportsTraceHashSizeOverride != true {
       traceHashMode = nil
     }
+    clampOutboundPathIfNeeded()
     guard let dataStore else { return }
     do {
       let contacts = try await dataStore.fetchContacts(radioID: radioID)
@@ -519,6 +527,7 @@ final class TracePathViewModel {
   /// Add a node to the outbound path
   func addNode(_ node: some RepeaterResolvable) {
     clearError()
+    if let hopLimit, outboundPath.count >= hopLimit { return }
     let hashBytes = Data(node.publicKey.prefix(hashSize))
     let hop = PathHop(hashBytes: hashBytes, publicKey: node.publicKey, resolvedName: node.resolvableName)
     outboundPath.append(hop)
@@ -545,6 +554,7 @@ final class TracePathViewModel {
       hop.hashBytes = bytes
       return hop
     }
+    clampOutboundPathIfNeeded()
     activeSavedPath = nil
     result = nil
   }
@@ -563,7 +573,7 @@ final class TracePathViewModel {
       case .alreadyInPath: result.alreadyInPath.append(entry.code)
       case .notFound: result.notFound.append(entry.code)
       case .invalidFormat: result.invalidFormat.append(entry.code)
-      case .pathFull: assertionFailure("trace paths are uncapped, so classifyCodes never yields .pathFull")
+      case .pathFull: break
       }
     }
 
@@ -771,6 +781,7 @@ final class TracePathViewModel {
     }
 
     activeSavedPath = savedPath
+    clampOutboundPathIfNeeded()
     logger.info("Loaded saved path: \(savedPath.name) with \(self.outboundPath.count) hops")
   }
 
@@ -939,7 +950,6 @@ final class TracePathViewModel {
     }
   }
 
-  /// A post-tag send error still permits a response; a consumed request cannot be revived by send completion.
   private func sendAndArm(ticket: Epoch.Ticket, isBatch: Bool) async {
     let input = TraceRequestState.Input(
       ticket: ticket,
@@ -947,13 +957,6 @@ final class TracePathViewModel {
       path: fullPathBytes,
       flags: effectiveTraceMode
     )
-    do {
-      try await preflightBeforeTag()
-    } catch {
-      guard isCurrent(ticket) else { return }
-      failBeforeTag(input: input)
-      return
-    }
     guard isCurrent(ticket) else { return }
 
     let submission = TraceRequestState.Submission(
@@ -969,7 +972,11 @@ final class TracePathViewModel {
       let sentInfo = try await performSendTrace(tag: submission.tag, flags: input.flags, path: Data(input.path))
       timeoutSeconds = responseTimeoutSeconds(suggestedTimeoutMs: sentInfo.suggestedTimeoutMs)
     } catch {
-      timeoutSeconds = unackedTimeoutSeconds
+      guard isCurrent(ticket), case let .sending(current) = traceRequest,
+            current.tag == submission.tag, current.input.ticket == ticket else { return }
+      traceRequest.finish()
+      failSend(input: input, error: error)
+      return
     }
     guard isCurrent(ticket), case let .sending(current) = traceRequest,
           current.tag == submission.tag, current.input.ticket == ticket else { return }
@@ -978,16 +985,8 @@ final class TracePathViewModel {
     armTimeout(submission: submission, timeoutSeconds: timeoutSeconds, clock: timeoutClock)
   }
 
-  private func preflightBeforeTag() async throws {
-    #if DEBUG
-      if let throwBeforeTagForTesting {
-        try await throwBeforeTagForTesting()
-      }
-    #endif
-  }
-
-  private func failBeforeTag(input: TraceRequestState.Input) {
-    logger.error("Failed to send trace before a tag was assigned")
+  private func failSend(input: TraceRequestState.Input, error: Error) {
+    logger.error("Failed to send trace: \(error.localizedDescription)")
     if input.isBatch {
       let failedResult = TraceResult.sendFailed(
         L10n.Contacts.Contacts.Trace.Error.sendFailed,
@@ -1020,23 +1019,9 @@ final class TracePathViewModel {
   private static let floodSlackFactor = 1.2
 
   func responseTimeoutSeconds(suggestedTimeoutMs: UInt32) -> Double {
-    #if DEBUG
-      if let responseTimeoutSecondsForTesting {
-        return responseTimeoutSecondsForTesting
-      }
-    #endif
     guard suggestedTimeoutMs > 0 else { return Self.floodTimeoutSeconds }
     let scaled = Double(suggestedTimeoutMs) / 1000.0 * Self.floodSlackFactor + Self.floodGraceSeconds
     return min(max(scaled, Self.floodMinTimeoutSeconds), Self.floodMaxTimeoutSeconds)
-  }
-
-  private var unackedTimeoutSeconds: Double {
-    #if DEBUG
-      if let unackedTimeoutSecondsForTesting {
-        return unackedTimeoutSecondsForTesting
-      }
-    #endif
-    return Self.floodTimeoutSeconds
   }
 
   private func performSendTrace(tag: UInt32, flags: UInt8, path: Data) async throws -> MessageSentInfo {
@@ -1114,13 +1099,6 @@ final class TracePathViewModel {
     guard ticket.isCurrent(in: executionEpoch), dataStore != nil else { return }
     Task { @MainActor [weak self] in
       guard let self, ticket.isCurrent(in: self.executionEpoch), let dataStore = self.dataStore else { return }
-      #if DEBUG
-        defer { afterTraceRunAppendForTesting?() }
-        if let beforeTraceRunAppendForTesting {
-          await beforeTraceRunAppendForTesting()
-        }
-      #endif
-      guard ticket.isCurrent(in: self.executionEpoch) else { return }
       do {
         try await dataStore.appendTracePathRun(pathID: pathID, run: run)
         guard ticket.isCurrent(in: self.executionEpoch) else { return }
@@ -1276,35 +1254,6 @@ final class TracePathViewModel {
 
   #if DEBUG
     var sendTraceForTesting: (@MainActor (UInt32, UInt8, Data) async throws -> MessageSentInfo)?
-    var throwBeforeTagForTesting: (@MainActor () async throws -> Void)?
-    var responseTimeoutSecondsForTesting: Double?
-    var unackedTimeoutSecondsForTesting: Double?
-    var beforeTraceRunAppendForTesting: (@MainActor () async -> Void)?
-    var afterTraceRunAppendForTesting: (@MainActor () -> Void)?
-    var executionTaskForTesting: Task<Void, Never>? {
-      executionTask
-    }
-
-    var traceEventsTaskForTesting: Task<Void, Never>? {
-      traceEventsTask
-    }
-
-    var timeoutTaskForTesting: Task<Void, Never>? {
-      traceRequest.timeoutTask
-    }
-
-    var errorAutoClearTaskForTesting: Task<Void, Never>? {
-      errorAutoClearTask
-    }
-
-    var pendingTagForTesting: UInt32? {
-      traceRequest.submission?.tag
-    }
-
-    var hasActiveTimeoutTaskForTesting: Bool {
-      guard let timeoutTask = traceRequest.timeoutTask else { return false }
-      return !timeoutTask.isCancelled
-    }
 
     /// Installs a complete submitted request without sending to a radio.
     func setPendingTraceForTesting(_ tag: UInt32, radioID: UUID? = nil, path: [UInt8]? = nil) {
@@ -1329,14 +1278,24 @@ final class TracePathViewModel {
 // MARK: - HopPickerSource
 
 extension TracePathViewModel: HopPickerSource {
+  private static let maxTotalHops = 63
+  private static let traceReplyHeaderBytes = 13
+
   var currentHopCount: Int {
     outboundPath.count
   }
 
-  /// Trace paths are uncapped; `nil` tells the shared picker not to gate adds
-  /// (the `HopPickerSource` default then makes `isPathFull` always `false`).
+  /// Caps trace hops at 63 and fits `onTraceRecv` (`13 + hops * (hashSize + 1)`) within `ProtocolLimits.maxFrameSize`.
   var hopLimit: Int? {
-    nil
+    let maxTotal = min(Self.maxTotalHops, (ProtocolLimits.maxFrameSize - Self.traceReplyHeaderBytes) / (hashSize + 1))
+    return autoReturnPath ? (maxTotal + 1) / 2 : maxTotal
+  }
+
+  private func clampOutboundPathIfNeeded() {
+    guard let hopLimit, outboundPath.count > hopLimit else { return }
+    outboundPath = Array(outboundPath.prefix(hopLimit))
+    activeSavedPath = nil
+    result = nil
   }
 
   func appendHop(_ node: some RepeaterResolvable) {
@@ -1350,11 +1309,12 @@ extension TracePathViewModel: HopPickerSource {
 
   func classifyCodes(_ input: String) -> [HopCodeClassification] {
     let existing = Set(outboundPath.map(\.hashBytes))
+    let remaining = hopLimit.map { max(0, $0 - outboundPath.count) }
     return HopCodeParser.classify(
       input: input,
       hashSize: hashSize,
       existingHashes: existing,
-      remainingCapacity: nil
+      remainingCapacity: remaining
     ) { hash in
       guard let match = resolveNode(for: hash) else { return nil }
       return (match.publicKey, match.resolvableName)

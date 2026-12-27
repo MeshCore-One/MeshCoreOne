@@ -302,13 +302,6 @@ public enum RegionDiscoveryService {
     case errorLoadingRepeaters
     case completed(newRegions: [String], allRepeatersTableFull: Bool)
   }
-
-  public static func discover(
-    settingsFacade: RustSettingsFacade,
-    knownRegions: [String]
-  ) async -> Outcome {
-    await settingsFacade.discoverRegions(knownRegions: knownRegions)
-  }
 }
 
 // MARK: - Repeater Admin Types

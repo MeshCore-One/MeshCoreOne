@@ -84,23 +84,9 @@ final class ChatViewModel {
   @ObservationIgnored weak var incomingAvatarFlight: IncomingAvatarFlight?
 
   #if DEBUG
-    /// Test-only interleave hook, awaited once mid-reload so a test can suspend reload #1
-    /// between fetches and commit reload #2 first. Compiled out of release builds.
-    @ObservationIgnored var reloadInterleaveHook: (@MainActor () async -> Void)?
-
-    /// Test-only interleave hook, awaited after the failed-send keys fetch so a
-    /// test can suspend refresh #1 until a newer refresh has applied.
-    @ObservationIgnored var failedSendRefreshInterleaveHook: (@MainActor () async -> Void)?
-
     /// Test-only fault injection fired immediately before the failed-send keys
     /// fetch so tests can exercise the keep-last-known catch path.
     @ObservationIgnored var failedSendRefreshFaultInjection: (@MainActor () throws -> Void)?
-
-    /// Test-only hook after offline unread totals are fetched, before badge publication.
-    @ObservationIgnored var readStateBadgeFetchInterleaveHook: (@MainActor () async -> Void)?
-
-    /// Test-only hook before a queued command waits for its predecessor.
-    @ObservationIgnored var readStateBeforePredecessorInterleaveHook: (@MainActor () async -> Void)?
 
     @ObservationIgnored var conversationMutationPostSaveHook: (@MainActor () -> Void)?
   #endif

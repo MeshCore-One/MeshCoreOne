@@ -334,6 +334,102 @@
       }
       #expect(await transport.isConnected == false)
     }
+
+    @Test
+    func `Waiting state during establishment survives until ready within connectionTimeout`() async throws {
+      let establishing = WiFiTransport(connectionTimeout: .seconds(2), writeTimeout: WiFiTransport.writeTimeout)
+      let disconnected = CallTracker()
+      await establishing.setDisconnectionHandler { _, _ in disconnected.markCalled() }
+      await establishing.setConnectionInfo(host: "192.0.2.1", port: 9)
+
+      let connectTask = Task { try await establishing.connect() }
+      try await waitUntil(timeout: .seconds(2), "connect should park awaiting ready") {
+        await establishing.isAwaitingConnectionReady
+      }
+      await establishing.applyStateChange(.waiting(.posix(.ENETDOWN)))
+      #expect(await establishing.isAwaitingConnectionReady == true)
+      #expect(await establishing.isConnected == false)
+      #expect(!disconnected.wasCalled)
+      await establishing.applyStateChange(.ready)
+
+      try await connectTask.value
+      #expect(await establishing.isConnected == true)
+      #expect(!disconnected.wasCalled)
+      await establishing.disconnect()
+    }
+
+    @Test
+    func `Waiting state during establishment fails with connectionTimeout when timeout expires`() async throws {
+      let transport = WiFiTransport(connectionTimeout: .milliseconds(120), writeTimeout: WiFiTransport.writeTimeout)
+      let disconnected = CallTracker()
+      await transport.setDisconnectionHandler { _, _ in disconnected.markCalled() }
+      await transport.setConnectionInfo(host: "192.0.2.1", port: 9)
+
+      let connectTask = Task { try await transport.connect() }
+      try await waitUntil(timeout: .seconds(2), "connect should park awaiting ready") {
+        await transport.isAwaitingConnectionReady
+      }
+      await transport.applyStateChange(.waiting(.posix(.ENETDOWN)))
+      #expect(await transport.isAwaitingConnectionReady == true)
+      #expect(!disconnected.wasCalled)
+
+      await #expect(throws: WiFiTransportError.connectionTimeout) {
+        try await connectTask.value
+      }
+      #expect(await transport.isConnected == false)
+      #expect(!disconnected.wasCalled)
+    }
+
+    @Test
+    func `Write timeout tears down connection and finishes receivedData stream`() async throws {
+      let acceptedConnections = OSAllocatedUnfairLock<[NWConnection]>(initialState: [])
+      let listener = try await startLocalListener { conn in
+        acceptedConnections.withLock { $0.append(conn) }
+      }
+      defer {
+        acceptedConnections.withLock { conns in conns.forEach { $0.cancel() } }
+        listener.cancel()
+      }
+      guard let port = listener.port?.rawValue else {
+        Issue.record("Listener has no port")
+        return
+      }
+
+      let transport = WiFiTransport(connectionTimeout: .seconds(2), writeTimeout: .milliseconds(50))
+      let disconnectionError = OSAllocatedUnfairLock<Error?>(initialState: nil)
+      await transport.setDisconnectionHandler { error, _ in
+        disconnectionError.withLock { $0 = error }
+      }
+      await transport.setConnectionInfo(host: "127.0.0.1", port: port)
+      try await transport.connect()
+
+      let streamEnded = CallTracker()
+      let consumeTask = Task {
+        for await _ in await transport.receivedData {}
+        streamEnded.markCalled()
+      }
+      defer { consumeTask.cancel() }
+
+      let payload = Data(repeating: 0x42, count: 176)
+      var timedOut = false
+      for _ in 0..<20000 {
+        do {
+          try await transport.send(payload)
+        } catch WiFiTransportError.sendTimeout {
+          timedOut = true
+          break
+        }
+      }
+      #expect(timedOut, "Expected stalled TCP send to hit writeTimeout")
+      #expect(await transport.isConnected == false)
+      try await waitUntil(timeout: .seconds(2), "Send timeout should finish receivedData stream") {
+        streamEnded.wasCalled
+      }
+      guard case WiFiTransportError.sendTimeout? = disconnectionError.withLock({ $0 as? WiFiTransportError }) else {
+        Issue.record("Expected disconnectionHandler to receive .sendTimeout")
+        return
+      }
+    }
   }
 
   /// Starts an `NWListener` on an ephemeral localhost port and waits until it is ready.

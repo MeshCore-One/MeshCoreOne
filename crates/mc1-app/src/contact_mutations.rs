@@ -299,21 +299,18 @@ impl AppEngine {
     ) -> AppRes {
         use {ContactMutationAction as A, ContactMutationStage as S, OpError as E};
         let (radio_id, public_key, cid) = (m.radio_id, m.public_key, m.contact_id);
-        match (m.stage, out) {
+        let result = match (m.stage, out) {
             (S::PreReading, Ok(CommandOutput::Contact(Some(mut live)))) => {
                 apply_action_to_live_contact(&mut live, &m.action);
                 m.stage = S::Writing;
                 self.enqueue_contact_mutation_step(op_id, m, Command::UpdateContact(live), cx);
-                Ok(())
+                return Ok(());
             }
-            (S::PreReading, Ok(CommandOutput::Contact(None))) => {
-                emit_cm_done(cx.fx, op_id, cid, Err(E::ContactNotFound))
-            }
-            (S::PreReading, Ok(_)) => emit_cm_done(cx.fx, op_id, cid, Err(E::InvalidResponse)),
+            (S::PreReading, Ok(CommandOutput::Contact(None))) => Err(E::ContactNotFound),
+            (S::PreReading, Ok(_)) => Err(E::InvalidResponse),
             (S::Writing, Ok(_)) => {
                 if let Some(a) = self.active.as_mut() {
-                    a.live_discovery
-                        .arm_contact_quiet_window(cx.clock.monotonic);
+                    a.note_contact_write(cx.clock.monotonic);
                 }
                 match m.action {
                     A::SetPath {
@@ -359,26 +356,27 @@ impl AppEngine {
                         self.finish_remove_contact_locally(radio_id, public_key, cid, cx)?;
                     }
                 }
-                emit_cm_done(cx.fx, op_id, cid, Ok(()))
+                Ok(())
             }
             (S::Writing, Err(SessionError::DeviceError { code }))
                 if matches!(m.action, A::RemoveContact)
                     && code == meshcore::ErrorCode::NotFound.as_byte() =>
             {
                 if let Some(a) = self.active.as_mut() {
-                    a.live_discovery
-                        .arm_contact_quiet_window(cx.clock.monotonic);
+                    a.note_contact_write(cx.clock.monotonic);
                 }
                 self.finish_remove_contact_locally(radio_id, public_key, cid, cx)?;
-                emit_cm_done(cx.fx, op_id, cid, Ok(()))
+                Ok(())
             }
             (_, Err(SessionError::DeviceError { code }))
                 if code == meshcore::ErrorCode::TableFull.as_byte() =>
             {
-                emit_cm_done(cx.fx, op_id, cid, Err(E::RadioContactsFull))
+                Err(E::RadioContactsFull)
             }
-            (_, Err(err)) => emit_cm_done(cx.fx, op_id, cid, Err(E::from_session_error(err))),
-        }
+            (_, Err(err)) => Err(E::from_session_error(err)),
+        };
+        emit_cm_done(cx.fx, op_id, cid, result)?;
+        self.resume_live_delta_sync_after_contact_mutation(cx)
     }
 
     fn finish_remove_contact_locally(
@@ -432,8 +430,7 @@ impl AppEngine {
             Ok(handle) => {
                 if let Some(a) = self.active.as_mut() {
                     if is_writing {
-                        a.live_discovery
-                            .arm_contact_quiet_window(cx.clock.monotonic);
+                        a.note_contact_write(cx.clock.monotonic);
                     }
                     a.settings
                         .local_ops

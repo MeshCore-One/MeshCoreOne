@@ -58,23 +58,15 @@ fn emit_advert_sync_done(
 
 impl AppEngine {
     pub(crate) fn start_contact_sync_stage(&mut self, cx: &mut Cx) -> AppRes {
-        let Some((radio_id, force_full_sync)) = self
+        if self
             .active
             .as_ref()
-            .and_then(|a| Some((a.radio_id?, a.sync.active_run()?.force_full_sync)))
-        else {
+            .and_then(|a| Some((a.radio_id?, a.sync.active_run()?)))
+            .is_none()
+        {
             return Ok(());
-        };
-        let since_secs = if force_full_sync {
-            None
-        } else {
-            let stored = self
-                .store
-                .fetch_device_by_radio_id(radio_id.0)?
-                .map(|d| d.last_contact_sync);
-            plan_advert_contact_sync_since(classify_contact_watermark(stored), false)
-        };
-        self.begin_connect_contact_fetch(since_secs, cx)
+        }
+        self.begin_connect_contact_fetch(cx)
     }
 
     pub(crate) fn enqueue_contact_fetch(
@@ -124,11 +116,11 @@ impl AppEngine {
         }
     }
 
-    fn begin_connect_contact_fetch(&mut self, since_secs: Option<u32>, cx: &mut Cx) -> AppRes {
+    fn begin_connect_contact_fetch(&mut self, cx: &mut Cx) -> AppRes {
         if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
-            run.stage = SyncRunStage::SyncingContacts(since_secs);
+            run.stage = SyncRunStage::SyncingContacts;
         }
-        if let Err(err) = self.enqueue_contact_fetch(false, since_secs, cx.clock, cx.sq) {
+        if let Err(err) = self.enqueue_contact_fetch(false, None, cx.clock, cx.sq) {
             mc1_log!(Level::WARN, "failed to enqueue contact sync", pub error = %err);
             if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
                 run.contacts_status = SyncPhaseStatus::Failed;
@@ -180,21 +172,12 @@ impl AppEngine {
         }
     }
 
-    fn real_contact_count(&self, radio_id: RadioId, self_pk: PublicKey) -> AppRes<usize> {
-        let keys = self.store.fetch_contact_public_keys(radio_id.0)?;
-        let vkey = zc_vcontact_public_key(&self_pk.0);
-        Ok(keys
-            .iter()
-            .filter(|k| vkey.as_ref().is_none_or(|vk| k.as_slice() != vk.as_slice()))
-            .count())
-    }
-
     pub(crate) fn on_sync_get_contacts_finished(&mut self, out: CmdOut, cx: &mut Cx) -> AppRes {
-        let Some((radio_id, self_pk, since_secs)) = self.active.as_ref().and_then(|a| {
-            let SyncRunStage::SyncingContacts(since_secs) = a.sync.active_run()?.stage else {
+        let Some((radio_id, self_pk)) = self.active.as_ref().and_then(|a| {
+            let SyncRunStage::SyncingContacts = a.sync.active_run()?.stage else {
                 return None;
             };
-            Some((a.radio_id?, a.public_key?, since_secs))
+            Some((a.radio_id?, a.public_key?))
         }) else {
             return Ok(());
         };
@@ -216,22 +199,9 @@ impl AppEngine {
                 return self.complete_active_sync(cx);
             }
         };
-        let reported_total = fetch_result.reported_total;
-        self.apply_fetched_contacts(radio_id, self_pk, since_secs, fetch_result, cx)?;
-        if since_secs.is_some()
-            && let Some(total) = reported_total
-            && self.real_contact_count(radio_id, self_pk)?
-                > usize::try_from(total).unwrap_or(usize::MAX)
-        {
-            return self.begin_connect_contact_fetch(None, cx);
-        }
-        if let Some(a) = self.active.as_mut() {
-            if since_secs.is_none() {
-                a.sync.full_contact_sync_completed = true;
-            }
-            if let Some(run) = a.sync.active_run_mut() {
-                run.contacts_status = SyncPhaseStatus::Clean;
-            }
+        self.apply_fetched_contacts(radio_id, self_pk, None, fetch_result, cx)?;
+        if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+            run.contacts_status = SyncPhaseStatus::Clean;
         }
         self.start_channel_sync_stage(cx)
     }
@@ -242,11 +212,10 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let Some((radio_id, is_ready, full_completed, busy)) = self.active.as_ref().and_then(|a| {
+        let Some((radio_id, is_ready, busy)) = self.active.as_ref().and_then(|a| {
             Some((
                 a.radio_id?,
                 matches!(a.lifecycle, crate::engine::ConnectionLifecycle::Ready),
-                a.sync.full_contact_sync_completed,
                 !a.sync.is_idle(),
             ))
         }) else {
@@ -262,11 +231,8 @@ impl AppEngine {
             .store
             .fetch_device_by_radio_id(radio_id.0)?
             .map(|d| d.last_contact_sync);
-        let watermark = classify_contact_watermark(stored);
-        if matches!(watermark, ContactWatermarkKind::None) && !full_completed {
-            return emit_advert_sync_done(fx, radio_id, AdvertContactSyncOutcome::NotReady);
-        }
-        let since_secs = plan_advert_contact_sync_since(watermark, full_refetch);
+        let since_secs =
+            plan_advert_contact_sync_since(classify_contact_watermark(stored), full_refetch);
         if let Some(a) = self.active.as_mut() {
             a.sync.work = ActiveSyncWork::Advert(AdvertSyncRun {
                 since_secs,
@@ -400,7 +366,9 @@ impl AppEngine {
             .max()
             .or(fetch_result.most_recent_lastmod)
             .unwrap_or(0);
-        if max_mod > 0 {
+        if (since_secs.is_none() && fetch_result.is_complete_snapshot)
+            || (since_secs.is_some() && max_mod > 0)
+        {
             self.store
                 .update_device_last_contact_sync(radio_id.0, max_mod)?;
         }
@@ -410,60 +378,49 @@ impl AppEngine {
                 .reported_total
                 .and_then(|t| usize::try_from(t).ok())
         {
-            let device_pks: BTreeSet<Vec<u8>> = fetch_result
-                .contacts
-                .iter()
-                .map(|c| c.public_key.to_vec())
-                .collect();
+            let device_pks: BTreeSet<[u8; 32]> =
+                fetch_result.contacts.iter().map(|c| c.public_key).collect();
             let vkey = zc_vcontact_public_key(&self_pk.0);
-            let local_contacts = self.store.fetch_contacts_without_avatars(radio_id.0)?;
-            let unreported_zero_lastmod: BTreeSet<Vec<u8>> = local_contacts
-                .iter()
-                .filter(|c| {
-                    c.last_modified == 0
-                        && !device_pks.contains(&c.public_key)
-                        && vkey
-                            .as_ref()
-                            .is_none_or(|vk| c.public_key.as_slice() != vk.as_slice())
-                })
-                .map(|c| c.public_key.clone())
-                .collect();
-            let exact_match = total == fetch_result.contacts.len();
-            let zero_lastmod_match = total > fetch_result.contacts.len()
-                && total
-                    == fetch_result
-                        .contacts
-                        .len()
-                        .saturating_add(unreported_zero_lastmod.len());
-            if exact_match || zero_lastmod_match {
-                let orphans: BTreeSet<Vec<u8>> = local_contacts
-                    .into_iter()
-                    .map(|c| c.public_key)
-                    .filter(|pk| {
-                        !device_pks.contains(pk)
-                            && vkey
-                                .as_ref()
-                                .is_none_or(|vk| pk.as_slice() != vk.as_slice())
-                            && (!zero_lastmod_match || !unreported_zero_lastmod.contains(pk))
-                    })
-                    .collect();
-                if !orphans.is_empty() {
-                    let deleted_ids = self.store.delete_contacts(radio_id.0, &orphans)?;
-                    self.cancel_watchlist_for_contacts_into(radio_id, &deleted_ids, cx)?;
-                    for sess in self.store.fetch_remote_node_sessions(radio_id.0)? {
-                        if orphans.contains(&sess.public_key) {
-                            self.remove_remote_node_session_internal(sess.id, cx)?;
-                        }
+            let mut missing_zero = Vec::new();
+            let mut orphans = BTreeSet::new();
+            for c in self.store.fetch_contacts_without_avatars(radio_id.0)? {
+                let reported = <[u8; 32]>::try_from(c.public_key.as_slice())
+                    .is_ok_and(|pk| device_pks.contains(&pk));
+                if reported
+                    || vkey
+                        .as_ref()
+                        .is_some_and(|vk| c.public_key.as_slice() == vk.as_slice())
+                {
+                    continue;
+                }
+                if c.last_modified == 0 {
+                    missing_zero.push(c.public_key);
+                } else {
+                    orphans.insert(c.public_key);
+                }
+            }
+            let fetched_len = fetch_result.contacts.len();
+            if total == fetched_len {
+                orphans.extend(missing_zero);
+            } else if total != fetched_len.saturating_add(missing_zero.len()) {
+                orphans.clear();
+            }
+            if !orphans.is_empty() {
+                let deleted_ids = self.store.delete_contacts(radio_id.0, &orphans)?;
+                self.cancel_watchlist_for_contacts_into(radio_id, &deleted_ids, cx)?;
+                for sess in self.store.fetch_remote_node_sessions(radio_id.0)? {
+                    if orphans.contains(&sess.public_key) {
+                        self.remove_remote_node_session_internal(sess.id, cx)?;
                     }
-                    if !deleted_ids.is_empty() {
-                        cx.fx.push(EngineEffect::Push(
-                            crate::types::PushEvent::ContactsDeleted {
-                                radio_id,
-                                contact_ids: deleted_ids,
-                                clear_storage_full: false,
-                            },
-                        ));
-                    }
+                }
+                if !deleted_ids.is_empty() {
+                    cx.fx.push(EngineEffect::Push(
+                        crate::types::PushEvent::ContactsDeleted {
+                            radio_id,
+                            contact_ids: deleted_ids,
+                            clear_storage_full: false,
+                        },
+                    ));
                 }
             }
         }

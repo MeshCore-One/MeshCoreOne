@@ -124,14 +124,13 @@ public final class AppleRustEngineBridge: Sendable {
       }
     } else if let pairingService {
       nonisolated(unsafe) let mainActorPairingService = pairingService
-      pairingRemovalHandler = { [bleStateMachine] _, peripheralID in
+      pairingRemovalHandler = { _, peripheralID in
         do {
           try await MainActor.run {
             Task { @MainActor in
               try await mainActorPairingService.removeDevice(peripheralID)
             }
           }.value
-          await bleStateMachine?.clearBondVerification(deviceID: peripheralID)
           return .removed
         } catch DevicePairingError.cancelled {
           return .cancelled
@@ -949,7 +948,6 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
   private let transport: any iOSMeshTransport
   private let deviceID: UUID
   let sessionBinding: SessionTransportBinding
-  private let boundTransport = Mutex<SessionBoundTransport?>(nil)
   private let listenerBox = Mutex<RustMeshLinkListener?>(nil)
   private let receiveTask = Mutex<Task<Void, Never>?>(nil)
   private let disconnectedFired = Mutex(false)
@@ -1022,11 +1020,13 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
         forwardedLifecycle?(event)
       }
     }
-    let bound = await transport.makeSessionTransport(deviceID: deviceID, binding: sessionBinding)
-    boundTransport.withLock { $0 = bound }
-    try await bound.connect()
+    _ = await transport.makeSessionTransport(deviceID: deviceID, binding: sessionBinding)
+    try sessionBinding.beginOperation()
+    defer { sessionBinding.endOperation() }
+    try await transport.connect(sessionBinding: sessionBinding)
+    try sessionBinding.checkActive()
     await transport.refreshDataStream(sessionBinding: sessionBinding)
-    let stream = await bound.receivedData
+    let stream = await transport.receivedData(sessionBinding: sessionBinding)
     let reader = Task { [weak self] in
       for await data in stream {
         guard !Task.isCancelled else { break }
@@ -1041,7 +1041,6 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
 
   func disconnect() async {
     sessionBinding.revoke()
-    boundTransport.withLock { $0 = nil }
     receiveTask.withLock { old in
       old?.cancel()
       old = nil
@@ -1066,20 +1065,24 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
     }
 
     let submitted = Mutex(false)
-    let activeTransport = boundTransport.withLock { $0 }
-      ?? SessionBoundTransport(transport: transport, binding: sessionBinding)
+    do {
+      try sessionBinding.beginOperation()
+    } catch {
+      return .linkRejectedBeforeSubmit
+    }
+    defer { sessionBinding.endOperation() }
     do {
       if !(transport is iOSBLETransport) {
-        guard await activeTransport.isConnected else {
+        guard await transport.isConnected else {
           return .linkRejectedBeforeSubmit
         }
       }
-      if await activeTransport.supportsWriteWithoutResponse {
-        try await activeTransport.sendWithoutResponse(bytes) {
+      if await transport.supportsWriteWithoutResponse {
+        try await transport.sendWithoutResponse(bytes, sessionBinding: sessionBinding) {
           submitted.withLock { $0 = true }
         }
       } else {
-        try await activeTransport.send(bytes) {
+        try await transport.send(bytes, sessionBinding: sessionBinding) {
           submitted.withLock { $0 = true }
         }
       }

@@ -80,7 +80,7 @@ struct LogExportLifecycleTests {
         await run.close()
         return
       }
-      let cycle = try #require(run.manager.reconnectionCoordinator.currentCycle)
+      let cycle = try #require(run.manager.activeBLERecovery)
       let lossOrigin = try #require(request.physicalOrigin)
       #expect(run.manager.connectionState == .connecting)
       #expect(run.manager.installedLink == nil)
@@ -107,7 +107,7 @@ struct LogExportLifecycleTests {
       run.reclaimLogs()
       #expect(run.manager.connectionState == .ready)
       #expect(run.manager.desiredRequest === request)
-      #expect(run.manager.reconnectionCoordinator.currentCycle == nil)
+      #expect(run.manager.activeBLERecovery == nil)
       #expect(next.generation != first.generation)
       #expect(next.resource !== first.resource)
       #expect(next.resource.binding !== first.resource.binding)

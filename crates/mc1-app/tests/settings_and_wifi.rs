@@ -836,3 +836,100 @@ fn local_ops_cancel_emits_typed_completions_and_poweroff_handles_cli_reply_and_s
         )));
     }
 }
+
+#[test]
+fn single_shot_settings_commands_serialize_strictly_behind_multi_step_preset() {
+    let (_dir, _store, mut engine, g, _rid) =
+        open_ready_engine(14, "v1.19.0", pk(0x63), "LaneOrder", &[]);
+    let preset_id = mc1_app::RADIO_PRESETS
+        .iter()
+        .find(|p| p.path_hash_size.is_some())
+        .unwrap()
+        .id
+        .to_owned();
+    let step_s = |e: &mut AppEngine, id: u64, command: SettingsCommand, t: u64| {
+        e.step(
+            EngineInput::Settings {
+                op_id: RemoteOpId(id),
+                command,
+            },
+            clk(t, 10),
+        )
+        .unwrap()
+    };
+
+    let fx0 = step_s(
+        &mut engine,
+        1101,
+        SettingsCommand::ApplyRadioPreset { preset_id },
+        1_000,
+    );
+    assert_eq!(send_frames(&fx0)[0].2[0], CommandCode::SetRadio.as_byte());
+    let _ = ack_all_writes(&mut engine, &fx0, clk(1_005, 10));
+    assert!(
+        send_frames(&step_s(
+            &mut engine,
+            1102,
+            SettingsCommand::SetPathHashMode { mode: 2 },
+            1_010
+        ))
+        .is_empty()
+    );
+    assert!(
+        send_frames(&step_s(
+            &mut engine,
+            1103,
+            SettingsCommand::RebootRadio,
+            1_015
+        ))
+        .is_empty()
+    );
+
+    let fx1 = rx(&mut engine, g, ok_frame(), clk(1_020, 10));
+    let f1 = send_frames(&fx1);
+    assert!(
+        f1.len() == 1
+            && f1[0].2[0] == CommandCode::SetPathHashMode.as_byte()
+            && f1[0].2.last() != Some(&2)
+    );
+    let _ = ack_all_writes(&mut engine, &fx1, clk(1_025, 10));
+
+    let fx2 = rx(&mut engine, g, ok_frame(), clk(1_030, 10));
+    assert!(fx2.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::SettingsOpCompleted {
+            op_id: RemoteOpId(1101),
+            result: Ok(SettingsOutput::Unit)
+        })
+    )));
+    assert_eq!(
+        send_frames(&fx2)[0].2,
+        vec![CommandCode::SetPathHashMode.as_byte(), 0, 2]
+    );
+    let _ = ack_all_writes(&mut engine, &fx2, clk(1_035, 10));
+
+    let fx3 = rx(&mut engine, g, ok_frame(), clk(1_040, 10));
+    assert!(fx3.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::SettingsOpCompleted {
+            op_id: RemoteOpId(1102),
+            result: Ok(SettingsOutput::PathHashMode(2))
+        })
+    )));
+    assert_eq!(send_frames(&fx3)[0].2[0], CommandCode::Reboot.as_byte());
+    let _ = ack_all_writes(&mut engine, &fx3, clk(1_045, 10));
+
+    let fx_drop = engine
+        .step(
+            EngineInput::TransportDisconnected { generation: g },
+            clk(1_050, 10),
+        )
+        .unwrap();
+    assert!(fx_drop.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::SettingsOpCompleted {
+            op_id: RemoteOpId(1103),
+            result: Ok(SettingsOutput::Unit)
+        })
+    )));
+}

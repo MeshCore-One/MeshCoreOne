@@ -490,7 +490,7 @@ impl Mc1Runtime {
         let rows = self.with_store(|s| {
             Ok(match query {
                 FfiRemoteSessionQuery::ById { session_id } => s
-                    .fetch_remote_node_session_with_local_meta_by_id_visible(session_id)?
+                    .fetch_remote_node_session_with_local_meta_by_id(session_id)?
                     .into_iter()
                     .collect(),
                 FfiRemoteSessionQuery::ByPublicKey {
@@ -535,7 +535,7 @@ impl Mc1Runtime {
         &self,
         message_id: UuidBytes,
     ) -> Result<Option<RoomMessageDto>, FfiError> {
-        self.with_store(|s| Ok(s.fetch_room_message_visible(message_id)?))
+        self.with_store(|s| Ok(s.fetch_room_message(message_id)?))
     }
     pub fn fetch_room_messages(
         &self,

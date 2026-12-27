@@ -2,6 +2,142 @@ import Foundation
 internal import MC1FFIBindings
 
 extension ConnectionManager {
+  struct EarlyGenerationSignals {
+    var radioID: UUID?
+    var didObserveReady = false
+    var didObserveDisconnected = false
+    var didObserveSyncExhausted = false
+    var lastSyncSummary: (radioID: UUID, summary: SyncResult)?
+  }
+
+  @MainActor
+  final class GenerationSignalWaiter {
+    private var hasUnreadSignal = false
+    private var waiter: (id: UUID, continuation: CheckedContinuation<Void, Never>)?
+
+    func signal() {
+      hasUnreadSignal = true
+      if let active = waiter {
+        waiter = nil
+        active.continuation.resume()
+      }
+    }
+
+    func wait() async throws {
+      try Task.checkCancellation()
+      if hasUnreadSignal {
+        hasUnreadSignal = false
+        return
+      }
+      let id = UUID()
+      await withTaskCancellationHandler {
+        await withCheckedContinuation { continuation in
+          if Task.isCancelled || self.hasUnreadSignal {
+            self.hasUnreadSignal = false
+            continuation.resume()
+            return
+          }
+          self.waiter = (id, continuation)
+        }
+      } onCancel: {
+        Task { @MainActor [weak self] in
+          self?.resumeWaiter(matching: id)
+        }
+      }
+      hasUnreadSignal = false
+      try Task.checkCancellation()
+    }
+
+    private func resumeWaiter(matching id: UUID) {
+      guard let active = waiter, active.id == id else { return }
+      waiter = nil
+      active.continuation.resume()
+    }
+  }
+
+  @MainActor
+  final class PendingEstablishment {
+    let rustGeneration: UInt64
+    var resolvedRadioID: UUID?
+    var didObserveReady = false
+    var didObserveDisconnected = false
+    var didObserveSyncExhausted = false
+    var syncDeferredInBackground = false
+    var lastSyncSummary: (radioID: UUID, summary: SyncResult)?
+    var didStreamEnd = false
+    private let signalWaiter = GenerationSignalWaiter()
+
+    init(rustGeneration: UInt64) {
+      self.rustGeneration = rustGeneration
+    }
+
+    func signal() {
+      signalWaiter.signal()
+    }
+
+    func noteStreamEnded() {
+      didStreamEnd = true
+      signal()
+    }
+
+    func waitForSignal() async throws {
+      try await signalWaiter.wait()
+    }
+  }
+
+  @MainActor
+  final class PendingIdentityImport {
+    let rustGeneration: UInt64
+    var committedIdentity: (deviceID: UUID, radioID: UUID, publicKey: Data)?
+    var failureError: (any Error)?
+    var didSettle = false
+    private let signalWaiter = GenerationSignalWaiter()
+
+    init(rustGeneration: UInt64) {
+      self.rustGeneration = rustGeneration
+    }
+
+    func fail(_ error: any Error) {
+      if failureError == nil {
+        failureError = error
+      }
+      signal()
+    }
+
+    func markSettled() {
+      didSettle = true
+      signal()
+    }
+
+    func signal() {
+      signalWaiter.signal()
+    }
+
+    func waitForSignal() async throws {
+      try await signalWaiter.wait()
+    }
+  }
+
+  func registerPendingEstablishment(for rustGeneration: UInt64) -> PendingEstablishment {
+    let pending = PendingEstablishment(rustGeneration: rustGeneration)
+    earlyGenerationSignals = earlyGenerationSignals.filter { $0.key >= rustGeneration }
+    if let early = earlyGenerationSignals.removeValue(forKey: rustGeneration) {
+      pending.resolvedRadioID = early.radioID
+      pending.didObserveReady = early.didObserveReady
+      pending.didObserveDisconnected = early.didObserveDisconnected
+      pending.didObserveSyncExhausted = early.didObserveSyncExhausted
+      if let summary = early.lastSyncSummary,
+         early.radioID == nil || early.radioID == summary.radioID {
+        pending.lastSyncSummary = summary
+        if let radioID = early.radioID, summary.radioID == radioID, summary.summary.contacts != .clean {
+          pending.syncDeferredInBackground = true
+        }
+      }
+    }
+    pendingEstablishment = pending
+    return pending
+  }
+
   func owns(_ link: ConnectionLink) -> Bool {
     installedLink === link && desiredRequest?.id == link.requestID && connectionIntent.wantsConnection
   }
@@ -18,12 +154,7 @@ extension ConnectionManager {
     }
     transition(link, to: .ready)
     surfacedAuthFailureDeviceID = nil
-    if link.target.transportType == .wifi, wifiHeartbeatTask == nil {
-      startWiFiHeartbeat()
-    }
     guard !link.didCompleteSync else { return }
-    await revalidateExpectedWiFiReboot(link)
-    guard ownsRuntime(link) else { return }
     link.didCompleteSync = true
     await onDeviceSynced?(link.snapshot, hasCleanRecipientData)
   }
@@ -32,6 +163,12 @@ extension ConnectionManager {
     runtimePushMonitorTask?.cancel()
     let pushEvents = host.pushEvents()
     runtimePushMonitorTask = Task { @MainActor [weak self] in
+      defer {
+        if let self, self.rustHost === host {
+          self.pendingEstablishment?.noteStreamEnded()
+          self.pendingIdentityImport?.fail(ConnectionError.notConnected)
+        }
+      }
       for await event in pushEvents {
         guard let self, !Task.isCancelled, self.rustHost === host else { return }
         await self.handleRuntimePushEvent(event, host: host)
@@ -42,81 +179,34 @@ extension ConnectionManager {
   private func handleRuntimePushEvent(_ event: PushEvent, host: RustRuntimeHost) async {
     switch event {
     case let .syncCompleted(rawRadioID, summary):
-      guard let radioID = UUID(ffiBytes: rawRadioID) else { return }
-      recordChannelSyncOutcome(radioID: radioID, status: summary.channels)
-      if let link = installedLink, link.device.radioID == radioID {
-        link.pendingCleanRecipientData = summary.contacts == .clean && summary.channels == .clean
-      }
+      handleSyncCompletedPush(rawRadioID: rawRadioID, summary: summary)
 
     case let .identityImportSucceeded(rawDeviceID, rawRadioID, rawPublicKey):
-      guard let current = installedLink,
-            let newDeviceID = UUID(ffiBytes: rawDeviceID),
-            let newRadioID = UUID(ffiBytes: rawRadioID) else { return }
-      await ensureInPlaceIdentitySwitchover(
+      await handleIdentityImportSucceededPush(
         host: host,
-        rustGeneration: current.rustGeneration,
-        newDeviceID: newDeviceID,
-        newRadioID: newRadioID,
-        newPublicKey: rawPublicKey
+        rawDeviceID: rawDeviceID,
+        rawRadioID: rawRadioID,
+        rawPublicKey: rawPublicKey
       )
 
-    case .identityImportFailed:
-      guard installedLink != nil else { return }
-      _ = await disconnect(reason: .identityImportFailed)
+    case let .identityImportFailed(failure):
+      let pendingImport = pendingIdentityImport
+      if installedLink != nil {
+        _ = await disconnect(reason: .identityImportFailed)
+      }
+      pendingImport?.fail(Self.mapIdentityReceiptFailure(failure))
 
     case let .connectionStateChanged(.syncing(generation, rawRadioID)):
-      guard let link = installedLink,
-            link.rustGeneration == generation,
-            UUID(ffiBytes: rawRadioID) == link.device.radioID,
-            !link.isAwaitingInitialPromotion else { return }
-      transition(link, to: .syncing)
+      handleSyncingPush(generation: generation, rawRadioID: rawRadioID)
 
     case let .connectionStateChanged(.ready(generation, _, rawRadioID, _)):
-      guard let link = installedLink,
-            link.rustGeneration == generation,
-            UUID(ffiBytes: rawRadioID) == link.device.radioID,
-            !link.isAwaitingInitialPromotion else { return }
-      let hasClean = link.pendingCleanRecipientData ?? true
-      await promoteLinkToReady(link, hasCleanRecipientData: hasClean)
-      guard owns(link) else { return }
-      recordConnectionSuccess()
-      stopReconnectionWatchdog()
+      await handleReadyPush(generation: generation, rawRadioID: rawRadioID)
 
     case let .syncExhausted(_, generation):
-      guard let link = installedLink,
-            link.rustGeneration == generation,
-            !link.isAwaitingInitialPromotion else { return }
-      onResyncFailed?(link.snapshot)
+      handleSyncExhaustedPush(generation: generation)
 
     case let .connectionStateChanged(.disconnected(generation)):
-      guard let generation,
-            let link = installedLink,
-            link.rustGeneration == generation,
-            !link.isAwaitingInitialPromotion,
-            connectionTeardownCount == 0,
-            !radioEraseBlocksReconnect,
-            reconnectionCoordinator.currentCycle == nil,
-            !isHandlingWiFiDisconnection,
-            linkDropReasons.withLock({ $0[generation] }) == nil else { return }
-      if link.target.transportType == .bluetooth, await stateMachine.isAutoReconnecting {
-        return
-      }
-      guard installedLink === link,
-            connectionTeardownCount == 0,
-            !radioEraseBlocksReconnect else { return }
-      let barrier = beginOwnedRetirement(
-        previousRequest: desiredRequest,
-        phase: .disconnected,
-        closePhysical: true,
-        retainMembership: true
-      )
-      await barrier.value
-      guard isCurrent(barrier.receipt) else { return }
-      await onConnectionLost?(barrier.receipt)
-      guard isCurrent(barrier.receipt), !radioEraseBlocksReconnect else { return }
-      if link.target.transportType == .bluetooth, connectionIntent.wantsConnection {
-        startReconnectionWatchdog()
-      }
+      await handleDisconnectedPush(generation: generation)
 
     case let .radioEraseDeferred(rawRadioID):
       guard let radioID = UUID(ffiBytes: rawRadioID),
@@ -130,6 +220,195 @@ extension ConnectionManager {
 
     default:
       break
+    }
+  }
+
+  func handleSyncCompletedPush(rawRadioID: Data, summary: SyncResult) {
+    guard let radioID = UUID(ffiBytes: rawRadioID) else { return }
+    let isClean = summary.contacts == .clean && summary.channels == .clean
+    if let link = installedLink, link.device.radioID == radioID {
+      link.pendingCleanRecipientData = isClean
+    }
+    if let pending = pendingEstablishment {
+      let expectedRadioID = installedLink?.device.radioID ?? pending.resolvedRadioID
+      if expectedRadioID == nil || expectedRadioID == radioID {
+        pending.lastSyncSummary = (radioID, summary)
+        if expectedRadioID == radioID, summary.contacts != .clean {
+          pending.syncDeferredInBackground = true
+          pending.signal()
+        }
+      }
+    } else if installedLink == nil,
+              let latestGeneration = earlyGenerationSignals
+                .filter({ !$0.value.didObserveDisconnected })
+                .keys
+                .max() {
+      var signal = earlyGenerationSignals[latestGeneration, default: EarlyGenerationSignals()]
+      if signal.radioID == nil || signal.radioID == radioID {
+        signal.lastSyncSummary = (radioID, summary)
+        earlyGenerationSignals[latestGeneration] = signal
+      }
+    }
+    if let pendingImport = pendingIdentityImport,
+       pendingImport.committedIdentity != nil,
+       summary.contacts != .clean {
+      pendingImport.markSettled()
+    }
+  }
+
+  private func handleIdentityImportSucceededPush(
+    host: RustRuntimeHost,
+    rawDeviceID: Data,
+    rawRadioID: Data,
+    rawPublicKey: Data
+  ) async {
+    guard let newDeviceID = UUID(ffiBytes: rawDeviceID),
+          let newRadioID = UUID(ffiBytes: rawRadioID) else {
+      pendingIdentityImport?.fail(ConnectionError.notConnected)
+      return
+    }
+    if let pendingImport = pendingIdentityImport,
+       installedLink?.rustGeneration == pendingImport.rustGeneration {
+      pendingImport.committedIdentity = (deviceID: newDeviceID, radioID: newRadioID, publicKey: rawPublicKey)
+    }
+    guard let current = installedLink else { return }
+    await ensureInPlaceIdentitySwitchover(
+      host: host,
+      rustGeneration: current.rustGeneration,
+      newDeviceID: newDeviceID,
+      newRadioID: newRadioID,
+      newPublicKey: rawPublicKey
+    )
+  }
+
+  func handleSyncingPush(generation: UInt64, rawRadioID: Data) {
+    let radioID = UUID(ffiBytes: rawRadioID)
+    if let pending = pendingEstablishment, pending.rustGeneration == generation {
+      if let radioID {
+        pending.resolvedRadioID = radioID
+        if let summary = pending.lastSyncSummary {
+          if summary.radioID == radioID {
+            if summary.summary.contacts != .clean {
+              pending.syncDeferredInBackground = true
+            }
+          } else {
+            pending.lastSyncSummary = nil
+          }
+        }
+      }
+      pending.signal()
+      return
+    }
+    if let link = installedLink,
+       link.rustGeneration == generation,
+       radioID == link.device.radioID {
+      transition(link, to: .syncing)
+      return
+    }
+    if installedLink == nil {
+      var signal = earlyGenerationSignals[generation, default: EarlyGenerationSignals()]
+      signal.radioID = radioID
+      if let summary = signal.lastSyncSummary, let radioID, summary.radioID != radioID {
+        signal.lastSyncSummary = nil
+      }
+      earlyGenerationSignals[generation] = signal
+    }
+  }
+
+  private func handleReadyPush(generation: UInt64, rawRadioID: Data) async {
+    let radioID = UUID(ffiBytes: rawRadioID)
+    if let pending = pendingEstablishment, pending.rustGeneration == generation {
+      if let radioID {
+        pending.resolvedRadioID = radioID
+      }
+      pending.didObserveReady = true
+      pending.signal()
+      return
+    }
+    if let link = installedLink,
+       link.rustGeneration == generation,
+       radioID == link.device.radioID {
+      let hasClean = link.pendingCleanRecipientData ?? true
+      await promoteLinkToReady(link, hasCleanRecipientData: hasClean)
+      if let pendingImport = pendingIdentityImport,
+         pendingImport.rustGeneration == generation,
+         pendingImport.committedIdentity != nil {
+        pendingImport.markSettled()
+      }
+      guard owns(link) else { return }
+      recordConnectionSuccess()
+      stopReconnectionWatchdog()
+      return
+    }
+    if installedLink == nil {
+      var signal = earlyGenerationSignals[generation, default: EarlyGenerationSignals()]
+      signal.radioID = radioID ?? signal.radioID
+      signal.didObserveReady = true
+      earlyGenerationSignals[generation] = signal
+    }
+  }
+
+  private func handleSyncExhaustedPush(generation: UInt64) {
+    if let pending = pendingEstablishment, pending.rustGeneration == generation {
+      pending.didObserveSyncExhausted = true
+      pending.signal()
+      return
+    }
+    if let pendingImport = pendingIdentityImport,
+       pendingImport.rustGeneration == generation,
+       pendingImport.committedIdentity != nil {
+      pendingImport.markSettled()
+    }
+    if let link = installedLink, link.rustGeneration == generation {
+      onResyncFailed?(link.snapshot)
+      return
+    }
+    if installedLink == nil {
+      earlyGenerationSignals[generation, default: EarlyGenerationSignals()].didObserveSyncExhausted = true
+    }
+  }
+
+  func handleDisconnectedPush(generation: UInt64?) async {
+    if let pendingImport = pendingIdentityImport,
+       generation == nil || generation == pendingImport.rustGeneration {
+      pendingImport.fail(ConnectionError.notConnected)
+    }
+    if let pending = pendingEstablishment,
+       generation == nil || generation == pending.rustGeneration {
+      pending.didObserveDisconnected = true
+      pending.signal()
+      return
+    }
+    if let generation, installedLink == nil {
+      earlyGenerationSignals[generation, default: EarlyGenerationSignals()].didObserveDisconnected = true
+      return
+    }
+    guard let generation,
+          let link = installedLink,
+          link.rustGeneration == generation,
+          connectionTeardownCount == 0,
+          !radioEraseBlocksReconnect,
+          activeBLERecovery == nil,
+          !isHandlingWiFiDisconnection,
+          linkDropReasons.withLock({ $0[generation] }) == nil else { return }
+    if link.target.transportType == .bluetooth, await stateMachine.isAutoReconnecting {
+      return
+    }
+    guard installedLink === link,
+          connectionTeardownCount == 0,
+          !radioEraseBlocksReconnect else { return }
+    let barrier = beginOwnedRetirement(
+      previousRequest: desiredRequest,
+      phase: .disconnected,
+      closePhysical: true,
+      retainMembership: true
+    )
+    await barrier.value
+    guard isCurrent(barrier.receipt) else { return }
+    await onConnectionLost?(barrier.receipt)
+    guard isCurrent(barrier.receipt), !radioEraseBlocksReconnect else { return }
+    if link.target.transportType == .bluetooth, connectionIntent.wantsConnection {
+      startReconnectionWatchdog()
     }
   }
 
@@ -153,10 +432,6 @@ extension ConnectionManager {
        current.device.id == newDeviceID,
        current.device.radioID == newRadioID,
        current.device.publicKey == newPublicKey {
-      current.services.settingsService.radioWiFiState.openAdmission()
-      if current.target.transportType == .wifi, wifiHeartbeatTask == nil, connectionState == .ready {
-        startWiFiHeartbeat()
-      }
       return
     }
     inFlightSwitchover?.task.cancel()
@@ -205,13 +480,8 @@ extension ConnectionManager {
           installedLink === current,
           owns(current) else { return }
 
-    stopWiFiHeartbeat()
-    if newDevice.radioID != current.device.radioID {
-      await transferRadioWiFiEvidence(from: current.device.radioID, to: newDevice.radioID)
-      guard installedLink === current, owns(current) else { return }
-      if membershipBatch?.radioID != newDevice.radioID {
-        membershipBatch = nil
-      }
+    if newDevice.radioID != current.device.radioID, membershipBatch?.radioID != newDevice.radioID {
+      membershipBatch = nil
     }
 
     let newServices: ServiceContainer
@@ -240,17 +510,13 @@ extension ConnectionManager {
       resource: current.resource,
       services: newServices,
       device: newDevice,
-      synthetic: current.synthetic,
-      isAwaitingInitialPromotion: false
+      synthetic: current.synthetic
     )
 
     // Swap installedLink and connectedDevice in place so connectedDevice is never nil across switchover.
     publishInPlaceSwitchover(replacing: current, with: replacement)
     transition(replacement, to: .syncing)
 
-    current.services.settingsService.radioWiFiState.noteLinkEnded(
-      contextID: current.services.settingsService.radioWiFiContextID
-    )
     await current.services.tearDown()
 
     guard installedLink === replacement, owns(replacement) else { return }

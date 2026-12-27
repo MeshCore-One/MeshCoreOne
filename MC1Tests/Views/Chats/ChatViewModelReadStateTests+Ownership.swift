@@ -64,42 +64,6 @@ extension ChatViewModelReadStateTests {
     #expect(environment.viewModel.errorMessage == nil)
   }
 
-  @Test(arguments: [false, true])
-  func `cancellation targets its own reload rather than a replacement`(replaceReload: Bool) async throws {
-    let environment = try await makeEnvironment(connected: true)
-    defer { environment.cleanup() }
-    let arrived = Gate()
-    let resume = Gate()
-    environment.viewModel.reloadInterleaveHook = {
-      await arrived.open()
-      await resume.wait()
-    }
-    let operation = Task { await environment.viewModel.setReadState(.direct(environment.contact), isRead: true) }
-    await arrived.wait()
-    let nextArrived = Gate()
-    let nextResume = Gate()
-    let next: Task<Void, Never>?
-    if replaceReload {
-      environment.viewModel.reloadInterleaveHook = {
-        await nextArrived.open()
-        await nextResume.wait()
-      }
-      next = environment.viewModel.requestConversationReload()
-      await nextArrived.wait()
-    } else {
-      next = nil
-    }
-    operation.cancel()
-    await resume.open()
-    await operation.value
-    await nextResume.open()
-    await next?.value
-
-    #expect(environment.viewModel.liveConversation(id: environment.contact.id)?.unreadCount == (replaceReload ? 0 : 4))
-    #expect(environment.recorder.badges.isEmpty)
-    #expect(await environment.sync.observedConversationsVersion() == 1)
-  }
-
   @Test
   func `row cancellation reaches a connected badge fetch`() async throws {
     let environment = try await makeEnvironment(connected: true)

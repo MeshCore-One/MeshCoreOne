@@ -1,10 +1,11 @@
 #[path = "../../../meshcore/tests/common/frames.rs"]
 pub mod frames;
 
+#[allow(unused_imports)]
 pub use frames::{
-    DeviceInfoSpec, FrameBuilder, SelfInfoSpec, ack_frame, contact_frame, contact_message_frame,
-    contacts_end_frame, contacts_start_frame, current_time_frame, disabled_frame,
-    message_sent_frame, no_more_messages_frame, ok_frame,
+    DeviceInfoSpec, FrameBuilder, SelfInfoSpec, ack_frame, channel_data_frame, contact_frame,
+    contact_message_frame, contacts_end_frame, contacts_start_frame, current_time_frame,
+    disabled_frame, message_sent_frame, no_more_messages_frame, ok_frame,
 };
 
 use std::collections::VecDeque;
@@ -480,8 +481,13 @@ pub fn drive_to_get_contacts(
         device_info_frame(fw, max_contacts, max_channels, ver),
         clk(t0 + 5, u0),
     );
-    let _ = rx(engine, g, self_info_frame(self_pk, name), clk(t0 + 10, u0));
-    let _ = rx(engine, g, ok_frame(), clk(t0 + 15, u0));
+    let fx_si = rx(engine, g, self_info_frame(self_pk, name), clk(t0 + 10, u0));
+    if send_frames(&fx_si)
+        .iter()
+        .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
+    {
+        let _ = rx(engine, g, ok_frame(), clk(t0 + 13, u0));
+    }
     let _ = rx(
         engine,
         g,

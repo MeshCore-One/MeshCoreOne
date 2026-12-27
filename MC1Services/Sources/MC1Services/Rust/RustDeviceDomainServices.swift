@@ -2,165 +2,34 @@ import Foundation
 internal import MC1FFIBindings
 import Synchronization
 
-final class RadioCLIPrefixScope: Sendable {
-  private struct State {
-    var nextOrdinal = 0
-    var reserved: Set<Data> = []
-    var unprefixedReplyIsUncertain = false
-  }
-
-  private static let pipeByte: UInt8 = 0x7C
-  private static let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".utf8)
-  private static let capacity = alphabet.count * alphabet.count
-  private let state = Mutex(State())
-
-  func allocate() throws -> String {
-    try state.withLock { current in
-      while current.nextOrdinal < Self.capacity {
-        let ordinal = current.nextOrdinal
-        current.nextOrdinal += 1
-        let bytes = [
-          Self.alphabet[ordinal / Self.alphabet.count],
-          Self.alphabet[ordinal % Self.alphabet.count],
-          Self.pipeByte
-        ]
-        let prefix = String(decoding: bytes, as: UTF8.self)
-        if current.reserved.insert(Data(bytes)).inserted {
-          return prefix
-        }
-      }
-      throw SettingsServiceError.sessionError(.invalidInput("CLI request correlation is exhausted"))
-    }
-  }
-
-  func reserve(_ prefix: String) throws {
-    try state.withLock { current in
-      guard current.reserved.insert(Data(prefix.utf8)).inserted else {
-        throw SettingsServiceError.sessionError(.invalidInput("CLI request prefix was already used"))
-      }
-    }
-  }
-
-  func requireUnprefixedReplyAuthority() throws {
-    try state.withLock { current in
-      guard !current.unprefixedReplyIsUncertain else {
-        throw SettingsServiceError.sessionError(.invalidInput("CLI reply provenance requires a new connection"))
-      }
-    }
-  }
-
-  func noteUnprefixedReplyUncertainty() {
-    state.withLock { $0.unprefixedReplyIsUncertain = true }
-  }
-}
-
 public actor SettingsService {
+  public enum RadioWiFiStatus: Sendable, Equatable {
+    case unavailable
+    case supported(enabled: Bool, networkName: String?, associated: Bool, ipAddress: String?)
+  }
+
   private static let gpsCustomVarKey = "gps"
   private static let gpsEnabledValue = "1"
-  private static let gpsDisabledValue = "0"
-  private static let barePromptMarker = ">"
-  private static let unknownGetPrefix = "??:"
-  private static let unknownConfigPrefix = "unknown config:"
-  private static let unknownCommandText = "unknown command"
   private static let hzPerKHz: UInt32 = 1000
   private static let kHzPerMHz = 1000.0
-  private static let coordinateScale = 1_000_000.0
-  private static let coordinateScaleTolerance: Int32 = 2
-
-  private enum RadioCLISyntax {
-    static let nullByte: UInt8 = 0
-    static let spaceByte: UInt8 = 0x20
-    static let pipeByte: UInt8 = 0x7C
-    static let prefixMarkerOffset = 2
-    static let prefixByteCount = 3
-    static let minimumPrefixedByteCount = 5
-    static let minUTF8Bytes = 2
-    static let maxUTF8Bytes = 175
-    static let wifiKeyPrefix = "wifi."
-    static let wifiSetterPrefix = "set wifi."
-  }
-
-  private enum RadioWiFiWorkResult: Sendable {
-    case raw(RadioWiFiCommandResult)
-    case credentials(RadioWiFiMutationReceipt)
-    case reboot
-  }
-
-  public nonisolated let radioWiFiBinding: RadioWiFiBinding
-  public nonisolated var radioWiFiContextID: UUID {
-    radioWiFiBinding.contextID
-  }
-
-  public nonisolated var radioWiFiState: RadioWiFiState {
-    radioWiFiBinding.state
-  }
 
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
-  public let settingsFacade: RustSettingsFacade
-  public let radioID: UUID
+  public nonisolated let radioID: UUID
+  private let lifetime: ServiceLifetime
 
   private let eventHub = StreamBroadcastHub<SettingsEvent>(bufferingPolicy: .unbounded)
-  private let cliCorrelationScope: RadioCLIPrefixScope
-  private let coordinateSerializer = RequestResponseSerializer()
-  private let serviceLifetime = ReceiveScope.Lifetime()
-  private let operationGate: RadioOperationGate
-  private var isRetired = false
-  private var radioWiFiOperationsRetired = false
-  private var radioWiFiEditorID: UUID?
-  private var radioWiFiEditorRead: (id: UUID, revision: UInt64)?
-  private var radioWiFiWorkers: [UUID: Task<RadioWiFiWorkResult, any Error>] = [:]
 
-  init(
+  public init(
     host: RustRuntimeHost,
     radioID: UUID,
-    radioWiFiState: RadioWiFiState,
-    radioCLICorrelationScope: RadioCLIPrefixScope?,
     dataStore: RustDataStore? = nil,
-    settingsFacade: RustSettingsFacade? = nil,
-    operationGate: RadioOperationGate? = nil
+    lifetime: ServiceLifetime = ServiceLifetime()
   ) {
-    let resolvedStore = dataStore ?? RustDataStore(host: host)
-    let baseGate = operationGate ?? RadioOperationGate(host: host, boundRadioID: radioID)
     self.host = host
     self.radioID = radioID
-    radioWiFiBinding = RadioWiFiBinding(state: radioWiFiState)
-    cliCorrelationScope = radioCLICorrelationScope ?? RadioCLIPrefixScope()
-    self.operationGate = baseGate.with(serviceLifetime: serviceLifetime)
-    self.dataStore = resolvedStore
-    self.settingsFacade = settingsFacade ?? RustSettingsFacade(host: host)
-  }
-
-  public init(
-    host: RustRuntimeHost,
-    radioID: UUID,
-    radioWiFiState: RadioWiFiState,
-    dataStore: RustDataStore? = nil,
-    settingsFacade: RustSettingsFacade? = nil
-  ) {
-    self.init(
-      host: host,
-      radioID: radioID,
-      radioWiFiState: radioWiFiState,
-      radioCLICorrelationScope: nil,
-      dataStore: dataStore,
-      settingsFacade: settingsFacade
-    )
-  }
-
-  public init(
-    host: RustRuntimeHost,
-    radioID: UUID,
-    dataStore: RustDataStore? = nil,
-    settingsFacade: RustSettingsFacade? = nil
-  ) {
-    self.init(
-      host: host,
-      radioID: radioID,
-      radioWiFiState: RadioWiFiState(radioID: radioID),
-      dataStore: dataStore,
-      settingsFacade: settingsFacade
-    )
+    self.dataStore = dataStore ?? RustDataStore(host: host)
+    self.lifetime = lifetime
   }
 
   deinit {
@@ -171,114 +40,98 @@ public actor SettingsService {
     eventHub.makeStream()
   }
 
-  public var radioWiFiRebootPending: Bool {
-    get async {
-      await radioWiFiState.rebootPending
-    }
-  }
-
-  public func retireRadioWiFiOperations() async {
-    radioWiFiOperationsRetired = true
-    radioWiFiEditorID = nil
-    radioWiFiEditorRead = nil
-    let workers = Array(radioWiFiWorkers.values)
-    for worker in workers {
-      _ = try? await worker.value
-    }
-  }
-
-  public func retire() {
-    isRetired = true
-    radioWiFiOperationsRetired = true
-    serviceLifetime.retire()
+  nonisolated func closeEvents() {
     eventHub.close()
   }
 
-  private func checkNotRetired() throws {
-    guard !isRetired else {
-      throw SettingsServiceError.notConnected
-    }
-    try operationGate.requireActive(radioID: radioID, throwing: SettingsServiceError.notConnected)
-  }
-
   public func getBattery() async throws -> MC1Services.BatteryInfo {
-    try checkNotRetired()
-    return try await settingsFacade.getBattery()
+    let ffi = try await runSettingsOp { runtime, clock in
+      try await runtime.getBattery(clock: clock)
+    }
+    return MC1Services.BatteryInfo(ffi: ffi)
   }
 
   public func queryDevice() async throws -> MC1Services.DeviceCapabilities {
-    try checkNotRetired()
-    return try await settingsFacade.queryDevice()
+    let ffi = try await runCancellableSettingsOp { runtime, clock, cancel in
+      try await runtime.queryDevice(clock: clock, cancel: cancel)
+    }
+    return MC1Services.DeviceCapabilities(ffi: ffi)
   }
 
   public func getSelfInfo() async throws -> MC1Services.SelfInfo {
-    try checkNotRetired()
-    return try await settingsFacade.refreshDeviceInfo()
+    let ffi = try await runCancellableSettingsOp { runtime, clock, cancel in
+      try await runtime.refreshDeviceInfo(clock: clock, cancel: cancel)
+    }
+    return MC1Services.SelfInfo(ffi: ffi)
   }
 
   public func refreshDeviceInfo() async throws {
-    try checkNotRetired()
-    let info = try await settingsFacade.refreshDeviceInfo()
-    try checkNotRetired()
+    let info = try await getSelfInfo()
     eventHub.publish(.deviceObserved(info))
   }
 
   public func getTime() async throws -> Date {
-    try checkNotRetired()
-    return try await settingsFacade.getTime()
+    let seconds = try await runSettingsOp { runtime, clock in
+      try await runtime.getTime(clock: clock)
+    }
+    return Date(timeIntervalSince1970: TimeInterval(seconds))
   }
 
   public func setTime(_ date: Date = .now) async throws {
-    try checkNotRetired()
-    try await settingsFacade.setTime(date)
+    let unixSecs = UInt32(clamping: max(0, Int64(date.timeIntervalSince1970)))
+    try await applyRadioWrite(.setTime(unixSecs: unixSecs))
   }
 
   public func getCustomVars() async throws -> [String: String] {
-    try checkNotRetired()
-    return try await settingsFacade.getCustomVars()
+    try await runCancellableSettingsOp { runtime, clock, cancel in
+      try await runtime.getCustomVars(clock: clock, cancel: cancel)
+    }
   }
 
   public func setCustomVar(key: String, value: String) async throws {
-    try checkNotRetired()
-    try await settingsFacade.setCustomVar(key: key, value: value)
+    try await applyRadioWrite(.setCustomVar(key: key, value: value))
   }
 
   public func getStatsRadio() async throws -> MC1Services.RadioStats {
-    try checkNotRetired()
-    return try await settingsFacade.getStatsRadio()
+    let ffi = try await runCancellableSettingsOp { runtime, clock, cancel in
+      try await runtime.getStatsRadio(clock: clock, cancel: cancel)
+    }
+    return MC1Services.RadioStats(ffi: ffi)
   }
 
   public func getDefaultFloodScope() async throws -> String? {
-    try checkNotRetired()
-    return try await settingsFacade.getDefaultFloodScope()
+    try await runCancellableSettingsOp { runtime, clock, cancel in
+      try await runtime.getDefaultFloodScope(clock: clock, cancel: cancel)
+    }
   }
 
   @discardableResult
   public func setDefaultFloodScopeVerified(name: String?) async throws -> String? {
-    try checkNotRetired()
-    let updated = try await settingsFacade.setDefaultFloodScopeVerified(name)
-    try checkNotRetired()
+    let updated = try await runCancellableSettingsOp { runtime, clock, cancel in
+      try await runtime.setDefaultFloodScope(name: name, clock: clock, cancel: cancel)
+    }
     eventHub.publish(.defaultFloodScopeUpdated(updated))
     return updated
   }
 
   @discardableResult
   public func setPathHashModeVerified(_ mode: UInt8) async throws -> UInt8 {
-    try checkNotRetired()
-    let updated = try await settingsFacade.setPathHashModeVerified(mode)
-    try checkNotRetired()
+    let updated = try await runCancellableSettingsOp { runtime, clock, cancel in
+      try await runtime.setPathHashMode(mode: mode, clock: clock, cancel: cancel)
+    }
     eventHub.publish(.pathHashModeUpdated(updated))
     return updated
   }
 
   public func getAutoAddConfig() async throws -> MC1Services.AutoAddConfig {
-    try checkNotRetired()
-    return try await settingsFacade.getAutoAddConfig()
+    let config = try await runCancellableSettingsOp { runtime, clock, cancel in
+      try await runtime.getAutoAddConfig(clock: clock, cancel: cancel)
+    }
+    return MC1Services.AutoAddConfig(ffi: config)
   }
 
   public func refreshAutoAddConfig() async throws {
     let config = try await getAutoAddConfig()
-    try checkNotRetired()
     eventHub.publish(.autoAddConfigUpdated(config))
   }
 
@@ -286,15 +139,16 @@ public actor SettingsService {
   public func setAutoAddConfigVerified(
     _ config: MC1Services.AutoAddConfig
   ) async throws -> MC1Services.AutoAddConfig {
-    try checkNotRetired()
-    let updated = try await settingsFacade.setAutoAddConfigVerified(config)
-    try checkNotRetired()
-    eventHub.publish(.autoAddConfigUpdated(updated))
-    return updated
+    let ffiConfig = config.ffiValue
+    let updated = try await runCancellableSettingsOp { runtime, clock, cancel in
+      try await runtime.setAutoAddConfig(config: ffiConfig, clock: clock, cancel: cancel)
+    }
+    let result = MC1Services.AutoAddConfig(ffi: updated)
+    eventHub.publish(.autoAddConfigUpdated(result))
+    return result
   }
 
   public func getDeviceGPSState() async throws -> DeviceGPSState {
-    try checkNotRetired()
     let vars = try await getCustomVars()
     guard let gpsValue = vars[Self.gpsCustomVarKey] else {
       return DeviceGPSState(isSupported: false, isEnabled: false)
@@ -305,54 +159,38 @@ public actor SettingsService {
 
   @discardableResult
   public func setDeviceGPSEnabledVerified(_ enabled: Bool) async throws -> DeviceGPSState {
-    try checkNotRetired()
-    try await setCustomVar(
-      key: Self.gpsCustomVarKey,
-      value: enabled ? Self.gpsEnabledValue : Self.gpsDisabledValue
-    )
-    let state = try await getDeviceGPSState()
-    guard state.isSupported else {
-      throw SettingsServiceError.deviceGPSVerificationFailed(
-        expectedEnabled: enabled,
-        actualEnabled: false
-      )
+    let state = try await runCancellableSettingsOp { runtime, clock, cancel in
+      try await runtime.setDeviceGpsEnabled(enabled: enabled, clock: clock, cancel: cancel)
     }
-    guard state.isEnabled == enabled else {
-      throw SettingsServiceError.deviceGPSVerificationFailed(
-        expectedEnabled: enabled,
-        actualEnabled: state.isEnabled
-      )
-    }
-    try await refreshDeviceInfo()
-    return state
+    return DeviceGPSState(isSupported: state.isSupported, isEnabled: state.isEnabled)
   }
 
   @discardableResult
   public func applyRadioPresetVerified(_ preset: RadioPreset) async throws -> MC1Services.SelfInfo {
-    try checkNotRetired()
     let isCatalogPreset = RadioPresets.all.contains { $0.id == preset.id }
       || RadioPresets.repeatPresets.contains { $0.id == preset.id }
     if isCatalogPreset {
-      try await settingsFacade.applyRadioPresetVerified(presetID: preset.id)
+      try await applyRadioWrite(.applyRadioPreset(presetId: preset.id))
     } else {
       let current = try await requireCurrentDevice()
       let clientRepeat: Bool? = current.supportsClientRepeat ? (preset.repeatSectionHeader != nil) : nil
-      try await settingsFacade.setRadioParamsVerified(
-        frequencyKHz: preset.frequencyKHz,
-        bandwidthHz: preset.bandwidthHz,
-        spreadingFactor: preset.spreadingFactor,
-        codingRate: preset.codingRate,
-        clientRepeat: clientRepeat,
-        appliedRadioPresetID: preset.id,
-        preserveLiveRepeat: false
+      try await applyRadioWrite(
+        .setRadioParams(
+          frequencyKhz: preset.frequencyKHz,
+          bandwidthHz: preset.bandwidthHz,
+          spreadingFactor: preset.spreadingFactor,
+          codingRate: preset.codingRate,
+          clientRepeat: clientRepeat,
+          appliedRadioPresetId: preset.id,
+          preserveLiveRepeat: false
+        )
       )
       if let pathHashSize = preset.pathHashSize,
          (1...3).contains(pathHashSize),
          current.supportsPathHashMode {
-        _ = try await settingsFacade.setPathHashModeVerified(UInt8(pathHashSize - 1))
+        _ = try await setPathHashModeVerified(UInt8(pathHashSize - 1))
       }
     }
-    try checkNotRetired()
     let device = try await requireCurrentDevice()
     eventHub.publish(
       .radioUpdated(
@@ -383,17 +221,17 @@ public actor SettingsService {
     appliedRadioPresetID: String? = nil,
     preserveLiveRepeat: Bool = false
   ) async throws -> MC1Services.SelfInfo {
-    try checkNotRetired()
-    try await settingsFacade.setRadioParamsVerified(
-      frequencyKHz: frequencyKHz,
-      bandwidthHz: bandwidthKHz,
-      spreadingFactor: spreadingFactor,
-      codingRate: codingRate,
-      clientRepeat: clientRepeat,
-      appliedRadioPresetID: appliedRadioPresetID,
-      preserveLiveRepeat: preserveLiveRepeat
+    try await applyRadioWrite(
+      .setRadioParams(
+        frequencyKhz: frequencyKHz,
+        bandwidthHz: bandwidthKHz,
+        spreadingFactor: spreadingFactor,
+        codingRate: codingRate,
+        clientRepeat: clientRepeat,
+        appliedRadioPresetId: appliedRadioPresetID,
+        preserveLiveRepeat: preserveLiveRepeat
+      )
     )
-    try checkNotRetired()
     let device = try await requireCurrentDevice()
     let stamp: SettingsEvent.CatalogStamp = if let appliedRadioPresetID {
       .set(appliedRadioPresetID)
@@ -422,14 +260,10 @@ public actor SettingsService {
     frequencyKHz: UInt32,
     clientRepeat: Bool? = nil
   ) async throws -> MC1Services.SelfInfo {
-    try checkNotRetired()
-    try await settingsFacade.setRadioFrequencyVerified(
-      frequencyKHz: frequencyKHz,
-      clientRepeat: clientRepeat
+    try await applyRadioWrite(
+      .setRadioFrequency(frequencyKhz: frequencyKHz, clientRepeat: clientRepeat)
     )
-    try checkNotRetired()
     let device = try await requireCurrentDevice()
-    try checkNotRetired()
     eventHub.publish(
       .radioUpdated(
         SettingsEvent.RadioChange(
@@ -449,11 +283,8 @@ public actor SettingsService {
 
   @discardableResult
   public func setTxPowerVerified(_ power: Int8) async throws -> MC1Services.SelfInfo {
-    try checkNotRetired()
-    try await settingsFacade.setTxPowerVerified(power)
-    try checkNotRetired()
-    let info = try await settingsFacade.refreshDeviceInfo()
-    try checkNotRetired()
+    try await applyRadioWrite(.setTxPower(power: power))
+    let info = try await getSelfInfo()
     guard info.txPower == power else {
       throw SettingsServiceError.verificationFailed(expected: "\(power)", actual: "\(info.txPower)")
     }
@@ -463,76 +294,37 @@ public actor SettingsService {
 
   @discardableResult
   public func setNodeNameVerified(_ name: String) async throws -> MC1Services.SelfInfo {
-    try checkNotRetired()
-    try await settingsFacade.setNodeNameVerified(name)
-    try checkNotRetired()
+    try await applyRadioWrite(.setNodeName(name: name))
     let device = try await requireCurrentDevice()
-    try checkNotRetired()
     eventHub.publish(.nameUpdated(device.nodeName))
     return Self.makeSelfInfo(from: device)
   }
 
   @discardableResult
   public func setLocationVerified(latitude: Double, longitude: Double) async throws -> MC1Services.SelfInfo {
-    try await coordinateSerializer.withSerialization { [self] in
-      try await setLocationVerifiedOwned(latitude: latitude, longitude: longitude)
-    }
+    try await applyLocationWrite(.setLocation(latitude: latitude, longitude: longitude, manual: false))
   }
 
   @discardableResult
   public func setManualLocationVerified(latitude: Double, longitude: Double) async throws -> MC1Services.SelfInfo {
-    try await coordinateSerializer.withSerialization { [self] in
-      try await disableSupportedGPS()
-      return try await setLocationVerifiedOwned(latitude: latitude, longitude: longitude)
-    }
+    try await applyLocationWrite(.setLocation(latitude: latitude, longitude: longitude, manual: true))
   }
 
   @discardableResult
   public func setLatitudeVerified(_ latitude: Double) async throws -> MC1Services.SelfInfo {
-    try await coordinateSerializer.withSerialization { [self] in
-      try await disableSupportedGPS()
-      let current = try await getSelfInfo()
-      return try await setLocationVerifiedOwned(latitude: latitude, longitude: current.longitude)
-    }
+    try await applyLocationWrite(.setLatitude(latitude: latitude))
   }
 
   @discardableResult
   public func setLongitudeVerified(_ longitude: Double) async throws -> MC1Services.SelfInfo {
-    try await coordinateSerializer.withSerialization { [self] in
-      try await disableSupportedGPS()
-      let current = try await getSelfInfo()
-      return try await setLocationVerifiedOwned(latitude: current.latitude, longitude: longitude)
-    }
+    try await applyLocationWrite(.setLongitude(longitude: longitude))
   }
 
-  private func disableSupportedGPS() async throws {
-    let gpsState = try await getDeviceGPSState()
-    if gpsState.isSupported, gpsState.isEnabled {
-      _ = try await setDeviceGPSEnabledVerified(false)
-    }
-  }
-
-  private func setLocationVerifiedOwned(latitude: Double, longitude: Double) async throws -> MC1Services.SelfInfo {
-    try checkNotRetired()
-    let scaledLatSent = Int32(latitude * Self.coordinateScale)
-    let scaledLonSent = Int32(longitude * Self.coordinateScale)
-    try await settingsFacade.setLocationVerified(latitude: latitude, longitude: longitude)
-    try checkNotRetired()
-    let selfInfo = try await getSelfInfo()
-    try checkNotRetired()
-    let scaledLatReceived = Int32(selfInfo.latitude * Self.coordinateScale)
-    let scaledLonReceived = Int32(selfInfo.longitude * Self.coordinateScale)
-    guard abs(scaledLatSent - scaledLatReceived) <= Self.coordinateScaleTolerance,
-          abs(scaledLonSent - scaledLonReceived) <= Self.coordinateScaleTolerance else {
-      let expectedLat = Double(scaledLatSent) / Self.coordinateScale
-      let expectedLon = Double(scaledLonSent) / Self.coordinateScale
-      throw SettingsServiceError.verificationFailed(
-        expected: "(\(expectedLat), \(expectedLon))",
-        actual: "(\(selfInfo.latitude), \(selfInfo.longitude))"
-      )
-    }
-    eventHub.publish(.coordinatesUpdated(latitude: latitude, longitude: longitude))
-    return selfInfo
+  private func applyLocationWrite(_ write: FfiRadioWrite) async throws -> MC1Services.SelfInfo {
+    try await applyRadioWrite(write)
+    let device = try await requireCurrentDevice()
+    eventHub.publish(.coordinatesUpdated(latitude: device.latitude, longitude: device.longitude))
+    return Self.makeSelfInfo(from: device)
   }
 
   @discardableResult
@@ -551,11 +343,8 @@ public actor SettingsService {
       multiAcks: multiAcks
     )
     let normalized = intent.normalized()
-    try checkNotRetired()
-    try await settingsFacade.setOtherParamsVerified(normalized)
-    try checkNotRetired()
+    try await applyRadioWrite(.applyOtherParams(intent: normalized.ffiValue))
     let device = try await requireCurrentDevice()
-    try checkNotRetired()
     eventHub.publish(.otherParamsUpdated(normalized))
     return Self.makeSelfInfo(from: device)
   }
@@ -595,753 +384,114 @@ public actor SettingsService {
       multiAcks: multiAcks
     )
     let normalized = intent.normalized()
-    try checkNotRetired()
-    try await settingsFacade.setOtherParamsVerified(normalized)
-    try checkNotRetired()
+    try await applyRadioWrite(.applyOtherParams(intent: normalized.ffiValue))
     eventHub.publish(.otherParamsUpdated(normalized))
   }
 
   public func setBlePin(_ pin: UInt32) async throws {
-    try checkNotRetired()
-    try await settingsFacade.setBlePin(pin)
+    try await applyRadioWrite(.setDevicePin(pin: pin))
   }
 
-  public func runCliCommand(_ command: String, expectedContextID: UUID? = nil) async throws -> String {
-    let binding = radioWiFiBinding
-    guard !radioWiFiOperationsRetired,
-          expectedContextID == nil || expectedContextID == binding.contextID else {
-      throw CancellationError()
+  public func runCliCommand(_ command: String) async throws -> String {
+    try await runCancellableSettingsOp { runtime, clock, cancel in
+      try await runtime.runRadioCliCommand(command: command, clock: clock, cancel: cancel)
     }
-    try checkNotRetired()
-    var effectiveBytes = command.utf8.drop { $0 == RadioCLISyntax.spaceByte }
-    var replyPrefix: String?
-    if effectiveBytes.count >= RadioCLISyntax.minimumPrefixedByteCount,
-       effectiveBytes[effectiveBytes.index(effectiveBytes.startIndex, offsetBy: RadioCLISyntax.prefixMarkerOffset)]
-       == RadioCLISyntax.pipeByte {
-      replyPrefix = String(decoding: effectiveBytes.prefix(RadioCLISyntax.prefixByteCount), as: UTF8.self)
-      effectiveBytes = effectiveBytes.dropFirst(RadioCLISyntax.prefixByteCount)
-    }
-    if String(decoding: effectiveBytes, as: UTF8.self).hasPrefix(RadioCLISyntax.wifiSetterPrefix) {
-      return try await sendTrackedRadioWiFiCommand(
-        command,
-        expectedContextID: binding.contextID,
-        replyPrefix: replyPrefix
-      ).reply
-    }
-    return try await sendVerbatimRadioCLI(command, replyPrefix: replyPrefix)
-  }
-
-  public func getRadioCLIValue(_ key: String) async throws -> String? {
-    try checkNotRetired()
-    let reply = try await sendCorrelatedRadioCLI("get \(key)")
-    switch RadioCLIReply(text: reply) {
-    case let .value(value):
-      return value
-    case .unknownCommand:
-      return nil
-    case let .error(text):
-      throw SettingsServiceError.radioCLIRejected(text)
-    case let .other(text) where text == Self.barePromptMarker:
-      return ""
-    case let .other(text) where Self.isUnknownRadioCLIReply(text):
-      return nil
-    case .ok, .other:
-      throw SettingsServiceError.invalidResponse
-    }
-  }
-
-  public func setRadioCLIValue(_ key: String, to value: String?) async throws {
-    try checkNotRetired()
-    let command = if let value {
-      "set \(key) \(value)"
-    } else {
-      "set \(key)"
-    }
-    let reply: String = if key.hasPrefix(RadioCLISyntax.wifiKeyPrefix) {
-      try await sendTrackedRadioWiFiCommand(command, correlated: true).reply
-    } else {
-      try await sendCorrelatedRadioCLI(command)
-    }
-    try Self.validateRadioCLIWrite(reply)
   }
 
   public func powerOff() async throws {
-    try checkNotRetired()
-    try await settingsFacade.powerOff()
+    try await applyRadioWrite(.powerOff)
   }
 
   public func reboot() async throws {
-    try await performReboot(expectedContextID: nil, expectedRevision: nil)
-  }
-
-  public func reboot(expectedContextID: UUID, expectedRevision: UInt64) async throws {
-    try await performReboot(expectedContextID: expectedContextID, expectedRevision: expectedRevision)
+    try await applyRadioWrite(.reboot)
   }
 
   // MARK: - Radio WiFi
 
-  public func probeRadioWiFiSettings(
-    expectedContextID: UUID? = nil
-  ) async throws -> RadioWiFiSnapshot.Capability {
-    let binding = radioWiFiBinding
-    guard expectedContextID == nil || expectedContextID == binding.contextID,
-          !radioWiFiOperationsRetired,
-          let revision = await binding.state.stableRevision(),
-          await radioWiFiReadIsCurrent(revision: revision) else {
-      return .busy
+  public func readRadioWiFiStatus() async throws -> RadioWiFiStatus {
+    let status = try await runCancellableSettingsOp { runtime, clock, cancel in
+      try await runtime.readRadioWifiStatus(clock: clock, cancel: cancel)
     }
-    let value = try await getRadioCLIValue(RadioCLIKey.wifiEnabled)
-    guard await radioWiFiReadIsCurrent(revision: revision) else {
-      return .busy
-    }
-    guard let value else {
+    switch status {
+    case .unavailable:
       return .unavailable
-    }
-    let enabled: Bool
-    switch value.trimmingCharacters(in: .whitespacesAndNewlines) {
-    case RadioWiFiSnapshot.enabledValue:
-      enabled = true
-    case RadioWiFiSnapshot.disabledValue:
-      enabled = false
-    default:
-      throw SettingsServiceError.invalidResponse
-    }
-    return .supported(
-      RadioWiFiSnapshot.Probe(
+    case let .supported(enabled, networkName, associated, ipAddress):
+      return .supported(
         enabled: enabled,
-        contextID: binding.contextID,
-        revision: revision
-      )
-    )
-  }
-
-  public func readRadioWiFiObservation(
-    probe: RadioWiFiSnapshot.Probe
-  ) async -> RadioWiFiReadResult? {
-    let binding = radioWiFiBinding
-    guard probe.contextID == binding.contextID,
-          await radioWiFiReadIsCurrent(revision: probe.revision) else {
-      return nil
-    }
-    var networkName: String?
-    var networkNameWasRead = false
-    var associated: Bool?
-    var ipAddress: String?
-    var ipAddressWasRead = false
-    var failure: (any Error)?
-    do {
-      guard let ssid = try await getRadioCLIValue(RadioCLIKey.wifiSSID) else {
-        throw SettingsServiceError.invalidResponse
-      }
-      guard await radioWiFiReadIsCurrent(revision: probe.revision) else {
-        return nil
-      }
-      networkName = Self.radioWiFiNetworkName(ssid)
-      networkNameWasRead = true
-      guard let status = try await getRadioCLIValue(RadioCLIKey.wifiStatus) else {
-        throw SettingsServiceError.invalidResponse
-      }
-      guard await radioWiFiReadIsCurrent(revision: probe.revision) else {
-        return nil
-      }
-      associated = status.trimmingCharacters(in: .whitespacesAndNewlines) == RadioWiFiSnapshot.connectedStatus
-      guard let ip = try await getRadioCLIValue(RadioCLIKey.wifiIP) else {
-        throw SettingsServiceError.invalidResponse
-      }
-      guard await radioWiFiReadIsCurrent(revision: probe.revision) else {
-        return nil
-      }
-      ipAddress = ip.isEmpty || ip == RadioCLIReply.notConnected ? nil : ip
-      ipAddressWasRead = true
-    } catch {
-      guard await radioWiFiReadIsCurrent(revision: probe.revision) else {
-        return nil
-      }
-      failure = error
-    }
-    return RadioWiFiReadResult(
-      contextID: binding.contextID,
-      radioID: binding.state.radioID,
-      revision: probe.revision,
-      enabled: probe.enabled,
-      networkName: networkName,
-      networkNameWasRead: networkNameWasRead,
-      associated: associated,
-      ipAddress: ipAddress,
-      ipAddressWasRead: ipAddressWasRead,
-      error: failure
-    )
-  }
-
-  public func readRadioWiFiCredentials(
-    editorID: UUID,
-    expectedContextID: UUID? = nil
-  ) async throws -> RadioWiFiCredentialBaseline? {
-    try Task.checkCancellation()
-    let binding = radioWiFiBinding
-    guard !radioWiFiOperationsRetired,
-          expectedContextID == nil || expectedContextID == binding.contextID else {
-      return nil
-    }
-    radioWiFiEditorID = editorID
-    radioWiFiEditorRead = nil
-    guard let revision = await binding.state.stableRevision(),
-          await radioWiFiReadIsCurrent(revision: revision),
-          radioWiFiEditorID == editorID else {
-      return nil
-    }
-    try Task.checkCancellation()
-    let ssid = try await getRadioCLIValue(RadioCLIKey.wifiSSID)
-    try Task.checkCancellation()
-    guard radioWiFiEditorID == editorID,
-          await radioWiFiReadIsCurrent(revision: revision) else {
-      return nil
-    }
-    let password = try await getRadioCLIValue(RadioCLIKey.wifiPassword)
-    try Task.checkCancellation()
-    guard radioWiFiEditorID == editorID,
-          await radioWiFiReadIsCurrent(revision: revision) else {
-      return nil
-    }
-    guard let ssid, let password else {
-      throw SettingsServiceError.invalidResponse
-    }
-    let readID = UUID()
-    radioWiFiEditorRead = (id: readID, revision: revision)
-    return RadioWiFiCredentialBaseline(
-      contextID: binding.contextID,
-      radioID: binding.state.radioID,
-      editorID: editorID,
-      revision: revision,
-      ssid: Self.radioWiFiNetworkName(ssid) ?? "",
-      password: password,
-      readID: readID
-    )
-  }
-
-  public func closeRadioWiFiEditor(editorID: UUID) {
-    if radioWiFiEditorID == editorID {
-      radioWiFiEditorID = nil
-      radioWiFiEditorRead = nil
-    }
-  }
-
-  public func saveRadioWiFiCredentials(
-    ssid: String,
-    password: String,
-    baseline: RadioWiFiCredentialBaseline,
-    editorID: UUID,
-    ownerIsCurrent: @escaping @MainActor @Sendable () -> Bool
-  ) async throws -> RadioWiFiMutationReceipt {
-    try Task.checkCancellation()
-    let binding = radioWiFiBinding
-    guard !radioWiFiOperationsRetired,
-          baseline.contextID == binding.contextID,
-          baseline.radioID == binding.state.radioID,
-          baseline.editorID == editorID,
-          radioWiFiEditorRead?.id == baseline.readID,
-          radioWiFiEditorRead?.revision == baseline.revision,
-          radioWiFiEditorID == editorID else {
-      throw CancellationError()
-    }
-    guard RadioWiFiCredentialBaseline.validCredentials(ssid: ssid, password: password) else {
-      throw SettingsServiceError.invalidResponse
-    }
-    guard let token = await binding.state.beginMutation(expectedRevision: baseline.revision) else {
-      throw CancellationError()
-    }
-    guard !radioWiFiOperationsRetired else {
-      await binding.state.settle(token, outcome: .rejected)
-      throw CancellationError()
-    }
-    let worker: Task<RadioWiFiWorkResult, any Error> = Task {
-      await self.performRadioWiFiSave(
-        ssid: ssid,
-        password: password,
-        baseline: baseline,
-        token: token,
-        binding: binding,
-        ownerIsCurrent: ownerIsCurrent
-      )
-    }
-    radioWiFiWorkers[token.id] = worker
-    await emitRadioWiFiChanged()
-    guard case let .credentials(receipt) = try await worker.value else {
-      throw SettingsServiceError.invalidResponse
-    }
-    return receipt
-  }
-
-  public func changeRadioWiFiEnabled(
-    _ enabled: Bool,
-    expectedContextID: UUID,
-    expectedRevision: UInt64
-  ) async throws -> RadioWiFiEnabledReceipt {
-    let value = enabled ? RadioWiFiSnapshot.enabledValue : RadioWiFiSnapshot.disabledValue
-    let result = try await performTrackedRadioWiFiCommand(
-      "set \(RadioCLIKey.wifiEnabled) \(value)",
-      expectedContextID: expectedContextID,
-      expectedRevision: expectedRevision,
-      correlated: true
-    )
-    var failure = result.error
-    if failure == nil {
-      do {
-        guard let reply = result.reply else { throw SettingsServiceError.invalidResponse }
-        try Self.validateRadioCLIWrite(reply)
-      } catch {
-        failure = error
-      }
-    }
-    return RadioWiFiEnabledReceipt(
-      contextID: result.contextID,
-      revision: result.revision,
-      outcome: result.outcome,
-      error: failure
-    )
-  }
-
-  @discardableResult
-  public func setRadioWiFiEnabled(
-    _ enabled: Bool,
-    expectedContextID: UUID,
-    expectedRevision: UInt64
-  ) async throws -> UInt64? {
-    let receipt = try await changeRadioWiFiEnabled(
-      enabled,
-      expectedContextID: expectedContextID,
-      expectedRevision: expectedRevision
-    )
-    if let error = receipt.error {
-      throw error
-    }
-    return receipt.revision
-  }
-
-  public func clearRadioWiFi(
-    expectedContextID: UUID,
-    expectedRevision: UInt64
-  ) async throws -> RadioWiFiReadResult? {
-    let result = try await sendTrackedRadioWiFiCommand(
-      "set \(RadioCLIKey.wifiClear)",
-      expectedContextID: expectedContextID,
-      expectedRevision: expectedRevision,
-      correlated: true
-    )
-    try Self.validateRadioCLIWrite(result.reply)
-    guard case let .supported(probe) = try await probeRadioWiFiSettings(
-      expectedContextID: expectedContextID
-    ) else {
-      return nil
-    }
-    return await readRadioWiFiObservation(probe: probe)
-  }
-
-  @discardableResult
-  public func confirmExpectedRadioWiFiReboot(
-    id: UUID,
-    expectedRadioID: UUID,
-    ownerIsCurrent: @MainActor @Sendable () -> Bool
-  ) async -> Bool {
-    let binding = radioWiFiBinding
-    guard !radioWiFiOperationsRetired,
-          binding.state.radioID == expectedRadioID,
-          let revision = await binding.state.stableRevision(),
-          await radioWiFiReadIsCurrent(revision: revision) else {
-      return false
-    }
-    let cleared = await MainActor.run {
-      ownerIsCurrent() && binding.state.confirmRebootAfterReconnect(
-        id: id,
-        contextID: binding.contextID,
-        readRevision: revision
-      )
-    }
-    if cleared {
-      await emitRadioWiFiChanged()
-    }
-    return cleared
-  }
-
-  private func sendTrackedRadioWiFiCommand(
-    _ command: String,
-    expectedContextID: UUID? = nil,
-    expectedRevision: UInt64? = nil,
-    replyPrefix: String? = nil,
-    correlated: Bool = false
-  ) async throws -> (reply: String, revision: UInt64?) {
-    let result = try await performTrackedRadioWiFiCommand(
-      command,
-      expectedContextID: expectedContextID,
-      expectedRevision: expectedRevision,
-      replyPrefix: replyPrefix,
-      correlated: correlated
-    )
-    if let error = result.error {
-      throw error
-    }
-    guard let reply = result.reply else {
-      throw SettingsServiceError.invalidResponse
-    }
-    return (reply, result.revision)
-  }
-
-  private func performTrackedRadioWiFiCommand(
-    _ command: String,
-    expectedContextID: UUID? = nil,
-    expectedRevision: UInt64? = nil,
-    replyPrefix: String? = nil,
-    correlated: Bool = false
-  ) async throws -> RadioWiFiCommandResult {
-    try Task.checkCancellation()
-    let binding = radioWiFiBinding
-    guard !radioWiFiOperationsRetired,
-          expectedContextID == nil || expectedContextID == binding.contextID,
-          let token = await binding.state.beginMutation(expectedRevision: expectedRevision) else {
-      throw CancellationError()
-    }
-    guard !radioWiFiOperationsRetired else {
-      await binding.state.settle(token, outcome: .rejected)
-      throw CancellationError()
-    }
-    let worker: Task<RadioWiFiWorkResult, any Error> = Task {
-      try await self.performRawRadioWiFiCommand(
-        command,
-        token: token,
-        binding: binding,
-        requiresUncontended: expectedRevision != nil,
-        replyPrefix: replyPrefix,
-        correlated: correlated
-      )
-    }
-    radioWiFiWorkers[token.id] = worker
-    await emitRadioWiFiChanged()
-    guard case let .raw(result) = try await worker.value else {
-      throw SettingsServiceError.invalidResponse
-    }
-    return result
-  }
-
-  private func performRawRadioWiFiCommand(
-    _ command: String,
-    token: RadioWiFiState.MutationToken,
-    binding: RadioWiFiBinding,
-    requiresUncontended: Bool,
-    replyPrefix: String?,
-    correlated: Bool
-  ) async throws -> RadioWiFiWorkResult {
-    var attempted = false
-    do {
-      guard !radioWiFiOperationsRetired else {
-        throw CancellationError()
-      }
-      if requiresUncontended {
-        guard await binding.state.isUncontended(token), !radioWiFiOperationsRetired else {
-          throw CancellationError()
-        }
-      }
-      attempted = true
-      let reply = if correlated {
-        try await sendCorrelatedRadioCLI(command)
-      } else {
-        try await sendVerbatimRadioCLI(command, replyPrefix: replyPrefix)
-      }
-      let classificationText: String = if let replyPrefix, reply.utf8.starts(with: replyPrefix.utf8) {
-        String(decoding: reply.utf8.dropFirst(replyPrefix.utf8.count), as: UTF8.self)
-      } else {
-        reply
-      }
-      let outcome: RadioWiFiState.MutationOutcome = switch RadioCLIReply(text: classificationText) {
-      case .ok, .value:
-        .accepted
-      case let .other(text) where text == Self.barePromptMarker:
-        .accepted
-      case .error, .unknownCommand:
-        .rejected
-      case let .other(text) where Self.isUnknownRadioCLIReply(text):
-        .rejected
-      case .other:
-        .uncertain
-      }
-      let revision = await binding.state.settle(token, outcome: outcome)
-      await emitRadioWiFiChanged()
-      radioWiFiWorkers[token.id] = nil
-      return .raw(
-        RadioWiFiCommandResult(
-          contextID: binding.contextID,
-          reply: reply,
-          revision: revision,
-          outcome: outcome,
-          error: nil
-        )
-      )
-    } catch {
-      let rejected = !attempted || Self.radioCLIWasRejectedBeforeAcceptance(error)
-      let outcome: RadioWiFiState.MutationOutcome = rejected ? .rejected : .uncertain
-      let revision = await binding.state.settle(token, outcome: outcome)
-      await emitRadioWiFiChanged()
-      radioWiFiWorkers[token.id] = nil
-      return .raw(
-        RadioWiFiCommandResult(
-          contextID: binding.contextID,
-          reply: nil,
-          revision: revision,
-          outcome: outcome,
-          error: error
-        )
+        networkName: networkName,
+        associated: associated,
+        ipAddress: ipAddress
       )
     }
   }
 
-  private func performRadioWiFiSave(
-    ssid: String,
-    password: String,
-    baseline: RadioWiFiCredentialBaseline,
-    token: RadioWiFiState.MutationToken,
-    binding: RadioWiFiBinding,
-    ownerIsCurrent: @MainActor @Sendable () -> Bool
-  ) async -> RadioWiFiWorkResult {
-    var ssidAccepted = false
-    var passwordAccepted = false
-    var uncertain = false
-    var failure: (any Error)?
-    var attempted = false
-    do {
-      try await requireRadioWiFiSaveOwner(
-        baseline: baseline,
-        token: token,
-        binding: binding,
-        ownerIsCurrent: ownerIsCurrent
-      )
-      let passwordChanged = !RadioWiFiCredentialBaseline.hasSameBytes(password, baseline.password)
-      if !RadioWiFiCredentialBaseline.hasSameBytes(ssid, baseline.ssid) || passwordChanged {
-        attempted = true
-        let reply = try await sendCorrelatedRadioCLI("set \(RadioCLIKey.wifiSSID) \(ssid)")
-        try Self.validateRadioCLIWrite(reply)
-        attempted = false
-        ssidAccepted = true
-      }
-      if passwordChanged {
-        try await requireRadioWiFiSaveOwner(
-          baseline: baseline,
-          token: token,
-          binding: binding,
-          ownerIsCurrent: ownerIsCurrent
-        )
-        attempted = true
-        let reply = try await sendCorrelatedRadioCLI("set \(RadioCLIKey.wifiPassword) \(password)")
-        try Self.validateRadioCLIWrite(reply)
-        attempted = false
-        passwordAccepted = true
-      }
-    } catch {
-      failure = error
-      if Self.radioCLIWasRejectedBeforeAcceptance(error) {
-        uncertain = false
-      } else {
-        uncertain = attempted
-      }
+  public func readRadioWiFiCredentials() async throws -> RustRadioWiFiCredentials {
+    let credentials = try await runSettingsOp { runtime, clock in
+      try await runtime.readRadioWifiCredentials(clock: clock)
     }
-    let outcome: RadioWiFiState.MutationOutcome = uncertain
-      ? .uncertain
-      : (ssidAccepted || passwordAccepted ? .accepted : .rejected)
-    let revision = await binding.state.settle(token, outcome: outcome)
-    var updatedBaseline: RadioWiFiCredentialBaseline?
-    if radioWiFiEditorID == baseline.editorID, radioWiFiEditorRead?.id == baseline.readID {
-      if let revision, !uncertain {
-        radioWiFiEditorRead = (id: baseline.readID, revision: revision)
-        updatedBaseline = baseline.updating(
-          ssid: ssidAccepted ? ssid : baseline.ssid,
-          password: passwordAccepted ? password : baseline.password,
-          revision: revision
-        )
-      } else {
-        radioWiFiEditorRead = nil
-      }
-    }
-    await emitRadioWiFiChanged()
-    radioWiFiWorkers[token.id] = nil
-    return .credentials(
-      RadioWiFiMutationReceipt(
-        contextID: binding.contextID,
-        ssidAccepted: ssidAccepted,
-        passwordAccepted: passwordAccepted,
-        revision: revision,
-        uncertain: uncertain,
-        error: failure,
-        updatedBaseline: updatedBaseline
-      )
-    )
+    return RustRadioWiFiCredentials(ffi: credentials)
   }
 
-  private func requireRadioWiFiSaveOwner(
-    baseline: RadioWiFiCredentialBaseline,
-    token: RadioWiFiState.MutationToken,
-    binding: RadioWiFiBinding,
-    ownerIsCurrent: @MainActor @Sendable () -> Bool
-  ) async throws {
-    let current = await MainActor.run {
-      ownerIsCurrent() && binding.state.isUncontended(token)
-    }
-    guard current,
-          !radioWiFiOperationsRetired,
-          radioWiFiEditorID == baseline.editorID,
-          radioWiFiEditorRead?.id == baseline.readID else {
-      throw CancellationError()
-    }
+  public func setRadioWiFiEnabled(_ enabled: Bool) async throws {
+    try await applyRadioWrite(.setWiFiEnabled(enabled: enabled))
   }
 
-  private func performReboot(
-    expectedContextID: UUID?,
-    expectedRevision: UInt64?
-  ) async throws {
-    try Task.checkCancellation()
-    try checkNotRetired()
-    let binding = radioWiFiBinding
-    guard !radioWiFiOperationsRetired,
-          expectedContextID == nil || expectedContextID == binding.contextID else {
-      throw CancellationError()
-    }
-    let workerID = UUID()
-    let worker: Task<RadioWiFiWorkResult, any Error> = Task {
-      try await self.performRadioWiFiReboot(
-        workerID: workerID,
-        binding: binding,
-        expectedRevision: expectedRevision
-      )
-    }
-    radioWiFiWorkers[workerID] = worker
-    guard case .reboot = try await worker.value else {
-      throw SettingsServiceError.invalidResponse
-    }
+  public func saveRadioWiFiCredentials(ssid: String?, password: String?) async throws {
+    let encodedPassword = password.map { Data($0.utf8) }
+    try await applyRadioWrite(.saveWiFiCredentials(ssid: ssid, password: encodedPassword))
   }
 
-  private func performRadioWiFiReboot(
-    workerID: UUID,
-    binding: RadioWiFiBinding,
-    expectedRevision: UInt64?
-  ) async throws -> RadioWiFiWorkResult {
-    defer { radioWiFiWorkers[workerID] = nil }
-    guard !radioWiFiOperationsRetired else {
-      throw CancellationError()
-    }
-    try checkNotRetired()
-    let candidate = await binding.state.prepareExpectedReboot(
-      contextID: binding.contextID,
-      expectedRevision: expectedRevision
-    )
-    guard !radioWiFiOperationsRetired, expectedRevision == nil || candidate != nil else {
-      throw CancellationError()
-    }
-    try checkNotRetired()
-    do {
-      try await settingsFacade.reboot()
-      if let candidate {
-        await binding.state.completeRebootSubmission(id: candidate, succeeded: true)
-      }
-      await emitRadioWiFiChanged()
-      return .reboot
-    } catch {
-      if let candidate {
-        await binding.state.completeRebootSubmission(id: candidate, succeeded: false)
-      }
-      await emitRadioWiFiChanged()
-      throw error
-    }
+  public func clearRadioWiFi() async throws {
+    try await applyRadioWrite(.clearWiFi)
   }
 
-  private func sendCorrelatedRadioCLI(_ command: String) async throws -> String {
-    try checkNotRetired()
-    try Self.validateRadioCLICommand(command, allowsNullBytes: false)
-    let prefix = try cliCorrelationScope.allocate()
-    let taggedCommand = prefix + command
-    try Self.validateRadioCLICommand(taggedCommand, allowsNullBytes: false)
-    try checkNotRetired()
-    let reply = try await settingsFacade.runCliCommand(taggedCommand)
-    guard reply.utf8.starts(with: prefix.utf8) else {
-      return reply
-    }
-    return String(decoding: reply.utf8.dropFirst(prefix.utf8.count), as: UTF8.self)
-  }
-
-  private func sendVerbatimRadioCLI(_ command: String, replyPrefix: String?) async throws -> String {
-    try checkNotRetired()
-    try Self.validateRadioCLICommand(command, allowsNullBytes: true)
-    if let replyPrefix {
-      try cliCorrelationScope.reserve(replyPrefix)
-    } else {
-      try cliCorrelationScope.requireUnprefixedReplyAuthority()
+  public func importIdentityKey(_ privateKey64: Data) async throws {
+    guard lifetime.isActive, host.connectionState.radioIDOrNil == radioID else {
+      throw SettingsServiceError.notConnected
     }
     do {
-      try checkNotRetired()
-      let rawReply = try await settingsFacade.runCliCommand(command)
-      if let replyPrefix, !rawReply.utf8.starts(with: replyPrefix.utf8) {
-        return replyPrefix + rawReply
+      try await host.runWrite { [host] runtime in
+        try runtime.importIdentityKey(privateKey64: privateKey64, clock: host.currentClock())
       }
-      return rawReply
     } catch {
-      if replyPrefix == nil {
-        cliCorrelationScope.noteUnprefixedReplyUncertainty()
-      }
-      throw error
+      throw RustErrorBridge.mapSettingsError(error)
     }
   }
 
-  private static func validateRadioCLICommand(_ command: String, allowsNullBytes: Bool) throws {
-    guard allowsNullBytes || !command.utf8.contains(RadioCLISyntax.nullByte) else {
-      throw SettingsServiceError.sessionError(.invalidInput("CLI text contains a null character"))
+  private func runSettingsOp<T: Sendable>(
+    _ body: @Sendable (Mc1Runtime, EngineClock) async throws -> T
+  ) async throws -> T {
+    guard lifetime.isActive, host.connectionState.radioIDOrNil == radioID else {
+      throw SettingsServiceError.notConnected
     }
-    let isBlank = command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    guard !isBlank, command.utf8.count >= RadioCLISyntax.minUTF8Bytes else {
-      throw SettingsServiceError.sessionError(
-        .invalidInput(isBlank ? "CLI command is empty" : "CLI command is too short")
-      )
-    }
-    guard command.utf8.count <= RadioCLISyntax.maxUTF8Bytes else {
-      throw SettingsServiceError.sessionError(.invalidInput("CLI command exceeds maximum length"))
+    do {
+      return try await host.runAsyncOp(body)
+    } catch {
+      throw RustErrorBridge.mapSettingsError(error)
     }
   }
 
-  private static func isUnknownRadioCLIReply(_ marker: String) -> Bool {
-    marker.hasPrefix(unknownGetPrefix)
-      || marker.lowercased().hasPrefix(unknownConfigPrefix)
-      || marker.caseInsensitiveCompare(unknownCommandText) == .orderedSame
-  }
-
-  private static func validateRadioCLIWrite(_ reply: String) throws {
-    switch RadioCLIReply(text: reply) {
-    case .ok, .value:
-      return
-    case let .other(text) where text == barePromptMarker:
-      return
-    case let .error(text):
-      throw SettingsServiceError.radioCLIRejected(text)
-    case .unknownCommand:
-      throw SettingsServiceError.radioCLIRejected("Unknown command")
-    case let .other(text) where isUnknownRadioCLIReply(text):
-      throw SettingsServiceError.radioCLIRejected(text)
-    case .other:
-      throw SettingsServiceError.invalidResponse
+  private func runCancellableSettingsOp<T: Sendable>(
+    _ body: @Sendable (Mc1Runtime, EngineClock, FfiCancelToken) async throws -> T
+  ) async throws -> T {
+    guard lifetime.isActive, host.connectionState.radioIDOrNil == radioID else {
+      throw SettingsServiceError.notConnected
+    }
+    do {
+      return try await host.runCancellableAsyncOp(body)
+    } catch {
+      throw RustErrorBridge.mapSettingsError(error)
     }
   }
 
-  private func radioWiFiReadIsCurrent(revision: UInt64) async -> Bool {
-    guard !radioWiFiOperationsRetired else { return false }
-    let currentRevision = await radioWiFiState.stableRevision()
-    return !radioWiFiOperationsRetired && currentRevision == revision
-  }
-
-  private static func radioWiFiNetworkName(_ value: String) -> String? {
-    value.isEmpty || value == RadioCLIReply.notSet ? nil : value
-  }
-
-  private func emitRadioWiFiChanged() async {
-    let revision = await radioWiFiState.revision
-    eventHub.publish(.radioWiFiChanged(revision: revision))
+  private func applyRadioWrite(_ write: FfiRadioWrite) async throws {
+    try await runSettingsOp { runtime, clock in
+      try await runtime.applyRadioWrite(write: write, clock: clock)
+    }
   }
 
   private func requireCurrentDevice() async throws -> DeviceDTO {
-    guard let device = try await dataStore.fetchDevice(radioID: radioID) else {
+    guard lifetime.isActive, let device = try await dataStore.fetchDevice(radioID: radioID) else {
       throw SettingsServiceError.notConnected
     }
     return device
@@ -1368,15 +518,23 @@ public actor SettingsService {
       name: device.nodeName
     )
   }
+}
 
-  private static func radioCLIWasRejectedBeforeAcceptance(_ error: any Error) -> Bool {
-    guard let settingsError = error as? SettingsServiceError else { return false }
-    switch settingsError {
-    case .radioCLIRejected, .sessionError(.invalidInput):
-      return true
-    default:
-      return false
-    }
+private final class ConfigImportProgressBridgeObserver: FfiConfigImportProgressObserver {
+  private let callback: @Sendable (ImportProgress) -> Void
+
+  init(callback: @escaping @Sendable (ImportProgress) -> Void) {
+    self.callback = callback
+  }
+
+  func onProgress(step: ConfigImportStep, current: UInt32, total: UInt32) {
+    callback(
+      ImportProgress(
+        step: ImportStep(ffi: step),
+        current: Int(current),
+        total: Int(total)
+      )
+    )
   }
 }
 
@@ -1384,48 +542,51 @@ public actor NodeConfigService {
   private static let kHzPerMHz = 1000.0
 
   public let host: RustRuntimeHost
-  public let nodeConfigFacade: RustNodeConfigFacade
-  private let serviceLifetime = ReceiveScope.Lifetime()
-  private let operationGate: RadioOperationGate
-  private var isRetired = false
+  private let lifetime: ServiceLifetime
 
-  init(
-    host: RustRuntimeHost,
-    nodeConfigFacade: RustNodeConfigFacade? = nil,
-    operationGate: RadioOperationGate
-  ) {
+  public init(host: RustRuntimeHost, lifetime: ServiceLifetime = ServiceLifetime()) {
     self.host = host
-    self.nodeConfigFacade = nodeConfigFacade ?? RustNodeConfigFacade(host: host)
-    self.operationGate = operationGate.with(serviceLifetime: serviceLifetime)
-  }
-
-  public init(
-    host: RustRuntimeHost,
-    nodeConfigFacade: RustNodeConfigFacade? = nil
-  ) {
-    self.host = host
-    self.nodeConfigFacade = nodeConfigFacade ?? RustNodeConfigFacade(host: host)
-    operationGate = RadioOperationGate(host: host, serviceLifetime: serviceLifetime)
-  }
-
-  public func retire() {
-    isRetired = true
-    serviceLifetime.retire()
+    self.lifetime = lifetime
   }
 
   public func exportConfig(sections: ConfigSections) async throws -> MeshCoreNodeConfig {
-    guard !isRetired, !operationGate.isRetired else { throw CancellationError() }
-    try operationGate.requireActiveBound(throwing: CancellationError())
-    return try await nodeConfigFacade.exportConfig(sections: sections)
+    try lifetime.checkActive()
+    let ffiSections = sections.ffiValue
+    let json: String
+    do {
+      json = try await host.runCancellableAsyncOp { runtime, clock, cancel in
+        try await runtime.exportNodeConfig(
+          sections: ffiSections,
+          clock: clock,
+          cancel: cancel
+        )
+      }
+    } catch {
+      throw RustErrorBridge.mapNodeConfigError(error)
+    }
+    return try JSONDecoder().decode(MeshCoreNodeConfig.self, from: Data(json.utf8))
   }
 
   public func previewImport(
     _ config: MeshCoreNodeConfig,
     sections: ConfigSections
   ) async throws -> ImportPreview {
-    guard !isRetired, !operationGate.isRetired else { throw CancellationError() }
-    try operationGate.requireActiveBound(throwing: CancellationError())
-    return try await nodeConfigFacade.previewImport(config, sections: sections)
+    try lifetime.checkActive()
+    let json = try Self.encodeNodeConfig(config)
+    let ffiSections = sections.ffiValue
+    do {
+      let overwritesExisting = try await host.runCancellableAsyncOp { runtime, clock, cancel in
+        try await runtime.previewNodeConfigImport(
+          nodeConfigJson: json,
+          sections: ffiSections,
+          clock: clock,
+          cancel: cancel
+        )
+      }
+      return ImportPreview(channelsOverwriteExisting: overwritesExisting)
+    } catch {
+      throw RustErrorBridge.mapNodeConfigError(error)
+    }
   }
 
   public func importConfig(
@@ -1434,13 +595,26 @@ public actor NodeConfigService {
     radioID: UUID,
     onProgress: (@Sendable (ImportProgress) -> Void)? = nil
   ) async throws {
-    guard !isRetired, !operationGate.isRetired else { throw CancellationError() }
-    try operationGate.requireActive(radioID: radioID, throwing: SettingsServiceError.notConnected)
-    try await nodeConfigFacade.importConfig(
-      config,
-      sections: sections,
-      onProgress: onProgress
-    )
+    try lifetime.checkActive()
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw SettingsServiceError.notConnected
+    }
+    let json = try Self.encodeNodeConfig(config)
+    let ffiSections = sections.ffiValue
+    let observer = onProgress.map(ConfigImportProgressBridgeObserver.init)
+    do {
+      try await host.runCancellableAsyncOp { runtime, clock, cancel in
+        try await runtime.importNodeConfig(
+          nodeConfigJson: json,
+          sections: ffiSections,
+          progress: observer,
+          clock: clock,
+          cancel: cancel
+        )
+      }
+    } catch {
+      throw RustErrorBridge.mapNodeConfigError(error)
+    }
   }
 
   public static func buildRadioSettings(from info: SelfInfo) -> MeshCoreNodeConfig.RadioSettings {
@@ -1452,64 +626,35 @@ public actor NodeConfigService {
       txPower: info.txPower
     )
   }
+
+  private static func encodeNodeConfig(_ config: MeshCoreNodeConfig) throws -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    let data = try encoder.encode(config)
+    return String(decoding: data, as: UTF8.self)
+  }
 }
 
 public actor AdvertisementService {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
-  public let settingsFacade: RustSettingsFacade
   private let notificationService: NotificationService?
-  private let serviceLifetime = ReceiveScope.Lifetime()
-  private let operationGate: RadioOperationGate
   private var monitoredRadioID: UUID?
   private let eventHub = StreamBroadcastHub<AdvertisementEvent>(bufferingPolicy: .unbounded)
-  private let pushEventsTask = Mutex<Task<Void, Never>?>(nil)
-
-  init(
-    host: RustRuntimeHost,
-    radioID: UUID? = nil,
-    dataStore: RustDataStore? = nil,
-    settingsFacade: RustSettingsFacade? = nil,
-    notificationService: NotificationService? = nil,
-    operationGate: RadioOperationGate
-  ) {
-    let resolvedStore = dataStore ?? RustDataStore(host: host)
-    self.host = host
-    monitoredRadioID = radioID
-    self.dataStore = resolvedStore
-    self.settingsFacade = settingsFacade ?? RustSettingsFacade(host: host)
-    self.notificationService = notificationService
-    self.operationGate = operationGate.with(serviceLifetime: serviceLifetime)
-
-    let pushStream = host.pushEvents()
-    let task = Task { [weak self] in
-      for await event in pushStream {
-        guard let self, !Task.isCancelled else { return }
-        await self.handlePushEvent(event)
-      }
-    }
-    pushEventsTask.withLock { $0 = task }
-  }
 
   public init(
     host: RustRuntimeHost,
     radioID: UUID? = nil,
     dataStore: RustDataStore? = nil,
-    settingsFacade: RustSettingsFacade? = nil,
     notificationService: NotificationService? = nil
   ) {
-    self.init(
-      host: host,
-      radioID: radioID,
-      dataStore: dataStore,
-      settingsFacade: settingsFacade,
-      notificationService: notificationService,
-      operationGate: RadioOperationGate(host: host, boundRadioID: radioID)
-    )
+    self.host = host
+    monitoredRadioID = radioID
+    self.dataStore = dataStore ?? RustDataStore(host: host)
+    self.notificationService = notificationService
   }
 
   deinit {
-    pushEventsTask.withLock { $0?.cancel() }
     eventHub.close()
   }
 
@@ -1522,14 +667,6 @@ public actor AdvertisementService {
   }
 
   public func stopEventMonitoring() async {
-    serviceLifetime.retire()
-    let monitor = pushEventsTask.withLock { task -> Task<Void, Never>? in
-      let current = task
-      current?.cancel()
-      task = nil
-      return current
-    }
-    await monitor?.value
     eventHub.close()
   }
 
@@ -1538,19 +675,19 @@ public actor AdvertisementService {
   }
 
   public func sendSelfAdvertisement(flood: Bool) async throws {
-    if let monitoredRadioID {
-      try operationGate.requireActive(radioID: monitoredRadioID, throwing: AdvertisementError.notConnected)
-    } else {
-      try operationGate.requireActiveBound(throwing: AdvertisementError.notConnected)
+    if let monitoredRadioID, host.connectionState.radioIDOrNil != monitoredRadioID {
+      throw AdvertisementError.notConnected
     }
     do {
-      try await settingsFacade.sendSelfAdvertisement(flood: flood)
+      try await host.runAsyncOp { runtime, clock in
+        try await runtime.applyRadioWrite(write: .sendAdvertisement(flood: flood), clock: clock)
+      }
     } catch {
-      throw Self.mapAdvertisementError(error)
+      throw RustErrorBridge.mapAdvertisementError(error)
     }
   }
 
-  private func handlePushEvent(_ event: PushEvent) async {
+  func handlePushEvent(_ event: PushEvent) async {
     switch event {
     case let .contactAdvertisementApplied(rawRadioID, publicKey):
       guard matchesMonitoredRadio(rawRadioID),
@@ -1623,73 +760,52 @@ public actor AdvertisementService {
       return nil
     }
   }
-
-  private static func mapAdvertisementError(_ error: any Error) -> any Error {
-    if error is CancellationError {
-      return CancellationError()
-    }
-    switch error {
-    case let advertError as AdvertisementError:
-      return advertError
-    case SettingsServiceError.notConnected:
-      return AdvertisementError.notConnected
-    case SettingsServiceError.invalidResponse:
-      return AdvertisementError.invalidResponse
-    case let SettingsServiceError.sessionError(meshError):
-      return AdvertisementError.sessionError(meshError)
-    case let meshError as MeshCoreError:
-      return AdvertisementError.sessionError(meshError)
-    default:
-      return AdvertisementError.sendFailed
-    }
-  }
 }
 
 public actor RxLogService {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
-  public let rxLogFacade: RustRxLogFacade
   private var monitoredRadioID: UUID?
   private let regionUpdateHub = StreamBroadcastHub<[UUID]>(bufferingPolicy: .unbounded)
-  private var pushEventsTask: Task<Void, Never>?
 
   public init(
     host: RustRuntimeHost,
     radioID: UUID? = nil,
-    dataStore: RustDataStore? = nil,
-    rxLogFacade: RustRxLogFacade? = nil
+    dataStore: RustDataStore? = nil
   ) {
-    let resolvedStore = dataStore ?? RustDataStore(host: host)
     self.host = host
     monitoredRadioID = radioID
-    self.dataStore = resolvedStore
-    self.rxLogFacade = rxLogFacade ?? RustRxLogFacade(host: host, dataStore: resolvedStore)
-
-    let pushStream = host.pushEvents()
-    let hub = regionUpdateHub
-    pushEventsTask = Task {
-      for await event in pushStream {
-        if case let .messagesRegionUpdated(rawIDs) = event {
-          let ids = rawIDs.compactMap(UUID.init(ffiBytes:))
-          if !ids.isEmpty {
-            hub.publish(ids)
-          }
-        }
-      }
-    }
+    self.dataStore = dataStore ?? RustDataStore(host: host)
   }
 
   deinit {
-    pushEventsTask?.cancel()
     regionUpdateHub.close()
   }
 
   public nonisolated func entryStream() -> AsyncStream<RxLogEntryDTO> {
-    rxLogFacade.entryStream()
+    let rawStream = host.rxLogEntries()
+    return AsyncStream(bufferingPolicy: .bufferingNewest(RustRuntimeHost.rxLogBufferCapacity)) { continuation in
+      let task = Task {
+        for await raw in rawStream {
+          continuation.yield(RxLogEntryDTO(ffi: raw))
+        }
+        continuation.finish()
+      }
+      continuation.onTermination = { _ in
+        task.cancel()
+      }
+    }
   }
 
   public nonisolated func regionUpdateEvents() -> AsyncStream<[UUID]> {
     regionUpdateHub.makeStream()
+  }
+
+  nonisolated func publishRegionUpdates(rawIDs: [Data]) {
+    let ids = rawIDs.compactMap(UUID.init(ffiBytes:))
+    if !ids.isEmpty {
+      regionUpdateHub.publish(ids)
+    }
   }
 
   public func startEventMonitoring(radioID: UUID) {
@@ -1697,19 +813,17 @@ public actor RxLogService {
   }
 
   public func stopEventMonitoring() async {
-    pushEventsTask?.cancel()
-    pushEventsTask = nil
     regionUpdateHub.close()
   }
 
   public func loadExistingEntries() async -> [RxLogEntryDTO] {
     guard let radioID = resolvedRadioID() else { return [] }
-    return await (try? rxLogFacade.fetchEntries(radioID: radioID)) ?? []
+    return await (try? dataStore.fetchRxLogEntries(radioID: radioID)) ?? []
   }
 
   public func clearEntries() async {
     guard let radioID = resolvedRadioID() else { return }
-    try? await rxLogFacade.clearEntries(radioID: radioID)
+    try? await dataStore.clearRxLogEntries(radioID: radioID)
   }
 
   private func resolvedRadioID() -> UUID? {
@@ -1729,31 +843,17 @@ public actor HeardRepeatsService {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   private let eventHub = StreamBroadcastHub<HeardRepeatEvent>(bufferingPolicy: .unbounded)
-  private var pushEventsTask: Task<Void, Never>?
 
   public init(
     host: RustRuntimeHost,
     radioID _: UUID? = nil,
     dataStore: RustDataStore? = nil
   ) {
-    let resolvedStore = dataStore ?? RustDataStore(host: host)
     self.host = host
-    self.dataStore = resolvedStore
-
-    let pushStream = host.pushEvents()
-    let hub = eventHub
-    pushEventsTask = Task {
-      for await event in pushStream {
-        if case let .heardRepeatRecorded(rawMessageID, count) = event,
-           let messageID = UUID(ffiBytes: rawMessageID) {
-          hub.publish(HeardRepeatEvent(messageID: messageID, count: Int(clamping: count)))
-        }
-      }
-    }
+    self.dataStore = dataStore ?? RustDataStore(host: host)
   }
 
   deinit {
-    pushEventsTask?.cancel()
     eventHub.close()
   }
 
@@ -1761,9 +861,12 @@ public actor HeardRepeatsService {
     eventHub.makeStream()
   }
 
+  nonisolated func publish(rawMessageID: Data, count: Int64) {
+    guard let messageID = UUID(ffiBytes: rawMessageID) else { return }
+    eventHub.publish(HeardRepeatEvent(messageID: messageID, count: Int(clamping: count)))
+  }
+
   public func stopEventMonitoring() {
-    pushEventsTask?.cancel()
-    pushEventsTask = nil
     eventHub.close()
   }
 }
@@ -1808,7 +911,9 @@ public actor SyncCoordinator {
     radioID: UUID? = nil,
     notificationService: NotificationService? = nil,
     receiveScope: ReceiveScope? = nil,
-    containerLifetime: ReceiveScope.Lifetime?
+    containerLifetime: ReceiveScope.Lifetime?,
+    initialSyncStage suppliedStage: RustRuntimeHost.ActiveSyncStage? = nil,
+    autoMonitorPushEvents: Bool = true
   ) {
     let resolvedStore = dataStore ?? RustDataStore(host: host)
     let fallbackRadioID = radioID ?? UUID()
@@ -1817,7 +922,16 @@ public actor SyncCoordinator {
       link: ReceiveScope.Lifetime(),
       partition: containerLifetime ?? ReceiveScope.Lifetime()
     )
-    let (initialStage, pushStream) = host.pushEventsWithSyncStage(for: radioID)
+    let resolvedStage: RustRuntimeHost.ActiveSyncStage
+    let pushStream: AsyncStream<PushEvent>?
+    if autoMonitorPushEvents {
+      let pair = host.pushEventsWithSyncStage(for: radioID)
+      resolvedStage = pair.0
+      pushStream = pair.1
+    } else {
+      resolvedStage = suppliedStage ?? .idle
+      pushStream = nil
+    }
     let epochStream = host.dirtyEpochUpdates()
     let initialEpochs = host.dirtyEpochs
     lastNotifiedEpochs = Mutex(
@@ -1833,17 +947,19 @@ public actor SyncCoordinator {
     self.radioID = radioID
     self.notificationService = notificationService
     self.containerLifetime = containerLifetime
-    initialSyncStage = initialStage
-    activeSyncStage = initialStage
+    initialSyncStage = resolvedStage
+    activeSyncStage = resolvedStage
     scopeBox = Mutex(resolvedScope)
 
-    let pushTask = Task { [weak self] in
-      for await event in pushStream {
-        guard let self, !Task.isCancelled, self.isActive else { return }
-        await self.handlePushEvent(event)
+    if let pushStream {
+      let pushTask = Task { [weak self] in
+        for await event in pushStream {
+          guard let self, !Task.isCancelled, self.isActive else { return }
+          await self.handlePushEvent(event)
+        }
       }
+      pushEventsTask.withLock { $0 = pushTask }
     }
-    pushEventsTask.withLock { $0 = pushTask }
 
     let epochTask = Task { [weak self] in
       for await current in epochStream {
@@ -2017,7 +1133,8 @@ public actor SyncCoordinator {
     return parsed
   }
 
-  private func handlePushEvent(_ event: PushEvent) async {
+  func handlePushEvent(_ event: PushEvent) async {
+    guard isActive else { return }
     switch event {
     case .syncActivityStarted:
       if let radioID, let hostRadioID = host.connectionState.radioIDOrNil, hostRadioID != radioID {

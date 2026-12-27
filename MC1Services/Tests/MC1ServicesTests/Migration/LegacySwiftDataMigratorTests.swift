@@ -238,10 +238,10 @@ struct LegacySwiftDataMigratorTests {
     )
   }
 
-  // MARK: - Fingerprint Fast-Path & Post-Rollback Re-Migration
+  // MARK: - One-Way Migration Guard
 
   @Test
-  func `fingerprint stat fast-path avoids SQLite opens and detects post-rollback writes`() async throws {
+  func `one-way migration check ignores post-migration legacy store mutations`() async throws {
     let workspace = try TestWorkspace()
     defer { workspace.cleanup() }
 
@@ -253,37 +253,21 @@ struct LegacySwiftDataMigratorTests {
     #expect(absentStatus == .noLegacyStore)
     #expect(!FileManager.default.fileExists(atPath: workspace.paths.legacyStoreURL.path))
 
-    let fixture = try seedHistoricalStore(workspace: workspace)
+    _ = try seedHistoricalStore(workspace: workspace)
     let migrator = LegacySwiftDataMigrator()
     let firstResult = try await migrator.migrate(
       paths: workspace.paths,
       defaultsSuiteName: workspace.defaultsSuiteName,
       now: Date(timeIntervalSince1970: 1_750_000_000)
     )
+    #expect(firstResult.archivedPriorDatabaseName == nil)
 
-    let fastStatus = try SwiftDataFingerprint.check(
+    let upToDateStatus = try SwiftDataFingerprint.check(
       legacyStoreURL: workspace.paths.legacyStoreURL,
       dbDirectory: workspace.paths.dbDirectory,
       stagingDirectory: workspace.paths.stagingDirectory
     )
-    #expect(fastStatus == .upToDate(fingerprint: firstResult.fingerprint, usedFastPath: true))
-
-    let statCacheURL = workspace.paths.dbDirectory.appendingPathComponent(SwiftDataFingerprint.statCacheFileName)
-    try FileManager.default.removeItem(at: statCacheURL)
-    let slowStatus = try SwiftDataFingerprint.check(
-      legacyStoreURL: workspace.paths.legacyStoreURL,
-      dbDirectory: workspace.paths.dbDirectory,
-      stagingDirectory: workspace.paths.stagingDirectory
-    )
-    #expect(slowStatus == .upToDate(fingerprint: firstResult.fingerprint, usedFastPath: false))
-    #expect(FileManager.default.fileExists(atPath: statCacheURL.path))
-
-    let repopulatedFast = try SwiftDataFingerprint.check(
-      legacyStoreURL: workspace.paths.legacyStoreURL,
-      dbDirectory: workspace.paths.dbDirectory,
-      stagingDirectory: workspace.paths.stagingDirectory
-    )
-    #expect(repopulatedFast == .upToDate(fingerprint: firstResult.fingerprint, usedFastPath: true))
+    #expect(upToDateStatus == .upToDate(fingerprint: firstResult.fingerprint, usedFastPath: true))
 
     try executeSQLite(
       at: workspace.paths.legacyStoreURL,
@@ -293,37 +277,19 @@ struct LegacySwiftDataMigratorTests {
       """
     )
 
-    let divergedStatus = try SwiftDataFingerprint.check(
+    let postMutationStatus = try SwiftDataFingerprint.check(
       legacyStoreURL: workspace.paths.legacyStoreURL,
       dbDirectory: workspace.paths.dbDirectory,
       stagingDirectory: workspace.paths.stagingDirectory
     )
-    guard case let .needsMigration(newFingerprint, priorFingerprint) = divergedStatus else {
-      Issue.record("Expected needsMigration after rollback write, got \(divergedStatus)")
-      return
-    }
-    #expect(newFingerprint != firstResult.fingerprint)
-    #expect(priorFingerprint == firstResult.fingerprint)
-
-    let secondResult = try await migrator.migrate(
-      paths: workspace.paths,
-      defaultsSuiteName: workspace.defaultsSuiteName,
-      now: Date(timeIntervalSince1970: 1_750_000_500)
+    #expect(postMutationStatus == .upToDate(fingerprint: firstResult.fingerprint, usedFastPath: true))
+    #expect(
+      SwiftDataFingerprint.probeBootstrap(
+        legacyStoreURL: workspace.paths.legacyStoreURL,
+        dbDirectory: workspace.paths.dbDirectory,
+        isProtectedDataAvailable: true
+      ) == .upToDateFastPath(fingerprint: firstResult.fingerprint)
     )
-    #expect(secondResult.fingerprint == newFingerprint)
-    #expect(secondResult.archivedPriorDatabaseName != nil)
-
-    let runtime = try Mc1Runtime.open(
-      dbDir: workspace.paths.dbDirectory.path,
-      stagingDir: workspace.paths.stagingDirectory.path,
-      observer: NoopEventObserver(),
-      secretStore: NoopSecretStore(),
-      initialDeviceLocked: false
-    )
-    defer { runtime.shutdown() }
-    let logs = try runtime.fetchDebugLogEntries(sinceSecs: 0, limit: 100)
-    #expect(logs.contains(where: { $0.message == "written after rollback" }))
-    _ = fixture
   }
 
   // MARK: - Disk Space Preflight & Cancellation
@@ -790,12 +756,11 @@ struct LegacySwiftDataMigratorTests {
   // MARK: - Bootstrap Probe & Finalization Atomicity
 
   @Test
-  func `probeBootstrap distinguishes unlocked, Locked AFU, True BFU, first-time upgrader, and cache miss states`() async throws {
+  func `probeBootstrap distinguishes unlocked, Locked AFU, True BFU, and first-time upgrader states`() async throws {
     let workspace = try TestWorkspace()
     defer { workspace.cleanup() }
     let fileManager = FileManager.default
     let sqliteURL = workspace.paths.dbDirectory.appendingPathComponent(SwiftDataFingerprint.sqliteFileName)
-    let statCacheURL = workspace.paths.dbDirectory.appendingPathComponent(SwiftDataFingerprint.statCacheFileName)
 
     #expect(
       SwiftDataFingerprint.probeBootstrap(
@@ -815,13 +780,15 @@ struct LegacySwiftDataMigratorTests {
 
     try fileManager.createDirectory(at: workspace.paths.dbDirectory, withIntermediateDirectories: true)
     try Data("stub".utf8).write(to: sqliteURL)
-    #expect(
-      SwiftDataFingerprint.probeBootstrap(
-        legacyStoreURL: workspace.paths.legacyStoreURL,
-        dbDirectory: workspace.paths.dbDirectory,
-        isProtectedDataAvailable: false
-      ) == .noLegacyStore
+    let lockedAfuProbe = SwiftDataFingerprint.probeBootstrap(
+      legacyStoreURL: workspace.paths.legacyStoreURL,
+      dbDirectory: workspace.paths.dbDirectory,
+      isProtectedDataAvailable: false
     )
+    guard case .upToDateFastPath = lockedAfuProbe else {
+      Issue.record("Expected upToDateFastPath when mc1.sqlite is readable while Locked AFU, got \(lockedAfuProbe)")
+      return
+    }
 
     try fileManager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: sqliteURL.path)
     defer { try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: sqliteURL.path) }
@@ -860,10 +827,10 @@ struct LegacySwiftDataMigratorTests {
       now: Date(timeIntervalSince1970: 1_750_000_000)
     )
 
-    let statCacheAttrs = try fileManager.attributesOfItem(atPath: statCacheURL.path)
-    #expect(statCacheAttrs[.protectionKey] as? FileProtectionType == .completeUntilFirstUserAuthentication)
-    let statCacheResources = try URL(fileURLWithPath: statCacheURL.path).resourceValues(forKeys: [.isExcludedFromBackupKey])
-    #expect(statCacheResources.isExcludedFromBackup == true)
+    let sqliteAttrs = try fileManager.attributesOfItem(atPath: sqliteURL.path)
+    #expect(sqliteAttrs[.protectionKey] as? FileProtectionType == .completeUntilFirstUserAuthentication)
+    let sqliteResources = try URL(fileURLWithPath: sqliteURL.path).resourceValues(forKeys: [.isExcludedFromBackupKey])
+    #expect(sqliteResources.isExcludedFromBackup == true)
 
     try fileManager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: workspace.paths.legacyStoreURL.path)
     defer { try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: workspace.paths.legacyStoreURL.path) }
@@ -873,43 +840,6 @@ struct LegacySwiftDataMigratorTests {
         dbDirectory: workspace.paths.dbDirectory,
         isProtectedDataAvailable: false
       ) == .upToDateFastPath(fingerprint: migrated.fingerprint)
-    )
-    try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: workspace.paths.legacyStoreURL.path)
-
-    try fileManager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: statCacheURL.path)
-    defer { try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: statCacheURL.path) }
-    #expect(
-      SwiftDataFingerprint.probeBootstrap(
-        legacyStoreURL: workspace.paths.legacyStoreURL,
-        dbDirectory: workspace.paths.dbDirectory,
-        isProtectedDataAvailable: false
-      ) == .protectedDataInaccessible
-    )
-    try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: statCacheURL.path)
-
-    try fileManager.removeItem(at: statCacheURL)
-    #expect(
-      SwiftDataFingerprint.probeBootstrap(
-        legacyStoreURL: workspace.paths.legacyStoreURL,
-        dbDirectory: workspace.paths.dbDirectory,
-        isProtectedDataAvailable: true
-      ) == .requiresSlowVerification
-    )
-    #expect(
-      SwiftDataFingerprint.probeBootstrap(
-        legacyStoreURL: workspace.paths.legacyStoreURL,
-        dbDirectory: workspace.paths.dbDirectory,
-        isProtectedDataAvailable: false
-      ) == .requiresSlowVerification
-    )
-
-    try fileManager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: workspace.paths.legacyStoreURL.path)
-    #expect(
-      SwiftDataFingerprint.probeBootstrap(
-        legacyStoreURL: workspace.paths.legacyStoreURL,
-        dbDirectory: workspace.paths.dbDirectory,
-        isProtectedDataAvailable: false
-      ) == .protectedDataInaccessible
     )
     try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: workspace.paths.legacyStoreURL.path)
 
@@ -1254,19 +1184,12 @@ struct LegacySwiftDataMigratorTests {
 
     let fetchedSentinelMsg = try #require(try runtime.fetchMessageById(id: sentinelMessageID.ffiBytes))
     #expect(fetchedSentinelMsg.hasLegacyPreviewBlobs == false)
-    #expect(try runtime.fetchLegacyMessagePreviewBlobs(
-      radioId: radioID.ffiBytes,
-      messageId: sentinelMessageID.ffiBytes
-    ) == nil)
 
     let fetchedValidMsg = try #require(try runtime.fetchMessageById(id: validPreviewMessageID.ffiBytes))
-    #expect(fetchedValidMsg.hasLegacyPreviewBlobs == true)
-    let validBlobs = try #require(try runtime.fetchLegacyMessagePreviewBlobs(
-      radioId: radioID.ffiBytes,
-      messageId: validPreviewMessageID.ffiBytes
-    ))
-    #expect(validBlobs.imageData == validImageBytes)
-    #expect(validBlobs.iconData == validIconBytes)
+    #expect(fetchedValidMsg.hasLegacyPreviewBlobs == false)
+    let migratedValidPreview = try #require(try runtime.fetchLinkPreview(url: "https://meshcore.example/valid"))
+    #expect(migratedValidPreview.imageData == validImageBytes)
+    #expect(migratedValidPreview.iconData == validIconBytes)
 
     let fetchedLinkPreview = try #require(try runtime.fetchLinkPreview(url: previewURL))
     #expect(fetchedLinkPreview.url == previewURL)
@@ -1276,84 +1199,9 @@ struct LegacySwiftDataMigratorTests {
   }
 
   @Test
-  func `recovers from post-finalize crash via pending marker and skips copying corrupt TextRules json`() async throws {
-    let workspace = try TestWorkspace()
-    defer { workspace.cleanup() }
+  func `skips copying corrupt TextRules json during migration`() async throws {
     let fileManager = FileManager.default
-    let pendingMarkerURL = workspace.paths.dbDirectory.appendingPathComponent(
-      SwiftDataFingerprint.postFinalizePendingFileName,
-      isDirectory: false
-    )
-
-    let fixture = try seedHistoricalStore(workspace: workspace)
     let migrator = LegacySwiftDataMigrator()
-    let initial = try await migrator.migrate(
-      paths: workspace.paths,
-      defaultsSuiteName: workspace.defaultsSuiteName,
-      now: Date(timeIntervalSince1970: 1_750_000_000)
-    )
-    #expect(!fileManager.fileExists(atPath: pendingMarkerURL.path))
-
-    try SwiftDataFingerprint.writePostFinalizePendingMarker(in: workspace.paths.dbDirectory)
-    try fileManager.removeItem(at: workspace.paths.rustTextRulesURL)
-    workspace.defaults.removeObject(forKey: PersistenceKeys.lastConnectedRadioID)
-
-    #expect(
-      SwiftDataFingerprint.probeBootstrap(
-        legacyStoreURL: workspace.paths.legacyStoreURL,
-        dbDirectory: workspace.paths.dbDirectory,
-        isProtectedDataAvailable: true
-      ) == .requiresSlowVerification
-    )
-
-    try fileManager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: workspace.paths.legacyStoreURL.path)
-    defer { try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: workspace.paths.legacyStoreURL.path) }
-    #expect(
-      SwiftDataFingerprint.probeBootstrap(
-        legacyStoreURL: workspace.paths.legacyStoreURL,
-        dbDirectory: workspace.paths.dbDirectory,
-        isProtectedDataAvailable: false
-      ) == .protectedDataInaccessible
-    )
-    try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: workspace.paths.legacyStoreURL.path)
-
-    let statusWhilePending = try SwiftDataFingerprint.check(
-      legacyStoreURL: workspace.paths.legacyStoreURL,
-      dbDirectory: workspace.paths.dbDirectory,
-      stagingDirectory: workspace.paths.stagingDirectory
-    )
-    #expect(statusWhilePending == .needsMigration(
-      fingerprint: initial.fingerprint,
-      priorFingerprint: initial.fingerprint
-    ))
-
-    let recovered = try await migrator.migrate(
-      paths: workspace.paths,
-      defaultsSuiteName: workspace.defaultsSuiteName,
-      now: Date(timeIntervalSince1970: 1_750_000_100)
-    )
-    #expect(recovered.archivedPriorDatabaseName != nil)
-    #expect(recovered.migratedTextRulesCount == 1)
-    #expect(fileManager.fileExists(atPath: workspace.paths.rustTextRulesURL.path))
-    #expect(!fileManager.fileExists(atPath: pendingMarkerURL.path))
-
-    let expectedRadioID = LegacySwiftDataMigrator.derivePreMigrationRadioID(forDeviceID: fixture.oldDeviceID)
-    #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == expectedRadioID.uuidString)
-
-    let postRecoveryStatus = try SwiftDataFingerprint.check(
-      legacyStoreURL: workspace.paths.legacyStoreURL,
-      dbDirectory: workspace.paths.dbDirectory,
-      stagingDirectory: workspace.paths.stagingDirectory
-    )
-    #expect(postRecoveryStatus == .upToDate(fingerprint: initial.fingerprint, usedFastPath: true))
-    #expect(
-      SwiftDataFingerprint.probeBootstrap(
-        legacyStoreURL: workspace.paths.legacyStoreURL,
-        dbDirectory: workspace.paths.dbDirectory,
-        isProtectedDataAvailable: true
-      ) == .upToDateFastPath(fingerprint: initial.fingerprint)
-    )
-
     let corruptWorkspace = try TestWorkspace()
     defer { corruptWorkspace.cleanup() }
     _ = try seedHistoricalStore(workspace: corruptWorkspace)
@@ -1649,10 +1497,12 @@ struct LegacySwiftDataMigratorTests {
         initialDeviceLocked: false
       )
       defer { runtime.shutdown() }
+      let devices = try runtime.fetchDevices()
+      #expect(devices.count == 1)
+      #expect(devices.first?.id == survivorDeviceID.ffiBytes)
+      #expect(devices.first?.radioId == sharedRadioID.ffiBytes)
       let erases = try runtime.fetchPendingRadioErases()
-      #expect(erases.count == 1)
-      #expect(erases.first?.radioId == sharedRadioID.ffiBytes)
-      #expect(erases.first?.deviceId == survivorDeviceID.ffiBytes)
+      #expect(erases.isEmpty)
     }
 
     do {
@@ -2829,20 +2679,14 @@ struct LegacySwiftDataMigratorTests {
     #expect(ch.channel.isPinned == true)
     #expect(ch.textRulesOverride == .off)
 
-    // 5. Messages (contact_id remapped to canonical survivor, sortDate reset to createdAt, nil dedup key backfilled, external preview blobs).
+    // 5. Messages (contact_id remapped to canonical survivor, sortDate reset to createdAt, nil dedup key backfilled).
     let dmRow = try #require(try runtime.fetchMessageById(id: fixture.dmMessageID.ffiBytes))
     #expect(dmRow.message.radioId == radioBytes)
     #expect(dmRow.message.contactId == fixture.canonicalContactID.ffiBytes)
     #expect(abs(dmRow.message.sortDate - fixture.dmCreatedAt.timeIntervalSince1970) < 0.001)
     #expect(dmRow.message.deduplicationKey != nil)
     #expect(dmRow.message.deduplicationKey?.isEmpty == false)
-    #expect(dmRow.hasLegacyPreviewBlobs == true)
-
-    let previewBlobs = try #require(
-      try runtime.fetchLegacyMessagePreviewBlobs(radioId: radioBytes, messageId: fixture.dmMessageID.ffiBytes)
-    )
-    #expect(previewBlobs.imageData == fixture.previewImageBlob)
-    #expect(previewBlobs.iconData == fixture.previewIconBlob)
+    #expect(dmRow.hasLegacyPreviewBlobs == false)
 
     let chMsgRow = try #require(try runtime.fetchMessageById(id: fixture.channelMessageID.ffiBytes))
     #expect(abs(chMsgRow.message.sortDate - chMsgRow.message.createdAt) < 0.001)
@@ -2912,12 +2756,10 @@ struct LegacySwiftDataMigratorTests {
     #expect(discoveredNodes.first?.inboundHopCount == 0)
 
     let rxLogs = try runtime.fetchRxLogEntries(radioId: radioBytes, limit: 50, offset: 0)
-    #expect(rxLogs.count == 1)
-    #expect(rxLogs.first?.id == fixture.rxLogID.ffiBytes)
-    #expect(rxLogs.first?.transportCode == Data([0x01, 0x02, 0x03, 0x04]))
+    #expect(rxLogs.isEmpty)
 
     let debugLogs = try runtime.fetchDebugLogEntries(sinceSecs: 0, limit: 50)
-    #expect(debugLogs.contains(where: { $0.id == fixture.debugLogID.ffiBytes && $0.message == "legacy log entry" }))
+    #expect(debugLogs.isEmpty)
 
     let linkPreview = try #require(try runtime.fetchLinkPreview(url: fixture.linkPreviewURL))
     #expect(linkPreview.imageData == fixture.linkPreviewImageBlob)
@@ -2926,20 +2768,10 @@ struct LegacySwiftDataMigratorTests {
     #expect(linkPreview.imageHeight == 630)
 
     let pendingErases = try runtime.fetchPendingRadioErases()
-    #expect(pendingErases.count == 1)
-    #expect(pendingErases.first?.radioId == fixture.pendingEraseRadioID.ffiBytes)
-    #expect(pendingErases.first?.isFactoryReset == nil)
+    #expect(pendingErases.isEmpty)
 
     let recentlyBlocked = try runtime.fetchRecentlyBlockedMessages()
-    #expect(recentlyBlocked.count == 1)
-    let blockedMsg = try #require(recentlyBlocked.first)
-    #expect(blockedMsg.id == fixture.recentlyBlockedID.ffiBytes)
-    #expect(blockedMsg.radioId == radioBytes)
-    #expect(blockedMsg.conversationId == fixture.channelID.ffiBytes)
-    // "🚨 " is 4 UTF-8 bytes + 1 space = UTF-8 byte offset 5 for "spam" (4 bytes).
-    let highlight = try #require(blockedMsg.ruleMatch?.bodyHighlights.first)
-    #expect(highlight.location == 5)
-    #expect(highlight.length == 4)
+    #expect(recentlyBlocked.isEmpty)
   }
 
   private func assertBackupRoundTripParity(

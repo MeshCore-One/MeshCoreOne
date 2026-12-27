@@ -333,9 +333,8 @@ enum TestRustSeed {
     try ingest(.messages, messages)
     try ingest(.remoteNodeSessions, remoteNodeSessions)
     try ingest(.roomMessages, roomMessages)
-    _ = try writer.finalize(
+    try writer.finalize(
       fingerprint: "test-seed-\(UUID().uuidString)",
-      archivePriorEpochSecs: nil,
       cancel: cancel
     )
     let runtime = try TestRustRuntime(rootDirectory: root)

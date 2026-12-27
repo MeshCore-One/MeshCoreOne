@@ -26,8 +26,6 @@ const EXPECTED_TABLES: &[&str] = &[
     "rx_log_entries",
     "debug_log_entries",
     "link_preview_data",
-    #[cfg(feature = "apple-swiftdata-migration")]
-    "legacy_message_preview_blobs",
     "pending_radio_erases",
     "pending_sends",
     "recently_blocked_messages",
@@ -60,11 +58,6 @@ fn schema_constraints_cascades_and_partial_index() {
     for expected in EXPECTED_TABLES {
         assert!(tables.contains(*expected), "missing table {expected}");
     }
-    #[cfg(not(feature = "apple-swiftdata-migration"))]
-    assert!(
-        !tables.contains("legacy_message_preview_blobs"),
-        "legacy_message_preview_blobs must not exist without apple-swiftdata-migration"
-    );
 
     store
         .with_write(|conn| {
@@ -455,49 +448,6 @@ fn open_v1_db_with_legacy_preview_blobs_table_without_migration_feature() {
     drop(raw);
 
     let reopened = SqliteStore::open(paths).expect("reopen v1 db with legacy table");
-    let summary = reopened
-        .fetch_message_summary_by_id(mid)
-        .expect("fetch summary")
-        .expect("message present");
-    assert_eq!(summary.message.text, "cross-feature");
-    assert!(!summary.has_legacy_preview_blobs);
-}
-
-#[cfg(feature = "apple-swiftdata-migration")]
-#[test]
-fn open_v1_db_without_legacy_preview_blobs_table_with_migration_feature() {
-    let dir = tempdir().expect("tempdir");
-    let paths = StoragePaths::with_single_dir(dir.path());
-    let (rid, mid) = (u16_id(902), u16_id(903));
-    {
-        let store = SqliteStore::open(paths.clone()).expect("initial open");
-        seed_radio_and_message(&store, rid, mid);
-    }
-
-    let raw = Connection::open(paths.db_path()).expect("raw open");
-    raw.execute_batch("DROP TABLE legacy_message_preview_blobs;")
-        .expect("drop legacy_message_preview_blobs");
-    let exists_before: bool = raw
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'legacy_message_preview_blobs');",
-            [],
-            |r| r.get(0),
-        )
-        .expect("check dropped");
-    assert!(!exists_before);
-    drop(raw);
-
-    let reopened = SqliteStore::open(paths).expect("reopen v1 db missing legacy table");
-    let exists_after: bool = reopened
-        .with_read(|conn| {
-            Ok(conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'legacy_message_preview_blobs');",
-                [],
-                |r| r.get(0),
-            )?)
-        })
-        .expect("check recreated");
-    assert!(exists_after);
     let summary = reopened
         .fetch_message_summary_by_id(mid)
         .expect("fetch summary")

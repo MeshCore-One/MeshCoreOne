@@ -4,9 +4,10 @@ import Testing
 struct CLIResponseTests {
   // MARK: - Prompt Prefix Stripping
 
-  @Test func `parse prompt prefix strips prefix`() {
+  @Test func `parse prompt prefix treats get value as raw without query`() {
     let result = CLIResponse.parse("> OK")
-    #expect(result == .ok)
+    #expect(result == .raw("OK"))
+    #expect(CLIResponse.parse("> OK", forQuery: "get name") == .name("OK"))
   }
 
   @Test func `parse no prompt prefix still works`() {
@@ -16,7 +17,8 @@ struct CLIResponseTests {
 
   @Test func `parse prompt prefix with whitespace`() {
     let result = CLIResponse.parse("  > OK  ")
-    #expect(result == .ok)
+    #expect(result == .raw("OK"))
+    #expect(CLIResponse.parse("  > OK  ", forQuery: "get name") == .name("OK"))
   }
 
   @Test func `parse ok with message clock set`() {
@@ -24,9 +26,9 @@ struct CLIResponseTests {
     #expect(result == .ok)
   }
 
-  @Test func `parse ok with message with prompt prefix`() {
+  @Test func `parse ok with message with prompt prefix stays raw`() {
     let result = CLIResponse.parse("> OK - clock set: 16:13 - 9/1/2026 UTC")
-    #expect(result == .ok)
+    #expect(result == .raw("OK - clock set: 16:13 - 9/1/2026 UTC"))
   }
 
   // MARK: - Radio with Prompt
@@ -94,19 +96,6 @@ struct CLIResponseTests {
   @Test func `parse tx power without prompt prefix`() {
     let result = CLIResponse.parse("17", forQuery: "get tx")
     #expect(result == .txPower(17))
-  }
-
-  @Test func `parse ZephCore tx power with apc off suffix`() {
-    let result = CLIResponse.parse("> 22dBm (apc=off)", forQuery: "get tx")
-    #expect(result == .txPower(22))
-  }
-
-  @Test func `parse ZephCore tx power with apc on uses configured ceiling`() {
-    let result = CLIResponse.parse(
-      "> 16dBm (apc=on max=22 reduction=6 margin=18.5 target=16)",
-      forQuery: "get tx"
-    )
-    #expect(result == .txPower(22))
   }
 
   // MARK: - Coordinates with Prompt
@@ -181,13 +170,10 @@ struct CLIResponseTests {
 
   // MARK: - Error with Prompt
 
-  @Test func `parse error with prompt prefix`() {
+  @Test func `parse error with prompt prefix stays raw`() {
     let result = CLIResponse.parse("> Error: permission denied")
-    if case let .error(msg) = result {
-      #expect(msg == "Error: permission denied")
-    } else {
-      Issue.record("Expected .error, got \(result)")
-    }
+    #expect(result == .raw("Error: permission denied"))
+    #expect(CLIResponse.parse("> Error", forQuery: "get name") == .name("Error"))
   }
 
   @Test func `parse error without prompt prefix`() {
@@ -199,16 +185,17 @@ struct CLIResponseTests {
     }
   }
 
-  @Test func `parse unknown command with prompt prefix`() {
+  @Test func `parse unknown command with prompt prefix stays raw`() {
     let result = CLIResponse.parse("> Error: unknown command")
-    #expect(result == .unknownCommand("Error: unknown command"))
+    #expect(result == .raw("Error: unknown command"))
+    #expect(CLIResponse.parse("Error: unknown command") == .unknownCommand("Error: unknown command"))
   }
 
   // MARK: - Version with Prompt
 
-  @Test func `parse version with prompt prefix`() {
+  @Test func `parse version with prompt prefix stays raw`() {
     let result = CLIResponse.parse("> MeshCore v1.10.0 (2025-04-18)")
-    #expect(result == .version("MeshCore v1.10.0 (2025-04-18)"))
+    #expect(result == .raw("MeshCore v1.10.0 (2025-04-18)"))
   }
 
   @Test func `parse version without prompt prefix`() {
@@ -216,9 +203,10 @@ struct CLIResponseTests {
     #expect(result == .version("MeshCore v1.11.0 (2025-05-01)"))
   }
 
-  @Test func `parse version short format with prompt prefix`() {
+  @Test func `parse version short format with prompt prefix stays raw`() {
     let result = CLIResponse.parse("> v1.12.0 (2025-06-15)")
-    #expect(result == .version("v1.12.0 (2025-06-15)"))
+    #expect(result == .raw("v1.12.0 (2025-06-15)"))
+    #expect(CLIResponse.parse("> v2 (North)", forQuery: "get name") == .name("v2 (North)"))
   }
 
   @Test func `parse version non standard format with query hint`() {

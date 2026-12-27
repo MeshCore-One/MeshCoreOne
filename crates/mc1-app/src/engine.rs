@@ -30,10 +30,7 @@ use std::sync::Arc;
 pub(crate) enum HandshakeState {
     DeviceInfo,
     SelfInfo(DeviceCapabilities),
-    FloodScopeReset {
-        caps: DeviceCapabilities,
-        self_info: SelfInfo,
-    },
+    FloodScopeReset(Box<(DeviceCapabilities, SelfInfo)>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +54,6 @@ pub struct ActiveConnection {
     pub(crate) transport_id: DeviceId,
     pub(crate) connection_method: Option<ConnectionMethodDto>,
     pub(crate) utc_offset_secs: Option<i32>,
-    pub(crate) initial_force_full_sync: bool,
     pub(crate) device_id: Option<DeviceId>,
     pub(crate) radio_id: Option<RadioId>,
     pub(crate) public_key: Option<PublicKey>,
@@ -67,7 +63,8 @@ pub struct ActiveConnection {
     pub(crate) max_channels: u8,
     pub(crate) client_repeat: bool,
     pub(crate) erase_in_progress: bool,
-    pub(crate) awaiting_factory_reset: Option<(UuidBytes, CommandHandle, bool)>,
+    pub(crate) awaiting_factory_reset: Option<(UuidBytes, CommandHandle)>,
+    pub(crate) last_contact_write_mono: Option<MonotonicMillis>,
     pub(crate) wifi_reboot_pending: bool,
     pub(crate) manufacturer_name: String,
     pub(crate) link: RadioLink<CommandTag>,
@@ -90,7 +87,6 @@ impl ActiveConnection {
         transport_id: DeviceId,
         connection_method: Option<ConnectionMethodDto>,
         utc_offset_secs: Option<i32>,
-        initial_force_full_sync: bool,
         link: RadioLink<CommandTag>,
     ) -> Self {
         Self {
@@ -99,7 +95,6 @@ impl ActiveConnection {
             transport_id,
             connection_method,
             utc_offset_secs,
-            initial_force_full_sync,
             device_id: None,
             radio_id: None,
             public_key: None,
@@ -110,6 +105,7 @@ impl ActiveConnection {
             client_repeat: false,
             erase_in_progress: false,
             awaiting_factory_reset: None,
+            last_contact_write_mono: None,
             wifi_reboot_pending: false,
             manufacturer_name: String::new(),
             link,
@@ -168,6 +164,22 @@ impl ActiveConnection {
             ConnectionLifecycle::Switchover(_) | ConnectionLifecycle::PostSwitchoverImport
         )
     }
+
+    pub(crate) fn note_contact_write(&mut self, now: MonotonicMillis) {
+        self.last_contact_write_mono = Some(match self.last_contact_write_mono {
+            Some(prev) if prev > now => prev,
+            _ => now,
+        });
+    }
+
+    pub(crate) fn contact_quiet_until(&self) -> Option<MonotonicMillis> {
+        self.last_contact_write_mono.map(|last| {
+            MonotonicMillis(
+                last.0
+                    .saturating_add(crate::identity::CONTACT_WRITE_QUIET_WINDOW_MS),
+            )
+        })
+    }
 }
 
 pub struct AppEngine {
@@ -208,30 +220,6 @@ impl AppEngine {
             is_in_foreground: true,
             text_rules_preference: None,
             active: None,
-        }
-    }
-
-    pub(crate) fn has_active_failed_route_repair(
-        &mut self,
-        radio_id: RadioId,
-        public_key: PublicKey,
-        now: MonotonicMillis,
-    ) -> bool {
-        self.active.as_mut().is_some_and(|a| {
-            a.radio_id == Some(radio_id) && a.link.has_active_failed_repair(public_key.0, now)
-        })
-    }
-
-    pub(crate) fn record_failed_route_repair(
-        &mut self,
-        radio_id: RadioId,
-        public_key: PublicKey,
-        now: MonotonicMillis,
-    ) {
-        if let Some(a) = self.active.as_mut()
-            && a.radio_id == Some(radio_id)
-        {
-            a.link.record_failed_repair(public_key.0, now);
         }
     }
 
@@ -333,14 +321,11 @@ impl AppEngine {
                 return emit_cli_done(fx, q.op_id, q.public_key, Err(OpError::Cancelled));
             }
             if let Some(ex) = peer.active.take_if(|ex| ex.op.op_id == op_id) {
-                let p6 = ex.op.prefix6();
-                let phase = ex.region_load_phase;
                 return self.cancel_handle_and_drain(
                     ex.active_session_handle(),
                     clock,
                     fx,
                     |this, cx| {
-                        this.clear_region_load_if_active(p6, phase);
                         this.finish_cli_slot_and_advance(&ex.op, Err(OpError::Cancelled), cx)
                     },
                 );
@@ -458,12 +443,11 @@ impl AppEngine {
                 transport_id,
                 connection_method,
                 utc_offset_secs,
-                force_full_sync,
+                force_full_sync: _,
             } => self.handle_transport_connected(
                 transport_id,
                 connection_method,
                 utc_offset_secs,
-                force_full_sync,
                 clock,
                 fx,
             )?,
@@ -891,44 +875,12 @@ impl AppEngine {
                 if let Some(a) = self.active.as_mut()
                     && a.settings.local_ops.contains_key(&op_id)
                 {
-                    a.live_discovery.arm_contact_quiet_window(clock.monotonic);
+                    a.note_contact_write(clock.monotonic);
                 }
             }
             I::CancelEngineOp { op_id } => self.handle_cancel_engine_op(op_id, clock, fx)?,
         }
         Ok(())
-    }
-
-    pub(crate) fn disconnect_active_link_for_teardown(&mut self, fx: &mut Fx) {
-        let Some(active) = self.active.as_mut() else {
-            return;
-        };
-        if let Some((_, handle, dispatched)) = active.awaiting_factory_reset.as_mut()
-            && active.link.is_handle_dispatched(*handle)
-        {
-            *dispatched = true;
-        }
-        if let Some(op) = active.settings.active.as_mut()
-            && active.link.is_handle_dispatched(op.handle)
-        {
-            op.dispatched = true;
-        }
-        for (handle, op) in active.settings.local_ops.values_mut() {
-            if let crate::settings::LocalRadioOp::PowerOff { dispatched } = op
-                && active.link.is_handle_dispatched(*handle)
-            {
-                *dispatched = true;
-            }
-        }
-        let generation = active.generation;
-        for write_id in active.link.on_transport_disconnected() {
-            fx.push(EngineEffect::Transport(
-                crate::types::TransportDirective::CancelWrite {
-                    generation,
-                    write_id,
-                },
-            ));
-        }
     }
 
     fn handle_transport_disconnected(&mut self, generation: LinkGeneration, fx: &mut Fx) -> AppRes {
@@ -939,8 +891,7 @@ impl AppEngine {
         if !matches_active {
             return Ok(());
         }
-        self.disconnect_active_link_for_teardown(fx);
-        self.teardown_active_connection(false, false, fx)
+        self.teardown_active_connection_inner(true, false, false, fx)
     }
 
     fn handle_tick(&mut self, clock: EngineClock, fx: &mut Fx) -> AppRes {
@@ -986,7 +937,33 @@ impl AppEngine {
         fail_pending_acks: bool,
         fx: &mut Fx,
     ) -> AppRes {
+        self.teardown_active_connection_inner(false, request_transport_close, fail_pending_acks, fx)
+    }
+
+    pub(crate) fn teardown_active_connection_inner(
+        &mut self,
+        disconnect_link: bool,
+        request_transport_close: bool,
+        fail_pending_acks: bool,
+        fx: &mut Fx,
+    ) -> AppRes {
+        // Inspect live link dispatch state before on_transport_disconnected clears active_local.
         self.teardown_settings_on_disconnect(fx);
+        let factory_reset_dispatched = self.active.as_ref().is_some_and(|a| {
+            a.awaiting_factory_reset
+                .is_some_and(|(_, handle)| a.link.is_handle_dispatched(handle))
+        });
+        if disconnect_link && let Some(active) = self.active.as_mut() {
+            let generation = active.generation;
+            for write_id in active.link.on_transport_disconnected() {
+                fx.push(EngineEffect::Transport(
+                    crate::types::TransportDirective::CancelWrite {
+                        generation,
+                        write_id,
+                    },
+                ));
+            }
+        }
         let (disconnected_radio_id, failed_retry_room_messages) =
             self.teardown_remote_ops(OpError::NotConnected, None, fx)?;
         self.end_sync_activity_once(fx);
@@ -997,9 +974,9 @@ impl AppEngine {
 
         let mut cancel_unsubmitted_factory_reset = None;
         if let Some(rid) = active.radio_id
-            && let Some((pairing_id, handle, dispatched)) = active.awaiting_factory_reset
+            && let Some((pairing_id, _)) = active.awaiting_factory_reset
         {
-            if dispatched || active.link.is_handle_dispatched(handle) {
+            if factory_reset_dispatched {
                 fx.push(EngineEffect::Transport(
                     crate::types::TransportDirective::RemovePairing {
                         radio_id: rid,

@@ -1,85 +1,27 @@
 import Foundation
+internal import MC1FFIBindings
 
 public extension MeshSeqCodec {
-  private static let trailingPunctuationScalars: Set<UInt32> = [
-    0x002E, // .
-    0x002C, // ,
-    0x0029, // )
-    0x0021, // !
-    0x003F, // ?
-    0x003A, // :
-    0x0022 // "
-  ]
-
   static func findSequences(in text: String) -> [MeshSeqTokenMatch] {
-    guard text.contains(textPrefix) else { return [] }
-    let scalars = text.unicodeScalars
-    var matches: [MeshSeqTokenMatch] = []
-    var cursor = scalars.startIndex
-
-    while cursor < scalars.endIndex {
-      while cursor < scalars.endIndex,
-            MeshSeqTextCleaner.tokenWhitespaceScalars.contains(scalars[cursor].value) {
-        scalars.formIndex(after: &cursor)
-      }
-      guard cursor < scalars.endIndex else { break }
-      let tokenStart = cursor
-      while cursor < scalars.endIndex,
-            !MeshSeqTextCleaner.tokenWhitespaceScalars.contains(scalars[cursor].value) {
-        scalars.formIndex(after: &cursor)
-      }
-      let tokenEnd = cursor
-
-      var seqStart = tokenStart
-      while seqStart < tokenEnd,
-            MeshSeqTextCleaner.invisibleDroppedScalars.contains(scalars[seqStart].value) {
-        scalars.formIndex(after: &seqStart)
-      }
-      guard text[seqStart..<tokenEnd].hasPrefix(textPrefix) else { continue }
-      let bodyStart = scalars.index(seqStart, offsetBy: textPrefix.count)
-      guard bodyStart < tokenEnd else { continue }
-
-      if let match = decodeChatToken(
-        text: text,
-        range: seqStart..<tokenEnd,
-        bodyRange: bodyStart..<tokenEnd
-      ) {
-        matches.append(match)
-        continue
-      }
-
-      var visibleEnd = tokenEnd
-      while visibleEnd > bodyStart {
-        let prev = scalars.index(before: visibleEnd)
-        if MeshSeqTextCleaner.invisibleDroppedScalars.contains(scalars[prev].value) {
-          visibleEnd = prev
-        } else {
-          break
-        }
-      }
-      guard visibleEnd > bodyStart else { continue }
-      let retryEnd = scalars.index(before: visibleEnd)
-      guard retryEnd > bodyStart,
-            trailingPunctuationScalars.contains(scalars[retryEnd].value) else {
-        continue
-      }
-      if let match = decodeChatToken(
-        text: text,
-        range: seqStart..<retryEnd,
-        bodyRange: bodyStart..<retryEnd
-      ) {
-        matches.append(match)
-      }
-    }
-
-    return matches
+    parseChatMessage(text)?.matches ?? []
   }
 
   static func parseChatMessage(_ text: String) -> MeshSeqChatMessageParse? {
-    let matches = findSequences(in: text)
+    guard let parsed = parseMeshSeqChat(text: text) else { return nil }
+    let matches = parsed.spans.compactMap { span -> MeshSeqTokenMatch? in
+      guard let range = utf16Range(in: text, start: Int(span.startUtf16), end: Int(span.endUtf16)),
+            let song = decodeSynchronousSong(from: span.rawPayload) else {
+        return nil
+      }
+      return MeshSeqTokenMatch(
+        range: range,
+        canonicalText: span.canonicalText,
+        rawPayload: span.rawPayload,
+        song: song
+      )
+    }
     guard !matches.isEmpty else { return nil }
-    let prose = buildProseText(from: text, matches: matches)
-    return MeshSeqChatMessageParse(matches: matches, proseText: prose)
+    return MeshSeqChatMessageParse(matches: matches, proseText: parsed.proseText)
   }
 
   static func parsedSequenceMessage(from text: String) -> ParsedMeshSeqMessage? {
@@ -117,7 +59,7 @@ public extension MeshSeqCodec {
       cursor = match.range.upperBound
     }
     output.append(contentsOf: text[cursor..<text.endIndex])
-    return String(trimDroppedEdges(output))
+    return trimMeshSeqTextEdges(text: output)
   }
 
   private static func trimmedTitle(for match: MeshSeqTokenMatch) -> String? {
@@ -127,70 +69,15 @@ public extension MeshSeqCodec {
     return nil
   }
 
-  private static func decodeChatToken(
-    text: String,
-    range: Range<String.Index>,
-    bodyRange: Range<String.Index>
-  ) -> MeshSeqTokenMatch? {
-    guard case let .valid(cleaned, raw) = validateCanonicalBody(
-            text[bodyRange],
-            maximumBodyChars: maximumInspectableBodyChars
-          ),
-          let song = decodeSynchronousSong(from: raw) else {
+  private static func utf16Range(in text: String, start: Int, end: Int) -> Range<String.Index>? {
+    let utf16 = text.utf16
+    guard start >= 0, end >= start, end <= utf16.count else { return nil }
+    let startIndex = utf16.index(utf16.startIndex, offsetBy: start)
+    let endIndex = utf16.index(utf16.startIndex, offsetBy: end)
+    guard let lower = String.Index(startIndex, within: text),
+          let upper = String.Index(endIndex, within: text) else {
       return nil
     }
-    return MeshSeqTokenMatch(
-      range: range,
-      canonicalText: textPrefix + cleaned,
-      rawPayload: raw,
-      song: song
-    )
-  }
-
-  private static func buildProseText(from text: String, matches: [MeshSeqTokenMatch]) -> String {
-    var rawProse = ""
-    var cursor = text.startIndex
-    for match in matches {
-      rawProse.append(contentsOf: text[cursor..<match.range.lowerBound])
-      cursor = match.range.upperBound
-    }
-    rawProse.append(contentsOf: text[cursor..<text.endIndex])
-
-    var normalized = String.UnicodeScalarView()
-    var lastWasHorizontalSpace = false
-    for scalar in trimDroppedEdges(rawProse).unicodeScalars {
-      let value = scalar.value
-      if MeshSeqTextCleaner.invisibleDroppedScalars.contains(value) {
-        continue
-      }
-      let isHorizontalSpace = MeshSeqTextCleaner.tokenWhitespaceScalars.contains(value) && value != 0x000A && value != 0x000D
-      if isHorizontalSpace {
-        if !lastWasHorizontalSpace {
-          normalized.append(scalar)
-          lastWasHorizontalSpace = true
-        }
-      } else {
-        normalized.append(scalar)
-        lastWasHorizontalSpace = false
-      }
-    }
-
-    let collapsed = String(trimDroppedEdges(String(normalized)))
-    if matches.count == 1,
-       collapsed.unicodeScalars.count == 1,
-       let soleScalar = collapsed.unicodeScalars.first,
-       trailingPunctuationScalars.contains(soleScalar.value) {
-      let matchEnd = matches[0].range.upperBound
-      let remaining = text[matchEnd..<text.endIndex]
-      if remaining.unicodeScalars.first == soleScalar {
-        let afterPunctuation = text.unicodeScalars.index(after: matchEnd)
-        if text[afterPunctuation..<text.endIndex].unicodeScalars.allSatisfy({
-          MeshSeqTextCleaner.droppedTextScalars.contains($0.value)
-        }) {
-          return ""
-        }
-      }
-    }
-    return collapsed
+    return lower..<upper
   }
 }

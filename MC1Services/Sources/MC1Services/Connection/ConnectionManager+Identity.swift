@@ -22,111 +22,42 @@ extension ConnectionManager {
     }
 
     let rustGeneration = source.rustGeneration
-    let pushEvents = host.pushEvents()
-    stopWiFiHeartbeat()
-    source.services.settingsService.radioWiFiState.closeAdmission()
-
-    do {
-      try await source.services.facades.settingsFacade.importIdentityKey(key)
-    } catch {
-      if installedLink === source, owns(source), connectionState == .ready {
-        source.services.settingsService.radioWiFiState.openAdmission()
-        if source.target.transportType == .wifi, wifiHeartbeatTask == nil {
-          startWiFiHeartbeat()
-        }
+    let pending = PendingIdentityImport(rustGeneration: rustGeneration)
+    pendingIdentityImport = pending
+    defer {
+      if pendingIdentityImport === pending {
+        pendingIdentityImport = nil
       }
-      throw error
     }
 
-    var iterator = pushEvents.makeAsyncIterator()
-    var committedIdentity: (deviceID: UUID, radioID: UUID, publicKey: Data)?
+    try await source.services.settingsService.importIdentityKey(key)
 
     while true {
-      guard let event = await iterator.next() else {
-        try Task.checkCancellation()
-        throw ConnectionError.notConnected
-      }
       try Task.checkCancellation()
-
-      switch event {
-      case let .identityImportFailed(failure):
-        if installedLink?.rustGeneration == rustGeneration {
-          _ = await disconnect(reason: .identityImportFailed)
-        }
-        throw Self.mapIdentityReceiptFailure(failure)
-
-      case let .identityImportSucceeded(rawDeviceID, rawRadioID, rawPublicKey):
-        guard let newDeviceID = UUID(ffiBytes: rawDeviceID),
-              let newRadioID = UUID(ffiBytes: rawRadioID) else {
-          throw ConnectionError.notConnected
-        }
-        committedIdentity = (deviceID: newDeviceID, radioID: newRadioID, publicKey: rawPublicKey)
-
-      case let .syncCompleted(_, summary)
-        where committedIdentity != nil && summary.contacts != .clean:
-        guard let identity = committedIdentity else { throw ConnectionError.notConnected }
-        await ensureInPlaceIdentitySwitchover(
-          host: host,
-          rustGeneration: rustGeneration,
-          newDeviceID: identity.deviceID,
-          newRadioID: identity.radioID,
-          newPublicKey: identity.publicKey
-        )
-        guard let active = installedLink,
-              active.rustGeneration == rustGeneration,
-              active.device.radioID == identity.radioID,
-              owns(active) else {
-          throw ConnectionError.notConnected
-        }
-        return
-
-      case let .connectionStateChanged(.ready(generation, _, _, _))
-        where committedIdentity != nil && generation == rustGeneration:
-        guard let identity = committedIdentity else { throw ConnectionError.notConnected }
-        await ensureInPlaceIdentitySwitchover(
-          host: host,
-          rustGeneration: rustGeneration,
-          newDeviceID: identity.deviceID,
-          newRadioID: identity.radioID,
-          newPublicKey: identity.publicKey
-        )
-        guard let active = installedLink,
-              active.rustGeneration == rustGeneration,
-              active.device.radioID == identity.radioID,
-              owns(active) else {
-          throw ConnectionError.notConnected
-        }
-        return
-
-      case let .syncExhausted(_, generation)
-        where committedIdentity != nil && generation == rustGeneration:
-        guard let identity = committedIdentity else { throw ConnectionError.notConnected }
-        await ensureInPlaceIdentitySwitchover(
-          host: host,
-          rustGeneration: rustGeneration,
-          newDeviceID: identity.deviceID,
-          newRadioID: identity.radioID,
-          newPublicKey: identity.publicKey
-        )
-        guard let active = installedLink,
-              active.rustGeneration == rustGeneration,
-              active.device.radioID == identity.radioID,
-              owns(active) else {
-          throw ConnectionError.notConnected
-        }
-        return
-
-      case let .connectionStateChanged(.disconnected(generation))
-        where generation == nil || generation == rustGeneration:
-        throw ConnectionError.notConnected
-
-      default:
-        continue
+      if let failureError = pending.failureError {
+        throw failureError
       }
+      if pending.didSettle, let identity = pending.committedIdentity {
+        await ensureInPlaceIdentitySwitchover(
+          host: host,
+          rustGeneration: rustGeneration,
+          newDeviceID: identity.deviceID,
+          newRadioID: identity.radioID,
+          newPublicKey: identity.publicKey
+        )
+        guard let active = installedLink,
+              active.rustGeneration == rustGeneration,
+              active.device.radioID == identity.radioID,
+              owns(active) else {
+          throw ConnectionError.notConnected
+        }
+        return
+      }
+      try await pending.waitForSignal()
     }
   }
 
-  private static func mapIdentityReceiptFailure(_ failure: IdentityReceiptFailure) -> any Error {
+  static func mapIdentityReceiptFailure(_ failure: IdentityReceiptFailure) -> any Error {
     switch failure {
     case .staleSource:
       ConnectionError.deviceNotFound

@@ -6,33 +6,6 @@ import Testing
 @Suite("BLE peripheral native object admission")
 struct BLEStateMachinePeripheralEventAdmissionTests {
   @Test
-  func `inbound traffic bond refresh rejects replaced native objects with the same Device ID`() async throws {
-    let harness = BLETransportHarness()
-    let replaced = BLETransportHarness(deviceID: harness.deviceID)
-    let machine = BLEStateMachine(centralManager: harness.central)
-    let stream = try await harness.connect(machine)
-    let stamp = Date().addingTimeInterval(-60)
-    await machine.recordBondVerification(deviceID: harness.deviceID, at: stamp)
-    await machine.setAppSessionLive(deviceID: harness.deviceID)
-    let bridge = await machine.delegateHandler
-
-    replaced.rx.value = Data([0x01])
-    bridge.peripheral(replaced.peripheral, didUpdateValueFor: replaced.rx, error: nil)
-    try await Task.sleep(for: .milliseconds(30))
-    #expect(await machine.bondVerificationDate(for: harness.deviceID) == stamp)
-
-    harness.rx.value = Data([0x02])
-    bridge.peripheral(harness.peripheral, didUpdateValueFor: harness.rx, error: nil)
-    let refreshed = await harness.awaitCondition {
-      guard let current = await machine.bondVerificationDate(for: harness.deviceID) else { return false }
-      return current > stamp
-    }
-    #expect(refreshed)
-    _ = stream
-    await machine.shutdown()
-  }
-
-  @Test
   func `write readiness rejects replaced native objects with the same Device ID`() async throws {
     let harness = BLETransportHarness(supportsWriteWithoutResponse: true)
     let replaced = BLETransportHarness(deviceID: harness.deviceID)
@@ -51,21 +24,6 @@ struct BLEStateMachinePeripheralEventAdmissionTests {
     await delivered.value
     #expect(await sender.value)
     #expect(harness.writePayloads == [Data([1])])
-    await machine.shutdown()
-  }
-
-  @Test
-  func `inbound traffic bond refresh rejects an admitted callback from a prior physical generation`() async throws {
-    let harness = BLETransportHarness()
-    let machine = BLEStateMachine(centralManager: harness.central)
-    _ = try await harness.connect(machine)
-    let oldGeneration = await machine.currentConnectionGeneration
-    try await reconnect(machine, harness: harness)
-    let stamp = Date().addingTimeInterval(-60)
-    await machine.recordBondVerification(deviceID: harness.deviceID, at: stamp)
-    await machine.setAppSessionLive(deviceID: harness.deviceID)
-    await machine.handleLiveTrafficBondRefresh(harness.peripheral, generation: oldGeneration)
-    #expect(await machine.bondVerificationDate(for: harness.deviceID) == stamp)
     await machine.shutdown()
   }
 

@@ -16,7 +16,7 @@ extension ConnectionManager {
     let servicesPresent = services != nil
     let eventMonitoringActive = services?.isEventMonitoringActive ?? false
     let autoFetchActive = connectionState == .ready
-    let activeReconnectDeviceShort = reconnectionCoordinator.reconnectingDeviceID?.uuidString.prefix(8) ?? "none"
+    let activeReconnectDeviceShort = activeBLERecovery?.deviceID.uuidString.prefix(8) ?? "none"
     return
       "BLE: state=\(bleState), " +
       "phase=\(blePhase), " +

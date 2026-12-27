@@ -215,10 +215,10 @@ fn handle_device_locked_cancels_secret_ops_once_and_recovers_on_unlock() {
     env.rt
         .import_identity_key(
             g.expanded_private_key.as_bytes().to_vec(),
-            clk(3_060, UNIX + 14),
+            clk(8_060, UNIX + 14),
         )
         .unwrap();
-    env.rt.handle_device_locked(3_070, UNIX + 14).unwrap();
+    env.rt.handle_device_locked(8_070, UNIX + 14).unwrap();
     assert!(
         env.obs
             .wait_transport(|e| matches!(e, TransportDirective::TransportClose { .. }))
@@ -230,7 +230,7 @@ fn handle_device_locked_cancels_secret_ops_once_and_recovers_on_unlock() {
     )));
     assert_eq!(
         env.rt
-            .prepare_for_background(500, 3_080, UNIX + 14)
+            .prepare_for_background(500, 8_080, UNIX + 14)
             .unwrap()
             .busy,
         0
@@ -240,7 +240,7 @@ fn handle_device_locked_cancels_secret_ops_once_and_recovers_on_unlock() {
     let r2 = env.connect([2; 16], [0xBB; 32], "Beta", 4);
     assert!(r2.generation > r.generation && r2.radio_id == r.radio_id);
     let wifi_h = env
-        .spawn_op(|rt| async move { rt.read_radio_wifi_credentials(clk(3_500, UNIX + 20)).await });
+        .spawn_op(|rt| async move { rt.read_radio_wifi_credentials(clk(8_500, UNIX + 20)).await });
     let _ = env
         .obs
         .wait_transport(|e| matches!(e, TransportDirective::SendFrame { .. }));
@@ -761,7 +761,7 @@ fn secret_completion_queued_behind_paused_observer_redacts_on_device_lock() {
     let mut cx = std::task::Context::from_waker(waker);
     assert!(pwd_fut.as_mut().poll(&mut cx).is_pending());
 
-    let (g1, write_id, _) = env.wait_send(None);
+    let (g1, write_id, frame1) = env.wait_send(None);
     env.rt
         .write_completed(g1, write_id, WriteOutcome::Acked, clk(4_005, UNIX + 30))
         .unwrap();
@@ -773,10 +773,11 @@ fn secret_completion_queued_behind_paused_observer_redacts_on_device_lock() {
         .unwrap();
     assert!(env.obs.wait_paused());
 
-    let mut cli_reply = vec![ResponseCode::CliReply.as_byte()];
-    cli_reply.extend_from_slice(b"s3cr3t-wifi-pwd");
+    let mut cli_reply1 = vec![ResponseCode::CliReply.as_byte()];
+    cli_reply1.extend_from_slice(&frame1[1..4]);
+    cli_reply1.extend_from_slice(b"s3cr3t-wifi-pwd");
     env.rt
-        .inbound_frame(r.generation, cli_reply.clone(), clk(4_015, UNIX + 30))
+        .inbound_frame(r.generation, cli_reply1, clk(4_015, UNIX + 30))
         .unwrap();
     assert!(pwd_fut.as_mut().poll(&mut cx).is_pending());
 
@@ -792,8 +793,11 @@ fn secret_completion_queued_behind_paused_observer_redacts_on_device_lock() {
         None,
     ));
     assert!(unlocked_fut.as_mut().poll(&mut cx).is_pending());
-    let (g2, w2, _) = env.wait_send(None);
-    ack_and_reply(&env.rt, g2, w2, vec![cli_reply], 4_035, UNIX + 32);
+    let (g2, w2, frame2) = env.wait_send(None);
+    let mut cli_reply2 = vec![ResponseCode::CliReply.as_byte()];
+    cli_reply2.extend_from_slice(&frame2[1..4]);
+    cli_reply2.extend_from_slice(b"s3cr3t-wifi-pwd");
+    ack_and_reply(&env.rt, g2, w2, vec![cli_reply2], 4_035, UNIX + 32);
     assert_eq!(block_on(unlocked_fut).unwrap(), "s3cr3t-wifi-pwd");
 
     env.rt.shutdown();

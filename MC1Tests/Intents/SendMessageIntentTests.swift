@@ -2,6 +2,7 @@ import AppIntents
 import Foundation
 @testable import MC1
 @testable import MC1Services
+import SQLite3
 import Testing
 
 /// `SendMessageIntent` is the safety-critical send: a message reported as sent
@@ -358,6 +359,7 @@ struct SendMessageIntentTests {
     let v11Saved = try #require(try await v11.services.dataStore.fetchMessages(radioID: Self.radioID, channelIndex: v11Channel.index).first)
     #expect(v11Saved.text == canonical)
     #expect(v11Saved.senderNodeName == v11.device.nodeName)
+    #expect(try Self.messageTransportRawValue(host: v11.container.host, messageID: v11Saved.id) == 2)
 
     let legacy = try await makeConnectedHarness(firmwareVersion: 10)
     defer {
@@ -372,7 +374,40 @@ struct SendMessageIntentTests {
     #expect(legacyOutcome == .queued)
     let legacySaved = try #require(try await legacy.services.dataStore.fetchMessages(radioID: Self.radioID, channelIndex: legacyChannel.index).first)
     #expect(legacySaved.text == canonical)
-    #expect(legacySaved.senderNodeName == nil)
+    #expect(legacySaved.senderNodeName == legacy.device.nodeName)
+    #expect(try Self.messageTransportRawValue(host: legacy.container.host, messageID: legacySaved.id) == 0)
+  }
+
+  private static func messageTransportRawValue(host: RustRuntimeHost, messageID: UUID) throws -> Int64 {
+    let path = host.paths.dbDirectory.appendingPathComponent(RustRuntimeHost.sqliteFilePrefix).path
+    TestSQLiteSentinelRegistry.ensureOpen(for: host, path: path)
+    var db: OpaquePointer?
+    let openCode = sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil)
+    guard openCode == SQLITE_OK, let db else {
+      if let db { sqlite3_close(db) }
+      Issue.record("Failed to open test SQLite database (\(openCode))")
+      throw CancellationError()
+    }
+    defer { sqlite3_close(db) }
+    sqlite3_busy_timeout(db, 5000)
+    var stmt: OpaquePointer?
+    guard sqlite3_prepare_v2(db, "SELECT transport_raw_value FROM messages WHERE id = ?1 LIMIT 1;", -1, &stmt, nil) == SQLITE_OK,
+          let stmt else {
+      Issue.record("Failed to prepare transport_raw_value query")
+      throw CancellationError()
+    }
+    defer { sqlite3_finalize(stmt) }
+    let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    let rawID = messageID.ffiBytes
+    rawID.withUnsafeBytes { raw in
+      let ptr = raw.baseAddress ?? UnsafeRawPointer(bitPattern: 1)
+      sqlite3_bind_blob(stmt, 1, ptr, Int32(rawID.count), sqliteTransient)
+    }
+    guard sqlite3_step(stmt) == SQLITE_ROW else {
+      Issue.record("Expected message row for \(messageID)")
+      throw CancellationError()
+    }
+    return sqlite3_column_int64(stmt, 0)
   }
 
   // MARK: - Error rewrap

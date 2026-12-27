@@ -12,7 +12,7 @@ import Foundation
 /// reads the clock, so every decision is reproducible from its inputs. Each
 /// resolve method returns only the decisions its call site can act on.
 struct ReconnectPolicy {
-  // MARK: - Budgets and grace
+  // MARK: - Budgets
 
   /// Max times a discovery watchdog defers teardown while the peripheral is
   /// already connected, before forcing a reconnect. Bounds recovery so a
@@ -22,11 +22,6 @@ struct ReconnectPolicy {
   /// Consecutive `didFailToConnect` callbacks in one auto-reconnect episode
   /// before `resolveConnectFailure` classifies hold versus tear-down.
   static let maxAutoReconnectConnectFailures = 5
-
-  /// After a verified encrypted session, an exhausted encryption-timeout
-  /// majority returns `.continueEpisodeAfterBudget` rather than `.bondSuspect`.
-  /// Outside this window a dead bond escalates only while the app is active.
-  static let bondVerificationGraceInterval: TimeInterval = 6 * 60 * 60
 
   // MARK: - State
 
@@ -42,25 +37,6 @@ struct ReconnectPolicy {
   /// current generation because the peripheral was already connected.
   /// Reset by `generationAdvanced()`.
   var discoveryTimeoutExtensions = 0
-
-  struct BondVerification: Equatable {
-    var verifiedAt: Date
-    var lastPersistedAt: Date
-  }
-
-  enum BondRefreshOutcome: Equatable {
-    case noExistingVerification
-    case refreshedInMemory
-    case refreshedAndPersistDue
-  }
-
-  /// Per-device bond verification and persistence timestamps. Seeded on launch,
-  /// refreshed on live traffic, and cleared when pairing is forgotten.
-  var bondVerifications: [UUID: BondVerification] = [:]
-
-  func bondVerificationDate(for deviceID: UUID) -> Date? {
-    bondVerifications[deviceID]?.verifiedAt
-  }
 
   // MARK: - Bookkeeping
 
@@ -79,72 +55,29 @@ struct ReconnectPolicy {
     discoveryTimeoutExtensions = 0
   }
 
-  /// The device's bond completed a verified encrypted session at `date`.
-  mutating func recordBondVerification(deviceID: UUID, at date: Date) {
-    bondVerifications[deviceID] = BondVerification(verifiedAt: date, lastPersistedAt: date)
-  }
-
-  /// Refreshes an existing verification without creating one, so live traffic
-  /// cannot re-shield a forgotten pairing regardless of clear/refresh ordering.
-  @discardableResult
-  mutating func refreshBondVerification(
-    deviceID: UUID,
-    at date: Date,
-    persistInterval: TimeInterval = 0
-  ) -> BondRefreshOutcome {
-    guard var entry = bondVerifications[deviceID] else { return .noExistingVerification }
-    entry.verifiedAt = date
-    let persistDue = date < entry.lastPersistedAt
-      || date.timeIntervalSince(entry.lastPersistedAt) >= persistInterval
-    if persistDue {
-      entry.lastPersistedAt = date
-    }
-    bondVerifications[deviceID] = entry
-    return persistDue ? .refreshedAndPersistDue : .refreshedInMemory
-  }
-
-  /// The device's pairing was forgotten; its verification must stop shielding.
-  mutating func clearBondVerification(deviceID: UUID) {
-    bondVerifications[deviceID] = nil
-  }
-
   // MARK: - Connect-failure classification
 
   enum ConnectFailureDecision {
     /// Re-issue the pending connect; the episode continues.
     case retryPendingConnect(failureCount: Int, budget: Int)
-    /// Budget spent: re-issue `connect` and keep the episode.
-    /// `didFailToConnect` already consumed the pending connect; tearing
-    /// down would leave only a watchdog whose sleep freezes when suspended.
-    case continueEpisodeAfterBudget(reason: BudgetHoldReason)
+    /// Budget spent while inactive: re-issue `connect` and keep the episode.
+    case continueEpisodeAfterBudget
     /// End the episode, surfacing `error` through `BLELifecycleEvent.disconnected`.
     case tearDown(error: BLEError, reason: TeardownReason)
   }
 
-  /// Why the episode continued after the connect-failure budget was spent.
-  /// `verifiedAge` is the time since the bond's last verified encrypted
-  /// session at decision time, nil when it never verified.
-  enum BudgetHoldReason {
-    case fringeEncryptionGraced(verifiedAge: TimeInterval?)
-    case backgroundHold
-  }
-
-  /// Why a connect-failure `.tearDown` was chosen; drives the diagnostic log
-  /// line. `verifiedAge` is the time since the bond's last verified encrypted
-  /// session at decision time, nil when it never verified.
+  /// Why a connect-failure `.tearDown` was chosen; drives the diagnostic log line.
   enum TeardownReason {
     case definitiveBondFailure
-    case bondSuspect(verifiedAge: TimeInterval?)
+    case bondSuspect
     case retryBudgetExhausted
   }
 
   /// `didFailToConnect` while auto-reconnecting. A definitive bond failure
   /// tears down at once; otherwise re-issue until the budget, then hold
-  /// (recently verified, or inactive) or tear down (active and unshielded).
+  /// while inactive or tear down while active.
   mutating func resolveConnectFailure(
-    deviceID: UUID,
     error: Error?,
-    now: Date,
     appActive: Bool
   ) -> ConnectFailureDecision {
     if Self.isDefinitiveAuthFailure(error) {
@@ -164,23 +97,14 @@ struct ReconnectPolicy {
       )
     }
 
-    // Encryption-timeout majority is both a dead-bond signature and fringe-range
-    // noise. Keep the pending connect when recently verified or inactive;
-    // escalate to `.bondSuspect` only when the app is active and grace has elapsed.
     let majorityEncryptionTimeouts = encryptionTimedOutConnectFailures * 2 > autoReconnectConnectFailures
     resetFailureTallies()
 
-    let lastVerified = bondVerifications[deviceID]?.verifiedAt
-    let verifiedAge = lastVerified.map { now.timeIntervalSince($0) }
-
-    if majorityEncryptionTimeouts, Self.isBondRecentlyVerified(lastVerified: lastVerified, now: now) {
-      return .continueEpisodeAfterBudget(reason: .fringeEncryptionGraced(verifiedAge: verifiedAge))
-    }
     if !appActive {
-      return .continueEpisodeAfterBudget(reason: .backgroundHold)
+      return .continueEpisodeAfterBudget
     }
     if majorityEncryptionTimeouts {
-      return .tearDown(error: .authenticationFailed, reason: .bondSuspect(verifiedAge: verifiedAge))
+      return .tearDown(error: .authenticationFailed, reason: .bondSuspect)
     }
     return .tearDown(error: Self.makeConnectionError(error), reason: .retryBudgetExhausted)
   }
@@ -291,18 +215,5 @@ struct ReconnectPolicy {
   static func isEncryptionTimedOut(_ error: Error?) -> Bool {
     guard let nsError = error as NSError? else { return false }
     return nsError.domain == CBErrorDomain && nsError.code == CBError.encryptionTimedOut.rawValue
-  }
-
-  /// Whether a bond verification is recent enough to shield an exhausted
-  /// encryption-timeout budget from bond-suspect escalation. A missing date
-  /// (never verified) gives no shield. A future date (clock set backward)
-  /// counts as recent — the non-destructive direction.
-  static func isBondRecentlyVerified(
-    lastVerified: Date?,
-    now: Date,
-    grace: TimeInterval = bondVerificationGraceInterval
-  ) -> Bool {
-    guard let lastVerified else { return false }
-    return now.timeIntervalSince(lastVerified) < grace
   }
 }

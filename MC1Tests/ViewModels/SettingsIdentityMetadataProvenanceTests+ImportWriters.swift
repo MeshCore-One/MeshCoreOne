@@ -70,7 +70,8 @@ extension SettingsIdentityMetadataProvenanceTests {
         id: UUID(), radioID: expectedRadioID, contactID: nil, channelIndex: 0, text: "Imported queued message",
         timestamp: UInt32(pendingDate.timeIntervalSince1970), createdAt: pendingDate, direction: .outgoing, status: .pending,
         textType: .plain, ackCode: nil, pathLength: 0, snr: nil, senderKeyPrefix: nil, senderNodeName: nil,
-        isRead: false, replyToID: nil, roundTripTime: nil, heardRepeats: 0, sendCount: 1, retryAttempt: 0, maxRetryAttempts: 0
+        isRead: false, replyToID: nil, roundTripTime: nil, heardRepeats: 0, sendCount: 1, retryAttempt: 0, maxRetryAttempts: 0,
+        transportRawValue: MessageTransport.text.rawValue
       )
       try await env.manager.persistenceStore.saveMessage(pending)
       let envelope = ChannelMessageEnvelope(

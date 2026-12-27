@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify compiled UniFFI exports (methods, callbacks, enums) are wired in host code (Kotlin/Swift) or allowlisted."""
+"""Verify compiled UniFFI exports (methods, callbacks, enums) are wired independently in Kotlin and Swift or allowlisted per platform."""
 
 from __future__ import annotations
 
@@ -17,6 +17,10 @@ DEFAULT_SWIFT_ROOTS = (Path("MC1"), Path("MC1Services/Sources"))
 EXHAUSTIVE_ROUTERS = (
     "multiplatform/core/services/src/main/kotlin/one/meshcore/rust/RustHostServices.kt",
     "multiplatform/core/services/src/main/kotlin/one/meshcore/rust/bridge/RustEngineBridge.kt",
+)
+SWIFT_EXHAUSTIVE_ROUTERS = (
+    "MC1Services/Sources/MC1Services/ServiceContainer.swift",
+    "MC1Services/Sources/MC1Services/Rust/AppleRustEngineBridge.swift",
 )
 RUNTIME_SCOPE_RE = re.compile(
     r"\b(?:Mc1Runtime|RustRuntimeHost|"
@@ -208,11 +212,81 @@ def parse_uniffi_surface(kt_src: str, app_kt_src: str = "") -> dict[str, object]
         if ename not in event_enums and ename not in {"FfiStoreMutation", "FfiException"}
         for vname, _ in ffi_enums[ename]
     ]
+    enum_methods: dict[str, set[tuple[str, str]]] = {}
+    for m in re.finditer(r"fun `(\w+)`\(([^)]*)\)", kt_src):
+        mname, params = m.group(1), m.group(2)
+        for pm in re.finditer(r"`?(\w+)`?\s*:\s*(?:uniffi\.\w+\.)?([A-Z]\w*)\??", params):
+            enum_methods.setdefault(pm.group(2), set()).add((mname, pm.group(1)))
+    enum_fields: dict[str, set[tuple[str, str]]] = {}
+    for m in re.finditer(
+        r"data class ([A-Z]\w*)\s*\(([^)]*)\)",
+        kt_src,
+    ):
+        owner_case = m.group(1)[:1].lower() + m.group(1)[1:]
+        for fm in re.finditer(r"\b(?:val|var)\s+`(\w+)`\s*:\s*(?:uniffi\.\w+\.)?([A-Z]\w*)\??", m.group(2)):
+            enum_fields.setdefault(fm.group(2), set()).add((owner_case, fm.group(1)))
+
     return {
         "objects": objects, "callbacks": callbacks, "constructors": constructors,
         "top_funcs": top_funcs, "event_leaves": event_leaves, "event_enums": event_enums,
-        "mutations": mutations, "commands": commands,
+        "mutations": mutations, "commands": commands, "enum_methods": enum_methods,
+        "enum_fields": enum_fields,
     }
+
+
+def _find_swift_case_colon(lines: list[str], start: int) -> tuple[int, str] | None:
+    """Find the top-level `:` terminating a Swift `case` header starting at `start`."""
+    depth = 0
+    in_str = False
+    escaped = False
+    for j in range(start, len(lines)):
+        if j > start and depth == 0 and re.match(r"^(?:case\b|default\b|\})", lines[j].strip()):
+            return None
+        line = lines[j]
+        for idx, ch in enumerate(line):
+            if in_str:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch in "([{":
+                depth += 1
+            elif ch in ")]}" and depth > 0:
+                depth -= 1
+            elif ch == ":" and depth == 0:
+                return j, line[idx + 1 :].strip()
+    return None
+
+
+def strip_swift_noop_event_branches(source: str) -> str:
+    """Strip Swift switch cases whose entire body is a single `break` or `continue`."""
+    lines = source.splitlines()
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if stripped.startswith("case "):
+            found = _find_swift_case_colon(lines, i)
+            if found is not None:
+                j, trailing = found
+                if trailing in {"break", "continue"}:
+                    i = j + 1
+                    continue
+                if not trailing and j + 1 < len(lines) and lines[j + 1].strip() in {"break", "continue"}:
+                    k = j + 2
+                    while k < len(lines) and not lines[k].strip():
+                        k += 1
+                    if k >= len(lines) or re.match(r"^(?:case\b|default\b|\})", lines[k].strip()):
+                        i = j + 2
+                        continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
 
 
 def strip_unit_event_branches(source: str, event_enums: set[str]) -> str:
@@ -301,27 +375,96 @@ def _swift_variant_wired(
     return any(enum_re.search(body) and case_re.search(body) for _, body in swift_no_imports)
 
 
-def check_category(label: str, all_items: list[str], wired: set[str], allow: dict[str, str]) -> list[str]:
+def _collect_swift_enum_wrappers(swift_ffi_text: str) -> dict[str, set[tuple[str, str | None]]]:
+    wrappers: dict[str, set[tuple[str, str | None]]] = {}
+    for m in re.finditer(
+        r"\bfunc\s+(\w+)\s*\(\s*(?:(_)|(\w+))\s+\w+\s*:\s*(?:MC1FFIBindings\.)?([A-Z]\w*)\??",
+        swift_ffi_text,
+    ):
+        fn_name, is_unlabeled, label, type_name = m.group(1), m.group(2), m.group(3), m.group(4)
+        wrappers.setdefault(type_name, set()).add((fn_name, None if is_unlabeled else label))
+    return wrappers
+
+
+def _swift_command_wired(
+    enum_name: str,
+    variant: str,
+    swift_no_imports: list[tuple[str, str]],
+    swift_all_text: str,
+    swift_ffi_text: str,
+    enum_methods: dict[str, set[tuple[str, str]]],
+    enum_fields: dict[str, set[tuple[str, str]]],
+    swift_wrappers: dict[str, set[tuple[str, str | None]]],
+) -> bool:
+    if _swift_variant_wired(enum_name, variant, swift_no_imports, swift_all_text):
+        return True
+    case = swift_case_name(variant)
+    for mname, pname in enum_methods.get(enum_name, set()):
+        if re.search(
+            rf"\b{re.escape(mname)}\s*\([^)]*\b{re.escape(pname)}\s*:\s*\.{re.escape(case)}\b",
+            swift_ffi_text,
+            re.S,
+        ):
+            return True
+    for fn_name, label in swift_wrappers.get(enum_name, set()):
+        if label is None:
+            pat = rf"\b{re.escape(fn_name)}\s*\(\s*\.{re.escape(case)}\b"
+        else:
+            pat = rf"\b{re.escape(fn_name)}\s*\([^)]*\b{re.escape(label)}\s*:\s*\.{re.escape(case)}\b"
+        if re.search(pat, swift_ffi_text, re.S):
+            return True
+    for owner_case, field_name in enum_fields.get(enum_name, set()):
+        if re.search(
+            rf"\b{re.escape(owner_case)}\s*\([^)]*\b{re.escape(field_name)}\s*:\s*\.{re.escape(case)}\b",
+            swift_ffi_text,
+            re.S,
+        ):
+            return True
+    return False
+
+
+def check_category(
+    platform: str,
+    label: str,
+    all_items: list[str],
+    wired: set[str],
+    allow: dict[str, str],
+) -> list[str]:
     errs: list[str] = []
     item_set = set(all_items)
     for item in all_items:
         if item not in wired and not (isinstance(allow.get(item), str) and allow[item].strip()):
-            errs.append(f"{item}: not wired in host code (Kotlin/Swift) and not allowlisted")
+            errs.append(f"[{platform}] {item}: not wired in {platform} host code and not allowlisted")
     for item, reason in sorted(allow.items()):
         if item not in item_set:
-            errs.append(f"allowlist stale {label}: {item} no longer exists")
+            errs.append(f"[{platform}] allowlist stale {label}: {item} no longer exists")
         elif item in wired:
-            errs.append(f"allowlist stale {label}: {item} is now wired in host code (Kotlin/Swift) — remove from allowlist")
+            errs.append(f"[{platform}] allowlist stale {label}: {item} is now wired in {platform} host code — remove from allowlist")
         elif not isinstance(reason, str) or not reason.strip():
-            errs.append(f"allowlist {label} {item}: empty reason")
+            errs.append(f"[{platform}] allowlist {label} {item}: empty reason")
     return errs
+
+
+def _merged_allowlist(allow: dict[str, object], platform: str, key: str) -> dict[str, str]:
+    merged: dict[str, str] = {}
+    common = allow.get("common", {})
+    if isinstance(common, dict):
+        section = common.get(key, {})
+        if isinstance(section, dict):
+            merged.update(section)
+    plat = allow.get(platform, {})
+    if isinstance(plat, dict):
+        section = plat.get(key, {})
+        if isinstance(section, dict):
+            merged.update(section)
+    return merged
 
 
 def inspect_wiring(
     repo_root: Path,
     bindings_override: Path | None = None,
     swift_roots: list[Path] | None = None,
-) -> tuple[dict[str, list[str]], list[str]]:
+) -> tuple[dict[str, dict[str, list[str]]], list[str]]:
     kt_path, app_kt_path = ensure_generated_bindings(repo_root, bindings_override)
     kt_gen = kt_path.read_text(encoding="utf-8")
     app_kt_gen = app_kt_path.read_text(encoding="utf-8") if app_kt_path is not None else ""
@@ -338,6 +481,19 @@ def inspect_wiring(
     if swift_roots and not swift_prod:
         return {}, ["no Swift source files found under --swift-roots"]
 
+    all_methods: list[str] = []
+    for owner, ctor in surf["constructors"]:  # type: ignore[union-attr]
+        all_methods.append(f"{owner}.{ctor}")
+    for owner, methods in sorted(surf["objects"].items()):  # type: ignore[union-attr]
+        for snake, _ in methods:
+            all_methods.append(f"{owner}.{snake}")
+    for trait, methods in sorted(surf["callbacks"].items()):  # type: ignore[union-attr]
+        for snake, _ in methods:
+            all_methods.append(f"{trait}.{snake}")
+    for _, snake in surf["top_funcs"]:  # type: ignore[union-attr]
+        all_methods.append(f"top_level.{snake}")
+
+    # Kotlin coverage
     prod_no_imports = [(p, strip_imports(t)) for p, t in prod]
     all_text = "\n".join(t for _, t in prod_no_imports)
     ffi_files = [(p, t, strip_imports(t)) for p, t in prod if "uniffi.mc1_ffi" in t]
@@ -346,90 +502,139 @@ def inspect_wiring(
         strip_unit_event_branches(t, event_enums) if p.endswith(EXHAUSTIVE_ROUTERS) else t for p, t in prod_no_imports
     )
 
-    swift_no_imports = [(p, strip_imports(t)) for p, t in swift_prod]
-    swift_all_text = "\n".join(t for _, t in swift_no_imports)
-    swift_ffi_files = [(p, t, strip_imports(t)) for p, t in swift_prod if _SWIFT_FFI_REF_RE.search(t)]
-
-    wired_commands = {c for c in surf["commands"] if re.search(rf"\b{re.escape(c)}\b", all_text)}  # type: ignore[union-attr]
-    wired_events = {e for e in surf["event_leaves"] if re.search(rf"\b{re.escape(e)}\b", event_text)}  # type: ignore[union-attr]
-    wired_mutations = {m for m in surf["mutations"] if re.search(rf"\bFfiStoreMutation\.{re.escape(m)}\b", all_text)}  # type: ignore[union-attr]
-
-    if swift_no_imports:
-        for cmd in surf["commands"]:  # type: ignore[union-attr]
-            ename, vname = cmd.split(".", 1)
-            if cmd not in wired_commands and _swift_variant_wired(ename, vname, swift_no_imports, swift_all_text):
-                wired_commands.add(cmd)
-        for ev in surf["event_leaves"]:  # type: ignore[union-attr]
-            ename, vname = ev.split(".", 1)
-            if ev not in wired_events and _swift_variant_wired(ename, vname, swift_no_imports, swift_all_text, is_event=True):
-                wired_events.add(ev)
-        for mut in surf["mutations"]:  # type: ignore[union-attr]
-            if mut not in wired_mutations and _swift_variant_wired("FfiStoreMutation", mut, swift_no_imports, swift_all_text):
-                wired_mutations.add(mut)
-
-    all_methods: list[str] = []
-    wired_methods: set[str] = set()
+    kt_commands = {c for c in surf["commands"] if re.search(rf"\b{re.escape(c)}\b", all_text)}  # type: ignore[union-attr]
+    kt_events = {e for e in surf["event_leaves"] if re.search(rf"\b{re.escape(e)}\b", event_text)}  # type: ignore[union-attr]
+    kt_mutations = {m for m in surf["mutations"] if re.search(rf"\bFfiStoreMutation\.{re.escape(m)}\b", all_text)}  # type: ignore[union-attr]
+    kt_methods: set[str] = set()
 
     for owner, ctor in surf["constructors"]:  # type: ignore[union-attr]
-        key = f"{owner}.{ctor}"
-        all_methods.append(key)
         pat = rf"\b{re.escape(owner)}\s*\(" if ctor == "new" else rf"\b{re.escape(owner)}\.{re.escape(snake_to_camel(ctor))}\s*\("
-        if any(re.search(pat, body) for _, _, body in ffi_files) or any(re.search(pat, body) for _, _, body in swift_ffi_files):
-            wired_methods.add(key)
+        if any(re.search(pat, body) for _, _, body in ffi_files):
+            kt_methods.add(f"{owner}.{ctor}")
 
     for owner, methods in sorted(surf["objects"].items()):  # type: ignore[union-attr]
         scoped = "\n".join(
             t for _, t in prod_no_imports if (RUNTIME_SCOPE_RE.search(t) if owner == "Mc1Runtime" else re.search(rf"\b{re.escape(owner)}\b", t))
         )
-        swift_scoped = "\n".join(
-            t for _, t in swift_no_imports if (RUNTIME_SCOPE_RE.search(t) if owner == "Mc1Runtime" else re.search(rf"\b{re.escape(owner)}\b", t))
-        )
         for snake, camel in methods:
-            key = f"{owner}.{snake}"
-            all_methods.append(key)
-            if re.search(rf"(?:\.|::){re.escape(camel)}\s*\(|::{re.escape(camel)}\b", scoped) or (
-                swift_scoped and re.search(rf"\.{re.escape(camel)}\s*\(", swift_scoped)
-            ):
-                wired_methods.add(key)
+            if re.search(rf"(?:\.|::){re.escape(camel)}\s*\(|::{re.escape(camel)}\b", scoped):
+                kt_methods.add(f"{owner}.{snake}")
 
     for trait, methods in sorted(surf["callbacks"].items()):  # type: ignore[union-attr]
         impl_texts = [body for _, _, body in ffi_files if re.search(rf":\s*{re.escape(trait)}\b", body)]
-        swift_impl_re = re.compile(rf"\b(?:class|struct|actor|enum|extension)\s+\w+[^{{]*:\s*[^{{]*\b{re.escape(trait)}\b")
-        swift_impl_texts = [body for _, _, body in swift_ffi_files if swift_impl_re.search(body)]
         for snake, camel in methods:
-            key = f"{trait}.{snake}"
-            all_methods.append(key)
-            if any(re.search(rf"\boverride\s+(?:suspend\s+)?fun\s+{re.escape(camel)}\s*\(", body) for body in impl_texts) or any(
-                re.search(rf"\bfunc\s+{re.escape(camel)}\s*\(", body) for body in swift_impl_texts
-            ):
-                wired_methods.add(key)
+            if any(re.search(rf"\boverride\s+(?:suspend\s+)?fun\s+{re.escape(camel)}\s*\(", body) for body in impl_texts):
+                kt_methods.add(f"{trait}.{snake}")
 
     for camel, snake in surf["top_funcs"]:  # type: ignore[union-attr]
-        key = f"top_level.{snake}"
-        all_methods.append(key)
         imp_re = re.compile(rf"import\s+uniffi\.mc1_ffi\.(?:{re.escape(camel)}\b|\*)")
         qual_re = re.compile(rf"\buniffi\.mc1_ffi\.{re.escape(camel)}\s*\(")
         call_re = re.compile(rf"\b{re.escape(camel)}\s*\(|::{re.escape(camel)}\b")
-        swift_call_re = re.compile(rf"\b{re.escape(camel)}\s*\(")
-        if any((imp_re.search(raw) and call_re.search(body)) or qual_re.search(body) for _, raw, body in ffi_files) or any(
-            swift_call_re.search(body) for _, _, body in swift_ffi_files
-        ):
-            wired_methods.add(key)
+        if any((imp_re.search(raw) and call_re.search(body)) or qual_re.search(body) for _, raw, body in ffi_files):
+            kt_methods.add(f"top_level.{snake}")
 
     allow_file = repo_root / ALLOWLIST_PATH
     allow = json.loads(allow_file.read_text(encoding="utf-8")) if allow_file.is_file() else {}
+
     errors = (
-        check_category("command", surf["commands"], wired_commands, allow.get("unwired_commands", {}))  # type: ignore[arg-type]
-        + check_category("event", surf["event_leaves"], wired_events, allow.get("unwired_events", {}))  # type: ignore[arg-type]
-        + check_category("mutation", surf["mutations"], wired_mutations, allow.get("unwired_mutations", {}))  # type: ignore[arg-type]
-        + check_category("method", all_methods, wired_methods, allow.get("unwired_methods", {}))
+        check_category("kotlin", "command", surf["commands"], kt_commands, _merged_allowlist(allow, "kotlin", "unwired_commands"))  # type: ignore[arg-type]
+        + check_category("kotlin", "event", surf["event_leaves"], kt_events, _merged_allowlist(allow, "kotlin", "unwired_events"))  # type: ignore[arg-type]
+        + check_category("kotlin", "mutation", surf["mutations"], kt_mutations, _merged_allowlist(allow, "kotlin", "unwired_mutations"))  # type: ignore[arg-type]
+        + check_category("kotlin", "method", all_methods, kt_methods, _merged_allowlist(allow, "kotlin", "unwired_methods"))
     )
-    unwired = {
-        "unwired_commands": [c for c in surf["commands"] if c not in wired_commands],  # type: ignore[union-attr]
-        "unwired_events": [e for e in surf["event_leaves"] if e not in wired_events],  # type: ignore[union-attr]
-        "unwired_mutations": [m for m in surf["mutations"] if m not in wired_mutations],  # type: ignore[union-attr]
-        "unwired_methods": [m for m in all_methods if m not in wired_methods],
+    unwired: dict[str, dict[str, list[str]]] = {
+        "kotlin": {
+            "unwired_commands": [c for c in surf["commands"] if c not in kt_commands],  # type: ignore[union-attr]
+            "unwired_events": [e for e in surf["event_leaves"] if e not in kt_events],  # type: ignore[union-attr]
+            "unwired_mutations": [m for m in surf["mutations"] if m not in kt_mutations],  # type: ignore[union-attr]
+            "unwired_methods": [m for m in all_methods if m not in kt_methods],
+        }
     }
+
+    # Swift coverage (independent of Kotlin)
+    if swift_prod:
+        swift_no_imports = [(p, strip_imports(t)) for p, t in swift_prod]
+        swift_all_text = "\n".join(t for _, t in swift_no_imports)
+        swift_ffi_files = [(p, t, strip_imports(t)) for p, t in swift_prod if _SWIFT_FFI_REF_RE.search(t)]
+        swift_ffi_text = "\n".join(body for _, _, body in swift_ffi_files)
+        swift_event_no_imports = [
+            (p, strip_swift_noop_event_branches(t) if p.endswith(SWIFT_EXHAUSTIVE_ROUTERS) else t)
+            for p, t in swift_no_imports
+        ]
+        swift_event_all = "\n".join(t for _, t in swift_event_no_imports)
+        enum_methods: dict[str, set[tuple[str, str]]] = surf["enum_methods"]  # type: ignore[assignment]
+        enum_fields: dict[str, set[tuple[str, str]]] = surf["enum_fields"]  # type: ignore[assignment]
+        swift_wrappers = _collect_swift_enum_wrappers(swift_ffi_text)
+
+        sw_commands = {
+            c for c in surf["commands"]  # type: ignore[union-attr]
+            if _swift_command_wired(
+                *c.split(".", 1),
+                swift_no_imports,
+                swift_all_text,
+                swift_ffi_text,
+                enum_methods,
+                enum_fields,
+                swift_wrappers,
+            )
+        }
+        sw_events = {
+            e for e in surf["event_leaves"]  # type: ignore[union-attr]
+            if _swift_variant_wired(*e.split(".", 1), swift_event_no_imports, swift_event_all, is_event=True)
+        }
+        sw_mutations = {
+            m for m in surf["mutations"]  # type: ignore[union-attr]
+            if _swift_command_wired(
+                "FfiStoreMutation",
+                m,
+                swift_no_imports,
+                swift_all_text,
+                swift_ffi_text,
+                enum_methods,
+                enum_fields,
+                swift_wrappers,
+            )
+        }
+        sw_methods: set[str] = set()
+
+        for owner, ctor in surf["constructors"]:  # type: ignore[union-attr]
+            pat = rf"\b{re.escape(owner)}\s*\(" if ctor == "new" else rf"\b{re.escape(owner)}\.{re.escape(snake_to_camel(ctor))}\s*\("
+            if any(re.search(pat, body) for _, _, body in swift_ffi_files):
+                sw_methods.add(f"{owner}.{ctor}")
+
+        for owner, methods in sorted(surf["objects"].items()):  # type: ignore[union-attr]
+            swift_scoped = "\n".join(
+                t for _, t in swift_no_imports if (RUNTIME_SCOPE_RE.search(t) if owner == "Mc1Runtime" else re.search(rf"\b{re.escape(owner)}\b", t))
+            )
+            for snake, camel in methods:
+                if swift_scoped and re.search(rf"\.{re.escape(camel)}\s*\(", swift_scoped):
+                    sw_methods.add(f"{owner}.{snake}")
+
+        for trait, methods in sorted(surf["callbacks"].items()):  # type: ignore[union-attr]
+            swift_impl_re = re.compile(rf"\b(?:class|struct|actor|enum|extension)\s+\w+[^{{]*:\s*[^{{]*\b{re.escape(trait)}\b")
+            swift_impl_texts = [body for _, _, body in swift_ffi_files if swift_impl_re.search(body)]
+            for snake, camel in methods:
+                if any(re.search(rf"\bfunc\s+{re.escape(camel)}\s*\(", body) for body in swift_impl_texts):
+                    sw_methods.add(f"{trait}.{snake}")
+
+        for camel, snake in surf["top_funcs"]:  # type: ignore[union-attr]
+            swift_call_re = re.compile(rf"\b{re.escape(camel)}\s*\(")
+            if any(swift_call_re.search(body) for _, _, body in swift_ffi_files):
+                sw_methods.add(f"top_level.{snake}")
+
+        errors += (
+            check_category("swift", "command", surf["commands"], sw_commands, _merged_allowlist(allow, "swift", "unwired_commands"))  # type: ignore[arg-type]
+            + check_category("swift", "event", surf["event_leaves"], sw_events, _merged_allowlist(allow, "swift", "unwired_events"))  # type: ignore[arg-type]
+            + check_category("swift", "mutation", surf["mutations"], sw_mutations, _merged_allowlist(allow, "swift", "unwired_mutations"))  # type: ignore[arg-type]
+            + check_category("swift", "method", all_methods, sw_methods, _merged_allowlist(allow, "swift", "unwired_methods"))
+        )
+        unwired["swift"] = {
+            "unwired_commands": [c for c in surf["commands"] if c not in sw_commands],  # type: ignore[union-attr]
+            "unwired_events": [e for e in surf["event_leaves"] if e not in sw_events],  # type: ignore[union-attr]
+            "unwired_mutations": [m for m in surf["mutations"] if m not in sw_mutations],  # type: ignore[union-attr]
+            "unwired_methods": [m for m in all_methods if m not in sw_methods],
+        }
+
     return unwired, errors
 
 

@@ -28,8 +28,8 @@ extension ConnectionManager {
     try requireOwnership(request)
     if let accepted = request.physicalOrigin, accepted.generation > origin.generation { return true }
     await enterBLERecovery(request, origin: origin)
-    if let cycle = reconnectionCoordinator.currentCycle, cycle.requestID == request.id {
-      try await reconcileBLERecoveryCompletion(request, cycle: cycle, origin: origin)
+    if let recovery = activeBLERecovery, recovery.requestID == request.id {
+      try await reconcileBLERecoveryCompletion(request, recovery: recovery, origin: origin)
     }
     return true
   }
@@ -44,45 +44,45 @@ extension ConnectionManager {
     guard systemConnected else { return false }
     persistDisconnectDiagnostic("source=ble.adoptSystemConnectedPeripheral, device=\(deviceID.uuidString.prefix(8))")
     request.handedOff = true
-    let cycle = reconnectionCoordinator.begin(deviceID: deviceID, requestID: request.id)
+    let recovery = beginBLERecovery(deviceID: deviceID, requestID: request.id)
     publishPending(request, phase: .connecting)
     let started = await stateMachine.startAdoptingSystemConnectedPeripheral(deviceID)
     try requireOwnership(request)
     if !started {
       request.handedOff = false
-      reconnectionCoordinator.clear()
+      clearBLERecovery()
       return false
     }
     let origin = await transport.lifecycleOrigin
     try requireOwnership(request)
-    guard reconnectionCoordinator.isCurrent(cycle) else { return true }
+    guard isCurrentBLERecovery(recovery) else { return true }
     if let origin, origin.deviceID == deviceID {
       request.physicalOrigin = origin
-      try await reconcileBLERecoveryCompletion(request, cycle: cycle, origin: origin)
+      try await reconcileBLERecoveryCompletion(request, recovery: recovery, origin: origin)
     } else {
-      reconnectionCoordinator.armTimeout(cycle)
+      armBLERecoveryTimeout(recovery)
     }
     return true
   }
 
   private func reconcileBLERecoveryCompletion(
     _ request: ConnectionRequest,
-    cycle: BLEReconnectionCoordinator.Cycle,
+    recovery: ActiveBLERecovery,
     origin: BLELifecycleOrigin
   ) async throws {
     let connected = await stateMachine.isConnected
     let currentOrigin = await transport.lifecycleOrigin
     try requireOwnership(request)
-    guard reconnectionCoordinator.isCurrent(cycle), cycle.requestID == request.id,
-          cycle.deviceID == origin.deviceID,
+    guard isCurrentBLERecovery(recovery), recovery.requestID == request.id,
+          recovery.deviceID == origin.deviceID,
           request.physicalOrigin?.deviceID == origin.deviceID,
           request.physicalOrigin?.generation == origin.generation,
           currentOrigin?.deviceID == origin.deviceID,
           currentOrigin?.generation == origin.generation else { return }
     if connected {
-      Task { await self.reconnectionCoordinator.complete(cycle) }
+      Task { await self.completeBLERecovery(recovery) }
     } else {
-      reconnectionCoordinator.armTimeout(cycle)
+      armBLERecoveryTimeout(recovery)
     }
   }
 
@@ -116,8 +116,8 @@ extension ConnectionManager {
         deferredBLERecovery = nil
       }
       await enterBLERecovery(request, origin: origin)
-      guard let cycle = reconnectionCoordinator.currentCycle, owns(request) else { return }
-      await reconnectionCoordinator.complete(cycle)
+      guard let recovery = activeBLERecovery, owns(request) else { return }
+      await completeBLERecovery(recovery)
       return
     }
     let autoReconnecting = await stateMachine.isAutoReconnecting
@@ -154,7 +154,7 @@ extension ConnectionManager {
   private func canReconcileBLEHealth(deviceID: UUID, requestID: UUID?) -> Bool {
     desiredRequest?.id == requestID && !shouldDeferBLEHealthReconciliation
       && connectionIntent.wantsConnection && currentTransportType != .wifi
-      && reconnectionCoordinator.currentCycle == nil
+      && activeBLERecovery == nil
       && (desiredRequest == nil || desiredRequest?.target == .bluetooth(deviceID))
   }
 

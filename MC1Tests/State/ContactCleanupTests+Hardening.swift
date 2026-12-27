@@ -4,23 +4,18 @@ import Foundation
 import Testing
 
 extension ContactCleanupTests {
-  @Test(arguments: [
-    (platform: DevicePlatform.nrf52, totalStale: 55, expectedRemoved: 50, expectedDeferred: 5),
-    (platform: DevicePlatform.esp32, totalStale: 25, expectedRemoved: 20, expectedDeferred: 5),
-    (platform: DevicePlatform.unknown, totalStale: 23, expectedRemoved: 20, expectedDeferred: 3)
-  ])
-  func `removeStaleNodes removes oldest first, respects platform cap, and excludes V-contact`(
-    scenario: (platform: DevicePlatform, totalStale: Int, expectedRemoved: Int, expectedDeferred: Int)
-  ) async throws {
+  @Test
+  func `removeStaleNodes removes oldest first, respects batch cap, and excludes V-contact`() async throws {
+    let expectedRemoved = ContactService.staleCleanupBatchLimit
+    let expectedDeferred = 5
     let env = try await makeHardeningEnvironment(
-      staleCount: scenario.totalStale,
-      includeVContact: true,
-      platform: scenario.platform
+      staleCount: expectedRemoved + expectedDeferred,
+      includeVContact: true
     )
     defer { env.stop() }
 
     let responder = Task {
-      for count in 1...scenario.expectedRemoved {
+      for count in 1...expectedRemoved {
         try await waitForRemoveCommands(count, radio: env.radio)
         await replyOK(on: env.radio)
       }
@@ -29,9 +24,9 @@ extension ContactCleanupTests {
     let result = try await env.manager.removeStaleNodes(olderThanDays: 7)
     try await responder.value
 
-    #expect(result.removed == scenario.expectedRemoved)
-    #expect(result.total == scenario.expectedRemoved)
-    #expect(result.deferredCount == scenario.expectedDeferred)
+    #expect(result.removed == expectedRemoved)
+    #expect(result.total == expectedRemoved)
+    #expect(result.deferredCount == expectedDeferred)
 
     let remaining = try await env.services.dataStore.fetchContacts(radioID: env.radioID)
     let remainingKeys = Set(remaining.map(\.publicKey))
@@ -39,14 +34,14 @@ extension ContactCleanupTests {
 
     let nonVRemaining = remaining.filter { $0.publicKey != env.vContactKey }
     let remainingTimestamps = nonVRemaining.map(\.recencyTimestamp).sorted()
-    let expectedNewestTimestamps = Array(env.staleTimestamps.sorted().suffix(scenario.expectedDeferred))
+    let expectedNewestTimestamps = Array(env.staleTimestamps.sorted().suffix(expectedDeferred))
     #expect(remainingTimestamps == expectedNewestTimestamps)
   }
 
   @Test
   func `automatic cleanup skips in background and runs on foreground return preserving shortcut publish`() async throws {
     configureAutomaticCleanup()
-    let env = try await makeHardeningEnvironment(staleCount: 2, platform: .nrf52)
+    let env = try await makeHardeningEnvironment(staleCount: 2)
     defer { env.stop() }
     try await env.services.dataStore.saveChannel(ChannelDTO(
       id: UUID(),
@@ -67,14 +62,13 @@ extension ContactCleanupTests {
     )
     defer { appState.shutdown() }
     appState.setBLELifecycleOverridesForTesting(enterBackground: {}, becomeActive: {})
-    var publishedCount = 0
-    appState.updateShortcutParametersForTesting = { publishedCount += 1 }
 
     appState.scenePhaseOverride = .background
     await appState.handleDeviceSynced(hasCleanRecipientData: true)
     #expect(appState.staleNodeCleanupTask == nil)
     #expect(await env.radio.sentCount(for: .removeContact) == 0)
-    #expect(publishedCount == 1)
+    let publishedBeforeCleanup = try #require(appState.lastPublishedRecipientIDs)
+    #expect(publishedBeforeCleanup.count == 3)
 
     appState.scenePhaseOverride = .active
     let responder = Task {
@@ -89,14 +83,15 @@ extension ContactCleanupTests {
     await running.value
 
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).isEmpty)
-    #expect(publishedCount == 2)
+    #expect(appState.lastPublishedRecipientIDs?.count == 1)
+    #expect(appState.lastPublishedRecipientIDs != publishedBeforeCleanup)
     #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) > 0)
   }
 
   @Test
   func `backgrounding mid-cleanup pauses cooperatively after in-flight contact without stamping cooldown`() async throws {
     configureAutomaticCleanup()
-    let env = try await makeHardeningEnvironment(staleCount: 3, platform: .nrf52)
+    let env = try await makeHardeningEnvironment(staleCount: 3)
     defer { env.stop() }
 
     let appState = AppState(
@@ -141,7 +136,7 @@ extension ContactCleanupTests {
   @Test
   func `partial error arms 15-minute backoff without stamping cooldown and force clears it`() async throws {
     configureAutomaticCleanup()
-    let env = try await makeHardeningEnvironment(staleCount: 3, platform: .nrf52)
+    let env = try await makeHardeningEnvironment(staleCount: 3)
     defer { env.stop() }
 
     let appState = AppState(
@@ -184,7 +179,7 @@ extension ContactCleanupTests {
     userDisconnected: Bool
   ) async throws {
     configureAutomaticCleanup()
-    let env = try await makeHardeningEnvironment(staleCount: 3, platform: .nrf52)
+    let env = try await makeHardeningEnvironment(staleCount: 3)
     defer { env.stop() }
 
     let appState = AppState(
@@ -236,7 +231,7 @@ extension ContactCleanupTests {
   @Test
   func `onAutoReconnectStarted mid-cleanup cancels task and arms backoff`() async throws {
     configureAutomaticCleanup()
-    let env = try await makeHardeningEnvironment(staleCount: 3, platform: .nrf52)
+    let env = try await makeHardeningEnvironment(staleCount: 3)
     defer { env.stop() }
 
     let appState = AppState(
@@ -266,7 +261,7 @@ extension ContactCleanupTests {
   @Test
   func `capped backlog pass arms 15-minute backoff without stamping cooldown until final pass`() async throws {
     configureAutomaticCleanup()
-    let env = try await makeHardeningEnvironment(staleCount: 22, platform: .esp32)
+    let env = try await makeHardeningEnvironment(staleCount: 22)
     defer { env.stop() }
 
     let appState = AppState(
@@ -338,8 +333,7 @@ private extension ContactCleanupTests {
 
   func makeHardeningEnvironment(
     staleCount: Int,
-    includeVContact: Bool = false,
-    platform: DevicePlatform
+    includeVContact: Bool = false
   ) async throws -> HardeningEnvironment {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let selfKey = Data(repeating: 1, count: ProtocolLimits.publicKeySize)
@@ -402,7 +396,6 @@ private extension ContactCleanupTests {
     for frame in frames {
       try await store.saveContact(radioID: radioID, from: frame)
     }
-    manager.setTestState(detectedPlatform: platform)
     await radio.holdReplies(for: .removeContact)
     return HardeningEnvironment(
       container: container,

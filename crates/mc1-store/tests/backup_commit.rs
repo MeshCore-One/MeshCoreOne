@@ -771,7 +771,7 @@ fn commit_preserves_local_text_rules_on_merge_and_mints_inherit_for_new_rows() {
     );
     assert_eq!(
         store
-            .fetch_remote_node_session_with_local_meta_by_id_visible(s_existing_id)
+            .fetch_remote_node_session_with_local_meta_by_id(s_existing_id)
             .unwrap()
             .unwrap()
             .text_rules_override,
@@ -795,7 +795,7 @@ fn commit_preserves_local_text_rules_on_merge_and_mints_inherit_for_new_rows() {
     );
     assert_eq!(
         store
-            .fetch_remote_node_session_with_local_meta_by_id_visible(s_new_id)
+            .fetch_remote_node_session_with_local_meta_by_id(s_new_id)
             .unwrap()
             .unwrap()
             .text_rules_override,

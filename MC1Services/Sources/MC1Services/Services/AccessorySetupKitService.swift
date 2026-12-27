@@ -273,9 +273,9 @@
           ) else { return }
 
           session.showPicker(for: displayItems) { [weak self] error in
-            guard let self else { return }
-
-            Task { @MainActor in
+            guard let error else { return }
+            Task { @MainActor [weak self] in
+              guard let self, self.pickerState.attempt?.id == attemptID else { return }
               self.handlePickerError(error, attemptID: attemptID)
             }
           }
@@ -426,7 +426,7 @@
       logger.info("[ASK] updatePicker with \(items.count) discovered item(s)")
       session.updatePicker(showing: items) { [weak self] error in
         guard let error else { return }
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
           self?.logger.warning("[ASK] updatePicker failed: \(error.localizedDescription)")
         }
       }
@@ -571,3 +571,33 @@
     }
   }
 #endif
+
+enum AccessorySetupKitDiscoveryCriteria {
+  static let usesFilteredDiscovery = true
+  static let bluetoothServiceUUID = BLEServiceUUID.nordicUART
+}
+
+enum AccessorySetupKitLogFormatter {
+  static func selectionMessage(
+    accessoryName: String,
+    bluetoothID: UUID?,
+    elapsed: TimeInterval?
+  ) -> String {
+    let identifier = bluetoothID?.uuidString ?? "none"
+    return "[ASK] Selected accessory '\(accessoryName)' (id: \(identifier)) after \(durationSummary(elapsed))"
+  }
+
+  static func dismissalMessage(
+    outcome: String,
+    pairedCount: Int,
+    elapsed: TimeInterval?,
+    filteredDiscovery: Bool
+  ) -> String {
+    "[ASK] Picker dismissed after \(durationSummary(elapsed)) (outcome: \(outcome), filteredDiscovery: \(filteredDiscovery), pairedCount: \(pairedCount))"
+  }
+
+  private static func durationSummary(_ elapsed: TimeInterval?) -> String {
+    guard let elapsed else { return "unknown" }
+    return "\(elapsed.formatted(.number.precision(.fractionLength(1))))s"
+  }
+}

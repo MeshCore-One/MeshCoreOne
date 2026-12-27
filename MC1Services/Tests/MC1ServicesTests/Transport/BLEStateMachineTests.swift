@@ -473,6 +473,103 @@ struct BLEStateMachineBackgroundScanTests {
     #expect(await sm.scanState == .pausedInBackground)
     #expect(central.stopScanCallCount == 0)
   }
+
+  @Test
+  func `definitive auth failure during auto-reconnect escalates immediately`() async {
+    let harness = BLETransportHarness()
+    let sm = BLEStateMachine(centralManager: harness.central)
+    let disconnected = OSAllocatedUnfairLock<[BLEError?]>(initialState: [])
+    await sm.setLifecycleEventHandler { event, _ in
+      if case let .disconnected(_, error) = event {
+        disconnected.withLock { $0.append(error) }
+      }
+    }
+    await sm.appDidBecomeActive()
+    await sm.primeAutoReconnectPhase(peripheral: harness.peripheral)
+
+    let definitive = NSError(domain: CBErrorDomain, code: CBError.peerRemovedPairingInformation.rawValue)
+    await sm.handleDidFailToConnect(harness.peripheral, error: definitive)
+
+    #expect(await sm.currentPhase.name == "idle")
+    guard case .authenticationFailed?? = disconnected.withLock({ $0.first }) else {
+      Issue.record("Expected BLEError.authenticationFailed")
+      return
+    }
+    await sm.shutdown()
+  }
+
+  @Test(arguments: [true, false])
+  func `encryption-timeout budget during auto-reconnect escalates when active and holds when inactive`(appActive: Bool) async {
+    let harness = BLETransportHarness()
+    let sm = BLEStateMachine(centralManager: harness.central)
+    let disconnected = OSAllocatedUnfairLock<[BLEError?]>(initialState: [])
+    await sm.setLifecycleEventHandler { event, _ in
+      if case let .disconnected(_, error) = event {
+        disconnected.withLock { $0.append(error) }
+      }
+    }
+    if appActive {
+      await sm.appDidBecomeActive()
+    } else {
+      await sm.appDidEnterBackground()
+    }
+    await sm.primeAutoReconnectPhase(peripheral: harness.peripheral)
+
+    let timeout = NSError(domain: CBErrorDomain, code: CBError.encryptionTimedOut.rawValue)
+    for _ in 1...ReconnectPolicy.maxAutoReconnectConnectFailures {
+      await sm.handleDidFailToConnect(harness.peripheral, error: timeout)
+    }
+
+    if appActive {
+      #expect(await sm.currentPhase.name == "idle")
+      guard case .authenticationFailed?? = disconnected.withLock({ $0.first }) else {
+        Issue.record("Expected BLEError.authenticationFailed when active")
+        return
+      }
+    } else {
+      #expect(await sm.currentPhase.name == "autoReconnecting")
+      #expect(disconnected.withLock { $0.isEmpty })
+    }
+    await sm.shutdown()
+  }
+
+  @Test
+  func `wedged connected auto-reconnect discovery escalates to authenticationFailed`() async {
+    let harness = BLETransportHarness()
+    harness.peripheralState = .connected
+    let sm = BLEStateMachine(autoReconnectDiscoveryTimeout: 0.02, centralManager: harness.central)
+    let disconnected = OSAllocatedUnfairLock<[BLEError?]>(initialState: [])
+    await sm.setLifecycleEventHandler { event, _ in
+      if case let .disconnected(_, error) = event {
+        disconnected.withLock { $0.append(error) }
+      }
+    }
+    await sm.appDidBecomeActive()
+    await sm.primeWedgedAutoReconnect(peripheral: harness.peripheral)
+
+    let notified = await harness.awaitCondition { !disconnected.withLock { $0.isEmpty } }
+    #expect(notified)
+    #expect(await sm.currentPhase.name == "idle")
+    guard case .authenticationFailed?? = disconnected.withLock({ $0.first }) else {
+      Issue.record("Expected BLEError.authenticationFailed")
+      return
+    }
+    await sm.shutdown()
+  }
+}
+
+private extension BLEStateMachine {
+  func primeAutoReconnectPhase(peripheral: CBPeripheral) {
+    phase = .autoReconnecting(peripheral: peripheral, tx: nil, rx: nil)
+    phaseStartTime = Date()
+  }
+
+  func primeWedgedAutoReconnect(peripheral: CBPeripheral) {
+    phase = .autoReconnecting(peripheral: peripheral, tx: nil, rx: nil)
+    phaseStartTime = Date()
+    reconnectPolicy.discoveryTimeoutExtensions = ReconnectPolicy.maxDiscoveryTimeoutExtensions
+    armAutoReconnectDiscoveryTimeout(for: peripheral, generation: connectionGeneration)
+  }
 }
 
 private final class ScanTrackingCentralManager: CBCentralManager, @unchecked Sendable {

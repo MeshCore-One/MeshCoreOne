@@ -1,32 +1,13 @@
 use crate::backup::dto::NeighborSnapshotEntryDto;
 use crate::backup::dto::TelemetrySnapshotEntryDto;
 use crate::codec::uuid_v4::UuidBytes;
-use crate::migration::serde_codecs::{
-    base64_or_seq, opt_base64_or_seq, opt_uuid_str_or_bytes, uuid_str_or_bytes,
-};
+use crate::migration::serde_codecs::{base64_or_seq, opt_uuid_str_or_bytes, uuid_str_or_bytes};
 pub use crate::store::messages::{pack_ack_codes, unpack_ack_codes};
 pub use crate::store::{
-    DebugLogEntryDto as DebugLogEntryMigrationRow,
-    LinkPreviewDataDto as LinkPreviewDataMigrationRow,
-    PendingRadioEraseDto as PendingRadioEraseMigrationRow,
-    PendingSendDto as PendingSendMigrationRow, RxLogEntryDto as RxLogEntryMigrationRow,
+    LinkPreviewDataDto as LinkPreviewDataMigrationRow, PendingSendDto as PendingSendMigrationRow,
 };
 
 crate::migration::records::migration_row_structs! {
-    pub struct RecentlyBlockedMessageMigrationRow {
-        #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,
-        #[serde(with = "uuid_str_or_bytes")] radio_id: UuidBytes,
-        #[serde(default, with = "opt_uuid_str_or_bytes")] conversation_id: Option<UuidBytes>,
-        #[serde(default, with = "opt_base64_or_seq")] sender_prefix: Option<Vec<u8>>,
-        sender_timestamp: u32,
-        text_type_raw_value: Option<u8>,
-        #[serde(with = "base64_or_seq")] wire_text: Vec<u8>,
-        arrived_at: f64,
-        body: String, sender: Option<String>, conversation_name: Option<String>,
-        radio_name: Option<String>,
-        #[serde(with = "base64_or_seq")] match_data: Vec<u8>,
-        #[serde(default, with = "opt_uuid_str_or_bytes")] contact_id: Option<UuidBytes>,
-    }
     pub struct RoomMessageMigrationRow {
         #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,
         #[serde(with = "uuid_str_or_bytes")] session_id: UuidBytes,

@@ -83,7 +83,7 @@ extension BLEStateMachine {
     bluetoothPowerOffGraceID = graceID
     logger.info("[BLE] poweredOff during waitingForBluetooth — starting grace period")
     bluetoothPowerOffGraceTask = Task {
-      try? await operationClock.sleep(Self.bluetoothPowerOffGrace)
+      try? await operationClock.sleep(for: Self.bluetoothPowerOffGrace)
       guard !Task.isCancelled else { return }
       self.handleBluetoothPowerOffGraceExpired(id: graceID)
     }
@@ -253,30 +253,23 @@ extension BLEStateMachine {
     if case let .autoReconnecting(expected, _, _) = phase,
        expected.identifier == peripheral.identifier {
       switch reconnectPolicy.resolveConnectFailure(
-        deviceID: peripheral.identifier,
         error: error,
-        now: Date(),
         appActive: isAppActive
       ) {
       case let .retryPendingConnect(failureCount, budget):
         logger.info("[BLE] Transient auto-reconnect connect failure (\(failureCount)/\(budget)) for \(peripheral.identifier.uuidString.prefix(8)); re-issuing pending connect")
         reissueAutoReconnectConnect(peripheral)
 
-      case let .continueEpisodeAfterBudget(reason):
-        switch reason {
-        case let .fringeEncryptionGraced(verifiedAge):
-          logger.warning("[BLE] Encryption-timeout budget exhausted for \(peripheral.identifier.uuidString.prefix(8)); bond verified \(Self.verifiedAgeDescription(verifiedAge)), within grace; re-issuing pending connect")
-        case .backgroundHold:
-          logger.warning("[BLE] Auto-reconnect connect failures exhausted budget for \(peripheral.identifier.uuidString.prefix(8)) while inactive; re-issuing pending connect")
-        }
+      case .continueEpisodeAfterBudget:
+        logger.warning("[BLE] Auto-reconnect connect failures exhausted budget for \(peripheral.identifier.uuidString.prefix(8)) while inactive; re-issuing pending connect")
         reissueAutoReconnectConnect(peripheral)
 
       case let .tearDown(teardownError, reason):
         switch reason {
         case .definitiveBondFailure:
           logger.warning("Auto-reconnect failed with definitive auth error for \(peripheral.identifier) - transitioning to idle")
-        case let .bondSuspect(verifiedAge):
-          logger.warning("[BLE] Encryption-timeout budget exhausted for \(peripheral.identifier.uuidString.prefix(8)); bond verified \(Self.verifiedAgeDescription(verifiedAge)), outside grace; escalating to bond-suspect")
+        case .bondSuspect:
+          logger.warning("[BLE] Encryption-timeout budget exhausted for \(peripheral.identifier.uuidString.prefix(8)); escalating to bond-suspect")
         case .retryBudgetExhausted:
           logger.warning("Auto-reconnect connect failures exhausted budget for \(peripheral.identifier) - transitioning to idle")
         }
@@ -303,12 +296,6 @@ extension BLEStateMachine {
       CBConnectPeripheralOptionEnableAutoReconnect: true
     ]
     centralManager.connect(peripheral, options: options)
-  }
-
-  /// Renders a bond-verification age for debug-log export, so a later export
-  /// can distinguish a graced fringe episode from a graced dead bond.
-  static func verifiedAgeDescription(_ age: TimeInterval?) -> String {
-    age.map { "\(($0 / 60).formatted(.number.precision(.fractionLength(1))))m ago" } ?? "never"
   }
 
   func handleDidDisconnect(_ peripheral: CBPeripheral, timestamp: CFAbsoluteTime, isReconnecting: Bool, error: Error?) {
@@ -733,32 +720,9 @@ extension BLEStateMachine {
     } else {
       logger.debug("[BLE] Write complete: seq=\(writeSequence)")
       continuation.resume()
-      refreshBondVerificationIfLive()
     }
 
-    earliestNextWrite = operationClock.now().advanced(by: .seconds(writePacingDelay))
+    markNextWrite(after: .seconds(writePacingDelay))
     resumeNextWriteWaiter()
-  }
-
-  func handleLiveTrafficBondRefresh(_ peripheral: CBPeripheral, generation: UInt64) {
-    guard case let .connected(expected, _, _, _) = phase,
-          expected === peripheral, connectionGeneration == generation else { return }
-    refreshBondVerificationIfLive()
-  }
-
-  /// Refreshes an existing bond stamp only while `.connected` with a live app session so a preserved dead stack cannot extend `.bondSuspect` grace.
-  func refreshBondVerificationIfLive(now: Date = Date()) {
-    guard case .connected = phase,
-          let deviceID = connectedDeviceID,
-          deviceID == appSessionLiveDeviceID
-    else { return }
-
-    if reconnectPolicy.refreshBondVerification(
-      deviceID: deviceID,
-      at: now,
-      persistInterval: bondRefreshPersistInterval
-    ) == .refreshedAndPersistDue {
-      onBondRefreshed?(deviceID)
-    }
   }
 }

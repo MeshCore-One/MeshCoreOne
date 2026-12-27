@@ -77,13 +77,6 @@ final class DiscoveryViewModel {
   @ObservationIgnored private var pendingSnapshot: (nodes: [DiscoveredNodeDTO], addedKeys: Set<Data>)?
   @ObservationIgnored var onVisibleNodesChanged: (@MainActor () -> Void)?
 
-  #if DEBUG
-    var loadDiscoveredNodesBeforeFetchForTesting: (@MainActor () async -> Void)?
-    var reloadTaskForTesting: Task<Void, Never>? {
-      reloadTask
-    }
-  #endif
-
   // MARK: - Initialization
 
   init(reloadDebounce: Duration = DiscoveryViewModel.defaultReloadDebounce) {
@@ -123,9 +116,6 @@ final class DiscoveryViewModel {
     }
 
     do {
-      #if DEBUG
-        await loadDiscoveredNodesBeforeFetchForTesting?()
-      #endif
       try Task.checkCancellation()
       guard generation == loadGeneration, entry == entryGeneration, self.radioID == radioID else { return }
       let nodes = try await dataStore.fetchDiscoveredNodes(radioID: radioID)

@@ -1,8 +1,7 @@
 use crate::custom_types::{PublicKey32, UuidBytes};
 use crate::error::{FfiError, lock_unpoisoned};
 use crate::mutations::{
-    FfiConversationMutationKey, FfiStoreMutation, execute_engine_store_mutation,
-    try_execute_pure_store_mutation,
+    FfiStoreMutation, execute_engine_store_mutation, try_execute_pure_store_mutation,
 };
 use crate::observer::{EventDispatcher, Mc1EventObserver, QueuedCompletion};
 use crate::ops::{FfiConfigImportProgressObserver, FfiFloodRetryObserver};
@@ -12,9 +11,8 @@ use mc1_app::{
     is_secret_cli_command,
 };
 use mc1_codecs::{DeviceId, MonotonicMillis, PublicKey, UnixSeconds};
-use mc1_store::backup::dto::{ConnectionMethodDto, DeviceDto};
+use mc1_store::backup::dto::ConnectionMethodDto;
 use mc1_store::db::{CheckpointReport, SqliteStore, StoragePaths};
-use mc1_store::store::messages::MESSAGE_STATUS_FAILED;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -235,10 +233,6 @@ struct PendingOp {
     complete: Box<dyn FnOnce(Result<OpCompletion, FfiError>) + Send>,
 }
 
-const MSG: u8 = DirtyScopes::MESSAGES.bits();
-const CONTACT: u8 = DirtyScopes::CONTACTS.bits();
-const DEV: u8 = DirtyScopes::DEVICES.bits();
-const SET: u8 = DirtyScopes::SETTINGS.bits();
 const DEVICE_LOCK_BACKUP_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(uniffi::Object)]
@@ -795,7 +789,7 @@ impl Mc1Runtime {
         let store = guard.as_ref().ok_or(FfiError::Closed)?;
         f(store)
     }
-    fn store_write<T>(
+    pub(crate) fn store_write<T>(
         &self,
         dirty_bits: u8,
         changed: impl FnOnce(&T) -> bool,
@@ -1398,65 +1392,6 @@ impl Mc1Runtime {
             Ok(())
         });
     }
-    pub fn mark_mentions_seen(
-        &self,
-        target: FfiConversationMutationKey,
-    ) -> Result<Vec<UuidBytes>, FfiError> {
-        self.store_write(
-            MSG,
-            |ids: &Vec<UuidBytes>| !ids.is_empty(),
-            |s| match target {
-                FfiConversationMutationKey::Direct { contact_id } => {
-                    Ok(s.mark_direct_mentions_seen_returning_ids(contact_id)?)
-                }
-                FfiConversationMutationKey::Channel {
-                    radio_id,
-                    channel_index,
-                } => Ok(s.mark_channel_mentions_seen_returning_ids(radio_id, channel_index)?),
-                FfiConversationMutationKey::Room { .. } => Err(FfiError::InvalidArgument {
-                    detail: "MarkMentionsSeen does not support Room targets".into(),
-                }),
-            },
-        )
-    }
-    pub fn mark_message_failed_unless_delivered(
-        &self,
-        message_id: UuidBytes,
-    ) -> Result<bool, FfiError> {
-        self.store_write(
-            MSG,
-            |u| *u,
-            |s| Ok(s.update_message_status_unless_delivered(message_id, MESSAGE_STATUS_FAILED)?),
-        )
-    }
-    pub fn touch_contact_heard(
-        &self,
-        radio_id: UuidBytes,
-        public_key: PublicKey32,
-        at_epoch_secs: f64,
-        unix_secs: u32,
-    ) -> Result<bool, FfiError> {
-        self.store_write(
-            CONTACT,
-            |u| *u,
-            |s| {
-                Ok(s.touch_contact_heard(
-                    radio_id,
-                    &public_key,
-                    at_epoch_secs,
-                    f64::from(unix_secs),
-                )?)
-            },
-        )
-    }
-    pub fn remove_bluetooth_method(
-        &self,
-        peripheral_id: UuidBytes,
-    ) -> Result<Option<DeviceDto>, FfiError> {
-        self.store_write(DEV | SET, Option::is_some, |s| {
-            Ok(s.remove_bluetooth_method(peripheral_id)?)
-        })
-    }
     pub fn shutdown(&self) {
         self.control.close_and_drain();
         if let Some(s) = self
@@ -1908,7 +1843,7 @@ mod tests {
         let radio_id = [0x11; 16];
         let contact_id = rt
             .with_store(|s| {
-                s.save_device(&DeviceDto {
+                s.save_device(&mc1_store::backup::dto::DeviceDto {
                     id: [0x10; 16],
                     radio_id,
                     public_key: vec![0xAA; 32],

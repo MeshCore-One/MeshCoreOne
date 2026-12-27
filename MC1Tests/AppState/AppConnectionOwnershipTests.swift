@@ -100,85 +100,6 @@ struct AppConnectionOwnershipTests {
   }
 
   @Test
-  func `a replacement connects while retired app wiring is held`() async throws {
-    try await withHarness { harness in
-      let gate = harness.makeGate()
-      var heldGeneration: UUID?
-      var oldWiringResumed = false
-      harness.appState.connectionWiringAfterCallbacks = { snapshot in
-        guard heldGeneration == nil else { return }
-        heldGeneration = snapshot.generation
-        await gate.wait()
-        oldWiringResumed = true
-      }
-      harness.run {
-        do {
-          _ = try await harness.manager.connect(to: UUID())
-        } catch {
-          Issue.record(error)
-        }
-      }
-      try await waitUntil("the old app wiring should reach the held await") { heldGeneration != nil }
-      let old = try #require(harness.manager.currentConnection)
-      let versionBeforeReplacement = harness.appState.servicesVersion
-      var replacement: ConnectionSnapshot?
-      harness.run {
-        do {
-          let result = try await harness.appState.connectViaWiFi(host: "next.local", port: ConnectionMethod.defaultWiFiPort)
-          if case let .operational(snapshot) = result { replacement = snapshot }
-        } catch { Issue.record(error) }
-      }
-      try await waitUntil("replacement should become usable before old native wiring resumes") { replacement != nil }
-      let next = try #require(replacement)
-      #expect(!oldWiringResumed)
-      #expect(harness.manager.isCurrent(next))
-      #expect(!harness.manager.isCurrent(old))
-      #expect(harness.appState.servicesVersion == versionBeforeReplacement + 1)
-
-      gate.release()
-      try await waitUntil("the retired app wiring should finish after its hold is released") { oldWiringResumed }
-      #expect(harness.manager.isCurrent(next))
-      #expect(harness.appState.servicesVersion == versionBeforeReplacement + 1)
-      #expect(harness.appState.syncCoordinator === next.services.syncCoordinator)
-    }
-  }
-
-  @Test
-  func `cancelling a wiring waiter leaves another caller joined to the shared job`() async throws {
-    try await withHarness { harness in
-      let gate = harness.makeGate()
-      var operationStarted = false
-      var operationFinished = false
-      var cancelledWaiterFinished = false
-      var joinedWaiterFinished = false
-      let job = AppConnectionWiringJob(id: UUID(), generation: UUID()) {
-        operationStarted = true
-        await gate.wait()
-        operationFinished = true
-      }
-      let cancelled = harness.run {
-        await job.wait()
-        cancelledWaiterFinished = true
-      }
-      let joined = harness.run {
-        await job.wait()
-        joinedWaiterFinished = true
-      }
-      try await waitUntil("both callers should join the shared wiring operation") {
-        operationStarted && job.waitingCallerCount == 2
-      }
-      cancelled.cancel()
-      try await waitUntil("the cancelled waiter should be released") { cancelledWaiterFinished }
-      #expect(!operationFinished)
-      #expect(!joinedWaiterFinished)
-      gate.release()
-      await joined.value
-      #expect(operationFinished)
-      #expect(joinedWaiterFinished)
-    }
-  }
-
-  @Test
   func `finishing an older presentation job cannot clear a newer busy state`() {
     let state = ConnectionUIState()
     let old = state.beginConnectionAction()
@@ -211,7 +132,6 @@ struct AppConnectionOwnershipTests {
     var services: [ServiceContainer] = []
     var radios: [ConnectionTestRadioTransport] = []
     private var jobs: [Task<Void, Never>] = []
-    private var gates: [Gate] = []
     var manager: ConnectionManager {
       appState.connectionManager
     }
@@ -261,14 +181,7 @@ struct AppConnectionOwnershipTests {
       return task
     }
 
-    func makeGate() -> Gate {
-      let gate = Gate()
-      gates.append(gate)
-      return gate
-    }
-
     func cleanup() async {
-      gates.forEach { $0.release() }
       for radio in radios {
         await radio.releaseAllGates()
       }
@@ -288,23 +201,6 @@ struct AppConnectionOwnershipTests {
       }
       container.shutdown()
       UserDefaults().removePersistentDomain(forName: suiteName)
-    }
-
-    @MainActor
-    final class Gate {
-      private var continuation: CheckedContinuation<Void, Never>?
-      private var released = false
-
-      func wait() async {
-        guard !released else { return }
-        await withCheckedContinuation { continuation = $0 }
-      }
-
-      func release() {
-        released = true
-        continuation?.resume()
-        continuation = nil
-      }
     }
   }
 

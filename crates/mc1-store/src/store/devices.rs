@@ -629,6 +629,7 @@ impl SqliteStore {
         let crate::db::pool::WriterState {
             conn,
             pending_inbound_hops,
+            rx_log_inserts,
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some(radio_id) = radio_id_by_device_id(&tx, &id)? else {
@@ -640,6 +641,7 @@ impl SqliteStore {
         let _ = delete_radio_and_cleanup_shared_tx(&tx, &radio_id)?;
         tx.commit()?;
         pending_inbound_hops.clear_for_radio(&radio_id);
+        rx_log_inserts.remove(&radio_id);
         Ok(true)
     }
 
@@ -1252,6 +1254,7 @@ impl SqliteStore {
         let crate::db::pool::WriterState {
             conn,
             pending_inbound_hops,
+            ..
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let existing = query_opt(
@@ -1308,6 +1311,7 @@ impl SqliteStore {
         let crate::db::pool::WriterState {
             conn,
             pending_inbound_hops,
+            rx_log_inserts,
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !is_radio_erase_pending_tx(&tx, &radio_id)? {
@@ -1320,6 +1324,7 @@ impl SqliteStore {
         )?;
         tx.commit()?;
         pending_inbound_hops.clear_for_radio(&radio_id);
+        rx_log_inserts.remove(&radio_id);
         Ok(orphaned_session_keys)
     }
 }

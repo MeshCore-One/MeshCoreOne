@@ -792,6 +792,36 @@ struct AppBackupEnvelopeTests {
     #expect(ChannelFloodScopeStorage.Mode.specific.rawValue == "specific")
   }
 
+  @Test
+  func `MessageDTO transportRawValue round-trips 0 1 2 and omits legacy nil key`() throws {
+    let encoder = makeBackupJSONEncoder()
+    let decoder = makeBackupJSONDecoder()
+    let radioID = UUID()
+
+    for expected: MessageTransport in [.text, .channelDataMCOImage, .channelDataMeshSeq] {
+      let dto = MessageDTO.testChannelMessage(radioID: radioID, channelIndex: 0, text: "hi").copy {
+        $0.transportRawValue = expected.rawValue
+      }
+      let roundTripped = try decoder.decode(MessageDTO.self, from: encoder.encode(dto))
+      #expect(roundTripped.transportRawValue == expected.rawValue)
+      #expect(roundTripped.resolvedTransport == expected)
+    }
+
+    let unknown = MessageDTO.testChannelMessage(radioID: radioID, channelIndex: 0, text: "hi").copy {
+      $0.transportRawValue = 99
+    }
+    #expect(unknown.resolvedTransport == .text)
+
+    let withRaw = MessageDTO.testChannelMessage(radioID: radioID, channelIndex: 0, text: "hi").copy {
+      $0.transportRawValue = MessageTransport.text.rawValue
+    }
+    var json = try #require(JSONSerialization.jsonObject(with: encoder.encode(withRaw)) as? [String: Any])
+    #expect(json.removeValue(forKey: "transportRawValue") != nil)
+    let legacy = try decoder.decode(MessageDTO.self, from: JSONSerialization.data(withJSONObject: json))
+    #expect(legacy.transportRawValue == nil)
+    #expect(legacy.resolvedTransport == nil)
+  }
+
   // MARK: - Helpers
 
   private func makeTestEnvelope(radioID: UUID) -> AppBackupEnvelope {

@@ -116,83 +116,20 @@ final class NodeStatusViewModel {
     directPublicKey = publicKey
   }
 
-  // MARK: - Transient Retry Machinery
+  // MARK: - Section Requests
 
-  private static let requestTimeout: Duration = RemoteOperationTimeoutPolicy.binaryMaximum
-
-  private static let transientRetryDelays: [Duration] = [
-    .milliseconds(500),
-    .seconds(1),
-    .seconds(2),
-  ]
-
-  func isTransientError(_ error: Error) -> Bool {
-    let meshError: MeshCoreError
-    switch error {
-    case let remoteError as RemoteNodeError:
-      guard case let .sessionError(inner) = remoteError else { return false }
-      meshError = inner
-    case let binaryError as BinaryProtocolError:
-      guard case let .sessionError(inner) = binaryError else { return false }
-      meshError = inner
-    default:
-      return false
-    }
-    guard case let .deviceError(code) = meshError else { return false }
-    return code == FirmwareDeviceErrorCode.remoteNodeNoResponseYet
-  }
-
-  private func remainingBudget(until deadline: ContinuousClock.Instant) -> Duration? {
-    let remaining = deadline - .now
-    return remaining > .zero ? remaining : nil
-  }
-
-  private func waitForRetry(delay: Duration, until deadline: ContinuousClock.Instant) async throws {
-    guard let remaining = remainingBudget(until: deadline) else {
-      throw RemoteNodeError.timeout
-    }
-    try await Task.sleep(for: min(delay, remaining))
-  }
-
-  func performWithTransientRetries<T>(
-    operationName: String,
-    operation: @escaping @Sendable (Duration) async throws -> T
-  ) async throws -> T {
-    let deadline = ContinuousClock.now.advanced(by: Self.requestTimeout)
-    var delayIterator = Self.transientRetryDelays.makeIterator()
-
-    while true {
-      guard let timeout = remainingBudget(until: deadline) else {
-        logger.warning("\(operationName, privacy: .public) request exhausted its shared timeout budget")
-        throw RemoteNodeError.timeout
-      }
-
-      do {
-        return try await operation(timeout)
-      } catch {
-        guard isTransientError(error), let delay = delayIterator.next() else {
-          throw error
-        }
-        try await waitForRetry(delay: delay, until: deadline)
-      }
-    }
-  }
-
-  /// Runs a section request with the shared transient-retry budget, owning that
-  /// section's loading and error flags. Timeout and other errors set the section
-  /// error immediately; cancellation only clears loading.
   func runRetryingSectionRequest<T>(
     operationName: String,
     setLoading: @escaping @MainActor (Bool) -> Void,
     setError: @escaping @MainActor (String?) -> Void,
     timeoutMessage: String = L10n.RemoteNodes.RemoteNodes.Status.requestTimedOut,
-    operation: @escaping @Sendable (Duration) async throws -> T,
+    operation: @escaping @Sendable () async throws -> T,
     onSuccess: @escaping @MainActor (T) async -> Void
   ) async {
     setLoading(true)
     setError(nil)
     do {
-      let response = try await performWithTransientRetries(operationName: operationName, operation: operation)
+      let response = try await operation()
       await onSuccess(response)
       setLoading(false)
     } catch is CancellationError {

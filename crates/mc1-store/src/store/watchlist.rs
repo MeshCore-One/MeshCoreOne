@@ -5,7 +5,6 @@ use crate::error::StorageError;
 use crate::store::{
     NodeStatusMetrics, WatchlistFailureEntry, WatchlistFailureKind, blob_uuid, check_finite,
     contacts::query_contact_opt,
-    devices::is_radio_erase_pending_tx,
     diagnostics::{
         SNAPSHOT_BY_ID_SQL, SNAPSHOT_LATEST_BATTERY_SQL, SNAPSHOT_LATEST_TELEMETRY_CANDIDATES_SQL,
         SNAPSHOT_MIN_INTERVAL_SECS, SnapshotInsertParams, TELEMETRY_BATTERY_SCAN_LIMIT,
@@ -386,9 +385,6 @@ fn fetch_reconciled_watchlist_failures_conn(
     conn: &Connection,
     radio_id: &UuidBytes,
 ) -> Result<(Vec<WatchlistFailureEntry>, Vec<UuidBytes>), StorageError> {
-    if is_radio_erase_pending_tx(conn, radio_id)? {
-        return Ok((Vec::new(), Vec::new()));
-    }
     let raw = fetch_raw_watchlist_failures_conn(conn, radio_id)?;
     let mut surviving = Vec::with_capacity(raw.len());
     let mut stale = Vec::new();

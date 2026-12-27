@@ -50,16 +50,24 @@
 
     // MARK: - Configuration
 
-    /// Connection timeout duration
     public static let connectionTimeout: Duration = .seconds(10)
-
-    /// Write timeout duration
     public static let writeTimeout: Duration = .seconds(5)
+    static let keepaliveIdleSeconds = 15
+    static let keepaliveIntervalSeconds = 5
+    static let keepaliveProbeCount = 3
+
+    private let configuredConnectionTimeout: Duration
+    private let configuredWriteTimeout: Duration
+
+    var isAwaitingConnectionReady: Bool {
+      connection != nil && isEstablishing && connectContinuation != nil
+    }
 
     // MARK: - MeshTransport Protocol
 
-    public var receivedData: AsyncStream<Data> {
-      dataStream
+    public func receivedData(sessionBinding: SessionTransportBinding?) async -> AsyncStream<Data> {
+      guard sessionBinding?.isActive ?? true else { return AsyncStream { $0.finish() } }
+      return dataStream
     }
 
     public var isConnected: Bool {
@@ -67,7 +75,12 @@
     }
 
     public init() {
-      // Create stream in init so receivedData is valid before connect()
+      self.init(connectionTimeout: Self.connectionTimeout, writeTimeout: Self.writeTimeout)
+    }
+
+    init(connectionTimeout: Duration, writeTimeout: Duration) {
+      configuredConnectionTimeout = connectionTimeout
+      configuredWriteTimeout = writeTimeout
       let (stream, continuation) = AsyncStream<Data>.makeStream()
       dataStream = stream
       dataContinuation = continuation
@@ -95,17 +108,7 @@
       return (host, port)
     }
 
-    /// Establishes a TCP connection to the configured host and port.
-    /// Call `setConnectionInfo(host:port:)` first.
-    public func connect() async throws {
-      try await performConnect(sessionBinding: nil)
-    }
-
-    public func connect(sessionBinding: SessionTransportBinding) async throws {
-      try await performConnect(sessionBinding: sessionBinding)
-    }
-
-    private func performConnect(sessionBinding: SessionTransportBinding?) async throws {
+    public func connect(sessionBinding: SessionTransportBinding?) async throws {
       try sessionBinding?.checkActive()
       // Idempotent: skip if already connected. Without this guard,
       // session.start() orphans the TCP connection the caller already established.
@@ -133,6 +136,10 @@
       // channel. Streamed traffic such as contacts coalesces and hides it; ping-pong reads do not.
       let tcpOptions = NWProtocolTCP.Options()
       tcpOptions.noDelay = true
+      tcpOptions.enableKeepalive = true
+      tcpOptions.keepaliveIdle = Self.keepaliveIdleSeconds
+      tcpOptions.keepaliveInterval = Self.keepaliveIntervalSeconds
+      tcpOptions.keepaliveCount = Self.keepaliveProbeCount
       let parameters = NWParameters(tls: nil, tcp: tcpOptions)
 
       let newConnection = NWConnection(to: endpoint, using: parameters)
@@ -140,14 +147,14 @@
       isEstablishing = true
       pendingConnectFailure = nil
 
-      // Race connection against timeout
+      let connectionTimeout = configuredConnectionTimeout
       try await withThrowingTaskGroup(of: Void.self) { group in
         group.addTask {
           try await self.performConnection(newConnection, sessionBinding: sessionBinding)
         }
 
         group.addTask {
-          try await Task.sleep(for: Self.connectionTimeout)
+          try await Task.sleep(for: connectionTimeout)
           throw WiFiTransportError.connectionTimeout
         }
 
@@ -225,7 +232,7 @@
       }
     }
 
-    public func disconnect() async {
+    public func disconnect(sessionBinding: SessionTransportBinding?) async {
       logger.info("Disconnecting")
       disconnectionHandler = nil // Clear before cancel to prevent a spurious callback
       connection?.stateUpdateHandler = nil
@@ -249,43 +256,7 @@
       var isCancelled = false
     }
 
-    public func send(_ data: Data) async throws {
-      try await performSend(data, sessionBinding: nil, notifyingSubmitted: nil)
-    }
-
-    public func send(_ data: Data, notifyingSubmitted: @escaping @Sendable () -> Void) async throws {
-      try await performSend(data, sessionBinding: nil, notifyingSubmitted: notifyingSubmitted)
-    }
-
-    public func send(_ data: Data, sessionBinding: SessionTransportBinding) async throws {
-      try await performSend(data, sessionBinding: sessionBinding, notifyingSubmitted: nil)
-    }
-
     public func send(
-      _ data: Data,
-      sessionBinding: SessionTransportBinding,
-      notifyingSubmitted: @escaping @Sendable () -> Void
-    ) async throws {
-      try await performSend(data, sessionBinding: sessionBinding, notifyingSubmitted: notifyingSubmitted)
-    }
-
-    public func sendWithoutResponse(_ data: Data, sessionBinding: SessionTransportBinding) async throws {
-      try await performSend(data, sessionBinding: sessionBinding, notifyingSubmitted: nil)
-    }
-
-    public func sendWithoutResponse(_ data: Data, notifyingSubmitted: @escaping @Sendable () -> Void) async throws {
-      try await performSend(data, sessionBinding: nil, notifyingSubmitted: notifyingSubmitted)
-    }
-
-    public func sendWithoutResponse(
-      _ data: Data,
-      sessionBinding: SessionTransportBinding,
-      notifyingSubmitted: @escaping @Sendable () -> Void
-    ) async throws {
-      try await performSend(data, sessionBinding: sessionBinding, notifyingSubmitted: notifyingSubmitted)
-    }
-
-    private func performSend(
       _ data: Data,
       sessionBinding: SessionTransportBinding?,
       notifyingSubmitted: (@Sendable () -> Void)?
@@ -302,6 +273,7 @@
         throw WiFiTransportError.sendFailed(RustErrorBridge.describeError(error))
       }
 
+      let writeTimeout = configuredWriteTimeout
       try await withThrowingTaskGroup(of: Void.self) { group in
         group.addTask {
           // Lock-protected state prevents double-resume and races between
@@ -374,12 +346,20 @@
         }
 
         group.addTask {
-          try await Task.sleep(for: Self.writeTimeout)
+          try await Task.sleep(for: writeTimeout)
           throw WiFiTransportError.sendTimeout
         }
 
-        try await group.next()
-        group.cancelAll()
+        do {
+          try await group.next()
+          group.cancelAll()
+        } catch {
+          group.cancelAll()
+          if case WiFiTransportError.sendTimeout = error {
+            handleReceiveTermination(WiFiTransportError.sendTimeout)
+          }
+          throw error
+        }
       }
     }
 
@@ -417,10 +397,9 @@
 
       case let .waiting(error):
         logger.warning("Connection waiting: \(error.localizedDescription)")
-        handleFailureState(
-          connectError: WiFiTransportError.connectionFailed(error.localizedDescription),
-          terminationError: error
-        )
+        if !isEstablishing {
+          handleReceiveTermination(error)
+        }
 
       default:
         break

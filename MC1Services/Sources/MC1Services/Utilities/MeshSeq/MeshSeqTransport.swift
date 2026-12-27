@@ -1,4 +1,5 @@
 import Foundation
+internal import MC1FFIBindings
 
 public enum MeshSeqTransport: Sendable {
   /// Registered MeshCore channel app data type for MeshSeq.
@@ -25,13 +26,11 @@ public enum MeshSeqTransport: Sendable {
     )
   }
 
-  /// Base91-only group-datagram data field for stored row identity without LZ decoding.
-  /// The name is written as stored so a rebuilt field matches the received packet.
   public static func dataField(text: String, senderName: String, sendTime: UInt32) throws -> Data {
-    try ChannelAppDataEnvelope.encode(
-      appPayload: applicationPayload(body: MeshSeqCodec.rawPayload(fromText: text), sendTime: sendTime),
-      senderName: senderName
-    )
+    guard let field = meshSeqDataField(text: text, senderName: senderName, sendTime: sendTime) else {
+      throw MeshSeqCodecError.damaged
+    }
+    return field
   }
 
   public static func decode(_ datagram: ChannelDatagram) -> (senderName: String, text: String, sendTime: UInt32)? {

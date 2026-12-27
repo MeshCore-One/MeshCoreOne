@@ -29,7 +29,6 @@ public extension ConnectionManager {
     guard desiredRequest?.id == observedRequestID, pairingOperationID == operationID else { return .superseded }
     var handoffRequestID: UUID?
     do {
-      _ = await waitForOtherAppReconnection(deviceID)
       try Task.checkCancellation()
       guard desiredRequest?.id == observedRequestID else { return .superseded }
       let result = try await requestConnection(
@@ -164,49 +163,6 @@ public extension ConnectionManager {
     )
   }
 
-  // MARK: - Other-App Detection
-
-  /// Polls for other-app reconnection after ASK pairing disrupts existing BLE connections.
-  /// ASK pairing severs the other app's BLE link; it auto-reconnects seconds later via
-  /// `CBConnectPeripheralOptionEnableAutoReconnect`. This method gives it time to reappear.
-  /// - Parameter deviceID: The UUID of the newly paired device
-  /// - Returns: `true` if the device was detected as connected to another app
-  internal func waitForOtherAppReconnection(_ deviceID: UUID) async -> Bool {
-    #if DEBUG
-      if let strategy = otherAppWaitStrategyOverride {
-        return await strategy(deviceID)
-      }
-    #endif
-    return await defaultWaitForOtherAppReconnection(deviceID)
-  }
-
-  private func defaultWaitForOtherAppReconnection(_ deviceID: UUID) async -> Bool {
-    let maxChecks = 6
-    let interval: Duration = .milliseconds(400)
-
-    for check in 1...maxChecks {
-      // Short-circuit on cancellation so the caller's `connect(to:)` checkpoint
-      // surfaces the CancellationError without grinding through every iteration.
-      if Task.isCancelled {
-        logger.info("[OtherAppCheck] Cancelled at check \(check)/\(maxChecks)")
-        return false
-      }
-
-      let connected = await stateMachine.isDeviceConnectedToSystem(deviceID)
-      if connected {
-        logger.info("[OtherAppCheck] Detected other-app connection on check \(check)/\(maxChecks)")
-        return true
-      }
-
-      if check < maxChecks {
-        try? await reconnectionClock.sleep(for: interval)
-      }
-    }
-
-    logger.info("[OtherAppCheck] No other-app connection detected after \(maxChecks) checks")
-    return false
-  }
-
   // MARK: - Forget Device
 
   @discardableResult
@@ -232,144 +188,44 @@ public extension ConnectionManager {
 
   // MARK: - Node Management
 
-  /// Returns the number of non-favorite contacts for the current device.
   func unfavoritedNodeCount() async throws -> Int {
-    guard let radioID = connectedDevice?.radioID else {
-      throw ConnectionError.notConnected
-    }
-
-    let dataStore = persistenceStore
-    let allContacts = try await dataStore.fetchContacts(radioID: radioID)
-    return allContacts.count(where: { !$0.isFavorite })
-  }
-
-  /// Removes all non-favorite contacts from the device and app, along with their messages.
-  /// - Returns: Count of removed vs total non-favorite contacts
-  /// - Throws: `ConnectionError.notConnected` if no device is connected
-  func removeUnfavoritedNodes() async throws -> RemoveUnfavoritedResult {
-    try await removeContacts(
-      matching: { !$0.isFavorite },
-      sortOldestFirst: false,
-      maxBatchSize: nil,
-      shouldContinue: { true }
-    )
-  }
-
-  /// Removes non-favorite contacts whose recency timestamp is older than the given threshold.
-  /// - Parameters:
-  ///   - days: Number of days. Contacts not heard from in this many days are removed.
-  ///   - shouldContinue: Checked before starting each contact removal so background entry can pause cleanly.
-  /// - Returns: Count of removed, attempted total, and deferred contacts remaining after batch/pause limits.
-  /// - Throws: `ConnectionError.notConnected` if no device is connected
-  func removeStaleNodes(
-    olderThanDays days: Int,
-    shouldContinue: @MainActor () -> Bool = { true }
-  ) async throws -> RemoveUnfavoritedResult {
-    let cutoff = UInt32(Date().addingTimeInterval(-Double(days) * 86400).timeIntervalSince1970)
-    return try await removeContacts(
-      matching: { $0.matchesStaleNodePrune(cutoff: cutoff) },
-      sortOldestFirst: true,
-      maxBatchSize: detectedPlatform.staleCleanupBatchLimit,
-      shouldContinue: shouldContinue
-    ) { contact in
-      let ageDays = (Int(Date().timeIntervalSince1970) - Int(contact.recencyTimestamp)) / 86400
-      let keyPrefix = contact.publicKeyHex.prefix(8)
-      self.logger.info("Auto-removed stale node '\(contact.name)' [\(keyPrefix)] (last heard \(ageDays)d ago)")
-    }
-  }
-
-  /// Shared implementation for removing contacts matching a predicate.
-  private func removeContacts(
-    matching predicate: (ContactDTO) -> Bool,
-    sortOldestFirst: Bool,
-    maxBatchSize: Int?,
-    shouldContinue: @MainActor () -> Bool,
-    onRemove: ((_ contact: ContactDTO) -> Void)? = nil
-  ) async throws -> RemoveUnfavoritedResult {
     guard let radioID = connectedDevice?.radioID, let services else {
       throw ConnectionError.notConnected
     }
+    return try await services.contactService.unfavoritedNodeCount(radioID: radioID)
+  }
 
-    let selfPublicKey = connectedDevice?.publicKey
-    let dataStore = persistenceStore
-    let allContacts = try await dataStore.fetchContacts(radioID: radioID)
-    try Task.checkCancellation()
-    guard self.services === services, connectedDevice?.radioID == radioID else {
+  func removeUnfavoritedNodes() async throws -> RemoveUnfavoritedResult {
+    guard let device = connectedDevice, let services else {
       throw ConnectionError.notConnected
     }
-    // Never bulk-remove the ZephCore V-contact: CMD_REMOVE turns firmware v.contact off.
-    var targets = allContacts.filter { contact in
-      guard predicate(contact) else { return false }
-      if let selfPublicKey,
-         VContactIdentity.isVContact(publicKey: contact.publicKey, selfPublicKey: selfPublicKey) {
-        return false
+    let radioID = device.radioID
+    return try await services.contactService.removeUnfavoritedNodes(
+      radioID: radioID,
+      selfPublicKey: device.publicKey,
+      isStillConnected: { [weak self, weak services] in
+        self?.services === services && self?.connectedDevice?.radioID == radioID
       }
-      return true
+    )
+  }
+
+  func removeStaleNodes(
+    olderThanDays days: Int,
+    shouldContinue: @escaping @MainActor @Sendable () -> Bool = { true }
+  ) async throws -> RemoveUnfavoritedResult {
+    guard let device = connectedDevice, let services else {
+      throw ConnectionError.notConnected
     }
-
-    if sortOldestFirst {
-      targets.sort { ($0.recencyTimestamp, $0.id.uuidString) < ($1.recencyTimestamp, $1.id.uuidString) }
-    }
-
-    let batchTargets = maxBatchSize.map { Array(targets.prefix($0)) } ?? targets
-    var deferredCount = targets.count - batchTargets.count
-
-    if batchTargets.isEmpty {
-      return RemoveUnfavoritedResult(removed: 0, total: 0, deferredCount: deferredCount)
-    }
-
-    var removedCount = 0
-    var totalCount = batchTargets.count
-
-    for (index, target) in batchTargets.enumerated() {
-      if !shouldContinue() {
-        let remaining = batchTargets.count - index
-        totalCount -= remaining
-        deferredCount += remaining
-        break
+    let radioID = device.radioID
+    return try await services.contactService.removeStaleNodes(
+      radioID: radioID,
+      selfPublicKey: device.publicKey,
+      olderThanDays: days,
+      shouldContinue: shouldContinue,
+      isStillConnected: { [weak self, weak services] in
+        self?.services === services && self?.connectedDevice?.radioID == radioID
       }
-      try Task.checkCancellation()
-      guard self.services === services, connectedDevice?.radioID == radioID else {
-        break
-      }
-      guard let contact = try await dataStore.fetchContact(id: target.id), predicate(contact) else {
-        totalCount -= 1
-        continue
-      }
-      try Task.checkCancellation()
-      guard self.services === services, connectedDevice?.radioID == radioID else {
-        break
-      }
-
-      do {
-        try await services.contactService.removeContact(
-          radioID: radioID, publicKey: contact.publicKey
-        )
-        removedCount += 1
-        onRemove?(contact)
-      } catch ContactServiceError.contactNotFound {
-        do {
-          try await services.contactService.removeLocalContact(
-            contactID: contact.id, publicKey: contact.publicKey
-          )
-          removedCount += 1
-          logger.info("Contact not found on device, cleaned up locally: \(contact.name)")
-        } catch is CancellationError {
-          try Task.checkCancellation()
-          break
-        } catch {
-          logger.warning("Failed to clean up local data for \(contact.name): \(RustErrorBridge.describeError(error))")
-        }
-      } catch is CancellationError {
-        try Task.checkCancellation()
-        break
-      } catch {
-        logger.warning("Failed to remove contact \(contact.name): \(RustErrorBridge.describeError(error))")
-        break
-      }
-    }
-    try Task.checkCancellation()
-    return RemoveUnfavoritedResult(removed: removedCount, total: totalCount, deferredCount: deferredCount)
+    )
   }
 
   // MARK: - Stale Pairings

@@ -16,12 +16,12 @@ struct CLIResponseTests {
   }
 
   @Test
-  func `ZephCore adaptive power annotation reads the max ceiling`() {
-    #expect(CLIResponse.parse("> 22dBm (apc=off)", forQuery: "get tx") == .txPower(22))
+  func `Obsolete ZephCore apc annotations remain raw`() {
+    #expect(CLIResponse.parse("> 22dBm (apc=off)", forQuery: "get tx") == .raw("22dBm (apc=off)"))
     #expect(CLIResponse.parse(
       "> 16dBm (apc=on max=22 reduction=6 margin=18.5 target=16)",
       forQuery: "get tx"
-    ) == .txPower(22))
+    ) == .raw("16dBm (apc=on max=22 reduction=6 margin=18.5 target=16)"))
   }
 
   @Test
@@ -95,12 +95,20 @@ struct CLIResponseTests {
   }
 
   @Test
+  func `Echoed wire prefix accepts lowercase hex and empty body like Rust`() {
+    let lower = CLIResponse.splitEchoedPrefix("3a|lowercase")
+    #expect(lower?.prefix == "3a|")
+    #expect(lower?.body == "lowercase")
+
+    let emptyBody = CLIResponse.splitEchoedPrefix("FF|")
+    #expect(emptyBody?.prefix == "FF|")
+    #expect(emptyBody?.body == "")
+  }
+
+  @Test
   func `Ordinary reply text is not mistaken for a wire prefix`() {
-    // Only two uppercase hex digits plus the separator qualify.
     #expect(CLIResponse.splitEchoedPrefix("> 22dBm (apc=off)") == nil)
-    #expect(CLIResponse.splitEchoedPrefix("3a|lowercase") == nil)
     #expect(CLIResponse.splitEchoedPrefix("no|t hex") == nil)
-    #expect(CLIResponse.splitEchoedPrefix("FF|") == nil)
     #expect(CLIResponse.splitEchoedPrefix("") == nil)
   }
 
@@ -129,17 +137,17 @@ struct CLIResponseTests {
 
   // MARK: - RemoteCLINoReplyCommand
 
-  @Test(arguments: ["reboot", "reboot now", "Reboot", "clkreboot"])
+  @Test(arguments: ["reboot", "reboot now", "rebooted", "clkreboot"])
   func `reboot verbs match`(command: String) {
     #expect(RemoteCLINoReplyCommand(command) == .reboot)
   }
 
-  @Test(arguments: ["poweroff", "shutdown", " SHUTDOWN "])
+  @Test(arguments: ["poweroff", "poweroffx", "shutdown"])
   func `power off verbs match`(command: String) {
     #expect(RemoteCLINoReplyCommand(command) == .powerOff)
   }
 
-  @Test(arguments: ["rebooted", "poweroffx", "get reboot", ""])
+  @Test(arguments: ["Reboot", " SHUTDOWN ", "get reboot", ""])
   func `other text does not match`(command: String) {
     #expect(RemoteCLINoReplyCommand(command) == nil)
   }

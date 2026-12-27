@@ -8,17 +8,13 @@ mod mig;
 use flate2::read::DeflateDecoder;
 use mc1_store::backup::dto::{NeighborSnapshotEntryDto, TelemetrySnapshotEntryDto};
 use mc1_store::backup::export::{ExportMetadata, export_backup};
-use mc1_store::db::{
-    MIGRATION_COPY_DIR_PREFIX, ROLLBACK_ARCHIVE_PREFIX, SqliteStore, StoragePaths,
-};
+use mc1_store::db::{SqliteStore, StoragePaths};
 use mc1_store::error::StorageError;
 use mc1_store::migration::{
     ContactAvatarMigrationRow, LocalMigrationWriter, STORE_META_MIGRATION_FINGERPRINT_KEY,
-    SWIFT_DISTANT_PAST_MAX_EPOCH_SECS, read_migration_fingerprint,
-    read_migration_fingerprint_at_path,
+    SWIFT_DISTANT_PAST_MAX_EPOCH_SECS,
 };
-use mc1_store::store::messages::{LegacyMessagePreviewBlobs, unpack_ack_codes};
-use mc1_store::store::{TextRuleHighlight, TextRuleLookIn, TextRuleMatchKind};
+use mc1_store::store::messages::unpack_ack_codes;
 use meshcore::encode_hex_upper;
 use mig::*;
 use serde_json::Value;
@@ -126,15 +122,19 @@ fn lock_stale_wal_non_finite_rejections_and_cancel_cleanup() {
     w2.finalize("v2-migrated", &cancel_off).unwrap();
     assert!(!paths.wal_path().exists() && !paths.shm_path().exists());
     let store = SqliteStore::open(paths).unwrap();
-    assert_eq!(
-        read_migration_fingerprint(&store).unwrap().as_deref(),
-        Some("v2-migrated")
-    );
     store
         .with_read(|conn| {
             assert_eq!(
                 conn.query_row::<String, _, _>("PRAGMA integrity_check;", [], |r| r.get(0))?,
                 "ok"
+            );
+            assert_eq!(
+                conn.query_row::<String, _, _>(
+                    "SELECT value FROM store_meta WHERE key = ?1;",
+                    [STORE_META_MIGRATION_FINGERPRINT_KEY],
+                    |r| r.get(0)
+                )?,
+                "v2-migrated"
             );
             assert_eq!(
                 conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM store_meta;", [], |r| r.get(0))?,
@@ -146,19 +146,10 @@ fn lock_stale_wal_non_finite_rejections_and_cancel_cleanup() {
 }
 
 #[test]
-fn deferred_normalizations_and_prior_db_archive_atomicity() {
+fn deferred_normalizations_on_one_way_migration() {
     let dir = TempDir::new().unwrap();
     let paths = StoragePaths::new(dir.path().join("db"), dir.path().join("staging"));
-    let (cancel_off, cancel_on) = (AtomicBool::new(false), AtomicBool::new(true));
-    let archive_names = || -> Vec<String> {
-        let mut names: Vec<_> = fs::read_dir(paths.staging_dir())
-            .unwrap()
-            .filter_map(|e| e.ok()?.file_name().to_str().map(str::to_owned))
-            .filter(|n| n.starts_with(ROLLBACK_ARCHIVE_PREFIX))
-            .collect();
-        names.sort();
-        names
-    };
+    let cancel_off = AtomicBool::new(false);
 
     let (dev_a, rid_a, dev_b, rid_b) = (uid(1, 10), uid(1, 11), uid(1, 12), uid(1, 13));
     let mut w1 = LocalMigrationWriter::create(&paths, 1_700_000_000.0).unwrap();
@@ -190,14 +181,9 @@ fn deferred_normalizations_and_prior_db_archive_atomicity() {
     w1.ingest_channels_batch(&[ch], &cancel_off).unwrap();
     w1.ingest_messages_batch(&[m_out, m_a], &cancel_off)
         .unwrap();
-    assert_eq!(
-        w1.finalize_with_archive("fp-v1", Some(1_700_000_000), &cancel_off)
-            .unwrap(),
-        None
-    );
-    assert!(archive_names().is_empty());
+    w1.finalize("fp-v1", &cancel_off).unwrap();
 
-    let s1 = SqliteStore::open(paths.clone()).unwrap();
+    let s1 = SqliteStore::open(paths).unwrap();
     s1.with_read(|conn| {
         assert_eq!(
             conn.query_row::<i64, _, _>(
@@ -237,64 +223,6 @@ fn deferred_normalizations_and_prior_db_archive_atomicity() {
         Ok(())
     })
     .unwrap();
-    drop(s1);
-
-    let w_abort = LocalMigrationWriter::create(&paths, 1_700_000_100.0).unwrap();
-    assert!(matches!(
-        w_abort.finalize_with_archive("fp-abort", Some(1_700_000_100), &cancel_on),
-        Err(StorageError::Cancelled)
-    ));
-    assert_eq!(
-        read_migration_fingerprint_at_path(&paths)
-            .unwrap()
-            .as_deref(),
-        Some("fp-v1")
-    );
-    assert!(archive_names().is_empty());
-
-    let leaked_create = paths
-        .staging_dir()
-        .join(format!("{MIGRATION_COPY_DIR_PREFIX}leaked-create"));
-    fs::create_dir_all(&leaked_create).unwrap();
-    fs::write(leaked_create.join("mc1.sqlite"), b"stale").unwrap();
-    let mut w2 = LocalMigrationWriter::create(&paths, 1_700_000_500.0).unwrap();
-    assert!(!leaked_create.exists());
-    let leaked_archive = paths
-        .staging_dir()
-        .join(format!("{MIGRATION_COPY_DIR_PREFIX}leaked-archive"));
-    fs::create_dir_all(&leaked_archive).unwrap();
-    fs::write(leaked_archive.join("mc1.sqlite"), b"stale2").unwrap();
-    w2.ingest_devices_batch(
-        &[
-            device_row(dev_a, rid_a, vec![0xA1; 32]),
-            device_row(dev_b, rid_b, vec![0xB1; 32]),
-        ],
-        &cancel_off,
-    )
-    .unwrap();
-    assert_eq!(
-        w2.finalize_with_archive("fp-v2", Some(1_700_000_500), &cancel_off)
-            .unwrap()
-            .as_deref(),
-        Some("mc1-rollback-archive-1700000500")
-    );
-    assert!(!leaked_archive.exists());
-    assert_eq!(archive_names(), vec!["mc1-rollback-archive-1700000500"]);
-
-    let archive_db = paths
-        .staging_dir()
-        .join("mc1-rollback-archive-1700000500")
-        .join("mc1.sqlite");
-    let conn = rusqlite::Connection::open(&archive_db).unwrap();
-    assert_eq!(
-        conn.query_row::<i64, _, _>(
-            "SELECT COUNT(*) FROM messages WHERE radio_id = ?1 AND text = 'OnlyInV1';",
-            [&rid_b[..]],
-            |r| r.get(0)
-        )
-        .unwrap(),
-        1
-    );
 }
 
 #[test]
@@ -388,22 +316,7 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
         1
     );
     assert_eq!(
-        w.ingest_rx_log_entries_batch(&[rx_log_row(uid(11, 1), rid)], &cancel)
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        w.ingest_debug_log_entries_batch(&[debug_log_row(uid(12, 1))], &cancel)
-            .unwrap(),
-        1
-    );
-    assert_eq!(
         w.ingest_link_preview_data_batch(&[link_preview_row("https://example.com")], &cancel)
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        w.ingest_pending_radio_erases_batch(&[pending_erase_row(rid, uid(1, 10))], &cancel)
             .unwrap(),
         1
     );
@@ -412,18 +325,9 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
             .unwrap(),
         1
     );
-    assert_eq!(
-        w.ingest_recently_blocked_messages_batch(&[recently_blocked_row(uid(15, 1), rid)], &cancel)
-            .unwrap(),
-        1
-    );
     w.finalize("swiftdata-v13-abc", &cancel).unwrap();
 
     let store = SqliteStore::open(paths).unwrap();
-    assert_eq!(
-        read_migration_fingerprint(&store).unwrap().as_deref(),
-        Some("swiftdata-v13-abc")
-    );
     store
         .with_read(|conn| {
             assert_eq!(
@@ -448,12 +352,8 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
                 "blocked_channel_senders",
                 "node_status_snapshots",
                 "discovered_nodes",
-                "rx_log_entries",
-                "debug_log_entries",
                 "link_preview_data",
-                "pending_radio_erases",
                 "pending_sends",
-                "recently_blocked_messages",
             ] {
                 assert_eq!(
                     conn.query_row::<i64, _, _>(
@@ -475,12 +375,12 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
                 vec![vec![1, 2, 3, 4], vec![5, 6, 7, 8]]
             );
             let (img, ico): (Option<Vec<u8>>, Option<Vec<u8>>) = conn.query_row(
-                "SELECT image_data, icon_data FROM legacy_message_preview_blobs WHERE message_id = ?1;",
-                [&uid(3, 1)[..]],
+                "SELECT image_data, icon_data FROM link_preview_data WHERE url = 'https://example.com';",
+                [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            assert_eq!(img.as_deref(), Some(&b"IMG"[..]));
-            assert_eq!(ico.as_deref(), Some(&b"ICO"[..]));
+            assert_eq!(img.as_deref(), Some(&b"HERO"[..]));
+            assert_eq!(ico.as_deref(), Some(&b"FAV"[..]));
             let flags: i64 = conn.query_row(
                 "SELECT flags FROM contacts WHERE id = ?1;",
                 [&uid(2, 1)[..]],
@@ -510,12 +410,6 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
         app_build: "1".into(),
         user_defaults: None,
     };
-    let mut erasing_out = Vec::new();
-    let erasing_exp = export_backup(&store, &mut erasing_out, &meta, &cancel).unwrap();
-    assert_eq!(erasing_exp.version, 1);
-    assert_eq!(erasing_exp.manifest.device_count, 0);
-
-    store.cancel_radio_erase(rid).unwrap();
     let (mut out, mut raw) = (Vec::new(), Vec::new());
     export_backup(&store, &mut out, &meta, &cancel).unwrap();
     DeflateDecoder::new(out.as_slice())
@@ -640,10 +534,6 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
             assert_eq!(lp_title.as_deref(), Some("Ex"));
             assert_eq!(route_type, Some(1));
             assert_eq!(sender_name.as_deref(), Some("Alice"));
-            assert_eq!(
-                conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM legacy_message_preview_blobs;", [], |r| r.get(0))?,
-                0
-            );
 
             let (rx_emoji, rx_sender, rx_hash, rx_raw): (String, String, String, String) = conn.query_row(
                 "SELECT emoji, sender_name, message_hash, raw_text FROM reactions WHERE id = ?1;",
@@ -831,7 +721,8 @@ fn finalize_enforces_foreign_keys_regardless_of_batch_order() {
     let mut dm_valid = message_row(valid_mid, rid, Some(cid));
     dm_valid.channel_index = None;
     dm_valid.text = "Migrated DM beacon".into();
-    let orphan_radio_msg = message_row(uid(3, 98), orphan_rid, None);
+    let mut orphan_radio_msg = message_row(uid(3, 98), orphan_rid, None);
+    orphan_radio_msg.link_preview_url = Some("   ".to_owned());
     w_orphans
         .ingest_messages_batch(&[dm_valid, orphan_radio_msg], &cancel)
         .unwrap();
@@ -896,21 +787,14 @@ fn finalize_enforces_foreign_keys_regardless_of_batch_order() {
     assert_eq!(store.fetch_message_repeats(missing_mid).unwrap().len(), 0);
     assert_eq!(store.fetch_reactions(valid_mid, 10).unwrap().len(), 1);
     assert_eq!(store.fetch_reactions(missing_mid, 10).unwrap().len(), 0);
-    assert_eq!(
-        store
-            .fetch_legacy_message_preview_blobs(rid, valid_mid)
-            .unwrap(),
-        Some(LegacyMessagePreviewBlobs {
-            image_data: Some(b"IMG".to_vec()),
-            icon_data: Some(b"ICO".to_vec()),
-        })
-    );
-    assert!(
-        store
-            .fetch_legacy_message_preview_blobs(orphan_rid, uid(3, 98))
-            .unwrap()
-            .is_none()
-    );
+    let lp = store
+        .fetch_link_preview("https://example.com")
+        .unwrap()
+        .expect("migrated inline preview persisted in link_preview_data");
+    assert_eq!(lp.title.as_deref(), Some("Ex"));
+    assert_eq!(lp.image_data.as_deref(), Some(&b"IMG"[..]));
+    assert_eq!(lp.icon_data.as_deref(), Some(&b"ICO"[..]));
+    assert!(store.fetch_link_preview("   ").unwrap().is_none());
     assert_eq!(
         store
             .fetch_room_messages(valid_sid, None, None)
@@ -947,7 +831,7 @@ fn finalize_enforces_foreign_keys_regardless_of_batch_order() {
             assert_eq!(fk.query_map([], |_| Ok(()))?.count(), 0);
             for (tbl, exp) in [
                 ("message_repeats", 1i64),
-                ("legacy_message_preview_blobs", 1),
+                ("link_preview_data", 1),
                 ("reactions", 1),
                 ("room_messages", 1),
                 ("trace_path_runs", 1),
@@ -1014,68 +898,6 @@ fn finalize_prunes_dangling_pending_sends_missing_either_parent() {
             Ok(())
         })
         .unwrap();
-}
-
-#[test]
-fn archive_prior_db_captures_uncheckpointed_wal_rows_via_vacuum_into() {
-    let dir = TempDir::new().unwrap();
-    let paths = StoragePaths::new(dir.path().join("db"), dir.path().join("staging"));
-    let cancel = AtomicBool::new(false);
-    let (dev_id, rid) = (uid(90, 1), uid(90, 2));
-
-    let mut w1 = LocalMigrationWriter::create(&paths, 1_700_000_000.0).unwrap();
-    w1.ingest_devices_batch(&[device_row(dev_id, rid, vec![0x91; 32])], &cancel)
-        .unwrap();
-    w1.finalize("fp-wal-v1", &cancel).unwrap();
-
-    {
-        let conn = rusqlite::Connection::open(paths.db_path()).unwrap();
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;")
-            .unwrap();
-        conn.execute(
-            "INSERT INTO store_meta (key, value) VALUES ('wal_only_marker', 'present-in-wal');",
-            [],
-        )
-        .unwrap();
-        let wal_bytes = fs::metadata(paths.wal_path()).unwrap().len();
-        assert!(
-            wal_bytes > 0,
-            "positive witness: WAL must hold uncheckpointed frames"
-        );
-    }
-
-    let mut w2 = LocalMigrationWriter::create(&paths, 1_700_000_500.0).unwrap();
-    w2.ingest_devices_batch(&[device_row(dev_id, rid, vec![0x91; 32])], &cancel)
-        .unwrap();
-    let archive_name = w2
-        .finalize_with_archive("fp-wal-v2", Some(1_700_000_500), &cancel)
-        .unwrap()
-        .expect("archive created");
-
-    let archive_dir = paths.staging_dir().join(&archive_name);
-    assert!(archive_dir.join("mc1.sqlite").exists());
-    assert!(
-        !archive_dir.join("mc1.sqlite-wal").exists(),
-        "VACUUM INTO archive must be a single self-contained file without sidecar WAL"
-    );
-
-    let archived = rusqlite::Connection::open(archive_dir.join("mc1.sqlite")).unwrap();
-    assert_eq!(
-        archived
-            .query_row::<String, _, _>("PRAGMA integrity_check;", [], |r| r.get(0))
-            .unwrap(),
-        "ok"
-    );
-    assert_eq!(
-        archived
-            .query_row::<String, _, _>(
-                "SELECT value FROM store_meta WHERE key = 'wal_only_marker';",
-                [],
-                |r| r.get(0)
-            )
-            .unwrap(),
-        "present-in-wal"
-    );
 }
 
 #[test]
@@ -1156,90 +978,26 @@ fn local_migration_field_level_readbacks_and_sentinels() {
     dn.out_path_length = -1;
     w.ingest_discovered_nodes_batch(&[dn], &cancel).unwrap();
 
-    let mut blocked = recently_blocked_row(uid(15, 1), rid);
-    blocked.body = "🚀alert🔥".to_owned();
-    blocked.sender = Some("😀👋alert".to_owned());
-    blocked.match_data = serde_json::to_vec(&serde_json::json!({
-        "rule": {
-            "id": "00000000-0000-0000-0000-000000000099",
-            "phrase": "alert",
-            "lookIn": "messageOrSender",
-            "match": "contains"
-        },
-        "bodyHighlights": [{ "location": 2, "length": 5 }],
-        "senderHighlights": [{ "location": 4, "length": 5 }]
-    }))
-    .unwrap();
-    w.ingest_recently_blocked_messages_batch(&[blocked], &cancel)
-        .unwrap();
-
     w.finalize("fp-sentinels", &cancel).unwrap();
 
     let store = SqliteStore::open(paths).unwrap();
-    let blocked_rows = store.recently_blocked_messages().unwrap();
-    assert_eq!(blocked_rows.len(), 1);
-    let rb = &blocked_rows[0];
-    let rm = rb.rule_match.as_ref().expect("RuleMatch decoded");
-    assert_eq!(rm.rule.phrase, "alert");
-    assert_eq!(rm.rule.look_in, TextRuleLookIn::MessageOrSender);
-    assert_eq!(rm.rule.match_kind, TextRuleMatchKind::Contains);
-    assert_eq!(
-        rm.body_highlights,
-        vec![TextRuleHighlight {
-            location: 4,
-            length: 5
-        }]
-    );
-    assert_eq!(
-        rm.sender_highlights,
-        vec![TextRuleHighlight {
-            location: 8,
-            length: 5
-        }]
-    );
-    let bh = rm.body_highlights[0];
-    assert_eq!(
-        &rb.body[bh.location as usize..(bh.location + bh.length) as usize],
-        "alert"
-    );
-    let sh = rm.sender_highlights[0];
-    assert_eq!(
-        &rb.sender.as_deref().unwrap()[sh.location as usize..(sh.location + sh.length) as usize],
-        "alert"
-    );
-
     let msg_with_blobs = store
         .fetch_message_summary_by_id(uid(3, 1))
         .unwrap()
         .unwrap();
-    assert!(msg_with_blobs.has_legacy_preview_blobs);
-    assert_eq!(
-        store
-            .fetch_legacy_message_preview_blobs(rid, uid(3, 1))
-            .unwrap(),
-        Some(LegacyMessagePreviewBlobs {
-            image_data: Some(b"HERO_IMG".to_vec()),
-            icon_data: Some(b"FAV_ICO".to_vec()),
-        })
-    );
-    assert_eq!(
-        store
-            .fetch_legacy_message_preview_blobs(uid(99, 99), uid(3, 1))
-            .unwrap(),
-        None
-    );
+    assert!(!msg_with_blobs.has_legacy_preview_blobs);
+    let migrated_lp = store
+        .fetch_link_preview("https://example.com")
+        .unwrap()
+        .expect("migrated inline preview in link_preview_data");
+    assert_eq!(migrated_lp.image_data.as_deref(), Some(&b"HERO_IMG"[..]));
+    assert_eq!(migrated_lp.icon_data.as_deref(), Some(&b"FAV_ICO"[..]));
 
     let msg_without_blobs = store
         .fetch_message_summary_by_id(uid(3, 2))
         .unwrap()
         .unwrap();
     assert!(!msg_without_blobs.has_legacy_preview_blobs);
-    assert_eq!(
-        store
-            .fetch_legacy_message_preview_blobs(rid, uid(3, 2))
-            .unwrap(),
-        None
-    );
     store
         .with_read(|conn| {
             for (idx, expected) in [None, Some(0i64), Some(1), Some(2), Some(3), None]
@@ -1529,26 +1287,10 @@ fn duplicate_device_key_and_orphan_radio_children_finalize_without_fk_violation(
         &cancel,
     )
     .unwrap();
-    w.ingest_rx_log_entries_batch(
-        &[
-            rx_log_row(uid(89, 5), rid_new),
-            rx_log_row(uid(89, 6), rid_orphan),
-        ],
-        &cancel,
-    )
-    .unwrap();
     w.ingest_pending_sends_batch(
         &[
             pending_send_row(uid(89, 7), rid_new, m_valid),
             pending_send_row(uid(89, 8), rid_old, m_old),
-        ],
-        &cancel,
-    )
-    .unwrap();
-    w.ingest_recently_blocked_messages_batch(
-        &[
-            recently_blocked_row(uid(89, 9), rid_new),
-            recently_blocked_row(uid(89, 10), rid_orphan),
         ],
         &cancel,
     )
@@ -1587,7 +1329,7 @@ fn duplicate_device_key_and_orphan_radio_children_finalize_without_fk_violation(
                 ("contacts", 1),
                 ("channels", 1),
                 ("messages", 1),
-                ("legacy_message_preview_blobs", 1),
+                ("link_preview_data", 1),
                 ("message_repeats", 1),
                 ("reactions", 1),
                 ("remote_node_sessions", 1),
@@ -1596,9 +1338,7 @@ fn duplicate_device_key_and_orphan_radio_children_finalize_without_fk_violation(
                 ("trace_path_runs", 1),
                 ("blocked_channel_senders", 1),
                 ("discovered_nodes", 1),
-                ("rx_log_entries", 1),
                 ("pending_sends", 1),
-                ("recently_blocked_messages", 1),
                 ("node_status_snapshots", 2),
             ] {
                 let cnt: i64 =
@@ -1682,104 +1422,16 @@ fn ingest_pending_sends_skips_missing_attempt_count_and_colliding_device_cascade
 }
 
 #[test]
-fn wal_flush_busy_preserves_live_wal_and_crash_fingerprint_recovers_without_shm() {
-    let dir = TempDir::new().unwrap();
-    let paths = StoragePaths::new(dir.path().join("db"), dir.path().join("staging"));
-    let cancel = AtomicBool::new(false);
-
-    assert_eq!(read_migration_fingerprint_at_path(&paths).unwrap(), None);
-    assert!(!paths.db_path().exists());
-
-    let mut w1 = LocalMigrationWriter::create(&paths, 1_700_000_000.0).unwrap();
-    w1.ingest_devices_batch(
-        &[device_row(uid(95, 1), uid(95, 2), vec![0x95; 32])],
-        &cancel,
-    )
-    .unwrap();
-    w1.finalize("fp-initial", &cancel).unwrap();
-
-    let pre_wal_db = fs::read(paths.db_path()).unwrap();
-    let crashed_wal = {
-        let conn = rusqlite::Connection::open(paths.db_path()).unwrap();
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;")
-            .unwrap();
-        conn.execute(
-            "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?1, 'fp-crash-no-shm');",
-            [STORE_META_MIGRATION_FINGERPRINT_KEY],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO store_meta (key, value) VALUES ('live_wal_only', 'must_not_lose');",
-            [],
-        )
-        .unwrap();
-        fs::read(paths.wal_path()).unwrap()
-    };
-    fs::write(paths.db_path(), &pre_wal_db).unwrap();
-    fs::write(paths.wal_path(), &crashed_wal).unwrap();
-    let _ = fs::remove_file(paths.shm_path());
-    assert!(!crashed_wal.is_empty() && !paths.shm_path().exists());
-    assert!(
-        !pre_wal_db
-            .windows(b"fp-crash-no-shm".len())
-            .any(|w| w == b"fp-crash-no-shm")
-    );
-    assert!(
-        !pre_wal_db
-            .windows(b"must_not_lose".len())
-            .any(|w| w == b"must_not_lose")
-    );
-
-    assert_eq!(
-        read_migration_fingerprint_at_path(&paths)
-            .unwrap()
-            .as_deref(),
-        Some("fp-crash-no-shm")
-    );
-
-    fs::write(paths.db_path(), &pre_wal_db).unwrap();
-    fs::write(paths.wal_path(), &crashed_wal).unwrap();
-    let _ = fs::remove_file(paths.shm_path());
-    let blocker = rusqlite::Connection::open(paths.db_path()).unwrap();
-    blocker.execute_batch("BEGIN IMMEDIATE;").unwrap();
-
-    let mut w_busy = LocalMigrationWriter::create(&paths, 1_700_000_200.0).unwrap();
-    w_busy
-        .ingest_devices_batch(
-            &[device_row(uid(95, 1), uid(95, 2), vec![0x95; 32])],
-            &cancel,
-        )
-        .unwrap();
-    assert!(w_busy.finalize("fp-blocked", &cancel).is_err());
-    assert!(
-        paths.wal_path().exists() && fs::metadata(paths.wal_path()).unwrap().len() > 0,
-        "failed pre-rename flush must never unlink live WAL"
-    );
-    drop(blocker);
-
-    let check = rusqlite::Connection::open(paths.db_path()).unwrap();
-    let survived: String = check
-        .query_row(
-            "SELECT value FROM store_meta WHERE key = 'live_wal_only';",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(survived, "must_not_lose");
-}
-
-#[test]
 fn swift_json_base64_uuid_strings_omitted_optionals_and_legacy_byte_arrays_roundtrip() {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD as B64;
     use mc1_store::migration::{
         BlockedChannelSenderMigrationRow, ChannelMigrationRow, ContactAvatarMigrationRow,
-        ContactMigrationRow, DebugLogEntryMigrationRow, DeviceMigrationRow,
-        DiscoveredNodeMigrationRow, LinkPreviewDataMigrationRow, MessageMigrationRow,
-        MessageRepeatMigrationRow, NodeStatusSnapshotMigrationRow, PendingRadioEraseMigrationRow,
-        PendingSendMigrationRow, ReactionMigrationRow, RecentlyBlockedMessageMigrationRow,
-        RemoteNodeSessionMigrationRow, RoomMessageMigrationRow, RxLogEntryMigrationRow,
-        SavedTracePathMigrationRow, TracePathRunMigrationRow,
+        ContactMigrationRow, DeviceMigrationRow, DiscoveredNodeMigrationRow,
+        LinkPreviewDataMigrationRow, MessageMigrationRow, MessageRepeatMigrationRow,
+        NodeStatusSnapshotMigrationRow, PendingSendMigrationRow, ReactionMigrationRow,
+        RemoteNodeSessionMigrationRow, RoomMessageMigrationRow, SavedTracePathMigrationRow,
+        TracePathRunMigrationRow,
     };
 
     fn roundtrip_omitting<T: serde::Serialize + serde::de::DeserializeOwned>(
@@ -1883,22 +1535,12 @@ fn swift_json_base64_uuid_strings_omitted_optionals_and_legacy_byte_arrays_round
         &[],
         |_| {},
     );
-    let rxlog: RxLogEntryMigrationRow = roundtrip_omitting(
-        &rx_log_row(uid(14, 1), rid),
-        &["transport_code", "datagram_data"],
-        |_| {},
-    );
-    assert_eq!(rxlog.transport_code, None);
-    let dbg: DebugLogEntryMigrationRow =
-        roundtrip_omitting(&debug_log_row(uid(15, 1)), &[], |_| {});
     let lp: LinkPreviewDataMigrationRow = roundtrip_omitting(
         &link_preview_row("https://meshcore.one"),
         &["icon_data"],
         |_| {},
     );
     assert_eq!(lp.icon_data, None);
-    let erase: PendingRadioEraseMigrationRow =
-        roundtrip_omitting(&pending_erase_row(uid(99, 1), uid(99, 2)), &[], |_| {});
     let ps_none: PendingSendMigrationRow = roundtrip_omitting(
         &pending_send_row(uid(16, 2), rid, mid),
         &["contact_id", "ack_codes"],
@@ -1912,15 +1554,6 @@ fn swift_json_base64_uuid_strings_omitted_optionals_and_legacy_byte_arrays_round
                 serde_json::json!([B64.encode([1, 2, 3, 4]), [5, 6, 7, 8]]),
             );
         });
-    let rb: RecentlyBlockedMessageMigrationRow = roundtrip_omitting(
-        &recently_blocked_row(uid(17, 1), rid),
-        &["conversation_id", "sender_prefix", "contact_id"],
-        |_| {},
-    );
-    assert_eq!(
-        (rb.conversation_id, rb.sender_prefix.as_deref()),
-        (None, None)
-    );
 
     let tmp = TempDir::new().unwrap();
     let paths = StoragePaths::with_single_dir(tmp.path());
@@ -1943,14 +1576,8 @@ fn swift_json_base64_uuid_strings_omitted_optionals_and_legacy_byte_arrays_round
     w.ingest_node_status_snapshots_batch(&[snap], &cancel)
         .unwrap();
     w.ingest_discovered_nodes_batch(&[disc], &cancel).unwrap();
-    w.ingest_rx_log_entries_batch(&[rxlog], &cancel).unwrap();
-    w.ingest_debug_log_entries_batch(&[dbg], &cancel).unwrap();
     w.ingest_link_preview_data_batch(&[lp], &cancel).unwrap();
-    w.ingest_pending_radio_erases_batch(&[erase], &cancel)
-        .unwrap();
     w.ingest_pending_sends_batch(&[ps], &cancel).unwrap();
-    w.ingest_recently_blocked_messages_batch(&[rb], &cancel)
-        .unwrap();
     w.finalize("fp-swift-wire", &cancel).unwrap();
 
     let store = SqliteStore::open(paths).unwrap();
@@ -1961,13 +1588,12 @@ fn swift_json_base64_uuid_strings_omitted_optionals_and_legacy_byte_arrays_round
     );
     let got_msg = store.fetch_message(mid).unwrap().unwrap();
     assert!(got_msg.deduplication_key.is_some());
-    assert_eq!(
-        store.fetch_legacy_message_preview_blobs(rid, mid).unwrap(),
-        Some(LegacyMessagePreviewBlobs {
-            image_data: Some(b"PREVIEW_IMG".to_vec()),
-            icon_data: None,
-        })
-    );
+    let migrated_lp = store
+        .fetch_link_preview("https://example.com")
+        .unwrap()
+        .expect("inline message preview migrated into link_preview_data");
+    assert_eq!(migrated_lp.image_data.as_deref(), Some(&b"PREVIEW_IMG"[..]));
+    assert_eq!(migrated_lp.icon_data, None);
     assert_eq!(
         store.fetch_pending_sends(rid).unwrap()[0].ack_codes,
         Some(vec![vec![1, 2, 3, 4], vec![5, 6, 7, 8]])
@@ -2050,151 +1676,4 @@ fn migration_clears_stale_favorite_flag_and_filters_malformed_pending_send_ack_c
     assert_eq!(sends[0].ack_codes, Some(vec![vec![0xAA, 0xBB, 0xCC, 0xDD]]));
     assert_eq!(sends[1].id, ps_all_bad_id);
     assert_eq!(sends[1].ack_codes, None);
-}
-
-#[cfg(unix)]
-#[test]
-fn permission_fault_cleans_up_staging_preserves_prior_db_and_recovers_on_retry() {
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
-
-    let is_root = std::process::Command::new("id")
-        .arg("-u")
-        .output()
-        .ok()
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .is_some_and(|uid| uid.trim() == "0");
-    if is_root {
-        return;
-    }
-
-    struct ModeRestoreGuard {
-        path: PathBuf,
-        restore_mode: u32,
-    }
-
-    impl ModeRestoreGuard {
-        fn set_readonly(path: &std::path::Path) -> Self {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o555)).unwrap();
-            Self {
-                path: path.to_path_buf(),
-                restore_mode: 0o755,
-            }
-        }
-    }
-
-    impl Drop for ModeRestoreGuard {
-        fn drop(&mut self) {
-            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.restore_mode));
-        }
-    }
-
-    let dir = TempDir::new().unwrap();
-    let paths = StoragePaths::new(dir.path().join("db"), dir.path().join("staging"));
-    let cancel = AtomicBool::new(false);
-    let (dev_id, rid) = (uid(1, 70), uid(1, 71));
-    let (prior_msg_id, retry_msg_id) = (uid(3, 70), uid(3, 71));
-
-    let mut prior_msg = message_row(prior_msg_id, rid, None);
-    prior_msg.text = "prior-db-sentinel".to_owned();
-
-    let mut seed = LocalMigrationWriter::create(&paths, 1_700_000_000.0).unwrap();
-    seed.ingest_devices_batch(&[device_row(dev_id, rid, vec![0x71; 32])], &cancel)
-        .unwrap();
-    seed.ingest_messages_batch(&[prior_msg], &cancel).unwrap();
-    seed.finalize("fp-prior-intact", &cancel).unwrap();
-
-    let assert_no_staging_leaks = || {
-        for dir_path in [paths.db_dir(), paths.staging_dir()] {
-            let leaked: Vec<String> = fs::read_dir(dir_path)
-                .unwrap()
-                .filter_map(|e| e.ok()?.file_name().to_str().map(str::to_owned))
-                .filter(|name| name.starts_with("mc1.sqlite.staging"))
-                .collect();
-            assert!(
-                leaked.is_empty(),
-                "leaked staging files in {}: {leaked:?}",
-                dir_path.display()
-            );
-        }
-    };
-
-    {
-        let _db_guard = ModeRestoreGuard::set_readonly(paths.db_dir());
-        assert!(
-            LocalMigrationWriter::create(&paths, 1_700_000_100.0).is_err(),
-            "read-only db_dir must fail writer creation"
-        );
-        assert_no_staging_leaks();
-    }
-    assert_eq!(
-        read_migration_fingerprint_at_path(&paths)
-            .unwrap()
-            .as_deref(),
-        Some("fp-prior-intact")
-    );
-
-    let mut retry_msg = message_row(retry_msg_id, rid, None);
-    retry_msg.text = "post-retry-message".to_owned();
-
-    {
-        let mut w = LocalMigrationWriter::create(&paths, 1_700_000_200.0).unwrap();
-        assert!(paths.local_migration_staging_path().exists());
-        w.ingest_devices_batch(&[device_row(dev_id, rid, vec![0x71; 32])], &cancel)
-            .unwrap();
-        w.ingest_messages_batch(&[retry_msg.clone()], &cancel)
-            .unwrap();
-
-        let _staging_guard = ModeRestoreGuard::set_readonly(paths.staging_dir());
-        assert!(
-            w.finalize_with_archive("fp-staging-fault", Some(1_700_000_200), &cancel)
-                .is_err(),
-            "read-only staging_dir must fail finalize_with_archive"
-        );
-    }
-    assert_no_staging_leaks();
-    assert_eq!(
-        read_migration_fingerprint_at_path(&paths)
-            .unwrap()
-            .as_deref(),
-        Some("fp-prior-intact")
-    );
-    {
-        let prior_store = SqliteStore::open(paths.clone()).unwrap();
-        assert_eq!(
-            prior_store
-                .fetch_message(prior_msg_id)
-                .unwrap()
-                .map(|m| m.text),
-            Some("prior-db-sentinel".to_owned())
-        );
-        assert!(prior_store.fetch_message(retry_msg_id).unwrap().is_none());
-    }
-
-    let mut retry = LocalMigrationWriter::create(&paths, 1_700_000_300.0).unwrap();
-    retry
-        .ingest_devices_batch(&[device_row(dev_id, rid, vec![0x71; 32])], &cancel)
-        .unwrap();
-    retry.ingest_messages_batch(&[retry_msg], &cancel).unwrap();
-    assert_eq!(
-        retry
-            .finalize_with_archive("fp-recovered", Some(1_700_000_300), &cancel)
-            .unwrap()
-            .as_deref(),
-        Some("mc1-rollback-archive-1700000300")
-    );
-    assert_no_staging_leaks();
-
-    let recovered = SqliteStore::open(paths).unwrap();
-    assert_eq!(
-        read_migration_fingerprint(&recovered).unwrap().as_deref(),
-        Some("fp-recovered")
-    );
-    assert_eq!(
-        recovered
-            .fetch_message(retry_msg_id)
-            .unwrap()
-            .map(|m| m.text),
-        Some("post-retry-message".to_owned())
-    );
 }

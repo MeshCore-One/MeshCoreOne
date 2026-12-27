@@ -300,7 +300,7 @@ fn status_frame(prefix: [u8; 6], body: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn reboot_completes_on_write_and_raw_cli_skips_prefix() {
+fn reboot_completes_on_write_and_run_cli_routes_prefix_and_poweroff() {
     let mut h = TestHarness::new();
     let _ = h.enqueue(1, Command::Reboot, None);
     let _ = h.ack_sent();
@@ -308,17 +308,31 @@ fn reboot_completes_on_write_and_raw_cli_skips_prefix() {
     h.advance(RADIO_ERASE_REBOOT_GRACE_MS);
     assert_eq!(h.take_finished(), vec![(1, Ok(CommandOutput::Unit))]);
 
-    let (_, eff) = h
-        .link
-        .enqueue_raw_cli(2, "ver", MonotonicMillis(h.now_ms))
-        .unwrap();
-    h.record(eff);
-    assert_eq!(h.take_sent()[0].1, b"\x42ver");
-    h.deliver([&[ResponseCode::CliReply.as_byte()][..], b"v1.5"].concat());
+    let _ = h.enqueue(
+        2,
+        Command::RunCli {
+            command: meshcore::Secret::new("ver".into()),
+        },
+        None,
+    );
+    assert_eq!(h.take_sent()[0].1, b"\x4200|ver");
+    h.deliver([&[ResponseCode::CliReply.as_byte()][..], b"00|v1.5"].concat());
     assert_eq!(
         h.take_finished(),
         vec![(2, Ok(CommandOutput::CliReply("v1.5".into())))]
     );
+
+    let _ = h.enqueue(
+        3,
+        Command::RunCli {
+            command: meshcore::Secret::new("poweroff".into()),
+        },
+        None,
+    );
+    assert_eq!(h.ack_sent(), b"\x42poweroff");
+    assert!(h.take_finished().is_empty());
+    h.advance(RADIO_ERASE_REBOOT_GRACE_MS);
+    assert_eq!(h.take_finished(), vec![(3, Ok(CommandOutput::Unit))]);
 }
 
 #[test]
@@ -780,11 +794,13 @@ fn contacts_full_sync_marks_incomplete_after_mid_stream_parse_error() {
 #[test]
 fn raw_cli_preserves_prefix_over_4_bytes_and_ignores_stray_replies() {
     let mut h = TestHarness::new();
-    let (_, eff) = h
-        .link
-        .enqueue_raw_cli(1, "0A|ver", MonotonicMillis(h.now_ms))
-        .unwrap();
-    h.record(eff);
+    let _ = h.enqueue(
+        1,
+        Command::RunCli {
+            command: meshcore::Secret::new("0A|ver".into()),
+        },
+        None,
+    );
     assert_eq!(h.take_sent()[0].1, b"\x420A|ver");
     h.deliver([&[ResponseCode::CliReply.as_byte()][..], b"0B|wrong"].concat());
     assert!(h.take_finished().is_empty());
@@ -1043,10 +1059,6 @@ fn route_repair_rollback_on_timeout_cancel_and_ephemeral_flood_override() {
     h.advance(15_000);
 
     assert!(h.take_finished().is_empty());
-    assert!(
-        h.link
-            .has_active_failed_repair(pk, MonotonicMillis(h.now_ms))
-    );
     let rollback = h.ack_sent();
     assert_eq!(
         (rollback[0], rollback[35], &rollback[36..38]),
@@ -1065,7 +1077,7 @@ fn route_repair_rollback_on_timeout_cancel_and_ephemeral_flood_override() {
         MeshRequestPriority::Interactive,
         None,
         RouteRepairPolicy::FloodOverride {
-            require_direct: false,
+            require_direct: true,
         },
     );
     let _ = h.ack_sent();

@@ -89,53 +89,6 @@ struct ChatViewModelReloadSerializationTests {
     )
   }
 
-  // MARK: - Serialization
-
-  /// reload #1 suspends in the interleave hook; reload #2 commits first with one
-  /// fewer conversation; reload #1 resumes and must hit `isCancelled`, not commit.
-  @Test func `stale reload does not commit`() async throws {
-    let radioID = UUID()
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let store = PersistenceStore(modelContainer: container)
-
-    var contacts: [ContactDTO] = []
-    for index in 0..<12 {
-      let contact = makeContact(radioID: radioID, name: "C\(index)")
-      contacts.append(contact)
-      try await store.saveContact(contact)
-    }
-    let last = contacts[11]
-
-    let viewModel = ChatViewModel()
-    viewModel.configureForTesting(dependencies: .testDefaults(
-      dataStore: { store },
-      currentRadioID: { radioID }
-    ))
-
-    let arrived = AsyncGate()
-    let gate = AsyncGate()
-    viewModel.reloadInterleaveHook = {
-      await arrived.open() // signal reload #1 reached the hook
-      await gate.wait() // then suspend until the test opens the gate
-    }
-
-    let task1 = viewModel.requestConversationReload()
-    await arrived.wait() // reload #1 is now parked at the gate
-
-    // Reconfigure for reload #2: clear the hook, drop C11, fire the fresher reload
-    // (which cancels task1's token).
-    viewModel.reloadInterleaveHook = nil
-    try await store.deleteContact(id: last.id)
-    let task2 = viewModel.requestConversationReload()
-    await task2?.value // reload #2 commits the 11-row snapshot
-
-    await gate.open() // resume reload #1 → must early-return on isCancelled
-    await task1?.value
-
-    #expect(viewModel.conversationSnapshot.others.count == 11)
-    #expect(viewModel.allConversations.allSatisfy { $0.id != last.id })
-  }
-
   // MARK: - Optimistic delete
 
   @Test func `deleted row does not reappear on stale reload`() {
@@ -188,23 +141,5 @@ struct ChatViewModelReloadSerializationTests {
 
     #expect(viewModel.pinnedConversations.map(\.displayName) == ["PinNewer", "PinOlder"])
     #expect(viewModel.unpinnedConversations.map(\.displayName) == ["Plain"])
-  }
-}
-
-/// Minimal continuation-backed gate. Used both as the reload-arrival signal and as
-/// the suspend point that holds reload #1 until the fresher reload has committed.
-private actor AsyncGate {
-  private var waiter: CheckedContinuation<Void, Never>?
-  private var opened = false
-
-  func wait() async {
-    if opened { return }
-    await withCheckedContinuation { waiter = $0 }
-  }
-
-  func open() {
-    opened = true
-    waiter?.resume()
-    waiter = nil
   }
 }

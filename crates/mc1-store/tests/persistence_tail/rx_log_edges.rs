@@ -245,7 +245,10 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
             ))
             .unwrap();
     }
-    assert_eq!(store.count_rx_log_entries(r2).unwrap(), RX_LOG_KEEP_COUNT);
+    assert_eq!(
+        store.count_rx_log_entries(r2).unwrap(),
+        RX_LOG_KEEP_COUNT + 1
+    );
 
     store
         .save_rx_log_entry(make_rx(

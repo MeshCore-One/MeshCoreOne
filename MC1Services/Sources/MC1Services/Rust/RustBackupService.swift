@@ -102,13 +102,8 @@ public final class RustStagedBackup: Sendable {
 }
 
 public final class RustBackupService: Sendable {
-  private static let ioChunkSize = 64 * 1024
   private let host: RustRuntimeHost
   private let logger = PersistentLogger(subsystem: "com.mc1", category: "RustBackupService")
-  private let coordinationQueue = DispatchQueue(
-    label: "com.mc1.rust.backup.coordinator",
-    qos: .userInitiated
-  )
 
   public init(host: RustRuntimeHost) {
     self.host = host
@@ -134,20 +129,15 @@ public final class RustBackupService: Sendable {
   }
 
   public func stageImport(from url: URL) async throws -> RustStagedBackup {
-    let stagingCopyURL = host.paths.stagingDirectory
-      .appendingPathComponent("import-\(UUID().uuidString).mc1backup")
-    defer { try? FileManager.default.removeItem(at: stagingCopyURL) }
-
     do {
-      try await host.withBackgroundCancelToken { [self] token in
-        try await copySecurityScopedFileToStaging(
-          from: url,
-          to: stagingCopyURL,
-          cancelToken: token
-        )
+      let ffiStaged = try await host.runCancellableBackup { runtime, cancel in
+        try Self.stageCoordinatedBorrowedFd(from: url, runtime: runtime, cancel: cancel)
       }
-      return try await stageFromLocalStagingPath(stagingCopyURL.path)
+      let preview = RustBackupPreview(ffi: ffiStaged.manifest())
+      return RustStagedBackup(staged: ffiStaged, preview: preview)
     } catch is CancellationError {
+      throw CancellationError()
+    } catch FfiError.Cancelled {
       throw CancellationError()
     } catch {
       throw Self.mapImportError(error)
@@ -260,157 +250,55 @@ public final class RustBackupService: Sendable {
     }
   }
 
-  private func copySecurityScopedFileToStaging(
+  private static func stageCoordinatedBorrowedFd(
     from sourceURL: URL,
-    to stagingURL: URL,
-    cancelToken: FfiCancelToken
-  ) async throws {
-    try await runOnCoordinationQueue {
-      if cancelToken.isCancelled() {
-        throw CancellationError()
-      }
-
-      let accessed = sourceURL.startAccessingSecurityScopedResource()
-      defer {
-        if accessed {
-          sourceURL.stopAccessingSecurityScopedResource()
-        }
-      }
-
-      let coordinator = NSFileCoordinator(filePresenter: nil)
-      var coordinatorError: NSError?
-      var copyError: (any Error)?
-
-      coordinator.coordinate(
-        readingItemAt: sourceURL,
-        options: [],
-        error: &coordinatorError
-      ) { coordinatedURL in
-        do {
-          try Self.streamCopyImportToStaging(
-            fromPath: coordinatedURL.path,
-            toPath: stagingURL.path,
-            cancelToken: cancelToken
-          )
-        } catch {
-          copyError = error
-        }
-      }
-
-      if let copyError {
-        throw copyError
-      }
-      if let coordinatorError {
-        throw coordinatorError
-      }
-    }
-  }
-
-  private func runOnCoordinationQueue<T: Sendable>(
-    _ work: @escaping @Sendable () throws -> T
-  ) async throws -> T {
-    try await withCheckedThrowingContinuation { continuation in
-      coordinationQueue.async {
-        do {
-          try continuation.resume(returning: work())
-        } catch {
-          continuation.resume(throwing: error)
-        }
-      }
-    }
-  }
-
-  private static func streamCopyImportToStaging(
-    fromPath: String,
-    toPath: String,
-    cancelToken: FfiCancelToken
-  ) throws {
-    let readFD = Darwin.open(fromPath, O_RDONLY | O_CLOEXEC)
-    guard readFD >= 0 else {
-      let code = errno
-      if code == ENOENT || code == EISDIR {
-        throw AppBackupError.invalidFile
-      }
-      throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-    }
-    defer { _ = Darwin.close(readFD) }
-
-    var statInfo = Darwin.stat()
-    guard Darwin.fstat(readFD, &statInfo) == 0 else {
-      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-    }
-    if (statInfo.st_mode & S_IFMT) == S_IFDIR {
-      throw AppBackupError.invalidFile
-    }
-    if (statInfo.st_mode & S_IFMT) == S_IFREG, statInfo.st_size > Int64(maxBackupCompressedBytes) {
-      throw AppBackupError.fileTooLarge(
-        actualBytes: Int(clamping: statInfo.st_size),
-        maxBytes: maxBackupCompressedBytes
-      )
+    runtime: Mc1Runtime,
+    cancel: FfiCancelToken
+  ) throws -> FfiStagedBackup {
+    if cancel.isCancelled() {
+      throw CancellationError()
     }
 
-    let writeFD = Darwin.open(toPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
-    guard writeFD >= 0 else {
-      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    let accessed = sourceURL.startAccessingSecurityScopedResource()
+    defer {
+      if accessed {
+        sourceURL.stopAccessingSecurityScopedResource()
+      }
     }
-    defer { _ = Darwin.close(writeFD) }
 
-    try pumpBytes(
-      fromFD: readFD,
-      toFD: writeFD,
-      maxBytes: maxBackupCompressedBytes,
-      cancelToken: cancelToken
-    )
-  }
+    let coordinator = NSFileCoordinator(filePresenter: nil)
+    var coordinatorError: NSError?
+    var stageResult: Result<FfiStagedBackup, any Error>?
 
-  private static func pumpBytes(
-    fromFD: Int32,
-    toFD: Int32,
-    maxBytes: Int?,
-    cancelToken: FfiCancelToken
-  ) throws {
-    var buffer = [UInt8](repeating: 0, count: ioChunkSize)
-    var totalBytes = 0
-
-    while true {
-      if cancelToken.isCancelled() {
-        throw CancellationError()
-      }
-      let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
-        guard let base = rawBuffer.baseAddress else { return 0 }
-        return Darwin.read(fromFD, base, rawBuffer.count)
-      }
-      if bytesRead == 0 {
-        break
-      }
-      if bytesRead < 0 {
-        let code = errno
-        if code == EINTR { continue }
-        throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-      }
-
-      totalBytes += bytesRead
-      if let maxBytes, totalBytes > maxBytes {
-        throw AppBackupError.fileTooLarge(actualBytes: totalBytes, maxBytes: maxBytes)
-      }
-
-      var writtenOffset = 0
-      while writtenOffset < bytesRead {
-        if cancelToken.isCancelled() {
+    coordinator.coordinate(
+      readingItemAt: sourceURL,
+      options: [],
+      error: &coordinatorError
+    ) { coordinatedURL in
+      stageResult = Result {
+        if cancel.isCancelled() {
           throw CancellationError()
         }
-        let written = buffer.withUnsafeBytes { rawBuffer -> Int in
-          guard let base = rawBuffer.baseAddress else { return -1 }
-          return Darwin.write(toFD, base.advanced(by: writtenOffset), bytesRead - writtenOffset)
-        }
-        if written < 0 {
+        let readFD = Darwin.open(coordinatedURL.path, O_RDONLY | O_CLOEXEC)
+        guard readFD >= 0 else {
           let code = errno
-          if code == EINTR { continue }
+          if code == ENOENT || code == EISDIR {
+            throw AppBackupError.invalidFile
+          }
           throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
-        writtenOffset += written
+        defer { _ = Darwin.close(readFD) }
+        return try runtime.stageBackupFromBorrowedFd(rawFd: readFD, cancel: cancel)
       }
     }
+
+    if let stageResult {
+      return try stageResult.get()
+    }
+    if let coordinatorError {
+      throw coordinatorError
+    }
+    throw AppBackupError.invalidFile
   }
 
   static func mapExportError(_ error: any Error) -> AppBackupError {

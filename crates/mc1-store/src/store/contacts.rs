@@ -5,7 +5,6 @@ use crate::error::StorageError;
 use crate::store::{
     BlockTransition, CHUNK_BIND_LIMIT, ContactNicknameUpdate, ContactPreferenceCommit,
     TextRulesOverride, blob_uuid, check_finite, check_opt_finite,
-    devices::is_radio_erase_pending_tx,
     discovered_nodes::{enforce_discovered_node_cap_tx, insert_discovered_node_tx},
     text_rules::{bind_recently_blocked_contacts_tx, parse_opt_override},
 };
@@ -241,11 +240,7 @@ impl SqliteStore {
         &self,
         id: UuidBytes,
     ) -> Result<Option<ContactWithAvatarMeta>, StorageError> {
-        query_contact_meta_opt(
-            self,
-            "c.id = ?1 AND NOT EXISTS (SELECT 1 FROM pending_radio_erases p WHERE p.radio_id = c.radio_id)",
-            [&id[..]],
-        )
+        query_contact_meta_opt(self, "c.id = ?1", [&id[..]])
     }
 
     pub fn fetch_contact_with_avatar_meta_by_public_key(
@@ -327,9 +322,6 @@ impl SqliteStore {
         frame: &MeshContact,
     ) -> Result<(UuidBytes, bool), StorageError> {
         self.with_write_tx(|tx| {
-            if is_radio_erase_pending_tx(tx, &radio_id)? {
-                return Err(StorageError::RadioErasePending);
-            }
             let result = upsert_contact_from_frame_tx(tx, &radio_id, frame, 0)?;
             bind_recently_blocked_contacts_tx(tx, &HashSet::from([radio_id]))?;
             Ok(result)
@@ -346,9 +338,6 @@ impl SqliteStore {
             return Ok(0);
         }
         self.with_write_tx(|tx| {
-            if is_radio_erase_pending_tx(tx, &radio_id)? {
-                return Ok(0);
-            }
             let upper = reference_unix_secs + ADVERT_FUTURE_TOLERANCE_SECS;
             for frame in frames {
                 let adv = frame.last_advertisement_secs;
@@ -618,6 +607,7 @@ impl SqliteStore {
         let crate::db::pool::WriterState {
             conn,
             pending_inbound_hops,
+            ..
         } = &mut *writer;
         let mut drained_pk = None;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

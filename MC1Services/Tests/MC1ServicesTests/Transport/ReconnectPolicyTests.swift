@@ -203,11 +203,10 @@ struct ReconnectPolicyDiscoveryStallTests {
 // MARK: - Connect-failure episodes
 
 /// `didFailToConnect` in one auto-reconnect episode: retry below budget,
-/// tear down on a definitive bond error, continue after budget when recently
-/// verified or inactive, else escalate.
+/// tear down immediately on a definitive bond error, hold after budget when
+/// inactive, else escalate.
 @Suite("ReconnectPolicy connect failures")
 struct ReconnectPolicyConnectFailureTests {
-  private let deviceID = UUID()
   private var encryptionTimedOut: NSError {
     NSError(domain: CBErrorDomain, code: CBError.encryptionTimedOut.rawValue)
   }
@@ -216,47 +215,23 @@ struct ReconnectPolicyConnectFailureTests {
     NSError(domain: CBErrorDomain, code: CBError.connectionTimeout.rawValue)
   }
 
-  private func makePolicy(bondVerified: Date?) -> ReconnectPolicy {
-    var policy = ReconnectPolicy()
-    if let bondVerified {
-      policy.recordBondVerification(deviceID: deviceID, at: bondVerified)
-    }
-    return policy
-  }
-
   private func exhaustBudget(
     _ policy: inout ReconnectPolicy,
     error: NSError,
-    now: Date = Date(),
     appActive: Bool = true
   ) -> ReconnectPolicy.ConnectFailureDecision {
-    var last = policy.resolveConnectFailure(
-      deviceID: deviceID,
-      error: error,
-      now: now,
-      appActive: appActive
-    )
+    var last = policy.resolveConnectFailure(error: error, appActive: appActive)
     for _ in 1..<ReconnectPolicy.maxAutoReconnectConnectFailures {
-      last = policy.resolveConnectFailure(
-        deviceID: deviceID,
-        error: error,
-        now: now,
-        appActive: appActive
-      )
+      last = policy.resolveConnectFailure(error: error, appActive: appActive)
     }
     return last
   }
 
   @Test
   func `failures below the budget retry the pending connect`() {
-    var policy = makePolicy(bondVerified: nil)
+    var policy = ReconnectPolicy()
     for expected in 1..<ReconnectPolicy.maxAutoReconnectConnectFailures {
-      let decision = policy.resolveConnectFailure(
-        deviceID: deviceID,
-        error: encryptionTimedOut,
-        now: Date(),
-        appActive: true
-      )
+      let decision = policy.resolveConnectFailure(error: encryptionTimedOut, appActive: true)
       guard case let .retryPendingConnect(count, _) = decision else {
         Issue.record("Expected .retryPendingConnect at failure \(expected), got \(decision)")
         return
@@ -266,16 +241,11 @@ struct ReconnectPolicyConnectFailureTests {
   }
 
   @Test
-  func `a definitive bond error escalates immediately even with a recent verification`() {
-    var policy = makePolicy(bondVerified: Date())
+  func `a definitive bond error escalates immediately`() {
+    var policy = ReconnectPolicy()
     let definitive = NSError(domain: CBErrorDomain, code: CBError.peerRemovedPairingInformation.rawValue)
 
-    let decision = policy.resolveConnectFailure(
-      deviceID: deviceID,
-      error: definitive,
-      now: Date(),
-      appActive: true
-    )
+    let decision = policy.resolveConnectFailure(error: definitive, appActive: true)
 
     guard case let .tearDown(error, .definitiveBondFailure) = decision else {
       Issue.record("Expected definitive-bond teardown, got \(decision)")
@@ -286,93 +256,27 @@ struct ReconnectPolicyConnectFailureTests {
   }
 
   @Test
-  func `exhausted encryption-timeout budget with a recently verified bond keeps the pending connect`() {
-    let now = Date()
-    var policy = makePolicy(bondVerified: now.addingTimeInterval(-60))
+  func `a mixed majority of encryption timeouts while active escalates to bond-suspect`() {
+    var policy = ReconnectPolicy()
 
-    let last = exhaustBudget(&policy, error: encryptionTimedOut, now: now)
+    var last: ReconnectPolicy.ConnectFailureDecision?
+    for error in [encryptionTimedOut, genericTimeout, encryptionTimedOut, genericTimeout, encryptionTimedOut] {
+      last = policy.resolveConnectFailure(error: error, appActive: true)
+    }
 
-    guard case let .continueEpisodeAfterBudget(reason) = last,
-          case let .fringeEncryptionGraced(verifiedAge) = reason else {
-      Issue.record("Expected fringe-graced continue, got \(last)")
+    guard case let .tearDown(error, .bondSuspect) = last else {
+      Issue.record("Expected bond-suspect teardown, got \(String(describing: last))")
       return
     }
-    #expect(verifiedAge == 60)
+    #expect(isAuthenticationFailed(error))
     #expect(policy.autoReconnectConnectFailures == 0)
   }
 
-  /// Live-bond fringe grace takes precedence over the inactive hold, so a
-  /// suspended app still keeps the pending connect after budget exhaust.
   @Test
-  func `out-of-range encryption timeouts with a live bond keep retrying the pending connect`() {
-    let now = Date()
-    var policy = makePolicy(bondVerified: now.addingTimeInterval(-60))
-
-    let last = exhaustBudget(&policy, error: encryptionTimedOut, now: now, appActive: false)
-
-    guard case .continueEpisodeAfterBudget(.fringeEncryptionGraced) = last else {
-      Issue.record("Expected fringe-graced continue so a suspended app keeps the OS pending connect, got \(last)")
-      return
-    }
-  }
-
-  @Test
-  func `a mixed majority of encryption timeouts with a recent bond keeps the pending connect`() {
-    var policy = makePolicy(bondVerified: Date().addingTimeInterval(-60))
-
-    // 3 of 5 encryption timeouts is a strict majority.
-    var last: ReconnectPolicy.ConnectFailureDecision?
-    for error in [encryptionTimedOut, genericTimeout, encryptionTimedOut, genericTimeout, encryptionTimedOut] {
-      last = policy.resolveConnectFailure(
-        deviceID: deviceID,
-        error: error,
-        now: Date(),
-        appActive: true
-      )
-    }
-
-    guard case .continueEpisodeAfterBudget(.fringeEncryptionGraced) = last else {
-      Issue.record("Expected fringe-graced continue, got \(String(describing: last))")
-      return
-    }
-  }
-
-  @Test
-  func `exhausted budget with a stale bond verification escalates to bond-suspect`() {
-    let now = Date()
-    let staleAge = ReconnectPolicy.bondVerificationGraceInterval + 60
-    var policy = makePolicy(bondVerified: now.addingTimeInterval(-staleAge))
-
-    let last = exhaustBudget(&policy, error: encryptionTimedOut, now: now)
-
-    guard case let .tearDown(error, .bondSuspect(verifiedAge)) = last else {
-      Issue.record("Expected bond-suspect teardown, got \(last)")
-      return
-    }
-    #expect(isAuthenticationFailed(error))
-    #expect(verifiedAge == staleAge)
-  }
-
-  @Test
-  func `exhausted budget with no bond verification record escalates to bond-suspect`() {
-    var policy = makePolicy(bondVerified: nil)
-
-    let last = exhaustBudget(&policy, error: encryptionTimedOut)
-
-    guard case let .tearDown(error, .bondSuspect(verifiedAge)) = last else {
-      Issue.record("Expected bond-suspect teardown, got \(last)")
-      return
-    }
-    #expect(isAuthenticationFailed(error))
-    #expect(verifiedAge == nil)
-  }
-
-  @Test
-  func `a verification for a different radio gives no shield`() {
+  func `exhausted encryption-timeout budget while active escalates to bond-suspect`() {
     var policy = ReconnectPolicy()
-    policy.recordBondVerification(deviceID: UUID(), at: Date())
 
-    let last = exhaustBudget(&policy, error: encryptionTimedOut)
+    let last = exhaustBudget(&policy, error: encryptionTimedOut, appActive: true)
 
     guard case let .tearDown(error, .bondSuspect) = last else {
       Issue.record("Expected bond-suspect teardown, got \(last)")
@@ -382,60 +286,8 @@ struct ReconnectPolicyConnectFailureTests {
   }
 
   @Test
-  func `a cleared verification stops shielding`() {
-    var policy = makePolicy(bondVerified: Date().addingTimeInterval(-60))
-    policy.clearBondVerification(deviceID: deviceID)
-
-    let last = exhaustBudget(&policy, error: encryptionTimedOut)
-
-    guard case .tearDown(_, .bondSuspect(verifiedAge: nil)) = last else {
-      Issue.record("Expected unshielded bond-suspect teardown, got \(last)")
-      return
-    }
-  }
-
-  @Test
-  func `refreshBondVerification updates an existing stamp and never creates`() {
-    var policy = ReconnectPolicy()
-    let deviceID = UUID()
-    let other = UUID()
-
-    #expect(policy.refreshBondVerification(deviceID: deviceID, at: Date()) == .noExistingVerification)
-    #expect(policy.bondVerificationDate(for: deviceID) == nil)
-
-    let original = Date().addingTimeInterval(-3600)
-    policy.recordBondVerification(deviceID: deviceID, at: original)
-    let refreshed = Date()
-    #expect(policy.refreshBondVerification(deviceID: deviceID, at: refreshed) == .refreshedAndPersistDue)
-    #expect(policy.bondVerificationDate(for: deviceID) == refreshed)
-
-    #expect(policy.refreshBondVerification(deviceID: other, at: Date()) == .noExistingVerification)
-    #expect(policy.bondVerificationDate(for: other) == nil)
-
-    policy.clearBondVerification(deviceID: deviceID)
-    #expect(policy.refreshBondVerification(deviceID: deviceID, at: Date()) == .noExistingVerification)
-    #expect(policy.bondVerificationDate(for: deviceID) == nil)
-  }
-
-  @Test
-  func `refreshBondVerification throttles persistence within persistInterval and resets on backward clock jump`() {
-    var policy = ReconnectPolicy()
-    let deviceID = UUID()
-    let t0 = Date(timeIntervalSinceReferenceDate: 100_000)
-
-    policy.recordBondVerification(deviceID: deviceID, at: t0)
-    #expect(policy.refreshBondVerification(deviceID: deviceID, at: t0.addingTimeInterval(60), persistInterval: 900) == .refreshedInMemory)
-    #expect(policy.bondVerificationDate(for: deviceID) == t0.addingTimeInterval(60))
-
-    #expect(policy.refreshBondVerification(deviceID: deviceID, at: t0.addingTimeInterval(900), persistInterval: 900) == .refreshedAndPersistDue)
-    #expect(policy.refreshBondVerification(deviceID: deviceID, at: t0.addingTimeInterval(950), persistInterval: 900) == .refreshedInMemory)
-
-    #expect(policy.refreshBondVerification(deviceID: deviceID, at: t0.addingTimeInterval(800), persistInterval: 900) == .refreshedAndPersistDue)
-  }
-
-  @Test
   func `an exhausted budget without an encryption-timeout majority surfaces the mapped error`() {
-    var policy = makePolicy(bondVerified: nil)
+    var policy = ReconnectPolicy()
 
     let last = exhaustBudget(&policy, error: genericTimeout)
 
@@ -446,15 +298,14 @@ struct ReconnectPolicyConnectFailureTests {
     #expect(isConnectionFailed(error))
   }
 
-  @Test
-  func `exhausted encryption-timeout budget with a stale bond while inactive keeps the pending connect`() {
-    let now = Date()
-    let stale = now.addingTimeInterval(-(ReconnectPolicy.bondVerificationGraceInterval + 60))
-    var policy = makePolicy(bondVerified: stale)
+  @Test(arguments: [false, true])
+  func `exhausted budget while inactive keeps the pending connect`(isEncryptionTimeout: Bool) {
+    var policy = ReconnectPolicy()
+    let error = isEncryptionTimeout ? encryptionTimedOut : genericTimeout
 
-    let last = exhaustBudget(&policy, error: encryptionTimedOut, now: now, appActive: false)
+    let last = exhaustBudget(&policy, error: error, appActive: false)
 
-    guard case .continueEpisodeAfterBudget(.backgroundHold) = last else {
+    guard case .continueEpisodeAfterBudget = last else {
       Issue.record("Expected background hold, got \(last)")
       return
     }
@@ -462,28 +313,11 @@ struct ReconnectPolicyConnectFailureTests {
   }
 
   @Test
-  func `exhausted generic budget while inactive keeps the pending connect`() {
-    var policy = makePolicy(bondVerified: nil)
-
-    let last = exhaustBudget(&policy, error: genericTimeout, appActive: false)
-
-    guard case .continueEpisodeAfterBudget(.backgroundHold) = last else {
-      Issue.record("Expected background hold, got \(last)")
-      return
-    }
-  }
-
-  @Test
   func `a definitive bond error escalates immediately while inactive`() {
-    var policy = makePolicy(bondVerified: Date())
+    var policy = ReconnectPolicy()
     let definitive = NSError(domain: CBErrorDomain, code: CBError.peerRemovedPairingInformation.rawValue)
 
-    let decision = policy.resolveConnectFailure(
-      deviceID: deviceID,
-      error: definitive,
-      now: Date(),
-      appActive: false
-    )
+    let decision = policy.resolveConnectFailure(error: definitive, appActive: false)
 
     guard case let .tearDown(error, .definitiveBondFailure) = decision else {
       Issue.record("Expected definitive-bond teardown while inactive, got \(decision)")
@@ -494,14 +328,9 @@ struct ReconnectPolicyConnectFailureTests {
 
   @Test
   func `a re-established link clears the failure tally mid-episode`() {
-    var policy = makePolicy(bondVerified: nil)
+    var policy = ReconnectPolicy()
     for _ in 1..<ReconnectPolicy.maxAutoReconnectConnectFailures {
-      _ = policy.resolveConnectFailure(
-        deviceID: deviceID,
-        error: encryptionTimedOut,
-        now: Date(),
-        appActive: true
-      )
+      _ = policy.resolveConnectFailure(error: encryptionTimedOut, appActive: true)
     }
     #expect(policy.autoReconnectConnectFailures == ReconnectPolicy.maxAutoReconnectConnectFailures - 1)
 
@@ -513,28 +342,10 @@ struct ReconnectPolicyConnectFailureTests {
 
   @Test
   func `a teardown resets the tallies so the next episode starts fresh`() {
-    var policy = makePolicy(bondVerified: nil)
+    var policy = ReconnectPolicy()
     _ = exhaustBudget(&policy, error: encryptionTimedOut)
 
     #expect(policy.autoReconnectConnectFailures == 0)
     #expect(policy.encryptionTimedOutConnectFailures == 0)
-  }
-}
-
-// MARK: - Grace predicate
-
-@Suite("ReconnectPolicy bond verification recency")
-struct ReconnectPolicyGracePredicateTests {
-  @Test
-  func `bond verification recency predicate`() {
-    let now = Date()
-    let grace = ReconnectPolicy.bondVerificationGraceInterval
-
-    #expect(!ReconnectPolicy.isBondRecentlyVerified(lastVerified: nil, now: now))
-    #expect(ReconnectPolicy.isBondRecentlyVerified(lastVerified: now.addingTimeInterval(-1), now: now))
-    #expect(ReconnectPolicy.isBondRecentlyVerified(lastVerified: now.addingTimeInterval(-grace + 1), now: now))
-    #expect(!ReconnectPolicy.isBondRecentlyVerified(lastVerified: now.addingTimeInterval(-grace), now: now))
-    // A clock set backward yields a future verification; err non-destructive.
-    #expect(ReconnectPolicy.isBondRecentlyVerified(lastVerified: now.addingTimeInterval(60), now: now))
   }
 }

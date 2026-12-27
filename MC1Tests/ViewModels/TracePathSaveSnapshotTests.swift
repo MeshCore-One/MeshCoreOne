@@ -35,7 +35,6 @@ struct TracePathSaveSnapshotTests {
     viewModel.addNode(original)
     viewModel.batchEnabled = isBatch
     viewModel.batchSize = 1
-    viewModel.responseTimeoutSecondsForTesting = 30
 
     var submissions: [(tag: UInt32, flags: UInt8, path: Data)] = []
     viewModel.sendTraceForTesting = { tag, flags, path in
@@ -43,7 +42,6 @@ struct TracePathSaveSnapshotTests {
       return MessageSentInfo(route: 1, expectedAck: Data(), suggestedTimeoutMs: 1000)
     }
     viewModel.startTrace()
-    let execution = try #require(viewModel.executionTaskForTesting)
     try await waitUntil("the original trace should be waiting") { clock.sleeperCount == 1 }
     let submitted = try #require(submissions.first)
     #expect(submitted.flags == 1)
@@ -56,7 +54,9 @@ struct TracePathSaveSnapshotTests {
     #expect(viewModel.outboundPath.map(\.hashBytes) == [Data([0xAB]), Data([0xCD])])
 
     viewModel.handleTraceResponse(response(tag: submitted.tag), radioID: radioID)
-    await execution.value
+    try await waitUntil("the trace should finish after receiving a response") {
+      !viewModel.isRunning && viewModel.result != nil
+    }
     let result = try #require(viewModel.result)
     #expect(result.success)
     #expect(result.tracedPathBytes == Array(originalPath))

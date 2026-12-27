@@ -28,7 +28,7 @@ struct ConnectionWiFiPage: View {
     }
     .sheet(isPresented: Binding(
       get: { radioWiFi.editorOpen },
-      set: { if !$0 { Task { await radioWiFi.closeEditor() } } }
+      set: { if !$0 { radioWiFi.closeEditor() } }
     )) {
       RadioWiFiEditSheet(viewModel: radioWiFi)
     }

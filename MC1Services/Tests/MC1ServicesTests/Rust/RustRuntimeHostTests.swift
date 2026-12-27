@@ -32,7 +32,7 @@ struct RustRuntimeHostTests {
       stagingDir: stagingDir.path,
       nowSecs: 1_700_000_000
     )
-    _ = try writer.finalize(fingerprint: "prot-seed", archivePriorEpochSecs: nil, cancel: FfiCancelToken())
+    try writer.finalize(fingerprint: "prot-seed", cancel: FfiCancelToken())
 
     let sqliteFile = dbDir.appendingPathComponent("mc1.sqlite")
     #expect(FileManager.default.fileExists(atPath: sqliteFile.path))
@@ -425,10 +425,9 @@ struct RustRuntimeHostTests {
   }
 
   @Test
-  func `KeychainFfiSecretStore interoperates with KeychainService and maps locked and IO OSStatus codes`() async throws {
+  func `KeychainFfiSecretStore persists entries and maps locked and IO OSStatus codes`() throws {
     let store = TestKeychainStore()
     let client = store.makeClient()
-    let legacyKeychain = KeychainService(client: client, sleep: { _ in })
     let ffiSecrets = KeychainFfiSecretStore(client: client)
 
     let nodeKeyA = Data((0..<32).map(UInt8.init))
@@ -438,7 +437,7 @@ struct RustRuntimeHostTests {
     #expect(ffiSecrets.deleteSecret(publicKey: nodeKeyA) == .ok)
     #expect(try ffiSecrets.hasPassword(forNodeKey: nodeKeyA) == false)
 
-    try await legacyKeychain.storePassword("alpha-1.x-password", forNodeKey: nodeKeyA)
+    #expect(ffiSecrets.saveSecret(publicKey: nodeKeyA, secretUtf8: Data("alpha-1.x-password".utf8)) == .ok)
     let expectedKeyA = TestKeychainStore.EntryKey(
       service: "com.pocketmesh.nodepasswords",
       account: nodeKeyA.base64EncodedString()
@@ -448,9 +447,9 @@ struct RustRuntimeHostTests {
     #expect(try ffiSecrets.hasPassword(forNodeKey: nodeKeyA) == true)
 
     #expect(ffiSecrets.saveSecret(publicKey: nodeKeyB, secretUtf8: Data("bravo-2.0-secret".utf8)) == .ok)
-    #expect(try await legacyKeychain.retrievePassword(forNodeKey: nodeKeyB) == "bravo-2.0-secret")
+    #expect(ffiSecrets.loadSecret(publicKey: nodeKeyB) == .found(secretUtf8: Data("bravo-2.0-secret".utf8)))
     #expect(ffiSecrets.saveSecret(publicKey: nodeKeyB, secretUtf8: Data("bravo-rotated".utf8)) == .ok)
-    #expect(try await legacyKeychain.retrievePassword(forNodeKey: nodeKeyB) == "bravo-rotated")
+    #expect(ffiSecrets.loadSecret(publicKey: nodeKeyB) == .found(secretUtf8: Data("bravo-rotated".utf8)))
 
     for lockedStatus in [errSecInteractionNotAllowed, errSecNotAvailable] {
       store.setForcedStatus(lockedStatus)
@@ -478,7 +477,7 @@ struct RustRuntimeHostTests {
 
     store.setForcedStatus(nil)
     #expect(ffiSecrets.deleteSecret(publicKey: nodeKeyA) == .ok)
-    #expect(try await legacyKeychain.retrievePassword(forNodeKey: nodeKeyA) == nil)
+    #expect(ffiSecrets.loadSecret(publicKey: nodeKeyA) == .notFound)
   }
 
   @Test
@@ -826,7 +825,7 @@ struct RustRuntimeHostTests {
       let hub = StreamBroadcastHub<Int>(bufferingPolicy: .unbounded)
       weakBroadcast = hub
       broadcastPlainStream = hub.makeStream()
-      (_, broadcastSyncStream) = hub.makeStreamWithSyncStage()
+      broadcastSyncStream = hub.makeStream()
       #expect(weakBroadcast != nil)
       hub.publish(42)
     }
@@ -1502,7 +1501,7 @@ private actor GatedBindingBLETransport: iOSMeshTransport {
   private let stream = AsyncStream<Data> { $0.finish() }
 
   var isConnected: Bool { connected }
-  var receivedData: AsyncStream<Data> { stream }
+  func receivedData(sessionBinding: SessionTransportBinding?) -> AsyncStream<Data> { stream }
   var lifecycleOrigin: BLELifecycleOrigin? { nil }
 
   func setSendBehavior(_ behavior: AdapterSendBehavior) {
@@ -1517,41 +1516,33 @@ private actor GatedBindingBLETransport: iOSMeshTransport {
   func setLifecycleHandler(_: @escaping @Sendable (BLELifecycleEvent) -> Void) {}
   func cancelPendingEstablishment(sessionBinding _: SessionTransportBinding) {}
   func cancelUnsubmittedWrites(sessionBinding _: SessionTransportBinding) {}
-  func refreshDataStream() {}
-  func refreshDataStream(sessionBinding _: SessionTransportBinding) {}
+  func refreshDataStream(sessionBinding _: SessionTransportBinding?) {}
 
-  func connect() async throws { connected = true }
-  func disconnect() async { connected = false }
-
-  func send(_: Data) async throws {
-    entered = true
-    for waiter in enteredWaiters { waiter.resume() }
-    enteredWaiters.removeAll()
-    await withCheckedContinuation { sendGate = $0 }
-  }
-
-  func send(_ data: Data, sessionBinding: SessionTransportBinding) async throws {
-    guard currentBinding === sessionBinding else { throw CancellationError() }
-    try await send(data)
-  }
+  func connect(sessionBinding: SessionTransportBinding?) async throws { connected = true }
+  func disconnect(sessionBinding: SessionTransportBinding?) async { connected = false }
 
   func send(
     _ data: Data,
-    sessionBinding: SessionTransportBinding,
-    notifyingSubmitted: @escaping @Sendable () -> Void
+    sessionBinding: SessionTransportBinding?,
+    notifyingSubmitted: (@Sendable () -> Void)?
   ) async throws {
-    guard currentBinding === sessionBinding else { throw CancellationError() }
+    if let sessionBinding {
+      guard currentBinding === sessionBinding else { throw CancellationError() }
+    }
     switch sendBehavior {
     case .waitForGate:
-      notifyingSubmitted()
-      try await send(data)
+      notifyingSubmitted?()
+      entered = true
+      for waiter in enteredWaiters { waiter.resume() }
+      enteredWaiters.removeAll()
+      await withCheckedContinuation { sendGate = $0 }
     case let .throwBeforeSubmit(error):
       throw error
     case let .throwAfterSubmit(error):
-      notifyingSubmitted()
+      notifyingSubmitted?()
       throw error
     case .revokeAndThrowCancellationBeforeSubmit:
-      sessionBinding.revoke()
+      sessionBinding?.revoke()
       throw CancellationError()
     }
   }
@@ -1576,7 +1567,7 @@ private actor GatedBindingWiFiTransport: WiFiMeshTransport {
   private let stream = AsyncStream<Data> { $0.finish() }
 
   var isConnected: Bool { connected }
-  var receivedData: AsyncStream<Data> { stream }
+  func receivedData(sessionBinding: SessionTransportBinding?) -> AsyncStream<Data> { stream }
   var connectionInfo: (host: String, port: UInt16)? { nil }
 
   func setSendBehavior(_ behavior: AdapterSendBehavior) {
@@ -1585,32 +1576,28 @@ private actor GatedBindingWiFiTransport: WiFiMeshTransport {
 
   func setConnectionInfo(host _: String, port _: UInt16) {}
   func setDisconnectionHandler(_: @escaping @Sendable (Error?, CFAbsoluteTime) -> Void) {}
-  func connect() async throws { connected = true }
-  func disconnect() async { connected = false }
-
-  func send(_: Data) async throws {
-    entered = true
-    for waiter in enteredWaiters { waiter.resume() }
-    enteredWaiters.removeAll()
-    await withCheckedContinuation { sendGate = $0 }
-  }
+  func connect(sessionBinding: SessionTransportBinding?) async throws { connected = true }
+  func disconnect(sessionBinding: SessionTransportBinding?) async { connected = false }
 
   func send(
     _ data: Data,
-    sessionBinding: SessionTransportBinding,
-    notifyingSubmitted: @escaping @Sendable () -> Void
+    sessionBinding: SessionTransportBinding?,
+    notifyingSubmitted: (@Sendable () -> Void)?
   ) async throws {
     switch sendBehavior {
     case .waitForGate:
-      notifyingSubmitted()
-      try await send(data)
+      notifyingSubmitted?()
+      entered = true
+      for waiter in enteredWaiters { waiter.resume() }
+      enteredWaiters.removeAll()
+      await withCheckedContinuation { sendGate = $0 }
     case let .throwBeforeSubmit(error):
       throw error
     case let .throwAfterSubmit(error):
-      notifyingSubmitted()
+      notifyingSubmitted?()
       throw error
     case .revokeAndThrowCancellationBeforeSubmit:
-      sessionBinding.revoke()
+      sessionBinding?.revoke()
       throw CancellationError()
     }
   }

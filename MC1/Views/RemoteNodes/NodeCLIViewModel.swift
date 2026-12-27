@@ -102,7 +102,7 @@ final class NodeCLIViewModel {
     let cmd = parts[0].lowercased()
     let args = parts.count > 1 ? parts[1] : ""
 
-    sensorSubmissionPending = remoteTarget == .sensor && RemoteCLINoReplyCommand.sensorCommand(transmitted) != nil
+    sensorSubmissionPending = remoteTarget == .sensor && RemoteCLINoReplyCommand(transmitted) != nil
     isWaitingForResponse = true
     // Compared with `currentCommandTask` so a newer command stays waiting.
     var task: Task<Void, Never>!
@@ -193,20 +193,16 @@ final class NodeCLIViewModel {
     }
   }
 
-  /// Repeater and room commands with no reply share `RemoteCLINoReplyCommand`.
+  /// Repeater, room, and sensor commands with no reply share `RemoteCLINoReplyCommand`.
   /// A radio matches the whole command, including case.
   private func noReplySentLine(for command: String) -> String? {
     switch remoteTarget {
-    case .sensor:
-      switch RemoteCLINoReplyCommand.sensorCommand(command) {
-      case .reboot: L10n.RemoteNodes.RemoteNodes.Sensor.rebootSent
-      case .powerOff: L10n.RemoteNodes.RemoteNodes.NodeCli.powerOffSent
-      case nil: nil
-      }
-    case .repeater, .room:
+    case .repeater, .room, .sensor:
       switch RemoteCLINoReplyCommand(command) {
       case .reboot:
-        L10n.RemoteNodes.RemoteNodes.NodeCli.rebootSent
+        remoteTarget == .sensor
+          ? L10n.RemoteNodes.RemoteNodes.Sensor.rebootSent
+          : L10n.RemoteNodes.RemoteNodes.NodeCli.rebootSent
       case .powerOff:
         L10n.RemoteNodes.RemoteNodes.NodeCli.powerOffSent
       case nil:

@@ -171,7 +171,7 @@ final class RepeaterStatusViewModel {
       operationName: "status",
       setLoading: { self.helper.isLoadingStatus = $0 },
       setError: { self.helper.statusSectionError = $0 },
-      operation: { [repeaterAdminService] _ in
+      operation: { [repeaterAdminService] in
         try await repeaterAdminService.requestStatus(sessionID: session.id, priority: .interactive)
       },
       onSuccess: { [ticket] response in
@@ -210,7 +210,7 @@ final class RepeaterStatusViewModel {
       operationName: "neighbors",
       setLoading: { self.isLoadingNeighbors = $0 },
       setError: { self.neighborsSectionError = $0 },
-      operation: { [repeaterAdminService] _ in
+      operation: { [repeaterAdminService] in
         try await repeaterAdminService.fetchAllNeighbors(
           sessionID: session.id,
           priority: .interactive
@@ -327,7 +327,7 @@ final class RepeaterStatusViewModel {
       operationName: "telemetry",
       setLoading: { self.helper.isLoadingTelemetry = $0 },
       setError: { self.helper.telemetrySectionError = $0 },
-      operation: { [repeaterAdminService] _ in
+      operation: { [repeaterAdminService] in
         try await repeaterAdminService.requestTelemetry(sessionID: session.id, priority: .interactive)
       },
       onSuccess: { await self.helper.handleTelemetryResponse($0) }
@@ -344,7 +344,7 @@ final class RepeaterStatusViewModel {
       operationName: "ownerInfo",
       setLoading: { self.isLoadingOwnerInfo = $0 },
       setError: { self.ownerInfoError = $0 },
-      operation: { [repeaterAdminService] _ in
+      operation: { [repeaterAdminService] in
         try await repeaterAdminService.requestOwnerInfo(sessionID: session.id, priority: .interactive)
       },
       onSuccess: { self.applyOwnerInfo($0) }
