@@ -3,6 +3,7 @@ import Foundation
 import MC1FFIBindings
 @testable import MC1LegacyMigration
 @testable import MC1Services
+import os
 import SQLite3
 import SwiftData
 import Testing
@@ -388,6 +389,147 @@ struct LegacySwiftDataMigratorTests {
 
     #expect(!FileManager.default.fileExists(atPath: staleCloneDir.path))
     #expect(FileManager.default.fileExists(atPath: siblingFile.path))
+  }
+
+  @Test
+  func `resolveAvailableDiskSpace falls back when important capacity is zero and preserves zero on full volumes`() {
+    #expect(
+      LegacySwiftDataMigrator.resolveAvailableDiskSpace(
+        importantUsage: 0,
+        standardCapacity: 128_000_000,
+        systemFreeSize: nil
+      ) == 128_000_000
+    )
+    #expect(
+      LegacySwiftDataMigrator.resolveAvailableDiskSpace(
+        importantUsage: 0,
+        standardCapacity: nil,
+        systemFreeSize: 64_000_000
+      ) == 64_000_000
+    )
+    #expect(
+      LegacySwiftDataMigrator.resolveAvailableDiskSpace(
+        importantUsage: 0,
+        standardCapacity: 0,
+        systemFreeSize: 0
+      ) == 0
+    )
+    #expect(
+      LegacySwiftDataMigrator.resolveAvailableDiskSpace(
+        importantUsage: 0,
+        standardCapacity: nil,
+        systemFreeSize: 0
+      ) == 0
+    )
+    #expect(
+      LegacySwiftDataMigrator.resolveAvailableDiskSpace(
+        importantUsage: 500_000_000,
+        standardCapacity: 100_000_000,
+        systemFreeSize: nil
+      ) == 500_000_000
+    )
+    #expect(
+      LegacySwiftDataMigrator.resolveAvailableDiskSpace(
+        importantUsage: 50_000_000,
+        standardCapacity: 100_000_000,
+        systemFreeSize: nil
+      ) == 100_000_000
+    )
+    #expect(
+      LegacySwiftDataMigrator.resolveAvailableDiskSpace(
+        importantUsage: -1,
+        standardCapacity: -1,
+        systemFreeSize: 4096
+      ) == 4096
+    )
+    #expect(
+      LegacySwiftDataMigrator.resolveAvailableDiskSpace(
+        importantUsage: nil,
+        standardCapacity: nil,
+        systemFreeSize: nil
+      ) == 0
+    )
+  }
+
+  @Test
+  func `mid-clone ENOSPC maps to insufficientDiskSpace, cleans up cloneDir, and leaves source store untouched`() async throws {
+    let cocoaOutOfSpace = CocoaError(.fileWriteOutOfSpace)
+    let posixOutOfSpace = POSIXError(.ENOSPC)
+    let wrappedPosixOutOfSpace = NSError(
+      domain: NSCocoaErrorDomain,
+      code: NSFileWriteUnknownError,
+      userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))]
+    )
+    let deeplyWrappedOutOfSpace = NSError(
+      domain: "com.mc1.tests",
+      code: 1,
+      userInfo: [NSUnderlyingErrorKey: wrappedPosixOutOfSpace]
+    )
+
+    #expect(LegacySwiftDataMigrator.isOutOfDiskSpaceError(cocoaOutOfSpace))
+    #expect(LegacySwiftDataMigrator.isOutOfDiskSpaceError(posixOutOfSpace))
+    #expect(LegacySwiftDataMigrator.isOutOfDiskSpaceError(wrappedPosixOutOfSpace))
+    #expect(LegacySwiftDataMigrator.isOutOfDiskSpaceError(deeplyWrappedOutOfSpace))
+    #expect(!LegacySwiftDataMigrator.isOutOfDiskSpaceError(CocoaError(.fileNoSuchFile)))
+    #expect(!LegacySwiftDataMigrator.isOutOfDiskSpaceError(POSIXError(.EACCES)))
+
+    let workspace = try TestWorkspace()
+    defer { workspace.cleanup() }
+    _ = try seedHistoricalStore(workspace: workspace)
+
+    let fileManager = FileManager.default
+    let walURL = URL(fileURLWithPath: workspace.paths.legacyStoreURL.path + "-wal")
+    #expect(fileManager.fileExists(atPath: walURL.path))
+    let storeHashBefore = try sha256OfFile(workspace.paths.legacyStoreURL)
+    let walHashBefore = try sha256OfFile(walURL)
+    let sqliteURL = workspace.paths.dbDirectory.appendingPathComponent(SwiftDataFingerprint.sqliteFileName)
+
+    let injectedErrors: [any Error & Sendable] = [cocoaOutOfSpace, wrappedPosixOutOfSpace]
+    for injectedError in injectedErrors {
+      let copyCalls = OSAllocatedUnfairLock(initialState: 0)
+      let diskSpaceQueries = OSAllocatedUnfairLock(initialState: 0)
+      let migrator = LegacySwiftDataMigrator(
+        availableDiskSpaceProvider: { _ in
+          let callIndex = diskSpaceQueries.withLock { count -> Int in
+            count += 1
+            return count
+          }
+          return callIndex == 1 ? 100_000_000 : 1234
+        },
+        copyItem: { source, destination in
+          let callIndex = copyCalls.withLock { count -> Int in
+            count += 1
+            return count
+          }
+          if callIndex == 2 {
+            throw injectedError
+          }
+          try FileManager.default.copyItem(at: source, to: destination)
+        }
+      )
+
+      do {
+        _ = try await migrator.migrate(
+          paths: workspace.paths,
+          defaultsSuiteName: workspace.defaultsSuiteName
+        )
+        Issue.record("Expected insufficientDiskSpace for mid-clone ENOSPC")
+      } catch let error as LegacyMigrationError {
+        guard case let .insufficientDiskSpace(requiredBytes, availableBytes) = error else {
+          Issue.record("Expected insufficientDiskSpace, got \(error)")
+          return
+        }
+        #expect(requiredBytes > 0)
+        #expect(availableBytes == 1234)
+      }
+
+      #expect(copyCalls.withLock { $0 } == 2)
+      #expect(!fileManager.fileExists(atPath: sqliteURL.path))
+      let stagingEntries = (try? fileManager.contentsOfDirectory(atPath: workspace.paths.stagingDirectory.path)) ?? []
+      #expect(!stagingEntries.contains(where: { $0.hasPrefix("swiftdata-clone-") }))
+      #expect(try sha256OfFile(workspace.paths.legacyStoreURL) == storeHashBefore)
+      #expect(try sha256OfFile(walURL) == walHashBefore)
+    }
   }
 
   @Test

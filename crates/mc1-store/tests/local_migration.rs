@@ -2051,3 +2051,150 @@ fn migration_clears_stale_favorite_flag_and_filters_malformed_pending_send_ack_c
     assert_eq!(sends[1].id, ps_all_bad_id);
     assert_eq!(sends[1].ack_codes, None);
 }
+
+#[cfg(unix)]
+#[test]
+fn permission_fault_cleans_up_staging_preserves_prior_db_and_recovers_on_retry() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    let is_root = std::process::Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .is_some_and(|uid| uid.trim() == "0");
+    if is_root {
+        return;
+    }
+
+    struct ModeRestoreGuard {
+        path: PathBuf,
+        restore_mode: u32,
+    }
+
+    impl ModeRestoreGuard {
+        fn set_readonly(path: &std::path::Path) -> Self {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o555)).unwrap();
+            Self {
+                path: path.to_path_buf(),
+                restore_mode: 0o755,
+            }
+        }
+    }
+
+    impl Drop for ModeRestoreGuard {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.restore_mode));
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let paths = StoragePaths::new(dir.path().join("db"), dir.path().join("staging"));
+    let cancel = AtomicBool::new(false);
+    let (dev_id, rid) = (uid(1, 70), uid(1, 71));
+    let (prior_msg_id, retry_msg_id) = (uid(3, 70), uid(3, 71));
+
+    let mut prior_msg = message_row(prior_msg_id, rid, None);
+    prior_msg.text = "prior-db-sentinel".to_owned();
+
+    let mut seed = LocalMigrationWriter::create(&paths, 1_700_000_000.0).unwrap();
+    seed.ingest_devices_batch(&[device_row(dev_id, rid, vec![0x71; 32])], &cancel)
+        .unwrap();
+    seed.ingest_messages_batch(&[prior_msg], &cancel).unwrap();
+    seed.finalize("fp-prior-intact", &cancel).unwrap();
+
+    let assert_no_staging_leaks = || {
+        for dir_path in [paths.db_dir(), paths.staging_dir()] {
+            let leaked: Vec<String> = fs::read_dir(dir_path)
+                .unwrap()
+                .filter_map(|e| e.ok()?.file_name().to_str().map(str::to_owned))
+                .filter(|name| name.starts_with("mc1.sqlite.staging"))
+                .collect();
+            assert!(
+                leaked.is_empty(),
+                "leaked staging files in {}: {leaked:?}",
+                dir_path.display()
+            );
+        }
+    };
+
+    {
+        let _db_guard = ModeRestoreGuard::set_readonly(paths.db_dir());
+        assert!(
+            LocalMigrationWriter::create(&paths, 1_700_000_100.0).is_err(),
+            "read-only db_dir must fail writer creation"
+        );
+        assert_no_staging_leaks();
+    }
+    assert_eq!(
+        read_migration_fingerprint_at_path(&paths)
+            .unwrap()
+            .as_deref(),
+        Some("fp-prior-intact")
+    );
+
+    let mut retry_msg = message_row(retry_msg_id, rid, None);
+    retry_msg.text = "post-retry-message".to_owned();
+
+    {
+        let mut w = LocalMigrationWriter::create(&paths, 1_700_000_200.0).unwrap();
+        assert!(paths.local_migration_staging_path().exists());
+        w.ingest_devices_batch(&[device_row(dev_id, rid, vec![0x71; 32])], &cancel)
+            .unwrap();
+        w.ingest_messages_batch(&[retry_msg.clone()], &cancel)
+            .unwrap();
+
+        let _staging_guard = ModeRestoreGuard::set_readonly(paths.staging_dir());
+        assert!(
+            w.finalize_with_archive("fp-staging-fault", Some(1_700_000_200), &cancel)
+                .is_err(),
+            "read-only staging_dir must fail finalize_with_archive"
+        );
+    }
+    assert_no_staging_leaks();
+    assert_eq!(
+        read_migration_fingerprint_at_path(&paths)
+            .unwrap()
+            .as_deref(),
+        Some("fp-prior-intact")
+    );
+    {
+        let prior_store = SqliteStore::open(paths.clone()).unwrap();
+        assert_eq!(
+            prior_store
+                .fetch_message(prior_msg_id)
+                .unwrap()
+                .map(|m| m.text),
+            Some("prior-db-sentinel".to_owned())
+        );
+        assert!(prior_store.fetch_message(retry_msg_id).unwrap().is_none());
+    }
+
+    let mut retry = LocalMigrationWriter::create(&paths, 1_700_000_300.0).unwrap();
+    retry
+        .ingest_devices_batch(&[device_row(dev_id, rid, vec![0x71; 32])], &cancel)
+        .unwrap();
+    retry.ingest_messages_batch(&[retry_msg], &cancel).unwrap();
+    assert_eq!(
+        retry
+            .finalize_with_archive("fp-recovered", Some(1_700_000_300), &cancel)
+            .unwrap()
+            .as_deref(),
+        Some("mc1-rollback-archive-1700000300")
+    );
+    assert_no_staging_leaks();
+
+    let recovered = SqliteStore::open(paths).unwrap();
+    assert_eq!(
+        read_migration_fingerprint(&recovered).unwrap().as_deref(),
+        Some("fp-recovered")
+    );
+    assert_eq!(
+        recovered
+            .fetch_message(retry_msg_id)
+            .unwrap()
+            .map(|m| m.text),
+        Some("post-retry-message".to_owned())
+    );
+}

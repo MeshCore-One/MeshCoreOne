@@ -87,6 +87,9 @@ extension AppState {
     await DebugLogBuffer.shared?.flush()
     await connectionManager.rustHost?.appWillEnterForeground()
 
+    // Refresh cached notification permission in case it changed in system Settings
+    await services?.notificationService.checkAuthorizationStatus()
+
     // Update badge count from database
     services?.notificationService.scheduleBadgeUpdate()
 

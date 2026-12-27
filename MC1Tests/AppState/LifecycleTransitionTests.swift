@@ -2,6 +2,7 @@ import Foundation
 @testable import MC1
 @testable import MC1Services
 import Testing
+import UserNotifications
 
 @Suite("AppState Lifecycle Transition Tests", .timeLimit(.minutes(1)))
 @MainActor
@@ -142,6 +143,54 @@ struct LifecycleTransitionTests {
     #expect(!message.contains(secretName))
   }
 
+  @Test
+  func `handleReturnToForeground refreshes notification authorization cache`() async throws {
+    let suiteName = "test.lifecycle-notification-auth.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defaults.removePersistentDomain(forName: suiteName)
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
+    let statusBox = AuthorizationStatusBox(status: .denied)
+    let notificationService = NotificationService(
+      notificationDefaults: defaults,
+      systemOperations: NotificationService.SystemOperations(
+        setBadgeCount: { _ in },
+        deliveredRequests: { [] },
+        removeDeliveredNotifications: { _ in },
+        authorizationStatus: { statusBox.status }
+      )
+    )
+    let services = ServiceContainer(
+      host: container.host,
+      dataStore: appState.connectionManager.persistenceStore,
+      radioID: UUID(),
+      notificationService: notificationService
+    )
+    appState.connectionManager.setTestState(services: services)
+    appState.setBLELifecycleOverridesForTesting(enterBackground: {}, becomeActive: {})
+
+    await appState.handleReturnToForeground()
+    #expect(notificationService.authorizationStatus == .denied)
+    #expect(!notificationService.isAuthorized)
+
+    statusBox.status = .authorized
+    await appState.handleReturnToForeground()
+    #expect(notificationService.authorizationStatus == .authorized)
+    #expect(notificationService.isAuthorized)
+
+    statusBox.status = .denied
+    await appState.handleReturnToForeground()
+    #expect(notificationService.authorizationStatus == .denied)
+    #expect(!notificationService.isAuthorized)
+
+    appState.connectionManager.setTestState(services: .some(nil))
+    await services.tearDown()
+    appState.shutdown()
+    container.shutdown()
+  }
+
   private static func makeContact(name: String) -> ContactDTO {
     ContactDTO(
       id: UUID(),
@@ -195,5 +244,14 @@ private actor TransitionRecorder {
 
   func record(_ event: String) {
     events.append(event)
+  }
+}
+
+@MainActor
+private final class AuthorizationStatusBox {
+  var status: UNAuthorizationStatus
+
+  init(status: UNAuthorizationStatus) {
+    self.status = status
   }
 }

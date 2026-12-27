@@ -160,13 +160,23 @@ public struct LegacySwiftDataMigrator: Sendable {
   )
 
   private let availableDiskSpaceProvider: @Sendable (URL) throws -> UInt64
+  private let copyItem: @Sendable (URL, URL) throws -> Void
 
   public init() {
     availableDiskSpaceProvider = Self.systemAvailableDiskSpace(at:)
+    copyItem = { source, destination in
+      try FileManager.default.copyItem(at: source, to: destination)
+    }
   }
 
-  init(availableDiskSpaceProvider: @escaping @Sendable (URL) throws -> UInt64) {
+  init(
+    availableDiskSpaceProvider: @escaping @Sendable (URL) throws -> UInt64,
+    copyItem: @escaping @Sendable (URL, URL) throws -> Void = { source, destination in
+      try FileManager.default.copyItem(at: source, to: destination)
+    }
+  ) {
     self.availableDiskSpaceProvider = availableDiskSpaceProvider
+    self.copyItem = copyItem
   }
 
   public func migrate(
@@ -230,25 +240,36 @@ public struct LegacySwiftDataMigrator: Sendable {
     try checkCancelled(cancel)
 
     onProgress?(LegacyMigrationProgress(phase: .cloningStore, completedRows: 0, totalRows: 0))
-    try fileManager.createDirectory(
-      at: paths.dbDirectory,
-      withIntermediateDirectories: true,
-      attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
-    )
-    try fileManager.createDirectory(
-      at: paths.stagingDirectory,
-      withIntermediateDirectories: true,
-      attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
-    )
-    try SwiftDataFingerprint.applyStorageProtection(to: paths.dbDirectory)
-    try SwiftDataFingerprint.applyStorageProtection(to: paths.stagingDirectory)
+    do {
+      try fileManager.createDirectory(
+        at: paths.dbDirectory,
+        withIntermediateDirectories: true,
+        attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+      )
+      try fileManager.createDirectory(
+        at: paths.stagingDirectory,
+        withIntermediateDirectories: true,
+        attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+      )
+      try SwiftDataFingerprint.applyStorageProtection(to: paths.dbDirectory)
+      try SwiftDataFingerprint.applyStorageProtection(to: paths.stagingDirectory)
+    } catch {
+      if Self.isOutOfDiskSpaceError(error) {
+        throw insufficientDiskSpaceError(requiredBytes: requiredBytes, targetURL: paths.dbDirectory)
+      }
+      throw error
+    }
 
     let cloneDir = paths.stagingDirectory.appendingPathComponent(
       "\(Self.staleClonePrefix)\(UUID().uuidString)",
       isDirectory: true
     )
     defer { try? fileManager.removeItem(at: cloneDir) }
-    let cloneStoreURL = try cloneLegacyStore(from: paths.legacyStoreURL, into: cloneDir)
+    let cloneStoreURL = try cloneLegacyStore(
+      from: paths.legacyStoreURL,
+      into: cloneDir,
+      requiredBytes: requiredBytes
+    )
     try checkCancelled(cancel)
 
     let nowSecs = now.timeIntervalSince1970
@@ -288,6 +309,9 @@ public struct LegacySwiftDataMigrator: Sendable {
         let config = ModelConfiguration(schema: LegacySchema.schema, url: cloneStoreURL, allowsSave: true)
         container = try ModelContainer(for: LegacySchema.schema, configurations: [config])
       } catch {
+        if Self.isOutOfDiskSpaceError(error) {
+          throw insufficientDiskSpaceError(requiredBytes: requiredBytes, targetURL: paths.stagingDirectory)
+        }
         throw LegacyMigrationError.cloneFailed("Failed to open cloned SwiftData container: \(error.localizedDescription)")
       }
       let modelContext = ModelContext(container)
@@ -345,7 +369,8 @@ public struct LegacySwiftDataMigrator: Sendable {
       from: paths.legacyTextRulesURL,
       stagingDirectory: paths.stagingDirectory,
       destinationURL: paths.rustTextRulesURL,
-      state: state
+      state: state,
+      requiredBytes: requiredBytes
     )
     defer {
       if let stagedTextRules {
@@ -366,6 +391,9 @@ public struct LegacySwiftDataMigrator: Sendable {
     do {
       try SwiftDataFingerprint.writePostFinalizePendingMarker(in: paths.dbDirectory)
     } catch {
+      if Self.isOutOfDiskSpaceError(error) {
+        throw insufficientDiskSpaceError(requiredBytes: requiredBytes, targetURL: paths.dbDirectory)
+      }
       throw LegacyMigrationError.writerFailed("Failed to write post-finalize marker: \(error.localizedDescription)")
     }
     defer {
@@ -387,7 +415,11 @@ public struct LegacySwiftDataMigrator: Sendable {
     }
 
     if let stagedTextRules {
-      try commitStagedTextRulesFile(from: stagedTextRules.stagedURL, to: paths.rustTextRulesURL)
+      try commitStagedTextRulesFile(
+        from: stagedTextRules.stagedURL,
+        to: paths.rustTextRulesURL,
+        requiredBytes: requiredBytes
+      )
     }
     applyUserDefaultsBackfill(state: state, defaults: defaults)
 
@@ -474,7 +506,11 @@ public struct LegacySwiftDataMigrator: Sendable {
     return total
   }
 
-  private func cloneLegacyStore(from legacyStoreURL: URL, into cloneDir: URL) throws -> URL {
+  private func cloneLegacyStore(
+    from legacyStoreURL: URL,
+    into cloneDir: URL,
+    requiredBytes: UInt64
+  ) throws -> URL {
     let fileManager = FileManager.default
     do {
       try fileManager.createDirectory(
@@ -485,23 +521,26 @@ public struct LegacySwiftDataMigrator: Sendable {
       try SwiftDataFingerprint.applyStorageProtection(to: cloneDir)
       let storeFileName = legacyStoreURL.lastPathComponent
       let clonedStoreURL = cloneDir.appendingPathComponent(storeFileName, isDirectory: false)
-      try fileManager.copyItem(at: legacyStoreURL, to: clonedStoreURL)
+      try copyItem(legacyStoreURL, clonedStoreURL)
 
       for suffix in ["-wal", "-shm"] {
         let sourceSidecar = URL(fileURLWithPath: legacyStoreURL.path + suffix)
         if fileManager.fileExists(atPath: sourceSidecar.path) {
           let destSidecar = URL(fileURLWithPath: clonedStoreURL.path + suffix)
-          try fileManager.copyItem(at: sourceSidecar, to: destSidecar)
+          try copyItem(sourceSidecar, destSidecar)
         }
       }
 
       let sourceSupportDir = externalSupportDirectoryURL(for: legacyStoreURL)
       if fileManager.fileExists(atPath: sourceSupportDir.path) {
         let destSupportDir = externalSupportDirectoryURL(for: clonedStoreURL)
-        try fileManager.copyItem(at: sourceSupportDir, to: destSupportDir)
+        try copyItem(sourceSupportDir, destSupportDir)
       }
       return clonedStoreURL
     } catch {
+      if Self.isOutOfDiskSpaceError(error) {
+        throw insufficientDiskSpaceError(requiredBytes: requiredBytes, targetURL: cloneDir)
+      }
       throw LegacyMigrationError.cloneFailed(error.localizedDescription)
     }
   }
@@ -522,21 +561,42 @@ public struct LegacySwiftDataMigrator: Sendable {
     return current
   }
 
+  static func resolveAvailableDiskSpace(
+    importantUsage: Int64?,
+    standardCapacity: Int?,
+    systemFreeSize: UInt64?
+  ) -> UInt64 {
+    let important = importantUsage.flatMap { $0 > 0 ? UInt64($0) : nil }
+    let standard = standardCapacity.flatMap { $0 >= 0 ? UInt64($0) : nil } ?? systemFreeSize
+    switch (important, standard) {
+    case let (important?, standard?):
+      return max(important, standard)
+    case let (important?, nil):
+      return important
+    case let (nil, standard?):
+      return standard
+    case (nil, nil):
+      return 0
+    }
+  }
+
   private static func systemAvailableDiskSpace(at url: URL) throws -> UInt64 {
     let values = try url.resourceValues(
       forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
     )
-    if let important = values.volumeAvailableCapacityForImportantUsage, important >= 0 {
-      return UInt64(important)
+    let hasStandard = values.volumeAvailableCapacity.map { $0 >= 0 } ?? false
+    let systemFreeSize: UInt64? = if hasStandard {
+      nil
+    } else if let important = values.volumeAvailableCapacityForImportantUsage, important > 0 {
+      ((try? FileManager.default.attributesOfFileSystem(forPath: url.path))?[.systemFreeSize] as? NSNumber)?.uint64Value
+    } else {
+      try (FileManager.default.attributesOfFileSystem(forPath: url.path)[.systemFreeSize] as? NSNumber)?.uint64Value
     }
-    if let capacity = values.volumeAvailableCapacity, capacity >= 0 {
-      return UInt64(capacity)
-    }
-    let attrs = try FileManager.default.attributesOfFileSystem(forPath: url.path)
-    if let freeSize = attrs[.systemFreeSize] as? NSNumber {
-      return freeSize.uint64Value
-    }
-    return 0
+    return resolveAvailableDiskSpace(
+      importantUsage: values.volumeAvailableCapacityForImportantUsage,
+      standardCapacity: values.volumeAvailableCapacity,
+      systemFreeSize: systemFreeSize
+    )
   }
 
   // MARK: - Core Entity Migration (Devices, Avatars, Contacts, Channels, RemoteNodeSessions)
@@ -1825,7 +1885,8 @@ public struct LegacySwiftDataMigrator: Sendable {
     from legacyURL: URL,
     stagingDirectory: URL,
     destinationURL: URL,
-    state: MigrationTransformState
+    state: MigrationTransformState,
+    requiredBytes: UInt64
   ) throws -> StagedTextRules? {
     let fileManager = FileManager.default
     guard fileManager.fileExists(atPath: legacyURL.path) else {
@@ -1853,6 +1914,9 @@ public struct LegacySwiftDataMigrator: Sendable {
       )
       try SwiftDataFingerprint.applyStorageProtection(to: parentDir)
     } catch {
+      if Self.isOutOfDiskSpaceError(error) {
+        throw insufficientDiskSpaceError(requiredBytes: requiredBytes, targetURL: parentDir)
+      }
       throw LegacyMigrationError.textRulesMigrationFailed(error.localizedDescription)
     }
 
@@ -1883,12 +1947,19 @@ public struct LegacySwiftDataMigrator: Sendable {
       }
     } catch {
       try? fileManager.removeItem(at: stagedURL)
+      if Self.isOutOfDiskSpaceError(error) {
+        throw insufficientDiskSpaceError(requiredBytes: requiredBytes, targetURL: stagingDirectory)
+      }
       throw LegacyMigrationError.textRulesMigrationFailed(error.localizedDescription)
     }
     return StagedTextRules(stagedURL: stagedURL, ruleCount: ruleCount)
   }
 
-  private func commitStagedTextRulesFile(from stagedURL: URL, to rustURL: URL) throws {
+  private func commitStagedTextRulesFile(
+    from stagedURL: URL,
+    to rustURL: URL,
+    requiredBytes: UInt64
+  ) throws {
     let fileManager = FileManager.default
     do {
       if rename(stagedURL.path, rustURL.path) != 0 {
@@ -1905,6 +1976,12 @@ public struct LegacySwiftDataMigrator: Sendable {
       }
       try SwiftDataFingerprint.applyStorageProtection(to: rustURL)
     } catch {
+      if Self.isOutOfDiskSpaceError(error) {
+        throw insufficientDiskSpaceError(
+          requiredBytes: requiredBytes,
+          targetURL: rustURL.deletingLastPathComponent()
+        )
+      }
       throw LegacyMigrationError.textRulesMigrationFailed(error.localizedDescription)
     }
   }
@@ -2027,6 +2104,36 @@ public struct LegacySwiftDataMigrator: Sendable {
     }
   }
 
+  private func insufficientDiskSpaceError(requiredBytes: UInt64, targetURL: URL) -> LegacyMigrationError {
+    let available = (try? availableDiskSpaceProvider(existingAncestor(of: targetURL))) ?? 0
+    return .insufficientDiskSpace(requiredBytes: requiredBytes, availableBytes: available)
+  }
+
+  static func isOutOfDiskSpaceError(_ error: Error) -> Bool {
+    isOutOfDiskSpaceError(error as NSError, depth: 0)
+  }
+
+  private static func isOutOfDiskSpaceError(_ nsError: NSError, depth: Int) -> Bool {
+    guard depth < 8 else { return false }
+    if nsError.domain == NSCocoaErrorDomain,
+       nsError.code == CocoaError.Code.fileWriteOutOfSpace.rawValue {
+      return true
+    }
+    if nsError.domain == NSPOSIXErrorDomain,
+       nsError.code == Int(POSIXErrorCode.ENOSPC.rawValue) {
+      return true
+    }
+    if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error,
+       isOutOfDiskSpaceError(underlying as NSError, depth: depth + 1) {
+      return true
+    }
+    if let multiple = nsError.userInfo[NSMultipleUnderlyingErrorsKey] as? [Error],
+       multiple.contains(where: { isOutOfDiskSpaceError($0 as NSError, depth: depth + 1) }) {
+      return true
+    }
+    return false
+  }
+
   private func mapFfiError(_ error: Error, requiredBytes: UInt64, targetURL: URL) -> LegacyMigrationError {
     if let migrationError = error as? LegacyMigrationError {
       return migrationError
@@ -2034,8 +2141,7 @@ public struct LegacySwiftDataMigrator: Sendable {
     if let ffiError = error as? FfiError {
       switch ffiError {
       case .DiskFull:
-        let available = (try? availableDiskSpaceProvider(existingAncestor(of: targetURL))) ?? 0
-        return .insufficientDiskSpace(requiredBytes: requiredBytes, availableBytes: available)
+        return insufficientDiskSpaceError(requiredBytes: requiredBytes, targetURL: targetURL)
       case .Cancelled:
         return .cancelled
       default:

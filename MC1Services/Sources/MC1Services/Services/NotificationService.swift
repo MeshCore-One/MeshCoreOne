@@ -166,9 +166,9 @@ public final class NotificationService {
 
   /// Checks current authorization status.
   public func checkAuthorizationStatus() async {
-    let settings = await UNUserNotificationCenter.current().notificationSettings()
-    authorizationStatus = settings.authorizationStatus
-    isAuthorized = settings.authorizationStatus == .authorized
+    let status = await systemOperations.authorizationStatus()
+    authorizationStatus = status
+    isAuthorized = status == .authorized
   }
 
   // MARK: - Sending Notifications

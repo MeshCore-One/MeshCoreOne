@@ -158,7 +158,12 @@ private final class AppBootstrapController {
     Task {
       await BackgroundTaskRunner.live.run(named: "FlushBackgroundStores", host: host) {
         await DebugLogBuffer.shared?.flush()
-        _ = try? await host?.prepareForBackground()
+        guard let host else { return }
+        do {
+          _ = try await host.prepareForBackground()
+        } catch {
+          logger.error("Background WAL drain failed: \(String(describing: error))")
+        }
       }
     }
   }

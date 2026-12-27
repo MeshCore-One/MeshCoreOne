@@ -228,6 +228,49 @@ struct NotificationServiceTests {
     #expect(!rejected)
     #expect(fixture.recorder.requests.isEmpty)
   }
+
+  @Test
+  @MainActor
+  func `checkAuthorizationStatus refreshes cached status and isAuthorized`() async throws {
+    let suiteName = "test.notification-auth-refresh.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defaults.removePersistentDomain(forName: suiteName)
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let box = AuthorizationStatusBox(status: .notDetermined)
+    let service = NotificationService(
+      notificationDefaults: defaults,
+      systemOperations: NotificationService.SystemOperations(
+        setBadgeCount: { _ in },
+        deliveredRequests: { [] },
+        removeDeliveredNotifications: { _ in },
+        authorizationStatus: { box.status }
+      )
+    )
+
+    await service.checkAuthorizationStatus()
+    #expect(service.authorizationStatus == .notDetermined)
+    #expect(!service.isAuthorized)
+
+    box.status = .authorized
+    await service.checkAuthorizationStatus()
+    #expect(service.authorizationStatus == .authorized)
+    #expect(service.isAuthorized)
+
+    box.status = .denied
+    await service.checkAuthorizationStatus()
+    #expect(service.authorizationStatus == .denied)
+    #expect(!service.isAuthorized)
+  }
+}
+
+@MainActor
+private final class AuthorizationStatusBox {
+  var status: UNAuthorizationStatus
+
+  init(status: UNAuthorizationStatus) {
+    self.status = status
+  }
 }
 
 @MainActor

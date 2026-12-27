@@ -13,21 +13,29 @@ public extension NotificationService {
       try await UNUserNotificationCenter.current().add(request)
     }
 
+    private static let liveAuthorizationStatus: @MainActor () async -> UNAuthorizationStatus = {
+      guard hasApplicationBundle else { return .notDetermined }
+      return await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
     public let setBadgeCount: @MainActor (Int) async throws -> Void
     public let deliveredRequests: @MainActor () async -> [UNNotificationRequest]
     public let removeDeliveredNotifications: @MainActor ([String]) -> Void
     public let addNotificationRequest: @MainActor (UNNotificationRequest) async throws -> Void
+    public let authorizationStatus: @MainActor () async -> UNAuthorizationStatus
 
     public init(
       setBadgeCount: @escaping @MainActor (Int) async throws -> Void,
       deliveredRequests: @escaping @MainActor () async -> [UNNotificationRequest],
       removeDeliveredNotifications: @escaping @MainActor ([String]) -> Void,
-      addNotificationRequest: (@MainActor (UNNotificationRequest) async throws -> Void)? = nil
+      addNotificationRequest: (@MainActor (UNNotificationRequest) async throws -> Void)? = nil,
+      authorizationStatus: (@MainActor () async -> UNAuthorizationStatus)? = nil
     ) {
       self.setBadgeCount = setBadgeCount
       self.deliveredRequests = deliveredRequests
       self.removeDeliveredNotifications = removeDeliveredNotifications
       self.addNotificationRequest = addNotificationRequest ?? Self.liveAddNotificationRequest
+      self.authorizationStatus = authorizationStatus ?? Self.liveAuthorizationStatus
     }
 
     public static let live = Self(
