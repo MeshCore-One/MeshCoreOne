@@ -1616,6 +1616,394 @@ struct LegacySwiftDataMigratorTests {
     }
   }
 
+  private struct PopulatedV190FixtureIDs {
+    let deviceID = UUID()
+    let radioID = UUID()
+    let devicePublicKey = Data((0..<32).map { UInt8($0 + 11) })
+    let contactID = UUID()
+    let contactTextRulesID = UUID()
+    let channelID = UUID()
+    let channelTextRulesID = UUID()
+    let dmMessageID = UUID()
+    let channelMessageID = UUID()
+    let reactionID = UUID()
+    let sessionID = UUID()
+    let sessionTextRulesID = UUID()
+    let roomMessageID = UUID()
+    let tracePathID = UUID()
+    let traceRunID = UUID()
+    let blockedSenderID = UUID()
+    let pendingSendID = UUID()
+    let textRuleID = UUID()
+  }
+
+  private func seedPopulatedV190Store(workspace: TestWorkspace) throws -> PopulatedV190FixtureIDs {
+    let fixture = PopulatedV190FixtureIDs()
+
+    do {
+      let config = ModelConfiguration(schema: LegacySchema.schema, url: workspace.paths.legacyStoreURL, allowsSave: true)
+      let container = try ModelContainer(for: LegacySchema.schema, configurations: [config])
+      let context = ModelContext(container)
+
+      context.insert(MC1LegacyMigration.Device(
+        id: fixture.deviceID,
+        radioID: fixture.radioID,
+        publicKey: fixture.devicePublicKey,
+        nodeName: "V190 Radio",
+        lastConnected: Date(timeIntervalSince1970: 1_750_010_000),
+        isActive: true
+      ))
+
+      let contact = MC1LegacyMigration.Contact(
+        id: fixture.contactID,
+        radioID: fixture.radioID,
+        publicKey: Data((0..<32).map { UInt8($0 + 51) }),
+        name: "Alice",
+        typeRawValue: 1
+      )
+      contact.textRulesID = fixture.contactTextRulesID
+      context.insert(contact)
+
+      let channel = MC1LegacyMigration.Channel(
+        id: fixture.channelID,
+        radioID: fixture.radioID,
+        index: 1,
+        name: "#mesh",
+        secret: Data(repeating: 0x33, count: 16)
+      )
+      channel.textRulesID = fixture.channelTextRulesID
+      context.insert(channel)
+
+      let dmMessage = MC1LegacyMigration.Message(
+        id: fixture.dmMessageID,
+        radioID: fixture.radioID,
+        text: "hello v1.9.0",
+        timestamp: 1_750_010_100,
+        createdAt: Date(timeIntervalSince1970: 1_750_010_100),
+        directionRawValue: MessageDirection.incoming.rawValue,
+        statusRawValue: MessageStatus.delivered.rawValue
+      )
+      dmMessage.contactID = fixture.contactID
+      context.insert(dmMessage)
+
+      let channelMessage = MC1LegacyMigration.Message(
+        id: fixture.channelMessageID,
+        radioID: fixture.radioID,
+        text: "channel broadcast",
+        timestamp: 1_750_010_120,
+        createdAt: Date(timeIntervalSince1970: 1_750_010_120),
+        directionRawValue: MessageDirection.incoming.rawValue,
+        statusRawValue: MessageStatus.delivered.rawValue
+      )
+      channelMessage.channelIndex = 1
+      context.insert(channelMessage)
+
+      let reaction = MC1LegacyMigration.Reaction(
+        id: fixture.reactionID,
+        messageID: fixture.dmMessageID,
+        emoji: "🔥",
+        senderName: "Alice",
+        messageHash: "cafe1234",
+        rawText: "r:cafe1234:🔥",
+        receivedAt: Date(timeIntervalSince1970: 1_750_010_130),
+        radioID: fixture.radioID
+      )
+      reaction.contactID = fixture.contactID
+      context.insert(reaction)
+
+      let session = MC1LegacyMigration.RemoteNodeSession(
+        id: fixture.sessionID,
+        radioID: fixture.radioID,
+        publicKey: Data((0..<32).map { UInt8($0 + 91) }),
+        name: "Room One",
+        roleRawValue: RemoteNodeRole.roomServer.rawValue,
+        isConnected: true,
+        permissionLevelRawValue: RoomPermissionLevel.admin.rawValue
+      )
+      session.textRulesID = fixture.sessionTextRulesID
+      context.insert(session)
+
+      let roomMessage = MC1LegacyMigration.RoomMessage(
+        id: fixture.roomMessageID,
+        sessionID: fixture.sessionID,
+        authorKeyPrefix: Data([0x01, 0x02, 0x03, 0x04]),
+        text: "room hello",
+        timestamp: 1_750_010_140,
+        isFromSelf: false
+      )
+      roomMessage.authorName = "Alice"
+      context.insert(roomMessage)
+
+      let tracePath = MC1LegacyMigration.SavedTracePath(
+        id: fixture.tracePathID,
+        radioID: fixture.radioID,
+        name: "Ridge Hop",
+        pathBytes: Data([0x11, 0x22]),
+        createdDate: Date(timeIntervalSince1970: 1_750_010_150)
+      )
+      tracePath.hashSize = 1
+      let traceRun = try MC1LegacyMigration.TracePathRun(
+        id: fixture.traceRunID,
+        date: Date(timeIntervalSince1970: 1_750_010_160),
+        success: true,
+        roundTripMs: 142,
+        hopsData: JSONEncoder().encode([3.5, -1.0])
+      )
+      traceRun.savedPath = tracePath
+      tracePath.runs.append(traceRun)
+      context.insert(tracePath)
+      context.insert(traceRun)
+
+      context.insert(MC1LegacyMigration.BlockedChannelSender(
+        id: fixture.blockedSenderID,
+        name: "NoiseMaker",
+        radioID: fixture.radioID,
+        dateBlocked: Date(timeIntervalSince1970: 1_750_010_170)
+      ))
+
+      let pendingSend = MC1LegacyMigration.PendingSend(
+        id: fixture.pendingSendID,
+        radioID: fixture.radioID,
+        messageID: fixture.dmMessageID,
+        kindRawValue: 0,
+        isResend: false,
+        messageText: "queued text",
+        messageTimestamp: 1_750_010_180,
+        sequence: 1,
+        enqueuedAt: Date(timeIntervalSince1970: 1_750_010_180)
+      )
+      pendingSend.contactID = fixture.contactID
+      pendingSend.attemptCount = 2
+      pendingSend.nextWireAttempt = 1
+      pendingSend.ackCodes = [Data([0xAA, 0xBB, 0xCC, 0xDD])]
+      context.insert(pendingSend)
+
+      try context.save()
+    }
+
+    var rulesPref = TextRulesPreference()
+    rulesPref.append(TextRulesPreference.Rule(id: fixture.textRuleID, phrase: "alert", lookIn: .message, match: .contains))
+    rulesPref.setSelection(.fixed([TextRulesPreference.Key(radioID: fixture.radioID, conversationID: fixture.contactTextRulesID)]), for: .directMessage)
+    rulesPref.setSelection(.fixed([TextRulesPreference.Key(radioID: fixture.radioID, conversationID: fixture.channelTextRulesID)]), for: .hashtagChannel)
+    rulesPref.setSelection(.fixed([TextRulesPreference.Key(radioID: fixture.radioID, conversationID: fixture.sessionTextRulesID)]), for: .room)
+    try JSONEncoder().encode(rulesPref).write(to: workspace.paths.legacyTextRulesURL, options: .atomic)
+
+    try executeSQLiteLeavingUncheckpointedWal(
+      at: workspace.paths.legacyStoreURL,
+      sql: "UPDATE ZDEVICE SET ZNODENAME = 'V190 Radio WAL';"
+    )
+    try? FileManager.default.removeItem(atPath: workspace.paths.legacyStoreURL.path + "-shm")
+    return fixture
+  }
+
+  @Test
+  func `preserves v1.9.0 radioID and all child rows when UserDefaults is completely empty`() async throws {
+    let workspace = try TestWorkspace()
+    defer { workspace.cleanup() }
+
+    #expect(workspace.defaults.object(forKey: "hasPopulatedRadioIDs") == nil)
+    #expect(workspace.defaults.object(forKey: PersistenceKeys.lastConnectedDeviceID) == nil)
+    #expect(workspace.defaults.object(forKey: PersistenceKeys.lastConnectedRadioID) == nil)
+
+    let fixture = try seedPopulatedV190Store(workspace: workspace)
+    let result = try await LegacySwiftDataMigrator().migrate(
+      paths: workspace.paths,
+      defaultsSuiteName: workspace.defaultsSuiteName,
+      now: Date(timeIntervalSince1970: 1_750_010_500)
+    )
+    #expect(result.migratedTextRulesCount == 1)
+
+    let runtime = try Mc1Runtime.open(
+      dbDir: workspace.paths.dbDirectory.path,
+      stagingDir: workspace.paths.stagingDirectory.path,
+      observer: NoopEventObserver(),
+      secretStore: NoopSecretStore(),
+      initialDeviceLocked: false
+    )
+    defer { runtime.shutdown() }
+
+    let derivedID = LegacySwiftDataMigrator.derivePreMigrationRadioID(forDeviceID: fixture.deviceID)
+    let devices = try runtime.fetchDevices()
+    #expect(devices.count == 1)
+    let migratedDevice = try #require(devices.first)
+    #expect(migratedDevice.id == fixture.deviceID.ffiBytes)
+    #expect(migratedDevice.radioId == fixture.radioID.ffiBytes)
+    #expect(migratedDevice.radioId != derivedID.ffiBytes)
+    #expect(migratedDevice.nodeName == "V190 Radio WAL")
+
+    let contacts = try runtime.fetchContacts(radioId: fixture.radioID.ffiBytes, filter: .all)
+    #expect(contacts.count == 1)
+    #expect(contacts.first?.contact.id == fixture.contactID.ffiBytes)
+    #expect(contacts.first?.contact.name == "Alice")
+
+    let channels = try runtime.fetchChannels(radioId: fixture.radioID.ffiBytes)
+    #expect(channels.count == 1)
+    #expect(channels.first?.channel.id == fixture.channelID.ffiBytes)
+    #expect(channels.first?.channel.name == "#mesh")
+
+    let dmRow = try #require(try runtime.fetchMessageById(id: fixture.dmMessageID.ffiBytes))
+    #expect(dmRow.message.radioId == fixture.radioID.ffiBytes)
+    #expect(dmRow.message.contactId == fixture.contactID.ffiBytes)
+    #expect(dmRow.message.text == "hello v1.9.0")
+
+    let chRow = try #require(try runtime.fetchMessageById(id: fixture.channelMessageID.ffiBytes))
+    #expect(chRow.message.radioId == fixture.radioID.ffiBytes)
+    #expect(chRow.message.text == "channel broadcast")
+
+    let reactions = try runtime.fetchReactions(messageId: fixture.dmMessageID.ffiBytes, limit: 50)
+    #expect(reactions.count == 1)
+    #expect(reactions.first?.id == fixture.reactionID.ffiBytes)
+    #expect(reactions.first?.emoji == "🔥")
+    #expect(reactions.first?.contactId == fixture.contactID.ffiBytes)
+
+    let sessions = try runtime.fetchRemoteNodeSessions(query: .byRadio(radioId: fixture.radioID.ffiBytes, connectedOnly: false))
+    #expect(sessions.count == 1)
+    #expect(sessions.first?.meta.session.id == fixture.sessionID.ffiBytes)
+    #expect(sessions.first?.meta.session.name == "Room One")
+
+    let roomMessages = try runtime.fetchRoomMessages(
+      radioId: fixture.radioID.ffiBytes,
+      sessionId: fixture.sessionID.ffiBytes,
+      limit: 50,
+      offset: 0
+    )
+    #expect(roomMessages.count == 1)
+    #expect(roomMessages.first?.id == fixture.roomMessageID.ffiBytes)
+    #expect(roomMessages.first?.text == "room hello")
+
+    let tracePaths = try runtime.fetchSavedTracePaths(query: .byRadio(radioId: fixture.radioID.ffiBytes))
+    #expect(tracePaths.count == 1)
+    #expect(tracePaths.first?.id == fixture.tracePathID.ffiBytes)
+    #expect(tracePaths.first?.name == "Ridge Hop")
+    #expect(tracePaths.first?.runs.count == 1)
+    #expect(tracePaths.first?.runs.first?.id == fixture.traceRunID.ffiBytes)
+    #expect(tracePaths.first?.runs.first?.roundTripMs == 142)
+    #expect(tracePaths.first?.runs.first?.hopsSnr == [3.5, -1.0])
+
+    let blockedSenders = try runtime.fetchBlockedChannelSenders(radioId: fixture.radioID.ffiBytes)
+    #expect(blockedSenders.map(\.name) == ["NoiseMaker"])
+
+    let sqliteURL = workspace.paths.dbDirectory.appendingPathComponent("mc1.sqlite")
+    var db: OpaquePointer?
+    guard sqlite3_open_v2(sqliteURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+          let handle = db else {
+      if let handle = db { sqlite3_close_v2(handle) }
+      Issue.record("Failed to open migrated mc1.sqlite")
+      return
+    }
+    defer { sqlite3_close_v2(handle) }
+    var stmt: OpaquePointer?
+    guard sqlite3_prepare_v2(handle, "SELECT id, radio_id, contact_id, attempt_count, ack_codes FROM pending_sends;", -1, &stmt, nil) == SQLITE_OK,
+          let statement = stmt else {
+      Issue.record("Failed to query pending_sends")
+      return
+    }
+    defer { sqlite3_finalize(statement) }
+    #expect(sqlite3_step(statement) == SQLITE_ROW)
+    #expect(Data(bytes: sqlite3_column_blob(statement, 0), count: Int(sqlite3_column_bytes(statement, 0))) == fixture.pendingSendID.ffiBytes)
+    #expect(Data(bytes: sqlite3_column_blob(statement, 1), count: Int(sqlite3_column_bytes(statement, 1))) == fixture.radioID.ffiBytes)
+    #expect(Data(bytes: sqlite3_column_blob(statement, 2), count: Int(sqlite3_column_bytes(statement, 2))) == fixture.contactID.ffiBytes)
+    #expect(sqlite3_column_int64(statement, 3) == 2)
+    #expect(Data(bytes: sqlite3_column_blob(statement, 4), count: Int(sqlite3_column_bytes(statement, 4))) == Data([0xAA, 0xBB, 0xCC, 0xDD]))
+    #expect(sqlite3_step(statement) == SQLITE_DONE)
+
+    let migratedRules = try JSONDecoder().decode(
+      TextRulesPreference.self,
+      from: Data(contentsOf: workspace.paths.rustTextRulesURL)
+    )
+    #expect(migratedRules.rules.map(\.id) == [fixture.textRuleID])
+    #expect(migratedRules.selection(for: .directMessage) == .fixed([TextRulesPreference.Key(radioID: fixture.radioID, conversationID: fixture.contactID)]))
+    #expect(migratedRules.selection(for: .hashtagChannel) == .fixed([TextRulesPreference.Key(radioID: fixture.radioID, conversationID: fixture.channelID)]))
+    #expect(migratedRules.selection(for: .room) == .fixed([TextRulesPreference.Key(radioID: fixture.radioID, conversationID: fixture.sessionID)]))
+    #expect(!workspace.defaults.bool(forKey: "hasPopulatedRadioIDs"))
+    #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == nil)
+  }
+
+  @Test
+  func `heals lastConnectedRadioID for v1.9.0 device and derives radioID for NULL ZRADIOID device in mixed store`() async throws {
+    let workspace = try TestWorkspace()
+    defer { workspace.cleanup() }
+
+    let v190DeviceID = UUID()
+    let v190RadioID = UUID()
+    let nullDeviceID = UUID()
+    let expectedNullDerivedRadioID = LegacySwiftDataMigrator.derivePreMigrationRadioID(forDeviceID: nullDeviceID)
+    let v190ContactID = UUID()
+
+    workspace.defaults.set(v190DeviceID.uuidString, forKey: PersistenceKeys.lastConnectedDeviceID)
+    workspace.defaults.set("radio", forKey: "device.\(nullDeviceID.uuidString).gpsSource")
+    workspace.defaults.set("phone", forKey: "device.\(v190DeviceID.uuidString).gpsSource")
+
+    do {
+      let config = ModelConfiguration(schema: LegacySchema.schema, url: workspace.paths.legacyStoreURL, allowsSave: true)
+      let container = try ModelContainer(for: LegacySchema.schema, configurations: [config])
+      let context = ModelContext(container)
+
+      context.insert(MC1LegacyMigration.Device(
+        id: v190DeviceID,
+        radioID: v190RadioID,
+        publicKey: Data(repeating: 0x41, count: 32),
+        nodeName: "Populated V190",
+        lastConnected: Date(timeIntervalSince1970: 1_750_020_000),
+        isActive: true
+      ))
+      context.insert(MC1LegacyMigration.Device(
+        id: nullDeviceID,
+        radioID: UUID(),
+        publicKey: Data(repeating: 0x42, count: 32),
+        nodeName: "Legacy Null Radio",
+        lastConnected: Date(timeIntervalSince1970: 1_750_019_000),
+        isActive: false
+      ))
+      context.insert(MC1LegacyMigration.Contact(
+        id: v190ContactID,
+        radioID: v190RadioID,
+        publicKey: Data(repeating: 0x43, count: 32),
+        name: "Bob",
+        typeRawValue: 1
+      ))
+      try context.save()
+    }
+
+    // Leave ZRADIOID = NULL in an uncheckpointed WAL with no -shm and zero children for nullDeviceID
+    // so only the pre-open SQLite NULL inspection can identify it for deterministic derivation.
+    try executeSQLiteLeavingUncheckpointedWal(
+      at: workspace.paths.legacyStoreURL,
+      sql: "UPDATE ZDEVICE SET ZRADIOID = NULL WHERE ZNODENAME = 'Legacy Null Radio';"
+    )
+    try? FileManager.default.removeItem(atPath: workspace.paths.legacyStoreURL.path + "-shm")
+
+    _ = try await LegacySwiftDataMigrator().migrate(
+      paths: workspace.paths,
+      defaultsSuiteName: workspace.defaultsSuiteName,
+      now: Date(timeIntervalSince1970: 1_750_020_500)
+    )
+
+    let runtime = try Mc1Runtime.open(
+      dbDir: workspace.paths.dbDirectory.path,
+      stagingDir: workspace.paths.stagingDirectory.path,
+      observer: NoopEventObserver(),
+      secretStore: NoopSecretStore(),
+      initialDeviceLocked: false
+    )
+    defer { runtime.shutdown() }
+
+    let devices = try runtime.fetchDevices()
+    #expect(devices.count == 2)
+    let migratedV190 = try #require(devices.first(where: { $0.id == v190DeviceID.ffiBytes }))
+    let migratedNull = try #require(devices.first(where: { $0.id == nullDeviceID.ffiBytes }))
+    #expect(migratedV190.radioId == v190RadioID.ffiBytes)
+    #expect(migratedNull.radioId == expectedNullDerivedRadioID.ffiBytes)
+
+    let contacts = try runtime.fetchContacts(radioId: v190RadioID.ffiBytes, filter: .all)
+    #expect(contacts.count == 1)
+    #expect(contacts.first?.contact.id == v190ContactID.ffiBytes)
+
+    #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == v190RadioID.uuidString)
+    #expect(workspace.defaults.string(forKey: "device.\(expectedNullDerivedRadioID.uuidString).gpsSource") == "radio")
+    #expect(workspace.defaults.string(forKey: "device.\(v190RadioID.uuidString).gpsSource") == nil)
+  }
+
   // MARK: - Fixture Seeding & Assertions
 
   private func seedHistoricalStore(workspace: TestWorkspace) throws -> HistoricalFixtureIDs {

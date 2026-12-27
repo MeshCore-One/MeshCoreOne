@@ -2,6 +2,7 @@ import CoreBluetooth
 import Foundation
 @testable import MC1Services
 import ObjectiveC
+import os
 import Testing
 
 /// End-to-end coverage for the two teardown behaviors above the error mapping:
@@ -104,20 +105,28 @@ struct BLEStateMachineBondSuspectRecoveryTests {
 // MARK: - Test doubles and seams
 
 /// Collects `(deviceID, error)` pairs delivered to `BLELifecycleEvent.disconnected`.
-private final class BondSuspectDisconnectionRecorder: @unchecked Sendable {
-  private(set) var events: [(deviceID: UUID, error: Error?)] = []
+private final class BondSuspectDisconnectionRecorder: Sendable {
+  private let storage = OSAllocatedUnfairLock<[(deviceID: UUID, error: (any Error)?)]>(initialState: [])
 
-  func append(deviceID: UUID, error: Error?) {
-    events.append((deviceID, error))
+  var events: [(deviceID: UUID, error: (any Error)?)] {
+    storage.withLock { $0 }
+  }
+
+  func append(deviceID: UUID, error: (any Error)?) {
+    storage.withLock { $0.append((deviceID, error)) }
   }
 }
 
 /// Collects `(deviceID, reason)` pairs delivered to `BLELifecycleEvent.autoReconnecting`.
-private final class BondSuspectAutoReconnectRecorder: @unchecked Sendable {
-  private(set) var events: [(deviceID: UUID, reason: String)] = []
+private final class BondSuspectAutoReconnectRecorder: Sendable {
+  private let storage = OSAllocatedUnfairLock<[(deviceID: UUID, reason: String)]>(initialState: [])
+
+  var events: [(deviceID: UUID, reason: String)] {
+    storage.withLock { $0 }
+  }
 
   func append(deviceID: UUID, reason: String) {
-    events.append((deviceID, reason))
+    storage.withLock { $0.append((deviceID, reason)) }
   }
 }
 

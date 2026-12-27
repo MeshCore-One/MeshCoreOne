@@ -612,3 +612,106 @@ fn mecp_candidates_never_evict_older_fts5_text_hits_and_is_disk_full_classifies_
         5
     );
 }
+
+#[test]
+fn open_recovers_open_store_guard_after_corrupt_notadb_and_bad_wal() {
+    use mc1_store::error::StorageError;
+    use rusqlite::ErrorCode;
+    use std::fs;
+
+    let is_sqlite_code = |err: &StorageError, expected: &[ErrorCode]| {
+        matches!(
+            err,
+            StorageError::Sqlite(rusqlite::Error::SqliteFailure(e, _))
+                if expected.contains(&e.code)
+        )
+    };
+
+    let dir_notadb = tempdir().expect("tempdir notadb");
+    let paths_notadb = StoragePaths::with_single_dir(dir_notadb.path());
+    fs::write(
+        paths_notadb.db_path(),
+        b"this is definitely not a sqlite database file!",
+    )
+    .unwrap();
+    let err_notadb = SqliteStore::open(paths_notadb.clone())
+        .err()
+        .expect("notadb error");
+    assert!(
+        is_sqlite_code(&err_notadb, &[ErrorCode::NotADatabase]),
+        "expected SQLITE_NOTADB, got: {err_notadb:?}"
+    );
+    fs::remove_file(paths_notadb.db_path()).unwrap();
+    let recovered_notadb = SqliteStore::open(paths_notadb).expect("guard released after NOTADB");
+    drop(recovered_notadb);
+
+    let dir_corrupt = tempdir().expect("tempdir corrupt");
+    let paths_corrupt = StoragePaths::with_single_dir(dir_corrupt.path());
+    {
+        let store = SqliteStore::open(paths_corrupt.clone()).expect("init valid db");
+        seed_radio_and_message(&store, u16_id(950), u16_id(951));
+    }
+    let mut db_bytes = fs::read(paths_corrupt.db_path()).expect("read valid db");
+    assert!(db_bytes.len() >= 4096);
+    for b in &mut db_bytes[100..256] {
+        *b = 0xFF;
+    }
+    fs::write(paths_corrupt.db_path(), &db_bytes).unwrap();
+    let err_corrupt = SqliteStore::open(paths_corrupt.clone())
+        .err()
+        .expect("corrupt error");
+    assert!(
+        is_sqlite_code(
+            &err_corrupt,
+            &[ErrorCode::DatabaseCorrupt, ErrorCode::NotADatabase]
+        ),
+        "expected SQLITE_CORRUPT/NOTADB, got: {err_corrupt:?}"
+    );
+    fs::remove_file(paths_corrupt.db_path()).unwrap();
+    let _ = fs::remove_file(paths_corrupt.wal_path());
+    let _ = fs::remove_file(paths_corrupt.shm_path());
+    let recovered_corrupt = SqliteStore::open(paths_corrupt).expect("guard released after CORRUPT");
+    drop(recovered_corrupt);
+
+    let dir_wal = tempdir().expect("tempdir bad wal");
+    let paths_wal = StoragePaths::with_single_dir(dir_wal.path());
+    let valid_wal_bytes = {
+        let store = SqliteStore::open(paths_wal.clone()).expect("init db for wal");
+        seed_radio_and_message(&store, u16_id(960), u16_id(961));
+        fs::read(paths_wal.wal_path()).expect("capture wal before clean drop")
+    };
+    assert!(
+        !valid_wal_bytes.is_empty(),
+        "expected non-empty WAL witness"
+    );
+    let mut bad_wal = vec![0xDEu8; 4096];
+    bad_wal[..4].copy_from_slice(&[0x37, 0x7F, 0x06, 0x82]);
+    fs::write(paths_wal.wal_path(), &bad_wal).unwrap();
+    let _ = fs::remove_file(paths_wal.shm_path());
+    match SqliteStore::open(paths_wal.clone()) {
+        Ok(store) => {
+            store
+                .with_read(|conn| {
+                    let check: String =
+                        conn.query_row("PRAGMA integrity_check;", [], |r| r.get(0))?;
+                    assert_eq!(check, "ok");
+                    Ok(())
+                })
+                .expect("post-bad-wal integrity check");
+            drop(store);
+        }
+        Err(err) => {
+            assert!(
+                is_sqlite_code(&err, &[ErrorCode::DatabaseCorrupt, ErrorCode::NotADatabase]),
+                "expected clean corrupt/notadb error on bad wal, got: {err:?}"
+            );
+            let _ = fs::remove_file(paths_wal.wal_path());
+            let _ = fs::remove_file(paths_wal.shm_path());
+        }
+    }
+    let _ = fs::remove_file(paths_wal.db_path());
+    let _ = fs::remove_file(paths_wal.wal_path());
+    let _ = fs::remove_file(paths_wal.shm_path());
+    let recovered_wal = SqliteStore::open(paths_wal).expect("guard released after bad WAL");
+    drop(recovered_wal);
+}

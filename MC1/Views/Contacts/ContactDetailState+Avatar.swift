@@ -84,6 +84,12 @@ extension ContactDetailState {
   }
 
   private func saveAvatar(image: UIImage) async {
+    let service = contactService
+    let store = dataStore
+    guard service != nil || store != nil || hasCommandOverrideForTesting else {
+      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
+      return
+    }
     let context = operationContext
     isSavingAvatar = true
     let processed = await Task.detached(priority: .userInitiated) {
@@ -97,7 +103,13 @@ extension ContactDetailState {
     }
     do {
       try await runWriteCommand(.avatar) {
-        try await contactService?.updateContactAvatar(contactID: currentContact.id, imageData: processed)
+        if let service {
+          try await service.updateContactAvatar(contactID: currentContact.id, imageData: processed)
+        } else if let store {
+          try await store.updateContactAvatar(contactID: currentContact.id, imageData: processed)
+          appState?.noteContactsChanged()
+          appState?.refreshConversations()
+        }
       }
       guard accepts(context) else { return }
       appState?.avatarStore.invalidate(publicKey: currentContact.publicKey)
@@ -113,11 +125,23 @@ extension ContactDetailState {
   }
 
   private func removeAvatar() async {
+    let service = contactService
+    let store = dataStore
+    guard service != nil || store != nil || hasCommandOverrideForTesting else {
+      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
+      return
+    }
     let context = operationContext
     isSavingAvatar = true
     do {
       try await runWriteCommand(.avatar) {
-        try await contactService?.updateContactAvatar(contactID: currentContact.id, imageData: nil)
+        if let service {
+          try await service.updateContactAvatar(contactID: currentContact.id, imageData: nil)
+        } else if let store {
+          try await store.updateContactAvatar(contactID: currentContact.id, imageData: nil)
+          appState?.noteContactsChanged()
+          appState?.refreshConversations()
+        }
       }
       guard accepts(context) else { return }
       appState?.avatarStore.invalidate(publicKey: currentContact.publicKey)

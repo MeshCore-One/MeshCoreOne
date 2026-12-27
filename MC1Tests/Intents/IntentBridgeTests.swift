@@ -30,4 +30,71 @@ struct IntentBridgeTests {
     #expect(bridge.appState === second)
     #expect(bridge.appState !== first)
   }
+
+  @Test func `waitForAppState returns immediately when already ready`() async {
+    let bridge = IntentBridge()
+    let appState = AppState()
+    bridge.adopt(appState)
+
+    let resolved = await bridge.waitForAppState(timeout: .seconds(5))
+    #expect(resolved === appState)
+  }
+
+  @Test func `waitForAppState returns nil immediately when already unavailable`() async {
+    let bridge = IntentBridge()
+    bridge.markUnavailable()
+
+    let resolved = await bridge.waitForAppState(timeout: .seconds(5))
+    #expect(resolved == nil)
+  }
+
+  @Test func `waitForAppState wakes up on adopt`() async {
+    let bridge = IntentBridge()
+    let appState = AppState()
+
+    let waiter = Task { @MainActor in
+      await bridge.waitForAppState(timeout: .seconds(5))
+    }
+    await Task.yield()
+
+    bridge.adopt(appState)
+    let resolved = await waiter.value
+    #expect(resolved === appState)
+  }
+
+  @Test func `waitForAppState wakes up with nil on markUnavailable`() async {
+    let bridge = IntentBridge()
+
+    let waiter = Task { @MainActor in
+      await bridge.waitForAppState(timeout: .seconds(5))
+    }
+    await Task.yield()
+
+    bridge.markUnavailable()
+    let resolved = await waiter.value
+    #expect(resolved == nil)
+  }
+
+  @Test func `waitForAppState returns nil on timeout`() async {
+    let bridge = IntentBridge()
+
+    let resolved = await bridge.waitForAppState(timeout: .milliseconds(25))
+    #expect(resolved == nil)
+  }
+
+  @Test func `markPending re-arms waiting after markUnavailable`() async {
+    let bridge = IntentBridge()
+    bridge.markUnavailable()
+    #expect(await bridge.waitForAppState(timeout: .seconds(5)) == nil)
+
+    bridge.markPending()
+    let appState = AppState()
+    let waiter = Task { @MainActor in
+      await bridge.waitForAppState(timeout: .seconds(5))
+    }
+    await Task.yield()
+
+    bridge.adopt(appState)
+    #expect(await waiter.value === appState)
+  }
 }

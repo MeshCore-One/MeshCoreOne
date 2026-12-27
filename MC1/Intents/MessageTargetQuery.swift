@@ -26,7 +26,8 @@ struct MessageTargetQuery: EntityQuery {
 
   @MainActor
   private func fetchTargets() async throws -> (contacts: [ContactDTO], channels: [ChannelDTO]) {
-    guard let scope = currentRadioScope(bridge) else { return ([], []) }
+    guard await bridge.waitForAppState() != nil,
+          let scope = currentRadioScope(bridge) else { return ([], []) }
     let contacts = try await scope.store.fetchContacts(radioID: scope.radioID)
     let channels = try await scope.store.fetchChannels(radioID: scope.radioID)
     return (contacts, channels)

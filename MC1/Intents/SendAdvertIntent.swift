@@ -35,7 +35,7 @@ struct SendAdvertIntent: AppIntent {
 
   @MainActor
   func perform() async throws -> some IntentResult & ProvidesDialog {
-    guard let appState = bridge.appState else { throw IntentError.notConnected }
+    guard let appState = await bridge.waitForAppState() else { throw IntentError.notConnected }
     do {
       try await appState.sendSelfAdvert(flood: reach.sendsFlood, allowLocationPrompt: false)
     } catch {

@@ -552,7 +552,8 @@ struct ContactsViewModelTests {
     viewModel.configure(
       dataStore: { store },
       contactService: { nil },
-      advertisementService: { nil }
+      advertisementService: { nil },
+      onOfflineMutation: {}
     )
     await viewModel.loadContacts(radioID: radioID)
     viewModel.upsert(added)
@@ -584,7 +585,8 @@ struct ContactsViewModelTests {
     viewModel.configure(
       dataStore: { store },
       contactService: { nil },
-      advertisementService: { nil }
+      advertisementService: { nil },
+      onOfflineMutation: {}
     )
     await viewModel.loadContacts(radioID: radioID)
     viewModel.admitIfAbsent(added)
@@ -610,7 +612,8 @@ struct ContactsViewModelTests {
     viewModel.configure(
       dataStore: { store },
       contactService: { nil },
-      advertisementService: { nil }
+      advertisementService: { nil },
+      onOfflineMutation: {}
     )
     await viewModel.loadContacts(radioID: radioID)
     viewModel.admitIfAbsent(listed)
@@ -640,7 +643,8 @@ struct ContactsViewModelTests {
     viewModel.configure(
       dataStore: { store },
       contactService: { nil },
-      advertisementService: { nil }
+      advertisementService: { nil },
+      onOfflineMutation: {}
     )
     await viewModel.loadContacts(radioID: radioID)
     viewModel.admitIfAbsent(sameNode)
@@ -665,7 +669,8 @@ struct ContactsViewModelTests {
     viewModel.configure(
       dataStore: { store },
       contactService: { nil },
-      advertisementService: { nil }
+      advertisementService: { nil },
+      onOfflineMutation: {}
     )
     viewModel.admitIfAbsent(pin)
 
@@ -688,7 +693,7 @@ struct ContactsViewModelTests {
 
     let repeater = createContact(type: .repeater)
     model.contacts = [repeater]
-    model.configure(dataStore: { nil }, contactService: { nil }, advertisementService: { nil })
+    model.configure(dataStore: { nil }, contactService: { nil }, advertisementService: { nil }, onOfflineMutation: {})
     await model.setWatchlistMembership(repeater, isMember: true)
     #expect(model.contacts == [repeater])
     #expect(!model.contacts[0].isMyNode)
@@ -730,7 +735,8 @@ struct ContactsViewModelTests {
     model.configure(
       dataStore: { services.dataStore },
       contactService: { services.contactService },
-      advertisementService: { nil }
+      advertisementService: { nil },
+      onOfflineMutation: {}
     )
     await model.loadContacts(radioID: radioID)
     #expect(model.loadedPublicKey(for: radioID) == device.publicKey)
@@ -786,7 +792,8 @@ struct ContactsViewModelTests {
     model.configure(
       dataStore: { store },
       contactService: { services.contactService },
-      advertisementService: { nil }
+      advertisementService: { nil },
+      onOfflineMutation: {}
     )
     model.contacts = [marked]
     model.togglingFavoriteID = marked.id
@@ -861,7 +868,8 @@ struct ContactsViewModelTests {
       model.configure(
         dataStore: { services.dataStore },
         contactService: { services.contactService },
-        advertisementService: { nil }
+        advertisementService: { nil },
+        onOfflineMutation: {}
       )
       await model.loadContacts(radioID: radioID)
 
@@ -887,5 +895,42 @@ struct ContactsViewModelTests {
       container.shutdown()
       throw error
     }
+  }
+
+  @Test
+  func `offline toggleBlocked and updateNickname persist locally and trigger offline mutation callback`() async throws {
+    let radioID = UUID()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let store = PersistenceStore(modelContainer: container)
+    let contact = createContact(radioID: radioID, name: "Alex")
+    try await store.saveContact(contact)
+
+    var offlineMutationCount = 0
+    let viewModel = ContactsViewModel()
+    viewModel.configure(
+      dataStore: { store },
+      contactService: { nil },
+      advertisementService: { nil },
+      onOfflineMutation: { offlineMutationCount += 1 }
+    )
+    await viewModel.loadContacts(radioID: radioID)
+
+    await viewModel.toggleBlocked(contact: contact)
+    #expect(viewModel.errorMessage == nil)
+    #expect(offlineMutationCount == 1)
+    #expect(viewModel.contacts.first?.isBlocked == true)
+    #expect(try await store.fetchContact(id: contact.id)?.isBlocked == true)
+
+    await viewModel.updateNickname(contact: contact, nickname: "  Scout  ")
+    #expect(viewModel.errorMessage == nil)
+    #expect(offlineMutationCount == 2)
+    #expect(viewModel.contacts.first?.nickname == "Scout")
+    #expect(try await store.fetchContact(id: contact.id)?.nickname == "Scout")
+
+    await viewModel.updateNickname(contact: contact, nickname: "   ")
+    #expect(viewModel.errorMessage == nil)
+    #expect(offlineMutationCount == 3)
+    #expect(viewModel.contacts.first?.nickname == nil)
+    #expect(try await store.fetchContact(id: contact.id)?.nickname == nil)
   }
 }

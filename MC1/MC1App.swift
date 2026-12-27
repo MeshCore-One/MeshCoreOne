@@ -74,6 +74,7 @@ private final class AppBootstrapController {
 
   private(set) var machine = AppBootstrapStateMachine()
   private var latestScenePhase: ScenePhase?
+  private var hasStartedReadyLaunch = false
   var migrationProgress: LegacyMigrationProgress?
   let appState: AppState
   private let intentBridge: IntentBridge
@@ -92,6 +93,12 @@ private final class AppBootstrapController {
 
   func configureForUnitTestHost() {
     execute(machine.configureForUnitTestHost())
+  }
+
+  func claimReadyLaunchStartup() -> Bool {
+    guard !hasStartedReadyLaunch else { return false }
+    hasStartedReadyLaunch = true
+    return true
   }
 
   func startInitialBootstrap(isProtectedDataAvailable: Bool) {
@@ -256,6 +263,24 @@ private final class AppBootstrapController {
       case .runBluetoothRestoration:
         runBluetoothRestoration()
       }
+    }
+    syncIntentBridgeReadiness()
+  }
+
+  private func syncIntentBridgeReadiness() {
+    switch machine.state {
+    case .ready:
+      break
+    case .verifyingMigration:
+      intentBridge.markPending()
+    case .awaitingProtectedData:
+      if machine.hasStartedInitialBootstrap, !machine.isDeferredUnlockBootstrapInFlight {
+        intentBridge.markUnavailable()
+      } else {
+        intentBridge.markPending()
+      }
+    case .needsMigration, .migrationFailed, .storageInaccessible, .unitTestHost:
+      intentBridge.markUnavailable()
     }
   }
 
@@ -657,6 +682,7 @@ struct MC1App: App {
 
   @MainActor
   private func runReadyLaunchStartup() async {
+    guard bootstrap.claimReadyLaunchStartup() else { return }
     let appState = bootstrap.appState
     if scenePhase != .background {
       Self.configureTipsIfNeeded()

@@ -104,6 +104,7 @@ final class ContactsViewModel {
   private var dataStoreProvider: @MainActor () -> DataStore? = { nil }
   private var contactServiceProvider: @MainActor () -> ContactService? = { nil }
   private var advertisementServiceProvider: @MainActor () -> AdvertisementService? = { nil }
+  private var onOfflineMutation: @MainActor () -> Void = {}
 
   private var dataStore: DataStore? {
     dataStoreProvider()
@@ -125,11 +126,13 @@ final class ContactsViewModel {
   func configure(
     dataStore: @escaping @MainActor () -> DataStore?,
     contactService: @escaping @MainActor () -> ContactService?,
-    advertisementService: @escaping @MainActor () -> AdvertisementService?
+    advertisementService: @escaping @MainActor () -> AdvertisementService?,
+    onOfflineMutation: @escaping @MainActor () -> Void
   ) {
     dataStoreProvider = dataStore
     contactServiceProvider = contactService
     advertisementServiceProvider = advertisementService
+    self.onOfflineMutation = onOfflineMutation
   }
 
   func loadedPublicKey(for radioID: UUID) -> Data? {
@@ -340,14 +343,27 @@ final class ContactsViewModel {
 
   /// Toggle blocked status
   func toggleBlocked(contact: ContactDTO) async {
-    guard let contactService else { return }
     guard let current = contacts.first(where: { $0.id == contact.id }) else { return }
+    let newBlocked = !current.isBlocked
 
     do {
-      try await contactService.updateContactPreferences(
-        contactID: contact.id,
-        isBlocked: !current.isBlocked
-      )
+      if let contactService {
+        try await contactService.updateContactPreferences(
+          contactID: contact.id,
+          isBlocked: newBlocked
+        )
+      } else if let dataStore {
+        try await dataStore.updateContactLocalPreferences(
+          contactID: contact.id,
+          nickname: .unchanged,
+          isBlocked: newBlocked,
+          isFavorite: nil,
+          clearRemoteCLI: newBlocked
+        )
+        onOfflineMutation()
+      } else {
+        return
+      }
 
       // Update local list
       await loadContacts(radioID: contact.radioID)
@@ -358,13 +374,26 @@ final class ContactsViewModel {
 
   /// Update nickname
   func updateNickname(contact: ContactDTO, nickname: String?) async {
-    guard let contactService else { return }
-
     do {
-      try await contactService.updateContactPreferences(
-        contactID: contact.id,
-        nickname: nickname?.isEmpty == true ? nil : nickname
-      )
+      if let contactService {
+        try await contactService.updateContactPreferences(
+          contactID: contact.id,
+          nickname: nickname?.isEmpty == true ? nil : nickname
+        )
+      } else if let dataStore {
+        let cleaned = nickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let update: ContactNicknameUpdate = cleaned.isEmpty ? .clear : .set(cleaned)
+        try await dataStore.updateContactLocalPreferences(
+          contactID: contact.id,
+          nickname: update,
+          isBlocked: nil,
+          isFavorite: nil,
+          clearRemoteCLI: false
+        )
+        onOfflineMutation()
+      } else {
+        return
+      }
 
       // Update local list
       await loadContacts(radioID: contact.radioID)

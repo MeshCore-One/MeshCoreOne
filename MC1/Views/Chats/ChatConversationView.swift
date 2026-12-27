@@ -628,7 +628,8 @@ struct ChatConversationView: View {
 
   private func refreshContact() async {
     guard case let .dm(contact) = conversationType else { return }
-    if let updated = try? await appState.services?.dataStore.fetchContact(id: contact.id) {
+    let dataStore = appState.services?.dataStore ?? appState.offlineDataStore
+    if let updated = try? await dataStore?.fetchContact(id: contact.id) {
       conversationType = conversationType.replacingContact(updated)
       chatViewModel.currentContact = updated
       chatViewModel.timeline.conversation = .dm(updated)
@@ -671,7 +672,8 @@ struct ChatConversationView: View {
 
   /// Mark unseen mentions as seen on open because chat-list badges track conversation reads, not visible bubbles.
   private func markConversationMentionsSeen() async {
-    guard scenePhase == .active, !Task.isCancelled, let dataStore = appState.services?.dataStore else { return }
+    guard scenePhase == .active, !Task.isCancelled,
+          let dataStore = appState.services?.dataStore ?? appState.offlineDataStore else { return }
     do {
       switch conversationType {
       case let .dm(contact):
@@ -698,7 +700,8 @@ struct ChatConversationView: View {
   }
 
   private func persistMentionSeen(messageID: UUID) async -> Bool {
-    guard scenePhase == .active, !Task.isCancelled, let dataStore = appState.services?.dataStore else { return false }
+    guard scenePhase == .active, !Task.isCancelled,
+          let dataStore = appState.services?.dataStore ?? appState.offlineDataStore else { return false }
     do {
       try await dataStore.markMentionSeen(messageID: messageID)
       guard scenePhase == .active, !Task.isCancelled else { return false }
@@ -915,38 +918,58 @@ struct ChatConversationView: View {
   // MARK: - Blocking (Channel only)
 
   private func performBlock(senderName: String, radioID: UUID, contactIDs: Set<UUID>) async {
-    guard let services = appState.services else { return }
+    guard let dataStore = appState.services?.dataStore ?? appState.offlineDataStore else { return }
 
     let dto = BlockedChannelSenderDTO(name: senderName, radioID: radioID)
     do {
-      try await services.dataStore.saveBlockedChannelSender(dto)
+      try await dataStore.saveBlockedChannelSender(dto)
     } catch {
       logger.error("Failed to save blocked channel sender: \(error)")
       return
     }
 
     // Delete existing channel messages from the blocked sender
-    try? await services.dataStore.deleteChannelMessages(fromSender: senderName, radioID: radioID)
+    try? await dataStore.deleteChannelMessages(fromSender: senderName, radioID: radioID)
 
+    let contactService = appState.services?.contactService
     for contactID in contactIDs {
       do {
-        try await services.contactService.updateContactPreferences(
-          contactID: contactID,
-          isBlocked: true
-        )
+        if let contactService {
+          try await contactService.updateContactPreferences(
+            contactID: contactID,
+            isBlocked: true
+          )
+        } else {
+          try await dataStore.updateContactLocalPreferences(
+            contactID: contactID,
+            nickname: .unchanged,
+            isBlocked: true,
+            isFavorite: nil,
+            clearRemoteCLI: true
+          )
+        }
       } catch {
         logger.error("Failed to block contact \(contactID): \(error)")
       }
     }
 
+    let syncCoordinator = appState.services?.syncCoordinator
     if !contactIDs.isEmpty {
-      services.syncCoordinator.notifyContactsChanged()
+      if let syncCoordinator {
+        syncCoordinator.notifyContactsChanged()
+      } else {
+        appState.noteContactsChanged()
+      }
     }
 
     if case let .channel(channel) = conversationType {
       await chatViewModel.loadChannelMessages(for: channel, populateMode: .replace)
     }
-    services.syncCoordinator.notifyConversationsChanged()
+    if let syncCoordinator {
+      syncCoordinator.notifyConversationsChanged()
+    } else {
+      appState.refreshConversations()
+    }
   }
 }
 

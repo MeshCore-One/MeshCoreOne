@@ -1010,9 +1010,15 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
     disconnectedFired.withLock { $0 = false }
     preservation.withLock { $0.attachFailurePreserve = defaultPreservePhysicalOnFailure }
     if installLifecycleHandler {
+      let expectedDeviceID = deviceID
+      let forwardedReconnected = onReconnected
       let forwardedLifecycle = onLifecycleEvent
       await transport.setLifecycleHandler { [weak self] event in
-        self?.handleLifecycleEvent(event)
+        if let self {
+          self.handleLifecycleEvent(event)
+        } else if case let .reconnected(origin) = event, origin.deviceID == expectedDeviceID {
+          forwardedReconnected?(origin)
+        }
         forwardedLifecycle?(event)
       }
     }

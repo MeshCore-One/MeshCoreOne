@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 internal import MC1FFIBindings
 import os
+import SQLite3
 import SwiftData
 
 public enum LegacyMigrationError: Error, Sendable, Equatable, LocalizedError {
@@ -270,6 +271,11 @@ public struct LegacySwiftDataMigrator: Sendable {
     }
 
     var state = MigrationTransformState(defaults: defaults)
+    let deviceSchemaInspection: DeviceSchemaInspection? = if state.needsRadioIDMigration {
+      try Self.inspectClonedDeviceSchema(at: cloneStoreURL)
+    } else {
+      nil
+    }
     var counts: [String: Int] = [:]
     let totalRows: Int
     var completedRows = 0
@@ -305,6 +311,7 @@ public struct LegacySwiftDataMigrator: Sendable {
 
       try migrateCoreEntities(
         context: streamContext,
+        deviceSchemaInspection: deviceSchemaInspection,
         state: &state,
         counts: &counts,
         reportProgress: reportProgress
@@ -536,13 +543,24 @@ public struct LegacySwiftDataMigrator: Sendable {
 
   private func migrateCoreEntities(
     context: BatchStreamContext,
+    deviceSchemaInspection: DeviceSchemaInspection?,
     state: inout MigrationTransformState,
     counts: inout [String: Int],
     reportProgress: (LegacyMigrationPhase, Int) -> Void
   ) throws {
     try checkCancelled(context.cancel)
     let rawDevices = try context.modelContext.fetch(FetchDescriptor<Device>())
-    let dedupedDevices = deduplicateDevices(rawDevices, state: &state)
+    let referencedChildRadioIDs: Set<UUID> = if state.needsRadioIDMigration {
+      try collectReferencedChildRadioIDs(in: context.modelContext, cancel: context.cancel)
+    } else {
+      []
+    }
+    let dedupedDevices = deduplicateDevices(
+      rawDevices,
+      deviceSchemaInspection: deviceSchemaInspection,
+      referencedChildRadioIDs: referencedChildRadioIDs,
+      state: &state
+    )
     counts["devices"] = try streamRows(
       dedupedDevices,
       table: .devices,
@@ -1049,16 +1067,176 @@ public struct LegacySwiftDataMigrator: Sendable {
 
   // MARK: - Deterministic Deduplication
 
+  private static func inspectClonedDeviceSchema(at cloneStoreURL: URL) throws -> DeviceSchemaInspection {
+    var db: OpaquePointer?
+    // Open read-write on the disposable clone so SQLite recovers an uncheckpointed -wal without -shm.
+    let openRC = sqlite3_open_v2(cloneStoreURL.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nil)
+    guard openRC == SQLITE_OK, let handle = db else {
+      let msg = db.flatMap { sqlite3_errmsg($0) }.map { String(cString: $0) } ?? "SQLite open failed (\(openRC))"
+      if let handle = db { sqlite3_close_v2(handle) }
+      throw LegacyMigrationError.cloneFailed("Failed to inspect cloned store schema: \(msg)")
+    }
+    defer { sqlite3_close_v2(handle) }
+    sqlite3_busy_timeout(handle, 5000)
+
+    let queryOnlyRC = sqlite3_exec(handle, "PRAGMA query_only = ON;", nil, nil, nil)
+    guard queryOnlyRC == SQLITE_OK else {
+      let msg = sqlite3_errmsg(handle).map { String(cString: $0) } ?? "PRAGMA query_only failed (\(queryOnlyRC))"
+      throw LegacyMigrationError.cloneFailed("Failed to lock cloned store schema inspection: \(msg)")
+    }
+
+    var hasDeviceTable = false
+    var hasDeviceIDColumn = false
+    var hasDeviceRadioIDColumn = false
+
+    do {
+      var pragmaStmt: OpaquePointer?
+      let prepRC = sqlite3_prepare_v2(handle, "PRAGMA table_info(ZDEVICE);", -1, &pragmaStmt, nil)
+      guard prepRC == SQLITE_OK, let statement = pragmaStmt else {
+        let msg = sqlite3_errmsg(handle).map { String(cString: $0) } ?? "PRAGMA table_info failed (\(prepRC))"
+        throw LegacyMigrationError.cloneFailed("Failed to inspect ZDEVICE columns: \(msg)")
+      }
+      defer { sqlite3_finalize(statement) }
+
+      while true {
+        let stepRC = sqlite3_step(statement)
+        if stepRC == SQLITE_ROW {
+          hasDeviceTable = true
+          if let namePtr = sqlite3_column_text(statement, 1) {
+            let columnName = String(cString: namePtr)
+            if columnName.caseInsensitiveCompare("ZID") == .orderedSame {
+              hasDeviceIDColumn = true
+            } else if columnName.caseInsensitiveCompare("ZRADIOID") == .orderedSame {
+              hasDeviceRadioIDColumn = true
+            }
+          }
+        } else if stepRC == SQLITE_DONE {
+          break
+        } else {
+          let msg = sqlite3_errmsg(handle).map { String(cString: $0) } ?? "PRAGMA table_info step failed (\(stepRC))"
+          throw LegacyMigrationError.cloneFailed("Failed to read ZDEVICE columns: \(msg)")
+        }
+      }
+    }
+
+    guard hasDeviceTable, hasDeviceRadioIDColumn else {
+      return DeviceSchemaInspection(hasDeviceRadioIDColumn: false, deviceIDsWithNullRadioID: [])
+    }
+    guard hasDeviceIDColumn else {
+      return DeviceSchemaInspection(hasDeviceRadioIDColumn: true, deviceIDsWithNullRadioID: [])
+    }
+
+    var nullRadioIDDeviceIDs = Set<UUID>()
+    var selectStmt: OpaquePointer?
+    let prepRC = sqlite3_prepare_v2(
+      handle,
+      "SELECT ZID, ZRADIOID FROM ZDEVICE WHERE ZRADIOID IS NULL;",
+      -1,
+      &selectStmt,
+      nil
+    )
+    guard prepRC == SQLITE_OK, let statement = selectStmt else {
+      let msg = sqlite3_errmsg(handle).map { String(cString: $0) } ?? "ZDEVICE query failed (\(prepRC))"
+      throw LegacyMigrationError.cloneFailed("Failed to inspect ZDEVICE radio IDs: \(msg)")
+    }
+    defer { sqlite3_finalize(statement) }
+
+    while true {
+      let stepRC = sqlite3_step(statement)
+      if stepRC == SQLITE_ROW {
+        if let deviceID = decodeSQLiteUUID(statement: statement, column: 0) {
+          nullRadioIDDeviceIDs.insert(deviceID)
+        }
+      } else if stepRC == SQLITE_DONE {
+        break
+      } else {
+        let msg = sqlite3_errmsg(handle).map { String(cString: $0) } ?? "ZDEVICE query step failed (\(stepRC))"
+        throw LegacyMigrationError.cloneFailed("Failed to read ZDEVICE radio IDs: \(msg)")
+      }
+    }
+
+    return DeviceSchemaInspection(
+      hasDeviceRadioIDColumn: true,
+      deviceIDsWithNullRadioID: nullRadioIDDeviceIDs
+    )
+  }
+
+  private static func decodeSQLiteUUID(statement: OpaquePointer, column: Int32) -> UUID? {
+    switch sqlite3_column_type(statement, column) {
+    case SQLITE_BLOB:
+      guard sqlite3_column_bytes(statement, column) == 16,
+            let rawBytes = sqlite3_column_blob(statement, column) else {
+        return nil
+      }
+      let bytes = rawBytes.assumingMemoryBound(to: UInt8.self)
+      return UUID(uuid: (
+        bytes[0], bytes[1], bytes[2], bytes[3],
+        bytes[4], bytes[5], bytes[6], bytes[7],
+        bytes[8], bytes[9], bytes[10], bytes[11],
+        bytes[12], bytes[13], bytes[14], bytes[15]
+      ))
+    case SQLITE_TEXT:
+      guard let text = sqlite3_column_text(statement, column) else { return nil }
+      return UUID(uuidString: String(cString: text))
+    default:
+      return nil
+    }
+  }
+
+  private func collectReferencedChildRadioIDs(
+    in modelContext: ModelContext,
+    cancel: FfiCancelToken
+  ) throws -> Set<UUID> {
+    var radioIDs = Set<UUID>()
+
+    func collect<Model: PersistentModel>(_ type: Model.Type, extract: (Model) -> UUID?) throws {
+      try checkCancelled(cancel)
+      try modelContext.enumerate(FetchDescriptor<Model>(), batchSize: Self.maxRowsPerBatch) { model in
+        try checkCancelled(cancel)
+        if let radioID = extract(model) {
+          radioIDs.insert(radioID)
+        }
+      }
+    }
+
+    try collect(Contact.self) { $0.radioID }
+    try collect(Channel.self) { $0.radioID }
+    try collect(Message.self) { $0.radioID }
+    try collect(Reaction.self) { $0.radioID }
+    try collect(RemoteNodeSession.self) { $0.radioID }
+    try collect(SavedTracePath.self) { $0.radioID }
+    try collect(DiscoveredNode.self) { $0.radioID }
+    try collect(BlockedChannelSender.self) { $0.radioID }
+    try collect(RxLogEntry.self) { $0.radioID }
+    try collect(PendingSend.self) { $0.radioID }
+    try collect(PendingRadioErase.self) { $0.radioID }
+    try collect(RecentlyBlockedMessage.self) { $0.radioID }
+    try collect(NodeStatusSnapshot.self) { $0.selfRadioID }
+
+    return radioIDs
+  }
+
   private func deduplicateDevices(
     _ devices: [Device],
+    deviceSchemaInspection: DeviceSchemaInspection?,
+    referencedChildRadioIDs: Set<UUID>,
     state: inout MigrationTransformState
   ) -> [DeviceRowPayload] {
     var candidates: [DeviceRowPayload] = []
     candidates.reserveCapacity(devices.count)
 
+    let hasDeviceRadioIDColumn = deviceSchemaInspection?.hasDeviceRadioIDColumn ?? true
+    let deviceIDsWithNullRadioID = deviceSchemaInspection?.deviceIDsWithNullRadioID ?? []
+
     for device in devices {
+      let deviceNeedsPreMigration = state.needsRadioIDMigration && (
+        !hasDeviceRadioIDColumn
+          || deviceIDsWithNullRadioID.contains(device.id)
+          || device.radioID == device.id
+          || (referencedChildRadioIDs.contains(device.id) && !referencedChildRadioIDs.contains(device.radioID))
+      )
       let assignedRadioID: UUID
-      if state.needsRadioIDMigration {
+      if deviceNeedsPreMigration {
         assignedRadioID = Self.derivePreMigrationRadioID(forDeviceID: device.id)
         state.preMigrationDeviceIDToRadioID[device.id] = assignedRadioID
       } else {
@@ -1125,9 +1303,9 @@ public struct LegacySwiftDataMigrator: Sendable {
       return lhs.id.uuidString < rhs.id.uuidString
     }
 
-    if state.needsRadioIDMigration {
-      state.orderedPreMigrationDeviceIDs = candidates.map(\.id)
-    }
+    state.orderedPreMigrationDeviceIDs = candidates
+      .map(\.id)
+      .filter { state.preMigrationDeviceIDToRadioID[$0] != nil }
 
     var survivors: [DeviceRowPayload] = []
     var indexByRadioID: [UUID: Int] = [:]
@@ -1146,12 +1324,13 @@ public struct LegacySwiftDataMigrator: Sendable {
           state.collapsedRadioIDOrder.append(candidate.radioID)
         }
         state.radioIDRemap[candidate.radioID] = canonicalRadioID
-        if state.needsRadioIDMigration {
+        if state.preMigrationDeviceIDToRadioID[candidate.id] != nil {
           state.radioIDRemap[candidate.id] = canonicalRadioID
         }
         if candidate.id != survivors[idx].id {
           state.deviceIDRemap[candidate.id] = survivors[idx].id
         }
+        state.deviceIDToCanonicalRadioID[candidate.id] = canonicalRadioID
         survivors[idx].mergeAuxiliary(from: candidate)
       } else {
         if candidate.isActive {
@@ -1164,6 +1343,7 @@ public struct LegacySwiftDataMigrator: Sendable {
         let idx = survivors.count
         survivors.append(candidate)
         state.survivingRadioIDs.insert(candidate.radioID)
+        state.deviceIDToCanonicalRadioID[candidate.id] = candidate.radioID
         indexByRadioID[candidate.radioID] = idx
         indexByPublicKey[candidate.publicKey] = idx
         indexByDeviceID[candidate.id] = idx
@@ -1733,27 +1913,30 @@ public struct LegacySwiftDataMigrator: Sendable {
     state: MigrationTransformState,
     defaults: UserDefaults
   ) {
-    if state.needsRadioIDMigration {
-      // Copy per-device preference keys onto the new radioIDs without deleting the legacy keys
-      // or flipping hasPopulatedRadioIDs so a 1.9.x rollback still operates on untouched default.store.
-      for oldDeviceID in state.orderedPreMigrationDeviceIDs {
-        guard let assignedRadioID = state.preMigrationDeviceIDToRadioID[oldDeviceID] else { continue }
-        let canonicalRadioID = state.resolveRadioID(assignedRadioID)
-        copyDevicePreferenceKeys(from: oldDeviceID, to: canonicalRadioID, in: defaults)
-      }
+    // Copy per-device preference keys onto the new radioIDs without deleting the legacy keys
+    // or flipping hasPopulatedRadioIDs so a 1.9.x rollback still operates on untouched default.store.
+    for oldDeviceID in state.orderedPreMigrationDeviceIDs {
+      guard let assignedRadioID = state.preMigrationDeviceIDToRadioID[oldDeviceID] else { continue }
+      let canonicalRadioID = state.resolveRadioID(assignedRadioID)
+      copyDevicePreferenceKeys(from: oldDeviceID, to: canonicalRadioID, in: defaults)
+    }
 
-      let currentLastRadioID = defaults.string(forKey: Self.lastConnectedRadioIDKey).flatMap(UUID.init(uuidString:))
-      let needsLastRadioIDBackfill: Bool = if let currentLastRadioID {
-        !state.survivingRadioIDs.contains(currentLastRadioID) && state.radioIDRemap[currentLastRadioID] == nil
+    let currentLastRadioID = defaults.string(forKey: Self.lastConnectedRadioIDKey).flatMap(UUID.init(uuidString:))
+    let needsLastRadioIDBackfill: Bool = if let currentLastRadioID {
+      !state.survivingRadioIDs.contains(currentLastRadioID) && state.radioIDRemap[currentLastRadioID] == nil
+    } else {
+      true
+    }
+    if needsLastRadioIDBackfill,
+       let lastDeviceIDString = defaults.string(forKey: Self.lastConnectedDeviceIDKey),
+       let lastDeviceID = UUID(uuidString: lastDeviceIDString) {
+      let resolvedRadioID: UUID? = if let mappedRadioID = state.preMigrationDeviceIDToRadioID[lastDeviceID] {
+        state.resolveRadioID(mappedRadioID)
       } else {
-        true
+        state.deviceIDToCanonicalRadioID[lastDeviceID]
       }
-      if needsLastRadioIDBackfill,
-         let lastDeviceIDString = defaults.string(forKey: Self.lastConnectedDeviceIDKey),
-         let lastDeviceID = UUID(uuidString: lastDeviceIDString),
-         let mappedRadioID = state.preMigrationDeviceIDToRadioID[lastDeviceID] {
-        let canonical = state.resolveRadioID(mappedRadioID)
-        defaults.set(canonical.uuidString, forKey: Self.lastConnectedRadioIDKey)
+      if let resolvedRadioID {
+        defaults.set(resolvedRadioID.uuidString, forKey: Self.lastConnectedRadioIDKey)
       }
     }
 
@@ -1929,6 +2112,11 @@ public struct LegacySwiftDataMigrator: Sendable {
 
 // MARK: - Transform State & Dedup Keys
 
+private struct DeviceSchemaInspection {
+  let hasDeviceRadioIDColumn: Bool
+  let deviceIDsWithNullRadioID: Set<UUID>
+}
+
 private struct BatchStreamContext {
   let modelContext: ModelContext
   let writer: FfiLocalMigrationWriter
@@ -1948,6 +2136,7 @@ private struct MigrationTransformState {
   var collapsedRadioIDOrder: [UUID] = []
   var radioIDRemap: [UUID: UUID] = [:]
   var deviceIDRemap: [UUID: UUID] = [:]
+  var deviceIDToCanonicalRadioID: [UUID: UUID] = [:]
   var survivingRadioIDs: Set<UUID> = []
   var contactIDRemap: [UUID: UUID] = [:]
   var sessionIDRemap: [UUID: UUID] = [:]
@@ -1960,7 +2149,7 @@ private struct MigrationTransformState {
   }
 
   func resolveRadioID(_ raw: UUID) -> UUID {
-    let afterPreMigration = needsRadioIDMigration ? (preMigrationDeviceIDToRadioID[raw] ?? raw) : raw
+    let afterPreMigration = preMigrationDeviceIDToRadioID[raw] ?? raw
     return radioIDRemap[afterPreMigration] ?? afterPreMigration
   }
 

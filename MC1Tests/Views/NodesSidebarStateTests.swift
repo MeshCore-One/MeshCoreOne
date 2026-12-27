@@ -95,6 +95,38 @@ struct NodesSidebarStateTests {
   }
 
   @Test
+  func `Blocked Contacts loads blocked contacts offline from offlineDataStore`() async throws {
+    let fixture = try makeFixture()
+    defer { fixture.cleanUp() }
+    #expect(fixture.appState.services == nil)
+    let store = try #require(fixture.appState.offlineDataStore)
+    let blocked = ContactDTO.testFixture(
+      radioID: fixture.radioID,
+      publicKey: Data(repeating: 0xC1, count: ProtocolLimits.publicKeySize),
+      name: "Blocked Node",
+      isBlocked: true
+    )
+    let allowed = ContactDTO.testFixture(
+      radioID: fixture.radioID,
+      publicKey: Data(repeating: 0xC2, count: ProtocolLimits.publicKeySize),
+      name: "Allowed Node",
+      isBlocked: false
+    )
+    try await store.saveContact(blocked)
+    try await store.saveContact(allowed)
+
+    let state = BlockedContactsState()
+    defer { state.end() }
+    state.configure(appState: fixture.appState)
+    state.reloadIfNeeded(appState: fixture.appState)
+
+    try await waitUntil("BlockedContactsState should load offline blocked contacts") {
+      !state.isLoading && state.contacts.map(\.id) == [blocked.id]
+    }
+    #expect(state.errorMessage == nil)
+  }
+
+  @Test
   func `initial Favorites choice is applied once and preserves a user's later segment`() {
     let model = ContactsViewModel()
     model.contacts = [makeContact(isFavorite: true)]

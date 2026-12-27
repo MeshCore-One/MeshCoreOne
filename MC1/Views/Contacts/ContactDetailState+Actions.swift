@@ -118,12 +118,31 @@ extension ContactDetailState {
   }
 
   func toggleBlocked() async {
+    let service = contactService
+    let store = dataStore
+    guard service != nil || store != nil else {
+      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
+      return
+    }
     let context = operationContext
+    let newBlocked = !currentContact.isBlocked
     do {
-      try await contactService?.updateContactPreferences(
-        contactID: currentContact.id,
-        isBlocked: !currentContact.isBlocked
-      )
+      if let service {
+        try await service.updateContactPreferences(
+          contactID: currentContact.id,
+          isBlocked: newBlocked
+        )
+      } else if let store {
+        try await store.updateContactLocalPreferences(
+          contactID: currentContact.id,
+          nickname: .unchanged,
+          isBlocked: newBlocked,
+          isFavorite: nil,
+          clearRemoteCLI: newBlocked
+        )
+        appState?.noteContactsChanged()
+        appState?.refreshConversations()
+      }
       guard accepts(context) else { return }
       await refreshContact()
     } catch {
@@ -154,7 +173,8 @@ extension ContactDetailState {
 
   func clearMessages() async {
     let service = contactService
-    guard service != nil || hasCommandOverrideForTesting else {
+    let store = dataStore
+    guard service != nil || store != nil || hasCommandOverrideForTesting else {
       errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
       return
     }
@@ -165,7 +185,14 @@ extension ContactDetailState {
     errorMessage = nil
     do {
       try await runWriteCommand(.clearMessages) {
-        try await service?.clearContactMessages(contactID: contactID)
+        if let service {
+          try await service.clearContactMessages(contactID: contactID)
+        } else if let store {
+          try await store.deleteMessagesForContact(contactID: contactID)
+          try await store.clearUnreadCount(contactID: contactID)
+          try await store.clearUnreadMentionCount(contactID: contactID)
+          appState?.refreshConversations()
+        }
       }
       await notifications?.removeDeliveredNotifications(forContactID: contactID)
       await notifications?.updateBadgeCount()
@@ -240,12 +267,32 @@ extension ContactDetailState {
 
   func saveNickname() async {
     guard !isSaving else { return }
+    let service = contactService
+    let store = dataStore
+    guard service != nil || store != nil || hasCommandOverrideForTesting else {
+      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
+      return
+    }
     let context = operationContext
     let draft = nickname
     isSaving = true
     do {
       try await runWriteCommand(.nickname) {
-        try await contactService?.updateContactPreferences(contactID: currentContact.id, nickname: draft)
+        if let service {
+          try await service.updateContactPreferences(contactID: currentContact.id, nickname: draft)
+        } else if let store {
+          let cleaned = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+          let update: ContactNicknameUpdate = cleaned.isEmpty ? .clear : .set(cleaned)
+          try await store.updateContactLocalPreferences(
+            contactID: currentContact.id,
+            nickname: update,
+            isBlocked: nil,
+            isFavorite: nil,
+            clearRemoteCLI: false
+          )
+          appState?.noteContactsChanged()
+          appState?.refreshConversations()
+        }
       }
       guard accepts(context) else { return }
       await refreshContact()

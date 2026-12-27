@@ -58,6 +58,8 @@ enum LogExportService {
     let content = await generateExport(appState: appState, persistenceStore: persistenceStore)
 
     let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
     formatter.dateFormat = "yyyy-MM-dd-HHmmss"
     let timestamp = formatter.string(from: Date())
     let filename = "MeshCore-One-Debug-\(timestamp).txt"
@@ -171,6 +173,8 @@ enum LogExportService {
         lines.append("(No logs found)")
       } else {
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
 
         for entry in entries {

@@ -1187,6 +1187,10 @@ final class StreamBroadcastHub<Element: Sendable>: Sendable {
     self.bufferingPolicy = bufferingPolicy
   }
 
+  deinit {
+    close()
+  }
+
   func makeStream() -> AsyncStream<Element> {
     AsyncStream(Element.self, bufferingPolicy: bufferingPolicy) { continuation in
       let registeredID = state.withLock { current -> UInt64? in
@@ -1200,8 +1204,8 @@ final class StreamBroadcastHub<Element: Sendable>: Sendable {
         continuation.finish()
         return
       }
-      continuation.onTermination = { [self] _ in
-        _ = state.withLock { $0.continuations.removeValue(forKey: registeredID) }
+      continuation.onTermination = { [weak self] _ in
+        _ = self?.state.withLock { $0.continuations.removeValue(forKey: registeredID) }
       }
     }
   }
@@ -1226,8 +1230,8 @@ final class StreamBroadcastHub<Element: Sendable>: Sendable {
       continuation.finish()
       return (initialStage, stream)
     }
-    continuation.onTermination = { [self] _ in
-      _ = state.withLock { $0.continuations.removeValue(forKey: registeredID) }
+    continuation.onTermination = { [weak self] _ in
+      _ = self?.state.withLock { $0.continuations.removeValue(forKey: registeredID) }
     }
     return (initialStage, stream)
   }
@@ -1319,7 +1323,7 @@ final class StreamBroadcastHub<Element: Sendable>: Sendable {
   }
 }
 
-private final class ReplayStreamHub<Element: Sendable>: Sendable {
+final class ReplayStreamHub<Element: Sendable>: Sendable {
   private struct State: Sendable {
     var current: Element
     var nextID: UInt64 = 1
@@ -1334,6 +1338,10 @@ private final class ReplayStreamHub<Element: Sendable>: Sendable {
   init(initial: Element, bufferingPolicy: AsyncStream<Element>.Continuation.BufferingPolicy) {
     self.bufferingPolicy = bufferingPolicy
     state = Mutex(State(current: initial))
+  }
+
+  deinit {
+    close()
   }
 
   var current: Element {
@@ -1358,8 +1366,8 @@ private final class ReplayStreamHub<Element: Sendable>: Sendable {
         continuation.finish()
         return
       }
-      continuation.onTermination = { [self] _ in
-        _ = state.withLock { $0.continuations.removeValue(forKey: registeredID) }
+      continuation.onTermination = { [weak self] _ in
+        _ = self?.state.withLock { $0.continuations.removeValue(forKey: registeredID) }
       }
     }
   }

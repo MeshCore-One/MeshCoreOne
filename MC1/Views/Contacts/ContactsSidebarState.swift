@@ -36,9 +36,13 @@ final class ContactsSidebarState {
   func configure(appState: AppState) {
     guard !isEnded else { return }
     viewModel.configure(
-      dataStore: { [appState] in appState.offlineDataStore },
+      dataStore: { [appState] in appState.services?.dataStore ?? appState.offlineDataStore },
       contactService: { [appState] in appState.services?.contactService },
-      advertisementService: { [appState] in appState.services?.advertisementService }
+      advertisementService: { [appState] in appState.services?.advertisementService },
+      onOfflineMutation: { [weak appState] in
+        appState?.noteContactsChanged()
+        appState?.refreshConversations()
+      }
     )
     guard !hasConfigured else { return }
     hasConfigured = true

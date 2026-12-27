@@ -28,7 +28,7 @@ struct StatusQueryIntent: AppIntent {
 
   @MainActor
   func perform() async throws -> some IntentResult & ProvidesDialog {
-    guard let appState = bridge.appState else {
+    guard let appState = await bridge.waitForAppState() else {
       return .result(dialog: IntentDialog(stringLiteral: L10n.Tools.Intent.Status.Dialog.notReady))
     }
     return .result(dialog: IntentDialog(stringLiteral: Self.dialogText(for: appState)))

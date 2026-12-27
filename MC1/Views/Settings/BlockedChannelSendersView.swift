@@ -51,13 +51,13 @@ struct BlockedChannelSendersView: View {
   }
 
   private func loadBlockedSenders() async {
-    guard let services = appState.services,
-          let radioID = appState.connectedDevice?.radioID else { return }
+    guard let dataStore = appState.services?.dataStore ?? appState.offlineDataStore,
+          let radioID = appState.currentRadioID else { return }
     isLoading = true
     defer { isLoading = false }
 
     do {
-      blockedSenders = try await services.dataStore.fetchBlockedChannelSenders(
+      blockedSenders = try await dataStore.fetchBlockedChannelSenders(
         radioID: radioID
       )
     } catch {
@@ -71,12 +71,12 @@ struct BlockedChannelSendersView: View {
     blockedSenders.remove(atOffsets: offsets)
 
     Task {
-      guard let services = appState.services,
-            let radioID = appState.connectedDevice?.radioID else { return }
+      guard let dataStore = appState.services?.dataStore ?? appState.offlineDataStore,
+            let radioID = appState.currentRadioID else { return }
 
       for sender in sendersToUnblock {
         do {
-          try await services.dataStore.deleteBlockedChannelSender(
+          try await dataStore.deleteBlockedChannelSender(
             radioID: radioID,
             name: sender.name
           )
@@ -85,7 +85,11 @@ struct BlockedChannelSendersView: View {
         }
       }
 
-      services.syncCoordinator.notifyConversationsChanged()
+      if let services = appState.services {
+        services.syncCoordinator.notifyConversationsChanged()
+      } else {
+        appState.refreshConversations()
+      }
     }
   }
 }

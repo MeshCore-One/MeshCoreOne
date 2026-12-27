@@ -525,6 +525,171 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
     assert_eq!(env["version"], 2);
     assert_eq!(env["devices"][0]["blePin"], 0);
     assert!(env["messages"][0]["linkPreviewImageData"].is_null());
+
+    let reimport_tmp = TempDir::new().unwrap();
+    let backup_file = reimport_tmp.path().join("migrated.mc1backup");
+    fs::write(&backup_file, &out).unwrap();
+    let reimport_store = SqliteStore::open(StoragePaths::with_single_dir(
+        reimport_tmp.path().join("db"),
+    ))
+    .unwrap();
+    let staged = mc1_store::backup::stage::stage_backup(
+        mc1_store::backup::stage::BackupSource::Path(backup_file),
+        reimport_tmp.path(),
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(staged.version, 2);
+    let import_res = mc1_store::backup::commit::commit_staged_backup(
+        &reimport_store,
+        staged,
+        2_100,
+        None,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(import_res.restored_devices.len(), 1);
+    let imp_rid = import_res.restored_devices[0].radio_id;
+    assert_eq!(imp_rid, rid);
+
+    reimport_store
+        .with_read(|conn| {
+            let (ble_pin, freq, client_repeat, preset): (i64, i64, i64, Option<String>) = conn
+                .query_row(
+                    "SELECT ble_pin, frequency, client_repeat, applied_radio_preset_id FROM radios WHERE radio_id = ?1;",
+                    [&imp_rid[..]],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?;
+            assert_eq!((ble_pin, freq, client_repeat, preset), (0, 915_000, 0, None));
+            assert_eq!(
+                conn.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM radio_endpoints WHERE radio_id = ?1 AND transport_kind = 'bluetooth';",
+                    [&imp_rid[..]],
+                    |r| r.get(0),
+                )?,
+                0
+            );
+            assert_eq!(
+                conn.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM radio_endpoints WHERE radio_id = ?1 AND transport_kind = 'wifi';",
+                    [&imp_rid[..]],
+                    |r| r.get(0),
+                )?,
+                1
+            );
+
+            let (name, flags, blocked, muted, pinned, nick): (
+                String,
+                i64,
+                i64,
+                i64,
+                i64,
+                Option<String>,
+            ) = conn.query_row(
+                "SELECT name, flags, is_blocked, is_muted, is_pinned, nickname FROM contacts WHERE id = ?1;",
+                [&uid(2, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )?;
+            let (ocv, custom_ocv, fw, out_len, lat, lon, last_heard): (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                i64,
+                f64,
+                f64,
+                i64,
+            ) = conn.query_row(
+                "SELECT ocv_preset, custom_ocv_array_string, my_node_firmware_version, out_path_length, latitude, longitude, last_heard_timestamp FROM contacts WHERE id = ?1;",
+                [&uid(2, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            )?;
+            assert_eq!(name, "Peer");
+            assert_eq!(flags & i64::from(meshcore::ContactFlags::FAVORITE.0), 1);
+            assert_eq!((blocked, muted, pinned), (0, 0, 1));
+            assert_eq!(nick.as_deref(), Some("Nick"));
+            assert_eq!(ocv.as_deref(), Some("p"));
+            assert_eq!(custom_ocv, None);
+            assert_eq!(fw.as_deref(), Some("1.2"));
+            assert_eq!((out_len, lat, lon, last_heard), (0, 37.0, -122.0, 10));
+            let avatar: Vec<u8> = conn.query_row(
+                "SELECT image_data FROM contact_avatars WHERE public_key = ?1;",
+                [&[0x21u8; 32][..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(avatar, b"AV21");
+
+            let (ch_name, ch_idx, ch_secret, ch_enabled, ch_region, ch_mode): (String, i64, Vec<u8>, i64, Option<String>, String) = conn.query_row(
+                "SELECT name, channel_index, secret, is_enabled, region_scope, flood_scope_mode_raw_value FROM channels WHERE radio_id = ?1 AND channel_index = 0;",
+                [&imp_rid[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )?;
+            assert_eq!(ch_name, "Ch0");
+            assert_eq!(ch_idx, 0);
+            assert_eq!(ch_secret, vec![0xAA; 16]);
+            assert_eq!(ch_enabled, 1);
+            assert_eq!(ch_region.as_deref(), Some("bay"));
+            assert_eq!(ch_mode, "specific");
+
+            let (msg_text, lp_url, lp_title, route_type, sender_name): (String, Option<String>, Option<String>, Option<i64>, Option<String>) = conn.query_row(
+                "SELECT text, link_preview_url, link_preview_title, route_type_raw_value, sender_node_name FROM messages WHERE id = ?1;",
+                [&uid(3, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+            assert_eq!(msg_text, "hello");
+            assert_eq!(lp_url.as_deref(), Some("https://example.com"));
+            assert_eq!(lp_title.as_deref(), Some("Ex"));
+            assert_eq!(route_type, Some(1));
+            assert_eq!(sender_name.as_deref(), Some("Alice"));
+            assert_eq!(
+                conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM legacy_message_preview_blobs;", [], |r| r.get(0))?,
+                0
+            );
+
+            let (rx_emoji, rx_sender, rx_hash, rx_raw): (String, String, String, String) = conn.query_row(
+                "SELECT emoji, sender_name, message_hash, raw_text FROM reactions WHERE id = ?1;",
+                [&uid(5, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            assert_eq!((rx_emoji.as_str(), rx_sender.as_str(), rx_hash.as_str(), rx_raw.as_str()), ("👍", "Alice", "abcd", "raw"));
+
+            let (s_name, s_role, s_perm, s_batt, s_pin): (String, i64, i64, Option<i64>, i64) = conn.query_row(
+                "SELECT name, role_raw_value, permission_level_raw_value, last_battery_millivolts, is_pinned FROM remote_node_sessions WHERE id = ?1;",
+                [&uid(7, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+            assert_eq!((s_name.as_str(), s_role, s_perm, s_batt, s_pin), ("Room", 2, 2, Some(4100), 1));
+
+            let (rm_author, rm_text, rm_dk, rm_ack): (Option<String>, String, String, Option<i64>) = conn.query_row(
+                "SELECT author_name, text, deduplication_key, ack_code FROM room_messages WHERE id = ?1;",
+                [&uid(8, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            assert_eq!((rm_author.as_deref(), rm_text.as_str(), rm_dk.as_str(), rm_ack), (Some("Bob"), "room hi", "rdk-1", Some(77)));
+
+            let (tp_name, tp_bytes, tp_hs): (String, Vec<u8>, i64) = conn.query_row(
+                "SELECT name, path_bytes, hash_size FROM saved_trace_paths WHERE id = ?1;",
+                [&uid(9, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!((tp_name.as_str(), tp_bytes.as_slice(), tp_hs), ("Loop", &[1, 2][..], 1));
+            let (run_ok, run_rtt, run_hops, run_end): (i64, i64, Vec<u8>, Option<f64>) = conn.query_row(
+                "SELECT success, round_trip_ms, hops_data, end_snr FROM trace_path_runs WHERE id = ?1;",
+                [&uid(9, 2)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            assert_eq!((run_ok, run_rtt, run_end), (1, 88, None));
+            let hops: Vec<f64> = serde_json::from_slice(&run_hops).unwrap();
+            assert_eq!(hops, vec![1.5, -2.5]);
+
+            let (bs_name, bs_date): (String, f64) = conn.query_row(
+                "SELECT name, date_blocked FROM blocked_channel_senders WHERE id = ?1;",
+                [&uid(10, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!((bs_name.as_str(), bs_date), ("Troll", 500.0));
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

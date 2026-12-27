@@ -1,3 +1,5 @@
+@preconcurrency import CoreBluetooth
+import Darwin
 import Foundation
 import MC1FFIBindings
 @testable import MC1Services
@@ -813,6 +815,673 @@ struct RustRuntimeHostTests {
     await wifiTransport.setSendBehavior(.revokeAndThrowCancellationBeforeSubmit)
     #expect(await wifiAdapter.writeFrame(Data([0x01])) == .linkRejectedBeforeSubmit)
     await wifiAdapter.disconnect()
+  }
+
+  @Test
+  func `StreamBroadcastHub and ReplayStreamHub deallocate and terminate consumers when dropped without close`() async throws {
+    weak var weakBroadcast: StreamBroadcastHub<Int>?
+    let broadcastPlainStream: AsyncStream<Int>
+    let broadcastSyncStream: AsyncStream<Int>
+    do {
+      let hub = StreamBroadcastHub<Int>(bufferingPolicy: .unbounded)
+      weakBroadcast = hub
+      broadcastPlainStream = hub.makeStream()
+      (_, broadcastSyncStream) = hub.makeStreamWithSyncStage()
+      #expect(weakBroadcast != nil)
+      hub.publish(42)
+    }
+    #expect(weakBroadcast == nil)
+
+    var plainValues: [Int] = []
+    for await value in broadcastPlainStream {
+      plainValues.append(value)
+    }
+    #expect(plainValues == [42])
+
+    var syncValues: [Int] = []
+    for await value in broadcastSyncStream {
+      syncValues.append(value)
+    }
+    #expect(syncValues == [42])
+
+    let activeAck = AsyncStream<Int>.makeStream()
+    var activeBroadcastHub: StreamBroadcastHub<Int>? = StreamBroadcastHub(bufferingPolicy: .unbounded)
+    weak let weakActiveBroadcast = activeBroadcastHub
+    let activeStream = try #require(activeBroadcastHub).makeStream()
+    let activeConsumer = Task { () -> [Int] in
+      var received: [Int] = []
+      for await value in activeStream {
+        received.append(value)
+        activeAck.continuation.yield(value)
+      }
+      return received
+    }
+    try #require(activeBroadcastHub).publish(7)
+    var ackIterator = activeAck.stream.makeAsyncIterator()
+    #expect(await ackIterator.next() == 7)
+    activeAck.continuation.finish()
+    #expect(weakActiveBroadcast != nil)
+    activeBroadcastHub = nil
+    #expect(await activeConsumer.value == [7])
+    #expect(weakActiveBroadcast == nil)
+
+    weak var weakReplay: ReplayStreamHub<Int>?
+    let replayStream: AsyncStream<Int>
+    do {
+      let hub = ReplayStreamHub<Int>(initial: 1, bufferingPolicy: .unbounded)
+      weakReplay = hub
+      replayStream = hub.makeStream()
+      #expect(weakReplay != nil)
+      hub.update(2)
+    }
+    #expect(weakReplay == nil)
+
+    var replayValues: [Int] = []
+    for await value in replayStream {
+      replayValues.append(value)
+    }
+    #expect(replayValues == [1, 2])
+  }
+
+  @Test
+  func `25-cycle RustRuntimeHost and ServiceContainer lifecycle releases weak refs without FD growth`() async throws {
+    let soakCycles = 25
+    let maxAllowedFDDelta = 2
+
+    let warmupRefs = try await Self.runSingleLifecycleCycle(index: 0)
+    try await waitUntil(timeout: .seconds(5), pollingInterval: .milliseconds(5)) {
+      warmupRefs.allReleased
+    }
+    #expect(warmupRefs.allReleased)
+
+    let baselineFDs = Self.countOpenFileDescriptors()
+    #expect(baselineFDs > 0)
+
+    for cycle in 1...soakCycles {
+      let refs = try await Self.runSingleLifecycleCycle(index: cycle)
+      try await waitUntil(timeout: .seconds(5), pollingInterval: .milliseconds(5)) {
+        refs.allReleased
+      }
+      #expect(refs.allReleased, "Retained references after teardown on cycle \(cycle): \(refs.retainedNames)")
+    }
+
+    let finalFDs = Self.countOpenFileDescriptors()
+    #expect(
+      finalFDs <= baselineFDs + maxAllowedFDDelta,
+      "Open FD count grew from \(baselineFDs) to \(finalFDs) across \(soakCycles) cycles"
+    )
+  }
+
+  @Test
+  func `BLETransportHarness through iOSBLETransport and AppleRustEngineBridge drives real RustRuntimeHost handshake backpressure reconnect and bond loss`() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("mc1-rust-ble-int-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let deviceID = UUID()
+    let radioKey = Data(repeating: 0x5A, count: TestMeshLink.publicKeyLength)
+    let contactKey = Data(repeating: 0x6B, count: TestMeshLink.publicKeyLength)
+    let normalMTU = 182
+    let tightMTU = 32
+    let initialBatteryMv: UInt16 = 4120
+    let reconnectedBatteryMv: UInt16 = 4080
+
+    let env = try await Self.makeIntegratedBLEEnvironment(
+      root: root,
+      deviceID: deviceID,
+      radioKey: radioKey,
+      contactKey: contactKey,
+      normalMTU: normalMTU,
+      initialBatteryMv: initialBatteryMv
+    )
+    let harness = env.harness
+    let stateMachine = env.stateMachine
+    let bleDelegate = env.bleDelegate
+    let bleTransport = env.bleTransport
+    let responder = env.responder
+    let host = env.host
+    let bridge = env.bridge
+    defer {
+      bridge.close()
+      host.shutdown()
+    }
+
+    enum DropTimelineEvent: Equatable, Sendable {
+      case bridgeDrop(AppleRustEngineBridge.LinkDropReason, UInt64)
+      case rustDisconnected(UInt64?)
+    }
+
+    let timeline = Mutex<[DropTimelineEvent]>([])
+    let disconnectedLifecycleErrors = Mutex<[BLEError?]>([])
+    let reconnectedSignal = AsyncStream<BLELifecycleOrigin>.makeStream()
+    let disconnectSignal = AsyncStream<UInt64?>.makeStream()
+
+    bridge.setOnLinkDropped { reason, generation in
+      timeline.withLock { $0.append(.bridgeDrop(reason, generation)) }
+    }
+    bridge.setOnBLEReconnected { origin in
+      reconnectedSignal.continuation.yield(origin)
+    }
+    bridge.setOnBLELifecycleEvent { event in
+      if case let .disconnected(_, error) = event {
+        disconnectedLifecycleErrors.withLock { $0.append(error) }
+      }
+    }
+
+    let pushStream = host.pushEvents()
+    let disconnectWatcher = Task {
+      for await event in pushStream {
+        if case let .connectionStateChanged(.disconnected(generation)) = event {
+          timeline.withLock { $0.append(.rustDisconnected(generation)) }
+          disconnectSignal.continuation.yield(generation)
+        }
+      }
+    }
+    defer { disconnectWatcher.cancel() }
+
+    let backpressureReleases = Mutex(0)
+    let backpressureDriver = Task {
+      while !Task.isCancelled {
+        if await stateMachine.isAwaitingWriteWithoutResponseReady {
+          backpressureReleases.withLock { $0 += 1 }
+          harness.isReadyToWrite = true
+          bleDelegate.peripheralIsReady(toSendWriteWithoutResponse: harness.peripheral)
+        }
+        try? await Task.sleep(for: .milliseconds(2))
+      }
+    }
+    defer { backpressureDriver.cancel() }
+
+    let states = host.connectionStates()
+    let generation1 = try await bridge.attachBLE(
+      transport: bleTransport,
+      deviceID: deviceID,
+      displayName: "BLEIntegratedRadio"
+    )
+    var readyRadioID: UUID?
+    for await state in states {
+      if case let .ready(readyGen, _, rawRadioID, key) = state, readyGen == generation1 {
+        #expect(key == radioKey)
+        readyRadioID = UUID(ffiBytes: rawRadioID)
+        break
+      }
+    }
+    let radioID = try #require(readyRadioID)
+
+    #expect(harness.connectCount == 1)
+    #expect(harness.serviceDiscoveryCount == 1)
+    #expect(harness.characteristicDiscoveryCount == 1)
+    #expect(harness.subscriptionCount == 1)
+    #expect(backpressureReleases.withLock { $0 } >= 2)
+    #expect(harness.writePayloads.count >= 4)
+    #expect(harness.writePayloads.allSatisfy { $0.count <= normalMTU })
+
+    let storedDevices = try await host.runRead { try $0.fetchDevices() }
+    #expect(storedDevices.contains { UUID(ffiBytes: $0.radioId) == radioID && $0.nodeName == "BLEIntegratedRadio" })
+    let storedContacts = try await host.runRead { try $0.fetchContacts(radioId: radioID.ffiBytes, filter: .all) }
+    #expect(storedContacts.contains { $0.contact.name == "TrailScout" })
+    let storedChannels = try await host.runRead { try $0.fetchChannels(radioId: radioID.ffiBytes) }
+    #expect(storedChannels.contains { $0.channel.index == 0 && $0.channel.name == "Public" })
+
+    let initialBattery = try await host.runAsyncOp { runtime, opClock in
+      try await runtime.getBattery(clock: opClock)
+    }
+    #expect(initialBattery.levelMv == initialBatteryMv)
+
+    harness.maxWriteWithoutResponseLength = tightMTU
+    await #expect(throws: FfiError.self) {
+      _ = try await host.runAsyncOp { runtime, opClock in
+        try await runtime.sendTrace(
+          tag: 0x1122_3344,
+          authCode: 0,
+          flags: 0,
+          path: Data(repeating: 0xAA, count: 64),
+          clock: opClock,
+          cancel: nil
+        )
+      }
+    }
+    #expect(await bleTransport.isConnected)
+    harness.maxWriteWithoutResponseLength = normalMTU
+
+    let postMTUBattery = try await host.runAsyncOp { runtime, opClock in
+      try await runtime.getBattery(clock: opClock)
+    }
+    #expect(postMTUBattery.levelMv == initialBatteryMv)
+
+    responder.setBatteryMillivolts(reconnectedBatteryMv)
+    var disconnectIterator = disconnectSignal.stream.makeAsyncIterator()
+    let dropError = NSError(domain: CBErrorDomain, code: CBError.peripheralDisconnected.rawValue)
+    bleDelegate.centralManager(
+      harness.central,
+      didDisconnectPeripheral: harness.peripheral,
+      timestamp: CFAbsoluteTimeGetCurrent(),
+      isReconnecting: true,
+      error: dropError
+    )
+
+    let disconnectedGen1 = await disconnectIterator.next()
+    #expect(disconnectedGen1 == .some(generation1))
+    try await waitUntil(timeout: .seconds(5), pollingInterval: .milliseconds(5)) {
+      await stateMachine.currentPhase.name == "autoReconnecting"
+    }
+    #expect(harness.cancellationCount == 0)
+
+    var reconnectedIterator = reconnectedSignal.stream.makeAsyncIterator()
+    harness.peripheralState = .connected
+    bleDelegate.centralManager(harness.central, didConnect: harness.peripheral)
+
+    let reconnectedOrigin = try #require(await reconnectedIterator.next())
+    #expect(reconnectedOrigin.deviceID == deviceID)
+    try await waitUntil(timeout: .seconds(5), pollingInterval: .milliseconds(5)) {
+      await stateMachine.isConnected
+    }
+
+    let reconnectStates = host.connectionStates()
+    let generation2 = try await bridge.attachBLE(
+      transport: bleTransport,
+      deviceID: deviceID,
+      displayName: "BLEIntegratedRadio"
+    )
+    #expect(generation2 > generation1)
+    for await state in reconnectStates {
+      if case let .ready(readyGen, _, rawRadioID, _) = state, readyGen == generation2 {
+        #expect(UUID(ffiBytes: rawRadioID) == radioID)
+        break
+      }
+    }
+
+    let resyncedBattery = try await host.runAsyncOp { runtime, opClock in
+      try await runtime.getBattery(clock: opClock)
+    }
+    #expect(resyncedBattery.levelMv == reconnectedBatteryMv)
+
+    let bondError = NSError(
+      domain: CBErrorDomain,
+      code: CBError.peerRemovedPairingInformation.rawValue
+    )
+    bleDelegate.centralManager(
+      harness.central,
+      didDisconnectPeripheral: harness.peripheral,
+      timestamp: CFAbsoluteTimeGetCurrent(),
+      isReconnecting: false,
+      error: bondError
+    )
+
+    let disconnectedGen2 = await disconnectIterator.next()
+    #expect(disconnectedGen2 == .some(generation2))
+    try await waitUntil(timeout: .seconds(5), pollingInterval: .milliseconds(5)) {
+      await stateMachine.currentPhase.name == "idle"
+    }
+
+    let lifecycleErrors = disconnectedLifecycleErrors.withLock { $0 }
+    #expect(lifecycleErrors.count == 1)
+    if case .authenticationFailed = lifecycleErrors.first ?? nil {
+    } else {
+      Issue.record("Expected BLEError.authenticationFailed, got \(String(describing: lifecycleErrors.first))")
+    }
+
+    let recordedTimeline = timeline.withLock { $0 }
+    let autoDropIndex = try #require(recordedTimeline.firstIndex(of: .bridgeDrop(.autoReconnecting, generation1)))
+    let rustDrop1Index = try #require(recordedTimeline.firstIndex(of: .rustDisconnected(generation1)))
+    #expect(autoDropIndex < rustDrop1Index)
+
+    let bondDropIndex = try #require(recordedTimeline.firstIndex(of: .bridgeDrop(.bondLost, generation2)))
+    let rustDrop2Index = try #require(recordedTimeline.firstIndex(of: .rustDisconnected(generation2)))
+    #expect(bondDropIndex < rustDrop2Index)
+
+    backpressureDriver.cancel()
+    disconnectWatcher.cancel()
+    await bridge.closeAndWait()
+    await stateMachine.shutdown()
+    host.shutdown()
+  }
+
+  private struct IntegratedBLEEnvironment {
+    let harness: BLETransportHarness
+    let stateMachine: BLEStateMachine
+    let bleDelegate: BLEDelegateHandler
+    let bleTransport: iOSBLETransport
+    let responder: BLEIntegratedRadioResponder
+    let host: RustRuntimeHost
+    let bridge: AppleRustEngineBridge
+  }
+
+  private static func makeIntegratedBLEEnvironment(
+    root: URL,
+    deviceID: UUID,
+    radioKey: Data,
+    contactKey: Data,
+    normalMTU: Int,
+    initialBatteryMv: UInt16
+  ) async throws -> IntegratedBLEEnvironment {
+    let harness = BLETransportHarness(deviceID: deviceID, supportsWriteWithoutResponse: true)
+    harness.maxWriteWithoutResponseLength = normalMTU
+    harness.isReadyToWrite = false
+
+    let stateMachine = BLEStateMachine(centralManager: harness.central)
+    let bleDelegate = await stateMachine.delegateHandler
+    let bleTransport = iOSBLETransport(stateMachine: stateMachine)
+
+    let responder = BLEIntegratedRadioResponder(
+      publicKey: radioKey,
+      nodeName: "BLEIntegratedRadio",
+      contactPublicKey: contactKey,
+      contactName: "TrailScout",
+      batteryMillivolts: initialBatteryMv,
+      backpressureWritesRemaining: 3
+    )
+    harness.enableAutomaticCallbacks(bleDelegate) { frame in
+      responder.replyFrames(for: frame)
+    }
+    harness.setWriteHandler { _ in
+      if responder.consumeBackpressureTrigger() {
+        harness.isReadyToWrite = false
+      }
+    }
+
+    let clock = TestRustClock()
+    let keychainStore = TestKeychainStore()
+    let host = try RustRuntimeHost.open(
+      rootDirectory: root,
+      isProtectedDataAvailable: true,
+      clock: clock,
+      keychainClient: keychainStore.makeClient()
+    )
+    let bridge = AppleRustEngineBridge(host: host, clock: clock, bleStateMachine: stateMachine)
+    return IntegratedBLEEnvironment(
+      harness: harness,
+      stateMachine: stateMachine,
+      bleDelegate: bleDelegate,
+      bleTransport: bleTransport,
+      responder: responder,
+      host: host,
+      bridge: bridge
+    )
+  }
+
+  private static func countOpenFileDescriptors() -> Int {
+    let limit = min(Int(Darwin.getdtablesize()), 16384)
+    var count = 0
+    for fd in 0..<limit where Darwin.fcntl(Int32(fd), F_GETFD) != -1 {
+      count += 1
+    }
+    return count
+  }
+
+  private static func runSingleLifecycleCycle(index: Int) async throws -> CycleWeakReferences {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("mc1-rust-soak-\(index)-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let clock = TestRustClock()
+    let keychainStore = TestKeychainStore()
+    let host = try RustRuntimeHost.open(
+      rootDirectory: root,
+      isProtectedDataAvailable: true,
+      clock: clock,
+      keychainClient: keychainStore.makeClient()
+    )
+    let bridge = AppleRustEngineBridge(host: host, clock: clock)
+    let link = TestMeshLink(
+      publicKey: Data(repeating: UInt8(truncatingIfNeeded: index &+ 1), count: TestMeshLink.publicKeyLength),
+      nodeName: "SoakRadio-\(index)"
+    )
+
+    let connectionStates = host.connectionStates()
+    let pushStream = host.pushEvents()
+    let phaseStream = host.connectionPhaseUpdates()
+    let dirtyStream = host.dirtyEpochUpdates()
+    let rxStream = host.rxLogEntries()
+
+    let observedPush = Mutex(false)
+    let observedPhase = Mutex(false)
+    let observedDirty = Mutex(false)
+
+    let pushConsumer = Task {
+      for await _ in pushStream {
+        observedPush.withLock { $0 = true }
+      }
+    }
+    let phaseConsumer = Task {
+      for await _ in phaseStream {
+        observedPhase.withLock { $0 = true }
+      }
+    }
+    let dirtyConsumer = Task {
+      for await _ in dirtyStream {
+        observedDirty.withLock { $0 = true }
+      }
+    }
+    let rxConsumer = Task {
+      for await _ in rxStream {}
+    }
+
+    let transportID = UUID()
+    let generation = try await bridge.attachLink(
+      link,
+      transportID: transportID,
+      endpoint: .bluetooth(peripheralUUID: transportID, displayName: link.nodeName)
+    )
+    var readyRadioID: UUID?
+    for await state in connectionStates {
+      if case let .ready(readyGen, _, rawRadioID, _) = state, readyGen == generation {
+        readyRadioID = UUID(ffiBytes: rawRadioID)
+        break
+      }
+    }
+    let radioID = try #require(readyRadioID)
+
+    let battery = try await host.runAsyncOp { runtime, opClock in
+      try await runtime.getBattery(clock: opClock)
+    }
+    #expect(battery.levelMv == TestMeshLink.defaultBatteryMillivolts)
+
+    let container = await MainActor.run {
+      ServiceContainer.forTesting(
+        host: host,
+        radioID: radioID,
+        connectionGeneration: generation
+      )
+    }
+    await container.startEventMonitoring(radioID: radioID)
+    let discoverStream = await container.discoverResponses()
+    let discoverConsumer = Task {
+      for await _ in discoverStream {}
+    }
+
+    let weakRefs = await MainActor.run {
+      CycleWeakReferences(
+        host: host,
+        bridge: bridge,
+        container: container,
+        dataStore: container.dataStore,
+        contactService: container.contactService,
+        messageService: container.messageService,
+        channelService: container.channelService,
+        settingsService: container.settingsService,
+        syncCoordinator: container.syncCoordinator,
+        rxLogService: container.rxLogService,
+        chatSendQueueService: container.chatSendQueueService
+      )
+    }
+    #expect(weakRefs.allAlive)
+
+    await bridge.disconnectRequested()
+    await bridge.closeAndWait()
+    await container.tearDown()
+    host.shutdown()
+
+    await pushConsumer.value
+    await phaseConsumer.value
+    await dirtyConsumer.value
+    await rxConsumer.value
+    await discoverConsumer.value
+
+    #expect(observedPush.withLock { $0 })
+    #expect(observedPhase.withLock { $0 })
+    #expect(observedDirty.withLock { $0 })
+    return weakRefs
+  }
+}
+
+private final class CycleWeakReferences: @unchecked Sendable {
+  weak var host: RustRuntimeHost?
+  weak var bridge: AppleRustEngineBridge?
+  weak var container: ServiceContainer?
+  weak var dataStore: RustDataStore?
+  weak var contactService: ContactService?
+  weak var messageService: MessageService?
+  weak var channelService: ChannelService?
+  weak var settingsService: SettingsService?
+  weak var syncCoordinator: SyncCoordinator?
+  weak var rxLogService: RxLogService?
+  weak var chatSendQueueService: ChatSendQueueService?
+
+  init(
+    host: RustRuntimeHost,
+    bridge: AppleRustEngineBridge,
+    container: ServiceContainer,
+    dataStore: RustDataStore?,
+    contactService: ContactService,
+    messageService: MessageService,
+    channelService: ChannelService,
+    settingsService: SettingsService,
+    syncCoordinator: SyncCoordinator,
+    rxLogService: RxLogService,
+    chatSendQueueService: ChatSendQueueService
+  ) {
+    self.host = host
+    self.bridge = bridge
+    self.container = container
+    self.dataStore = dataStore
+    self.contactService = contactService
+    self.messageService = messageService
+    self.channelService = channelService
+    self.settingsService = settingsService
+    self.syncCoordinator = syncCoordinator
+    self.rxLogService = rxLogService
+    self.chatSendQueueService = chatSendQueueService
+  }
+
+  var allAlive: Bool {
+    retainedNames.count == 11
+  }
+
+  var allReleased: Bool {
+    retainedNames.isEmpty
+  }
+
+  var retainedNames: [String] {
+    var retained: [String] = []
+    if host != nil { retained.append("RustRuntimeHost") }
+    if bridge != nil { retained.append("AppleRustEngineBridge") }
+    if container != nil { retained.append("ServiceContainer") }
+    if dataStore != nil { retained.append("RustDataStore") }
+    if contactService != nil { retained.append("ContactService") }
+    if messageService != nil { retained.append("MessageService") }
+    if channelService != nil { retained.append("ChannelService") }
+    if settingsService != nil { retained.append("SettingsService") }
+    if syncCoordinator != nil { retained.append("SyncCoordinator") }
+    if rxLogService != nil { retained.append("RxLogService") }
+    if chatSendQueueService != nil { retained.append("ChatSendQueueService") }
+    return retained
+  }
+}
+
+private final class BLEIntegratedRadioResponder: Sendable {
+  private struct State: Sendable {
+    var batteryMillivolts: UInt16
+    var backpressureWritesRemaining: Int
+  }
+
+  private let publicKey: Data
+  private let nodeName: String
+  private let contactPublicKey: Data
+  private let contactName: String
+  private let state: Mutex<State>
+
+  init(
+    publicKey: Data,
+    nodeName: String,
+    contactPublicKey: Data,
+    contactName: String,
+    batteryMillivolts: UInt16,
+    backpressureWritesRemaining: Int
+  ) {
+    self.publicKey = publicKey
+    self.nodeName = nodeName
+    self.contactPublicKey = contactPublicKey
+    self.contactName = contactName
+    state = Mutex(
+      State(
+        batteryMillivolts: batteryMillivolts,
+        backpressureWritesRemaining: backpressureWritesRemaining
+      )
+    )
+  }
+
+  func setBatteryMillivolts(_ value: UInt16) {
+    state.withLock { $0.batteryMillivolts = value }
+  }
+
+  func consumeBackpressureTrigger() -> Bool {
+    state.withLock { current in
+      guard current.backpressureWritesRemaining > 0 else { return false }
+      current.backpressureWritesRemaining -= 1
+      return true
+    }
+  }
+
+  func replyFrames(for frame: Data) -> [Data] {
+    guard let command = frame.first else { return [] }
+    switch command {
+    case TestMeshLink.cmdAppStart:
+      return [TestMeshLink.selfInfoFrame(publicKey: publicKey, name: nodeName)]
+    case TestMeshLink.cmdDeviceQuery:
+      return [TestMeshLink.deviceInfoFrame(maxChannels: 2)]
+    case TestMeshLink.cmdGetTime:
+      return [Data([TestMeshLink.respCurrTime]) + TestMeshLink.littleEndianBytes(TestMeshLink.defaultUnixSeconds)]
+    case TestMeshLink.cmdSetTime, TestMeshLink.cmdSendControlData:
+      return [Data([TestMeshLink.respOk])]
+    case TestMeshLink.cmdGetAutoAddConfig:
+      return [Data([TestMeshLink.respAutoAddConfig, 0x00, 0x00])]
+    case TestMeshLink.cmdExportPrivateKey:
+      return [Data([TestMeshLink.respDisabled])]
+    case TestMeshLink.cmdGetContacts:
+      var contactFrame = Data([ResponseCode.contact.rawValue])
+      contactFrame.append(contactPublicKey.prefix(ProtocolLimits.publicKeySize))
+      contactFrame.append(MC1Services.ContactType.chat.rawValue)
+      contactFrame.append(0)
+      contactFrame.append(ProtocolLimits.floodPathSentinel)
+      contactFrame.append(Data(repeating: 0, count: ProtocolLimits.maxPathSize))
+      contactFrame.append(TestMeshLink.paddedUTF8(contactName, length: ProtocolLimits.maxNameLength))
+      contactFrame.append(TestMeshLink.littleEndianBytes(TestMeshLink.defaultUnixSeconds))
+      contactFrame.append(TestMeshLink.littleEndianBytes(Int32(0)))
+      contactFrame.append(TestMeshLink.littleEndianBytes(Int32(0)))
+      contactFrame.append(TestMeshLink.littleEndianBytes(TestMeshLink.defaultUnixSeconds))
+      return [
+        Data([TestMeshLink.respContactsStart]) + TestMeshLink.littleEndianBytes(UInt32(1)),
+        contactFrame,
+        Data([TestMeshLink.respEndOfContacts]) + TestMeshLink.littleEndianBytes(TestMeshLink.defaultUnixSeconds)
+      ]
+    case TestMeshLink.cmdGetChannel:
+      let slot = frame.count > 1 ? frame[1] : 0
+      if slot == 0 {
+        return [TestMeshLink.channelInfoFrame(index: 0, name: "Public", secret: TestMeshLink.publicChannelSecret)]
+      }
+      if slot < 2 {
+        return [TestMeshLink.channelInfoFrame(index: slot, name: "", secret: Data(repeating: 0, count: 16))]
+      }
+      return [Data([TestMeshLink.respErr, TestMeshLink.errNotFound])]
+    case TestMeshLink.cmdGetMessage:
+      return [Data([TestMeshLink.respNoMoreMessages])]
+    case TestMeshLink.cmdGetBattery:
+      let mv = state.withLock { $0.batteryMillivolts }
+      return [Data([TestMeshLink.respBattery]) + TestMeshLink.littleEndianBytes(mv)]
+    default:
+      return [Data([TestMeshLink.respOk])]
+    }
   }
 }
 

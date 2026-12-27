@@ -2,6 +2,7 @@ import CoreBluetooth
 import Foundation
 @testable import MC1Services
 import ObjectiveC
+import os
 import Testing
 
 @Suite("BLEStateMachine Tests")
@@ -194,10 +195,25 @@ private func makeLeakedPeripheral<T: CBPeripheral>(_ type: T.Type) -> T {
 /// Carries the discovery-phase continuation across the actor boundary and records
 /// how the state machine ultimately resumed it (or that it was left suspended).
 private final class WatchdogContinuationBox: @unchecked Sendable {
-  var continuation: CheckedContinuation<Void, Error>?
-  var outcome: Result<Void, Error>?
+  private struct State {
+    var continuation: CheckedContinuation<Void, Error>?
+    var outcome: Result<Void, Error>?
+  }
+
+  private let state = OSAllocatedUnfairLock(initialState: State())
+
+  var continuation: CheckedContinuation<Void, Error>? {
+    get { state.withLock { $0.continuation } }
+    set { state.withLock { $0.continuation = newValue } }
+  }
+
+  var outcome: Result<Void, Error>? {
+    get { state.withLock { $0.outcome } }
+    set { state.withLock { $0.outcome = newValue } }
+  }
+
   var isResumed: Bool {
-    outcome != nil
+    state.withLock { $0.outcome != nil }
   }
 }
 
@@ -460,19 +476,36 @@ struct BLEStateMachineBackgroundScanTests {
 }
 
 private final class ScanTrackingCentralManager: CBCentralManager, @unchecked Sendable {
-  var forcedState: CBManagerState = .poweredOn
-  private(set) var scanCallCount = 0
-  private(set) var stopScanCallCount = 0
+  private struct State {
+    var forcedState: CBManagerState = .poweredOn
+    var scanCallCount = 0
+    var stopScanCallCount = 0
+  }
+
+  private let lockState = OSAllocatedUnfairLock(initialState: State())
+
+  var forcedState: CBManagerState {
+    get { lockState.withLock { $0.forcedState } }
+    set { lockState.withLock { $0.forcedState = newValue } }
+  }
+
+  var scanCallCount: Int {
+    lockState.withLock { $0.scanCallCount }
+  }
+
+  var stopScanCallCount: Int {
+    lockState.withLock { $0.stopScanCallCount }
+  }
 
   override var state: CBManagerState {
     forcedState
   }
 
   override func scanForPeripherals(withServices serviceUUIDs: [CBUUID]?, options: [String: Any]? = nil) {
-    scanCallCount += 1
+    lockState.withLock { $0.scanCallCount += 1 }
   }
 
   override func stopScan() {
-    stopScanCallCount += 1
+    lockState.withLock { $0.stopScanCallCount += 1 }
   }
 }
