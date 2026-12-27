@@ -193,6 +193,7 @@ public enum RadioPresets {
                 availability: .countries(["CA"]), recommendationPriority: 110),
     RadioPreset(id: "ca-bc", name: "Canada: BC", region: .northAmerica,
                 frequencyMHz: 909.000, bandwidthKHz: 62.5, spreadingFactor: 7, codingRate: 5,
+                pathHashSize: 3,
                 availability: .subRegions(country: "CA", areas: ["CA-BC"])),
     RadioPreset(id: "cr", name: "Costa Rica", region: .northAmerica,
                 frequencyMHz: 910.525, bandwidthKHz: 125, spreadingFactor: 11, codingRate: 5,
