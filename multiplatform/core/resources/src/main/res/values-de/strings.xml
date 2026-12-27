@@ -2505,7 +2505,7 @@
     <string name="settings_backup_import_success_dropped_footer_discovered_nodes">Diese entdeckten Knoten konnten nicht wiederhergestellt werden, weil die Entdecken-Liste dieses Funkgeräts voll ist (%1$d Knoten). Vorhandene lokale Knoten wurden beibehalten; das Mesh wird fehlende Knoten erneut ankündigen.</string>
     <string name="settings_backup_import_success_dropped_footer_mixed">Einige Elemente konnten nicht wiederhergestellt werden: Kanäle ohne freien Steckplatz auf dem Funkgerät und entdeckte Knoten, die die Kapazität der Entdecken-Liste überschritten (%1$d Knoten). Gib einen Kanal-Steckplatz frei und importiere Kanäle erneut; das Mesh wird fehlende entdeckte Knoten erneut ankündigen.</string>
     <string name="settings_backup_import_success_done">Fertig</string>
-    <string name="settings_backup_export_error_title">Export Failed</string>
+    <string name="settings_backup_export_error_title">Export fehlgeschlagen</string>
     <string name="settings_backup_import_error_title">Import fehlgeschlagen</string>
     <string name="settings_backup_import_error_dismiss">Schließen</string>
     <string name="settings_backup_import_cancelled_title">Import abgebrochen</string>
@@ -2524,12 +2524,12 @@
     <string name="settings_backup_error_corrupted_manifest">Die Sicherungsdatei scheint beschädigt zu sein. Die angegebenen Eintragszahlen stimmen nicht mit den tatsächlichen Daten überein.</string>
     <string name="settings_backup_error_export_failed">Sicherung konnte nicht erstellt werden: %1$s</string>
     <string name="settings_backup_error_import_failed">Sicherung konnte nicht importiert werden: %1$s</string>
-    <string name="settings_backup_error_disk_full">Not enough storage space is available on this device.</string>
-    <string name="settings_backup_error_device_locked">Unlock the device before exporting or importing a backup.</string>
-    <string name="settings_backup_error_radio_erase_pending">Finish erasing the pending radio before exporting or importing a backup.</string>
-    <string name="settings_backup_migration_error_insufficient_storage">Insufficient storage space for migration. Free up space and try again.</string>
-    <string name="settings_backup_migration_error_cancelled">Data migration was cancelled.</string>
-    <string name="settings_backup_migration_error_failed">Failed to migrate app data: %1$s</string>
+    <string name="settings_backup_error_disk_full">Nicht genügend Speicherplatz auf diesem Gerät.</string>
+    <string name="settings_backup_error_device_locked">Entsperre das Gerät, bevor du eine Sicherung exportierst oder importierst.</string>
+    <string name="settings_backup_error_radio_erase_pending">Beende das ausstehende Löschen des Funkgeräts, bevor du eine Sicherung exportierst oder importierst.</string>
+    <string name="settings_backup_migration_error_insufficient_storage">Nicht genügend Speicherplatz für die Datenmigration. Gib Speicherplatz frei und versuche es erneut.</string>
+    <string name="settings_backup_migration_error_cancelled">Die Datenmigration wurde abgebrochen.</string>
+    <string name="settings_backup_migration_error_failed">App-Daten konnten nicht migriert werden: %1$s</string>
     <string name="settings_backup_export_success_title">Sicherung gespeichert</string>
     <string name="settings_backup_export_success_included_section">In der Sicherung enthalten</string>
     <string name="settings_backup_export_success_done">Fertig</string>

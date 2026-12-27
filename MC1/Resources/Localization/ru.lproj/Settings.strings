@@ -2347,8 +2347,8 @@
 /* Import success done button */
 "settings.backup.import.success.done" = "Готово";
 
-/* TODO: translate */
-"settings.backup.export.error.title" = "Export Failed";
+/* Export failure title */
+"settings.backup.export.error.title" = "Ошибка экспорта";
 
 /* Import failure title */
 "settings.backup.import.error.title" = "Ошибка импорта";
@@ -2405,23 +2405,23 @@
 /* Backup error: import failed; %@ is underlying error */
 "settings.backup.error.import_failed" = "Не удалось импортировать резервную копию: %@";
 
-/* TODO: translate */
-"settings.backup.error.disk_full" = "Not enough storage space is available on this device.";
+/* Backup error: device storage is full */
+"settings.backup.error.disk_full" = "Недостаточно места на этом устройстве.";
 
-/* TODO: translate */
-"settings.backup.error.device_locked" = "Unlock the device before exporting or importing a backup.";
+/* Backup error: device is locked during backup operation */
+"settings.backup.error.device_locked" = "Разблокируйте устройство перед экспортом или импортом резервной копии.";
 
-/* TODO: translate */
-"settings.backup.error.radio_erase_pending" = "Finish erasing the pending radio before exporting or importing a backup.";
+/* Backup error: pending radio erase blocks backup operation */
+"settings.backup.error.radio_erase_pending" = "Завершите начатый сброс рации до заводских настроек перед экспортом или импортом резервной копии.";
 
-/* TODO: translate */
-"settings.backup.migration.error.insufficient_storage" = "Insufficient storage space for migration. Free up space and try again.";
+/* Legacy migration error: insufficient storage space */
+"settings.backup.migration.error.insufficient_storage" = "Недостаточно места для переноса данных приложения. Освободите место и попробуйте снова.";
 
-/* TODO: translate */
-"settings.backup.migration.error.cancelled" = "Data migration was cancelled.";
+/* Legacy migration error: migration cancelled */
+"settings.backup.migration.error.cancelled" = "Перенос данных отменён.";
 
-/* TODO: translate */
-"settings.backup.migration.error.failed" = "Failed to migrate app data: %@";
+/* Legacy migration error: migration failed; %@ is underlying error */
+"settings.backup.migration.error.failed" = "Не удалось перенести данные приложения: %@";
 
 // MARK: - Export success
 

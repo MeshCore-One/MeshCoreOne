@@ -2347,8 +2347,8 @@
 /* Import success done button */
 "settings.backup.import.success.done" = "Gotowe";
 
-/* TODO: translate */
-"settings.backup.export.error.title" = "Export Failed";
+/* Export failure title */
+"settings.backup.export.error.title" = "Błąd eksportu";
 
 /* Import failure title */
 "settings.backup.import.error.title" = "Błąd importu";
@@ -2405,23 +2405,23 @@
 /* Backup error: import failed; %@ is underlying error */
 "settings.backup.error.import_failed" = "Nie udało się zaimportować kopii zapasowej: %@";
 
-/* TODO: translate */
-"settings.backup.error.disk_full" = "Not enough storage space is available on this device.";
+/* Backup error: device storage is full */
+"settings.backup.error.disk_full" = "Za mało miejsca na tym urządzeniu.";
 
-/* TODO: translate */
-"settings.backup.error.device_locked" = "Unlock the device before exporting or importing a backup.";
+/* Backup error: device is locked during backup operation */
+"settings.backup.error.device_locked" = "Odblokuj urządzenie przed wyeksportowaniem lub zaimportowaniem kopii zapasowej.";
 
-/* TODO: translate */
-"settings.backup.error.radio_erase_pending" = "Finish erasing the pending radio before exporting or importing a backup.";
+/* Backup error: pending radio erase blocks backup operation */
+"settings.backup.error.radio_erase_pending" = "Dokończ oczekujące usuwanie radia przed wyeksportowaniem lub zaimportowaniem kopii zapasowej.";
 
-/* TODO: translate */
-"settings.backup.migration.error.insufficient_storage" = "Insufficient storage space for migration. Free up space and try again.";
+/* Legacy migration error: insufficient storage space */
+"settings.backup.migration.error.insufficient_storage" = "Za mało miejsca na migrację danych aplikacji. Zwolnij miejsce i spróbuj ponownie.";
 
-/* TODO: translate */
-"settings.backup.migration.error.cancelled" = "Data migration was cancelled.";
+/* Legacy migration error: migration cancelled */
+"settings.backup.migration.error.cancelled" = "Anulowano migrację danych.";
 
-/* TODO: translate */
-"settings.backup.migration.error.failed" = "Failed to migrate app data: %@";
+/* Legacy migration error: migration failed; %@ is underlying error */
+"settings.backup.migration.error.failed" = "Nie udało się zmigrować danych aplikacji: %@";
 
 // MARK: - Export success
 

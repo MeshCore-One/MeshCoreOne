@@ -2505,7 +2505,7 @@
     <string name="settings_backup_import_success_dropped_footer_discovered_nodes">Ces nœuds découverts n’ont pas pu être restaurés car la liste de découverte de cette radio est pleine (%1$d nœuds). Les nœuds locaux existants ont été conservés ; le maillage réannoncera ceux qui manquent.</string>
     <string name="settings_backup_import_success_dropped_footer_mixed">Certains éléments n’ont pas pu être restaurés : canaux sans emplacement libre sur la radio, et nœuds découverts ayant dépassé la capacité de la liste de découverte (%1$d nœuds). Libérez un emplacement de canal et réimportez les canaux ; le maillage réannoncera les nœuds découverts manquants.</string>
     <string name="settings_backup_import_success_done">Terminé</string>
-    <string name="settings_backup_export_error_title">Export Failed</string>
+    <string name="settings_backup_export_error_title">Échec de l\'exportation</string>
     <string name="settings_backup_import_error_title">Échec de l\'importation</string>
     <string name="settings_backup_import_error_dismiss">Fermer</string>
     <string name="settings_backup_import_cancelled_title">Importation annulée</string>
@@ -2524,12 +2524,12 @@
     <string name="settings_backup_error_corrupted_manifest">Le fichier de sauvegarde semble corrompu. Les nombres déclarés ne correspondent pas aux données réelles.</string>
     <string name="settings_backup_error_export_failed">Échec de la création de la sauvegarde : %1$s</string>
     <string name="settings_backup_error_import_failed">Échec de l\'importation de la sauvegarde : %1$s</string>
-    <string name="settings_backup_error_disk_full">Not enough storage space is available on this device.</string>
-    <string name="settings_backup_error_device_locked">Unlock the device before exporting or importing a backup.</string>
-    <string name="settings_backup_error_radio_erase_pending">Finish erasing the pending radio before exporting or importing a backup.</string>
-    <string name="settings_backup_migration_error_insufficient_storage">Insufficient storage space for migration. Free up space and try again.</string>
-    <string name="settings_backup_migration_error_cancelled">Data migration was cancelled.</string>
-    <string name="settings_backup_migration_error_failed">Failed to migrate app data: %1$s</string>
+    <string name="settings_backup_error_disk_full">Pas assez d\'espace de stockage sur cet appareil.</string>
+    <string name="settings_backup_error_device_locked">Déverrouillez l\'appareil avant d\'exporter ou d\'importer une sauvegarde.</string>
+    <string name="settings_backup_error_radio_erase_pending">Terminez l\'effacement en cours de la radio avant d\'exporter ou d\'importer une sauvegarde.</string>
+    <string name="settings_backup_migration_error_insufficient_storage">Espace de stockage insuffisant pour la migration. Libérez de l\'espace et réessayez.</string>
+    <string name="settings_backup_migration_error_cancelled">La migration des données a été annulée.</string>
+    <string name="settings_backup_migration_error_failed">Échec de la migration des données de l\'app : %1$s</string>
     <string name="settings_backup_export_success_title">Sauvegarde enregistrée</string>
     <string name="settings_backup_export_success_included_section">Inclus dans la sauvegarde</string>
     <string name="settings_backup_export_success_done">Terminé</string>

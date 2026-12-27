@@ -2347,8 +2347,8 @@
 /* Import success done button */
 "settings.backup.import.success.done" = "完成";
 
-/* TODO: translate */
-"settings.backup.export.error.title" = "Export Failed";
+/* Export failure title */
+"settings.backup.export.error.title" = "导出失败";
 
 /* Import failure title */
 "settings.backup.import.error.title" = "导入失败";
@@ -2405,23 +2405,23 @@
 /* Backup error: import failed; %@ is underlying error */
 "settings.backup.error.import_failed" = "导入备份失败：%@";
 
-/* TODO: translate */
-"settings.backup.error.disk_full" = "Not enough storage space is available on this device.";
+/* Backup error: device storage is full */
+"settings.backup.error.disk_full" = "此设备的可用存储空间不足。";
 
-/* TODO: translate */
-"settings.backup.error.device_locked" = "Unlock the device before exporting or importing a backup.";
+/* Backup error: device is locked during backup operation */
+"settings.backup.error.device_locked" = "导出或导入备份前请先解锁此设备。";
 
-/* TODO: translate */
-"settings.backup.error.radio_erase_pending" = "Finish erasing the pending radio before exporting or importing a backup.";
+/* Backup error: pending radio erase blocks backup operation */
+"settings.backup.error.radio_erase_pending" = "导出或导入备份前请先完成尚未完成的无线电擦除。";
 
-/* TODO: translate */
-"settings.backup.migration.error.insufficient_storage" = "Insufficient storage space for migration. Free up space and try again.";
+/* Legacy migration error: insufficient storage space */
+"settings.backup.migration.error.insufficient_storage" = "数据迁移所需的存储空间不足。请腾出存储空间后重试。";
 
-/* TODO: translate */
-"settings.backup.migration.error.cancelled" = "Data migration was cancelled.";
+/* Legacy migration error: migration cancelled */
+"settings.backup.migration.error.cancelled" = "数据迁移已取消。";
 
-/* TODO: translate */
-"settings.backup.migration.error.failed" = "Failed to migrate app data: %@";
+/* Legacy migration error: migration failed; %@ is underlying error */
+"settings.backup.migration.error.failed" = "迁移应用数据失败：%@";
 
 // MARK: - Export success
 

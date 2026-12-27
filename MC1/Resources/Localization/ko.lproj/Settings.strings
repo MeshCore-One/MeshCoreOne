@@ -2352,8 +2352,8 @@
 /* Import success done button */
 "settings.backup.import.success.done" = "완료";
 
-/* TODO: translate */
-"settings.backup.export.error.title" = "Export Failed";
+/* Export failure title */
+"settings.backup.export.error.title" = "내보내기 실패";
 
 /* Import failure title */
 "settings.backup.import.error.title" = "가져오기 실패";
@@ -2410,23 +2410,23 @@
 /* Backup error: import failed; %@ is underlying error */
 "settings.backup.error.import_failed" = "백업을 가져오지 못했습니다: %@";
 
-/* TODO: translate */
-"settings.backup.error.disk_full" = "Not enough storage space is available on this device.";
+/* Backup error: device storage is full */
+"settings.backup.error.disk_full" = "이 기기의 저장 공간이 부족합니다.";
 
-/* TODO: translate */
-"settings.backup.error.device_locked" = "Unlock the device before exporting or importing a backup.";
+/* Backup error: device is locked during backup operation */
+"settings.backup.error.device_locked" = "백업을 내보내거나 가져오기 전에 기기를 잠금 해제하십시오.";
 
-/* TODO: translate */
-"settings.backup.error.radio_erase_pending" = "Finish erasing the pending radio before exporting or importing a backup.";
+/* Backup error: pending radio erase blocks backup operation */
+"settings.backup.error.radio_erase_pending" = "백업을 내보내거나 가져오기 전에 지우기가 요청된 무선 기기를 마저 지우십시오.";
 
-/* TODO: translate */
-"settings.backup.migration.error.insufficient_storage" = "Insufficient storage space for migration. Free up space and try again.";
+/* Legacy migration error: insufficient storage space */
+"settings.backup.migration.error.insufficient_storage" = "앱 데이터를 이전할 저장 공간이 부족합니다. 저장 공간을 확보한 후 다시 시도하십시오.";
 
-/* TODO: translate */
-"settings.backup.migration.error.cancelled" = "Data migration was cancelled.";
+/* Legacy migration error: migration cancelled */
+"settings.backup.migration.error.cancelled" = "앱 데이터 이전이 취소되었습니다.";
 
-/* TODO: translate */
-"settings.backup.migration.error.failed" = "Failed to migrate app data: %@";
+/* Legacy migration error: migration failed; %@ is underlying error */
+"settings.backup.migration.error.failed" = "앱 데이터를 이전하지 못했습니다: %@";
 
 // MARK: - Export success
 
