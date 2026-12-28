@@ -7,6 +7,7 @@ pub mod dedup;
 pub mod grapheme;
 pub mod identity;
 pub mod log_redaction;
+pub mod mecp;
 pub mod media;
 pub mod reactions;
 pub mod url_safety;

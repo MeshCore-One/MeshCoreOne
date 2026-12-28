@@ -16,7 +16,7 @@ use crate::error::FfiError;
 use crate::runtime::FfiCancelToken;
 use mc1_app::radio_presets::{self as presets, RadioRegionFilter};
 use mc1_app::{NoReplyCommandKind, RadioPresetCatalog, RadioRegion, SensorSettingsPage};
-use mc1_codecs::{ContactId, dedup, log_redaction, media, reactions, url_safety};
+use mc1_codecs::{ContactId, dedup, log_redaction, mecp, media, reactions, url_safety};
 use meshcore::{CliResponse, generate_identity_seeded};
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -475,4 +475,14 @@ pub fn normalize_url_host(host: String) -> String {
 #[uniffi::export]
 pub fn parse_urlhaus_hosts(text: String) -> Vec<String> {
     url_safety::parse_urlhaus_hosts(&text)
+}
+
+#[uniffi::export]
+pub fn decode_mecp_message(text: String) -> Option<mecp::MecpMessage> {
+    mecp::decode(&text)
+}
+
+#[uniffi::export]
+pub fn matches_mecp_envelope(text: String) -> bool {
+    mecp::matches_envelope(&text)
 }

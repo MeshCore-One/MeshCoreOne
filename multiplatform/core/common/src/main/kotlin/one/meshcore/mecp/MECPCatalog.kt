@@ -3,6 +3,10 @@ package one.meshcore.mecp
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import one.meshcore.map.containsIgnoringCaseAndDiacritics
+import uniffi.mc1_codecs.MecpMessage
+import uniffi.mc1_codecs.MecpSeverity
+import uniffi.mc1_ffi.decodeMecpMessage
+import uniffi.mc1_ffi.matchesMecpEnvelope
 import java.util.Locale
 import java.util.ServiceLoader
 
@@ -191,253 +195,26 @@ private data class MecpPackFile(
 private data class MecpSeverityLabel(val local: String = "")
 
 object MECPDecode {
-    data class Extraction(
-        val personCount: Long? = null,
-        val timestampHHMM: String? = null,
-        val eta: Long? = null,
-        val displayTail: String? = null,
-    )
-
     fun decode(input: String): MECPMessage? {
-        val match = messagePattern.matchEntire(removingLineEnding(input)) ?: return null
-        val severity = match.groupValues[SEVERITY_GROUP].toIntOrNull()
-            ?.let(MECPMessage.Severity::fromRaw)
-            ?: return null
-        val codes = match.groupValues[CODES_GROUP].split(' ')
-        val freetext = match.groups[FREETEXT_GROUP]?.value
-        return MECPMessage(severity, codes, freetext)
+        if (!input.startsWith(WIRE_PREFIX)) return null
+        return decodeMecpMessage(input)?.let(MECPMessage::fromFfi)
     }
 
-    internal fun matchesEnvelope(input: String): Boolean = messagePattern.matches(removingLineEnding(input))
-
-    internal fun extracted(freetext: String?, codes: List<String>): Extraction {
-        if (freetext == null) return Extraction()
-        val claimed = mutableListOf<IntRange>()
-        val removed = mutableListOf<IntRange>()
-        appDesignator(freetext, codes)?.let { claimed += it }
-        val timestamp = firstTimestamp(freetext, claimed)?.also {
-            claimed += it.range
-            removed += it.range
-        }
-        val pax = firstPax(freetext, claimed)?.also {
-            claimed += it.range
-            removed += it.range
-        }
-        val eta = if (codes.contains(ETA_CODE)) {
-            duration(freetext, claimed)?.also { removed += it.range }
-        } else {
-            null
-        }
-        return Extraction(
-            personCount = pax?.value,
-            timestampHHMM = timestamp?.value,
-            eta = eta?.value,
-            displayTail = removing(removed, freetext),
-        )
-    }
+    internal fun matchesEnvelope(input: String): Boolean = input.startsWith(WIRE_PREFIX) && matchesMecpEnvelope(input)
 
     internal const val ETA_CODE: String = "R03"
-
-    private const val SEVERITY_GROUP: Int = 1
-    private const val CODES_GROUP: Int = 2
-    private const val FREETEXT_GROUP: Int = 3
-    private const val COUNT_GROUP: Int = 1
-    private const val MINUTES_GROUP: Int = 2
-    private const val HOUR_GROUP: Int = 1
-    private const val MINUTE_GROUP: Int = 2
-    private const val MAX_HOUR: Int = 23
-    private const val CLOCK_PART_DIGITS: Int = 2
-    private const val MINUTES_PER_HOUR: Long = 60
-    private const val MINUTES_PER_DAY: Long = 1440
-
-    private val messagePattern = Regex(
-        "^MECP/([0-3])/([A-Z][0-9]{2}(?: [A-Z][0-9]{2})*)" +
-            "(?: ([^ \\t\\n\\f\\r\\u0085\\u2028\\u2029]" +
-            "(?:[^\\n\\f\\r\\u0085\\u2028\\u2029]*[^ \\t\\n\\f\\r\\u0085\\u2028\\u2029])?))?$",
-    )
-
-    private val paxPattern = Regex("0*([1-9][0-9]*) ?[Pp][Aa][Xx]")
-
-    private val timestampPattern = Regex("@(2[0-3]|[01][0-9]|[0-9]):?([0-5][0-9])")
-
-    private val privateUseCodePattern = Regex("U[0-9]{2}")
-    private val appDesignatorPattern = Regex("^[a-z][a-z0-9-]{0,31}")
-    private val bareDurationPattern = Regex("^(?:[Ee][Tt][Aa] ?)?([0-9]+)")
-
-    private enum class DurationUnit(val pattern: Regex, val minutesPerUnit: Long) {
-        HOURS_MINUTES(Regex("(?:[Ee][Tt][Aa] ?)?([0-9]+) ?[Hh] ?([0-9]+) ?[Mm][Ii][Nn]"), MINUTES_PER_HOUR),
-        HOURS(Regex("(?:[Ee][Tt][Aa] ?)?([0-9]+) ?[Hh]"), MINUTES_PER_HOUR),
-        MINUTES(Regex("(?:[Ee][Tt][Aa] ?)?([0-9]+) ?[Mm][Ii][Nn]"), 1),
-        DAYS(Regex("(?:[Ee][Tt][Aa] ?)?([0-9]+) ?[Dd]"), MINUTES_PER_DAY),
-    }
-
-    private val boundary: Set<Char> = buildBoundary()
-
-    internal fun removingLineEnding(input: String): String {
-        var end = input.length
-        if (end > 0 && input[end - 1] == '\n') end -= 1
-        if (end > 0 && input[end - 1] == '\r') end -= 1
-        return if (end == input.length) input else input.substring(0, end)
-    }
-
-    private fun overlaps(claimed: List<IntRange>, range: IntRange): Boolean =
-        claimed.any { it.first <= range.last && range.first <= it.last }
-
-    private fun isBounded(range: IntRange, text: String): Boolean {
-        val before = range.first == 0 || boundary.contains(text[range.first - 1])
-        val after = range.last + 1 == text.length || boundary.contains(text[range.last + 1])
-        return before && after
-    }
-
-    // MECP §6.1 rule 9: claim the app designator when any U code is present so it is not
-    // re-read as a duration.
-    private fun appDesignator(text: String, codes: List<String>): IntRange? {
-        if (codes.none { privateUseCodePattern.matches(it) }) return null
-        val match = appDesignatorPattern.find(text) ?: return null
-        return match.range.takeIf { isBounded(it, text) }
-    }
-
-    private fun firstTimestamp(text: String, claimed: List<IntRange>): Claim<String>? {
-        var cursor = 0
-        while (cursor < text.length) {
-            val match = timestampPattern.find(text, cursor) ?: return null
-            if (isBounded(match.range, text) && !overlaps(claimed, match.range)) {
-                val hour = match.groupValues[HOUR_GROUP].padStart(CLOCK_PART_DIGITS, '0')
-                return Claim(hour + match.groupValues[MINUTE_GROUP], match.range)
-            }
-            cursor = match.range.last + 1
-        }
-        return null
-    }
-
-    private fun firstPax(text: String, claimed: List<IntRange>): Claim<Long>? {
-        var cursor = 0
-        while (cursor < text.length) {
-            val match = paxPattern.find(text, cursor) ?: return null
-            val countGroup = match.groups[COUNT_GROUP] ?: return null
-            val digits = match.range.first..countGroup.range.last
-            if (isBounded(match.range, text) &&
-                !overlaps(claimed, match.range) &&
-                isValidNumber(text, digits)
-            ) {
-                val count = countGroup.value.toLongOrNull() ?: return null
-                return Claim(count, match.range)
-            }
-            cursor = match.range.last + 1
-        }
-        return null
-    }
-
-    private fun duration(text: String, claimed: List<IntRange>): Claim<Long>? =
-        DurationUnit.entries.mapNotNull { firstDuration(it, text, claimed) }.minByOrNull { it.range.first }
-            ?: bareDuration(text, claimed)
-
-    private fun firstDuration(unit: DurationUnit, text: String, claimed: List<IntRange>): Claim<Long>? {
-        var cursor = 0
-        while (cursor < text.length) {
-            val match = unit.pattern.find(text, cursor) ?: return null
-            if (!isBounded(match.range, text)) {
-                cursor = match.range.first + 1
-                continue
-            }
-            val count = match.groups[COUNT_GROUP]
-            val extra = if (unit == DurationUnit.HOURS_MINUTES) match.groups[MINUTES_GROUP]?.value else null
-            if (count != null && !overlaps(claimed, match.range) && isValidNumber(text, count.range)) {
-                val minutes = minutes(count.value, extra, unit)
-                if (minutes != null && minutes > 0) return Claim(minutes, match.range)
-            }
-            cursor = match.range.last + 1
-        }
-        return null
-    }
-
-    private fun bareDuration(text: String, claimed: List<IntRange>): Claim<Long>? {
-        val match = bareDurationPattern.find(text) ?: return null
-        val digits = match.groups[COUNT_GROUP] ?: return null
-        if (overlaps(claimed, match.range) || !isBounded(match.range, text)) return null
-        if (isFollowedByFractionOrClockMinutes(text, match.range.last + 1)) return null
-        if (isColonClockMinutes(text, digits.range)) return null
-        val minutes = digits.value.toLongOrNull() ?: return null
-        return if (minutes > 0) Claim(minutes, match.range) else null
-    }
-
-    private fun minutes(count: String, extra: String?, unit: DurationUnit): Long? {
-        val value = count.toLongOrNull() ?: return null
-        if (value > Long.MAX_VALUE / unit.minutesPerUnit) return null
-        val scaled = value * unit.minutesPerUnit
-        if (extra == null) return scaled
-        val extraMinutes = extra.toLongOrNull() ?: return null
-        if (scaled > Long.MAX_VALUE - extraMinutes) return null
-        return scaled + extraMinutes
-    }
-
-    private fun isValidNumber(text: String, digits: IntRange): Boolean =
-        !isDecimalFraction(text, digits.first) && !isColonClockMinutes(text, digits)
-
-    private fun isDecimalFraction(text: String, start: Int): Boolean {
-        if (start < 2) return false
-        val separator = text[start - 1]
-        return (separator == '.' || separator == ',') && text[start - 2].isAsciiDigit()
-    }
-
-    private fun isColonClockMinutes(text: String, digits: IntRange): Boolean {
-        if (digits.last - digits.first + 1 != CLOCK_PART_DIGITS) return false
-        if (text[digits.first] !in '0'..'5' || !text[digits.last].isAsciiDigit()) return false
-        val colon = digits.first - 1
-        if (colon < 1 || text[colon] != ':') return false
-        var hourStart = colon - 1
-        if (!text[hourStart].isAsciiDigit()) return false
-        if (hourStart > 0 && text[hourStart - 1].isAsciiDigit()) hourStart -= 1
-        if (hourStart > 0 && text[hourStart - 1].isAsciiDigit()) return false
-        val hour = text.substring(hourStart, colon).toIntOrNull() ?: return false
-        return hour <= MAX_HOUR
-    }
-
-    private fun isFollowedByFractionOrClockMinutes(text: String, end: Int): Boolean {
-        if (end >= text.length) return false
-        return when (text[end]) {
-            '.', ',' -> end + 1 < text.length && text[end + 1].isAsciiDigit()
-            ':' ->
-                end + CLOCK_PART_DIGITS < text.length &&
-                    text[end + 1] in '0'..'5' &&
-                    text[end + 2].isAsciiDigit()
-            else -> false
-        }
-    }
-
-    private fun removing(ranges: List<IntRange>, text: String): String? {
-        if (ranges.isEmpty()) return if (text.isBlank()) null else text
-        val result = StringBuilder(text)
-        for (range in ranges.sortedByDescending { it.first }) {
-            result.delete(range.first, range.last + 1)
-        }
-        val collapsed = result.split(' ').filter { it.isNotEmpty() }.joinToString(" ").trim()
-        return collapsed.ifEmpty { null }
-    }
-
-    private data class Claim<T>(val value: T, val range: IntRange)
+    private const val WIRE_PREFIX: String = "MECP/"
 }
 
-private val boundaryCodeRanges: List<IntRange> = listOf(0x2000..0x200A, 0x2018..0x201D, 0x300C..0x300F)
-
-private fun Char.isAsciiDigit(): Boolean = this in '0'..'9'
-
-private fun buildBoundary(): Set<Char> {
-    val listed = "\t\n\u000C\r ,.;:!?'\"()[]{}" +
-        "    　" +
-        "،؛؟۔" +
-        "«»–—…" +
-        "、。【】" +
-        "！（），．：；？"
-    return buildSet {
-        addAll(listed.asIterable())
-        for (range in boundaryCodeRanges) {
-            for (code in range) add(code.toChar())
-        }
-    }
-}
-
-data class MECPMessage(val severity: Severity, val codes: List<String>, val freetext: String?) {
+class MECPMessage(
+    val severity: Severity,
+    val codes: List<String>,
+    val freetext: String?,
+    val personCount: Long? = null,
+    val timestampHHMM: String? = null,
+    val eta: Long? = null,
+    val displayTail: String? = null,
+) {
     enum class Severity(val raw: Int) {
         MAYDAY(0),
         URGENT(1),
@@ -447,25 +224,42 @@ data class MECPMessage(val severity: Severity, val codes: List<String>, val free
 
         companion object {
             fun fromRaw(raw: Int): Severity? = entries.firstOrNull { it.raw == raw }
+
+            internal fun fromFfi(ffi: MecpSeverity): Severity = when (ffi) {
+                MecpSeverity.MAYDAY -> MAYDAY
+                MecpSeverity.URGENT -> URGENT
+                MecpSeverity.SAFETY -> SAFETY
+                MecpSeverity.ROUTINE -> ROUTINE
+            }
         }
     }
 
-    private val extraction: MECPDecode.Extraction by lazy { MECPDecode.extracted(freetext, codes) }
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is MECPMessage) return false
+        return severity == other.severity && codes == other.codes && freetext == other.freetext
+    }
 
-    val personCount: Long?
-        get() = extraction.personCount
-
-    val timestampHHMM: String?
-        get() = extraction.timestampHHMM
-
-    val eta: Long?
-        get() = extraction.eta
-
-    val displayTail: String?
-        get() = extraction.displayTail
+    override fun hashCode(): Int {
+        var result = severity.hashCode()
+        result = HASH_MULTIPLIER * result + codes.hashCode()
+        result = HASH_MULTIPLIER * result + (freetext?.hashCode() ?: 0)
+        return result
+    }
 
     companion object {
         const val MAX_UTF8_BYTES: Int = 200
+        private const val HASH_MULTIPLIER: Int = 31
+
+        internal fun fromFfi(ffi: MecpMessage): MECPMessage = MECPMessage(
+            severity = Severity.fromFfi(ffi.severity),
+            codes = ffi.codes,
+            freetext = ffi.freetext,
+            personCount = ffi.personCount,
+            timestampHHMM = ffi.timestampHhmm,
+            eta = ffi.etaMinutes,
+            displayTail = ffi.displayTail,
+        )
     }
 }
 
