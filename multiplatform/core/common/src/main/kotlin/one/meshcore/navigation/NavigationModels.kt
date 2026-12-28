@@ -167,28 +167,6 @@ sealed interface NavKey {
     data object MapFocus : NavKey
 }
 
-fun percentEncodeQueryValue(value: String): String {
-    val builder = StringBuilder(value.length)
-    for (byte in value.encodeToByteArray()) {
-        val code = byte.toInt() and BYTE_MASK
-        val char = code.toChar()
-        val literal = code < ASCII_LIMIT &&
-            (char in 'A'..'Z' || char in 'a'..'z' || char in '0'..'9' || char in QUERY_VALUE_ALLOWED_ASCII)
-        if (literal) {
-            builder.append(char)
-        } else {
-            builder.append('%')
-            builder.append(byteArrayOf(byte).toUppercaseHex())
-        }
-    }
-    return builder.toString()
-}
-
-private const val QUERY_VALUE_ALLOWED_ASCII = "!$'()*,-./:;?@_~"
-
-private const val ASCII_LIMIT = 0x80
-private const val BYTE_MASK = 0xFF
-
 data class SendAdvertShortcutSpec(val shortcutId: String, val flood: Boolean, val url: String)
 
 const val SEND_ADVERT_SHORTCUT_ID_PREFIX: String = "send-advert-"

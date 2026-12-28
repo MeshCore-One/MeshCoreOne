@@ -1,14 +1,15 @@
 package one.meshcore.navigation
 
-import one.meshcore.channel.ChannelSecret
-import one.meshcore.chat.text.HashtagUtilities
-import one.meshcore.contact.utf8BytePrefix
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
-import one.meshcore.model.decodeHex
 import one.meshcore.model.toUppercaseHex
-import one.meshcore.remotenode.MAX_REGION_NAME_BYTES
 import one.meshcore.text.percentDecodeUtf8
+import uniffi.mc1_ffi.exportMeshcoreChannelUri
+import uniffi.mc1_ffi.exportMeshcoreContactUri
+import uniffi.mc1_ffi.normalizeMeshcoreRegionScope
+import uniffi.mc1_ffi.parseMeshcoreChannelUrl
+import uniffi.mc1_ffi.parseMeshcoreContactUrl
+import uniffi.mc1_ffi.parseMeshcoreMapUrl
 import java.net.URI
 import java.net.URISyntaxException
 
@@ -51,8 +52,6 @@ sealed interface MeshCoreDeepLink {
     data class SendAdvert(val flood: Boolean) : MeshCoreDeepLink
 }
 
-// Contact/channel queries treat raw '+' as space and '%2B' as literal; other forms keep '+'.
-// Rejects userinfo, explicit ports, backslashes in authority, and non-decimal lat/lon.
 object MeshCoreUrlParser {
     const val SCHEME = "meshcore"
 
@@ -60,7 +59,7 @@ object MeshCoreUrlParser {
 
     const val PUBLIC_KEY_SIZE_BYTES = 32
 
-    private const val HASHTAG_PREFIX = '#'
+    private const val SCHEME_PREFIX = "$SCHEME://"
     private const val SEND_HOST = "send"
     private const val ADVERT_HOST = "advert"
     private const val ADVERT_REACH_ZERO_HOP = "zerohop"
@@ -71,13 +70,6 @@ object MeshCoreUrlParser {
 
     private val DEFAULT_CONTACT_TYPE = ContactType.CHAT
 
-    private const val MIN_LATITUDE = -90.0
-    private const val MAX_LATITUDE = 90.0
-    private const val MIN_LONGITUDE = -180.0
-    private const val MAX_LONGITUDE = 180.0
-
-    private val DECIMAL_DEGREE_PATTERN = Regex("""^-?\d{1,3}(\.\d+)?$""")
-
     fun parse(string: String): MeshCoreDeepLink? = parseMapUrl(string)
         ?: parseSendMessageUrl(string)
         ?: parseSendAdvertUrl(string)
@@ -85,72 +77,29 @@ object MeshCoreUrlParser {
         ?: parseChannelUrl(string)
 
     fun parseChannelUrl(string: String): MeshCoreDeepLink.Channel? {
-        val url = ParsedUrl.parse(string) ?: return null
-        if (url.scheme != SCHEME || url.host != "channel" || url.path != "/add") return null
-        val query = url.formQueryItems ?: return null
-        val name = query.firstValue("name").orEmpty()
-        if (name.isEmpty()) return null
-        return channelFromQuery(name, query)
+        if (!string.startsWith(SCHEME_PREFIX)) return null
+        val parsed = parseMeshcoreChannelUrl(string) ?: return null
+        return MeshCoreDeepLink.Channel(
+            name = parsed.name,
+            secret = parsed.secret,
+            regionScope = parsed.regionScope,
+        )
     }
 
-    private fun channelFromQuery(name: String, query: List<Pair<String, String>>): MeshCoreDeepLink.Channel? {
-        fun withSecret(secretRaw: String, regionScope: String?): MeshCoreDeepLink.Channel? {
-            val secret = decodeHex(secretRaw)
-            if (secret == null || secret.size != CHANNEL_SECRET_SIZE_BYTES) return null
-            return MeshCoreDeepLink.Channel(name = name, secret = secret, regionScope = regionScope)
-        }
+    fun hasHashtagSecretMismatch(name: String, secret: ByteArray): Boolean =
+        uniffi.mc1_ffi.hasHashtagSecretMismatch(name = name, secret = secret)
 
-        fun fromHashtag(regionScope: String?): MeshCoreDeepLink.Channel? {
-            if (name.firstOrNull() != HASHTAG_PREFIX) return null
-            val body = name.drop(1)
-            if (!HashtagUtilities.isValidHashtagName(body)) return null
-            val normalizedName = HASHTAG_PREFIX + body.lowercase()
-            return MeshCoreDeepLink.Channel(
-                name = normalizedName,
-                secret = ChannelSecret.hashSecret(normalizedName),
-                regionScope = regionScope,
-            )
-        }
-
-        val regionScope = normalizedRegionScope(query.firstValue("region_scope"))
-        val secretRaw = query.firstValue("secret")
-        if (!secretRaw.isNullOrEmpty()) return withSecret(secretRaw, regionScope)
-        return fromHashtag(regionScope)
-    }
-
-    fun hasHashtagSecretMismatch(name: String, secret: ByteArray): Boolean {
-        if (name.firstOrNull() != HASHTAG_PREFIX) return false
-        val body = name.drop(1)
-        if (!HashtagUtilities.isValidHashtagName(body)) return false
-        val expected = ChannelSecret.hashSecret(HASHTAG_PREFIX + body.lowercase())
-        return !secret.contentEquals(expected)
-    }
-
-    private fun normalizedRegionScope(value: String?): String? {
-        val trimmed = value?.trim() ?: return null
-        if (trimmed.isEmpty()) return null
-        val capped = trimmed.utf8BytePrefix(MAX_REGION_NAME_BYTES)
-        return capped.ifEmpty { null }
-    }
+    fun normalizedRegionScope(value: String?): String? = normalizeMeshcoreRegionScope(value)
 
     fun parseContactUrl(string: String): MeshCoreDeepLink.Contact? {
-        val url = ParsedUrl.parse(string) ?: return null
-        if (url.scheme != SCHEME || url.host != "contact" || url.path != "/add") return null
-        val query = url.formQueryItems ?: return null
-
-        val name = query.firstValue("name") ?: ""
-        val publicKey = decodeHex(query.firstValue("public_key") ?: "")
-        if (name.isEmpty() || publicKey == null || publicKey.size != PUBLIC_KEY_SIZE_BYTES) return null
-
-        val typeValue = query.firstValue("type")?.toIntOrNull() ?: DEFAULT_CONTACT_TYPE.raw
-        val contactType =
-            if (typeValue in 0..UByte.MAX_VALUE.toInt()) {
-                ContactType.fromRaw(typeValue) ?: DEFAULT_CONTACT_TYPE
-            } else {
-                DEFAULT_CONTACT_TYPE
-            }
-
-        return MeshCoreDeepLink.Contact(name = name, publicKey = publicKey, type = contactType)
+        if (!string.startsWith(SCHEME_PREFIX)) return null
+        val parsed = parseMeshcoreContactUrl(string) ?: return null
+        val contactType = ContactType.fromRaw(parsed.contactType.toInt()) ?: DEFAULT_CONTACT_TYPE
+        return MeshCoreDeepLink.Contact(
+            name = parsed.name,
+            publicKey = parsed.publicKey,
+            type = contactType,
+        )
     }
 
     fun parseSendMessageUrl(string: String): MeshCoreDeepLink.SendMessage? {
@@ -175,21 +124,23 @@ object MeshCoreUrlParser {
     }
 
     fun parseMapUrl(string: String): MeshCoreDeepLink.Map? {
-        val url = ParsedUrl.parse(string) ?: return null
-        if (url.scheme != SCHEME || url.host != "map") return null
-        val query = url.queryItems ?: return null
-
-        val latitude = decimalDegree(query.firstValue("lat")) ?: return null
-        val longitude = decimalDegree(query.firstValue("lon")) ?: return null
-        if (latitude !in MIN_LATITUDE..MAX_LATITUDE || longitude !in MIN_LONGITUDE..MAX_LONGITUDE) return null
-
-        return MeshCoreDeepLink.Map(latitude = latitude, longitude = longitude)
+        if (!string.startsWith(SCHEME_PREFIX)) return null
+        val parsed = parseMeshcoreMapUrl(string) ?: return null
+        return MeshCoreDeepLink.Map(latitude = parsed.latitude, longitude = parsed.longitude)
     }
 
-    private fun decimalDegree(value: String?): Double? {
-        if (value == null || !DECIMAL_DEGREE_PATTERN.matches(value)) return null
-        return value.toDoubleOrNull()
-    }
+    fun exportContactUri(name: String, publicKey: ByteArray, type: ContactType): String = exportMeshcoreContactUri(
+        name = name,
+        publicKey = publicKey,
+        contactType = type.raw.toUByte(),
+    )
+
+    fun exportChannelUri(name: String, secret: ByteArray, regionScope: String? = null): String =
+        exportMeshcoreChannelUri(
+            name = name,
+            secret = secret,
+            regionScope = regionScope,
+        )
 }
 
 internal fun sendMessageLink(
@@ -226,22 +177,19 @@ private class ParsedUrl private constructor(
     val host: String,
     val path: String,
     val queryItems: List<Pair<String, String>>?,
-    val formQueryItems: List<Pair<String, String>>?,
 ) {
     private class UrlStructure(val scheme: String, val host: String, val path: String, val rawQuery: String?)
 
     companion object {
         fun parse(string: String): ParsedUrl? {
             val parts = structure(string) ?: return null
-            val queryItems = parts.rawQuery?.let { decodeQueryItems(it, plusAsSpace = false) }
-            val formQueryItems = parts.rawQuery?.let { decodeQueryItems(it, plusAsSpace = true) }
+            val queryItems = parts.rawQuery?.let { decodeQueryItems(it) }
             if (parts.rawQuery != null && queryItems == null) return null
             return ParsedUrl(
                 scheme = parts.scheme,
                 host = parts.host,
                 path = parts.path,
                 queryItems = queryItems,
-                formQueryItems = formQueryItems,
             )
         }
 
@@ -287,19 +235,13 @@ private class ParsedUrl private constructor(
             return if (end < 0) null else string.substring(queryStart + 1, end)
         }
 
-        private fun decodeQueryItems(query: String, plusAsSpace: Boolean): List<Pair<String, String>>? =
-            query.split('&').map { pair ->
-                val eq = pair.indexOf('=')
-                val rawKey = if (eq >= 0) pair.substring(0, eq) else pair
-                val rawValue = if (eq >= 0) pair.substring(eq + 1) else ""
-                val key = decodeQueryComponent(rawKey, plusAsSpace = false) ?: return null
-                val value = decodeQueryComponent(rawValue, plusAsSpace = plusAsSpace) ?: return null
-                key to value
-            }
-
-        private fun decodeQueryComponent(value: String, plusAsSpace: Boolean): String? {
-            val normalized = if (plusAsSpace) value.replace('+', ' ') else value
-            return percentDecodeUtf8(normalized)
+        private fun decodeQueryItems(query: String): List<Pair<String, String>>? = query.split('&').map { pair ->
+            val eq = pair.indexOf('=')
+            val rawKey = if (eq >= 0) pair.substring(0, eq) else pair
+            val rawValue = if (eq >= 0) pair.substring(eq + 1) else ""
+            val key = percentDecodeUtf8(rawKey) ?: return null
+            val value = percentDecodeUtf8(rawValue) ?: return null
+            key to value
         }
 
         private const val SCHEME_SEPARATOR = "://"

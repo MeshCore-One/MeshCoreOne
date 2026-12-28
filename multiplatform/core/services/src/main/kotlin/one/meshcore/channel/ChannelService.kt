@@ -5,10 +5,8 @@ import one.meshcore.contact.MAX_USABLE_NAME_BYTES
 import one.meshcore.contact.utf8BytePrefix
 import one.meshcore.model.ChannelFloodScope
 import one.meshcore.model.Uuid
-import one.meshcore.model.toUppercaseHex
 import one.meshcore.navigation.MeshCoreDeepLink
 import one.meshcore.navigation.MeshCoreUrlParser
-import one.meshcore.navigation.percentEncodeQueryValue
 import one.meshcore.rust.RustRuntimeHost
 import one.meshcore.rust.toException
 import uniffi.mc1_ffi.FfiRadioWrite
@@ -103,15 +101,9 @@ fun channelDisplayName(name: String, index: Int, defaultName: (Int) -> String): 
 fun ChannelDto.displayName(defaultName: (Int) -> String): String = channelDisplayName(name, index, defaultName)
 
 object ChannelUri {
-    private const val PREFIX = "${MeshCoreUrlParser.SCHEME}://channel/add"
-    private const val NAME_KEY = "name"
-    private const val SECRET_KEY = "secret"
-    private const val REGION_SCOPE_KEY = "region_scope"
-
     fun export(name: String, secret: ByteArray, floodScope: ChannelFloodScope = ChannelFloodScope.Inherit): String {
-        val base = "$PREFIX?$NAME_KEY=${percentEncodeQueryValue(name)}&$SECRET_KEY=${secret.toUppercaseHex()}"
-        val region = (floodScope as? ChannelFloodScope.Region)?.name?.takeIf { it.isNotEmpty() } ?: return base
-        return "$base&$REGION_SCOPE_KEY=${percentEncodeQueryValue(region)}"
+        val region = (floodScope as? ChannelFloodScope.Region)?.name?.takeIf { it.isNotEmpty() }
+        return MeshCoreUrlParser.exportChannelUri(name = name, secret = secret, regionScope = region)
     }
 
     fun parse(string: String): MeshCoreDeepLink.Channel? = MeshCoreUrlParser.parseChannelUrl(string)

@@ -13,7 +13,6 @@ import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.navigation.MeshCoreDeepLink
 import one.meshcore.navigation.MeshCoreUrlParser
-import one.meshcore.navigation.percentEncodeQueryValue
 import one.meshcore.runReportingException
 import one.meshcore.settings.PersistentLogger
 import one.meshcore.ui.formatTemplate
@@ -238,15 +237,8 @@ class ContactCard(val name: String, val publicKey: ByteArray, val contactType: C
 }
 
 object ContactCardUri {
-    private const val PREFIX = "${MeshCoreUrlParser.SCHEME}://contact/add"
-    private const val NAME_KEY = "name"
-    private const val PUBLIC_KEY_KEY = "public_key"
-    private const val TYPE_KEY = "type"
-
     fun export(name: String, publicKey: ByteArray, type: ContactType): String =
-        "$PREFIX?$NAME_KEY=${percentEncodeQueryValue(name)}" +
-            "&$PUBLIC_KEY_KEY=${publicKey.toUppercaseHex()}" +
-            "&$TYPE_KEY=${type.raw}"
+        MeshCoreUrlParser.exportContactUri(name = name, publicKey = publicKey, type = type)
 
     fun parse(string: String): ContactCard? = MeshCoreUrlParser.parseContactUrl(string)?.toContactCard()
 }

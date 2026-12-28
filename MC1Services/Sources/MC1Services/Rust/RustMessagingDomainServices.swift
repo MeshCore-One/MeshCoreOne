@@ -4,12 +4,6 @@ internal import MC1FFIBindings
 import Synchronization
 
 public actor ContactService {
-  private static let contactURIScheme = "meshcore"
-  private static let contactURIHost = "contact"
-  private static let contactURIPath = "/add"
-  private static let contactURINameKey = "name"
-  private static let contactURIPublicKeyKey = "public_key"
-  private static let contactURITypeKey = "type"
   private static let telemetryFlagsMask: UInt8 = 0x0E
   public static let staleCleanupBatchLimit = 20
   private static let secondsPerDay = 86400
@@ -48,16 +42,7 @@ public actor ContactService {
   }
 
   public static func exportContactURI(name: String, publicKey: Data, type: ContactType) -> String {
-    var components = URLComponents()
-    components.scheme = contactURIScheme
-    components.host = contactURIHost
-    components.path = contactURIPath
-    components.percentEncodedQueryItems = MeshCoreURIQuery.percentEncodedQueryItems(from: [
-      URLQueryItem(name: contactURINameKey, value: name),
-      URLQueryItem(name: contactURIPublicKeyKey, value: publicKey.uppercaseHexString()),
-      URLQueryItem(name: contactURITypeKey, value: String(type.rawValue))
-    ])
-    return components.url?.absoluteString ?? ""
+    MeshCoreURLCodec.exportContactURI(name: name, publicKey: publicKey, contactType: type)
   }
 
   public static func hasTelemetryPermissions(flags: UInt8) -> Bool {
@@ -623,12 +608,6 @@ public actor ChannelService {
     0xC9, 0xE5, 0xED, 0xBA, 0xA1, 0x15, 0xCD, 0x72
   ])
   private static let secretByteCount = 16
-  private static let channelURIScheme = "meshcore"
-  private static let channelURIHost = "channel"
-  private static let channelURIPath = "/add"
-  private static let channelURINameKey = "name"
-  private static let channelURISecretKey = "secret"
-  private static let channelURIRegionScopeKey = "region_scope"
 
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
@@ -659,20 +638,7 @@ public actor ChannelService {
     secret: Data,
     floodScope: ChannelFloodScope = .inherit
   ) -> String {
-    var components = URLComponents()
-    components.scheme = channelURIScheme
-    components.host = channelURIHost
-    components.path = channelURIPath
-
-    var queryItems = [
-      URLQueryItem(name: channelURINameKey, value: name),
-      URLQueryItem(name: channelURISecretKey, value: secret.uppercaseHexString())
-    ]
-    if case let .region(regionName) = floodScope, !regionName.isEmpty {
-      queryItems.append(URLQueryItem(name: channelURIRegionScopeKey, value: regionName))
-    }
-    components.percentEncodedQueryItems = MeshCoreURIQuery.percentEncodedQueryItems(from: queryItems)
-    return components.url?.absoluteString ?? ""
+    MeshCoreURLCodec.exportChannelURI(name: name, secret: secret, floodScope: floodScope)
   }
 
   public func setSlotOccupantChangedHandler(

@@ -17,7 +17,9 @@ use crate::error::FfiError;
 use crate::runtime::FfiCancelToken;
 use mc1_app::radio_presets::{self as presets, RadioRegionFilter};
 use mc1_app::{NoReplyCommandKind, RadioPresetCatalog, RadioRegion, SensorSettingsPage};
-use mc1_codecs::{ContactId, dedup, log_redaction, mcoimg, mecp, media, reactions, url_safety};
+use mc1_codecs::{
+    ContactId, dedup, log_redaction, mcoimg, mecp, media, meshcore_url, reactions, url_safety,
+};
 use meshcore::{CliResponse, generate_identity_seeded};
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -515,4 +517,43 @@ pub fn decode_mecp_message(text: String) -> Option<mecp::MecpMessage> {
 #[uniffi::export]
 pub fn matches_mecp_envelope(text: String) -> bool {
     mecp::matches_envelope(&text)
+}
+
+#[uniffi::export]
+pub fn parse_meshcore_channel_url(input: String) -> Option<meshcore_url::ParsedChannelUrl> {
+    meshcore_url::parse_channel_url(&input)
+}
+
+#[uniffi::export]
+pub fn parse_meshcore_contact_url(input: String) -> Option<meshcore_url::ParsedContactUrl> {
+    meshcore_url::parse_contact_url(&input)
+}
+
+#[uniffi::export]
+pub fn parse_meshcore_map_url(input: String) -> Option<meshcore_url::ParsedMapUrl> {
+    meshcore_url::parse_map_url(&input)
+}
+
+#[uniffi::export]
+pub fn has_hashtag_secret_mismatch(name: String, secret: Vec<u8>) -> bool {
+    meshcore_url::has_hashtag_secret_mismatch(&name, &secret)
+}
+
+#[uniffi::export]
+pub fn normalize_meshcore_region_scope(value: Option<String>) -> Option<String> {
+    meshcore_url::normalize_region_scope(value.as_deref())
+}
+
+#[uniffi::export]
+pub fn export_meshcore_contact_uri(name: String, public_key: Vec<u8>, contact_type: u8) -> String {
+    meshcore_url::export_contact_uri(&name, &public_key, contact_type)
+}
+
+#[uniffi::export]
+pub fn export_meshcore_channel_uri(
+    name: String,
+    secret: Vec<u8>,
+    region_scope: Option<String>,
+) -> String {
+    meshcore_url::export_channel_uri(&name, &secret, region_scope.as_deref())
 }
