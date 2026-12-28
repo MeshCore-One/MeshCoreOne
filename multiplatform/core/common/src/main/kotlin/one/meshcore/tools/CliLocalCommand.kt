@@ -3,8 +3,14 @@ package one.meshcore.tools
 import one.meshcore.model.RouteType
 import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
+import uniffi.mc1_ffi.parseCliLocalCommand
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import uniffi.mc1_app.CliLocalCommand as RustCliLocalCommand
+import uniffi.mc1_app.CliLocalKey as RustCliLocalKey
+import uniffi.mc1_app.CliLocalParseError as RustCliLocalParseError
+import uniffi.mc1_app.CliLocalParseResult as RustCliLocalParseResult
+import uniffi.mc1_app.CliLocalUsage as RustCliLocalUsage
 
 sealed interface CliLocalCommand {
     data object Clock : CliLocalCommand
@@ -61,6 +67,80 @@ enum class CliLocalKey(val rawValue: String) {
 
     companion object {
         fun fromRaw(raw: String): CliLocalKey? = entries.firstOrNull { it.rawValue == raw }
+    }
+}
+
+sealed interface CliLocalParseResult {
+    data object NotLocal : CliLocalParseResult
+    data class Command(val command: CliLocalCommand) : CliLocalParseResult
+    data class Invalid(val error: CliLocalParseError) : CliLocalParseResult
+}
+
+sealed interface CliLocalParseError {
+    data class BadArguments(val usage: CliLocalUsage) : CliLocalParseError
+    data object ValueOutOfRange : CliLocalParseError
+    data object InvalidCustomVarToken : CliLocalParseError
+}
+
+enum class CliLocalUsage { GET, SET, SET_RADIO }
+
+object CliLocalCommandParser {
+    fun parse(line: String): CliLocalParseResult = when (val result = parseCliLocalCommand(line)) {
+        RustCliLocalParseResult.NotLocal -> CliLocalParseResult.NotLocal
+        is RustCliLocalParseResult.Command -> CliLocalParseResult.Command(mapCommand(result.command))
+        is RustCliLocalParseResult.Invalid -> CliLocalParseResult.Invalid(mapError(result.error))
+    }
+
+    private fun mapCommand(command: RustCliLocalCommand): CliLocalCommand = when (command) {
+        RustCliLocalCommand.Clock -> CliLocalCommand.Clock
+        RustCliLocalCommand.ClockSync -> CliLocalCommand.ClockSync
+        RustCliLocalCommand.Ver -> CliLocalCommand.Ver
+        RustCliLocalCommand.Board -> CliLocalCommand.Board
+        is RustCliLocalCommand.Advert -> CliLocalCommand.Advert(flood = command.flood)
+        RustCliLocalCommand.Reboot -> CliLocalCommand.Reboot
+        RustCliLocalCommand.PowerOff -> CliLocalCommand.PowerOff
+        is RustCliLocalCommand.GetKey -> CliLocalCommand.GetKey(mapKey(command.key))
+        is RustCliLocalCommand.SetName -> CliLocalCommand.SetName(command.name)
+        is RustCliLocalCommand.SetLatitude -> CliLocalCommand.SetLatitude(command.latitude)
+        is RustCliLocalCommand.SetLongitude -> CliLocalCommand.SetLongitude(command.longitude)
+        is RustCliLocalCommand.SetTxPower -> CliLocalCommand.SetTxPower(command.power.toInt())
+        is RustCliLocalCommand.SetRadio -> CliLocalCommand.SetRadio(
+            frequencyMHz = command.frequencyMhz,
+            bandwidthKHz = command.bandwidthKhz,
+            spreadingFactor = command.spreadingFactor.toInt(),
+            codingRate = command.codingRate.toInt(),
+        )
+        is RustCliLocalCommand.SetFrequency -> CliLocalCommand.SetFrequency(command.frequencyMhz)
+        is RustCliLocalCommand.SetMultiAcks -> CliLocalCommand.SetMultiAcks(command.value.toInt())
+        is RustCliLocalCommand.SetPathHashMode -> CliLocalCommand.SetPathHashMode(command.mode.toInt())
+        RustCliLocalCommand.GetCustomVars -> CliLocalCommand.GetCustomVars
+        is RustCliLocalCommand.GetCustomVar -> CliLocalCommand.GetCustomVar(command.key)
+        is RustCliLocalCommand.SetCustomVar -> CliLocalCommand.SetCustomVar(command.key, command.value)
+    }
+
+    private fun mapKey(key: RustCliLocalKey): CliLocalKey = when (key) {
+        RustCliLocalKey.NAME -> CliLocalKey.NAME
+        RustCliLocalKey.LAT -> CliLocalKey.LAT
+        RustCliLocalKey.LON -> CliLocalKey.LON
+        RustCliLocalKey.TX -> CliLocalKey.TX
+        RustCliLocalKey.RADIO -> CliLocalKey.RADIO
+        RustCliLocalKey.FREQ -> CliLocalKey.FREQ
+        RustCliLocalKey.PUBLIC_KEY -> CliLocalKey.PUBLIC_KEY
+        RustCliLocalKey.MULTI_ACKS -> CliLocalKey.MULTI_ACKS
+        RustCliLocalKey.PATH_HASH_MODE -> CliLocalKey.PATH_HASH_MODE
+        RustCliLocalKey.BAT -> CliLocalKey.BAT
+    }
+
+    private fun mapError(error: RustCliLocalParseError): CliLocalParseError = when (error) {
+        is RustCliLocalParseError.BadArguments -> CliLocalParseError.BadArguments(mapUsage(error.usage))
+        RustCliLocalParseError.ValueOutOfRange -> CliLocalParseError.ValueOutOfRange
+        RustCliLocalParseError.InvalidCustomVarToken -> CliLocalParseError.InvalidCustomVarToken
+    }
+
+    private fun mapUsage(usage: RustCliLocalUsage): CliLocalUsage = when (usage) {
+        RustCliLocalUsage.GET -> CliLocalUsage.GET
+        RustCliLocalUsage.SET -> CliLocalUsage.SET
+        RustCliLocalUsage.SET_RADIO -> CliLocalUsage.SET_RADIO
     }
 }
 

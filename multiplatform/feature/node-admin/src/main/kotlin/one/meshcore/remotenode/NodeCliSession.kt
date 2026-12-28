@@ -228,12 +228,12 @@ class NodeCliSession(
     )
 
     private fun applyCompletion(suggestion: String) {
-        val parts = currentInput.split(" ")
-        currentInput = if (parts.size <= 1) {
-            "$suggestion "
-        } else {
-            (parts.dropLast(1) + suggestion).joinToString(" ") + " "
-        }
+        currentInput = completionEngine.applying(
+            suggestion = suggestion,
+            input = currentInput,
+            isLocal = false,
+            remoteTarget = remoteTarget,
+        )
         ghostText = ""
     }
 

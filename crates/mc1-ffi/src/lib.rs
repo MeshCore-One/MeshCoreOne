@@ -93,6 +93,46 @@ pub fn parse_cli_response(text: String, query: Option<String>) -> CliResponse {
 }
 
 #[uniffi::export]
+pub fn parse_cli_local_command(line: String) -> mc1_app::CliLocalParseResult {
+    mc1_app::parse_cli_local_command(&line)
+}
+
+#[uniffi::export]
+pub fn cli_should_send_radio_cli(line: String, allow_unmapped_verbs: bool) -> bool {
+    mc1_app::cli_should_send_radio_cli(&line, allow_unmapped_verbs)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[uniffi::export]
+pub fn cli_completions(
+    input: String,
+    target: mc1_app::CliCompletionTarget,
+    include_session_commands: bool,
+    radio_cli_enabled: bool,
+    node_names: Vec<String>,
+    custom_var_keys: Vec<String>,
+) -> Vec<String> {
+    mc1_app::cli_completions(
+        &input,
+        target,
+        include_session_commands,
+        radio_cli_enabled,
+        &node_names,
+        &custom_var_keys,
+    )
+}
+
+#[uniffi::export]
+pub fn cli_apply_completion(
+    suggestion: String,
+    input: String,
+    target: mc1_app::CliCompletionTarget,
+    radio_cli_enabled: bool,
+) -> String {
+    mc1_app::cli_apply_completion(&suggestion, &input, target, radio_cli_enabled)
+}
+
+#[uniffi::export]
 pub fn radio_preset_catalog() -> RadioPresetCatalog {
     mc1_app::radio_preset_catalog()
 }

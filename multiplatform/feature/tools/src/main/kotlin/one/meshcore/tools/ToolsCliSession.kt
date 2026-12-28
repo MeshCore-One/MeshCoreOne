@@ -314,7 +314,7 @@ class ToolsCliSession(
             return
         }
         if (suggestions.size == 1) {
-            currentInput = CLICompletionConsumer.applyCompletion(currentInput, suggestions[0])
+            currentInput = completionEngine.applying(suggestions[0], currentInput, isLocal = isLocalSession)
             ghostText = ""
             updateGhostText()
         } else {
@@ -335,7 +335,7 @@ class ToolsCliSession(
     fun applySuggestionAt(index: Int): Boolean {
         val list = tabSuggestions ?: return false
         if (index !in list.indices) return false
-        currentInput = CLICompletionConsumer.applyCompletion(currentInput, list[index])
+        currentInput = completionEngine.applying(list[index], currentInput, isLocal = isLocalSession)
         clearTabSuggestions()
         ghostText = ""
         return true

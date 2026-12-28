@@ -108,6 +108,7 @@ mod uniffi_types {
     });
 }
 
+pub mod cli;
 pub mod connection;
 pub mod contact_mutations;
 pub mod engine;
@@ -148,6 +149,11 @@ pub mod types;
 pub mod watchlist;
 pub mod watchlist_directory;
 
+pub use cli::{
+    CliCompletionTarget, CliLocalCommand, CliLocalKey, CliLocalParseError, CliLocalParseResult,
+    CliLocalUsage, RADIO_CLI_GET_ONLY_KEYS, RADIO_CLI_GET_SET_KEYS, RADIO_CLI_SET_ONLY_KEYS,
+    cli_apply_completion, cli_completions, cli_should_send_radio_cli, parse_cli_local_command,
+};
 pub use contact_mutations::ContactMutationAction;
 pub use engine::{ActiveConnection, AppEngine};
 pub use error::{AppEngineError, OpError, StepError};
