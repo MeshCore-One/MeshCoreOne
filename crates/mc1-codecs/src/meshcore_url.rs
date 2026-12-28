@@ -1,10 +1,9 @@
 use meshcore::protocol_limits::MAX_DEFAULT_FLOOD_SCOPE_NAME_BYTES;
-use meshcore::{
-    ContactType, decode_hex, decode_hex_nibble, encode_hex_upper, hashtag_channel_secret,
-};
+use meshcore::{ContactType, decode_hex, encode_hex_upper, hashtag_channel_secret};
 
 use crate::grapheme::graphemes;
 use crate::identity::{format_uuid_upper, parse_uuid};
+use crate::url_safety::percent_decode_utf8;
 
 const SCHEME: &str = "meshcore";
 const SCHEME_SEPARATOR: &str = "://";
@@ -16,15 +15,14 @@ const MIN_LONGITUDE: f64 = -180.0;
 const MAX_LONGITUDE: f64 = 180.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ParsedChannelUrl {
     pub name: String,
     pub secret: Vec<u8>,
     pub region_scope: Option<String>,
+    pub has_hashtag_secret_mismatch: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ParsedContactUrl {
     pub name: String,
     pub public_key: Vec<u8>,
@@ -32,13 +30,13 @@ pub struct ParsedContactUrl {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ParsedMapUrl {
     pub latitude: f64,
     pub longitude: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ParsedSendMessageKind {
     Contact,
     Channel,
@@ -55,6 +53,35 @@ pub struct ParsedSendMessageUrl {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParsedSendAdvertUrl {
     pub flood: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum ParsedMeshCoreUrl {
+    Channel {
+        name: String,
+        secret: Vec<u8>,
+        region_scope: Option<String>,
+        has_hashtag_secret_mismatch: bool,
+    },
+    Contact {
+        name: String,
+        public_key: Vec<u8>,
+        contact_type: u8,
+    },
+    Map {
+        latitude: f64,
+        longitude: f64,
+    },
+    SendMessage {
+        kind: ParsedSendMessageKind,
+        target_id: String,
+        text: String,
+        target_label: Option<String>,
+    },
+    SendAdvert {
+        flood: bool,
+    },
 }
 
 struct ParsedUrl<'a> {
@@ -113,34 +140,6 @@ fn first_value<'a>(items: &'a [(String, String)], name: &str) -> Option<&'a str>
         .iter()
         .find(|(k, _)| k == name)
         .map(|(_, v)| v.as_str())
-}
-
-fn percent_decode_utf8(input: &str, plus_as_space: bool) -> Option<String> {
-    if !input.contains('%') {
-        return Some(if plus_as_space && input.contains('+') {
-            input.replace('+', " ")
-        } else {
-            input.to_owned()
-        });
-    }
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while let Some(&b) = bytes.get(i) {
-        if b == b'%' {
-            let hi = decode_hex_nibble(*bytes.get(i + 1)?)?;
-            let lo = decode_hex_nibble(*bytes.get(i + 2)?)?;
-            out.push((hi << 4) | lo);
-            i += 3;
-        } else if plus_as_space && b == b'+' {
-            out.push(b' ');
-            i += 1;
-        } else {
-            out.push(b);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 fn percent_encode_query_value(value: &str) -> String {
@@ -220,7 +219,7 @@ pub fn normalize_region_scope(value: Option<&str>) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let capped = utf8_grapheme_prefix(trimmed, MAX_DEFAULT_FLOOD_SCOPE_NAME_BYTES);
+    let capped = utf8_grapheme_prefix(trimmed, MAX_DEFAULT_FLOOD_SCOPE_NAME_BYTES).trim_end();
     (!capped.is_empty()).then(|| capped.to_owned())
 }
 
@@ -235,8 +234,57 @@ pub fn has_hashtag_secret_mismatch(name: &str, secret: &[u8]) -> bool {
     secret != hashtag_channel_secret(&normalized).as_slice()
 }
 
-pub fn parse_channel_url(input: &str) -> Option<ParsedChannelUrl> {
+pub fn parse_meshcore_url(input: &str) -> Option<ParsedMeshCoreUrl> {
     let url = parse_url(input)?;
+    match url.host {
+        "channel" => {
+            let parsed = parse_channel_url_parts(&url)?;
+            Some(ParsedMeshCoreUrl::Channel {
+                name: parsed.name,
+                secret: parsed.secret,
+                region_scope: parsed.region_scope,
+                has_hashtag_secret_mismatch: parsed.has_hashtag_secret_mismatch,
+            })
+        }
+        "contact" => {
+            let parsed = parse_contact_url_parts(&url)?;
+            Some(ParsedMeshCoreUrl::Contact {
+                name: parsed.name,
+                public_key: parsed.public_key,
+                contact_type: parsed.contact_type,
+            })
+        }
+        "map" => {
+            let parsed = parse_map_url_parts(&url)?;
+            Some(ParsedMeshCoreUrl::Map {
+                latitude: parsed.latitude,
+                longitude: parsed.longitude,
+            })
+        }
+        "send" => {
+            let parsed = parse_send_message_url_parts(&url)?;
+            Some(ParsedMeshCoreUrl::SendMessage {
+                kind: parsed.kind,
+                target_id: parsed.target_id,
+                text: parsed.text,
+                target_label: parsed.target_label,
+            })
+        }
+        "advert" => {
+            let parsed = parse_send_advert_url_parts(&url)?;
+            Some(ParsedMeshCoreUrl::SendAdvert {
+                flood: parsed.flood,
+            })
+        }
+        _ => None,
+    }
+}
+
+pub fn parse_channel_url(input: &str) -> Option<ParsedChannelUrl> {
+    parse_channel_url_parts(&parse_url(input)?)
+}
+
+fn parse_channel_url_parts(url: &ParsedUrl<'_>) -> Option<ParsedChannelUrl> {
     if url.host != "channel" || url.path != "/add" {
         return None;
     }
@@ -253,10 +301,12 @@ pub fn parse_channel_url(input: &str) -> Option<ParsedChannelUrl> {
         if secret.len() != CHANNEL_SECRET_SIZE {
             return None;
         }
+        let has_hashtag_secret_mismatch = has_hashtag_secret_mismatch(name, &secret);
         return Some(ParsedChannelUrl {
             name: name.to_owned(),
             secret,
             region_scope,
+            has_hashtag_secret_mismatch,
         });
     }
     let body = name.strip_prefix('#')?;
@@ -269,11 +319,15 @@ pub fn parse_channel_url(input: &str) -> Option<ParsedChannelUrl> {
         name: normalized_name,
         secret,
         region_scope,
+        has_hashtag_secret_mismatch: false,
     })
 }
 
 pub fn parse_contact_url(input: &str) -> Option<ParsedContactUrl> {
-    let url = parse_url(input)?;
+    parse_contact_url_parts(&parse_url(input)?)
+}
+
+fn parse_contact_url_parts(url: &ParsedUrl<'_>) -> Option<ParsedContactUrl> {
     if url.host != "contact" || url.path != "/add" {
         return None;
     }
@@ -300,7 +354,10 @@ pub fn parse_contact_url(input: &str) -> Option<ParsedContactUrl> {
 }
 
 pub fn parse_map_url(input: &str) -> Option<ParsedMapUrl> {
-    let url = parse_url(input)?;
+    parse_map_url_parts(&parse_url(input)?)
+}
+
+fn parse_map_url_parts(url: &ParsedUrl<'_>) -> Option<ParsedMapUrl> {
     if url.host != "map" {
         return None;
     }
@@ -326,7 +383,10 @@ pub fn parse_map_url(input: &str) -> Option<ParsedMapUrl> {
 }
 
 pub fn parse_send_message_url(input: &str) -> Option<ParsedSendMessageUrl> {
-    let url = parse_url(input)?;
+    parse_send_message_url_parts(&parse_url(input)?)
+}
+
+fn parse_send_message_url_parts(url: &ParsedUrl<'_>) -> Option<ParsedSendMessageUrl> {
     if url.host != "send" {
         return None;
     }
@@ -361,7 +421,10 @@ pub fn parse_send_message_url(input: &str) -> Option<ParsedSendMessageUrl> {
 }
 
 pub fn parse_send_advert_url(input: &str) -> Option<ParsedSendAdvertUrl> {
-    let url = parse_url(input)?;
+    parse_send_advert_url_parts(&parse_url(input)?)
+}
+
+fn parse_send_advert_url_parts(url: &ParsedUrl<'_>) -> Option<ParsedSendAdvertUrl> {
     if url.host != "advert" || (!url.path.is_empty() && url.path != "/") {
         return None;
     }
@@ -645,6 +708,15 @@ mod tests {
             Some("a".repeat(MAX_DEFAULT_FLOOD_SCOPE_NAME_BYTES - 1).as_str())
         );
 
+        let trailing_ws_at_boundary =
+            format!("{}\n x", "a".repeat(MAX_DEFAULT_FLOOD_SCOPE_NAME_BYTES - 1));
+        let expected_trimmed = "a".repeat(MAX_DEFAULT_FLOOD_SCOPE_NAME_BYTES - 1);
+        let normalized =
+            normalize_region_scope(Some(&trailing_ws_at_boundary)).expect("should normalize");
+        assert_eq!(normalized, expected_trimmed);
+        assert_eq!(normalized.trim(), normalized);
+        assert_eq!(normalize_region_scope(Some(&normalized)), Some(normalized));
+
         let spoof_name = "Ops&region_scope=injected";
         let spoof_url = format!(
             "meshcore://channel/add?name={}&secret={PRIVATE_SECRET_HEX}&region_scope=real",
@@ -798,5 +870,103 @@ mod tests {
             ))
             .is_none()
         );
+    }
+
+    #[test]
+    fn parse_meshcore_url_dispatches_all_five_routes_and_precomputes_mismatch() {
+        let mismatched_channel = parse_meshcore_url(&format!(
+            "meshcore://channel/add?name=%23test&secret={PRIVATE_SECRET_HEX}&region_scope=west"
+        ));
+        assert_eq!(
+            mismatched_channel,
+            Some(ParsedMeshCoreUrl::Channel {
+                name: "#test".to_owned(),
+                secret: private_secret(),
+                region_scope: Some("west".to_owned()),
+                has_hashtag_secret_mismatch: true,
+            })
+        );
+
+        let matching_hashtag =
+            parse_meshcore_url("meshcore://channel/add?name=%23Test").expect("should parse");
+        assert_eq!(
+            matching_hashtag,
+            ParsedMeshCoreUrl::Channel {
+                name: "#test".to_owned(),
+                secret: hashtag_channel_secret("#test").to_vec(),
+                region_scope: None,
+                has_hashtag_secret_mismatch: false,
+            }
+        );
+
+        let private_non_hashtag = parse_meshcore_url(&format!(
+            "meshcore://channel/add?name=Ops&secret={PRIVATE_SECRET_HEX}"
+        ));
+        assert_eq!(
+            private_non_hashtag,
+            Some(ParsedMeshCoreUrl::Channel {
+                name: "Ops".to_owned(),
+                secret: private_secret(),
+                region_scope: None,
+                has_hashtag_secret_mismatch: false,
+            })
+        );
+
+        let contact = parse_meshcore_url(&format!(
+            "meshcore://contact/add?name=Relay&public_key={VALID_KEY_HEX}&type=2"
+        ));
+        assert_eq!(
+            contact,
+            Some(ParsedMeshCoreUrl::Contact {
+                name: "Relay".to_owned(),
+                public_key: valid_key(),
+                contact_type: ContactType::Repeater.as_byte(),
+            })
+        );
+
+        let map = parse_meshcore_url("meshcore://map?lat=37.334900&lon=-122.009020");
+        assert_eq!(
+            map,
+            Some(ParsedMeshCoreUrl::Map {
+                latitude: 37.3349,
+                longitude: -122.00902,
+            })
+        );
+
+        let send_contact = parse_meshcore_url(
+            "meshcore://send?kind=contact&id=a0000000-0000-0000-0000-000000000001&text=hi+there",
+        );
+        assert_eq!(
+            send_contact,
+            Some(ParsedMeshCoreUrl::SendMessage {
+                kind: ParsedSendMessageKind::Contact,
+                target_id: "A0000000-0000-0000-0000-000000000001".to_owned(),
+                text: "hi+there".to_owned(),
+                target_label: None,
+            })
+        );
+
+        let send_channel = parse_meshcore_url("meshcore://send?kind=channel&name=Public&text=ping");
+        assert_eq!(
+            send_channel,
+            Some(ParsedMeshCoreUrl::SendMessage {
+                kind: ParsedSendMessageKind::Channel,
+                target_id: "Public".to_owned(),
+                text: "ping".to_owned(),
+                target_label: Some("Public".to_owned()),
+            })
+        );
+
+        assert_eq!(
+            parse_meshcore_url("meshcore://advert"),
+            Some(ParsedMeshCoreUrl::SendAdvert { flood: false })
+        );
+        assert_eq!(
+            parse_meshcore_url("meshcore://advert?reach=flood"),
+            Some(ParsedMeshCoreUrl::SendAdvert { flood: true })
+        );
+
+        assert_eq!(parse_meshcore_url("meshcore://unknown?foo=bar"), None);
+        assert_eq!(parse_meshcore_url("https://example.com"), None);
     }
 }

@@ -19,52 +19,32 @@ interface DeepLinkLookups {
 
 class DeepLinkRouter(private val coordinator: NavigationCoordinator, private val lookups: DeepLinkLookups) {
     suspend fun route(url: String): Boolean {
-        if (routeParsedLinks(url)) return true
-        if (routeStagedActions(url)) return true
-        return false
-    }
-
-    private suspend fun routeParsedLinks(url: String): Boolean {
-        suspend fun map(): Boolean? {
-            val parsed = MeshCoreUrlParser.parseMapUrl(url) ?: return null
-            coordinator.navigateToMap(parsed.latitude, parsed.longitude)
+        val parsed = MeshCoreUrlParser.parse(url)
+        if (parsed != null) {
+            handleDeepLink(parsed)
             return true
         }
-        suspend fun contact(): Boolean? {
-            val parsed = MeshCoreUrlParser.parseContactUrl(url) ?: return null
-            handleContact(parsed)
-            return true
-        }
-        suspend fun channel(): Boolean? {
-            val parsed = MeshCoreUrlParser.parseChannelUrl(url) ?: return null
-            handleChannel(parsed)
-            return true
-        }
-        return map() ?: contact() ?: channel() ?: false
-    }
-
-    private suspend fun routeStagedActions(url: String): Boolean {
-        suspend fun send(): Boolean? {
-            val parsed = MeshCoreUrlParser.parseSendMessageUrl(url) ?: return null
-            coordinator.stageSendMessage(parsed)
-            return true
-        }
-        suspend fun advert(): Boolean? {
-            val parsed = MeshCoreUrlParser.parseSendAdvertUrl(url) ?: return null
-            coordinator.stageSendAdvert(parsed)
-            return true
-        }
-        suspend fun hashtag(): Boolean? {
-            val rawName = HashtagDeeplink.channelNameFromUrl(url) ?: return null
+        val rawName = HashtagDeeplink.channelNameFromUrl(url)
+        if (rawName != null) {
             handleHashtag(rawName)
             return true
         }
-        fun shortcut(): Boolean? {
-            val destination = AppShortcutDestination.parse(url) ?: return null
+        val destination = AppShortcutDestination.parse(url)
+        if (destination != null) {
             openShortcutDestination(destination)
             return true
         }
-        return send() ?: advert() ?: hashtag() ?: shortcut() ?: false
+        return false
+    }
+
+    private suspend fun handleDeepLink(link: MeshCoreDeepLink) {
+        when (link) {
+            is MeshCoreDeepLink.Map -> coordinator.navigateToMap(link.latitude, link.longitude)
+            is MeshCoreDeepLink.Contact -> handleContact(link)
+            is MeshCoreDeepLink.Channel -> handleChannel(link)
+            is MeshCoreDeepLink.SendMessage -> coordinator.stageSendMessage(link)
+            is MeshCoreDeepLink.SendAdvert -> coordinator.stageSendAdvert(link)
+        }
     }
 
     suspend fun routeExternalOpen(url: String): Boolean {

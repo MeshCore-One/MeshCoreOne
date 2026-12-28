@@ -620,6 +620,7 @@ fn accumulate_voice_energy(
 ) {
     let bar_count = power.len();
     let max_bucket = (bar_count - 1) as f64;
+    let mut pitch_weights = [None::<(f64, f64)>; 128];
     for note in notes {
         let note_start = song.swung_step(note.start_step);
         let note_end = song.swung_step(note.start_step.saturating_add(note.length_steps));
@@ -627,8 +628,20 @@ fn accumulate_voice_energy(
         let last_bucket = ((note_end - BUCKET_END_EPSILON).max(note_start) / bucket_steps)
             .floor()
             .clamp(first_bucket as f64, max_bucket) as usize;
-        let onset_weight = WaveformLoudness::amplitude_weight(instrument, note.pitch, true);
-        let body_weight = WaveformLoudness::amplitude_weight(instrument, note.pitch, false);
+        let (onset_weight, body_weight) =
+            if let Some(slot) = pitch_weights.get_mut(usize::from(note.pitch)) {
+                *slot.get_or_insert_with(|| {
+                    (
+                        WaveformLoudness::amplitude_weight(instrument, note.pitch, true),
+                        WaveformLoudness::amplitude_weight(instrument, note.pitch, false),
+                    )
+                })
+            } else {
+                (
+                    WaveformLoudness::amplitude_weight(instrument, note.pitch, true),
+                    WaveformLoudness::amplitude_weight(instrument, note.pitch, false),
+                )
+            };
 
         for (bucket, slot) in power
             .iter_mut()

@@ -920,7 +920,7 @@ public actor MessageService {
           utf8[index] == 0x20 || utf8[index] == 0x09 || utf8[index] == 0x0A || utf8[index] == 0x0D {
       index = utf8.index(after: index)
     }
-    return text[index...].hasPrefix(MeshSeqCodec.textPrefix)
+    return utf8[index...].starts(with: MeshSeqCodec.textPrefixUTF8)
   }
 
   static func prepareChannelTextForSend(

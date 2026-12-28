@@ -45,12 +45,6 @@ public enum RegionalAreas {
     )
   }
 
-  public static let usSubdivisions: [Subdivision] = countries.first { $0.id == "US" }?.subdivisions ?? []
-  public static let auSubdivisions: [Subdivision] = countries.first { $0.id == "AU" }?.subdivisions ?? []
-  public static let caSubdivisions: [Subdivision] = countries.first { $0.id == "CA" }?.subdivisions ?? []
-
-  public static var continents: [String: RadioRegion] { RadioPresets.continents }
-
   /// `countries` sorted by `localizedName` once at first access. The order freezes for
   /// the process lifetime — acceptable because iOS app-language changes require relaunch,
   /// so the user never sees a stale order in practice.
@@ -111,6 +105,6 @@ public enum RegionalAreas {
   /// English values used as the `value:` fallback in `bundle.localizedString` and as the source
   /// of truth for `Settings.strings` `region.subdivision.*` entries.
   private static let englishSubdivisionFallbacks: [String: String] = Dictionary(
-    uniqueKeysWithValues: (usSubdivisions + auSubdivisions + caSubdivisions).map { ($0.id, $0.englishName) }
+    uniqueKeysWithValues: countries.flatMap { $0.subdivisions ?? [] }.map { ($0.id, $0.englishName) }
   )
 }

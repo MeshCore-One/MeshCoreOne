@@ -106,7 +106,7 @@ struct ScanContactQRFeedbackTests {
     onScanAgain: (() -> Void)? = nil
   ) -> ContactAddConfirmationContent {
     ContactAddConfirmationContent(
-      contactResult: MeshCoreURLParser.ContactResult(
+      contactResult: ContactResult(
         name: qrName,
         publicKey: Self.samplePublicKey,
         contactType: .repeater

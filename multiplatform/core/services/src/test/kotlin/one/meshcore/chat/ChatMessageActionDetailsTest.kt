@@ -195,9 +195,15 @@ class ChatMessageActionDetailsTest {
 
     @Test
     fun incomingDatagramMcoImageOmitsSentAndOriginalSendTime() {
-        val sampleIm4 = one.meshcore.mcoimg.MCOImageCodec.text(
-            fromAppPayload = one.meshcore.mcoimg.MCOImageCodec.channelAppPayload("im3:g/5WjAL`NA"),
-        )
+        val raster = (
+            one.meshcore.mcoimg.MCOImageCodec.content("im3:g/5WjAL`NA")
+                as one.meshcore.mcoimg.MCOImageContent.Raster
+            ).image
+        val sampleIm4 = one.meshcore.mcoimg.MCOImageCodec.encodeRaster(
+            image = raster,
+            transport = one.meshcore.mcoimg.MCOImageRasterTransport.CHANNEL_DATA,
+            nonce = 0,
+        ).text
         val message = ChatFixtures.message(
             text = sampleIm4,
             direction = MessageDirection.INCOMING,

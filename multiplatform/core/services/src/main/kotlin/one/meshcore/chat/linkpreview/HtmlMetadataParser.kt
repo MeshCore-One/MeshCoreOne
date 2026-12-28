@@ -17,7 +17,6 @@ import one.meshcore.urlsafety.HostResolver
 import one.meshcore.urlsafety.InetAddressHostResolver
 import one.meshcore.urlsafety.IpAddressClassifier
 import one.meshcore.urlsafety.MalwareDomainFilter
-import one.meshcore.urlsafety.UrlComponents
 import one.meshcore.urlsafety.UrlSafetyChecker
 import one.meshcore.urlsafety.createMalwareDomainFilter
 import one.meshcore.urlsafety.malwareBlocklistHttpClient
@@ -245,7 +244,7 @@ private suspend fun LinkPreviewController.apply(messageID: Uuid, result: LinkPre
 }
 
 internal suspend fun LinkPreviewController.isMalware(url: String): Boolean {
-    val host = UrlComponents.parse(url)?.host ?: return false
+    val host = UrlSafetyChecker.normalizedHost(url) ?: return false
     return malwareFilter.isBlocked(host)
 }
 

@@ -1,4 +1,4 @@
-use super::{McoImageError, McoImagePaletteTable, bits::bit_width_v3};
+use super::{McoImageError, McoImagePalettes, bits::bit_width_v3};
 
 pub const PROFILE_COUNT: u8 = 16;
 pub const FIRST_DYNAMIC_PROFILE: u8 = 9;
@@ -232,25 +232,22 @@ pub fn stored_from_ref(reference: u16, profile: u8) -> Result<usize, McoImageErr
         .ok_or(McoImageError::Damaged)
 }
 
-pub fn palette_table(profile: u8) -> Option<McoImagePaletteTable> {
-    if profile >= PROFILE_COUNT {
-        return None;
+fn pack_rgb24(colors: &[u32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(colors.len() * 3);
+    for &rgb in colors {
+        bytes.push(((rgb >> 16) & 0xFF) as u8);
+        bytes.push(((rgb >> 8) & 0xFF) as u8);
+        bytes.push((rgb & 0xFF) as u8);
     }
-    let refs = profile_references(profile);
-    let mut colors_rgba = Vec::with_capacity(refs.len() * 4);
-    let mut references_le = Vec::with_capacity(refs.len() * 2);
-    for &reference in refs {
-        let rgb = color_rgb(reference, profile);
-        colors_rgba.push(((rgb >> 16) & 0xFF) as u8);
-        colors_rgba.push(((rgb >> 8) & 0xFF) as u8);
-        colors_rgba.push((rgb & 0xFF) as u8);
-        colors_rgba.push(0xFF);
-        references_le.extend_from_slice(&reference.to_le_bytes());
+    bytes
+}
+
+pub fn palettes() -> McoImagePalettes {
+    McoImagePalettes {
+        fixed_rgb24: FIXED_PALETTES
+            .iter()
+            .map(|colors| pack_rgb24(colors))
+            .collect(),
+        global_512_rgb24: pack_rgb24(&GLOBAL_512),
     }
-    Some(McoImagePaletteTable {
-        colors_rgba,
-        references_le,
-        white_ref: white_ref(profile),
-        black_ref: black_ref(profile),
-    })
 }

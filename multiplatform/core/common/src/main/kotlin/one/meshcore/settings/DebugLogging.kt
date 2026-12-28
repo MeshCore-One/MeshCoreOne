@@ -391,8 +391,6 @@ fun formatUtcIso8601(epochSeconds: Long): String = formatUtcIso8601Platform(epoc
 fun formatFixed(value: Double, fractionDigits: Int): String = one.meshcore.remotenode.formatFixed(value, fractionDigits)
 
 object LogRedaction {
-    const val PASSWORD_PLACEHOLDER: String = "[REDACTED]"
-
     private const val PUBLIC_KEY_PREFIX_BYTES = 6
     private const val CLI_TRUNCATE_LENGTH = 40
 

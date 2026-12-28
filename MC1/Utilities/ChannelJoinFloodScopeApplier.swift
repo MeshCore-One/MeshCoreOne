@@ -30,7 +30,7 @@ enum ChannelJoinFloodScopeApplier {
   /// Resolves a URL `region_scope` value to a local flood preference.
   /// - Returns: `.region(name)` for non-empty normalized scopes; otherwise `nil` (no write).
   static func preferredFloodScope(from regionScope: String?) -> ChannelFloodScope? {
-    guard let name = MeshCoreURLParser.normalizedRegionScope(regionScope) else {
+    guard let name = MeshCoreURLCodec.normalizedRegionScope(regionScope) else {
       return nil
     }
     return .region(name)

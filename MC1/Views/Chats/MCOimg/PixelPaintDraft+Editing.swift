@@ -4,7 +4,7 @@ extension PixelPaintDraft {
   static let historyLimit = 100
   private static let neighborOffsets = [(0, -1), (0, 1), (-1, 0), (1, 0)]
 
-  private static var blank: [Int] {
+  private static var blank: [UInt16] {
     Array(repeating: background, count: side * side)
   }
 
@@ -116,13 +116,12 @@ extension PixelPaintDraft {
   func measure(
     transport: PixelPaintTransport,
     senderName: String,
-    encode: @Sendable (MCOImageRaster, PixelPaintTransport) async throws -> String = encodePixelDrawing
+    encode: @Sendable (MCOImageRaster, PixelPaintTransport, Int) async throws -> MCOImageEncodedRaster = encodePixelDrawing
   ) async {
     let measured = pixels
     let count: Int?
     do {
-      let text = try await encode(image, transport)
-      count = try transport.encodedByteCount(text: text, senderName: senderName)
+      count = try await encode(image, transport, senderName.utf8.count).wireByteCount
     } catch {
       count = nil
     }
@@ -130,7 +129,7 @@ extension PixelPaintDraft {
     encodedByteCount = count
   }
 
-  private func record(_ previous: [Int]) {
+  private func record(_ previous: [UInt16]) {
     undoStack.append(previous)
     if undoStack.count > Self.historyLimit {
       undoStack.removeFirst(undoStack.count - Self.historyLimit)

@@ -41,28 +41,22 @@ public struct ChatSearchQuery: Sendable, Equatable, Hashable {
   }
 
   public static func normalizeSearchableText(_ raw: String) -> String {
-    let parsed = raw.contains(MeshSeqCodec.textPrefix) ? MeshSeqCodec.parseChatMessage(raw) : nil
-    return normalizeSearchableText(raw, parsed: parsed)
+    if let summary = MeshSeqCodec.fastDisplaySummaryText(for: raw, fallbackTitle: "♪") {
+      let prose = MeshSeqCodec.proseExcludingSequences(from: raw)
+      if prose.isEmpty {
+        return summary.trimmingCharacters(in: .whitespacesAndNewlines)
+      }
+      return normalizeInlineTokens(in: summary)
+    }
+    return normalizeNonMeshSeqSearchableText(raw)
   }
 
-  private static func normalizeSearchableText(
-    _ raw: String,
-    parsed: MeshSeqChatMessageParse?
-  ) -> String {
-    let result: String
-    if let parsed {
-      if parsed.isPureSequenceMessage {
-        return MeshSeqCodec.displaySummaryText(for: raw, parsed: parsed, fallbackTitle: "♪")
-          .trimmingCharacters(in: .whitespacesAndNewlines)
-      }
-      result = MeshSeqCodec.displaySummaryText(for: raw, parsed: parsed, fallbackTitle: "♪")
-    } else if raw.utf8.count <= maxMECPDecodeBytes, MECPCatalog.canRead(raw) {
-      return MECPCatalog.displayText(raw)
-    } else {
-      result = raw
+  private static func normalizeNonMeshSeqSearchableText(_ raw: String) -> String {
+    if raw.utf8.count <= maxMECPDecodeBytes,
+       let mecpLines = MECPCatalog.renderedLines(raw) {
+      return mecpLines.joined(separator: " ")
     }
-
-    return normalizeInlineTokens(in: result)
+    return normalizeInlineTokens(in: raw)
   }
 
   private static func normalizeInlineTokens(in text: String) -> String {
@@ -101,12 +95,13 @@ public struct ChatSearchQuery: Sendable, Equatable, Hashable {
     fallbackHexPrefix: String? = nil
   ) -> Bool {
     guard !tokens.isEmpty, !MCOImageCodec.isMCOImageText(rawText) else { return false }
-    let parsed = rawText.contains(MeshSeqCodec.textPrefix) ? MeshSeqCodec.parseChatMessage(rawText) : nil
-    if parsed?.isPureSequenceMessage == true { return false }
-    let searchableRaw = parsed?.proseText ?? rawText
-    let normalized = parsed != nil
+    let hasMeshSeqPrefix = MeshSeqCodec.containsTextPrefix(rawText)
+    let searchableRaw = hasMeshSeqPrefix ? MeshSeqCodec.proseExcludingSequences(from: rawText) : rawText
+    if hasMeshSeqPrefix, searchableRaw.isEmpty { return false }
+    let hadSequence = hasMeshSeqPrefix && searchableRaw != rawText
+    let normalized = hadSequence
       ? Self.normalizeInlineTokens(in: searchableRaw)
-      : Self.normalizeSearchableText(rawText, parsed: nil)
+      : Self.normalizeNonMeshSeqSearchableText(rawText)
     let hasSeparateNormalized = normalized != searchableRaw
 
     return tokens.allSatisfy { token in

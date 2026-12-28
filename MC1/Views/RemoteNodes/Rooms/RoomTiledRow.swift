@@ -9,6 +9,7 @@ struct RoomTiledRow: Identifiable, Hashable, Sendable {
   let showSenderName: Bool
   let showAvatar: Bool
   let translation: MessageTranslationChrome?
+  let mcoImage: MCOImageContent?
   let meshSeqs: [MeshSeqContent]
   let proseText: String?
   let formattedProse: AttributedString?
@@ -19,6 +20,7 @@ struct RoomTiledRow: Identifiable, Hashable, Sendable {
     showSenderName: Bool,
     showAvatar: Bool,
     translation: MessageTranslationChrome?,
+    mcoImage: MCOImageContent? = nil,
     meshSeqs: [MeshSeqContent] = [],
     proseText: String? = nil,
     formattedProse: AttributedString? = nil
@@ -28,6 +30,7 @@ struct RoomTiledRow: Identifiable, Hashable, Sendable {
     self.showSenderName = showSenderName
     self.showAvatar = showAvatar
     self.translation = translation
+    self.mcoImage = mcoImage
     self.meshSeqs = meshSeqs
     self.proseText = proseText
     self.formattedProse = formattedProse

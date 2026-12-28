@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::drum::ActiveDrum;
 use super::dsp::{AudioCurves, NoiseTable};
 use super::plan::RenderPlan;
@@ -16,9 +18,10 @@ struct ScheduledDrum {
 }
 
 pub struct SynthStream {
-    pub plan: RenderPlan,
+    pub plan: Arc<RenderPlan>,
     sample_rate: f64,
     is_looping: bool,
+    stop_after_pass: i64,
     pub trim_gain: f32,
     pub apply_soft_clip: bool,
 
@@ -36,7 +39,7 @@ pub struct SynthStream {
 
 impl SynthStream {
     pub fn new(
-        plan: RenderPlan,
+        plan: Arc<RenderPlan>,
         sample_rate: f64,
         looping: bool,
         trim_gain: f32,
@@ -63,6 +66,7 @@ impl SynthStream {
             plan,
             sample_rate: clamped_sr,
             is_looping: looping,
+            stop_after_pass: 0,
             trim_gain,
             apply_soft_clip,
             is_finished,
@@ -86,7 +90,23 @@ impl SynthStream {
     }
 
     pub fn set_looping(&mut self, looping: bool) {
-        self.is_looping = looping;
+        if self.is_looping == looping {
+            return;
+        }
+        if looping {
+            self.is_looping = true;
+            self.stop_after_pass = 0;
+        } else {
+            self.is_looping = false;
+            self.stop_after_pass = if self.plan.is_playable() {
+                (((self.timeline_sample as f64) / self.sample_rate)
+                    / self.plan.pass_duration_seconds)
+                    .floor()
+                    .max(0.0) as i64
+            } else {
+                0
+            };
+        }
     }
 
     pub fn is_finished(&self) -> bool {
@@ -105,20 +125,6 @@ impl SynthStream {
         self.active_drums.len()
     }
 
-    pub fn seek(&mut self, time_seconds: f64) {
-        self.active_voices.clear();
-        self.active_drums.clear();
-        self.rendered_frames = 0;
-        if !self.plan.is_playable() || self.max_output_frames == Some(0) {
-            self.timeline_sample = 0;
-            self.is_finished = true;
-            return;
-        }
-        let clamped = time_seconds.clamp(0.0, self.plan.pass_duration_seconds);
-        self.timeline_sample = (clamped * self.sample_rate).round() as i64;
-        self.is_finished = false;
-    }
-
     pub fn render_next_chunk(&mut self, frame_count: usize) -> Option<Vec<f32>> {
         if self.is_finished || frame_count == 0 {
             return None;
@@ -132,31 +138,13 @@ impl SynthStream {
         Some(buffer)
     }
 
-    pub fn render_chunk_f32_le(&mut self, frame_count: usize, looping: bool) -> Option<Vec<u8>> {
-        self.set_looping(looping);
-        if self.is_finished || frame_count == 0 {
-            return None;
-        }
-        let mut buffer = vec![0.0_f32; frame_count];
-        let written = self.render_chunk(&mut buffer);
-        if written == 0 {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity(written * 4);
-        for &sample in &buffer[..written] {
-            bytes.extend_from_slice(&sample.to_le_bytes());
-        }
-        Some(bytes)
-    }
-
     pub fn render_chunk(&mut self, buffer: &mut [f32]) -> usize {
         if self.is_finished || buffer.is_empty() {
             return 0;
         }
 
-        let pass_samples =
-            ((self.plan.pass_duration_seconds * self.sample_rate).round() as i64).max(1);
-        let hard_end_sample = self.compute_hard_stop_sample(pass_samples);
+        let stop_pass_end_sample = self.stop_pass_end_sample();
+        let hard_end_sample = self.compute_hard_stop_sample(stop_pass_end_sample);
         let mut frames_to_render = buffer.len();
 
         if let Some(hard_end) = hard_end_sample {
@@ -237,7 +225,7 @@ impl SynthStream {
             .is_some_and(|max_frames| self.rendered_frames >= max_frames);
         let hit_hard_end = hard_end_sample.is_some_and(|hard_end| self.timeline_sample >= hard_end);
         let natural_idle_end = !self.is_looping
-            && self.timeline_sample >= pass_samples
+            && self.timeline_sample >= stop_pass_end_sample
             && self.active_voices.is_empty()
             && self.active_drums.is_empty();
         if hit_cap || hit_hard_end || natural_idle_end {
@@ -247,13 +235,19 @@ impl SynthStream {
         frames_to_render
     }
 
-    fn compute_hard_stop_sample(&self, pass_samples: i64) -> Option<i64> {
+    fn stop_pass_end_sample(&self) -> i64 {
+        ((((self.stop_after_pass + 1) as f64) * self.plan.pass_duration_seconds * self.sample_rate)
+            .round() as i64)
+            .max(1)
+    }
+
+    fn compute_hard_stop_sample(&self, stop_pass_end_sample: i64) -> Option<i64> {
         if self.is_looping {
             return None;
         }
         let tail_extension =
             (SynthConstants::MAX_TAIL_EXTENSION_SECONDS * self.sample_rate).round() as i64;
-        Some(pass_samples + tail_extension)
+        Some(stop_pass_end_sample.saturating_add(tail_extension))
     }
 
     fn stop_fade_factor(
@@ -295,7 +289,7 @@ impl SynthStream {
         let max_pass = if self.is_looping {
             first_pass.max(((chunk_end_sec - 1e-9).max(0.0) / pass_duration).floor() as i64)
         } else {
-            0
+            self.stop_after_pass
         };
         if first_pass > max_pass {
             return (Vec::new(), Vec::new());
@@ -303,19 +297,20 @@ impl SynthStream {
 
         let mut voices = Vec::new();
         let mut drums = Vec::new();
+        let sample_margin = (0.5 / self.sample_rate) + 1e-6;
 
         for pass_index in first_pass..=max_pass {
             let pass_start_sec = (pass_index as f64) * pass_duration;
             let local_start_sec = chunk_start_sec - pass_start_sec;
             let local_end_sec = chunk_end_sec - pass_start_sec;
 
-            let target = (local_start_sec - 1e-6).max(0.0);
+            let target = (local_start_sec - sample_margin).max(0.0);
             let start_note_idx = self
                 .plan
                 .notes
                 .partition_point(|n| n.start_seconds < target);
             for (offset, note) in self.plan.notes[start_note_idx..].iter().enumerate() {
-                if note.start_seconds >= local_end_sec + 1e-6 {
+                if note.start_seconds >= local_end_sec + sample_margin {
                     break;
                 }
                 let event_sample =

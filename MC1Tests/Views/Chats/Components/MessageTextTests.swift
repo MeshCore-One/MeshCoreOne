@@ -191,7 +191,7 @@ struct MessageTextTests {
   func `A linkified coordinate round-trips through parseMapURL with dot-decimal values`() throws {
     let formatted = MessageTextTestSupport.formattedText("37.334900, -122.009020")
     let url = try #require(link(for: "37.334900, -122.009020", in: formatted))
-    let coordinate = try #require(MeshCoreURLParser.parseMapURL(url.absoluteString))
+    let coordinate = try #require(MeshCoreURLCodec.parseMapURL(url.absoluteString))
     #expect(abs(coordinate.latitude - 37.3349) < 0.000001)
     #expect(abs(coordinate.longitude - -122.00902) < 0.000001)
     // W2: link values are locale-independent dot-decimals, never comma-decimals.

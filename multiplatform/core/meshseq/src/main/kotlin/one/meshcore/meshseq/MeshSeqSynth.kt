@@ -1,6 +1,9 @@
 package one.meshcore.meshseq
 
-import uniffi.mc1_ffi.FfiCancelToken
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import one.meshcore.rustffi.withFfiCancelToken
 import uniffi.mc1_ffi.MeshSeqPreparedPlan
 import uniffi.mc1_ffi.MeshSeqSynthHandle
 import uniffi.mc1_ffi.prepareMeshSeqPlan
@@ -43,24 +46,33 @@ object MeshSeqSynth {
     }
 
     class Stream internal constructor(private val handle: MeshSeqSynthHandle) : AutoCloseable {
-        private val closed = AtomicBoolean(false)
+        private val closeLock = Any()
+        private var closed = false
 
         val isFinished: Boolean
             get() = handle.isFinished()
 
-        fun renderChunkF32Le(frameCount: Int, looping: Boolean): ByteArray? {
-            if (frameCount <= 0) return null
-            return handle.renderChunkF32Le(frameCount = frameCount.toUInt(), looping = looping)
+        fun setLooping(looping: Boolean) {
+            synchronized(closeLock) {
+                if (!closed) {
+                    handle.setLooping(looping = looping)
+                }
+            }
         }
 
-        fun renderChunkInto(destination: FloatArray, frameCount: Int = destination.size, looping: Boolean): Int {
+        fun renderChunkF32Le(frameCount: Int): ByteArray? {
+            if (frameCount <= 0) return null
+            return handle.renderChunkF32Le(frameCount = frameCount.toUInt())
+        }
+
+        fun renderChunkInto(destination: FloatArray, frameCount: Int = destination.size): Int {
             val count = minOf(frameCount, destination.size)
-            val bytes = renderChunkF32Le(frameCount = count, looping = looping) ?: return 0
+            val bytes = renderChunkF32Le(frameCount = count) ?: return 0
             return unpackSamplesF32Le(bytes = bytes, destination = destination)
         }
 
-        fun renderChunk(frameCount: Int, looping: Boolean): FloatArray? {
-            val bytes = renderChunkF32Le(frameCount = frameCount, looping = looping) ?: return null
+        fun renderChunk(frameCount: Int): FloatArray? {
+            val bytes = renderChunkF32Le(frameCount = frameCount) ?: return null
             val sampleCount = bytes.size / Float.SIZE_BYTES
             val output = FloatArray(sampleCount)
             unpackSamplesF32Le(bytes = bytes, destination = output)
@@ -68,15 +80,27 @@ object MeshSeqSynth {
         }
 
         override fun close() {
-            if (closed.compareAndSet(false, true)) {
-                handle.close()
+            synchronized(closeLock) {
+                if (!closed) {
+                    closed = true
+                    handle.close()
+                }
             }
         }
     }
 
-    fun prepare(canonicalText: String, cancel: FfiCancelToken? = null): Plan? {
-        val plan = prepareMeshSeqPlan(canonicalText = canonicalText, cancel = cancel) ?: return null
-        return Plan(plan)
+    suspend fun prepare(canonicalText: String, dispatcher: CoroutineDispatcher = Dispatchers.Default): Plan? {
+        var produced: Plan? = null
+        return try {
+            withFfiCancelToken(dispatcher) { cancel ->
+                prepareMeshSeqPlan(canonicalText = canonicalText, cancel = cancel)?.let(::Plan).also {
+                    produced = it
+                }
+            }.also { produced = null }
+        } catch (cancelled: CancellationException) {
+            produced?.close()
+            throw cancelled
+        }
     }
 
     fun unpackSamplesF32Le(bytes: ByteArray, destination: FloatArray): Int {

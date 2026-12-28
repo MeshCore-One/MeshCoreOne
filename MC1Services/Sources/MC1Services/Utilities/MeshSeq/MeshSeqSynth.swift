@@ -47,13 +47,17 @@ public enum MeshSeqSynth: Sendable {
       handle.isFinished()
     }
 
-    public func renderChunkF32LE(frameCount: Int, looping: Bool) -> Data? {
-      guard frameCount > 0 else { return nil }
-      return handle.renderChunkF32Le(frameCount: UInt32(clamping: frameCount), looping: looping)
+    public func setLooping(_ looping: Bool) {
+      handle.setLooping(looping: looping)
     }
 
-    public func renderChunk(frameCount: Int, looping: Bool) -> [Float]? {
-      guard let data = renderChunkF32LE(frameCount: frameCount, looping: looping) else {
+    public func renderChunkF32LE(frameCount: Int) -> Data? {
+      guard frameCount > 0 else { return nil }
+      return handle.renderChunkF32Le(frameCount: UInt32(clamping: frameCount))
+    }
+
+    public func renderChunk(frameCount: Int) -> [Float]? {
+      guard let data = renderChunkF32LE(frameCount: frameCount) else {
         return nil
       }
       return MeshSeqSynth.decodeSamples(fromF32LE: data)

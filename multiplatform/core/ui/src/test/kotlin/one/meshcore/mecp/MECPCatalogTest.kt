@@ -83,9 +83,10 @@ class MECPCatalogTest {
         val pack = requireNotNull(
             MECPCatalog.LanguagePack.fromJson("""{"severities":{"0":{"local":"MAYDAY"}},"codes":{},"ui":{}}"""),
         )
-        val english = MECPCatalog.LanguagePack(severityLocal = emptyMap(), codes = emptyMap(), unknownCode = null)
-        val message = requireNotNull(MECPDecode.decode("MECP/0/Z99"))
-        assertEquals("Z99: Unknown code", MECPCatalog.phrase("Z99", message, pack, english, ENGLISH_STEM))
+        assertEquals(
+            "MAYDAY Z99: Unknown code",
+            MECPCatalog.displayText("MECP/0/Z99", "en", mapOf(ENGLISH_STEM to pack)),
+        )
     }
 
     @Test
@@ -109,6 +110,9 @@ class MECPCatalogTest {
     fun textThatDoesNotDecodeIsUnchanged() {
         assertEquals("hello", MECPCatalog.displayText("hello", "en"))
         assertNull(MECPCatalog.reading("hello", "en"))
+        assertFalse(MECPCatalog.canRead("hello"))
+        assertFalse(MECPCatalog.canRead("MECP/invalid"))
+        assertTrue(MECPCatalog.canRead(canonical))
     }
 
     @Test

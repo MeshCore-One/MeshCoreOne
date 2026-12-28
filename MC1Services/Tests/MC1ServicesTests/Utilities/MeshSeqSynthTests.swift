@@ -1,4 +1,5 @@
 import Foundation
+import MC1FFIBindings
 @testable import MC1Services
 import Testing
 
@@ -16,7 +17,7 @@ struct MeshSeqSynthTests {
     var sumSquares: Double = 0
 
     var allFinite = true
-    while let chunk = stream.renderChunk(frameCount: 44100, looping: false) {
+    while let chunk = stream.renderChunk(frameCount: 44100) {
       chunkCount += 1
       for sample in chunk {
         if !sample.isFinite { allFinite = false }
@@ -41,11 +42,11 @@ struct MeshSeqSynthTests {
     let plan = try #require(await MeshSeqSynth.prepare(canonicalText: text))
 
     let oneShotStream = plan.makeStream(looping: true)
-    let continuous = oneShotStream.renderChunk(frameCount: 88200, looping: true) ?? []
+    let continuous = oneShotStream.renderChunk(frameCount: 88200) ?? []
 
     let chunkedStream = plan.makeStream(looping: true)
-    let partA = chunkedStream.renderChunk(frameCount: 44100, looping: true) ?? []
-    let partB = chunkedStream.renderChunk(frameCount: 44100, looping: true) ?? []
+    let partA = chunkedStream.renderChunk(frameCount: 44100) ?? []
+    let partB = chunkedStream.renderChunk(frameCount: 44100) ?? []
     let combined = partA + partB
 
     #expect(continuous.count == 88200)
@@ -71,7 +72,7 @@ struct MeshSeqSynthTests {
       maxOutputSeconds: maxSeconds
     )
     var renderedFrames = 0
-    while let data = stream.renderChunkF32LE(frameCount: 8000, looping: true) {
+    while let data = stream.renderChunkF32LE(frameCount: 8000) {
       #expect(data.count.isMultiple(of: MemoryLayout<Float>.stride))
       let samples = MeshSeqSynth.decodeSamples(fromF32LE: data)
       #expect(samples.count == data.count / MemoryLayout<Float>.stride)
@@ -81,15 +82,51 @@ struct MeshSeqSynthTests {
 
     #expect(renderedFrames == expectedFrames)
     #expect(stream.isFinished == true)
-    #expect(stream.renderChunk(frameCount: 1024, looping: true) == nil)
+    #expect(stream.renderChunk(frameCount: 1024) == nil)
   }
 
   @Test
-  func `cancelled task aborts prepare cleanly`() async {
+  func `setLooping false allows looping stream to finish cleanly`() async throws {
+    let plan = try #require(await MeshSeqSynth.prepare(canonicalText: "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""))
+    let stream = plan.makeStream(sampleRate: 16000.0, looping: true)
+    let firstChunk = try #require(stream.renderChunk(frameCount: 4096))
+    #expect(firstChunk.count == 4096)
+
+    stream.setLooping(false)
+    var chunks = 0
+    while let chunk = stream.renderChunk(frameCount: 16000) {
+      #expect(chunk.allSatisfy { $0.isFinite })
+      chunks += 1
+      if chunks > 20 { break }
+    }
+    #expect(chunks > 0)
+    #expect(stream.isFinished == true)
+    #expect(stream.renderChunk(frameCount: 1024) == nil)
+  }
+
+  @Test
+  func `cancelled task and FfiCancelToken abort prepare cleanly`() async {
+    let text = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
+    #expect(prepareMeshSeqPlan(canonicalText: text, cancel: FfiCancelToken()) != nil)
+
+    let cancelledToken = FfiCancelToken()
+    cancelledToken.cancel()
+    #expect(prepareMeshSeqPlan(canonicalText: text, cancel: cancelledToken) == nil)
+
+    let gate = AsyncStream<Void>.makeStream()
+    let ready = AsyncStream<Void>.makeStream()
     let task = Task { () -> MeshSeqSynth.Plan? in
-      await MeshSeqSynth.prepare(canonicalText: "sq1:#fKAyc7W0pXd1Em&+\"uJPY\"")
+      ready.continuation.yield()
+      for await _ in gate.stream {
+        break
+      }
+      return await MeshSeqSynth.prepare(canonicalText: text)
+    }
+    for await _ in ready.stream {
+      break
     }
     task.cancel()
+    gate.continuation.finish()
     let cancelledPlan = await task.value
     #expect(cancelledPlan == nil)
   }
@@ -103,7 +140,7 @@ struct MeshSeqSynthTests {
     let plan = try #require(await MeshSeqSynth.prepare(canonicalText: "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""))
     let cappedStream = plan.makeStream(maxOutputSeconds: 0)
     #expect(cappedStream.isFinished == true)
-    #expect(cappedStream.renderChunk(frameCount: 44100, looping: false) == nil)
+    #expect(cappedStream.renderChunk(frameCount: 44100) == nil)
   }
 
   @Test
@@ -113,7 +150,7 @@ struct MeshSeqSynthTests {
     #expect(plan.isPlayable == true)
 
     let stream = plan.makeStream(looping: false)
-    let chunk = stream.renderChunk(frameCount: 22050, looping: false) ?? []
+    let chunk = stream.renderChunk(frameCount: 22050) ?? []
     #expect(chunk.count == 22050)
     #expect(chunk.contains { abs($0) > 1e-4 })
     #expect(chunk.allSatisfy { $0.isFinite && abs($0) <= 0.9201 })

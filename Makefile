@@ -172,7 +172,7 @@ rust-check: ## Format, clippy, cargo-deny, cargo tree boundaries, and unit tests
 		echo "ERROR: direct tracing::event! outside mc1_log macro definition" >&2; exit 1; \
 	fi
 	cargo deny --offline check
-	@if cargo tree -p mc1-codecs -e no-dev,no-build,no-proc-macro | grep -qE '\b(rusqlite|tokio|mc1-store|mc1-app|mc1-ffi)\b'; then \
+	@if cargo tree -p mc1-codecs -e no-dev,no-build,no-proc-macro | grep -qE '\b(rusqlite|tokio|mc1-store|mc1-app|mc1-ffi|regex|fancy-regex|html5ever|scraper|chrono-tz|unicode-normalization)\b|\bicu_'; then \
 		echo "ERROR: forbidden dependency in mc1-codecs" >&2; exit 1; \
 	fi
 	@if cargo tree -p mc1-app --depth 1 -e no-dev,no-build,no-proc-macro | grep -qE '\brusqlite\b'; then \
@@ -181,7 +181,7 @@ rust-check: ## Format, clippy, cargo-deny, cargo tree boundaries, and unit tests
 	@if cargo tree -p mc1-ffi --depth 1 -e no-dev,no-build,no-proc-macro | grep -qE '\brusqlite\b'; then \
 		echo "ERROR: mc1-ffi must not depend on rusqlite directly (use mc1-store)" >&2; exit 1; \
 	fi
-	@if cargo tree -p mc1-ffi -e no-dev,no-build,no-proc-macro | grep -qE '\b(tokio|btleplug|bluer|serial2|mc1-cli)\b'; then \
+	@if cargo tree -p mc1-ffi -e no-dev,no-build,no-proc-macro | grep -qE '\b(tokio|btleplug|bluer|serial2|mc1-cli|regex|fancy-regex|html5ever|scraper|chrono-tz|unicode-normalization)\b|\bicu_'; then \
 		echo "ERROR: forbidden dependency in mc1-ffi" >&2; exit 1; \
 	fi
 	@if grep -rnE '\{[^}]*:[^}]*\?\}|\bdbg!\s*\(|\.to_debug_string\s*\(' crates/mc1-ffi/src --exclude=logging.rs; then \

@@ -6,53 +6,6 @@ struct MeshSeqCodecTests {
   private static let minLoopSeconds = 1.0
 
   @Test
-  func `validates and summarizes all 55 official meshseq test vectors`() throws {
-    let fixtureURL = try #require(Bundle.module.url(
-      forResource: "meshseq-test-vectors",
-      withExtension: "json",
-      subdirectory: "Fixtures"
-    ))
-    let data = try Data(contentsOf: fixtureURL)
-    let root = try JSONDecoder().decode(VectorFile.self, from: data)
-    #expect(root.vectors.count == 55)
-
-    for vector in root.vectors {
-      let text: String
-      if let rawText = vector.text {
-        let cleaned = MeshSeqTextCleaner.cleanText(rawText)
-        #expect(cleaned.hasPrefix(MeshSeqCodec.textPrefix), Comment(rawValue: vector.name))
-        text = cleaned
-      } else if let hex = vector.hex {
-        let payload = try #require(Data(hexString: hex), Comment(rawValue: vector.name))
-        text = MeshSeqCodec.text(fromPayload: payload)
-      } else {
-        Issue.record("Vector \(vector.name) had neither text nor hex")
-        continue
-      }
-
-      if let expectedError = vector.expect.error {
-        do {
-          _ = try MeshSeqCodec.validatedRawPayload(fromText: text)
-          Issue.record("Expected error (\(expectedError)) for vector \(vector.name)")
-        } catch {
-          #expect(MeshSeqCodec.isMeshSeqText(text) == false, Comment(rawValue: vector.name))
-        }
-        continue
-      }
-
-      _ = try MeshSeqCodec.validatedRawPayload(fromText: text)
-      guard case let .sequence(summary) = MeshSeqCodec.content(from: text) else {
-        Issue.record("Expected valid summary for vector \(vector.name)")
-        continue
-      }
-      #expect(summary.bpm == vector.expect.bpm, Comment(rawValue: vector.name))
-      #expect(summary.message == vector.expect.message, Comment(rawValue: vector.name))
-      #expect(summary.isPlayable == ((vector.expect.length_steps ?? 0) > 0), Comment(rawValue: vector.name))
-      #expect(summary.waveformBars.count == MeshSeqSummary.waveformBarCount, Comment(rawValue: vector.name))
-    }
-  }
-
-  @Test
   func `cleanText normalizes curly quotes ellipsis and strips invisible whitespace`() {
     let input = " \u{201C}sq1:\u{2026}#fKA\u{00A0}\u{200B}\n\u{FEFF}yc\u{02BA}\u{201D} "
     #expect(MeshSeqTextCleaner.cleanText(input) == "\"sq1:...#fKAyc\"\"")
@@ -66,7 +19,6 @@ struct MeshSeqCodecTests {
     #expect(MeshSeqCodec.isMeshSeqText("sq1: @[Alice] listen") == false)
     #expect(MeshSeqCodec.isMeshSeqText("sq1: #fKAyc7W0pXd1Em&+\"uJPY\"") == false)
     #expect(MeshSeqCodec.isMeshSeqText(ringtone) == true)
-    #expect(try MeshSeqCodec.canonicalText(from: ringtone) == ringtone)
     #expect(MeshSeqCodec.isMeshSeqText("sq1:invalid\\") == false)
     #expect(MeshSeqCodec.content(from: "sq1:invalid\\") == nil)
     #expect(MeshSeqCodec.isMeshSeqText("sq1:invalid!") == false)
@@ -81,7 +33,7 @@ struct MeshSeqCodecTests {
     let punctuated = ringtone + "."
     #expect(MeshSeqCodec.isMeshSeqText(punctuated) == false)
     #expect(throws: MeshSeqCodecError.damaged) {
-      _ = try MeshSeqCodec.canonicalText(from: punctuated)
+      _ = try MeshSeqCodec.rawPayload(fromText: punctuated)
     }
     let parsedPunctuated = try #require(MeshSeqCodec.parseChatMessage(punctuated))
     #expect(parsedPunctuated.isPureSequenceMessage == true)
@@ -89,31 +41,23 @@ struct MeshSeqCodecTests {
     #expect(parsedPunctuated.matches[0].canonicalText == ringtone)
     #expect(MeshSeqCodec.content(from: punctuated) != nil)
 
-    // Damaged / unsupported canonical tokens remain ordinary text for pasted/chat UI APIs,
-    // while direct throwing codec entry points preserve .unsupported / .damaged errors.
+    // Damaged / unsupported canonical tokens remain ordinary text for pasted/chat UI APIs.
     let unsupported = MeshSeqCodec.text(fromPayload: Data([0x54, 0x50, 0x01, 60, 4, 1, 0x08]))
     #expect(MeshSeqCodec.isMeshSeqText(unsupported) == false)
     #expect(MeshSeqCodec.content(from: unsupported) == nil)
     #expect(MeshSeqCodec.findSequences(in: unsupported).isEmpty)
-    #expect(throws: MeshSeqCodecError.unsupported) {
-      _ = try MeshSeqCodec.validatedRawPayload(fromText: unsupported)
-    }
 
     let empty = MeshSeqCodec.text(fromPayload: Data([0x44, 0x50, 0x80]))
     #expect(MeshSeqCodec.isMeshSeqText(empty) == false)
     #expect(MeshSeqCodec.content(from: empty) == nil)
     #expect(MeshSeqCodec.findSequences(in: empty).isEmpty)
-    #expect(throws: MeshSeqCodecError.damaged) {
-      _ = try MeshSeqCodec.validatedRawPayload(fromText: empty)
-    }
   }
 
   @Test
-  func `empty sequences are damaged and empty groups stay finite on a playable song`() {
+  func `empty sequences are rejected and empty groups stay finite on a playable song`() {
     let emptyText = MeshSeqCodec.text(fromPayload: Data([0x44, 0x50, 0x80]))
-    #expect(throws: MeshSeqCodecError.damaged) {
-      _ = try MeshSeqCodec.validatedRawPayload(fromText: emptyText)
-    }
+    #expect(MeshSeqCodec.isMeshSeqText(emptyText) == false)
+    #expect(MeshSeqCodec.content(from: emptyText) == nil)
 
     let emptyGroupPayload = Data([0x44, 0x50, 0x11, 60, 0x00, 0x02, 0x07, 0x07, 0x06, 0x04, 0x00, 0x00, 0x01, 0x00])
     let emptyGroupText = MeshSeqCodec.text(fromPayload: emptyGroupPayload)
@@ -131,7 +75,7 @@ struct MeshSeqCodecTests {
   func `sub-second loop bit stays off until the listener turns it on`() {
     let payload = Data([0x44, 0x50, 0x81, 60, 81, 1, 0x08])
     let text = MeshSeqCodec.text(fromPayload: payload)
-    guard case let .decoded(_, _, summary) = MeshSeqCodec.parsePasted(text) else {
+    guard case let .sequence(summary) = MeshSeqCodec.content(from: text) else {
       Issue.record("Expected decoded summary for sub-second loop payload")
       return
     }
@@ -141,7 +85,7 @@ struct MeshSeqCodecTests {
 
     let oneSecondPayload = Data([0x44, 20, 0x81, 60, 81, 1, 0x0B])
     let oneSecondText = MeshSeqCodec.text(fromPayload: oneSecondPayload)
-    guard case let .decoded(_, _, oneSecondSummary) = MeshSeqCodec.parsePasted(oneSecondText) else {
+    guard case let .sequence(oneSecondSummary) = MeshSeqCodec.content(from: oneSecondText) else {
       Issue.record("Expected decoded summary for 1-second loop payload")
       return
     }
@@ -230,20 +174,6 @@ struct MeshSeqCodecTests {
   }
 
   @Test
-  func `extractTitleMessage reads Type 7 without full LZ decode`() throws {
-    let fixtureURL = try #require(Bundle.module.url(
-      forResource: "meshseq-test-vectors",
-      withExtension: "json",
-      subdirectory: "Fixtures"
-    ))
-    let root = try JSONDecoder().decode(VectorFile.self, from: Data(contentsOf: fixtureURL))
-    for vector in root.vectors where vector.expect.error == nil {
-      guard let text = vector.text else { continue }
-      #expect(MeshSeqCodec.extractTitleMessage(from: text) == vector.expect.message)
-    }
-  }
-
-  @Test
   func `extension 10 summarizes valid blocks and rejects duplicate or invalid patterns`() throws {
     var payload = Data([0x44, 0x50, 0x13])
     payload.append(contentsOf: [60, 80, 2, 0x05, 0x0D])
@@ -260,58 +190,60 @@ struct MeshSeqCodecTests {
 
     var repeated = Data([0x44, 0x50, 0x11, 60, 81, 1, 0x08])
     repeated.append(contentsOf: [10, 0, 10, 2, 0, 35])
-    #expect(throws: MeshSeqCodecError.damaged) {
-      _ = try MeshSeqCodec.validatedRawPayload(fromText: MeshSeqCodec.text(fromPayload: repeated))
-    }
+    #expect(MeshSeqCodec.isMeshSeqText(MeshSeqCodec.text(fromPayload: repeated)) == false)
     let tooManyPatterns = try #require(Data(
       hexString: "446e1d0e3c51062b43542b436407010110045515010108"
     ))
-    #expect(throws: MeshSeqCodecError.damaged) {
-      _ = try MeshSeqCodec.validatedRawPayload(fromText: MeshSeqCodec.text(fromPayload: tooManyPatterns))
-    }
+    #expect(MeshSeqCodec.isMeshSeqText(MeshSeqCodec.text(fromPayload: tooManyPatterns)) == false)
   }
 
   @Test
-  func `chat scanner strips single trailing punctuation on vectors, avoids sq1 colon traps, and cleans phone mangling`() throws {
-    // Empty / single-punctuation bodies must never trap on slice bounds.
+  func `chat scanner handles edge prefixes, ZWNJ/ZWJ after sq1 colon, and emoji-prefixed UTF-16 spans`() throws {
     for edge in ["sq1:", "check sq1:", "sq1:\u{200B}", "sq1:.", "sq1:!\u{200B}"] {
       #expect(MeshSeqCodec.findSequences(in: edge).isEmpty)
       #expect(MeshSeqCodec.parseChatMessage(edge) == nil)
       #expect(MeshSeqCodec.isMeshSeqText(edge) == false)
     }
 
-    let fixtureURL = try #require(Bundle.module.url(
-      forResource: "meshseq-test-vectors",
-      withExtension: "json",
-      subdirectory: "Fixtures"
-    ))
-    let root = try JSONDecoder().decode(VectorFile.self, from: Data(contentsOf: fixtureURL))
-
-    let mangled = try #require(root.vectors.first { $0.name.localizedStandardContains("phone-mangled") })
-    let mangledText = try #require(mangled.text)
-    guard case let .decoded(_, _, mangledSummary) = MeshSeqCodec.parsePasted(mangledText) else {
-      Issue.record("Expected decoded summary for phone-mangled vector")
-      return
-    }
-    #expect(mangledSummary.bpm == mangled.expect.bpm)
-
-    // Verify leading/trailing invisible scalars clean cleanly on standalone pastes.
-    let ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
+    let body = "#fKAyc7W0pXd1Em&+\"uJPY\""
+    let ringtone = MeshSeqCodec.textPrefix + body
     #expect(MeshSeqCodec.isMeshSeqText("\u{FEFF}\u{2060}\(ringtone)\u{200C}\u{001C}") == true)
 
-    // Punctuated vector songs that still Base91 round-trip decode via V4-checked retry.
-    let punctuationTargets: [(nameSubstring: String, punctuation: String)] = [
-      ("extension 4", "."),
-      ("traveler", "!"),
-      ("party line", "!")
-    ]
-    for target in punctuationTargets {
-      let vector = try #require(root.vectors.first { $0.name.localizedStandardContains(target.nameSubstring) })
-      let vectorText = try #require(vector.text)
-      let matches = MeshSeqCodec.findSequences(in: "Listen \(vectorText)\(target.punctuation)")
-      #expect(matches.count == 1, Comment(rawValue: vector.name))
-      #expect(matches.first?.canonicalText == MeshSeqTextCleaner.cleanText(vectorText), Comment(rawValue: vector.name))
+    for invisible in ["\u{200C}", "\u{200D}"] {
+      let joined = MeshSeqCodec.textPrefix + invisible + body
+      #expect(MeshSeqCodec.containsTextPrefix(joined) == true)
+      #expect(MeshSeqCodec.isMeshSeqText(joined) == true)
+      #expect(MeshSeqCodec.unicastDraftCanSend(joined, maxBytes: 150) == true)
+      #expect(MeshSeqCodec.proseExcludingSequences(from: "listen \(joined) now") == "listen now")
+      #expect(MeshSeqCodec.displaySummaryText(for: "listen \(joined)", fallbackTitle: "Music sequence") == "listen ♪ Music sequence")
+      let parsedJoined = try #require(MeshSeqCodec.parseChatMessage(joined))
+      #expect(parsedJoined.isPureSequenceMessage == true)
+      #expect(parsedJoined.matches.first?.canonicalText == ringtone)
     }
+
+    let emojiMessage = "🎵🎸 \(ringtone) tail"
+    let parsedEmoji = try #require(MeshSeqCodec.parseChatMessage(emojiMessage))
+    #expect(parsedEmoji.matches.count == 1)
+    #expect(String(emojiMessage[parsedEmoji.matches[0].range]) == ringtone)
+    #expect(parsedEmoji.matches[0].canonicalText == ringtone)
+    #expect(parsedEmoji.proseText == "🎵🎸 tail")
+    #expect(MeshSeqCodec.proseExcludingSequences(from: emojiMessage) == "🎵🎸 tail")
+    #expect(MeshSeqCodec.displaySummaryText(for: emojiMessage, fallbackTitle: "♪") == "🎵🎸 ♪ tail")
+
+    let familyMessage = "👨‍👩‍👧‍👦 check \(ringtone)"
+    let parsedFamily = try #require(MeshSeqCodec.parseChatMessage(familyMessage))
+    #expect(parsedFamily.proseText == "👨‍👩‍👧‍👦 check")
+    #expect(MeshSeqCodec.proseExcludingSequences(from: familyMessage) == "👨‍👩‍👧‍👦 check")
+
+    let multiZwjMessage = "❤️‍🔥 \(ringtone) 🏳️‍🌈"
+    let parsedMultiZwj = try #require(MeshSeqCodec.parseChatMessage(multiZwjMessage))
+    #expect(parsedMultiZwj.proseText == "❤️‍🔥 🏳️‍🌈")
+    #expect(MeshSeqCodec.proseExcludingSequences(from: multiZwjMessage) == "❤️‍🔥 🏳️‍🌈")
+
+    let danglingZwjMessage = "listen \u{200D}\(ringtone) now"
+    let parsedDanglingZwj = try #require(MeshSeqCodec.parseChatMessage(danglingZwjMessage))
+    #expect(parsedDanglingZwj.proseText == "listen now")
+    #expect(MeshSeqCodec.proseExcludingSequences(from: danglingZwjMessage) == "listen now")
   }
 
   @Test
@@ -366,24 +298,6 @@ struct MeshSeqCodecTests {
     #expect(cleanedName.unicodeScalars.count == MeshSeqTextCleaner.nameMaxCodePoints)
     #expect(cleanedName.hasPrefix("Alice B"))
   }
-}
-
-private struct VectorFile: Decodable {
-  let vectors: [VectorCase]
-}
-
-private struct VectorCase: Decodable {
-  let name: String
-  let text: String?
-  let hex: String?
-  let expect: VectorExpect
-}
-
-private struct VectorExpect: Decodable {
-  let error: String?
-  let bpm: Int?
-  let length_steps: Int?
-  let message: String?
 }
 
 private extension Data {

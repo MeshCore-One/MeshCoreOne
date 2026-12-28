@@ -2,13 +2,11 @@ use std::borrow::Cow;
 use std::mem;
 
 use crate::media::{
-    MeshSeqChatParse, MeshSeqPastedBody, MeshSeqSpanUtf16, decode_base91, encode_base91,
-    encode_channel_app_data_envelope, is_base91_text,
+    decode_base91, encode_base91, encode_channel_app_data_envelope, is_base91_text,
 };
 
 use super::decoder::{
-    DEFAULT_SYNCHRONOUS_EVENT_CAP, MeshSeqSummaryRecord, decode_song_capped, extract_title_message,
-    make_summary,
+    DEFAULT_SYNCHRONOUS_EVENT_CAP, MeshSeqSummaryRecord, decode_song_capped, make_summary,
 };
 use super::error::MeshSeqCodecError;
 use super::song::MeshSeqSong;
@@ -23,8 +21,19 @@ pub const MAXIMUM_INSPECTABLE_BODY_CHARS: usize = 240;
 
 const TRAILING_PUNCT: &[char] = &['.', ',', ')', '!', '?', ':', '"'];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum MeshSeqPastedBody {
+    Valid {
+        canonical_text: String,
+        raw_payload: Vec<u8>,
+    },
+    Oversized {
+        cleaned_body_bytes: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum MeshSeqPastedSummary {
     Valid {
         canonical_text: String,
@@ -83,6 +92,27 @@ pub fn parse_pasted_mesh_seq(
         canonical_text: format!("{TEXT_PREFIX}{cleaned}"),
         raw_payload: raw,
     })
+}
+
+pub fn inspect_pasted_mesh_seq(
+    text: &str,
+    max_body_bytes: Option<usize>,
+) -> Option<MeshSeqPastedBody> {
+    match parse_pasted_mesh_seq(text, max_body_bytes)? {
+        MeshSeqPastedBody::Oversized { cleaned_body_bytes } => {
+            Some(MeshSeqPastedBody::Oversized { cleaned_body_bytes })
+        }
+        MeshSeqPastedBody::Valid {
+            canonical_text,
+            raw_payload,
+        } => {
+            validate_payload(&raw_payload).ok()?;
+            Some(MeshSeqPastedBody::Valid {
+                canonical_text,
+                raw_payload,
+            })
+        }
+    }
 }
 
 pub fn parse_pasted_summary(
@@ -145,41 +175,6 @@ pub fn prose_excluding_sequences(raw: &str) -> Option<Cow<'_, str>> {
     (!prose.is_empty()).then_some(Cow::Owned(prose))
 }
 
-pub fn parse_mesh_seq_chat(text: &str) -> Option<MeshSeqChatParse> {
-    if !text.contains(TEXT_PREFIX) {
-        return None;
-    }
-    let decoded_spans = scan_decoded_spans(text);
-    if decoded_spans.is_empty() {
-        return None;
-    }
-    let byte_spans: Vec<(usize, usize)> = decoded_spans.iter().map(|s| (s.start, s.end)).collect();
-    let prose_text = build_prose_text(text, &byte_spans);
-    let mut spans = Vec::with_capacity(decoded_spans.len());
-    let mut prev_byte = 0usize;
-    let mut utf16_pos = 0usize;
-    for span in decoded_spans {
-        utf16_pos += text[prev_byte..span.start]
-            .chars()
-            .map(char::len_utf16)
-            .sum::<usize>();
-        let start_utf16 = utf16_pos;
-        utf16_pos += text[span.start..span.end]
-            .chars()
-            .map(char::len_utf16)
-            .sum::<usize>();
-        let end_utf16 = utf16_pos;
-        prev_byte = span.end;
-        spans.push(MeshSeqSpanUtf16 {
-            start_utf16: u32::try_from(start_utf16).unwrap_or(u32::MAX),
-            end_utf16: u32::try_from(end_utf16).unwrap_or(u32::MAX),
-            canonical_text: format!("{TEXT_PREFIX}{}", span.cleaned),
-            raw_payload: span.raw_payload,
-        });
-    }
-    Some(MeshSeqChatParse { spans, prose_text })
-}
-
 pub fn parse_chat_summaries(text: &str) -> Option<MeshSeqChatParseRecord> {
     if !text.contains(TEXT_PREFIX) {
         return None;
@@ -234,9 +229,13 @@ pub fn fast_display_summary_text(text: &str, fallback_title: &str) -> Option<Str
     let items: Vec<(usize, usize, Option<String>)> = decoded_spans
         .into_iter()
         .map(|span| {
-            let title = extract_title_message(&span.raw_payload)
-                .map(|t| t.trim().to_owned())
-                .filter(|t| !t.is_empty());
+            let title = span
+                .song
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned);
             (span.start, span.end, title)
         })
         .collect();
@@ -376,18 +375,35 @@ fn build_prose_text(text: &str, matches: &[(usize, usize)]) -> String {
     let trimmed = raw.trim_matches(|c: char| is_dropped_text_scalar(c as u32));
     let mut norm = String::with_capacity(trimmed.len());
     let mut ws = false;
-    for ch in trimmed.chars() {
+    let mut prev_visible = false;
+    let mut chars = trimmed.chars().peekable();
+    while let Some(ch) = chars.next() {
         let cp = ch as u32;
+        if cp == 0x200D {
+            if prev_visible
+                && chars
+                    .peek()
+                    .is_some_and(|&next| !is_dropped_text_scalar(next as u32))
+            {
+                norm.push(ch);
+                ws = false;
+            }
+            prev_visible = false;
+            continue;
+        }
         if is_invisible_dropped_scalar(cp) {
+            prev_visible = false;
             continue;
         }
         if is_token_whitespace_scalar(cp) && cp != 0x000A && cp != 0x000D {
             if !mem::replace(&mut ws, true) {
                 norm.push(ch);
             }
+            prev_visible = false;
         } else {
             norm.push(ch);
             ws = false;
+            prev_visible = !is_token_whitespace_scalar(cp);
         }
     }
     let out = norm

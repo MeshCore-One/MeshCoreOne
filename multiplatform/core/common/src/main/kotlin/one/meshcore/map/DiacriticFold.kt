@@ -29,8 +29,10 @@ fun haversineMeters(from: LatLng, to: LatLng): Double {
     val lat2 = to.latitude * DEGREES_TO_RADIANS
     val deltaLat = (to.latitude - from.latitude) * DEGREES_TO_RADIANS
     val deltaLon = (to.longitude - from.longitude) * DEGREES_TO_RADIANS
-    val a = sin(deltaLat / 2) * sin(deltaLat / 2) +
-        cos(lat1) * cos(lat2) * sin(deltaLon / 2) * sin(deltaLon / 2)
+    val a = (
+        sin(deltaLat / 2) * sin(deltaLat / 2) +
+            cos(lat1) * cos(lat2) * sin(deltaLon / 2) * sin(deltaLon / 2)
+        ).coerceIn(0.0, 1.0)
     return EARTH_RADIUS_METERS * 2 * atan2(sqrt(a), sqrt(1 - a))
 }
 

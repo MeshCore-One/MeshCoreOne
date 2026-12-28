@@ -268,15 +268,22 @@ struct URLSafetyCheckerTests {
   @Test
   func `Rejects normalized malware hosts including uppercase, trailing dot, and percent encoded`() async throws {
     let blocked = Set(["blocked-host.example"])
-    let check: @Sendable (String) async -> Bool = { blocked.contains($0) }
+    let observed = OSAllocatedUnfairLock(initialState: [String]())
+    let check: @Sendable (String) async -> Bool = { host in
+      observed.withLock { $0.append(host) }
+      return blocked.contains(host)
+    }
 
+    let cleanIPURL = try #require(URL(string: "https://93.184.216.34/ok"))
     let upperURL = try #require(URL(string: "https://BLOCKED-HOST.EXAMPLE./payload"))
     let encodedURL = try #require(URL(string: "https://%62locked-host.example/payload"))
     let dotsURL = try #require(URL(string: "https://.../path"))
 
+    #expect(await URLSafetyChecker.isSafe(cleanIPURL, isBlockedHost: check))
     #expect(await !URLSafetyChecker.isSafe(upperURL, isBlockedHost: check))
     #expect(await !URLSafetyChecker.isSafe(encodedURL, isBlockedHost: check))
     #expect(await !URLSafetyChecker.isSafe(dotsURL, isBlockedHost: check))
+    #expect(observed.withLock { $0 } == ["93.184.216.34", "blocked-host.example", "blocked-host.example"])
   }
 
   @Test

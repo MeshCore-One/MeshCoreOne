@@ -1,4 +1,5 @@
 use crate::error::OpError;
+use mc1_codecs::log_redaction::{SensitiveCliKeyClass, classify_sensitive_cli_key};
 
 pub const WIFI_MIN_SSID_BYTES: usize = 1;
 pub const WIFI_MAX_SSID_BYTES: usize = 32;
@@ -45,16 +46,7 @@ pub fn is_secret_cli_command(command: &str) -> bool {
         return false;
     };
     (verb.eq_ignore_ascii_case("set") || verb.eq_ignore_ascii_case("get"))
-        && matches!(
-            key.to_ascii_lowercase().as_str(),
-            "password"
-                | "guest.password"
-                | "ro.password"
-                | "wifi.pwd"
-                | "pin"
-                | "bridge.secret"
-                | "prv.key"
-        )
+        && classify_sensitive_cli_key(key) == Some(SensitiveCliKeyClass::Secret)
 }
 
 pub fn is_representable_wifi_text(text: &str) -> bool {
@@ -200,10 +192,17 @@ mod tests {
 
         assert!(is_secret_cli_command("password hunter2"));
         assert!(is_secret_cli_command("0A|set wifi.pwd secret"));
+        assert!(is_secret_cli_command("set wifi.password secret"));
+        assert!(is_secret_cli_command("get wifi.password"));
+        assert!(is_secret_cli_command("set admin.password secret"));
+        assert!(is_secret_cli_command("get admin.password"));
         assert!(is_secret_cli_command("set guest.password gp"));
         assert!(is_secret_cli_command("get ro.password"));
         assert!(is_secret_cli_command("set bridge.secret tok"));
         assert!(is_secret_cli_command("get prv.key"));
+        assert!(is_secret_cli_command("set pin 123456"));
+        assert!(!is_secret_cli_command("set wifi.ssid MyHomeNet"));
+        assert!(!is_secret_cli_command("get wifi.ssid"));
         assert!(!is_secret_cli_command("get name"));
         assert!(!is_secret_cli_command("set name Alice"));
 

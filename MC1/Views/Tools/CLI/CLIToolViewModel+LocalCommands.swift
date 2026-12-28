@@ -7,7 +7,7 @@ extension CLIToolViewModel {
   /// Executes a parsed local-session radio command against the connected radio,
   /// appending firmware-parity output. Every `set` routes through a `*Verified`
   /// setter so `SettingsEvent`s flow to the Settings UI and `Device` persistence.
-  func executeLocal(_ command: CLILocalCommand) async {
+  func executeLocal(_ command: CLICommandSupport.LocalCommand) async {
     switch command {
     case .clock: await runClock(sync: false)
     case .clockSync: await runClock(sync: true)
@@ -46,7 +46,7 @@ extension CLIToolViewModel {
   }
 
   /// Renders a parser error as a usage or error output line.
-  func renderParseError(_ error: CLILocalParseError) {
+  func renderParseError(_ error: CLICommandSupport.LocalParseError) {
     switch error {
     case let .badArguments(usage):
       appendOutput(usage.usageLine, type: .error)
@@ -89,7 +89,7 @@ extension CLIToolViewModel {
     } catch { renderError(error) }
   }
 
-  private func runGet(_ key: CLILocalKey) async {
+  private func runGet(_ key: CLICommandSupport.LocalKey) async {
     guard let settingsService else { return notConnected() }
     do {
       switch key {
@@ -267,7 +267,7 @@ extension CLIToolViewModel {
   }
 }
 
-private extension CLILocalUsage {
+private extension CLICommandSupport.LocalUsage {
   var usageLine: String {
     switch self {
     case .get: L10n.Tools.Tools.Cli.usageGet

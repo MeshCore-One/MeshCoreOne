@@ -183,7 +183,20 @@ struct FragmentLayoutTests {
     case .text: textFragment()
     case .inlineImage: inlineImageFragment()
     case .mcoImage: .mcoImage(.unsupported)
-    case .meshSeq: .meshSeq(.unsupported)
+    case .meshSeq:
+      .meshSeq(.sequence(MeshSeqSummary(
+        canonicalText: "sq1:",
+        payloadByteCount: 0,
+        durationSeconds: 0,
+        isPlayable: false,
+        bpm: 120,
+        meterLabel: "4/4",
+        voiceCount: 1,
+        hasDrums: false,
+        loopByDefault: false,
+        message: nil,
+        waveformBars: []
+      )))
     case .linkPreview: linkPreviewFragment
     case .mapPreview: mapPreviewFragment
     case .malwareWarning: malwareFragment

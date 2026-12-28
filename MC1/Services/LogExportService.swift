@@ -194,7 +194,7 @@ enum LogExportService {
     if !rustLines.isEmpty {
       lines.append("")
       lines.append("--- Rust Core Diagnostics ---")
-      lines.append(contentsOf: rustLines.map(LogRedaction.redactText))
+      lines.append(contentsOf: rustLines)
     }
 
     return lines.joined(separator: "\n")

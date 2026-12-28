@@ -23,7 +23,7 @@ private let chatLinkRouterLogger = Logger(subsystem: "com.mc1", category: "ChatL
 @MainActor
 enum ChatLinkRouter {
   static func route(_ url: URL, appState: AppState) -> Bool {
-    if url.scheme == MeshCoreURLParser.scheme {
+    if url.scheme == MeshCoreURLCodec.scheme {
       return handleMeshCoreLink(url, appState: appState)
     }
     if url.scheme == HashtagDeeplinkSupport.scheme,
@@ -55,18 +55,17 @@ enum ChatLinkRouter {
   }
 
   private static func handleMeshCoreLink(_ url: URL, appState: AppState) -> Bool {
-    let urlString = url.absoluteString
-
-    if let coordinate = MeshCoreURLParser.parseMapURL(urlString) {
-      appState.navigation.navigateToMap(coordinate: coordinate)
+    switch MeshCoreURLCodec.parse(url.absoluteString) {
+    case let .map(coordinate):
+      appState.navigation.navigateToMap(coordinate: coordinate.coordinate)
       return true
-    } else if let contactResult = MeshCoreURLParser.parseContactURL(urlString) {
+    case let .contact(contactResult):
       handleContactLink(contactResult, appState: appState)
       return true
-    } else if let channelResult = MeshCoreURLParser.parseChannelURL(urlString) {
+    case let .channel(channelResult):
       handleChannelLink(channelResult, appState: appState)
       return true
-    } else {
+    case nil:
       logFailedMeshCoreParse(url)
       return false
     }
@@ -84,7 +83,7 @@ enum ChatLinkRouter {
   }
 
   private static func handleContactLink(
-    _ result: MeshCoreURLParser.ContactResult,
+    _ result: ContactResult,
     appState: AppState
   ) {
     Task { @MainActor in
@@ -105,7 +104,7 @@ enum ChatLinkRouter {
   }
 
   private static func handleChannelLink(
-    _ result: MeshCoreURLParser.ChannelResult,
+    _ result: ParsedMeshCoreChannelURL,
     appState: AppState
   ) {
     Task { @MainActor in

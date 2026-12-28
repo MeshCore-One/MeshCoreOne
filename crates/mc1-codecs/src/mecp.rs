@@ -1186,12 +1186,11 @@ mod tests {
 
     #[test]
     fn matches_vendored_upstream_conformance_suite() {
-        let manifest_raw =
-            include_str!("../../../MC1Services/Tests/MC1ServicesTests/MECP/manifest.json");
+        let manifest_raw = include_str!("../../../fixtures/mecp/manifest.json");
         let manifest: Value = serde_json::from_str(manifest_raw).unwrap();
         assert_eq!(manifest["schemaVersion"].as_u64(), Some(2));
 
-        let tests_raw = include_str!("../../../MC1Services/Tests/MC1ServicesTests/MECP/tests.json");
+        let tests_raw = include_str!("../../../fixtures/mecp/tests.json");
         let vectors = serde_json::from_str::<Value>(tests_raw)
             .unwrap()
             .as_array()
@@ -1200,9 +1199,10 @@ mod tests {
         assert!(!vectors.is_empty());
 
         let handled_keys: BTreeSet<&str> = ["pax", "timestamp", "duration"].into_iter().collect();
-        let undecoded_keys: BTreeSet<&str> = ["gps", "reference", "callsign", "language"]
-            .into_iter()
-            .collect();
+        let undecoded_keys: BTreeSet<&str> =
+            ["gps", "reference", "callsign", "language", "appDesignator"]
+                .into_iter()
+                .collect();
 
         for vector in &vectors {
             let title = vector["title"].as_str().unwrap();

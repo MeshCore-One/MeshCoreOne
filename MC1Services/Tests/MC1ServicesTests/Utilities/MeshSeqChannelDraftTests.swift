@@ -7,7 +7,7 @@ struct MeshSeqChannelDraftTests {
   private static let ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
 
   @Test
-  func `evaluates standalone sequence against 163-byte datagram budget`() {
+  func `evaluates standalone sequence against 165-byte datagram budget`() {
     let draft = ChannelRichDraft.evaluate(
       text: Self.ringtone,
       senderNameByteCount: 5,
@@ -17,7 +17,7 @@ struct MeshSeqChannelDraftTests {
       Issue.record("Expected MeshSeq datagram draft")
       return
     }
-    #expect(maxBytes == ChannelAppDataEnvelope.maximumChannelDataBytes)
+    #expect(maxBytes == 165)
     #expect(byteCount <= maxBytes)
     #expect(draft?.isSendable == true)
     if case let .sequence(summary) = content {
@@ -44,7 +44,7 @@ struct MeshSeqChannelDraftTests {
     let bigPayload = Data([0x44, 0x50, 0x01, 60, 4, 118]) + Data(repeating: 0x0B, count: 118)
     let bigText = MeshSeqCodec.text(fromPayload: bigPayload)
     #expect(bigText.utf8.count > ProtocolLimits.maxChannelMessageLength(nodeNameByteCount: 5))
-    #expect(try MeshSeqTransport.encode(text: bigText, senderName: "Alice", sendTime: 0).count <= 163)
+    #expect(try MeshSeqTransport.dataField(text: bigText, senderName: "Alice", sendTime: 0).count <= 165)
 
     let needsFirmware = MeshSeqChannelDraft.evaluate(
       text: bigText,
@@ -102,8 +102,9 @@ struct MeshSeqChannelDraftTests {
       supportsChannelData: true,
       senderName: rawDirtySender
     )
-    if case let .datagram(_, byteCount, _) = datagramDraft {
-      #expect(byteCount <= ChannelAppDataEnvelope.maximumChannelDataBytes)
+    if case let .datagram(_, byteCount, maxBytes) = datagramDraft {
+      #expect(maxBytes == 165)
+      #expect(byteCount <= maxBytes)
     } else {
       Issue.record("Expected datagram draft sized against cleaned 32-char sender name")
     }
@@ -117,18 +118,19 @@ struct MeshSeqChannelDraftTests {
       Issue.record("Expected oversized short-circuit")
       return
     }
+    #expect(maxBytes == 165)
     #expect(byteCount > maxBytes)
   }
 
   @Test
-  func `exact 163 vs 164 wire boundary nil firmware and legacy over-cap sequences`() throws {
+  func `exact 165 vs 166 wire boundary nil firmware and legacy over-cap sequences`() throws {
     let senderName = "救援隊"
     let senderBytes = senderName.utf8.count
-    let text163 = MeshSeqCodec.text(fromPayload: Self.playableBody(messageBytes: 138))
-    #expect(try MeshSeqTransport.encode(text: text163, senderName: senderName, sendTime: 0).count == 163)
+    let text165 = MeshSeqCodec.text(fromPayload: Self.playableBody(messageBytes: 140))
+    #expect(try MeshSeqTransport.dataField(text: text165, senderName: senderName, sendTime: 0).count == 165)
 
     let exactDraft = ChannelRichDraft.evaluate(
-      text: text163,
+      text: text165,
       senderNameByteCount: senderBytes,
       supportsChannelData: true
     )
@@ -136,23 +138,23 @@ struct MeshSeqChannelDraftTests {
     #expect(exactDraft?.isOverLimit == false)
 
     let nilFirmwareDraft = ChannelRichDraft.evaluate(
-      text: text163,
+      text: text165,
       senderNameByteCount: senderBytes,
       supportsChannelData: nil
     )
     if case let .meshSeq(.datagram(_, byteCount, maxBytes)) = nilFirmwareDraft {
-      #expect(byteCount == 163)
-      #expect(maxBytes == ChannelAppDataEnvelope.maximumChannelDataBytes)
+      #expect(byteCount == 165)
+      #expect(maxBytes == 165)
       #expect(nilFirmwareDraft?.isSendable == true)
     } else {
       Issue.record("Expected datagram draft when supportsChannelData is nil")
     }
 
-    let text164 = MeshSeqCodec.text(fromPayload: Self.playableBody(messageBytes: 139))
-    #expect(try MeshSeqTransport.encode(text: text164, senderName: senderName, sendTime: 0).count == 164)
+    let text166 = MeshSeqCodec.text(fromPayload: Self.playableBody(messageBytes: 141))
+    #expect(try MeshSeqTransport.dataField(text: text166, senderName: senderName, sendTime: 0).count == 166)
 
     let overDraft = ChannelRichDraft.evaluate(
-      text: text164,
+      text: text166,
       senderNameByteCount: senderBytes,
       supportsChannelData: true
     )
@@ -160,7 +162,7 @@ struct MeshSeqChannelDraftTests {
     #expect(overDraft?.isOverLimit == true)
 
     let legacyOverCap = MeshSeqChannelDraft.evaluate(
-      text: text164,
+      text: text166,
       senderNameByteCount: senderBytes,
       supportsChannelData: false
     )

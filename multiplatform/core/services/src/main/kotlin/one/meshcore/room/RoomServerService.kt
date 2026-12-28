@@ -238,7 +238,7 @@ object RoomMessageActionDetails {
 
     private fun meshSeqLines(text: String): List<Line.MeshSeq> {
         if (!text.contains(MeshSeqCodec.TEXT_PREFIX)) return emptyList()
-        return MeshSeqCodec.findSequences(text).map { Line.MeshSeq(it.makeSummary()) }
+        return MeshSeqCodec.findSequences(text).map { Line.MeshSeq(it.summary) }
     }
 }
 

@@ -258,9 +258,9 @@ struct PixelPaintDraftTests {
     draft.paint(x: 0, y: 0)
     draft.paint(x: PixelPaintDraft.side - 1, y: PixelPaintDraft.side - 1)
     draft.endStroke()
-    let text = try await encodePixelDrawing(draft.image, transport: transport)
-    await draft.measure(transport: transport, senderName: "Radio", encode: { _, _ in text })
-    #expect(try draft.encodedByteCount == transport.encodedByteCount(text: text, senderName: "Radio"))
+    let encoded = try await encodePixelDrawing(draft.image, transport: transport, senderNameByteCount: "Radio".utf8.count)
+    await draft.measure(transport: transport, senderName: "Radio", encode: { _, _, _ in encoded })
+    #expect(draft.encodedByteCount == encoded.wireByteCount)
   }
 
   @Test func `a measurement for pixels that changed during encoding is dropped`() async {
@@ -269,9 +269,9 @@ struct PixelPaintDraftTests {
     draft.endStroke()
     let pause = SubmissionPause()
     let task = Task {
-      await draft.measure(transport: .direct, senderName: "Radio", encode: { image, transport in
+      await draft.measure(transport: .direct, senderName: "Radio", encode: { image, transport, senderNameByteCount in
         await pause.pause()
-        return try await encodePixelDrawing(image, transport: transport)
+        return try await encodePixelDrawing(image, transport: transport, senderNameByteCount: senderNameByteCount)
       })
     }
     await pause.untilPaused()
@@ -317,14 +317,15 @@ private final class AdmissionProbe {
         },
         onWillSend: {},
         onAdmitted: { self.admitted += 1 },
-        encode: { image, transport in
+        encode: { image, transport, senderNameByteCount in
           await MainActor.run { self.captured.append(image) }
           if pauseOnEncode { await pause.pause() }
           if failEncode { throw PixelEncodeFailure() }
           if oversized {
-            return String(repeating: "a", count: ProtocolLimits.maxDirectMessageLength + 1)
+            let text = String(repeating: "a", count: ProtocolLimits.maxDirectMessageLength + 1)
+            return MCOImageEncodedRaster(text: text, wireByteCount: text.utf8.count)
           }
-          return try await encodePixelDrawing(image, transport: transport)
+          return try await encodePixelDrawing(image, transport: transport, senderNameByteCount: senderNameByteCount)
         }
       )
     }
@@ -382,8 +383,19 @@ struct PixelPaintTransportTests {
       pixels: Array(repeating: PixelPaintDraft.background, count: side * side)
     )
     let transport = PixelPaintTransport(isChannel: isChannel, supportsChannelData: supportsChannelData)
-    let text = try await encodePixelDrawing(image, transport: transport)
-    #expect(MCOImageCodec.isChannelDataText(text) == sendsGroupData)
-    #expect(MCOImageCodec.content(from: text) != nil)
+    let encoded = try await encodePixelDrawing(image, transport: transport, senderNameByteCount: "Radio".utf8.count)
+    #expect(encoded.text.hasPrefix("im4:") == sendsGroupData)
+    let content = MCOImageCodec.content(from: encoded.text)
+    if sendsGroupData {
+      guard case .document = content else {
+        Issue.record("Expected V4 document for channelData")
+        return
+      }
+    } else {
+      guard case .raster = content else {
+        Issue.record("Expected V3 raster for non-channelData")
+        return
+      }
+    }
   }
 }

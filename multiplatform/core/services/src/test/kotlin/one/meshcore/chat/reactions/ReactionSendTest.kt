@@ -57,8 +57,10 @@ class ReactionMessageServiceSendTest {
                 val messages = MessageService(
                     store = messageStore,
                     dispatchSessionAction = recorder::dispatch,
-                    prepareChannelMessageAction = { radioId, text, forceGroupText ->
-                        runtime.host.runBlockingIo { it.prepareChannelMessage(radioId, text, forceGroupText) }
+                    prepareChannelMessageAction = { radioId, text, forceGroupText, senderNameOverride ->
+                        runtime.host.runBlockingIo {
+                            it.prepareChannelMessage(radioId, text, forceGroupText, senderNameOverride)
+                        }
                     },
                     activeRadioId = { ChatFixtures.RADIO },
                     identity = MessageServiceIdentity(

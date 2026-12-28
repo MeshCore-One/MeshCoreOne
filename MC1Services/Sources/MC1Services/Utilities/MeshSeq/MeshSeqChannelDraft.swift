@@ -1,15 +1,11 @@
 import Foundation
+internal import MC1FFIBindings
 
 public enum MeshSeqChannelDraft: Sendable, Equatable {
   case datagram(content: MeshSeqContent, byteCount: Int, maxBytes: Int)
   case groupText(content: MeshSeqContent, byteCount: Int, maxBytes: Int)
   case oversized(byteCount: Int, maxBytes: Int)
   case requiresChannelDataFirmware(content: MeshSeqContent?)
-
-  private static let base91PairChars = 2
-  private static let base91MinimumPairBits = 13
-  private static let bitsPerByte = 8
-  private static let formatHeaderBytes = 1 + MeshSeqTransport.sendTimeByteCount
 
   public var previewContent: MeshSeqContent? {
     switch self {
@@ -48,67 +44,34 @@ public enum MeshSeqChannelDraft: Sendable, Equatable {
     supportsChannelData: Bool?,
     senderName: String? = nil
   ) -> MeshSeqChannelDraft? {
-    guard let parsed = MeshSeqCodec.parsePasted(text) else { return nil }
-
-    let safeNameBytes = max(0, senderNameByteCount)
-    let datagramNameBytes = senderName.map { MeshSeqTextCleaner.cleanName($0).utf8.count } ?? safeNameBytes
-
-    let canonical: String
-    let rawPayload: Data
-    let summary: MeshSeqSummary
-    switch parsed {
-    case let .oversized(bodyCharCount):
-      return evaluateOversized(
-        bodyCharCount: bodyCharCount,
-        senderNameByteCount: datagramNameBytes,
-        supportsChannelData: supportsChannelData
+    guard MeshSeqCodec.containsTextPrefix(text),
+          let draft = meshSeqEvaluateChannelDraft(
+            text: text,
+            senderNameByteCount: UInt32(clamping: max(0, senderNameByteCount)),
+            supportsChannelData: supportsChannelData,
+            senderName: senderName
+          ) else {
+      return nil
+    }
+    switch draft {
+    case let .datagram(summary, byteCount, maxBytes):
+      return .datagram(
+        content: .sequence(MeshSeqCodec.makeSummary(from: summary)),
+        byteCount: Int(byteCount),
+        maxBytes: Int(maxBytes)
       )
-    case let .decoded(decodedCanonical, decodedRaw, decodedSummary):
-      canonical = decodedCanonical
-      rawPayload = decodedRaw
-      summary = decodedSummary
+    case let .groupText(summary, byteCount, maxBytes):
+      return .groupText(
+        content: .sequence(MeshSeqCodec.makeSummary(from: summary)),
+        byteCount: Int(byteCount),
+        maxBytes: Int(maxBytes)
+      )
+    case let .oversized(byteCount, maxBytes):
+      return .oversized(byteCount: Int(byteCount), maxBytes: Int(maxBytes))
+    case let .requiresChannelDataFirmware(summary):
+      return .requiresChannelDataFirmware(
+        content: summary.map { .sequence(MeshSeqCodec.makeSummary(from: $0)) }
+      )
     }
-
-    let content = MeshSeqContent.sequence(summary)
-    if supportsChannelData == false {
-      let maxTextBytes = ProtocolLimits.maxChannelMessageLength(nodeNameByteCount: safeNameBytes)
-      let canonicalBytes = canonical.utf8.count
-      if canonicalBytes <= maxTextBytes {
-        return .groupText(content: content, byteCount: canonicalBytes, maxBytes: maxTextBytes)
-      }
-      return .requiresChannelDataFirmware(content: content)
-    }
-
-    let wireBytes = ChannelAppDataEnvelope.framedByteCount(
-      appPayloadByteCount: formatHeaderBytes + rawPayload.count,
-      senderNameByteCount: datagramNameBytes
-    )
-    return .datagram(
-      content: content,
-      byteCount: wireBytes,
-      maxBytes: ChannelAppDataEnvelope.maximumChannelDataBytes
-    )
-  }
-
-  private static func evaluateOversized(
-    bodyCharCount: Int,
-    senderNameByteCount: Int,
-    supportsChannelData: Bool?
-  ) -> MeshSeqChannelDraft {
-    let pairs = bodyCharCount / base91PairChars
-    let (bits, bitsOverflow) = pairs.multipliedReportingOverflow(by: base91MinimumPairBits)
-    let lowerBoundBytes = bitsOverflow ? Int.max : (bits / bitsPerByte)
-    let payloadLowerBound = lowerBoundBytes == Int.max ? Int.max : lowerBoundBytes + formatHeaderBytes
-    let wireLowerBound = ChannelAppDataEnvelope.framedByteCount(
-      appPayloadByteCount: payloadLowerBound,
-      senderNameByteCount: senderNameByteCount
-    )
-    if supportsChannelData == false, wireLowerBound <= ChannelAppDataEnvelope.maximumChannelDataBytes {
-      return .requiresChannelDataFirmware(content: nil)
-    }
-    return .oversized(
-      byteCount: wireLowerBound,
-      maxBytes: ChannelAppDataEnvelope.maximumChannelDataBytes
-    )
   }
 }

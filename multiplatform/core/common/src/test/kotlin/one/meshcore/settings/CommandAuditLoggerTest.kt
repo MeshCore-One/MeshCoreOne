@@ -23,12 +23,12 @@ class CommandAuditLoggerTest {
             f.loginSuccess(CommandAuditLogger.Target.ROOM, key, isAdmin = true),
         )
         assertTrue(
-            traffic.cliCommand(key, "password secret-value").contains(LogRedaction.PASSWORD_PLACEHOLDER),
+            traffic.cliCommand(key, "password secret-value").contains("[REDACTED]"),
         )
         val redactedKeyReply = traffic.cliResponse(key, "> " + "ab".repeat(32))
-        assertTrue(redactedKeyReply.contains(LogRedaction.PASSWORD_PLACEHOLDER))
+        assertTrue(redactedKeyReply.contains("[REDACTED]"))
         val redactedGetReply = traffic.cliResponse(key, "> hunter2", command = "get guest.password")
-        assertTrue(redactedGetReply.contains(LogRedaction.PASSWORD_PLACEHOLDER))
+        assertTrue(redactedGetReply.contains("[REDACTED]"))
         assertTrue(traffic.cliResponse(key, "x".repeat(150)).endsWith("...\""))
         val fire = scalar(0x1F525)
         val kept = traffic.cliResponse(key, fire.repeat(100))

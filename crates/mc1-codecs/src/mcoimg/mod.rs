@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 use crate::media::{
+    CHANNEL_SENDER_PREFIX_SEPARATOR_UTF8_BYTES, channel_app_data_envelope_framed_len,
     decode_base91, encode_base91, encode_channel_app_data_envelope, is_base91_text,
 };
 
@@ -34,11 +35,24 @@ pub enum McoImageError {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct McoImagePaletteTable {
-    pub colors_rgba: Vec<u8>,
-    pub references_le: Vec<u8>,
-    pub white_ref: u16,
-    pub black_ref: u16,
+pub struct McoImagePalettes {
+    pub fixed_rgb24: Vec<Vec<u8>>,
+    pub global_512_rgb24: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum McoRasterTransport {
+    Direct,
+    ChannelText,
+    ChannelData,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct EncodedMcoRaster {
+    pub text: String,
+    pub wire_byte_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -158,8 +172,6 @@ pub struct McoImageV4Document {
     pub profile: u8,
     pub background_color: Option<u16>,
     pub ops: Vec<McoDrawOp>,
-    pub target_name: Option<String>,
-    pub reply_timestamp: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -242,12 +254,61 @@ impl McoImageChannelDraft {
 }
 
 pub use draft::evaluate_channel_draft;
-pub use palette::palette_table;
+pub use palette::palettes;
 pub use v3_decode::{
     decode_body as decode_v3_body, decode_body_without_nonce as decode_v3_body_without_nonce,
 };
 pub use v3_encode::encode as encode_v3;
 pub use v4::{decode_body as decode_v4_body, wrap_v3_body};
+
+pub fn encode_raster(
+    image: &McoImageRaster,
+    transport: McoRasterTransport,
+    sender_name_byte_count: u32,
+    nonce: u8,
+) -> Result<EncodedMcoRaster, McoImageError> {
+    let body = v3_encode::encode(image, nonce)?;
+    match transport {
+        McoRasterTransport::Direct => {
+            let mut payload = Vec::with_capacity(1 + body.len());
+            payload.push(V3_SUBTYPE);
+            payload.extend_from_slice(&body);
+            let text = text_from_app_payload(&payload)?;
+            let wire_byte_count = u32::try_from(text.len()).unwrap_or(u32::MAX);
+            Ok(EncodedMcoRaster {
+                text,
+                wire_byte_count,
+            })
+        }
+        McoRasterTransport::ChannelText => {
+            let mut payload = Vec::with_capacity(1 + body.len());
+            payload.push(V3_SUBTYPE);
+            payload.extend_from_slice(&body);
+            let text = text_from_app_payload(&payload)?;
+            let total = (sender_name_byte_count as usize)
+                .saturating_add(CHANNEL_SENDER_PREFIX_SEPARATOR_UTF8_BYTES)
+                .saturating_add(text.len());
+            let wire_byte_count = u32::try_from(total).unwrap_or(u32::MAX);
+            Ok(EncodedMcoRaster {
+                text,
+                wire_byte_count,
+            })
+        }
+        McoRasterTransport::ChannelData => {
+            let wrapped = v4::wrap_v3_body_decoded(&body, image);
+            let text = format!("im4:{}", encode_base91(&wrapped));
+            let wire_bytes = channel_app_data_envelope_framed_len(
+                1 + wrapped.len(),
+                sender_name_byte_count as usize,
+            );
+            let wire_byte_count = u32::try_from(wire_bytes).unwrap_or(u32::MAX);
+            Ok(EncodedMcoRaster {
+                text,
+                wire_byte_count,
+            })
+        }
+    }
+}
 
 pub fn parse_prefix(text: &str) -> Option<(&str, u8, &str)> {
     let trimmed = text.trim();

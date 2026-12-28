@@ -433,7 +433,47 @@ class ToolsCliRadioRxpsTest {
     }
 
     @Test
+    fun gpsCommandsReachTheRadioWhenCliIsSupported() = runTest {
+        val bridge = RxpsBridge(
+            supported = true,
+            replies = mapOf(
+                "gps" to "> on",
+                "gps fix" to "> 37.3349,-122.0090",
+            ),
+        )
+        val session = session(bridge)
+
+        session.executeCommand("gps")
+        assertEquals("> on", last(session, CLIOutputType.RESPONSE))
+        session.executeCommand("gps fix")
+        assertEquals("> 37.3349,-122.0090", last(session, CLIOutputType.RESPONSE))
+
+        assertEquals(listOf("gps", "gps fix"), bridge.radioCommands)
+        assertFalse(session.isWaitingForResponse)
+    }
+
+    @Test
     fun allowlistFoldsCaseAndKeepsTheEscapeAndVerbLimits() {
+        assertTrue(RadioCliPassthrough.shouldSend("gps"))
+        assertTrue(RadioCliPassthrough.shouldSend("GPS"))
+        assertTrue(RadioCliPassthrough.shouldSend("gps fix"))
+        assertTrue(RadioCliPassthrough.shouldSend("GPS fix"))
+        for (subcommand in listOf(
+            "on",
+            "off",
+            "period",
+            "firstfix",
+            "fix",
+            "sync",
+            "once",
+            "fix_stats",
+            "diag",
+            "guard",
+            "fence",
+            "ref",
+        )) {
+            assertTrue(RadioCliPassthrough.shouldSend("gps $subcommand"), "gps $subcommand")
+        }
         assertTrue(RadioCliPassthrough.shouldSend("GET RADIO.RXPS"))
         assertTrue(RadioCliPassthrough.shouldSend("get  radio.rxps"))
         assertTrue(RadioCliPassthrough.shouldSend("set radio.rxps balanced"))

@@ -577,6 +577,7 @@ private struct MessagesView: View {
       showSenderName: row.showSenderName,
       showAvatar: row.showAvatar,
       translation: row.translation,
+      mcoImage: row.mcoImage,
       meshSeqs: row.meshSeqs,
       proseText: row.proseText,
       formattedProse: row.formattedProse,

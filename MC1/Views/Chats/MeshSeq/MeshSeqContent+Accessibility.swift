@@ -11,10 +11,6 @@ extension MeshSeqContent {
         return L10n.Chats.Chats.Meshseq.voiceOverSummaryTitled(message, durationString, summary.bpm)
       }
       return L10n.Chats.Chats.Meshseq.voiceOverSummary(durationString, summary.bpm)
-    case .unsupported:
-      return L10n.Chats.Chats.Meshseq.unsupported
-    case .damaged:
-      return L10n.Chats.Chats.Meshseq.damaged
     }
   }
 }

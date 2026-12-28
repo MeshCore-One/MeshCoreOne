@@ -2,9 +2,6 @@ package one.meshcore.chat
 
 import one.meshcore.backup.MessageDto
 import one.meshcore.mcoimg.MCOImageCodec
-import one.meshcore.mcoimg.MCOImageCodecException
-import one.meshcore.mcoimg.MCOImageContent
-import one.meshcore.mcoimg.MCOImageWireBudget
 import one.meshcore.model.TextType
 import one.meshcore.model.Uuid
 import one.meshcore.rust.toException
@@ -12,7 +9,6 @@ import one.meshcore.rustffi.toFfiBytes
 import uniffi.mc1_codecs.PreparedChannelMessage
 import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiSessionAction
-import uniffi.mc1_ffi.channelAppDataEnvelopeFramedLen
 
 private data class OutgoingChannelDraft(
     val id: Uuid,
@@ -134,71 +130,37 @@ suspend fun MessageService.prepareMCOImageForResend(message: MessageDto): Messag
 
 private suspend fun MessageService.prepareChannelMCOImageTextForResend(message: MessageDto): String {
     val storedSenderName = message.senderNodeName?.takeIf { it.isNotEmpty() }
-    val prepared = try {
-        prepareChannelMessageViaRust(message.text, message.radioID, forceGroupText = false)
-    } catch (tooLong: MessageServiceException.MessageTooLong) {
-        if (storedSenderName == null) throw tooLong
-        val device = store.fetchDevice(message.radioID)
-        if (device == null || !device.supportsChannelData) throw tooLong
-        val datagramPayload = decodeMcoImagePayload { MCOImageCodec.channelAppPayload(fromText = message.text) }
-        val canonical = MCOImageCodec.text(fromAppPayload = datagramPayload)
-        requireChannelDataFits(datagramPayload.size, storedSenderName)
-        return MCOImageCodec.refreshNonce(canonical)
-    }
-    val refreshed = MCOImageCodec.refreshNonce(prepared.canonicalText)
-    if (prepared.forceGroupText) {
-        if (refreshed.encodeToByteArray().size > prepared.maxWireBytes.toInt()) {
-            throw MessageServiceException.MessageTooLong()
-        }
-    } else if (storedSenderName != null) {
-        val payload = decodeMcoImagePayload { MCOImageCodec.appPayload(fromText = refreshed) }
-        requireChannelDataFits(payload.size, storedSenderName)
-    }
-    return refreshed
-}
-
-private inline fun decodeMcoImagePayload(block: () -> ByteArray): ByteArray = try {
-    block()
-} catch (_: MCOImageCodecException) {
-    throw MessageServiceException.SendFailed("Damaged MCOimg payload")
-}
-
-private fun requireChannelDataFits(payloadSize: Int, senderNodeName: String) {
-    val wireBytes = channelAppDataEnvelopeFramedLen(
-        payloadSize.toUInt(),
-        senderNodeName.encodeToByteArray().size.toUInt(),
+    val prepared = prepareChannelMessageViaRust(
+        text = message.text,
+        radioID = message.radioID,
+        forceGroupText = false,
+        senderNameOverride = storedSenderName,
     )
-    if (wireBytes > MCOImageWireBudget.MAXIMUM_CHANNEL_DATA_BYTES.toUInt()) {
+    val refreshed = MCOImageCodec.refreshNonce(prepared.canonicalText)
+    if (prepared.forceGroupText && refreshed.encodeToByteArray().size > prepared.maxWireBytes.toInt()) {
         throw MessageServiceException.MessageTooLong()
     }
+    return refreshed
 }
 
 private suspend fun MessageService.prepareChannelMessageViaRust(
     text: String,
     radioID: Uuid,
     forceGroupText: Boolean = false,
-): PreparedChannelMessage {
-    validateChannelV3RasterPixels(text)
-    return try {
-        prepareChannelMessageAction(
-            radioID.toFfiBytes(),
-            text,
-            forceGroupText,
-        )
-    } catch (error: FfiException) {
-        throw when (error) {
-            is FfiException.MessageTooLong -> MessageServiceException.MessageTooLong()
-            is FfiException.ChannelDataUnsupported -> MessageServiceException.ChannelDataUnsupported()
-            is FfiException.NotConnected -> MessageServiceException.NotConnected()
-            is FfiException.InvalidArgument -> MessageServiceException.SendFailed(error.detail, error)
-            else -> error.toException()
-        }
-    }
-}
-
-private fun validateChannelV3RasterPixels(text: String) {
-    if (!MCOImageCodec.isMCOImageText(text) || MCOImageCodec.isChannelDataText(text)) return
-    if (MCOImageCodec.content(text) !is MCOImageContent.Raster) {
-        throw MessageServiceException.SendFailed("Damaged MCOimg payload")
+    senderNameOverride: String? = null,
+): PreparedChannelMessage = try {
+    prepareChannelMessageAction(
+        radioID.toFfiBytes(),
+        text,
+        forceGroupText,
+        senderNameOverride,
+    )
+} catch (error: FfiException) {
+    throw when (error) {
+        is FfiException.MessageTooLong -> MessageServiceException.MessageTooLong()
+        is FfiException.ChannelDataUnsupported -> MessageServiceException.ChannelDataUnsupported()
+        is FfiException.NotConnected -> MessageServiceException.NotConnected()
+        is FfiException.InvalidArgument -> MessageServiceException.SendFailed(error.detail, error)
+        else -> error.toException()
     }
 }

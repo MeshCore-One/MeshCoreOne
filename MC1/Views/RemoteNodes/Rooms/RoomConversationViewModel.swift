@@ -55,6 +55,7 @@ final class RoomConversationViewModel {
   @ObservationIgnored private var activeLoadSessionID: UUID?
   @ObservationIgnored private var activeLoadGeneration: UInt64 = 0
   @ObservationIgnored private var pendingReloadSession: RemoteNodeSessionDTO?
+  @ObservationIgnored var mcoImageCache: [UUID: (text: String, content: MCOImageContent?)] = [:]
   @ObservationIgnored var meshSeqCache: [UUID: (text: String, parsed: ParsedMeshSeqMessage?)] = [:]
   @ObservationIgnored var formattingStyle: MessageFormattingStyle?
   @ObservationIgnored var formattedProseCache: [UUID: (prose: String, isFromSelf: Bool, attributed: AttributedString)] = [:]

@@ -19584,16 +19584,7 @@ Lone/meshcore/map/RegionResolver$Companion;
 SPLone/meshcore/map/RegionResolver$Companion;-><init>()V
 SPLone/meshcore/map/RegionResolver$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 Lone/meshcore/map/RegionResolverKt;
-SPLone/meshcore/map/RegionResolverKt;->access$ca(Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Lone/meshcore/map/RegionalAreas$Subdivision;
-SPLone/meshcore/map/RegionResolverKt;->access$us(Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Lone/meshcore/map/RegionalAreas$Subdivision;
-SPLone/meshcore/map/RegionResolverKt;->au$default(Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ILjava/lang/Object;)Lone/meshcore/map/RegionalAreas$Subdivision;
-SPLone/meshcore/map/RegionResolverKt;->au(Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Lone/meshcore/map/RegionalAreas$Subdivision;
-SPLone/meshcore/map/RegionResolverKt;->ca$default(Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ILjava/lang/Object;)Lone/meshcore/map/RegionalAreas$Subdivision;
-SPLone/meshcore/map/RegionResolverKt;->ca(Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Lone/meshcore/map/RegionalAreas$Subdivision;
 SPLone/meshcore/map/RegionResolverKt;->mapStyleFromRaw(Ljava/lang/String;)Lone/meshcore/map/MapStyleSelection;
-SPLone/meshcore/map/RegionResolverKt;->subdivision(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Lone/meshcore/map/RegionalAreas$Subdivision;
-SPLone/meshcore/map/RegionResolverKt;->us$default(Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ILjava/lang/Object;)Lone/meshcore/map/RegionalAreas$Subdivision;
-SPLone/meshcore/map/RegionResolverKt;->us(Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Lone/meshcore/map/RegionalAreas$Subdivision;
 Lone/meshcore/map/RegionalAreas;
 SPLone/meshcore/map/RegionalAreas;-><clinit>()V
 SPLone/meshcore/map/RegionalAreas;-><init>()V
@@ -19601,7 +19592,6 @@ Lone/meshcore/map/RegionalAreas$Country;
 SPLone/meshcore/map/RegionalAreas$Country;-><init>(Ljava/lang/String;Ljava/util/List;)V
 SPLone/meshcore/map/RegionalAreas$Country;-><init>(Ljava/lang/String;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 Lone/meshcore/map/RegionalAreas$Subdivision;
-SPLone/meshcore/map/RegionalAreas$Subdivision;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/util/Set;)V
 SPLone/meshcore/map/RegionalAreas$Subdivision;->getEnglishName()Ljava/lang/String;
 SPLone/meshcore/map/RegionalAreas$Subdivision;->getId()Ljava/lang/String;
 Lone/meshcore/map/RegionalAreasMatcher;

@@ -26,10 +26,6 @@ object RadioPresets {
 
     private val repeatById: Map<String, RadioPreset> by lazy { repeatPresets.associateBy { it.id } }
 
-    val continents: Map<String, RadioRegion> by lazy {
-        catalog.continents.associate { it.countryCode to it.region.toDomain() }
-    }
-
     data class RadioPresetRf(
         val frequencyKHz: Long,
         val bandwidthHz: Long,

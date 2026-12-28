@@ -182,10 +182,9 @@ final class LineOfSightViewModel {
   // MARK: - Frequency Parsing
 
   /// Parses positive MHz using "." or "," as the decimal separator.
-  /// Rejects input whose derived wavelength is not finite and positive.
   func parseFrequency(_ text: String) -> Double? {
     let normalized = text.replacing(",", with: ".")
-    guard let value = Double(normalized), RFCalculator.wavelength(frequencyMHz: value) > 0 else { return nil }
+    guard let value = Double(normalized), value.isFinite, value > 0 else { return nil }
     return value
   }
 
@@ -945,26 +944,21 @@ final class LineOfSightViewModel {
       let repeaterCoord = repeaterPoint.coordinate
       let pointBCoord = pointB.coordinate
 
-      // Fetch A→R profile
       let distanceAR = RFCalculator.distance(from: pointACoord, to: repeaterCoord)
       let sampleCountAR = ElevationService.optimalSampleCount(distanceMeters: distanceAR)
-      let sampleCoordsAR = ElevationService.sampleCoordinates(
+      let distanceRB = RFCalculator.distance(from: repeaterCoord, to: pointBCoord)
+      let sampleCountRB = ElevationService.optimalSampleCount(distanceMeters: distanceRB)
+
+      async let profileARTask = elevationService.fetchElevations(
         from: pointACoord,
         to: repeaterCoord,
         sampleCount: sampleCountAR
       )
-      // Fetch R→B profile (computed before async let to avoid capture issues)
-      let distanceRB = RFCalculator.distance(from: repeaterCoord, to: pointBCoord)
-      let sampleCountRB = ElevationService.optimalSampleCount(distanceMeters: distanceRB)
-      let sampleCoordsRB = ElevationService.sampleCoordinates(
+      async let profileRBTask = elevationService.fetchElevations(
         from: repeaterCoord,
         to: pointBCoord,
         sampleCount: sampleCountRB
       )
-
-      // Fetch both elevation profiles in parallel
-      async let profileARTask = elevationService.fetchElevations(along: sampleCoordsAR)
-      async let profileRBTask = elevationService.fetchElevations(along: sampleCoordsRB)
       let (profileAR, profileRB) = try await (profileARTask, profileRBTask)
 
       // A superseded task must not overwrite newer results
@@ -1106,12 +1100,11 @@ final class LineOfSightViewModel {
       do {
         let distance = RFCalculator.distance(from: pointACoord, to: pointBCoord)
         let sampleCount = ElevationService.optimalSampleCount(distanceMeters: distance)
-        let sampleCoordinates = ElevationService.sampleCoordinates(
+        let profile = try await elevationService.fetchElevations(
           from: pointACoord,
           to: pointBCoord,
           sampleCount: sampleCount
         )
-        let profile = try await elevationService.fetchElevations(along: sampleCoordinates)
         if Task.isCancelled { return }
 
         let result = await Task.detached {

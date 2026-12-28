@@ -137,8 +137,9 @@ extension RoomConversationViewModel {
 
   func refreshTiledRows() {
     let parseByID = cachedParsedMeshSeqByID()
+    let mcoImageByID = cachedMCOImageByID()
     guard translationOffersEnabled else {
-      tiledRows = buildTiledRows(parseByID: parseByID, translations: [:])
+      tiledRows = buildTiledRows(parseByID: parseByID, mcoImageByID: mcoImageByID, translations: [:])
       return
     }
     seedDetectedLanguages(parseByID: parseByID)
@@ -156,7 +157,7 @@ extension RoomConversationViewModel {
         translations[message.id] = chrome
       }
     }
-    tiledRows = buildTiledRows(parseByID: parseByID, translations: translations)
+    tiledRows = buildTiledRows(parseByID: parseByID, mcoImageByID: mcoImageByID, translations: translations)
   }
 
   private func seedDetectedLanguages(parseByID: [UUID: ParsedMeshSeqMessage]) {

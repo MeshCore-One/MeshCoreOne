@@ -71,38 +71,6 @@ struct FresnelZoneRendererTests {
   }
 
   @Test
-  func `losHeight interpolates linearly between endpoints`() {
-    // Point A at 100m, Point B at 200m, 10km apart
-    let heightA = 100.0
-    let heightB = 200.0
-    let totalDistance = 10000.0
-
-    // At start
-    #expect(FresnelZoneRenderer.losHeight(
-      atDistance: 0,
-      totalDistance: totalDistance,
-      heightA: heightA,
-      heightB: heightB
-    ) == 100)
-
-    // At midpoint
-    #expect(FresnelZoneRenderer.losHeight(
-      atDistance: 5000,
-      totalDistance: totalDistance,
-      heightA: heightA,
-      heightB: heightB
-    ) == 150)
-
-    // At end
-    #expect(FresnelZoneRenderer.losHeight(
-      atDistance: 10000,
-      totalDistance: totalDistance,
-      heightA: heightA,
-      heightB: heightB
-    ) == 200)
-  }
-
-  @Test
   func `buildProfileSamples creates samples with correct geometry`() {
     // Create simple elevation profile: flat at 100m, 6km apart
     let elevationProfile = [

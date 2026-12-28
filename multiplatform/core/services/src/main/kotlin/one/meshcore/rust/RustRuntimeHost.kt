@@ -9,7 +9,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -42,6 +41,7 @@ import one.meshcore.rust.bridge.RustBridgeClock
 import one.meshcore.rust.bridge.SystemRustBridgeClock
 import one.meshcore.rust.stores.toDomainEntry
 import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.rustffi.withFfiCancelToken
 import one.meshcore.settings.IdentityKeyGenerator
 import one.meshcore.settings.KeyGenerationService
 import one.meshcore.settings.VanityPrefix
@@ -555,36 +555,6 @@ object RustIdentityKeyGenerator : IdentityKeyGenerator {
             throw CancellationException("Identity generation cancelled", error)
         } catch (_: FfiException.Keygen) {
             throw KeyGenerationService.Error.MaxAttemptsExceeded
-        }
-    }
-}
-
-// Watches parent cancellation unconfined so FfiCancelToken flips while the blocking FFI call is active,
-// and closes the token only after both the blocking call and the watcher exit coroutineScope.
-internal suspend fun <T> withFfiCancelToken(dispatcher: CoroutineDispatcher, block: (FfiCancelToken) -> T): T {
-    val cancel = FfiCancelToken()
-    val tokenLock = Any()
-    var finished = false
-    try {
-        return coroutineScope {
-            val watcher = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
-                try {
-                    awaitCancellation()
-                } finally {
-                    synchronized(tokenLock) { if (!finished) cancel.cancel() }
-                }
-            }
-            try {
-                withContext(dispatcher) { block(cancel) }
-            } finally {
-                synchronized(tokenLock) { finished = true }
-                watcher.cancel()
-            }
-        }
-    } finally {
-        synchronized(tokenLock) {
-            finished = true
-            cancel.close()
         }
     }
 }

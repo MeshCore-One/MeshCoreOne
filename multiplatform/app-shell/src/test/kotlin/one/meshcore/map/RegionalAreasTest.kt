@@ -1,13 +1,17 @@
 package one.meshcore.map
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runTest
 import one.meshcore.backup.RegionSelection
 import one.meshcore.backup.RegionSource
-import one.meshcore.settings.RadioPresets
+import one.meshcore.settings.RadioRegion
+import java.util.Locale
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration
 
 class RegionalAreasTest {
     @Test
@@ -44,7 +48,7 @@ class RegionalAreasTest {
 
     @Test
     fun usSubdivisionsListsAllFiftyStatesAndDc() {
-        val ids = RegionalAreas.usSubdivisions.map { it.id }.toSet()
+        val ids = RegionalAreas.subdivisions("US").map { it.id }.toSet()
         assertEquals(51, ids.size)
         assertTrue("US-CA" in ids)
         assertTrue("US-TX" in ids)
@@ -65,7 +69,7 @@ class RegionalAreasTest {
                 "AU-VIC",
                 "AU-WA",
             ),
-            RegionalAreas.auSubdivisions.map { it.id }.toSet(),
+            RegionalAreas.subdivisions("AU").map { it.id }.toSet(),
         )
     }
 
@@ -87,7 +91,7 @@ class RegionalAreasTest {
                 "CA-SK",
                 "CA-YT",
             ),
-            RegionalAreas.caSubdivisions.map { it.id }.toSet(),
+            RegionalAreas.subdivisions("CA").map { it.id }.toSet(),
         )
     }
 
@@ -140,11 +144,44 @@ class RegionalAreasTest {
     }
 
     @Test
-    fun countryCatalogMatchesRadioPresetContinents() {
-        assertEquals(
-            RadioPresets.continents.keys,
-            RegionalAreas.countries.map { it.id }.toSet(),
-        )
+    fun countryCatalogEntriesResolveRadioRegions() {
+        val ids = RegionalAreas.countries.map { it.id }
+        assertTrue(ids.isNotEmpty())
+        assertEquals(ids.size, ids.toSet().size)
+        assertEquals(RadioRegion.NORTH_AMERICA, RadioRegion.regionsForCountry("US").first())
+        assertEquals(RadioRegion.OCEANIA, RadioRegion.regionsForCountry("AU").first())
+        assertEquals(RadioRegion.EUROPE, RadioRegion.regionsForCountry("DE").first())
+        assertEquals(RadioRegion.ASIA, RadioRegion.regionsForCountry("VN").first())
+    }
+
+    @Test
+    fun regionResolverResolvesIdahoUnderTurkishLocale() = runTest {
+        val previousLocale = Locale.getDefault()
+        val turkish = Locale.forLanguageTag("tr-TR")
+        try {
+            Locale.setDefault(turkish)
+            assertNull(RegionalAreas.matchSubdivision(country = "US", normalized = "IDAHO".lowercase(turkish)))
+            val location = object : LocationService {
+                override val authorizationStatus = MutableStateFlow(LocationAuthorizationStatus.AUTHORIZED_WHEN_IN_USE)
+                override val currentLocation = MutableStateFlow<LatLng?>(null)
+                override val currentAltitudeMeters = MutableStateFlow<Double?>(null)
+                override val isRequestingLocation = MutableStateFlow(false)
+                override fun requestPermissionIfNeeded() = Unit
+                override fun requestLocation() = Unit
+                override suspend fun requestCurrentLocation(timeout: Duration): LatLng = LatLng(43.615, -116.2023)
+            }
+            val geocoder = object : Geocoder {
+                override suspend fun reverseGeocode(location: LatLng, preferredLocale: String?): GeocodeResult =
+                    GeocodeResult(countryCode = "US", administrativeArea = "IDAHO", subAdministrativeArea = null)
+
+                override fun cancelGeocode() = Unit
+            }
+            val selection = RegionResolver(location, geocoder, RegionalAreas).resolve()
+            assertEquals("US", selection?.countryCode)
+            assertEquals("US-ID", selection?.administrativeAreaCode)
+        } finally {
+            Locale.setDefault(previousLocale)
+        }
     }
 
     @Test

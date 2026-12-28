@@ -263,7 +263,7 @@ class DebugLogExportTest {
     @Test
     fun anAlreadyRedactedCliLineIsNotTruncated() {
         val message =
-            "→ repeater CLI to=aabbccddeeff cmd=\"password ${LogRedaction.PASSWORD_PLACEHOLDER}\""
+            "→ repeater CLI to=aabbccddeeff cmd=\"password [REDACTED]\""
         assertTrue(message.length > 40)
         val entry = DebugLogEntryDto.of(
             id = Uuid.normalized("E0000000-0000-0000-0000-000000000003"),

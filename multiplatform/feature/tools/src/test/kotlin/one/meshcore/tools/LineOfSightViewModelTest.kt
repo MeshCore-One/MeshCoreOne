@@ -18,7 +18,9 @@ import one.meshcore.map.PinStyle
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.rf.ClearanceStatus
-import one.meshcore.rf.RFCalculator
+import one.meshcore.rf.ElevationSample
+import one.meshcore.rf.FresnelZoneRenderer
+import one.meshcore.rf.GeoCoordinate
 import one.meshcore.testing.map.FakeGeoHttpClient
 import one.meshcore.testing.testContactDto
 import kotlin.test.AfterTest
@@ -482,8 +484,19 @@ class LineOfSightEndpointTest {
     fun defaultRefractionUsesStandardFourThirdsEffectiveEarthRadius() {
         assertEquals(4.0 / 3.0, DEFAULT_REFRACTION_K, 1e-9)
         val expectedBulge = (10_000.0 * 10_000.0) / (2.0 * (4.0 / 3.0) * 6_371_000.0)
-        val actualBulge = RFCalculator.earthBulge(10_000.0, 10_000.0, DEFAULT_REFRACTION_K)
-        assertEquals(expectedBulge, actualBulge, 1e-9)
+        val profile = listOf(
+            ElevationSample(GeoCoordinate(37.0, -122.0), elevation = 0.0, distanceFromAMeters = 0.0),
+            ElevationSample(GeoCoordinate(37.05, -122.0), elevation = 0.0, distanceFromAMeters = 10_000.0),
+            ElevationSample(GeoCoordinate(37.1, -122.0), elevation = 0.0, distanceFromAMeters = 20_000.0),
+        )
+        val samples = FresnelZoneRenderer.buildProfileSamples(
+            elevationProfile = profile,
+            pointAHeight = 10.0,
+            pointBHeight = 10.0,
+            frequencyMHz = 910.0,
+            refractionK = DEFAULT_REFRACTION_K,
+        )
+        assertEquals(expectedBulge, samples[1].yTerrain, 1e-9)
     }
 
     @Test

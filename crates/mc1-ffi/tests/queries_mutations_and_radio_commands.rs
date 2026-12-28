@@ -321,20 +321,6 @@ fn prepare_channel_message_ffi_enforces_fw_capability_and_byte_limits() {
 
 #[test]
 fn stateless_codec_dedup_envelope_and_sensor_exports_round_trip() {
-    let encoded = mc1_ffi::encode_channel_app_data_envelope(vec![0x14, 0x01, 0x02], "Alice".into());
-    assert_eq!(
-        mc1_ffi::channel_app_data_envelope_framed_len(3, 5) as usize,
-        encoded.len()
-    );
-    let decoded = mc1_ffi::decode_channel_app_data_envelope(encoded).expect("valid envelope");
-    assert_eq!(decoded.sender_name, "Alice");
-    assert_eq!(decoded.app_payload, vec![0x14, 0x01, 0x02]);
-    assert!(mc1_ffi::decode_channel_app_data_envelope(vec![0x80, 0x00, 0x01]).is_none());
-    assert!(
-        mc1_ffi::decode_channel_app_data_envelope(vec![0x81, 0x81, 0x81, 0x81, 0x01, 0x41])
-            .is_none()
-    );
-
     assert_eq!(
         mc1_ffi::room_message_dedup_key(100, vec![0xAA, 0xBB], "hi".into()),
         mc1_codecs::dedup::room_message_dedup_key(100, &[0xAA, 0xBB], "hi")

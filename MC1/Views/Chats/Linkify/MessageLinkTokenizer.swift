@@ -214,11 +214,11 @@ enum MessageLinkTokenizer {
   }
 
   /// Builds `meshcore://map?lat=&lon=` with locale-independent `%.6f` values so the link
-  /// round-trips through `MeshCoreURLParser.parseMapURL` on every locale. A comma-decimal
+  /// round-trips through `MeshCoreURLCodec.parseMapURL` on every locale. A comma-decimal
   /// locale's `.formatted()` would emit `37,334900`, which the parser's decimal gate rejects.
   private static func mapURL(latitude: Double, longitude: Double) -> URL? {
     var components = URLComponents()
-    components.scheme = MeshCoreURLParser.scheme
+    components.scheme = MeshCoreURLCodec.scheme
     components.host = "map"
     components.queryItems = [
       URLQueryItem(name: "lat", value: String(format: "%.6f", latitude)),

@@ -6,6 +6,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import one.meshcore.chat.ChatConstants
+import one.meshcore.mcoimg.MCOImageEncodedRaster
 import one.meshcore.mcoimg.MCOImageWireBudget
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -79,19 +80,27 @@ class PixelPaintDraftTest {
         assertEquals(MCOImageWireBudget.MAXIMUM_CHANNEL_DATA_BYTES, channelData.byteLimit)
 
         val draft = PixelPaintDraft()
-        val sampleText = encodePixelDrawing(
+        val senderBytes = "Alice".encodeToByteArray().size
+        val directEncoded = encodePixelDrawing(
             image = draft.current().image,
-            transport = channelText,
+            transport = direct,
+            senderNameByteCount = senderBytes,
             dispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
         ) { 0 }
-        assertEquals(sampleText.encodeToByteArray().size, direct.encodedByteCount(sampleText, "Alice"))
+        val channelTextEncoded = encodePixelDrawing(
+            image = draft.current().image,
+            transport = channelText,
+            senderNameByteCount = senderBytes,
+            dispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+        ) { 0 }
+        assertEquals(directEncoded.text.encodeToByteArray().size, directEncoded.wireByteCount)
         assertEquals(
-            "Alice".encodeToByteArray().size + 2 + sampleText.encodeToByteArray().size,
-            channelText.encodedByteCount(sampleText, "Alice"),
+            senderBytes + 2 + channelTextEncoded.text.encodeToByteArray().size,
+            channelTextEncoded.wireByteCount,
         )
 
-        draft.measure(channelData, "Alice") { image, t ->
-            encodePixelDrawing(image, t, kotlinx.coroutines.Dispatchers.Unconfined) { 0 }
+        draft.measure(channelData, "Alice") { image, t, nameBytes ->
+            encodePixelDrawing(image, t, nameBytes, kotlinx.coroutines.Dispatchers.Unconfined) { 0 }
         }
         val measured = draft.current().encodedByteCount
         assertNotNull(measured)
@@ -122,7 +131,7 @@ class PixelPaintDraftTest {
             },
             onWillSend = { willSendCalled = true },
             onAdmitted = { admittedCalled = true },
-            encode = { _, _ -> "im3:g/5WjAL`NA" },
+            encode = { _, _, _ -> MCOImageEncodedRaster("im3:g/5WjAL`NA", "im3:g/5WjAL`NA".length) },
         )
 
         assertTrue(willSendCalled)
@@ -141,6 +150,7 @@ class PixelPaintDraftTest {
             tooLargeDirect = { bytes, limit -> "over $bytes/$limit" },
         )
         val firstAttempt = assertNotNull(draft.begin { true })
+        val oversized = "im3:" + "A".repeat(ChatConstants.MAX_DIRECT_MESSAGE_LENGTH_BYTES)
         draft.run(
             attempt = firstAttempt,
             transport = PixelPaintTransport.DIRECT,
@@ -150,7 +160,7 @@ class PixelPaintDraftTest {
             onWillSend = {},
             onAdmitted = { error("must not admit over budget") },
             messages = messages,
-            encode = { _, _ -> "im3:" + "A".repeat(ChatConstants.MAX_DIRECT_MESSAGE_LENGTH_BYTES) },
+            encode = { _, _, _ -> MCOImageEncodedRaster(oversized, oversized.length) },
         )
         assertEquals("Too Large", draft.current().errorTitle)
         assertNotNull(draft.current().errorMessage)
@@ -168,7 +178,7 @@ class PixelPaintDraftTest {
                 onSend = { gate.await() },
                 onWillSend = {},
                 onAdmitted = { admittedAfterRemove = true },
-                encode = { _, _ -> "im3:g/5WjAL`NA" },
+                encode = { _, _, _ -> MCOImageEncodedRaster("im3:g/5WjAL`NA", "im3:g/5WjAL`NA".length) },
             )
         }
         draft.track(job)

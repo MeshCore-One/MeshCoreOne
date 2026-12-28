@@ -8,8 +8,8 @@ import Observation
 final class PixelPaintDraft {
   static let side = 16
   static let profile = 2
-  static let background = 0
-  static let initialBrush = 2
+  static let background: UInt16 = 0
+  static let initialBrush: UInt16 = 2
   /// Spoken names in `profile` palette order.
   private static let colorNames = [
     L10n.Chats.Chats.Mcoimg.ColorName.white, L10n.Chats.Chats.Mcoimg.ColorName.gray,
@@ -22,11 +22,11 @@ final class PixelPaintDraft {
     colorNames.indices.contains(index) ? colorNames[index] : ""
   }
 
-  var pixels = Array(repeating: background, count: side * side)
-  var selectedColor = initialBrush
+  var pixels: [UInt16] = Array(repeating: background, count: side * side)
+  var selectedColor: UInt16 = initialBrush
   var tool = PixelPaintTool.brush
-  var undoStack: [[Int]] = []
-  var redoStack: [[Int]] = []
+  var undoStack: [[UInt16]] = []
+  var redoStack: [[UInt16]] = []
   /// Changes only when `paint` changes a cell, so the stroke haptic stays silent on undo, fill, and clear.
   var paintedCellRevision = 0
   var encodedByteCount: Int?
@@ -37,7 +37,7 @@ final class PixelPaintDraft {
   var errorMessage: String?
   /// `strokeStart` becomes one undo entry when `endStroke` runs.
   var previousCell: (x: Int, y: Int)?
-  var strokeStart: [Int]?
+  var strokeStart: [UInt16]?
   private var submissionGeneration: UInt = 0
   private var submissionTask: Task<Void, Never>?
 
@@ -88,7 +88,7 @@ final class PixelPaintDraft {
     onSend: @escaping (String) async -> Bool,
     onWillSend: @escaping () -> Void,
     onAdmitted: @escaping () -> Void,
-    encode: @escaping @Sendable (MCOImageRaster, PixelPaintTransport) async throws -> String = encodePixelDrawing
+    encode: @escaping @Sendable (MCOImageRaster, PixelPaintTransport, Int) async throws -> MCOImageEncodedRaster = encodePixelDrawing
   ) async {
     guard isCurrent(attempt.generation) else { return }
     let result = await outcome(
@@ -112,11 +112,11 @@ final class PixelPaintDraft {
     isReady: @escaping () -> Bool,
     onSend: @escaping (String) async -> Bool,
     onWillSend: @escaping () -> Void,
-    encode: @escaping @Sendable (MCOImageRaster, PixelPaintTransport) async throws -> String
+    encode: @escaping @Sendable (MCOImageRaster, PixelPaintTransport, Int) async throws -> MCOImageEncodedRaster
   ) async -> SubmissionResult {
-    let text: String
+    let encoded: MCOImageEncodedRaster
     do {
-      text = try await encode(snapshot, transport)
+      encoded = try await encode(snapshot, transport, senderName().utf8.count)
     } catch is CancellationError {
       return .retired
     } catch {
@@ -128,14 +128,7 @@ final class PixelPaintDraft {
     guard isReady() else {
       return Self.unableToSend
     }
-    let bytes: Int
-    do {
-      bytes = try transport.encodedByteCount(text: text, senderName: senderName())
-    } catch {
-      guard isCurrent(generation) else { return .retired }
-      return Self.encodeFailed
-    }
-    guard isCurrent(generation) else { return .retired }
+    let bytes = encoded.wireByteCount
     let limit = transport.byteLimit
     guard bytes <= limit else {
       return .failed(
@@ -148,7 +141,7 @@ final class PixelPaintDraft {
     guard isCurrent(generation) else { return .retired }
     isAdmitting = true
     onWillSend()
-    let accepted = await onSend(text)
+    let accepted = await onSend(encoded.text)
     guard isCurrent(generation) else { return .retired }
     return accepted ? .admitted : .rejected
   }
@@ -205,10 +198,15 @@ final class PixelPaintDraft {
 }
 
 @concurrent
-func encodePixelDrawing(_ image: MCOImageRaster, transport: PixelPaintTransport) async throws -> String {
-  let body = try MCOImageV3Codec.encode(image, nonce: UInt8.random(in: .min ... .max))
-  let payload = transport == .channelData
-    ? try Data([MCOImageCodec.v4Subtype]) + MCOImageV4Codec.wrappingV3Body(body)
-    : Data([MCOImageCodec.v3Subtype]) + body
-  return try MCOImageCodec.text(fromAppPayload: payload)
+func encodePixelDrawing(
+  _ image: MCOImageRaster,
+  transport: PixelPaintTransport,
+  senderNameByteCount: Int
+) async throws -> MCOImageEncodedRaster {
+  try MCOImageCodec.encodeRaster(
+    image,
+    transport: transport.rasterTransport,
+    senderNameByteCount: senderNameByteCount,
+    nonce: UInt8.random(in: .min ... .max)
+  )
 }

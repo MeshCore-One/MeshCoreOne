@@ -118,9 +118,6 @@ struct RFScientificRegressionTests {
 
   @Test(arguments: [Double.infinity, Double.greatestFiniteMagnitude, Double.leastNonzeroMagnitude])
   func `invalid frequencies are rejected`(frequency: Double) {
-    #expect(RFCalculator.wavelength(frequencyMHz: frequency) == 0)
-    #expect(RFCalculator.fresnelRadius(frequencyMHz: frequency, distanceToAMeters: 500, distanceToBMeters: 500) == 0)
-    #expect(RFCalculator.pathLoss(distanceMeters: 1000, frequencyMHz: frequency) == 0)
     #expect(!analyze(profile(distance: 1000), frequency: frequency).isValid)
   }
 

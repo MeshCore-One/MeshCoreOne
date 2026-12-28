@@ -1,4 +1,5 @@
 import Foundation
+internal import MC1FFIBindings
 
 public extension MessageDTO {
   var meshSeq: MeshSeqContent? {
@@ -14,16 +15,18 @@ public extension MessageDTO {
   }
 
   var isDatagramMeshSeq: Bool {
-    guard let channelIndex else { return false }
+    guard let channelIndex, MeshSeqCodec.containsTextPrefix(text) else { return false }
     if let resolvedTransport {
       return resolvedTransport == .channelDataMeshSeq
         && (try? MeshSeqCodec.rawPayload(fromText: text)) != nil
     }
-    if isOutgoing {
-      return senderNodeName != nil && (try? MeshSeqCodec.rawPayload(fromText: text)) != nil
-    }
-    let prefix = "\(DeduplicationKey.channelPrefix)\(channelIndex)-\(DeduplicationKey.channelMeshSeqMarker)-"
-    guard deduplicationKey?.hasPrefix(prefix) == true else { return false }
-    return (try? MeshSeqCodec.rawPayload(fromText: text)) != nil
+    return inferMessageTransport(
+      channelIndex: channelIndex,
+      isOutgoing: isOutgoing,
+      text: text,
+      senderTimestamp: senderTimestamp,
+      senderNodeName: senderNodeName,
+      deduplicationKey: deduplicationKey
+    ) == .channelDataMeshSeq
   }
 }

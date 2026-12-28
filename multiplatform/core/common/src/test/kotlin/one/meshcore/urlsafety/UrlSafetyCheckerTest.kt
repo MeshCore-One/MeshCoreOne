@@ -60,6 +60,7 @@ class UrlSafetyCheckerTest {
     fun rejectsHostResolvingToAnyPrivateAddress() = runTest {
         assertFalse(UrlSafetyChecker.isSafe("https://rebind.example/", resolverOf("93.184.216.34", "127.0.0.1")))
         assertFalse(UrlSafetyChecker.isSafe("https://internal.example/", resolverOf("169.254.169.254")))
+        assertFalse(UrlSafetyChecker.isSafe("https://scoped.example/", resolverOf("fe80::1%eth0")))
     }
 
     @Test

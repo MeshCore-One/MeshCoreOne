@@ -1,9 +1,17 @@
 {
   "common": {
+    "unwired_commands": {
+      "IpLiteralClassification.PUBLIC": "Neither platform branches on PUBLIC directly; both check PRIVATE_OR_RESERVED (and Android also checks NOT_IP_LITERAL)",
+      "SyncPhaseStatus.SKIPPED": "Neither platform branches on SKIPPED directly; both treat non-CLEAN sync phases as incomplete"
+    },
     "unwired_events": {}
   },
   "kotlin": {
-    "unwired_commands": {},
+    "unwired_commands": {
+      "CliCompletionTarget.REMOTE_UNION": "Android maps untyped remote target (null) to REMOTE_REPEATER; Apple uses REMOTE_UNION for untyped remote completions",
+      "PairingOutcome.CANCELLED": "Apple-only iOS AccessorySetupKit user cancellation; Android BLE unpair reports REMOVED or FAILED",
+      "SyncPhaseStatus.FAILED": "Android only gates sync completion on contacts == SyncPhaseStatus.CLEAN; Apple also distinguishes .failed"
+    },
     "unwired_events": {
       "TransportDirective.PrepareForBackground": "Apple-only iOS background suspension directive; Android uses a foreground service"
     },
@@ -17,7 +25,13 @@
     }
   },
   "swift": {
-    "unwired_commands": {},
+    "unwired_commands": {
+      "IpLiteralClassification.NOT_IP_LITERAL": "Apple only checks classifyIpLiteral == .privateOrReserved; Android also checks != NOT_IP_LITERAL in IpAddressClassifier.isIpLiteral",
+      "ParsedMeshCoreUrl.SendAdvert": "Android-only meshcore://advert deep link; Apple uses App Intents",
+      "ParsedMeshCoreUrl.SendMessage": "Android-only meshcore://send deep link; Apple uses App Intents",
+      "ParsedSendMessageKind.CHANNEL": "Android-only meshcore://send target kind; Apple uses App Intents",
+      "ParsedSendMessageKind.CONTACT": "Android-only meshcore://send target kind; Apple uses App Intents"
+    },
     "unwired_events": {
       "PushEvent.MeshBattery": "Android battery push update; Apple polls battery via SettingsService.getBattery()"
     },

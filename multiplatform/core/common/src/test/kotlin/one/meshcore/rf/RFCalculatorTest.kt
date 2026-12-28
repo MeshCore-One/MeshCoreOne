@@ -1,6 +1,11 @@
 package one.meshcore.rf
 
+import one.meshcore.map.LatLng
+import one.meshcore.map.haversineMeters
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -8,173 +13,6 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RFCalculatorTest {
-
-    @Test
-    fun speedOfLightConstantIsCorrect() {
-        assertEquals(299_792_458.0, RFCalculator.SPEED_OF_LIGHT)
-    }
-
-    @Test
-    fun earthRadiusConstantIsCorrect() {
-        assertEquals(6371.0, RFCalculator.EARTH_RADIUS_KM)
-    }
-
-    @Test
-    fun wavelengthAt910MHzIsApproximately0_3294m() {
-        assertTrue(abs(RFCalculator.wavelength(910.0) - 0.3294) < 0.001)
-    }
-
-    @Test
-    fun wavelengthAt2400MHzIsApproximately0_125m() {
-        assertTrue(abs(RFCalculator.wavelength(2400.0) - 0.125) < 0.001)
-    }
-
-    @Test
-    fun wavelengthReturnsZeroForZeroFrequency() {
-        assertEquals(0.0, RFCalculator.wavelength(0.0))
-    }
-
-    @Test
-    fun wavelengthReturnsZeroForNegativeFrequency() {
-        assertEquals(0.0, RFCalculator.wavelength(-100.0))
-    }
-
-    @Test
-    fun wavelengthReturnsZeroForANonFiniteFrequency() {
-        assertEquals(0.0, RFCalculator.wavelength(Double.NaN))
-        assertEquals(0.0, RFCalculator.wavelength(Double.POSITIVE_INFINITY))
-    }
-
-    @Test
-    fun fresnelRadiusAtMidpointIsApproximately22_23m() {
-        val radius = RFCalculator.fresnelRadius(910.0, 3000.0, 3000.0)
-        assertTrue(abs(radius - 22.23) < 0.5)
-    }
-
-    @Test
-    fun fresnelRadiusAtQuarterPointIsSmallerThanMidpoint() {
-        val totalDistance = 6000.0
-        val quarterPoint = totalDistance / 4
-        val radiusAtQuarter = RFCalculator.fresnelRadius(910.0, quarterPoint, totalDistance - quarterPoint)
-        val radiusAtMidpoint = RFCalculator.fresnelRadius(910.0, 3000.0, 3000.0)
-        assertTrue(radiusAtQuarter < radiusAtMidpoint)
-        assertTrue(abs(radiusAtQuarter - 19.27) < 0.5)
-    }
-
-    @Test
-    fun fresnelRadiusIsSymmetric() {
-        val radius1 = RFCalculator.fresnelRadius(910.0, 2000.0, 4000.0)
-        val radius2 = RFCalculator.fresnelRadius(910.0, 4000.0, 2000.0)
-        assertTrue(abs(radius1 - radius2) < 0.001)
-    }
-
-    @Test
-    fun fresnelRadiusReturnsZeroForInvalidInputs() {
-        assertEquals(0.0, RFCalculator.fresnelRadius(0.0, 100.0, 100.0))
-        assertEquals(0.0, RFCalculator.fresnelRadius(910.0, 0.0, 100.0))
-        assertEquals(0.0, RFCalculator.fresnelRadius(910.0, 100.0, 0.0))
-        assertEquals(0.0, RFCalculator.fresnelRadius(-100.0, 100.0, 100.0))
-    }
-
-    @Test
-    fun earthBulgeAtMidpointWithK0_25IsApproximately2_82m() {
-        val bulge = RFCalculator.earthBulge(3000.0, 3000.0, 0.25)
-        assertTrue(abs(bulge - 2.82) < 0.05)
-    }
-
-    @Test
-    fun earthBulgeWithStandardAtmosphereK1_33IsSmaller() {
-        val bulgeConservative = RFCalculator.earthBulge(3000.0, 3000.0, 0.25)
-        val bulgeStandard = RFCalculator.earthBulge(3000.0, 3000.0, 1.33)
-        assertTrue(bulgeStandard < bulgeConservative)
-        assertTrue(abs(bulgeStandard - 0.53) < 0.05)
-    }
-
-    @Test
-    fun earthBulgeIsSymmetric() {
-        val bulge1 = RFCalculator.earthBulge(2000.0, 4000.0, 1.0)
-        val bulge2 = RFCalculator.earthBulge(4000.0, 2000.0, 1.0)
-        assertTrue(abs(bulge1 - bulge2) < 0.001)
-    }
-
-    @Test
-    fun earthBulgeReturnsZeroForInvalidInputs() {
-        assertEquals(0.0, RFCalculator.earthBulge(0.0, 100.0, 1.0))
-        assertEquals(0.0, RFCalculator.earthBulge(100.0, 0.0, 1.0))
-        assertEquals(0.0, RFCalculator.earthBulge(100.0, 100.0, 0.0))
-        assertEquals(0.0, RFCalculator.earthBulge(100.0, 100.0, -1.0))
-    }
-
-    @Test
-    fun pathLossIsApproximately107_2dBFor6kmAt910MHz() {
-        assertTrue(abs(RFCalculator.pathLoss(6000.0, 910.0) - 107.2) < 0.5)
-    }
-
-    @Test
-    fun pathLossIncreasesWithDistance() {
-        val loss1km = RFCalculator.pathLoss(1000.0, 910.0)
-        val loss2km = RFCalculator.pathLoss(2000.0, 910.0)
-        val loss4km = RFCalculator.pathLoss(4000.0, 910.0)
-        assertTrue(loss2km > loss1km)
-        assertTrue(loss4km > loss2km)
-        assertTrue(abs((loss2km - loss1km) - 6.02) < 0.1)
-        assertTrue(abs((loss4km - loss2km) - 6.02) < 0.1)
-    }
-
-    @Test
-    fun pathLossIncreasesWithFrequency() {
-        val loss400 = RFCalculator.pathLoss(1000.0, 400.0)
-        val loss900 = RFCalculator.pathLoss(1000.0, 900.0)
-        val loss2400 = RFCalculator.pathLoss(1000.0, 2400.0)
-        assertTrue(loss900 > loss400)
-        assertTrue(loss2400 > loss900)
-    }
-
-    @Test
-    fun pathLossReturnsZeroForInvalidInputs() {
-        assertEquals(0.0, RFCalculator.pathLoss(0.0, 910.0))
-        assertEquals(0.0, RFCalculator.pathLoss(1000.0, 0.0))
-        assertEquals(0.0, RFCalculator.pathLoss(-100.0, 910.0))
-        assertEquals(0.0, RFCalculator.pathLoss(1000.0, -910.0))
-    }
-
-    @Test
-    fun diffractionLossIsZeroForClearLineOfSight() {
-        assertEquals(0.0, RFCalculator.diffractionLoss(-50.0, 3000.0, 3000.0, 910.0))
-    }
-
-    @Test
-    fun diffractionLossIsApproximately6dBForGrazing() {
-        assertTrue(abs(RFCalculator.diffractionLoss(0.0, 3000.0, 3000.0, 910.0) - 6.0) < 1.0)
-    }
-
-    @Test
-    fun diffractionLossIncreasesForBlockedPathVNear1() {
-        assertTrue(abs(RFCalculator.diffractionLoss(15.7, 3000.0, 3000.0, 910.0) - 13.9) < 0.5)
-    }
-
-    @Test
-    fun diffractionLossIsGreaterForLargerObstructions() {
-        val lossSmall = RFCalculator.diffractionLoss(5.0, 3000.0, 3000.0, 910.0)
-        val lossMedium = RFCalculator.diffractionLoss(15.0, 3000.0, 3000.0, 910.0)
-        val lossLarge = RFCalculator.diffractionLoss(30.0, 3000.0, 3000.0, 910.0)
-        assertTrue(lossMedium > lossSmall)
-        assertTrue(lossLarge > lossMedium)
-    }
-
-    @Test
-    fun diffractionLossMatchesItuReferenceAtStrongObstructionVApprox2_4() {
-        val loss = RFCalculator.diffractionLoss(37.7, 3000.0, 3000.0, 910.0)
-        assertTrue(abs(loss - 20.5) < 0.7)
-        assertTrue(loss < 25.0, "sign-error guard: wrong-sign polynomial would read ~35 dB, got $loss")
-    }
-
-    @Test
-    fun diffractionLossReturnsZeroForInvalidInputs() {
-        assertEquals(0.0, RFCalculator.diffractionLoss(10.0, 0.0, 100.0, 910.0))
-        assertEquals(0.0, RFCalculator.diffractionLoss(10.0, 100.0, 0.0, 910.0))
-        assertEquals(0.0, RFCalculator.diffractionLoss(10.0, 100.0, 100.0, 0.0))
-    }
 
     @Test
     fun distanceBetweenSameCoordinatesIsZero() {
@@ -388,5 +226,73 @@ class RFCalculatorTest {
         }
         val result = RFCalculator.analyzePathSegment(samples.subList(5, 11), 10.0, 10.0, 906.0, 1.0)
         assertEquals(5000.0, result.distanceMeters)
+    }
+
+    @Test
+    fun sampleGreatCircleReturnsEndpointsAndMonotonicDistances() {
+        val start = GeoCoordinate(37.7749, -122.4194)
+        val end = GeoCoordinate(37.8049, -122.3894)
+        val totalDistance = RFCalculator.distance(start, end)
+        val samples = RFCalculator.sampleGreatCircle(start, end, 5)
+
+        assertEquals(5, samples.size)
+        assertEquals(start, samples.first().coordinate)
+        assertEquals(0.0, samples.first().distanceMeters)
+        assertEquals(end, samples.last().coordinate)
+        assertEquals(totalDistance, samples.last().distanceMeters, 1e-6)
+        assertEquals(totalDistance / 2.0, samples[2].distanceMeters, 1e-6)
+        assertTrue(RFCalculator.sampleGreatCircle(start, end, 0).isEmpty())
+        assertTrue(RFCalculator.sampleGreatCircle(GeoCoordinate(0.0, 0.0), GeoCoordinate(0.0, 180.0), 5).isEmpty())
+    }
+
+    @Test
+    fun buildProfileSamplesReturnsTypedTerrainLosAndFresnelValues() {
+        val profile = flatProfile(100.0, 6000.0, 5)
+        val samples = FresnelZoneRenderer.buildProfileSamples(
+            elevationProfile = profile,
+            pointAHeight = 20.0,
+            pointBHeight = 40.0,
+            frequencyMHz = 910.0,
+            refractionK = 4.0 / 3.0,
+        )
+
+        assertEquals(5, samples.size)
+        assertEquals(0.0, samples.first().x)
+        assertEquals(120.0, samples.first().yLos, 1e-9)
+        assertEquals(0.0, samples.first().fresnelRadius)
+        assertEquals(3000.0, samples[2].x)
+        assertEquals(130.0, samples[2].yLos, 1e-9)
+        assertTrue(samples[2].yTerrain > 100.0)
+        assertTrue(abs(samples[2].fresnelRadius - 22.23) < 0.5)
+        assertEquals(6000.0, samples.last().x)
+        assertEquals(140.0, samples.last().yLos, 1e-9)
+        assertTrue(FresnelZoneRenderer.buildProfileSamples(emptyList(), 20.0, 40.0, 910.0, 1.33).isEmpty())
+    }
+
+    @Test
+    fun haversineMetersClampsAntipodalRoundingWithoutNaN() {
+        val antipodalPairs = (1..89).map { degree ->
+            val lat = degree + 0.1234567
+            LatLng(lat, -122.4194) to LatLng(-lat, 57.5806)
+        }
+        val toRad = PI / 180.0
+        var sawUnclampedOverflow = false
+        val expectedHalfCircumference = 6_371_000.0 * PI
+
+        for ((from, to) in antipodalPairs) {
+            val lat1 = from.latitude * toRad
+            val lat2 = to.latitude * toRad
+            val dLat = (to.latitude - from.latitude) * toRad
+            val dLon = (to.longitude - from.longitude) * toRad
+            val rawA = sin(dLat / 2) * sin(dLat / 2) +
+                cos(lat1) * cos(lat2) * sin(dLon / 2) * sin(dLon / 2)
+            if (rawA > 1.0) sawUnclampedOverflow = true
+
+            val distance = haversineMeters(from, to)
+            assertTrue(distance.isFinite(), "expected finite antipodal distance for $from -> $to, got $distance")
+            assertEquals(expectedHalfCircumference, distance, 1.0)
+        }
+
+        assertTrue(sawUnclampedOverflow, "test corpus must exercise unclamped a > 1.0 IEEE-754 rounding")
     }
 }

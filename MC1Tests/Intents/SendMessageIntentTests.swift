@@ -326,8 +326,8 @@ struct SendMessageIntentTests {
       supportsChannelData: true
     )
 
-    let lengthBytes = [UInt8(128 | (139 & 0x7F)), UInt8(139 >> 7)]
-    let overDatagramBody = Data([0x44, 0x50, 0x11, 60, 81, 1, 0x08, 0x07]) + lengthBytes + Data(repeating: 0x78, count: 139)
+    let lengthBytes = [UInt8(128 | (141 & 0x7F)), UInt8(141 >> 7)]
+    let overDatagramBody = Data([0x44, 0x50, 0x11, 60, 81, 1, 0x08, 0x07]) + lengthBytes + Data(repeating: 0x78, count: 141)
     let overDatagram = MeshSeqCodec.text(fromPayload: overDatagramBody)
     let overTooLong = #expect(throws: IntentError.self) {
       try SendMessageIntent.validate(

@@ -432,7 +432,18 @@ const GET_SET_PARAMS: &[&str] = &[
 ];
 
 const SERIAL_ONLY_GET_PARAMS: &[&str] = &["prv.key", "acl"];
-const SERIAL_ONLY_SET_PARAMS: &[&str] = &["freq"];
+const REMOTE_SET_EXCLUDED_PARAMS: &[&str] = &[
+    "freq",
+    "acl",
+    "public.key",
+    "role",
+    "bridge.type",
+    "bootloader.ver",
+    "pwrmgt.support",
+    "pwrmgt.source",
+    "pwrmgt.bootreason",
+    "pwrmgt.bootmv",
+];
 const ROOM_EXCLUDED_PARAMS: &[&str] = &["repeat", "ro.password"];
 
 pub fn parse_cli_local_command(line: &str) -> CliLocalParseResult {
@@ -769,6 +780,7 @@ pub fn cli_should_send_radio_cli(line: &str, allow_unmapped_verbs: bool) -> bool
     let first = first_raw.to_ascii_lowercase();
 
     match first.as_str() {
+        "gps" => true,
         "get" => {
             let Some(key_raw) = parts.next() else {
                 return false;
@@ -852,7 +864,7 @@ pub fn cli_apply_completion(
     let is_radio_cli = (target == CliCompletionTarget::RemoteRadio && !is_app_command)
         || (target == CliCompletionTarget::Local
             && radio_cli_enabled
-            && cli_should_send_radio_cli(&completed, true));
+            && cli_should_send_radio_cli(&completed, false));
 
     if !is_radio_cli {
         return format!("{completed} ");
@@ -1089,7 +1101,7 @@ fn complete_set_args(
             CliCompletionTarget::RemoteRepeater
             | CliCompletionTarget::RemoteRoom
             | CliCompletionTarget::RemoteUnion => {
-                remote_get_set_keys(SERIAL_ONLY_SET_PARAMS, target, prefix)
+                remote_get_set_keys(REMOTE_SET_EXCLUDED_PARAMS, target, prefix)
             }
         };
     }
@@ -1118,7 +1130,7 @@ fn radio_cli_keys(is_get: bool, prefix: &str) -> Vec<String> {
 }
 
 fn remote_get_set_keys(
-    serial_only: &[&str],
+    excluded: &[&str],
     target: CliCompletionTarget,
     prefix: &str,
 ) -> Vec<String> {
@@ -1126,7 +1138,7 @@ fn remote_get_set_keys(
         GET_SET_PARAMS
             .iter()
             .copied()
-            .filter(|param| !serial_only.contains(param))
+            .filter(|param| !excluded.contains(param))
             .filter(|param| {
                 target != CliCompletionTarget::RemoteRoom || !ROOM_EXCLUDED_PARAMS.contains(param)
             })
@@ -1774,7 +1786,7 @@ mod tests {
         assert!(cli_should_send_radio_cli("gps guard accept", true));
 
         assert!(!cli_should_send_radio_cli("blarg", false));
-        assert!(!cli_should_send_radio_cli("gps", false));
+        assert!(cli_should_send_radio_cli("gps", false));
     }
 
     #[test]
@@ -2150,5 +2162,63 @@ mod tests {
             cli_apply_completion("name", "set ", CliCompletionTarget::Local, false),
             "set name "
         );
+    }
+
+    #[test]
+    fn radio_cli_passthrough_forwards_gps_without_allowing_unknown_verbs() {
+        assert!(cli_should_send_radio_cli("gps", false));
+        assert!(cli_should_send_radio_cli("GPS fix", false));
+        for subcommand in COMMON_GPS_SUBCOMMANDS {
+            let line = format!("gps {subcommand}");
+            assert!(
+                cli_should_send_radio_cli(&line, false),
+                "expected {line} to pass through when allow_unmapped_verbs=false"
+            );
+        }
+        assert!(!cli_should_send_radio_cli("blarg", false));
+        assert!(cli_should_send_radio_cli("blarg", true));
+        assert!(!cli_should_send_radio_cli("clock", true));
+    }
+
+    #[test]
+    fn remote_set_completions_exclude_read_only_keys_while_get_retains_readable_ones() {
+        const READ_ONLY_KEYS: &[&str] = &[
+            "acl",
+            "public.key",
+            "role",
+            "bridge.type",
+            "bootloader.ver",
+            "pwrmgt.support",
+            "pwrmgt.source",
+            "pwrmgt.bootreason",
+            "pwrmgt.bootmv",
+        ];
+
+        for target in [
+            CliCompletionTarget::RemoteRepeater,
+            CliCompletionTarget::RemoteRoom,
+            CliCompletionTarget::RemoteUnion,
+        ] {
+            let set_keys = complete("set ", target, true, false);
+            assert!(set_keys.contains(&"name".to_owned()));
+            assert!(set_keys.contains(&"cad".to_owned()));
+            assert!(!set_keys.contains(&"freq".to_owned()));
+            for key in READ_ONLY_KEYS {
+                assert!(
+                    !set_keys.contains(&(*key).to_owned()),
+                    "set completions for {target:?} must exclude read-only key {key}"
+                );
+            }
+
+            let get_keys = complete("get ", target, true, false);
+            assert!(!get_keys.contains(&"acl".to_owned()));
+            assert!(!get_keys.contains(&"prv.key".to_owned()));
+            for key in &READ_ONLY_KEYS[1..] {
+                assert!(
+                    get_keys.contains(&(*key).to_owned()),
+                    "get completions for {target:?} must retain readable key {key}"
+                );
+            }
+        }
     }
 }

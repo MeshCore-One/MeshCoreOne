@@ -468,7 +468,7 @@ struct NavigationCoordinatorPendingLinkTests {
   func `pendingContactLink starts nil and clears via helper`() {
     let coordinator = NavigationCoordinator()
     #expect(coordinator.pendingContactLink == nil)
-    coordinator.pendingContactLink = MeshCoreURLParser.ContactResult(
+    coordinator.pendingContactLink = ContactResult(
       name: "Alice",
       publicKey: Data(repeating: 0xAB, count: 32),
       contactType: .chat
@@ -482,7 +482,7 @@ struct NavigationCoordinatorPendingLinkTests {
   func `pendingChannelLink starts nil and clears via helper`() {
     let coordinator = NavigationCoordinator()
     #expect(coordinator.pendingChannelLink == nil)
-    coordinator.pendingChannelLink = MeshCoreURLParser.ChannelResult(
+    coordinator.pendingChannelLink = ParsedMeshCoreChannelURL(
       name: "general",
       secret: Data(repeating: 0xCC, count: 16)
     )
@@ -553,12 +553,12 @@ struct NavigationCoordinatorPendingLinkTests {
   @Test
   func `clearPendingLinks clears every staged per-radio field at once`() {
     let coordinator = NavigationCoordinator()
-    coordinator.pendingContactLink = MeshCoreURLParser.ContactResult(
+    coordinator.pendingContactLink = ContactResult(
       name: "Alice",
       publicKey: Data(repeating: 0xAB, count: 32),
       contactType: .chat
     )
-    coordinator.pendingChannelLink = MeshCoreURLParser.ChannelResult(
+    coordinator.pendingChannelLink = ParsedMeshCoreChannelURL(
       name: "general",
       secret: Data(repeating: 0xCC, count: 16)
     )

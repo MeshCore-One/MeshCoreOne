@@ -1324,14 +1324,13 @@ struct RustDataStoreTests {
     for (index, bit) in v4Bits.enumerated() where bit != 0 {
       v4Bytes[index / 8] |= 1 << (index % 8)
     }
-    let v4Payload = Data([MCOImageCodec.v4Subtype, 0] + v4Bytes)
-    let v4Text = try MCOImageCodec.text(fromAppPayload: v4Payload)
+    let v4Text = "im4:" + encodeBase91(data: Data([0] + v4Bytes))
     #expect(MCOImageCodec.content(from: v4Text) != nil)
-    #expect(MCOImageTransport.framedByteCount(appPayloadByteCount: v4Payload.count, senderNameByteCount: 2) <= MCOImageWireBudget.maximumChannelDataBytes)
-    #expect(MCOImageTransport.framedByteCount(appPayloadByteCount: v4Payload.count, senderNameByteCount: 20) > MCOImageWireBudget.maximumChannelDataBytes)
+    #expect(try MCOImageCodec.dataField(text: v4Text, senderName: "Al").count <= ProtocolLimits.channelDataMaxPayloadBytes)
+    #expect(try MCOImageCodec.dataField(text: v4Text, senderName: "VeryLongCurrentName!").count > ProtocolLimits.channelDataMaxPayloadBytes)
 
     let v3Payload = try #require(Data(base64Encoded: "E3oBjQBCvgE="))
-    let v3Text = try MCOImageCodec.text(fromAppPayload: v3Payload)
+    let v3Text = "im3:" + encodeBase91(data: v3Payload)
     #expect(v3Text.hasPrefix("im3:"))
 
     let longRadioID = UUID()
@@ -1617,9 +1616,12 @@ struct RustDataStoreTests {
   @Test
   func `transportRawValue drives datagram classification reaction target and resend across fw versions`() async throws {
     let v3Payload = try #require(Data(base64Encoded: "E3oBjQBCvgE="))
-    let v3Text = try MCOImageCodec.text(fromAppPayload: v3Payload)
-    let v4Payload = try MCOImageCodec.channelAppPayload(fromText: v3Text)
-    let v4Text = try MCOImageCodec.text(fromAppPayload: v4Payload)
+    let v3Text = "im3:" + encodeBase91(data: v3Payload)
+    guard case let .raster(v3Image) = MCOImageCodec.content(from: v3Text) else {
+      Issue.record("Expected v3 raster")
+      return
+    }
+    let v4Text = try MCOImageCodec.encodeRaster(v3Image, transport: .channelData, senderNameByteCount: 0, nonce: 0).text
     let sq1Text = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
 
     func queuedMessage(_ admission: ChatSendAdmission) throws -> MessageDTO {
@@ -1685,11 +1687,10 @@ struct RustDataStoreTests {
     for (index, bit) in tightV4Bits.enumerated() where bit != 0 {
       tightV4Bytes[index / 8] |= 1 << (index % 8)
     }
-    let tightV4Payload = Data([MCOImageCodec.v4Subtype, 0] + tightV4Bytes)
-    let tightV4Text = try MCOImageCodec.text(fromAppPayload: tightV4Payload)
+    let tightV4Text = "im4:" + encodeBase91(data: Data([0] + tightV4Bytes))
     let renamedNodeName = "VeryLongRenamedNode!"
-    #expect(MCOImageTransport.framedByteCount(appPayloadByteCount: tightV4Payload.count, senderNameByteCount: "Alice".utf8.count) <= MCOImageWireBudget.maximumChannelDataBytes)
-    #expect(MCOImageTransport.framedByteCount(appPayloadByteCount: tightV4Payload.count, senderNameByteCount: renamedNodeName.utf8.count) > MCOImageWireBudget.maximumChannelDataBytes)
+    #expect(try MCOImageCodec.dataField(text: tightV4Text, senderName: "Alice").count <= ProtocolLimits.channelDataMaxPayloadBytes)
+    #expect(try MCOImageCodec.dataField(text: tightV4Text, senderName: renamedNodeName).count > ProtocolLimits.channelDataMaxPayloadBytes)
 
     let datagramSq1 = try await queuedMessage(queue14.enqueueChannelMessage(text: sq1Text, to: channel))
     let datagramIm4 = try await queuedMessage(queue14.enqueueChannelMessage(text: tightV4Text, to: channel))

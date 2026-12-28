@@ -10,6 +10,7 @@ public struct PathAnalysisResult: Equatable, Sendable {
   public let clearanceStatus: ClearanceStatus
   public let worstClearancePercent: Double
   public let obstructionPoints: [ObstructionPoint]
+  public let peakObstructionPerRegion: [ObstructionPoint]
   public let frequencyMHz: Double
   public let refractionK: Double
 
@@ -21,6 +22,7 @@ public struct PathAnalysisResult: Equatable, Sendable {
     clearanceStatus: ClearanceStatus,
     worstClearancePercent: Double,
     obstructionPoints: [ObstructionPoint],
+    peakObstructionPerRegion: [ObstructionPoint] = [],
     frequencyMHz: Double,
     refractionK: Double
   ) {
@@ -31,6 +33,7 @@ public struct PathAnalysisResult: Equatable, Sendable {
     self.clearanceStatus = clearanceStatus
     self.worstClearancePercent = worstClearancePercent
     self.obstructionPoints = obstructionPoints
+    self.peakObstructionPerRegion = peakObstructionPerRegion
     self.frequencyMHz = frequencyMHz
     self.refractionK = refractionK
   }
@@ -47,41 +50,5 @@ public struct PathAnalysisResult: Equatable, Sendable {
 
   public var worstObstructionPoint: ObstructionPoint? {
     obstructionPoints.min(by: { $0.fresnelClearancePercent < $1.fresnelClearancePercent })
-  }
-
-  /// Returns the worst obstruction point per contiguous obstructed region.
-  /// Groups adjacent obstruction points by sample spacing, then picks the
-  /// lowest clearance point from each group, one per red bar in the terrain profile.
-  public var peakObstructionPerRegion: [ObstructionPoint] {
-    guard obstructionPoints.count >= 2 else { return obstructionPoints }
-
-    // Find the smallest gap between consecutive points (= one sample step)
-    var minGap = Double.infinity
-    for i in 1..<obstructionPoints.count {
-      let gap = obstructionPoints[i].distanceFromAMeters - obstructionPoints[i - 1].distanceFromAMeters
-      if gap > 0, gap < minGap { minGap = gap }
-    }
-    guard minGap.isFinite else { return [obstructionPoints[0]] }
-
-    // A gap > 2x the sample step means a non-obstructed sample separates two regions
-    let gapThreshold = minGap * 2.5
-
-    var regions: [ObstructionPoint] = []
-    var regionWorst = obstructionPoints[0]
-
-    for i in 1..<obstructionPoints.count {
-      let point = obstructionPoints[i]
-      let gap = point.distanceFromAMeters - obstructionPoints[i - 1].distanceFromAMeters
-
-      if gap > gapThreshold {
-        regions.append(regionWorst)
-        regionWorst = point
-      } else if point.fresnelClearancePercent < regionWorst.fresnelClearancePercent {
-        regionWorst = point
-      }
-    }
-    regions.append(regionWorst)
-
-    return regions
   }
 }

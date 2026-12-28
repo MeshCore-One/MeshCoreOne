@@ -190,7 +190,7 @@ object ChatMessageActionDetails {
         if (!message.text.contains(MeshSeqCodec.TEXT_PREFIX)) return emptyList()
         val isDatagram = if (message.isChannelMessage) message.isDatagramMeshSeq else null
         return MeshSeqCodec.findSequences(message.text).map { match ->
-            Line.MeshSeq(summary = match.makeSummary(), isChannelDatagram = isDatagram)
+            Line.MeshSeq(summary = match.summary, isChannelDatagram = isDatagram)
         }
     }
 }

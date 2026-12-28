@@ -26,7 +26,9 @@ const KNOWN_TAIL_FLAGS: u32 = TARGET_FLAG | REPLY_FLAG;
 const MAXIMUM_EXPANDED_FIGURES: usize = 4096;
 const MAXIMUM_EXPANDED_TEXT_FIGURES: usize = 64;
 const MAXIMUM_EXPANDED_TEXT_UTF16: usize = 1024;
+const MAXIMUM_EXPANDED_PATH_POINTS: usize = 32_768;
 const MAXIMUM_GROUP_DEPTH: usize = 64;
+const HISTORY_CAPACITY: usize = 8;
 
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +124,36 @@ struct ExpandedCost {
     figures: usize,
     text_figures: usize,
     text_utf16: usize,
+    path_points: usize,
+}
+
+#[derive(Default)]
+struct FigureHistory {
+    entries: [Option<V4Figure>; HISTORY_CAPACITY],
+    next: usize,
+    len: usize,
+}
+
+impl FigureHistory {
+    fn push(&mut self, figure: V4Figure) {
+        self.entries[self.next] = Some(figure);
+        self.next = (self.next + 1) % HISTORY_CAPACITY;
+        if self.len < HISTORY_CAPACITY {
+            self.len += 1;
+        }
+    }
+
+    fn last(&self) -> Option<&V4Figure> {
+        self.at_distance(1)
+    }
+
+    fn at_distance(&self, distance: usize) -> Option<&V4Figure> {
+        if distance == 0 || distance > self.len {
+            return None;
+        }
+        let index = (self.next + HISTORY_CAPACITY - distance) % HISTORY_CAPACITY;
+        self.entries[index].as_ref()
+    }
 }
 
 impl V4Figure {
@@ -247,11 +279,24 @@ impl V4Figure {
         max_figures: usize,
         max_text_figures: usize,
         max_text_utf16: usize,
+        max_path_points: usize,
     ) -> Result<ExpandedCost, McoImageError> {
         if max_figures < 1 {
             return Err(McoImageError::Unsupported);
         }
         match self {
+            Self::Path { points, .. } => {
+                let point_count = points.len();
+                if point_count > max_path_points {
+                    return Err(McoImageError::Unsupported);
+                }
+                Ok(ExpandedCost {
+                    figures: 1,
+                    text_figures: 0,
+                    text_utf16: 0,
+                    path_points: point_count,
+                })
+            }
             Self::Text { text, .. } => {
                 let utf16 = text.encode_utf16().count();
                 if max_text_figures < 1 || utf16 > max_text_utf16 {
@@ -261,32 +306,38 @@ impl V4Figure {
                     figures: 1,
                     text_figures: 1,
                     text_utf16: utf16,
+                    path_points: 0,
                 })
             }
             Self::Group { figures, .. } => {
                 let mut total_figures = 0usize;
                 let mut total_text_figures = 0usize;
                 let mut total_text_utf16 = 0usize;
+                let mut total_path_points = 0usize;
                 for figure in figures {
                     let child = figure.expanded_cost(
                         max_figures - total_figures,
                         max_text_figures - total_text_figures,
                         max_text_utf16 - total_text_utf16,
+                        max_path_points - total_path_points,
                     )?;
                     total_figures += child.figures;
                     total_text_figures += child.text_figures;
                     total_text_utf16 += child.text_utf16;
+                    total_path_points += child.path_points;
                 }
                 Ok(ExpandedCost {
                     figures: total_figures,
                     text_figures: total_text_figures,
                     text_utf16: total_text_utf16,
+                    path_points: total_path_points,
                 })
             }
             _ => Ok(ExpandedCost {
                 figures: 1,
                 text_figures: 0,
                 text_utf16: 0,
+                path_points: 0,
             }),
         }
     }
@@ -395,8 +446,6 @@ pub fn decode_body(body: &[u8]) -> Result<McoImageV4Document, McoImageError> {
         profile: ast.profile,
         background_color: ast.background_color,
         ops,
-        target_name: ast.target_name,
-        reply_timestamp: ast.reply_timestamp,
     })
 }
 
@@ -418,6 +467,7 @@ pub fn decode_body_ast(body: &[u8]) -> Result<V4AstDocument, McoImageError> {
         remaining_figures: MAXIMUM_EXPANDED_FIGURES,
         remaining_text_figures: MAXIMUM_EXPANDED_TEXT_FIGURES,
         remaining_text_utf16: MAXIMUM_EXPANDED_TEXT_UTF16,
+        remaining_path_points: MAXIMUM_EXPANDED_PATH_POINTS,
         group_depth: 0,
     };
     parser.decode()
@@ -504,6 +554,7 @@ struct Parser<'a> {
     remaining_figures: usize,
     remaining_text_figures: usize,
     remaining_text_utf16: usize,
+    remaining_path_points: usize,
     group_depth: usize,
 }
 
@@ -588,7 +639,7 @@ impl Parser<'_> {
         font_size: &mut u16,
     ) -> Result<Vec<V4Figure>, McoImageError> {
         let mut figures = Vec::new();
-        let mut history = Vec::new();
+        let mut history = FigureHistory::default();
         while count.is_none_or(|target| figures.len() < target) {
             let opcode = self.reader.read(OPCODE_BITS)?;
             let next = match opcode {
@@ -723,7 +774,7 @@ impl Parser<'_> {
 
     fn extended(
         &mut self,
-        history: &[V4Figure],
+        history: &FigureHistory,
         nested: bool,
         style: &mut McoImageV4Style,
         alignment: &mut u8,
@@ -850,12 +901,14 @@ impl Parser<'_> {
             }
             9 => {
                 let distance = self.reader.read_usize(3)? + 1;
-                if distance < 2 || distance > history.len() {
+                if distance < 2 {
                     return Err(McoImageError::Damaged);
                 }
+                let previous = history
+                    .at_distance(distance)
+                    .ok_or(McoImageError::Damaged)?;
                 let short = self.reader.bit()?;
                 let delta = self.translation(short)?;
-                let previous = &history[history.len() - distance];
                 self.consume_figure(previous, 1)?;
                 Ok(vec![previous.translated(delta.x, delta.y, *style)?])
             }
@@ -924,7 +977,7 @@ impl Parser<'_> {
 
     fn repeated_colors(
         &mut self,
-        history: &[V4Figure],
+        history: &FigureHistory,
         style: &mut McoImageV4Style,
     ) -> Result<Vec<V4Figure>, McoImageError> {
         let mut previous = history.last().ok_or(McoImageError::Damaged)?.clone();
@@ -973,6 +1026,10 @@ impl Parser<'_> {
             .ok()
             .and_then(|v| v.checked_add(min_points))
             .ok_or(McoImageError::Damaged)?;
+        if count - 1 > self.reader.remaining() / 2 {
+            return Err(McoImageError::Damaged);
+        }
+        self.consume_path_points(count)?;
         let mut points = vec![self.point()?];
         while points.len() < count {
             let next = if let Some(bits) = short_bits {
@@ -1014,6 +1071,10 @@ impl Parser<'_> {
             .ok()
             .and_then(|v| v.checked_add(min_points))
             .ok_or(McoImageError::Damaged)?;
+        if count - 1 > self.reader.remaining() / 2 {
+            return Err(McoImageError::Damaged);
+        }
+        self.consume_path_points(count)?;
         let mut points = vec![self.point()?];
         while points.len() < count {
             let prev = points[points.len() - 1];
@@ -1049,6 +1110,10 @@ impl Parser<'_> {
             .ok()
             .and_then(|v| v.checked_add(min_points))
             .ok_or(McoImageError::Damaged)?;
+        if count - 1 > self.reader.remaining() / 2 {
+            return Err(McoImageError::Damaged);
+        }
+        self.consume_path_points(count)?;
         let origin = self.point()?;
         let bounds_width = self.reader.read_usize(self.x_bits)? + 1;
         let bounds_height = self.reader.read_usize(self.y_bits)? + 1;
@@ -1305,11 +1370,20 @@ impl Parser<'_> {
         Ok(())
     }
 
+    fn consume_path_points(&mut self, count: usize) -> Result<(), McoImageError> {
+        if count > self.remaining_path_points {
+            return Err(McoImageError::Unsupported);
+        }
+        self.remaining_path_points -= count;
+        Ok(())
+    }
+
     fn consume_figure(&mut self, figure: &V4Figure, copies: usize) -> Result<(), McoImageError> {
         let cost = figure.expanded_cost(
             self.remaining_figures,
             self.remaining_text_figures,
             self.remaining_text_utf16,
+            self.remaining_path_points,
         )?;
         if cost.figures > 0 && copies > self.remaining_figures / cost.figures {
             return Err(McoImageError::Unsupported);
@@ -1320,9 +1394,13 @@ impl Parser<'_> {
         if cost.text_utf16 > 0 && copies > self.remaining_text_utf16 / cost.text_utf16 {
             return Err(McoImageError::Unsupported);
         }
+        if cost.path_points > 0 && copies > self.remaining_path_points / cost.path_points {
+            return Err(McoImageError::Unsupported);
+        }
         self.remaining_figures -= copies * cost.figures;
         self.remaining_text_figures -= copies * cost.text_figures;
         self.remaining_text_utf16 -= copies * cost.text_utf16;
+        self.remaining_path_points -= copies * cost.path_points;
         Ok(())
     }
 

@@ -71,6 +71,25 @@ public enum CLICommandSupport {
     case getCustomVar(String)
     case setCustomVar(key: String, value: String)
 
+    public var requiresConfirmation: Bool {
+      switch self {
+      case .reboot, .powerOff, .setRadio, .setFrequency:
+        true
+      default:
+        false
+      }
+    }
+
+    public var displayName: String {
+      switch self {
+      case .reboot: "reboot"
+      case .powerOff: "poweroff"
+      case .setRadio: "set radio"
+      case .setFrequency: "set freq"
+      default: ""
+      }
+    }
+
     init(ffi: CliLocalCommand) {
       switch ffi {
       case .clock: self = .clock

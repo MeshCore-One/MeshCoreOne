@@ -75,8 +75,6 @@ private val BAR_WIDTH = 1.75.dp
 private val MIN_BAR_HEIGHT = 2.5.dp
 private val PLAYHEAD_WIDTH = 2.dp
 private val PLAYHEAD_VERTICAL_INSET = 2.dp
-private val DEGRADED_GAP = 6.dp
-private val DEGRADED_ICON_SIZE = 18.dp
 private val PLAY_ICON_SIZE = 20.dp
 private val LOOP_ICON_SIZE = 18.dp
 private const val DEACTIVATED_ALPHA = 0.45f
@@ -104,37 +102,6 @@ fun MeshSeqBubble(
             target = target,
             isFromSelf = isFromSelf,
             modifier = modifier,
-        )
-
-        MeshSeqContent.Unsupported -> MeshSeqDegradedRow(
-            label = stringResource(R.string.chats_meshseq_unsupported),
-            modifier = modifier,
-        )
-
-        MeshSeqContent.Damaged -> MeshSeqDegradedRow(
-            label = stringResource(R.string.chats_meshseq_damaged),
-            modifier = modifier,
-        )
-    }
-}
-
-@Composable
-private fun MeshSeqDegradedRow(label: String, modifier: Modifier = Modifier) {
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(DEGRADED_GAP),
-    ) {
-        Icon(
-            painter = painterResource(AppIcons.GraphicEq),
-            contentDescription = null,
-            modifier = Modifier.size(DEGRADED_ICON_SIZE),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -604,8 +571,6 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTimelinePlayhea
 
 fun MeshSeqContent.accessibilitySummary(resources: Resources): String = when (this) {
     is MeshSeqContent.Sequence -> summary.accessibilitySummary(resources)
-    MeshSeqContent.Unsupported -> resources.getString(R.string.chats_meshseq_unsupported)
-    MeshSeqContent.Damaged -> resources.getString(R.string.chats_meshseq_damaged)
 }
 
 fun MeshSeqSummary.accessibilitySummary(resources: Resources): String {

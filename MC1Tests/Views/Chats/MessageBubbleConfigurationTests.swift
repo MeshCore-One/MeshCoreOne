@@ -213,7 +213,7 @@ struct MessageBubbleConfigurationTests {
     let lookup = MessageBubbleConfiguration.buildNicknameLookup(from: [contact])
     let channelIndex: UInt8 = 0
     let seqText = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
-    let seqKey = "\(DeduplicationKey.channelPrefix)\(channelIndex)-\(DeduplicationKey.channelMeshSeqMarker)-deadbeef"
+    let seqKey = "ch-\(channelIndex)-sq1-deadbeef"
 
     let dirtyIncoming = MessageDTO(
       id: UUID(),

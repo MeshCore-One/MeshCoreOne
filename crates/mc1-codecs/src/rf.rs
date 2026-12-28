@@ -19,16 +19,45 @@ const PERCENT_SCALE: f64 = 100.0;
 const KNIFE_EDGE_LOSS_OFFSET: f64 = 6.9;
 const KNIFE_EDGE_V_SHIFT: f64 = 0.1;
 const ANGULAR_DEGENERACY_TOLERANCE: f64 = 64.0 * f64::EPSILON;
-
-const INPUT_SAMPLE_BYTES: usize = 16;
-const OBSTRUCTION_BYTES: usize = 24;
-const PROFILE_SAMPLE_BYTES: usize = 32;
+const REGION_GAP_MULTIPLIER: f64 = 2.5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RfGeoCoordinate {
     pub latitude: f64,
     pub longitude: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct RfGreatCircleSample {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub distance_meters: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct RfElevationPoint {
+    pub distance_from_a_meters: f64,
+    pub elevation_meters: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct RfObstructionPoint {
+    pub distance_from_a_meters: f64,
+    pub obstruction_height_meters: f64,
+    pub fresnel_clearance_percent: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct RfProfileSample {
+    pub x: f64,
+    pub y_terrain: f64,
+    pub y_los: f64,
+    pub fresnel_radius: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -42,14 +71,15 @@ pub enum RfClearanceStatus {
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct RfPathAnalysisResult {
+pub struct RfPathAnalysis {
     pub distance_meters: f64,
     pub free_space_path_loss: f64,
     pub peak_diffraction_loss: f64,
     pub total_path_loss: f64,
     pub clearance_status: RfClearanceStatus,
     pub worst_clearance_percent: f64,
-    pub obstructions_f64_le: Vec<u8>,
+    pub obstruction_points: Vec<RfObstructionPoint>,
+    pub peak_obstruction_per_region: Vec<RfObstructionPoint>,
     pub frequency_mhz: f64,
     pub refraction_k: f64,
 }
@@ -227,25 +257,126 @@ pub fn interpolate_coordinate(
     })
 }
 
-fn read_sample_pair(chunk: &[u8]) -> Option<(f64, f64)> {
-    let (dist_bytes, elev_bytes) = chunk.split_at_checked(8)?;
-    let dist_arr: [u8; 8] = dist_bytes.try_into().ok()?;
-    let elev_arr: [u8; 8] = elev_bytes.try_into().ok()?;
-    Some((f64::from_le_bytes(dist_arr), f64::from_le_bytes(elev_arr)))
+pub fn sample_great_circle(
+    lat1: f64,
+    lon1: f64,
+    lat2: f64,
+    lon2: f64,
+    count: u32,
+) -> Vec<RfGreatCircleSample> {
+    if count == 0 || !is_usable_coordinate(lat1, lon1) || !is_usable_coordinate(lat2, lon2) {
+        return Vec::new();
+    }
+
+    let start = UnitVector::from_degrees(lat1, lon1);
+    let end = UnitVector::from_degrees(lat2, lon2);
+    let dot = (start.x * end.x + start.y * end.y + start.z * end.z).clamp(-1.0, 1.0);
+    let cross_x = start.y * end.z - start.z * end.y;
+    let cross_y = start.z * end.x - start.x * end.z;
+    let cross_z = start.x * end.y - start.y * end.x;
+    let cross_length = cross_x.hypot(cross_y).hypot(cross_z);
+
+    if cross_length <= ANGULAR_DEGENERACY_TOLERANCE && dot < 0.0 {
+        return Vec::new();
+    }
+
+    if count == 1 {
+        return vec![RfGreatCircleSample {
+            latitude: lat1,
+            longitude: lon1,
+            distance_meters: 0.0,
+        }];
+    }
+
+    let total_distance = distance_meters(lat1, lon1, lat2, lon2);
+    let angle = cross_length.atan2(dot);
+    let degenerate = cross_length <= ANGULAR_DEGENERACY_TOLERANCE;
+    let count_usize = count as usize;
+    let last_index = count_usize - 1;
+    let denom = last_index as f64;
+
+    let mut samples = Vec::with_capacity(count_usize);
+    for i in 0..count_usize {
+        if i == 0 {
+            samples.push(RfGreatCircleSample {
+                latitude: lat1,
+                longitude: lon1,
+                distance_meters: 0.0,
+            });
+        } else if i == last_index {
+            samples.push(RfGreatCircleSample {
+                latitude: lat2,
+                longitude: lon2,
+                distance_meters: total_distance,
+            });
+        } else if degenerate {
+            let fraction = (i as f64) / denom;
+            samples.push(RfGreatCircleSample {
+                latitude: lat1,
+                longitude: lon1,
+                distance_meters: fraction * total_distance,
+            });
+        } else {
+            let fraction = (i as f64) / denom;
+            let start_weight = ((1.0 - fraction) * angle).sin() / cross_length;
+            let end_weight = (fraction * angle).sin() / cross_length;
+            let x = start_weight * start.x + end_weight * end.x;
+            let y = start_weight * start.y + end_weight * end.y;
+            let z = start_weight * start.z + end_weight * end.z;
+            samples.push(RfGreatCircleSample {
+                latitude: z.atan2(x.hypot(y)) * DEGREES_PER_HALF_TURN / PI,
+                longitude: y.atan2(x) * DEGREES_PER_HALF_TURN / PI,
+                distance_meters: fraction * total_distance,
+            });
+        }
+    }
+    samples
 }
 
-fn empty_result(frequency_mhz: f64, refraction_k: f64) -> RfPathAnalysisResult {
-    RfPathAnalysisResult {
+fn empty_result(frequency_mhz: f64, refraction_k: f64) -> RfPathAnalysis {
+    RfPathAnalysis {
         distance_meters: 0.0,
         free_space_path_loss: 0.0,
         peak_diffraction_loss: 0.0,
         total_path_loss: 0.0,
         clearance_status: RfClearanceStatus::Blocked,
         worst_clearance_percent: 0.0,
-        obstructions_f64_le: Vec::new(),
+        obstruction_points: Vec::new(),
+        peak_obstruction_per_region: Vec::new(),
         frequency_mhz,
         refraction_k,
     }
+}
+
+pub fn peak_obstruction_per_region(points: &[RfObstructionPoint]) -> Vec<RfObstructionPoint> {
+    if points.len() < 2 {
+        return points.to_vec();
+    }
+    let mut min_gap = f64::INFINITY;
+    for pair in points.windows(2) {
+        let gap = pair[1].distance_from_a_meters - pair[0].distance_from_a_meters;
+        if gap > 0.0 && gap < min_gap {
+            min_gap = gap;
+        }
+    }
+    if !min_gap.is_finite() {
+        return vec![points[0]];
+    }
+    let gap_threshold = min_gap * REGION_GAP_MULTIPLIER;
+    let mut regions = Vec::new();
+    let mut region_worst = points[0];
+    for pair in points.windows(2) {
+        let point = pair[1];
+        let gap = point.distance_from_a_meters - pair[0].distance_from_a_meters;
+        if gap > gap_threshold {
+            regions.push(region_worst);
+            region_worst = point;
+        } else if point.fresnel_clearance_percent < region_worst.fresnel_clearance_percent {
+            region_worst = point;
+        }
+    }
+    regions.push(region_worst);
+    regions
 }
 
 fn clearance_status(worst_clearance_percent: f64) -> RfClearanceStatus {
@@ -269,70 +400,59 @@ fn los_height(at_distance: f64, total_distance: f64, height_a: f64, height_b: f6
     }
 }
 
-// Input buffer packs little-endian f64 pairs (distance_from_a_m, elevation_m).
-// Output obstructions_f64_le packs triples (distance_from_a_m, obstruction_height_m, fresnel_clearance_percent).
-pub fn analyze_profile_le(
-    samples_f64_le: &[u8],
+pub fn analyze_profile(
+    samples: &[RfElevationPoint],
     start_height_m: f64,
     end_height_m: f64,
     frequency_mhz: f64,
     refraction_k: f64,
     use_first_sample_as_origin: bool,
-) -> Option<RfPathAnalysisResult> {
-    if !samples_f64_le.len().is_multiple_of(INPUT_SAMPLE_BYTES) {
-        return None;
-    }
-    let sample_count = samples_f64_le.len() / INPUT_SAMPLE_BYTES;
-    if sample_count < MINIMUM_PROFILE_SAMPLE_COUNT || wavelength(frequency_mhz) <= 0.0 {
-        return Some(empty_result(frequency_mhz, refraction_k));
+) -> RfPathAnalysis {
+    if samples.len() < MINIMUM_PROFILE_SAMPLE_COUNT || wavelength(frequency_mhz) <= 0.0 {
+        return empty_result(frequency_mhz, refraction_k);
     }
 
-    let first_bytes = samples_f64_le.get(..INPUT_SAMPLE_BYTES)?;
-    let last_offset = samples_f64_le.len() - INPUT_SAMPLE_BYTES;
-    let last_bytes = samples_f64_le.get(last_offset..)?;
-    let (first_distance, first_elevation) = read_sample_pair(first_bytes)?;
-    let (last_distance, last_elevation) = read_sample_pair(last_bytes)?;
+    let first = samples[0];
+    let last = samples[samples.len() - 1];
 
     let distance_origin_m = if use_first_sample_as_origin {
-        first_distance
+        first.distance_from_a_meters
     } else {
         0.0
     };
-    let length_meters = last_distance - distance_origin_m;
+    let length_meters = last.distance_from_a_meters - distance_origin_m;
     if length_meters <= 0.0 || length_meters.is_nan() {
-        return Some(empty_result(frequency_mhz, refraction_k));
+        return empty_result(frequency_mhz, refraction_k);
     }
 
-    let antenna_start_height = first_elevation + start_height_m;
-    let antenna_end_height = last_elevation + end_height_m;
+    let antenna_start_height = first.elevation_meters + start_height_m;
+    let antenna_end_height = last.elevation_meters + end_height_m;
     let fspl = path_loss(length_meters, frequency_mhz);
 
     let mut worst_clearance_percent = f64::INFINITY;
     let mut peak_diffraction_loss = 0.0;
-    let mut obstructions_f64_le = Vec::new();
+    let mut obstruction_points = Vec::new();
 
-    let interior = samples_f64_le.get(INPUT_SAMPLE_BYTES..last_offset)?;
-    for chunk in interior.as_chunks::<INPUT_SAMPLE_BYTES>().0 {
-        let (sample_distance, sample_elevation) = read_sample_pair(chunk)?;
-        let distance_from_start = sample_distance - distance_origin_m;
+    for &sample in &samples[1..samples.len() - 1] {
+        let distance_from_start = sample.distance_from_a_meters - distance_origin_m;
         let distance_to_end = length_meters - distance_from_start;
 
         let fraction = distance_from_start / length_meters;
         let los = antenna_start_height + fraction * (antenna_end_height - antenna_start_height);
 
         let bulge = earth_bulge(distance_from_start, distance_to_end, refraction_k);
-        let effective_terrain_height = sample_elevation + bulge;
+        let effective_terrain_height = sample.elevation_meters + bulge;
 
         let fresnel_zone_radius =
             fresnel_radius(frequency_mhz, distance_from_start, distance_to_end);
         if !(fresnel_zone_radius.is_finite() && fresnel_zone_radius > 0.0) {
-            return Some(empty_result(frequency_mhz, refraction_k));
+            return empty_result(frequency_mhz, refraction_k);
         }
 
         let clearance = los - effective_terrain_height;
         let clearance_percent = (clearance / fresnel_zone_radius) * PERCENT_SCALE;
         if !clearance_percent.is_finite() {
-            return Some(empty_result(frequency_mhz, refraction_k));
+            return empty_result(frequency_mhz, refraction_k);
         }
 
         if clearance_percent < worst_clearance_percent {
@@ -353,61 +473,52 @@ pub fn analyze_profile_le(
         }
 
         if clearance_percent < MARGINAL_CLEARANCE_THRESHOLD {
-            obstructions_f64_le.reserve(OBSTRUCTION_BYTES);
-            obstructions_f64_le.extend_from_slice(&sample_distance.to_le_bytes());
-            obstructions_f64_le.extend_from_slice(&obstruction_height.to_le_bytes());
-            obstructions_f64_le.extend_from_slice(&clearance_percent.to_le_bytes());
+            obstruction_points.push(RfObstructionPoint {
+                distance_from_a_meters: sample.distance_from_a_meters,
+                obstruction_height_meters: obstruction_height,
+                fresnel_clearance_percent: clearance_percent,
+            });
         }
     }
 
     if !worst_clearance_percent.is_finite() {
-        return Some(empty_result(frequency_mhz, refraction_k));
+        return empty_result(frequency_mhz, refraction_k);
     }
 
-    Some(RfPathAnalysisResult {
+    let peak_obstructions = peak_obstruction_per_region(&obstruction_points);
+    RfPathAnalysis {
         distance_meters: length_meters,
         free_space_path_loss: fspl,
         peak_diffraction_loss,
         total_path_loss: fspl + peak_diffraction_loss,
         clearance_status: clearance_status(worst_clearance_percent),
         worst_clearance_percent,
-        obstructions_f64_le,
+        obstruction_points,
+        peak_obstruction_per_region: peak_obstructions,
         frequency_mhz,
         refraction_k,
-    })
+    }
 }
 
-// Input buffer packs little-endian f64 pairs (distance_from_a_m, elevation_m).
-// Output buffer packs little-endian f64 quads (x, y_terrain, y_los, fresnel_radius).
-pub fn build_profile_samples_le(
-    samples_f64_le: &[u8],
+pub fn build_profile_samples(
+    samples: &[RfElevationPoint],
     start_height_m: f64,
     end_height_m: f64,
     frequency_mhz: f64,
     refraction_k: f64,
-) -> Option<Vec<u8>> {
-    if !samples_f64_le.len().is_multiple_of(INPUT_SAMPLE_BYTES) {
-        return None;
-    }
-    let sample_count = samples_f64_le.len() / INPUT_SAMPLE_BYTES;
-    if sample_count == 0 {
-        return Some(Vec::new());
-    }
+) -> Vec<RfProfileSample> {
+    let (Some(first), Some(last)) = (samples.first(), samples.last()) else {
+        return Vec::new();
+    };
 
-    let first_bytes = samples_f64_le.get(..INPUT_SAMPLE_BYTES)?;
-    let last_bytes = samples_f64_le.get(samples_f64_le.len() - INPUT_SAMPLE_BYTES..)?;
-    let (first_distance, first_elevation) = read_sample_pair(first_bytes)?;
-    let (last_distance, last_elevation) = read_sample_pair(last_bytes)?;
+    let segment_offset = first.distance_from_a_meters;
+    let segment_length = last.distance_from_a_meters - segment_offset;
+    let height_a = first.elevation_meters + start_height_m;
+    let height_b = last.elevation_meters + end_height_m;
 
-    let segment_offset = first_distance;
-    let segment_length = last_distance - segment_offset;
-    let height_a = first_elevation + start_height_m;
-    let height_b = last_elevation + end_height_m;
-
-    let mut out = Vec::with_capacity(sample_count * PROFILE_SAMPLE_BYTES);
-    for chunk in samples_f64_le.as_chunks::<INPUT_SAMPLE_BYTES>().0 {
-        let (sample_distance, sample_elevation) = read_sample_pair(chunk)?;
-        let distance_from_segment_start = sample_distance - segment_offset;
+    let mut out = Vec::with_capacity(samples.len());
+    for &sample in samples {
+        let distance_from_segment_start = sample.distance_from_a_meters - segment_offset;
         let distance_to_segment_end = segment_length - distance_from_segment_start;
 
         let y_los = los_height(
@@ -427,112 +538,37 @@ pub fn build_profile_samples_le(
             refraction_k,
         );
 
-        out.extend_from_slice(&sample_distance.to_le_bytes());
-        out.extend_from_slice(&(sample_elevation + bulge).to_le_bytes());
-        out.extend_from_slice(&y_los.to_le_bytes());
-        out.extend_from_slice(&radius.to_le_bytes());
+        out.push(RfProfileSample {
+            x: sample.distance_from_a_meters,
+            y_terrain: sample.elevation_meters + bulge,
+            y_los,
+            fresnel_radius: radius,
+        });
     }
-    Some(out)
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const REGION_GAP_MULTIPLIER: f64 = 2.5;
-
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    struct ObstructionPoint {
-        distance_from_a_m: f64,
-        obstruction_height_m: f64,
-        fresnel_clearance_percent: f64,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    struct ProfileSample {
-        x: f64,
-        y_terrain: f64,
-        y_los: f64,
-        fresnel_radius: f64,
-    }
-
-    fn pack_samples(samples: &[(f64, f64)]) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(samples.len() * INPUT_SAMPLE_BYTES);
-        for &(distance, elevation) in samples {
-            bytes.extend_from_slice(&distance.to_le_bytes());
-            bytes.extend_from_slice(&elevation.to_le_bytes());
-        }
-        bytes
-    }
-
-    fn unpack_obstructions(bytes: &[u8]) -> Vec<ObstructionPoint> {
-        let (chunks, remainder) = bytes.as_chunks::<OBSTRUCTION_BYTES>();
-        assert!(remainder.is_empty());
-        chunks
+    fn to_elevation_points(samples: &[(f64, f64)]) -> Vec<RfElevationPoint> {
+        samples
             .iter()
-            .map(|c| {
-                let d = f64::from_le_bytes(c[0..8].try_into().expect("8 bytes"));
-                let h = f64::from_le_bytes(c[8..16].try_into().expect("8 bytes"));
-                let p = f64::from_le_bytes(c[16..24].try_into().expect("8 bytes"));
-                ObstructionPoint {
-                    distance_from_a_m: d,
-                    obstruction_height_m: h,
-                    fresnel_clearance_percent: p,
-                }
-            })
+            .map(
+                |&(distance_from_a_meters, elevation_meters)| RfElevationPoint {
+                    distance_from_a_meters,
+                    elevation_meters,
+                },
+            )
             .collect()
     }
 
-    fn unpack_profile_samples(bytes: &[u8]) -> Vec<ProfileSample> {
-        let (chunks, remainder) = bytes.as_chunks::<PROFILE_SAMPLE_BYTES>();
-        assert!(remainder.is_empty());
-        chunks
-            .iter()
-            .map(|c| ProfileSample {
-                x: f64::from_le_bytes(c[0..8].try_into().expect("8 bytes")),
-                y_terrain: f64::from_le_bytes(c[8..16].try_into().expect("8 bytes")),
-                y_los: f64::from_le_bytes(c[16..24].try_into().expect("8 bytes")),
-                fresnel_radius: f64::from_le_bytes(c[24..32].try_into().expect("8 bytes")),
-            })
-            .collect()
-    }
-
-    fn worst_obstruction_point(points: &[ObstructionPoint]) -> Option<ObstructionPoint> {
+    fn worst_obstruction_point(points: &[RfObstructionPoint]) -> Option<RfObstructionPoint> {
         points.iter().copied().min_by(|a, b| {
             a.fresnel_clearance_percent
                 .total_cmp(&b.fresnel_clearance_percent)
         })
-    }
-
-    fn peak_obstruction_per_region(points: &[ObstructionPoint]) -> Vec<ObstructionPoint> {
-        if points.len() < 2 {
-            return points.to_vec();
-        }
-        let mut min_gap = f64::INFINITY;
-        for pair in points.windows(2) {
-            let gap = pair[1].distance_from_a_m - pair[0].distance_from_a_m;
-            if gap > 0.0 && gap < min_gap {
-                min_gap = gap;
-            }
-        }
-        if !min_gap.is_finite() {
-            return vec![points[0]];
-        }
-        let gap_threshold = min_gap * REGION_GAP_MULTIPLIER;
-        let mut regions = Vec::new();
-        let mut region_worst = points[0];
-        for pair in points.windows(2) {
-            let point = pair[1];
-            let gap = point.distance_from_a_m - pair[0].distance_from_a_m;
-            if gap > gap_threshold {
-                regions.push(region_worst);
-                region_worst = point;
-            } else if point.fresnel_clearance_percent < region_worst.fresnel_clearance_percent {
-                region_worst = point;
-            }
-        }
-        regions.push(region_worst);
-        regions
     }
 
     fn flat_profile(elevation: f64, total_distance: f64, count: usize) -> Vec<(f64, f64)> {
@@ -596,16 +632,15 @@ mod tests {
         end_height: f64,
         frequency_mhz: f64,
         refraction_k: f64,
-    ) -> RfPathAnalysisResult {
-        analyze_profile_le(
-            &pack_samples(samples),
+    ) -> RfPathAnalysis {
+        analyze_profile(
+            &to_elevation_points(samples),
             start_height,
             end_height,
             frequency_mhz,
             refraction_k,
             false,
         )
-        .expect("packed samples aligned")
     }
 
     fn analyze_segment(
@@ -614,16 +649,15 @@ mod tests {
         end_height: f64,
         frequency_mhz: f64,
         refraction_k: f64,
-    ) -> RfPathAnalysisResult {
-        analyze_profile_le(
-            &pack_samples(samples),
+    ) -> RfPathAnalysis {
+        analyze_profile(
+            &to_elevation_points(samples),
             start_height,
             end_height,
             frequency_mhz,
             refraction_k,
             true,
         )
-        .expect("packed samples aligned")
     }
 
     #[test]
@@ -783,7 +817,8 @@ mod tests {
         let clear = analyze_path(&flat, 50.0, 50.0, 910.0, 1.0);
         assert_eq!(clear.clearance_status, RfClearanceStatus::Clear);
         assert!(clear.worst_clearance_percent >= 80.0);
-        assert!(clear.obstructions_f64_le.is_empty());
+        assert!(clear.obstruction_points.is_empty());
+        assert!(clear.peak_obstruction_per_region.is_empty());
         assert_eq!(clear.distance_meters, 6000.0);
         assert!((clear.free_space_path_loss - 107.2).abs() < 1.0);
         assert_eq!(clear.peak_diffraction_loss, 0.0);
@@ -793,7 +828,8 @@ mod tests {
         let blocked = analyze_path(&mountain, 50.0, 50.0, 910.0, 1.0);
         assert_eq!(blocked.clearance_status, RfClearanceStatus::Blocked);
         assert!(blocked.worst_clearance_percent < 0.0);
-        assert!(!blocked.obstructions_f64_le.is_empty());
+        assert!(!blocked.obstruction_points.is_empty());
+        assert_eq!(blocked.peak_obstruction_per_region.len(), 1);
         assert!(blocked.peak_diffraction_loss > 10.0);
         assert!(blocked.total_path_loss > blocked.free_space_path_loss);
 
@@ -813,7 +849,7 @@ mod tests {
         );
         assert!(partial.worst_clearance_percent >= 0.0);
         assert!(partial.worst_clearance_percent < 60.0);
-        assert!(!partial.obstructions_f64_le.is_empty());
+        assert!(!partial.obstruction_points.is_empty());
 
         let asym = analyze_path(&flat, 100.0, 20.0, 910.0, 1.0);
         assert_eq!(asym.clearance_status, RfClearanceStatus::Clear);
@@ -823,15 +859,6 @@ mod tests {
         let k_low = analyze_path(&hill40, 50.0, 50.0, 910.0, 0.25);
         let k_std = analyze_path(&hill40, 50.0, 50.0, 910.0, 1.33);
         assert!(k_std.worst_clearance_percent > k_low.worst_clearance_percent);
-
-        assert_eq!(
-            analyze_profile_le(&[0u8; 15], 50.0, 50.0, 910.0, 1.0, false),
-            None
-        );
-        assert_eq!(
-            analyze_profile_le(&[0u8; 17], 50.0, 50.0, 910.0, 1.0, true),
-            None
-        );
 
         let single = analyze_path(&[(0.0, 0.0)], 50.0, 50.0, 915.0, 1.33);
         assert_eq!(single.clearance_status, RfClearanceStatus::Blocked);
@@ -875,7 +902,8 @@ mod tests {
         assert_eq!(result.total_path_loss, 107.19385285409474);
         assert_eq!(result.clearance_status, RfClearanceStatus::Clear);
         assert_eq!(result.worst_clearance_percent, 221.7460578709339);
-        assert!(result.obstructions_f64_le.is_empty());
+        assert!(result.obstruction_points.is_empty());
+        assert!(result.peak_obstruction_per_region.is_empty());
     }
 
     #[test]
@@ -887,7 +915,7 @@ mod tests {
             910.0,
             1.0,
         );
-        let obstructions = unpack_obstructions(&result.obstructions_f64_le);
+        let obstructions = &result.obstruction_points;
 
         assert_eq!(result.distance_meters, 6000.0);
         assert_eq!(result.free_space_path_loss, 107.19385285409474);
@@ -896,16 +924,17 @@ mod tests {
         assert_eq!(result.clearance_status, RfClearanceStatus::Blocked);
         assert_eq!(result.worst_clearance_percent, -228.10082469417358);
         assert_eq!(obstructions.len(), 13);
-        assert_eq!(peak_obstruction_per_region(&obstructions).len(), 1);
+        assert_eq!(result.peak_obstruction_per_region.len(), 1);
 
-        let worst = worst_obstruction_point(&obstructions).expect("worst obstruction");
-        assert_eq!(worst.distance_from_a_m, 3000.0);
-        assert_eq!(worst.obstruction_height_m, 50.70632553759222);
+        let worst = worst_obstruction_point(obstructions).expect("worst obstruction");
+        assert_eq!(worst.distance_from_a_meters, 3000.0);
+        assert_eq!(worst.obstruction_height_meters, 50.70632553759222);
         assert_eq!(worst.fresnel_clearance_percent, -228.10082469417358);
+        assert_eq!(result.peak_obstruction_per_region[0], worst);
 
         let first = obstructions[0];
-        assert_eq!(first.distance_from_a_m, 1200.0);
-        assert_eq!(first.obstruction_height_m, -9.547951655940984);
+        assert_eq!(first.distance_from_a_meters, 1200.0);
+        assert_eq!(first.obstruction_height_meters, -9.547951655940984);
         assert_eq!(first.fresnel_clearance_percent, 53.68895359134259);
     }
 
@@ -918,7 +947,7 @@ mod tests {
             868.0,
             1.33,
         );
-        let obstructions = unpack_obstructions(&result.obstructions_f64_le);
+        let obstructions = &result.obstruction_points;
 
         assert_eq!(result.distance_meters, 6000.0);
         assert_eq!(result.free_space_path_loss, 106.7834195112027);
@@ -927,18 +956,18 @@ mod tests {
         assert_eq!(result.clearance_status, RfClearanceStatus::Blocked);
         assert_eq!(result.worst_clearance_percent, -112.16902092433065);
         assert_eq!(obstructions.len(), 15);
-        assert_eq!(peak_obstruction_per_region(&obstructions).len(), 1);
+        assert_eq!(result.peak_obstruction_per_region.len(), 1);
 
         let first = obstructions[0];
-        assert_eq!(first.distance_from_a_m, 1200.0);
-        assert_eq!(first.obstruction_height_m, -7.660114027023294);
+        assert_eq!(first.distance_from_a_meters, 1200.0);
+        assert_eq!(first.obstruction_height_meters, -7.660114027023294);
         assert_eq!(first.fresnel_clearance_percent, 42.067734964659884);
     }
 
     #[test]
     fn characterization_rolling_10km_terrain_multi_region() {
         let result = analyze_path(&rolling_profile(10000.0, 41), 12.0, 7.0, 906.0, 1.33);
-        let obstructions = unpack_obstructions(&result.obstructions_f64_le);
+        let obstructions = &result.obstruction_points;
 
         assert_eq!(result.distance_meters, 10000.0);
         assert_eq!(result.free_space_path_loss, 111.59256395353627);
@@ -947,19 +976,20 @@ mod tests {
         assert_eq!(result.clearance_status, RfClearanceStatus::Blocked);
         assert_eq!(result.worst_clearance_percent, -166.65278266083646);
         assert_eq!(obstructions.len(), 18);
-        assert_eq!(peak_obstruction_per_region(&obstructions).len(), 3);
+        assert_eq!(result.peak_obstruction_per_region.len(), 3);
 
-        let worst = worst_obstruction_point(&obstructions).expect("worst obstruction");
-        assert_eq!(worst.distance_from_a_m, 8500.0);
-        assert_eq!(worst.obstruction_height_m, 34.23055294849772);
+        let worst = worst_obstruction_point(obstructions).expect("worst obstruction");
+        assert_eq!(worst.distance_from_a_meters, 8500.0);
+        assert_eq!(worst.obstruction_height_meters, 34.23055294849772);
         assert_eq!(worst.fresnel_clearance_percent, -166.65278266083646);
+        assert_eq!(result.peak_obstruction_per_region.last(), Some(&worst));
     }
 
     #[test]
     fn characterization_a_to_r_segment_rolling_terrain() {
         let rolling = rolling_profile(10000.0, 41);
         let result = analyze_segment(&rolling[0..=20], 12.0, 25.0, 906.0, 1.33);
-        let obstructions = unpack_obstructions(&result.obstructions_f64_le);
+        let obstructions = &result.obstruction_points;
 
         assert_eq!(result.distance_meters, 5000.0);
         assert_eq!(result.free_space_path_loss, 105.57196404025665);
@@ -968,11 +998,11 @@ mod tests {
         assert_eq!(result.clearance_status, RfClearanceStatus::Blocked);
         assert_eq!(result.worst_clearance_percent, -139.44495806579053);
         assert_eq!(obstructions.len(), 12);
-        assert_eq!(peak_obstruction_per_region(&obstructions).len(), 1);
+        assert_eq!(result.peak_obstruction_per_region.len(), 1);
 
         let first = obstructions[0];
-        assert_eq!(first.distance_from_a_m, 500.0);
-        assert_eq!(first.obstruction_height_m, -4.239257565925641);
+        assert_eq!(first.distance_from_a_meters, 500.0);
+        assert_eq!(first.obstruction_height_meters, -4.239257565925641);
         assert_eq!(first.fresnel_clearance_percent, 34.7405983689846);
     }
 
@@ -980,7 +1010,7 @@ mod tests {
     fn characterization_r_to_b_segment_keeps_absolute_obstruction_distances() {
         let rolling = rolling_profile(10000.0, 41);
         let result = analyze_segment(&rolling[20..=40], 25.0, 7.0, 906.0, 1.33);
-        let obstructions = unpack_obstructions(&result.obstructions_f64_le);
+        let obstructions = &result.obstruction_points;
 
         assert_eq!(result.distance_meters, 5000.0);
         assert_eq!(result.free_space_path_loss, 105.57196404025665);
@@ -989,16 +1019,16 @@ mod tests {
         assert_eq!(result.clearance_status, RfClearanceStatus::Blocked);
         assert_eq!(result.worst_clearance_percent, -219.11961746223767);
         assert_eq!(obstructions.len(), 10);
-        assert_eq!(peak_obstruction_per_region(&obstructions).len(), 1);
+        assert_eq!(result.peak_obstruction_per_region.len(), 1);
 
-        let worst = worst_obstruction_point(&obstructions).expect("worst obstruction");
-        assert_eq!(worst.distance_from_a_m, 8250.0);
-        assert_eq!(worst.obstruction_height_m, 42.51118551351081);
+        let worst = worst_obstruction_point(obstructions).expect("worst obstruction");
+        assert_eq!(worst.distance_from_a_meters, 8250.0);
+        assert_eq!(worst.obstruction_height_meters, 42.51118551351081);
         assert_eq!(worst.fresnel_clearance_percent, -219.11961746223767);
 
         let first = obstructions[0];
-        assert_eq!(first.distance_from_a_m, 7250.0);
-        assert_eq!(first.obstruction_height_m, -6.515142400094021);
+        assert_eq!(first.distance_from_a_meters, 7250.0);
+        assert_eq!(first.obstruction_height_meters, -6.515142400094021);
         assert_eq!(first.fresnel_clearance_percent, 32.19623258059396);
     }
 
@@ -1132,11 +1162,10 @@ mod tests {
             906.0,
             1.0,
         );
-        let obstructions = unpack_obstructions(&result.obstructions_f64_le);
         assert!(result.distance_meters > 0.0);
         assert_eq!(result.clearance_status, RfClearanceStatus::Blocked);
         assert_eq!(
-            worst_obstruction_point(&obstructions).map(|p| p.distance_from_a_m),
+            worst_obstruction_point(&result.obstruction_points).map(|p| p.distance_from_a_meters),
             Some(0.5)
         );
     }
@@ -1216,20 +1245,11 @@ mod tests {
     }
 
     #[test]
-    fn build_profile_samples_le_handles_alignment_empty_and_segment_offset() {
-        assert_eq!(
-            build_profile_samples_le(&[0u8; 15], 10.0, 10.0, 906.0, 1.33),
-            None
-        );
-        assert_eq!(
-            build_profile_samples_le(&[], 10.0, 10.0, 906.0, 1.33),
-            Some(Vec::new())
-        );
+    fn build_profile_samples_handles_empty_and_segment_offset() {
+        assert_eq!(build_profile_samples(&[], 10.0, 10.0, 906.0, 1.33), vec![]);
 
-        let segment = [(5000.0, 100.0), (7500.0, 120.0), (10_000.0, 140.0)];
-        let raw = build_profile_samples_le(&pack_samples(&segment), 10.0, 20.0, 906.0, 1.33)
-            .expect("aligned");
-        let parsed = unpack_profile_samples(&raw);
+        let segment = to_elevation_points(&[(5000.0, 100.0), (7500.0, 120.0), (10_000.0, 140.0)]);
+        let parsed = build_profile_samples(&segment, 10.0, 20.0, 906.0, 1.33);
         assert_eq!(parsed.len(), 3);
 
         assert_eq!(parsed[0].x, 5000.0);
@@ -1252,5 +1272,169 @@ mod tests {
         assert_eq!(parsed[2].y_terrain, 140.0);
         assert_eq!(parsed[2].y_los, 160.0);
         assert_eq!(parsed[2].fresnel_radius, 0.0);
+    }
+
+    #[test]
+    fn sample_great_circle_edge_counts_endpoints_and_cumulative_distances() {
+        let (lat1, lon1) = (37.7749, -122.4194);
+        let (lat2, lon2) = (37.8049, -122.3894);
+        let total = distance_meters(lat1, lon1, lat2, lon2);
+
+        assert!(sample_great_circle(lat1, lon1, lat2, lon2, 0).is_empty());
+
+        let one = sample_great_circle(lat1, lon1, lat2, lon2, 1);
+        assert_eq!(
+            one,
+            vec![RfGreatCircleSample {
+                latitude: lat1,
+                longitude: lon1,
+                distance_meters: 0.0,
+            }]
+        );
+
+        let two = sample_great_circle(lat1, lon1, lat2, lon2, 2);
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[0].latitude, lat1);
+        assert_eq!(two[0].longitude, lon1);
+        assert_eq!(two[0].distance_meters, 0.0);
+        assert_eq!(two[1].latitude, lat2);
+        assert_eq!(two[1].longitude, lon2);
+        assert_eq!(two[1].distance_meters, total);
+
+        let hundred = sample_great_circle(lat1, lon1, lat2, lon2, 100);
+        assert_eq!(hundred.len(), 100);
+        assert_eq!(hundred[0], two[0]);
+        assert_eq!(hundred[99], two[1]);
+        let step = total / 99.0;
+        for (i, sample) in hundred.iter().enumerate() {
+            let fraction = (i as f64) / 99.0;
+            let expected =
+                interpolate_coordinate(lat1, lon1, lat2, lon2, fraction).expect("interpolated");
+            assert_eq!(sample.latitude, expected.latitude);
+            assert_eq!(sample.longitude, expected.longitude);
+            assert!((sample.distance_meters - (i as f64) * step).abs() < 1e-9);
+            let measured = distance_meters(lat1, lon1, sample.latitude, sample.longitude);
+            assert!((measured - sample.distance_meters).abs() < 1e-6);
+            if i > 0 {
+                assert!(sample.distance_meters > hundred[i - 1].distance_meters);
+            }
+        }
+
+        let dateline = sample_great_circle(0.0, 179.9, 0.0, -179.9, 100);
+        assert_eq!(dateline.len(), 100);
+        assert!((dateline[99].distance_meters - 22_238.985328912).abs() < 1e-6);
+        assert!(dateline[50].longitude.abs() > 179.9);
+
+        let polar = sample_great_circle(89.9, -90.0, 89.9, 90.0, 3);
+        assert_eq!(polar.len(), 3);
+        assert!((polar[1].latitude - 90.0).abs() < 1e-9);
+
+        let identical = sample_great_circle(lat1, lon1, lat1, lon1, 5);
+        assert_eq!(identical.len(), 5);
+        for sample in &identical {
+            assert_eq!(sample.latitude, lat1);
+            assert_eq!(sample.longitude, lon1);
+            assert_eq!(sample.distance_meters, 0.0);
+        }
+
+        for count in [1, 2, 100] {
+            assert!(sample_great_circle(0.0, 0.0, 0.0, 180.0, count).is_empty());
+        }
+        assert!(sample_great_circle(91.0, 0.0, 0.0, 0.0, 10).is_empty());
+        assert!(sample_great_circle(0.0, 181.0, 0.0, 0.0, 10).is_empty());
+        assert!(sample_great_circle(f64::NAN, 0.0, 0.0, 0.0, 10).is_empty());
+    }
+
+    #[test]
+    fn peak_obstruction_per_region_multi_obstruction_profiles() {
+        assert!(peak_obstruction_per_region(&[]).is_empty());
+
+        let single = RfObstructionPoint {
+            distance_from_a_meters: 500.0,
+            obstruction_height_meters: 10.0,
+            fresnel_clearance_percent: -50.0,
+        };
+        assert_eq!(peak_obstruction_per_region(&[single]), vec![single]);
+
+        let duplicate_distance = [
+            single,
+            RfObstructionPoint {
+                distance_from_a_meters: 500.0,
+                obstruction_height_meters: 20.0,
+                fresnel_clearance_percent: -100.0,
+            },
+        ];
+        assert_eq!(
+            peak_obstruction_per_region(&duplicate_distance),
+            vec![single]
+        );
+
+        let synthetic = [
+            RfObstructionPoint {
+                distance_from_a_meters: 1000.0,
+                obstruction_height_meters: 2.0,
+                fresnel_clearance_percent: 20.0,
+            },
+            RfObstructionPoint {
+                distance_from_a_meters: 1100.0,
+                obstruction_height_meters: 12.0,
+                fresnel_clearance_percent: -60.0,
+            },
+            RfObstructionPoint {
+                distance_from_a_meters: 1200.0,
+                obstruction_height_meters: 4.0,
+                fresnel_clearance_percent: 10.0,
+            },
+            RfObstructionPoint {
+                distance_from_a_meters: 3000.0,
+                obstruction_height_meters: 18.0,
+                fresnel_clearance_percent: -90.0,
+            },
+            RfObstructionPoint {
+                distance_from_a_meters: 3100.0,
+                obstruction_height_meters: 8.0,
+                fresnel_clearance_percent: -30.0,
+            },
+            RfObstructionPoint {
+                distance_from_a_meters: 5000.0,
+                obstruction_height_meters: 5.0,
+                fresnel_clearance_percent: 5.0,
+            },
+            RfObstructionPoint {
+                distance_from_a_meters: 5100.0,
+                obstruction_height_meters: 15.0,
+                fresnel_clearance_percent: -75.0,
+            },
+        ];
+        let peaks = peak_obstruction_per_region(&synthetic);
+        assert_eq!(peaks, vec![synthetic[1], synthetic[3], synthetic[6]]);
+
+        let multi_ridge: Vec<(f64, f64)> = (0..=40)
+            .map(|i| {
+                let d = (i as f64) * 250.0;
+                let elev = match i {
+                    7 => 60.0,
+                    8 => 95.0,
+                    9 => 65.0,
+                    20 => 70.0,
+                    21 => 120.0,
+                    22 => 65.0,
+                    32 => 60.0,
+                    33 => 85.0,
+                    _ => 0.0,
+                };
+                (d, elev)
+            })
+            .collect();
+        let analysis = analyze_path(&multi_ridge, 40.0, 40.0, 906.0, 1.33);
+        let peak_distances: Vec<f64> = analysis
+            .peak_obstruction_per_region
+            .iter()
+            .map(|p| p.distance_from_a_meters)
+            .collect();
+        assert_eq!(peak_distances, vec![2000.0, 5250.0, 8250.0]);
+        for peak in &analysis.peak_obstruction_per_region {
+            assert!(peak.fresnel_clearance_percent < 0.0);
+        }
     }
 }

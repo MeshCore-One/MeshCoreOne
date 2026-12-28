@@ -304,7 +304,7 @@ struct MessageMetadataItem: Identifiable, Equatable, Sendable {
     let includeIndexSuffix = matches.count > 1
     var rows: [MessageMetadataItem] = []
     for (index, match) in matches.enumerated() {
-      let summary = match.makeSummary()
+      let summary = match.summary
       let suffix = includeIndexSuffix ? "-\(index)" : ""
       if let title = summary.message, !title.isEmpty {
         rows.append(MessageMetadataItem(

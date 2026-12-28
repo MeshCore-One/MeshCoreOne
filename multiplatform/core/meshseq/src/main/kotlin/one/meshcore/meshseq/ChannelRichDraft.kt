@@ -1,10 +1,9 @@
 package one.meshcore.meshseq
 
 import androidx.compose.runtime.Immutable
-import one.meshcore.chat.ChatConstants
 import one.meshcore.mcoimg.MCOImageChannelDraft
-import uniffi.mc1_ffi.channelAppDataEnvelopeFramedLen
-import uniffi.mc1_ffi.cleanMeshSeqName
+import uniffi.mc1_ffi.meshSeqEvaluateChannelDraft
+import uniffi.mc1_codecs.MeshSeqChannelDraft as FfiMeshSeqChannelDraft
 
 @Immutable
 sealed interface MeshSeqChannelDraft {
@@ -44,83 +43,41 @@ sealed interface MeshSeqChannelDraft {
         }
 
     companion object {
-        private const val BASE91_PAIR_CHARS = 2
-        private const val BASE91_MINIMUM_PAIR_BITS = 13
-        private const val BITS_PER_BYTE = 8
-        private const val FORMAT_HEADER_BYTES = 1 + MeshSeqTransport.SEND_TIME_BYTE_COUNT
-
         fun evaluate(
             text: String,
             senderNameByteCount: Int,
             supportsChannelData: Boolean?,
             senderName: String? = null,
         ): MeshSeqChannelDraft? {
-            val parsed = MeshSeqCodec.parsePasted(text) ?: return null
-            val safeNameBytes = maxOf(0, senderNameByteCount)
-            val datagramNameBytes = if (senderName != null) {
-                cleanMeshSeqName(senderName).encodeToByteArray().size
-            } else {
-                safeNameBytes
-            }
+            if (!text.contains(MeshSeqCodec.TEXT_PREFIX)) return null
+            val evaluated = meshSeqEvaluateChannelDraft(
+                text = text,
+                senderNameByteCount = maxOf(0, senderNameByteCount).toUInt(),
+                supportsChannelData = supportsChannelData,
+                senderName = senderName,
+            ) ?: return null
+            return when (evaluated) {
+                is FfiMeshSeqChannelDraft.Datagram -> Datagram(
+                    content = MeshSeqContent.Sequence(MeshSeqCodec.makeSummary(evaluated.summary)),
+                    byteCount = evaluated.byteCount.toInt(),
+                    maxBytes = evaluated.maxBytes.toInt(),
+                )
 
-            if (parsed is MeshSeqCodec.PastedParse.Oversized) {
-                return evaluateOversized(
-                    bodyCharCount = parsed.cleanedBodyCount,
-                    senderNameByteCount = datagramNameBytes,
-                    supportsChannelData = supportsChannelData,
+                is FfiMeshSeqChannelDraft.GroupText -> GroupText(
+                    content = MeshSeqContent.Sequence(MeshSeqCodec.makeSummary(evaluated.summary)),
+                    byteCount = evaluated.byteCount.toInt(),
+                    maxBytes = evaluated.maxBytes.toInt(),
+                )
+
+                is FfiMeshSeqChannelDraft.Oversized -> Oversized(
+                    byteCount = evaluated.byteCount.toInt(),
+                    maxBytes = evaluated.maxBytes.toInt(),
+                )
+
+                is FfiMeshSeqChannelDraft.RequiresChannelDataFirmware -> RequiresChannelDataFirmware(
+                    content = evaluated.summary?.let { MeshSeqContent.Sequence(MeshSeqCodec.makeSummary(it)) },
                 )
             }
-            val decoded = parsed as MeshSeqCodec.PastedParse.Decoded
-            val content = MeshSeqContent.Sequence(decoded.summary)
-            if (supportsChannelData == false) {
-                val maxTextBytes = ChatConstants.maxChannelMessageLength(safeNameBytes)
-                val canonicalBytes = decoded.canonicalText.encodeToByteArray().size
-                return if (canonicalBytes <= maxTextBytes) {
-                    GroupText(content = content, byteCount = canonicalBytes, maxBytes = maxTextBytes)
-                } else {
-                    RequiresChannelDataFirmware(content = content)
-                }
-            }
-
-            val wireBytes = channelAppDataEnvelopeFramedLen(
-                appPayloadLen = (FORMAT_HEADER_BYTES + decoded.rawPayload.size).toUInt(),
-                senderNameLen = datagramNameBytes.toUInt(),
-            ).toInt()
-            return Datagram(
-                content = content,
-                byteCount = wireBytes,
-                maxBytes = ChatConstants.MAXIMUM_CHANNEL_DATA_BYTES,
-            )
-        }
-
-        private fun evaluateOversized(
-            bodyCharCount: Int,
-            senderNameByteCount: Int,
-            supportsChannelData: Boolean?,
-        ): MeshSeqChannelDraft {
-            val pairs = bodyCharCount / BASE91_PAIR_CHARS
-            val bitsLong = pairs.toLong() * BASE91_MINIMUM_PAIR_BITS.toLong()
-            val lowerBoundBytes = if (bitsLong > Int.MAX_VALUE.toLong()) {
-                Int.MAX_VALUE
-            } else {
-                (bitsLong / BITS_PER_BYTE.toLong()).toInt()
-            }
-            val payloadLowerBound = if (lowerBoundBytes == Int.MAX_VALUE) {
-                Int.MAX_VALUE
-            } else {
-                lowerBoundBytes + FORMAT_HEADER_BYTES
-            }
-            val wireLowerBound = channelAppDataEnvelopeFramedLen(
-                appPayloadLen = payloadLowerBound.toUInt(),
-                senderNameLen = senderNameByteCount.toUInt(),
-            ).toInt()
-            if (supportsChannelData == false && wireLowerBound <= ChatConstants.MAXIMUM_CHANNEL_DATA_BYTES) {
-                return RequiresChannelDataFirmware(content = null)
-            }
-            return Oversized(
-                byteCount = wireLowerBound,
-                maxBytes = ChatConstants.MAXIMUM_CHANNEL_DATA_BYTES,
-            )
         }
     }
 }

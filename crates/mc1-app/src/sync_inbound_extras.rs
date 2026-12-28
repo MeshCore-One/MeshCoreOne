@@ -12,6 +12,7 @@ use mc1_codecs::media::{
     MCO_IMAGE_APP_DATA_TYPE, MESH_SEQ_APP_DATA_TYPE, MessageTransport, encode_base91,
     is_valid_v4_song,
 };
+use mc1_codecs::meshseq::FORMAT_BYTE as MESH_SEQ_FORMAT_BYTE;
 use mc1_codecs::reactions::{
     compute_mco_reaction_hash, generate_untimed_hash, parse_dm_reaction, parse_mco_reaction,
 };
@@ -25,7 +26,6 @@ use std::collections::VecDeque;
 
 const MCO_IMAGE_SUBTYPE_NIBBLE: u8 = 0x01;
 const MCO_IMAGE_V4_SUBTYPE: u8 = 0x14;
-const MESH_SEQ_FORMAT_BYTE: u8 = 0x44;
 
 pub(crate) fn bounded_push_back<T>(queue: &mut VecDeque<T>, cap: usize, item: T) {
     if queue.len() >= cap {

@@ -2,15 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mc1_codecs::media::{MeshSeqPastedBody, decode_base91, encode_base91};
+use mc1_codecs::media::{MAXIMUM_CHANNEL_DATA_BYTES, decode_base91, encode_base91};
 use mc1_codecs::meshseq::{
-    DEFAULT_SYNCHRONOUS_EVENT_CAP, MAXIMUM_INSPECTABLE_BODY_CHARS, MeshSeqCodecError,
-    MeshSeqDrumPattern, MeshSeqPastedSummary, MeshSeqSong, TEXT_PREFIX, WAVEFORM_BAR_COUNT,
-    clean_mesh_seq_message, clean_mesh_seq_name, clean_mesh_seq_text, decode_header_only,
-    decode_song, decode_song_capped, decode_summary, extract_title_message,
-    fast_display_summary_text, find_mesh_seq_spans, is_valid_v4_song, mesh_seq_data_field,
+    DEFAULT_SYNCHRONOUS_EVENT_CAP, MAXIMUM_INSPECTABLE_BODY_CHARS, MeshSeqChannelDraft,
+    MeshSeqCodecError, MeshSeqDrumPattern, MeshSeqPastedBody, MeshSeqPastedSummary, MeshSeqSong,
+    TEXT_PREFIX, WAVEFORM_BAR_COUNT, clean_mesh_seq_message, clean_mesh_seq_name,
+    clean_mesh_seq_text, decode_song, decode_song_capped, evaluate_channel_draft,
+    fast_display_summary_text, find_mesh_seq_spans, inspect_pasted_mesh_seq, is_valid_v4_song,
+    make_summary, max_composed_channel_text_bytes, mesh_seq_data_field,
     mesh_seq_raw_payload_from_text, parse_channel_mesh_seq, parse_chat_summaries,
-    parse_mesh_seq_chat, parse_pasted_mesh_seq, parse_pasted_summary, prose_excluding_sequences,
+    parse_pasted_mesh_seq, parse_pasted_summary, prose_excluding_sequences,
     trim_mesh_seq_text_edges, validate_payload,
 };
 use serde_json::Value;
@@ -412,9 +413,7 @@ fn assert_song_matches_vector(song: &MeshSeqSong, revision: u8, expect: &Value, 
 
 #[test]
 fn passes_all_55_official_meshseq_test_vectors() {
-    let raw = include_str!(
-        "../../../MC1Services/Tests/MC1ServicesTests/Fixtures/meshseq-test-vectors.json"
-    );
+    let raw = include_str!("../../../fixtures/meshseq/meshseq-test-vectors.json");
     let root: Value = serde_json::from_str(raw).unwrap();
     let vectors = root["vectors"].as_array().unwrap();
     assert_eq!(vectors.len(), 55);
@@ -488,15 +487,8 @@ fn passes_all_55_official_meshseq_test_vectors() {
         let revision = payload[0] >> 4;
         assert_song_matches_vector(&song, revision, expect, name);
 
-        assert_eq!(
-            extract_title_message(&payload).as_deref(),
-            expect["message"].as_str(),
-            "{name}: extract_title_message"
-        );
-
         let canonical_text = format!("{TEXT_PREFIX}{}", encode_base91(&payload));
-        let summary = decode_summary(&payload, &canonical_text)
-            .unwrap_or_else(|e| panic!("{name}: decode_summary failed: {e:?}"));
+        let summary = make_summary(&song, payload.len(), &canonical_text);
         assert_eq!(summary.canonical_text, canonical_text, "{name}: canonical");
         assert_eq!(
             summary.payload_byte_count as usize,
@@ -620,17 +612,10 @@ fn closes_all_four_legacy_validator_bugs() {
         decode_song_capped(&bomb, DEFAULT_SYNCHRONOUS_EVENT_CAP),
         Err(MeshSeqCodecError::Damaged)
     );
+    assert!(!is_valid_v4_song(&bomb));
     let canonical = format!("{TEXT_PREFIX}{}", encode_base91(&bomb));
-    let summary = decode_summary(&bomb, &canonical).unwrap();
-    assert_eq!(summary.message.as_deref(), Some("bomb test"));
-    assert_eq!(summary.bpm, 120);
-    assert!(!summary.is_playable);
-    assert_eq!(summary.waveform_bars_f32_le.len(), WAVEFORM_BAR_COUNT * 4);
-    assert!(summary.decode_summary_bars().iter().all(|&b| b == 0.0));
-
-    let header_song = decode_header_only(&bomb).unwrap();
-    assert_eq!(header_song.message.as_deref(), Some("bomb test"));
-    assert_eq!(header_song.bpm, 120);
+    assert!(parse_pasted_summary(&canonical, None).is_none());
+    assert!(inspect_pasted_mesh_seq(&canonical, None).is_none());
 }
 
 #[test]
@@ -638,7 +623,11 @@ fn waveform_loudness_and_summary_invariants() {
     let ranking_payload = [
         0x44, 0x50, 0x03, 36, 8, 3, 0x0F, 0x07, 0xEF, 36, 0, 3, 0x07, 0x0F, 0x07,
     ];
-    let ranking_summary = decode_summary(&ranking_payload, TEXT_PREFIX).unwrap();
+    let ranking_summary = make_summary(
+        &decode_song(&ranking_payload).unwrap(),
+        ranking_payload.len(),
+        TEXT_PREFIX,
+    );
     let bars = ranking_summary.decode_summary_bars();
     assert_eq!(bars.len(), WAVEFORM_BAR_COUNT);
     let low_sine = bars[0];
@@ -653,7 +642,11 @@ fn waveform_loudness_and_summary_invariants() {
     );
 
     let drum_payload = [0x44, 0x50, 0x04, 0x03, 0x01, 0x00, 0x00, 0x01];
-    let drum_summary = decode_summary(&drum_payload, TEXT_PREFIX).unwrap();
+    let drum_summary = make_summary(
+        &decode_song(&drum_payload).unwrap(),
+        drum_payload.len(),
+        TEXT_PREFIX,
+    );
     let drum_bars = drum_summary.decode_summary_bars();
     assert_eq!(drum_bars.len(), WAVEFORM_BAR_COUNT);
     assert!(
@@ -664,7 +657,11 @@ fn waveform_loudness_and_summary_invariants() {
     );
 
     let rest_only = [0x44, 0x50, 0x01, 60, 0x00, 0x02, 0x07, 0x07];
-    let rest_summary = decode_summary(&rest_only, TEXT_PREFIX).unwrap();
+    let rest_summary = make_summary(
+        &decode_song(&rest_only).unwrap(),
+        rest_only.len(),
+        TEXT_PREFIX,
+    );
     assert!(rest_summary.is_playable);
     assert_eq!(
         rest_summary.decode_summary_bars(),
@@ -672,18 +669,30 @@ fn waveform_loudness_and_summary_invariants() {
     );
 
     let note_then_rest = [0x44, 0x50, 0x01, 60, 81, 2, 0x08, 0x07];
-    let tail_summary = decode_summary(&note_then_rest, TEXT_PREFIX).unwrap();
+    let tail_summary = make_summary(
+        &decode_song(&note_then_rest).unwrap(),
+        note_then_rest.len(),
+        TEXT_PREFIX,
+    );
     let tail_bars = tail_summary.decode_summary_bars();
     assert_eq!(tail_bars.first().copied(), Some(1.0));
     assert_eq!(tail_bars.last().copied(), Some(0.0));
 
     let short_loop = [0x44, 0x50, 0x81, 60, 81, 1, 0x08];
-    let short_summary = decode_summary(&short_loop, TEXT_PREFIX).unwrap();
+    let short_summary = make_summary(
+        &decode_song(&short_loop).unwrap(),
+        short_loop.len(),
+        TEXT_PREFIX,
+    );
     assert!(!short_summary.loop_by_default);
     assert!(short_summary.is_playable);
 
     let one_sec_loop = [0x44, 20, 0x81, 60, 81, 1, 0x0B];
-    let one_sec_summary = decode_summary(&one_sec_loop, TEXT_PREFIX).unwrap();
+    let one_sec_summary = make_summary(
+        &decode_song(&one_sec_loop).unwrap(),
+        one_sec_loop.len(),
+        TEXT_PREFIX,
+    );
     assert!((one_sec_summary.duration_seconds - 1.0).abs() < 1e-6);
     assert!(one_sec_summary.loop_by_default);
 
@@ -698,7 +707,7 @@ fn waveform_loudness_and_summary_invariants() {
     let (bus_gain, voice_share) = song.mix_factors();
     assert_eq!(bus_gain, 1.0);
     assert_eq!(voice_share, vec![1.0, 0.0]);
-    let ext10_summary = decode_summary(&ext10, TEXT_PREFIX).unwrap();
+    let ext10_summary = make_summary(&song, ext10.len(), TEXT_PREFIX);
     assert!(ext10_summary.decode_summary_bars()[0] > 0.0);
 
     let repeated_ext10 = [0x44, 0x50, 0x11, 60, 81, 1, 0x08, 10, 0, 10, 2, 0, 35];
@@ -744,8 +753,11 @@ fn chat_scan_utf16_spans_prose_display_summary_and_text_cleaner() {
         "sq1:hello",
     ] {
         assert!(find_mesh_seq_spans(edge).is_empty(), "{edge}");
-        assert!(parse_mesh_seq_chat(edge).is_none(), "{edge}");
         assert!(parse_chat_summaries(edge).is_none(), "{edge}");
+        assert!(
+            inspect_pasted_mesh_seq(edge, Some(MAXIMUM_INSPECTABLE_BODY_CHARS)).is_none(),
+            "{edge}"
+        );
         assert!(
             parse_pasted_summary(edge, Some(MAXIMUM_INSPECTABLE_BODY_CHARS)).is_none(),
             "{edge}"
@@ -802,6 +814,43 @@ fn chat_scan_utf16_spans_prose_display_summary_and_text_cleaner() {
     assert_eq!(punct_chat.prose_text, "");
     assert_eq!(prose_excluding_sequences(&punct_inv), None);
 
+    let zwj_emoji = format!("👨‍👩‍👧‍👦 ❤️‍🔥 🏳️‍🌈 {song1}");
+    assert_eq!(
+        prose_excluding_sequences(&zwj_emoji).as_deref(),
+        Some("👨‍👩‍👧‍👦 ❤️‍🔥 🏳️‍🌈")
+    );
+    let indic_zwj = format!("क्\u{200D}ष {song1}");
+    assert_eq!(
+        prose_excluding_sequences(&indic_zwj).as_deref(),
+        Some("क्\u{200D}ष")
+    );
+    let double_zwj = format!("👨\u{200D}\u{200D}👩 {song1}");
+    assert_eq!(
+        prose_excluding_sequences(&double_zwj).as_deref(),
+        Some("👨👩")
+    );
+    let dangling_zwj = format!("listen \u{200D}{song1} now");
+    assert_eq!(
+        prose_excluding_sequences(&dangling_zwj).as_deref(),
+        Some("listen now")
+    );
+    let trailing_punct_zwj = format!("listen {song1}!\u{200D} now");
+    assert_eq!(
+        prose_excluding_sequences(&trailing_punct_zwj).as_deref(),
+        Some("listen ! now")
+    );
+    let only_zwj = format!("\u{200D}{song1} \u{200D}");
+    assert_eq!(prose_excluding_sequences(&only_zwj), None);
+    assert_eq!(
+        prose_excluding_sequences(&format!("a\u{200B}\u{200D}b a\u{200D}\u{200B}b {song1}"))
+            .as_deref(),
+        Some("ab ab")
+    );
+    assert_eq!(
+        prose_excluding_sequences(&format!("a\n\u{200D}b\u{200D}\nc {song1}")).as_deref(),
+        Some("a\nb\nc")
+    );
+
     let mut titled_raw = raw.clone();
     titled_raw[2] |= 0x10;
     let title_bytes = b"Traveler";
@@ -848,4 +897,173 @@ fn chat_scan_utf16_spans_prose_display_summary_and_text_cleaner() {
     assert_eq!(df[0], 5);
     assert_eq!(&df[1..6], b"Alice");
     assert_eq!(df[6], 0x44);
+}
+
+fn playable_body(message_bytes: usize) -> Vec<u8> {
+    let mut body = vec![0x44, 0x50, 0x11, 60, 81, 1, 0x08, 0x07];
+    if message_bytes < 128 {
+        body.push(message_bytes as u8);
+    } else {
+        body.push(0x80 | (message_bytes & 0x7F) as u8);
+        body.push((message_bytes >> 7) as u8);
+    }
+    body.extend(std::iter::repeat_n(b'x', message_bytes));
+    body
+}
+
+#[test]
+fn inspect_pasted_and_channel_draft_evaluate_165_and_139_budgets() {
+    let ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\"";
+    let raw_ringtone = decode_base91("#fKAyc7W0pXd1Em&+\"uJPY\"").unwrap();
+
+    assert_eq!(
+        inspect_pasted_mesh_seq(
+            &format!("\u{FEFF}{ringtone}\u{200B}"),
+            Some(MAXIMUM_INSPECTABLE_BODY_CHARS)
+        ),
+        Some(MeshSeqPastedBody::Valid {
+            canonical_text: ringtone.to_owned(),
+            raw_payload: raw_ringtone,
+        })
+    );
+    assert_eq!(
+        inspect_pasted_mesh_seq("sq1:AAAA", Some(MAXIMUM_INSPECTABLE_BODY_CHARS)),
+        None
+    );
+    assert_eq!(
+        inspect_pasted_mesh_seq("plain text", Some(MAXIMUM_INSPECTABLE_BODY_CHARS)),
+        None
+    );
+    let giant = format!("{TEXT_PREFIX}{}", encode_base91(&[0x11; 300]));
+    assert!(matches!(
+        inspect_pasted_mesh_seq(&giant, Some(MAXIMUM_INSPECTABLE_BODY_CHARS)),
+        Some(MeshSeqPastedBody::Oversized { .. })
+    ));
+
+    let datagram = evaluate_channel_draft(ringtone, 5, Some(true), None).unwrap();
+    assert!(datagram.is_sendable());
+    assert!(!datagram.is_over_limit());
+    match datagram {
+        MeshSeqChannelDraft::Datagram {
+            summary,
+            byte_count,
+            max_bytes,
+        } => {
+            assert_eq!(max_bytes, MAXIMUM_CHANNEL_DATA_BYTES as u32);
+            assert!(byte_count <= max_bytes);
+            assert!(summary.is_playable);
+        }
+        other => panic!("expected Datagram, got {other:?}"),
+    }
+
+    let group_text = evaluate_channel_draft(ringtone, 5, Some(false), None).unwrap();
+    assert!(group_text.is_sendable());
+    assert!(!group_text.is_over_limit());
+    match group_text {
+        MeshSeqChannelDraft::GroupText {
+            byte_count,
+            max_bytes,
+            ..
+        } => {
+            assert_eq!(max_bytes, max_composed_channel_text_bytes(5) as u32);
+            assert_eq!(max_bytes, 132);
+            assert_eq!(byte_count, ringtone.len() as u32);
+        }
+        other => panic!("expected GroupText, got {other:?}"),
+    }
+
+    let mut big_payload = vec![0x44, 0x50, 0x01, 60, 4, 118];
+    big_payload.extend(std::iter::repeat_n(0x0B, 118));
+    let big_text = format!("{TEXT_PREFIX}{}", encode_base91(&big_payload));
+    assert!(big_text.len() > max_composed_channel_text_bytes(5));
+    let legacy_needs_fw = evaluate_channel_draft(&big_text, 5, Some(false), None).unwrap();
+    assert!(!legacy_needs_fw.is_sendable());
+    assert!(!legacy_needs_fw.is_over_limit());
+    assert!(matches!(
+        legacy_needs_fw,
+        MeshSeqChannelDraft::RequiresChannelDataFirmware { summary: Some(_) }
+    ));
+
+    let sender_name = "救援隊";
+    let sender_bytes = sender_name.len() as u32;
+    let text_165 = format!("{TEXT_PREFIX}{}", encode_base91(&playable_body(140)));
+    let exact = evaluate_channel_draft(&text_165, sender_bytes, Some(true), None).unwrap();
+    assert!(exact.is_sendable());
+    assert!(!exact.is_over_limit());
+    assert!(matches!(
+        exact,
+        MeshSeqChannelDraft::Datagram {
+            byte_count: 165,
+            max_bytes: 165,
+            ..
+        }
+    ));
+
+    let nil_fw = evaluate_channel_draft(&text_165, sender_bytes, None, None).unwrap();
+    assert!(nil_fw.is_sendable());
+    assert!(matches!(
+        nil_fw,
+        MeshSeqChannelDraft::Datagram {
+            byte_count: 165,
+            max_bytes: 165,
+            ..
+        }
+    ));
+
+    let text_166 = format!("{TEXT_PREFIX}{}", encode_base91(&playable_body(141)));
+    let over = evaluate_channel_draft(&text_166, sender_bytes, Some(true), None).unwrap();
+    assert!(!over.is_sendable());
+    assert!(over.is_over_limit());
+    assert!(matches!(
+        over,
+        MeshSeqChannelDraft::Datagram {
+            byte_count: 166,
+            max_bytes: 165,
+            ..
+        }
+    ));
+
+    let legacy_over = evaluate_channel_draft(&text_166, sender_bytes, Some(false), None).unwrap();
+    assert!(matches!(
+        legacy_over,
+        MeshSeqChannelDraft::RequiresChannelDataFirmware { summary: Some(_) }
+    ));
+
+    let dirty_sender = "A".repeat(40);
+    let cleaned_fit = format!("{TEXT_PREFIX}{}", encode_base91(&playable_body(112)));
+    let dirty_draft = evaluate_channel_draft(
+        &cleaned_fit,
+        dirty_sender.len() as u32,
+        Some(true),
+        Some(&dirty_sender),
+    )
+    .unwrap();
+    assert!(dirty_draft.is_sendable());
+
+    let oversized = evaluate_channel_draft(&giant, 5, Some(true), None).unwrap();
+    assert!(!oversized.is_sendable());
+    assert!(oversized.is_over_limit());
+    assert!(matches!(
+        oversized,
+        MeshSeqChannelDraft::Oversized {
+            byte_count,
+            max_bytes: 165,
+        } if byte_count > 165
+    ));
+
+    for non_mesh_seq in [
+        "plain text",
+        "sq1: check this out!",
+        "sq1:invalid\\",
+        "sq1:invalid!",
+        "sq1:hello",
+        &format!("{ringtone}."),
+        &format!("sq1:{}", "\\".repeat(2000)),
+    ] {
+        assert_eq!(
+            evaluate_channel_draft(non_mesh_seq, 5, Some(true), None),
+            None,
+            "{non_mesh_seq}"
+        );
+    }
 }

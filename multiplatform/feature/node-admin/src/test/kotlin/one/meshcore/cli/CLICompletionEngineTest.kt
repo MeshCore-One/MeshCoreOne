@@ -305,4 +305,37 @@ class CLICompletionEngineTest {
         assertFalse(sensor.contains("discover.neighbors"))
         assertFalse(sensor.contains("region"))
     }
+
+    @Test
+    fun remoteSetCompletionsExcludeReadOnlyKeysWhileGetRetainsReadableKeys() {
+        val engine = CLICompletionEngine()
+        val readOnlyKeys = listOf(
+            "acl",
+            "public.key",
+            "role",
+            "bridge.type",
+            "bootloader.ver",
+            "pwrmgt.support",
+            "pwrmgt.source",
+            "pwrmgt.bootreason",
+            "pwrmgt.bootmv",
+        )
+        val readableReadOnlyKeys = readOnlyKeys.drop(1)
+
+        for (target in listOf(null, CliRemoteTarget.REPEATER, CliRemoteTarget.ROOM)) {
+            val setKeys = engine.completions("set ", isLocal = false, remoteTarget = target)
+            assertContains(setKeys, "name")
+            assertContains(setKeys, "cad")
+            assertContains(setKeys, "prv.key")
+            for (key in readOnlyKeys) {
+                assertFalse(setKeys.contains(key), "set completions for $target must exclude read-only key $key")
+            }
+
+            val getKeys = engine.completions("get ", isLocal = false, remoteTarget = target)
+            assertFalse(getKeys.contains("acl"))
+            for (key in readableReadOnlyKeys) {
+                assertContains(getKeys, key, "get completions for $target must include readable key $key")
+            }
+        }
+    }
 }

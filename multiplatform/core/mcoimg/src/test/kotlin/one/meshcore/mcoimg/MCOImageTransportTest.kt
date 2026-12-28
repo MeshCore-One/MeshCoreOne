@@ -1,19 +1,14 @@
 package one.meshcore.mcoimg
 
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.int
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import java.io.File
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MCOImageTransportTest {
@@ -21,197 +16,111 @@ class MCOImageTransportTest {
     private val sampleText = "im3:g/5WjAL`NA"
 
     @Test
-    fun textAndPayloadRoundTripAcrossVersionsAndEncodeDataField() {
-        assertContentEquals(appPayload, MCOImageCodec.appPayload(sampleText))
-        assertEquals(sampleText, MCOImageCodec.text(appPayload))
+    fun textDetectionAndDataFieldRoundTripThroughFfi() {
+        assertTrue(MCOImageCodec.hasMCOImagePrefix(sampleText))
+        assertTrue(MCOImageCodec.hasMCOImagePrefix("\u0085 $sampleText"))
+        assertFalse(MCOImageCodec.hasMCOImagePrefix("hello world"))
+        assertTrue(MCOImageCodec.isMCOImageText(sampleText))
+        assertFalse(MCOImageCodec.isMCOImageText("im3:not base91!"))
+        assertNull(MCOImageCodec.content("hello world"))
         assertEquals(MCOImageContent.Unsupported, MCOImageCodec.content("im5:AAAA"))
+        assertEquals(MCOImageContent.Damaged, MCOImageCodec.content("im3:!!!!"))
 
-        val nameBytes = "Peer:名".encodeToByteArray()
+        val name = "Peer:名"
+        val nameBytes = name.encodeToByteArray()
         val expected = byteArrayOf(nameBytes.size.toByte()) + nameBytes + appPayload
-        assertContentEquals(expected, MCOImageTransport.dataField(sampleText, "Peer:名"))
-        assertTrue(MCOImageTransport.encode(sampleText, "Peer:名").size > nameBytes.size)
+        assertContentEquals(expected, MCOImageTransport.dataField(sampleText, name))
     }
 
     @Test
-    fun channelAppPayloadWrapsV3IntoV4AndRefreshNonceChangesByte() {
-        val v4Payload = MCOImageCodec.channelAppPayload(sampleText)
-        assertEquals(MCOImageCodec.V4_SUBTYPE, v4Payload[0].toInt() and 0xFF)
-        val v4Text = MCOImageCodec.text(v4Payload)
-        assertTrue(v4Text.startsWith("im4:"))
-        val content = MCOImageCodec.content(v4Text)
-        val doc = assertIs<MCOImageContent.Document>(content)
-        val raster = assertIs<MCOImageFigure.Raster>(doc.document.figures.single())
-        assertEquals(
-            MCOImageV3Codec.decodeBody(appPayload.copyOfRange(1, appPayload.size)),
-            raster.image,
+    fun encodeRasterCoversDirectChannelTextAndChannelDataTransports() {
+        val raster = MCOImageRaster(
+            width = 4,
+            height = 4,
+            profile = 2,
+            pixels = shortArrayOf(0, 1, 2, 3, 4, 5, 6, 7, 7, 6, 5, 4, 3, 2, 1, 0),
+            transparentColor = 0,
         )
+        val senderName = "Alice"
+        val senderNameBytes = senderName.encodeToByteArray().size
 
-        val originalNonce = appPayload[1].toInt() and 0xFF
-        val refreshedText = MCOImageCodec.refreshNonce(sampleText, randomByte = { originalNonce })
-        val refreshedPayload = MCOImageCodec.appPayload(refreshedText)
-        assertNotEquals(originalNonce, refreshedPayload[1].toInt() and 0xFF)
-    }
-}
-
-class MCOImageV3CodecTest {
-    private val profileNames =
-        listOf(
-            "mono",
-            "master4",
-            "master8",
-            "master16",
-            "master32",
-            "master64",
-            "grayscale16",
-            "grayscale32",
-            "grayscale8",
-            "dynamicGlobal8",
-            "dynamicGlobal16",
-            "dynamicGlobal32",
-            "dynamicGlobal64",
-            "dynamicGlobal128",
-            "dynamicGlobal256",
-            "dynamicGlobal512",
+        val direct = MCOImageCodec.encodeRaster(
+            image = raster,
+            transport = MCOImageRasterTransport.DIRECT,
+            nonce = 7,
         )
+        assertTrue(direct.text.startsWith("im3:"))
+        assertEquals(direct.text.encodeToByteArray().size, direct.wireByteCount)
+        val directDecoded = assertIs<MCOImageContent.Raster>(MCOImageCodec.content(direct.text))
+        assertEquals(raster, directDecoded.image)
+        assertEquals(raster.hashCode(), directDecoded.image.hashCode())
 
-    private data class V3Fixture(val name: String, val bodyBase64: String, val text: String, val image: MCOImageRaster)
+        val channelText = MCOImageCodec.encodeRaster(
+            image = raster,
+            transport = MCOImageRasterTransport.CHANNEL_TEXT,
+            senderNameByteCount = senderNameBytes,
+            nonce = 7,
+        )
+        assertEquals(direct.text, channelText.text)
+        assertEquals(senderNameBytes + 2 + channelText.text.encodeToByteArray().size, channelText.wireByteCount)
 
-    private fun loadFixtures(): List<V3Fixture> {
-        val fixturesDir = File(requireNotNull(System.getProperty("mc1.mcoimgFixturesDir")))
-        val file = fixturesDir.resolve("v3-upstream-decoder.json")
-        val root = Json.parseToJsonElement(file.readText()).jsonObject
-        return root.getValue("fixtures").jsonArray.map { element ->
-            val obj = element.jsonObject
-            val profileName = obj.getValue("paletteProfile").jsonPrimitive.content
-            val profile = profileNames.indexOf(profileName)
-            val transparent = obj["transparentColor"]?.jsonPrimitive?.intOrNull
-            val pixels = obj.getValue("pixels").jsonArray.map { it.jsonPrimitive.int }
-            V3Fixture(
-                name = obj.getValue("name").jsonPrimitive.content,
-                bodyBase64 = obj.getValue("bodyBase64").jsonPrimitive.content,
-                text = obj.getValue("text").jsonPrimitive.content,
-                image =
-                MCOImageRaster(
-                    width = obj.getValue("width").jsonPrimitive.int,
-                    height = obj.getValue("height").jsonPrimitive.int,
-                    profile = profile,
-                    pixels = pixels,
-                    transparentColor = transparent,
-                ),
-            )
-        }
+        val channelData = MCOImageCodec.encodeRaster(
+            image = raster,
+            transport = MCOImageRasterTransport.CHANNEL_DATA,
+            senderNameByteCount = senderNameBytes,
+            nonce = 7,
+        )
+        assertTrue(channelData.text.startsWith("im4:"))
+        assertEquals(MCOImageTransport.dataField(channelData.text, senderName).size, channelData.wireByteCount)
+        val doc = assertIs<MCOImageContent.Document>(MCOImageCodec.content(channelData.text))
+        val embedded = assertIs<MCOImageFigure.Raster>(doc.document.figures.single())
+        assertEquals(raster, embedded.image)
+
+        val refreshed = MCOImageCodec.refreshNonce(direct.text, randomByte = { 7 })
+        assertNotEquals(direct.text, refreshed)
+        val refreshedDecoded = assertIs<MCOImageContent.Raster>(MCOImageCodec.content(refreshed))
+        assertEquals(raster, refreshedDecoded.image)
     }
 
     @Test
-    fun decodesAllUpstreamContainersAndAlgorithms() {
-        val fixtures = loadFixtures()
-        assertEquals(39, fixtures.size)
-        for (fixture in fixtures) {
-            val body = Base64.getDecoder().decode(fixture.bodyBase64)
-            assertEquals(fixture.image, MCOImageV3Codec.decodeBody(body), fixture.name)
-            assertEquals(
-                fixture.image,
-                MCOImageV3Codec.decodeBody(byteArrayOf(0) + body.copyOfRange(1, body.size)),
-                fixture.name,
-            )
-            assertContentEquals(
-                byteArrayOf(0x13) + body,
-                MCOImageCodec.appPayload(fixture.text),
-                fixture.name,
-            )
-        }
-    }
-
-    @Test
-    fun encodingPreservesPixelsAcrossProfilesAndNonces() {
-        for (profile in 0 until MCOImagePalette.PROFILE_COUNT) {
-            val refs = MCOImagePalette.profileReferences(profile)
-            val pixels = List(256) { i -> refs[(i % 16 + i / 16) % refs.size] }
-            val image =
-                MCOImageRaster(
-                    width = 16,
-                    height = 16,
-                    profile = profile,
-                    pixels = pixels,
-                    transparentColor = refs.first(),
-                )
-            val first = MCOImageV3Codec.encode(image, nonce = 0)
-            val second = MCOImageV3Codec.encode(image, nonce = 255)
-            assertEquals(0, first[0].toInt() and 0xFF)
-            assertEquals(255, second[0].toInt() and 0xFF)
-            assertEquals(image, MCOImageV3Codec.decodeBody(first))
-            assertEquals(image, MCOImageV3Codec.decodeBody(second))
-        }
-    }
-
-    @Test
-    fun truncationAndTrailingBytesDoNotRenderPartialImage() {
-        for (fixture in loadFixtures()) {
-            val body = Base64.getDecoder().decode(fixture.bodyBase64)
-            for (count in 0 until body.size) {
-                assertFailsWith<MCOImageCodecException>(fixture.name) {
-                    MCOImageV3Codec.decodeBody(body.copyOfRange(0, count))
-                }
-            }
-            assertFailsWith<MCOImageCodecException.Damaged>(fixture.name) {
-                MCOImageV3Codec.decodeBody(body + byteArrayOf(0))
-            }
-        }
-    }
-
-    @Test
-    fun distinguishesUnknownAlgorithmsFromDamagedGeometryAndPadding() {
-        assertFailsWith<MCOImageCodecException.Unsupported> {
-            MCOImageV3Codec.decodeBody(byteArrayOf(0, 0, 0, 31))
-        }
-        val noncanonical = byteArrayOf(0x00, 0x00, 0x8D.toByte(), 0x01, 0x0C)
-        assertFailsWith<MCOImageCodecException.Damaged> {
-            MCOImageV3Codec.decodeBody(noncanonical)
-        }
-        val solid = MCOImageRaster(width = 1, height = 1, profile = 15, pixels = listOf(511))
-        val corruptPadding = MCOImageV3Codec.encode(solid, nonce = 0).copyOf()
-        corruptPadding[corruptPadding.lastIndex] =
-            (corruptPadding[corruptPadding.lastIndex].toInt() or 128).toByte()
-        assertFailsWith<MCOImageCodecException.Damaged> {
-            MCOImageV3Codec.decodeBody(corruptPadding)
-        }
-    }
-
-    @Test
-    fun rejectsInvalidPixelReferencesAndDimensions() {
-        val invalid =
-            listOf(
-                MCOImageRaster(width = 0, height = 1, profile = 0, pixels = emptyList()),
-                MCOImageRaster(width = 257, height = 1, profile = 0, pixels = List(257) { 0 }),
-                MCOImageRaster(width = 1, height = 1, profile = 16, pixels = listOf(0)),
-                MCOImageRaster(width = 1, height = 1, profile = 9, pixels = listOf(1)),
-                MCOImageRaster(width = 2, height = 2, profile = 0, pixels = listOf(0)),
-            )
+    fun encodeRasterRejectsInvalidGeometryAndProfile() {
+        val invalid = listOf(
+            MCOImageRaster(width = 0, height = 1, profile = 0, pixels = ShortArray(0)),
+            MCOImageRaster(width = 257, height = 1, profile = 0, pixels = ShortArray(257)),
+            MCOImageRaster(width = 1, height = 1, profile = 16, pixels = shortArrayOf(0)),
+            MCOImageRaster(width = 2, height = 2, profile = 0, pixels = shortArrayOf(0)),
+        )
         for (image in invalid) {
             assertFailsWith<MCOImageCodecException.Damaged> {
-                MCOImageV3Codec.encode(image, nonce = 0)
+                MCOImageCodec.encodeRaster(image, MCOImageRasterTransport.DIRECT, nonce = 0)
             }
-        }
-        assertFailsWith<MCOImageCodecException.Damaged> {
-            MCOImageCodec.appPayload("im3:A\\")
         }
     }
 
     @Test
-    fun dynamicProfilesUseGlobal512ReferencesAndExactPaletteColors() {
+    fun paletteUnpacksChromaticRgb24ChannelOrderAndCountsAcrossAllProfiles() {
+        val expectedCounts = listOf(2, 4, 8, 16, 32, 64, 16, 32, 8, 8, 16, 32, 64, 128, 256, 512)
         for (profile in 0 until MCOImagePalette.PROFILE_COUNT) {
-            val references = MCOImagePalette.profileReferences(profile)
-            assertEquals(references.size, MCOImagePalette.colors(profile).size)
-            references.forEachIndexed { stored, ref ->
-                assertEquals(ref, MCOImagePalette.refFromStored(stored, profile))
-                assertEquals(stored, MCOImagePalette.storedFromRef(ref, profile))
-            }
-            assertEquals(0xFFFFFF, MCOImagePalette.color(MCOImagePalette.WHITE, profile))
-            assertEquals(0, MCOImagePalette.color(MCOImagePalette.black(profile), profile))
+            assertEquals(expectedCounts[profile], MCOImagePalette.count(profile), "profile=$profile")
+            assertEquals(0xFFFFFFFF.toInt(), MCOImagePalette.color(MCOImagePalette.WHITE, profile))
         }
-        assertContentEquals(MCOImagePalette.colors(2), MCOImagePalette.colors(9))
-        assertContentEquals(MCOImagePalette.colors(3), MCOImagePalette.colors(10))
-        assertContentEquals(MCOImagePalette.colors(4), MCOImagePalette.colors(11))
-        assertContentEquals(MCOImagePalette.colors(5), MCOImagePalette.colors(12))
+        assertEquals(0, MCOImagePalette.count(-1))
+        assertEquals(0, MCOImagePalette.count(MCOImagePalette.PROFILE_COUNT))
+
+        assertEquals(0xFFFE2400.toInt(), MCOImagePalette.color(3, profile = 2))
+        assertEquals(0xFFF1D100.toInt(), MCOImagePalette.color(4, profile = 2))
+        assertEquals(0xFF3D69FF.toInt(), MCOImagePalette.color(6, profile = 2))
+        assertEquals(0xFF7900FF.toInt(), MCOImagePalette.color(7, profile = 2))
+        assertEquals(0xFFD11E01.toInt(), MCOImagePalette.color(3, profile = 3))
+        assertEquals(0xFF7FDCFF.toInt(), MCOImagePalette.color(11, profile = 3))
+
+        assertEquals(0xFFF1D3B3.toInt(), MCOImagePalette.color(1, profile = 15))
+        assertEquals(0xFFFE2400.toInt(), MCOImagePalette.color(91, profile = 9))
+        assertEquals(0xFF3D69FF.toInt(), MCOImagePalette.color(401, profile = 12))
+        assertEquals(0xFF2F0064.toInt(), MCOImagePalette.color(511, profile = 15))
+
+        assertEquals(0xFF000000.toInt(), MCOImagePalette.color(-1, profile = 2))
+        assertEquals(0xFF000000.toInt(), MCOImagePalette.color(512, profile = 15))
+        assertEquals(0xFF000000.toInt(), MCOImagePalette.color(0, profile = 16))
     }
 }

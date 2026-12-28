@@ -65,17 +65,6 @@ impl MeshSeqSummaryRecord {
     }
 }
 
-enum DecodeInternalError {
-    Codec(MeshSeqCodecError),
-    ExceededEventCap,
-}
-
-impl From<MeshSeqCodecError> for DecodeInternalError {
-    fn from(err: MeshSeqCodecError) -> Self {
-        Self::Codec(err)
-    }
-}
-
 struct HeaderParse {
     song: MeshSeqSong,
     parts_flags: u8,
@@ -92,42 +81,14 @@ struct PendingExtensions {
 }
 
 pub fn decode_song(payload: &[u8]) -> Result<MeshSeqSong, MeshSeqCodecError> {
-    match decode_internal(payload, None) {
-        Ok(song) => Ok(song),
-        Err(DecodeInternalError::Codec(err)) => Err(err),
-        Err(DecodeInternalError::ExceededEventCap) => Err(MeshSeqCodecError::Damaged),
-    }
+    decode_internal(payload, None)
 }
 
 pub fn decode_song_capped(
     payload: &[u8],
     max_total_expanded_events: usize,
 ) -> Result<MeshSeqSong, MeshSeqCodecError> {
-    match decode_internal(payload, Some(max_total_expanded_events)) {
-        Ok(song) => Ok(song),
-        Err(DecodeInternalError::Codec(err)) => Err(err),
-        Err(DecodeInternalError::ExceededEventCap) => Err(MeshSeqCodecError::Damaged),
-    }
-}
-
-pub fn decode_header_only(payload: &[u8]) -> Result<MeshSeqSong, MeshSeqCodecError> {
-    let mut header = parse_header(payload)?;
-    header.song.message = extract_title_message(payload);
-    Ok(header.song)
-}
-
-pub fn decode_summary(
-    payload: &[u8],
-    canonical_text: &str,
-) -> Result<MeshSeqSummaryRecord, MeshSeqCodecError> {
-    match decode_internal(payload, Some(DEFAULT_SYNCHRONOUS_EVENT_CAP)) {
-        Ok(song) => Ok(make_summary(&song, payload.len(), canonical_text)),
-        Err(DecodeInternalError::Codec(err)) => Err(err),
-        Err(DecodeInternalError::ExceededEventCap) => {
-            let song = decode_header_only(payload)?;
-            Ok(make_summary(&song, payload.len(), canonical_text))
-        }
-    }
+    decode_internal(payload, Some(max_total_expanded_events))
 }
 
 pub fn make_summary(
@@ -153,59 +114,10 @@ pub fn make_summary(
     }
 }
 
-pub fn extract_title_message(payload: &[u8]) -> Option<String> {
-    let header = parse_header(payload).ok()?;
-    if (header.parts_flags & 0x10) == 0 {
-        return None;
-    }
-    let mut cursor = header.body_start;
-
-    for voice_index in 0..CORE_VOICE_COUNT {
-        if (header.parts_flags & (1 << voice_index)) == 0 {
-            continue;
-        }
-        if cursor.checked_add(3)? > payload.len() {
-            return None;
-        }
-        cursor += 2;
-        let count = read_varint(payload, &mut cursor, payload.len()).ok()?;
-        cursor = cursor
-            .checked_add(count)
-            .filter(|&end| end <= payload.len())?;
-    }
-
-    if (header.parts_flags & 0x04) != 0 {
-        let mask = *payload.get(cursor)?;
-        cursor += 1;
-        let bytes_per_sound = header.song.pattern_steps().div_ceil(8);
-        let skip = usize::try_from(mask.count_ones())
-            .ok()?
-            .checked_mul(bytes_per_sound)?;
-        cursor = cursor
-            .checked_add(skip)
-            .filter(|&end| end <= payload.len())?;
-    }
-
-    while cursor < payload.len() {
-        if cursor.checked_add(2)? > payload.len() {
-            return None;
-        }
-        let kind = payload[cursor];
-        cursor += 1;
-        let length = read_varint(payload, &mut cursor, payload.len()).ok()?;
-        let end = cursor.checked_add(length).filter(|&e| e <= payload.len())?;
-        if kind == EXT_MESSAGE && length > 0 {
-            return clean_mesh_seq_message(&payload[cursor..end]);
-        }
-        cursor = end;
-    }
-    None
-}
-
 fn decode_internal(
     bytes: &[u8],
     max_total_expanded_events: Option<usize>,
-) -> Result<MeshSeqSong, DecodeInternalError> {
+) -> Result<MeshSeqSong, MeshSeqCodecError> {
     let header = parse_header(bytes)?;
     let mut cursor = header.body_start;
     let mut song = header.song;
@@ -238,18 +150,18 @@ fn decode_internal(
             max_total_expanded_events,
         )?;
     } else if cursor < bytes.len() {
-        return Err(MeshSeqCodecError::Damaged.into());
+        return Err(MeshSeqCodecError::Damaged);
     }
 
     let total_steps = song.total_steps();
     if total_steps == 0 {
-        return Err(MeshSeqCodecError::Damaged.into());
+        return Err(MeshSeqCodecError::Damaged);
     }
     let straight_seconds = (total_steps as f64) * MeshSeqSong::SECONDS_PER_MINUTE
         / f64::from(song.bpm)
         / f64::from(song.steps_per_quarter);
     if !straight_seconds.is_finite() || straight_seconds > MeshSeqSong::MAX_SEQUENCE_SECONDS {
-        return Err(MeshSeqCodecError::Damaged.into());
+        return Err(MeshSeqCodecError::Damaged);
     }
 
     Ok(song)
@@ -336,15 +248,15 @@ fn read_voice(
     limit: usize,
     total_expanded_events: &mut usize,
     max_total_expanded_events: Option<usize>,
-) -> Result<MeshSeqVoice, DecodeInternalError> {
+) -> Result<MeshSeqVoice, MeshSeqCodecError> {
     if cursor.checked_add(3).is_none_or(|end| end > limit) {
-        return Err(MeshSeqCodecError::Damaged.into());
+        return Err(MeshSeqCodecError::Damaged);
     }
     let lowest = bytes[*cursor];
     let instrument = bytes[*cursor + 1] & 0x7F;
     *cursor += 2;
     if lowest > MAX_LOWEST_NOTE {
-        return Err(MeshSeqCodecError::Damaged.into());
+        return Err(MeshSeqCodecError::Damaged);
     }
     let event_byte_count = read_varint(bytes, cursor, limit)?;
     let end = cursor
@@ -361,13 +273,13 @@ fn read_voice(
         j += 1;
         if code == REPEAT_CODE {
             if j >= end {
-                return Err(MeshSeqCodecError::Damaged.into());
+                return Err(MeshSeqCodecError::Damaged);
             }
             let y = bytes[j];
             j += 1;
             let (count, distance) = if (y & 0x80) != 0 {
                 if j >= end {
-                    return Err(MeshSeqCodecError::Damaged.into());
+                    return Err(MeshSeqCodecError::Damaged);
                 }
                 let z = bytes[j];
                 j += 1;
@@ -386,12 +298,12 @@ fn read_voice(
                 .checked_sub(distance)
                 .ok_or(MeshSeqCodecError::Damaged)?;
             if events.len().saturating_add(count) > MAX_EVENTS_PER_VOICE {
-                return Err(MeshSeqCodecError::Damaged.into());
+                return Err(MeshSeqCodecError::Damaged);
             }
             if let Some(max_total) = max_total_expanded_events
                 && total_expanded_events.saturating_add(count) > max_total
             {
-                return Err(DecodeInternalError::ExceededEventCap);
+                return Err(MeshSeqCodecError::Damaged);
             }
             events.reserve(count);
             for q in 0..count {
@@ -401,12 +313,12 @@ fn read_voice(
             *total_expanded_events += count;
         } else {
             if events.len().saturating_add(1) > MAX_EVENTS_PER_VOICE {
-                return Err(MeshSeqCodecError::Damaged.into());
+                return Err(MeshSeqCodecError::Damaged);
             }
             if let Some(max_total) = max_total_expanded_events
                 && total_expanded_events.saturating_add(1) > max_total
             {
-                return Err(DecodeInternalError::ExceededEventCap);
+                return Err(MeshSeqCodecError::Damaged);
             }
             events.push((code, DURATION_TABLE[duration_index]));
             *total_expanded_events += 1;
@@ -493,19 +405,19 @@ fn parse_extensions(
     pattern_steps: usize,
     total_expanded_events: &mut usize,
     max_total_expanded_events: Option<usize>,
-) -> Result<(), DecodeInternalError> {
+) -> Result<(), MeshSeqCodecError> {
     let mut pending = PendingExtensions::default();
     let mut seen_known = [false; 11];
 
     while *cursor < bytes.len() {
         if cursor.checked_add(2).is_none_or(|e| e > bytes.len()) {
-            return Err(MeshSeqCodecError::Damaged.into());
+            return Err(MeshSeqCodecError::Damaged);
         }
         let kind = bytes[*cursor];
         *cursor += 1;
         if (EXT_ARRANGE..=EXT_FAST).contains(&kind) {
             if seen_known[usize::from(kind)] {
-                return Err(MeshSeqCodecError::Damaged.into());
+                return Err(MeshSeqCodecError::Damaged);
             }
             seen_known[usize::from(kind)] = true;
         }
@@ -546,7 +458,7 @@ fn apply_extension_block(
     pattern_steps: usize,
     total_expanded_events: &mut usize,
     max_total_expanded_events: Option<usize>,
-) -> Result<(), DecodeInternalError> {
+) -> Result<(), MeshSeqCodecError> {
     let block_length = end - start;
     match kind {
         EXT_ARRANGE => apply_arrange_block(bytes, start, end, pattern_steps, song)?,
@@ -668,7 +580,7 @@ fn apply_voices_block(
     song: &mut MeshSeqSong,
     total_expanded_events: &mut usize,
     max_total_expanded_events: Option<usize>,
-) -> Result<(), DecodeInternalError> {
+) -> Result<(), MeshSeqCodecError> {
     let mask = bytes[start];
     let mut block_cursor = start + 1;
     for k in 0..8usize {

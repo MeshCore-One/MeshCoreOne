@@ -688,11 +688,14 @@ pub const CA_SUBDIVISIONS: &[SubdivisionSpec] = &[
 pub const US_COUNTIES: &[(&str, &[&str])] = &[("US-CA", SOCAL_COUNTIES)];
 
 fn subdivisions_for_country(country_code: &str) -> &'static [SubdivisionSpec] {
-    match country_code {
-        "US" => US_SUBDIVISIONS,
-        "AU" => AU_SUBDIVISIONS,
-        "CA" => CA_SUBDIVISIONS,
-        _ => &[],
+    if country_code.eq_ignore_ascii_case("US") {
+        US_SUBDIVISIONS
+    } else if country_code.eq_ignore_ascii_case("AU") {
+        AU_SUBDIVISIONS
+    } else if country_code.eq_ignore_ascii_case("CA") {
+        CA_SUBDIVISIONS
+    } else {
+        &[]
     }
 }
 
@@ -702,22 +705,26 @@ pub fn match_subdivision(country_code: &str, normalized: &str) -> Option<String>
         .find(|spec| {
             spec.code.eq_ignore_ascii_case(normalized)
                 || spec.english_name.eq_ignore_ascii_case(normalized)
-                || spec.extra_names.contains(&normalized)
+                || spec
+                    .extra_names
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(normalized))
         })
         .map(|spec| spec.id.to_owned())
 }
 
 pub fn match_county(country_code: &str, state_code: &str, normalized: &str) -> Option<String> {
-    if country_code != "US" {
+    if !country_code.eq_ignore_ascii_case("US") {
         return None;
     }
     US_COUNTIES
         .iter()
-        .find(|(state, _)| *state == state_code)
+        .find(|(state, _)| state.eq_ignore_ascii_case(state_code))
         .and_then(|(_, counties)| {
             counties
-                .contains(&normalized)
-                .then(|| normalized.to_owned())
+                .iter()
+                .find(|county| county.eq_ignore_ascii_case(normalized))
+                .map(|county| (*county).to_owned())
         })
 }
 
@@ -773,7 +780,7 @@ pub fn matching_radio_preset_ids(
 fn continent_for_country(country_code: &str) -> Option<RadioRegion> {
     COUNTRY_CONTINENTS
         .iter()
-        .find(|(code, _)| *code == country_code)
+        .find(|(code, _)| code.eq_ignore_ascii_case(country_code))
         .map(|(_, region)| *region)
 }
 
@@ -799,7 +806,9 @@ pub fn recommended_radio_preset_id(region: &RadioRegionFilter) -> Option<String>
                 country,
                 state,
                 keys
-            } if country == region.country_code && state == admin && keys.contains(&county)
+            } if country.eq_ignore_ascii_case(&region.country_code)
+                && state.eq_ignore_ascii_case(admin)
+                && keys.iter().any(|k| k.eq_ignore_ascii_case(county))
         )
     }) {
         return Some(preset.id.to_owned());
@@ -809,7 +818,8 @@ pub fn recommended_radio_preset_id(region: &RadioRegionFilter) -> Option<String>
             matches!(
                 p.availability,
                 PresetAvailability::SubRegions { country, areas }
-                    if country == region.country_code && areas.contains(&admin)
+                    if country.eq_ignore_ascii_case(&region.country_code)
+                        && areas.iter().any(|a| a.eq_ignore_ascii_case(admin))
             )
         })
     {
@@ -818,7 +828,8 @@ pub fn recommended_radio_preset_id(region: &RadioRegionFilter) -> Option<String>
     if let Some(preset) = ordered.iter().find(|p| {
         matches!(
             p.availability,
-            PresetAvailability::Countries(codes) if codes.contains(&region.country_code.as_str())
+            PresetAvailability::Countries(codes)
+                if codes.iter().any(|c| c.eq_ignore_ascii_case(&region.country_code))
         )
     }) {
         return Some(preset.id.to_owned());
@@ -858,8 +869,7 @@ pub fn resolve_radio_preset_id(
 }
 
 pub fn regions_for_country(country_code: Option<&str>) -> Vec<RadioRegion> {
-    let upper = country_code.map(str::to_ascii_uppercase);
-    match upper.as_deref().and_then(continent_for_country) {
+    match country_code.and_then(continent_for_country) {
         Some(NorthAmerica) => vec![NorthAmerica, Europe, Oceania, Asia],
         Some(Oceania) => vec![Oceania, NorthAmerica, Europe, Asia],
         Some(Europe) => vec![Europe, NorthAmerica, Oceania, Asia],
@@ -893,17 +903,19 @@ fn spec_is_selectable(spec: &RadioPresetSpec, region: Option<&RadioRegionFilter>
             state,
             keys,
         } => region.is_some_and(|r| {
-            r.country_code == country
-                && r.administrative_area_code.as_deref() == Some(state)
-                && r.county_key
-                    .as_deref()
-                    .is_some_and(|key| keys.contains(&key))
-        }),
-        PresetAvailability::SubRegions { country, areas } => region.is_some_and(|r| {
-            r.country_code == country
+            r.country_code.eq_ignore_ascii_case(country)
                 && r.administrative_area_code
                     .as_deref()
-                    .is_some_and(|area| areas.contains(&area))
+                    .is_some_and(|a| a.eq_ignore_ascii_case(state))
+                && r.county_key
+                    .as_deref()
+                    .is_some_and(|key| keys.iter().any(|k| k.eq_ignore_ascii_case(key)))
+        }),
+        PresetAvailability::SubRegions { country, areas } => region.is_some_and(|r| {
+            r.country_code.eq_ignore_ascii_case(country)
+                && r.administrative_area_code
+                    .as_deref()
+                    .is_some_and(|area| areas.iter().any(|a| a.eq_ignore_ascii_case(area)))
         }),
         PresetAvailability::Countries(_) | PresetAvailability::Continent(_) => true,
     }
@@ -921,8 +933,12 @@ pub fn radio_preset_ids_for_region(region: &RadioRegionFilter) -> Vec<String> {
         .iter()
         .filter(|spec| match spec.availability {
             PresetAvailability::Counties { country, .. }
-            | PresetAvailability::SubRegions { country, .. } => country == region.country_code,
-            PresetAvailability::Countries(codes) => codes.contains(&region.country_code.as_str()),
+            | PresetAvailability::SubRegions { country, .. } => {
+                country.eq_ignore_ascii_case(&region.country_code)
+            }
+            PresetAvailability::Countries(codes) => codes
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(&region.country_code)),
             PresetAvailability::Continent(_) => false,
         })
         .map(|p| p.id.to_owned())
@@ -1015,26 +1031,6 @@ pub fn reconcile_catalog_preset_id(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum RadioPresetAvailability {
-    Continent {
-        region: RadioRegion,
-    },
-    Countries {
-        codes: Vec<String>,
-    },
-    SubRegions {
-        country: String,
-        areas: Vec<String>,
-    },
-    Counties {
-        country: String,
-        state: String,
-        keys: Vec<String>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RadioPresetEntry {
     pub id: String,
@@ -1046,15 +1042,7 @@ pub struct RadioPresetEntry {
     pub coding_rate: u8,
     pub repeat_section_header: Option<String>,
     pub path_hash_size: Option<u8>,
-    pub availability: RadioPresetAvailability,
     pub recommendation_priority: u8,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct CountryContinent {
-    pub country_code: String,
-    pub region: RadioRegion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1092,31 +1080,11 @@ pub struct RadioParamLimits {
 pub struct RadioPresetCatalog {
     pub presets: Vec<RadioPresetEntry>,
     pub repeat_presets: Vec<RadioPresetEntry>,
-    pub continents: Vec<CountryContinent>,
     pub countries: Vec<CountryCatalogEntry>,
     pub limits: RadioParamLimits,
 }
 
 fn preset_entry(spec: &RadioPresetSpec) -> RadioPresetEntry {
-    let availability = match spec.availability {
-        PresetAvailability::Continent(region) => RadioPresetAvailability::Continent { region },
-        PresetAvailability::Countries(codes) => RadioPresetAvailability::Countries {
-            codes: codes.iter().map(|s| (*s).to_owned()).collect(),
-        },
-        PresetAvailability::SubRegions { country, areas } => RadioPresetAvailability::SubRegions {
-            country: country.to_owned(),
-            areas: areas.iter().map(|s| (*s).to_owned()).collect(),
-        },
-        PresetAvailability::Counties {
-            country,
-            state,
-            keys,
-        } => RadioPresetAvailability::Counties {
-            country: country.to_owned(),
-            state: state.to_owned(),
-            keys: keys.iter().map(|s| (*s).to_owned()).collect(),
-        },
-    };
     RadioPresetEntry {
         id: spec.id.to_owned(),
         name: spec.name.to_owned(),
@@ -1127,7 +1095,6 @@ fn preset_entry(spec: &RadioPresetSpec) -> RadioPresetEntry {
         coding_rate: spec.coding_rate,
         repeat_section_header: spec.repeat_section_header.map(str::to_owned),
         path_hash_size: spec.path_hash_size,
-        availability,
         recommendation_priority: spec.recommendation_priority,
     }
 }
@@ -1136,13 +1103,6 @@ pub fn radio_preset_catalog() -> RadioPresetCatalog {
     RadioPresetCatalog {
         presets: RADIO_PRESETS.iter().map(preset_entry).collect(),
         repeat_presets: REPEAT_RADIO_PRESETS.iter().map(preset_entry).collect(),
-        continents: COUNTRY_CONTINENTS
-            .iter()
-            .map(|(code, region)| CountryContinent {
-                country_code: (*code).to_owned(),
-                region: *region,
-            })
-            .collect(),
         countries: COUNTRY_CONTINENTS
             .iter()
             .map(|(code, region)| CountryCatalogEntry {
@@ -1258,17 +1218,18 @@ mod tests {
 
     #[test]
     fn country_catalog_matches_continents_and_subdivision_counts() {
-        use std::collections::BTreeSet;
+        use std::collections::{BTreeMap, BTreeSet};
 
         let catalog = radio_preset_catalog();
         assert_eq!(catalog.countries.len(), 36);
-        let continent_codes: BTreeSet<&str> = catalog
-            .continents
+        let continent_entries: BTreeMap<&str, RadioRegion> =
+            COUNTRY_CONTINENTS.iter().copied().collect();
+        let country_entries: BTreeMap<&str, RadioRegion> = catalog
+            .countries
             .iter()
-            .map(|c| c.country_code.as_str())
+            .map(|c| (c.id.as_str(), c.region))
             .collect();
-        let country_ids: BTreeSet<&str> = catalog.countries.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(continent_codes, country_ids);
+        assert_eq!(continent_entries, country_entries);
 
         let subs_for = |code: &str| -> BTreeSet<&str> {
             catalog
@@ -1407,5 +1368,30 @@ mod tests {
                 "country={country} state={state} normalized={normalized:?}"
             );
         }
+    }
+
+    #[test]
+    fn subdivision_and_county_matching_folds_ascii_case_uniformly() {
+        assert_eq!(
+            match_subdivision("us", "Washington DC").as_deref(),
+            Some("US-DC")
+        );
+        assert_eq!(
+            match_subdivision("US", "WASHINGTON D.C.").as_deref(),
+            Some("US-DC")
+        );
+        assert_eq!(match_subdivision("ca", "PEI").as_deref(), Some("CA-PE"));
+        assert_eq!(
+            match_subdivision("Ca", "Yukon Territory").as_deref(),
+            Some("CA-YT")
+        );
+        assert_eq!(
+            match_county("us", "us-ca", "Los Angeles").as_deref(),
+            Some("los angeles")
+        );
+        assert_eq!(
+            match_county("US", "US-CA", "SAN LUIS OBISPO").as_deref(),
+            Some("san luis obispo")
+        );
     }
 }

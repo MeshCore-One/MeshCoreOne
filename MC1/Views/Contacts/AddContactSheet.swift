@@ -336,7 +336,7 @@ private struct ErrorSection: View {
 // MARK: - Paste URL Section
 
 private struct PasteURLSection: View {
-  let onParsed: (MeshCoreURLParser.ContactResult) -> Void
+  let onParsed: (ContactResult) -> Void
 
   @State private var showError = false
 
@@ -344,7 +344,7 @@ private struct PasteURLSection: View {
     Section {
       Button(L10n.Contacts.Contacts.Add.pasteURL, systemImage: "doc.on.clipboard") {
         guard let clipboard = UIPasteboard.general.string,
-              let result = MeshCoreURLParser.parseContactURL(clipboard) else {
+              let result = MeshCoreURLCodec.parseContactURL(clipboard) else {
           showError = true
           return
         }

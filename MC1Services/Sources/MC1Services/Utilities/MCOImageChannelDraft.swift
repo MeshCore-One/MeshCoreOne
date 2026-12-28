@@ -50,9 +50,7 @@ public enum MCOImageChannelDraft: Sendable, Equatable {
     return mcoImageEvaluateChannelDraft(
       text: text,
       senderNameByteCount: UInt32(clamping: safeNameBytes),
-      supportsChannelData: supportsChannelData,
-      maxChannelDataBytes: UInt32(clamping: MCOImageWireBudget.maximumChannelDataBytes),
-      maxChannelTextBytes: UInt32(clamping: ProtocolLimits.maxChannelMessageLength(nodeNameByteCount: safeNameBytes))
+      supportsChannelData: supportsChannelData
     ).map(MCOImageChannelDraft.init)
   }
 }

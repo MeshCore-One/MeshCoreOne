@@ -10,7 +10,7 @@ struct AddContactConfirmationSheet: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.appState) private var appState
 
-  let contactResult: MeshCoreURLParser.ContactResult
+  let contactResult: ContactResult
   let onComplete: (ContactDTO?) -> Void
 
   @State private var existingContact: ContactDTO?
@@ -154,7 +154,7 @@ private struct ContactMissingDeviceContent: View {
 }
 
 #Preview {
-  let result = MeshCoreURLParser.ContactResult(
+  let result = ContactResult(
     name: "TestRepeater",
     publicKey: Data(repeating: 0xAA, count: 32),
     contactType: .repeater

@@ -4,91 +4,72 @@ import androidx.compose.runtime.Immutable
 import uniffi.mc1_codecs.McoDrawOp
 import uniffi.mc1_codecs.McoImageContent
 import uniffi.mc1_codecs.McoImageException
-import uniffi.mc1_ffi.encodeChannelAppDataEnvelope
-import uniffi.mc1_ffi.isMcoImageChannelDataText
+import uniffi.mc1_codecs.McoImageV4Document
+import uniffi.mc1_codecs.McoImageV4Point
+import uniffi.mc1_codecs.McoImageV4Style
+import uniffi.mc1_codecs.McoRasterTransport
 import uniffi.mc1_ffi.isMcoImageText
-import uniffi.mc1_ffi.mcoImageAppPayloadFromText
-import uniffi.mc1_ffi.mcoImageChannelAppPayload
 import uniffi.mc1_ffi.mcoImageDataField
 import uniffi.mc1_ffi.mcoImageDecodeText
+import uniffi.mc1_ffi.mcoImageEncodeRaster
 import uniffi.mc1_ffi.mcoImageRefreshNonce
-import uniffi.mc1_ffi.mcoImageTextFromAppPayload
 import kotlin.random.Random
+
+enum class MCOImageRasterTransport {
+    DIRECT,
+    CHANNEL_TEXT,
+    CHANNEL_DATA,
+}
+
+@Immutable
+data class MCOImageEncodedRaster(val text: String, val wireByteCount: Int)
 
 object MCOImageCodec {
     const val V3_SUBTYPE: Int = 0x13
     const val V4_SUBTYPE: Int = 0x14
-    private const val V4_VERSION = 4
-    private const val TEXT_PREFIX_LENGTH = 2
-    private const val MAXIMUM_VERSION_DIGITS = 2
-    private const val MAXIMUM_VERSION = 0x0F
-    private const val DECIMAL_BASE = 10
     private const val BYTE_SPACE = 256
     private const val BYTE_MASK = 0xFF
     private const val NEXT_LINE_CHAR = '\u0085'
 
-    fun isMCOImageText(text: String): Boolean = hasMcoImagePrefix(text) && isMcoImageText(text)
-
-    fun isChannelDataText(text: String): Boolean =
-        hasMcoImagePrefix(text, requireV4 = true) && isMcoImageChannelDataText(text)
+    fun isMCOImageText(text: String): Boolean = hasMCOImagePrefix(text) && isMcoImageText(text)
 
     fun content(text: String): MCOImageContent? {
-        if (!hasMcoImagePrefix(text)) return null
+        if (!hasMCOImagePrefix(text)) return null
         return mcoImageDecodeText(text)?.toDomain()
     }
 
-    fun text(fromAppPayload: ByteArray): String = mapMcoImageError {
-        mcoImageTextFromAppPayload(fromAppPayload)
+    fun encodeRaster(
+        image: MCOImageRaster,
+        transport: MCOImageRasterTransport,
+        senderNameByteCount: Int = 0,
+        nonce: Int = Random.nextInt(BYTE_SPACE),
+    ): MCOImageEncodedRaster = mapMcoImageError {
+        val ffiTransport = when (transport) {
+            MCOImageRasterTransport.DIRECT -> McoRasterTransport.DIRECT
+            MCOImageRasterTransport.CHANNEL_TEXT -> McoRasterTransport.CHANNEL_TEXT
+            MCOImageRasterTransport.CHANNEL_DATA -> McoRasterTransport.CHANNEL_DATA
+        }
+        val encoded = mcoImageEncodeRaster(
+            image = image.toFfi(),
+            transport = ffiTransport,
+            senderNameByteCount = maxOf(0, senderNameByteCount).toUInt(),
+            nonce = (nonce and BYTE_MASK).toUByte(),
+        )
+        MCOImageEncodedRaster(text = encoded.text, wireByteCount = encoded.wireByteCount.toInt())
     }
-
-    fun appPayload(fromText: String): ByteArray =
-        mcoImageAppPayloadFromText(fromText) ?: throw MCOImageCodecException.Damaged
 
     fun refreshNonce(inText: String, randomByte: () -> Int = { Random.nextInt(BYTE_SPACE) }): String =
         mapMcoImageError {
             mcoImageRefreshNonce(inText, (randomByte() and BYTE_MASK).toUByte())
         }
 
-    fun channelAppPayload(fromText: String): ByteArray = mapMcoImageError {
-        mcoImageChannelAppPayload(fromText)
-    }
-
-    internal fun hasMcoImagePrefix(text: String, requireV4: Boolean = false): Boolean {
-        val version = leadingMcoImageVersion(text) ?: return false
-        return !requireV4 || version == V4_VERSION
-    }
-
-    private fun leadingMcoImageVersion(text: String): Int? {
-        var index = 0
-        val length = text.length
-        while (index < length && isLeadingWhitespace(text[index])) {
-            index += 1
+    fun hasMCOImagePrefix(text: String): Boolean {
+        var i = 0
+        while (i < text.length && (text[i].isWhitespace() || text[i] == NEXT_LINE_CHAR)) {
+            i += 1
         }
-        val hasHeader = index + TEXT_PREFIX_LENGTH < length &&
-            text[index] == 'i' &&
-            text[index + 1] == 'm'
-        if (!hasHeader) return null
-        index += TEXT_PREFIX_LENGTH
-
-        var digits = 0
-        var version = 0
-        while (index < length && digits < MAXIMUM_VERSION_DIGITS) {
-            val ch = text[index]
-            if (ch !in '0'..'9') break
-            version = version * DECIMAL_BASE + (ch - '0')
-            digits += 1
-            index += 1
-        }
-        val valid = digits >= 1 &&
-            version <= MAXIMUM_VERSION &&
-            index < length &&
-            text[index] == ':' &&
-            index + 1 < length
-        return if (valid) version else null
+        return i + 2 < text.length && text[i] == 'i' && text[i + 1] == 'm' && text[i + 2] in '0'..'9'
     }
-
-    private fun isLeadingWhitespace(ch: Char): Boolean =
-        ch.isWhitespace() || Character.isSpaceChar(ch) || ch == NEXT_LINE_CHAR
 }
 
 sealed class MCOImageCodecException(message: String) : Exception(message) {
@@ -125,6 +106,41 @@ internal fun McoImageContent.toDomain(): MCOImageContent = when (this) {
     McoImageContent.Unsupported -> MCOImageContent.Unsupported
     McoImageContent.Damaged -> MCOImageContent.Damaged
 }
+
+@Immutable
+data class MCOImageV4Document(
+    val width: Int,
+    val height: Int,
+    val profile: Int,
+    val backgroundColor: Int?,
+    val figures: List<MCOImageFigure>,
+)
+
+@Immutable
+data class MCOImageV4Point(val x: Int, val y: Int)
+
+@Immutable
+data class MCOImageV4Style(val fillColor: Int?, val strokeColor: Int?, val strokeWidth: Int)
+
+object MCOImageWireBudget {
+    const val MAXIMUM_CHANNEL_DATA_BYTES = 165
+}
+
+internal fun McoImageV4Point.toDomain(): MCOImageV4Point = MCOImageV4Point(x = x.toInt(), y = y.toInt())
+
+internal fun McoImageV4Style.toDomain(): MCOImageV4Style = MCOImageV4Style(
+    fillColor = fillColor?.toInt(),
+    strokeColor = strokeColor?.toInt(),
+    strokeWidth = strokeWidth.toInt(),
+)
+
+internal fun McoImageV4Document.toDomain(): MCOImageV4Document = MCOImageV4Document(
+    width = width.toInt(),
+    height = height.toInt(),
+    profile = profile.toInt(),
+    backgroundColor = backgroundColor?.toInt(),
+    figures = ops.map { it.toDomain() },
+)
 
 @Immutable
 sealed interface MCOImageFigure {
@@ -234,9 +250,6 @@ private fun unpackPathPoints(data: ByteArray): List<MCOImageV4Point> {
 
 object MCOImageTransport {
     const val APPLICATION_DATA_TYPE: Int = 0x0120
-
-    fun encode(text: String, senderName: String): ByteArray =
-        encodeChannelAppDataEnvelope(MCOImageCodec.channelAppPayload(fromText = text), senderName)
 
     fun dataField(text: String, senderName: String): ByteArray =
         mcoImageDataField(text, senderName) ?: throw MCOImageCodecException.Damaged

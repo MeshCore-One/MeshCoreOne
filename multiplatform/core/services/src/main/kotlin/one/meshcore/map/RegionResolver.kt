@@ -9,6 +9,7 @@ import one.meshcore.backup.RegionSource
 import one.meshcore.chat.translation.platformRegionDisplayName
 import one.meshcore.settings.RadioPresets
 import one.meshcore.theme.AppColorSchemePreference
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -68,7 +69,7 @@ class RegionResolver(
         )
     }
 
-    private fun normalize(value: String): String = foldDiacritics(value.trim().lowercase())
+    private fun normalize(value: String): String = foldDiacritics(value.trim().lowercase(Locale.ROOT))
 
     private suspend fun cached(key: CacheKey): RegionSelection? = cacheMutex.withLock {
         cache[key]?.takeIf { it.isFresh }?.value
@@ -132,12 +133,6 @@ object RegionalAreas : RegionalAreasMatcher {
         }
     }
 
-    val usSubdivisions: List<Subdivision> by lazy { subdivisions(US_COUNTRY_CODE) }
-
-    val auSubdivisions: List<Subdivision> by lazy { subdivisions("AU") }
-
-    val caSubdivisions: List<Subdivision> by lazy { subdivisions("CA") }
-
     fun showsSubdivisionPicker(countryCode: String?): Boolean = subdivisions(countryCode).size > 1
 
     fun subdivisions(countryCode: String?): List<Subdivision> {
@@ -184,7 +179,7 @@ object RegionalAreas : RegionalAreasMatcher {
     private const val US_COUNTRY_CODE = "US"
 
     private val englishSubdivisionFallbacks: Map<String, String> by lazy {
-        (usSubdivisions + auSubdivisions + caSubdivisions).associate { it.id to it.englishName }
+        countries.flatMap { it.subdivisions }.associate { it.id to it.englishName }
     }
 }
 

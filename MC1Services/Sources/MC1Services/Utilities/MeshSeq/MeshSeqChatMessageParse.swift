@@ -16,7 +16,7 @@ public struct MeshSeqChatMessageParse: Sendable {
   public func makeParsedMessage() -> ParsedMeshSeqMessage {
     ParsedMeshSeqMessage(
       proseText: proseText,
-      contents: matches.map { .sequence($0.makeSummary()) }
+      contents: matches.map { .sequence($0.summary) }
     )
   }
 }

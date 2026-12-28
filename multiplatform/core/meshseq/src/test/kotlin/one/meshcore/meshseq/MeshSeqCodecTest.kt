@@ -1,16 +1,20 @@
 package one.meshcore.meshseq
 
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import one.meshcore.backup.MessageDto
 import one.meshcore.chat.ChatConstants
-import uniffi.mc1_ffi.FfiCancelToken
-import uniffi.mc1_ffi.cleanMeshSeqName
-import uniffi.mc1_ffi.cleanMeshSeqText
-import uniffi.mc1_ffi.encodeBase91
-import java.io.File
+import one.meshcore.chat.DeduplicationKey
+import one.meshcore.chat.isDatagramMeshSeq
+import one.meshcore.model.MessageDirection
+import one.meshcore.model.MessageStatus
+import one.meshcore.model.TextType
+import one.meshcore.model.Uuid
 import kotlin.math.abs
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -20,39 +24,10 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MeshSeqCodecTest {
-    private val json = Json { ignoreUnknownKeys = true }
-
-    @Test
-    fun `validates and summarizes all 55 official meshseq test vectors`() {
-        val root = loadVectorFile()
-        assertEquals(55, root.vectors.size)
-
-        for (vector in root.vectors) {
-            val text = resolveVectorText(vector)
-            if (vector.expect.error != null) {
-                assertFailsWith<MeshSeqCodecException>(
-                    message = "Expected error (${vector.expect.error}) for vector ${vector.name}",
-                ) {
-                    MeshSeqCodec.validatedRawPayload(fromText = text)
-                }
-                assertFalse(MeshSeqCodec.isMeshSeqText(text), vector.name)
-                continue
-            }
-
-            MeshSeqCodec.validatedRawPayload(fromText = text)
-            val content = assertIs<MeshSeqContent.Sequence>(MeshSeqCodec.content(text), vector.name)
-            val summary = content.summary
-            assertEquals(vector.expect.bpm, summary.bpm, vector.name)
-            assertEquals(vector.expect.message, summary.message, vector.name)
-            assertEquals((vector.expect.lengthSteps ?: 0) > 0, summary.isPlayable, vector.name)
-            assertEquals(MeshSeqSummary.WAVEFORM_BAR_COUNT, summary.waveformBars.size, vector.name)
-        }
-    }
-
     @Test
     fun `cleanText normalizes curly quotes ellipsis and strips invisible whitespace`() {
         val input = " \u201Csq1:\u2026#fKA\u00A0\u200B\n\uFEFFyc\u02BA\u201D "
-        assertEquals("\"sq1:...#fKAyc\"\"", cleanMeshSeqText(input))
+        assertEquals("\"sq1:...#fKAyc\"\"", MeshSeqCodec.cleanText(input))
     }
 
     @Test
@@ -63,7 +38,10 @@ class MeshSeqCodecTest {
         assertFalse(MeshSeqCodec.isMeshSeqText("sq1: @[Alice] listen"))
         assertFalse(MeshSeqCodec.isMeshSeqText("sq1: #fKAyc7W0pXd1Em&+\"uJPY\""))
         assertTrue(MeshSeqCodec.isMeshSeqText(ringtone))
-        assertEquals(ringtone, MeshSeqCodec.canonicalText(ringtone))
+        assertEquals(ringtone, MeshSeqCodec.canonicalPastedText(ringtone))
+        val valid = assertIs<MeshSeqCodec.PastedInspection.Valid>(MeshSeqCodec.inspectPasted(ringtone))
+        assertEquals(ringtone, valid.canonicalText)
+        assertEquals(ringtone, MeshSeqCodec.encode(valid.rawPayload))
         assertFalse(MeshSeqCodec.isMeshSeqText("sq1:invalid\\"))
         assertNull(MeshSeqCodec.content("sq1:invalid\\"))
         assertFalse(MeshSeqCodec.isMeshSeqText("sq1:invalid!"))
@@ -76,42 +54,34 @@ class MeshSeqCodecTest {
 
         val punctuated = "$ringtone."
         assertFalse(MeshSeqCodec.isMeshSeqText(punctuated))
-        assertFailsWith<MeshSeqCodecException.Damaged> {
-            MeshSeqCodec.canonicalText(punctuated)
-        }
+        assertNull(MeshSeqCodec.canonicalPastedText(punctuated))
         val parsedPunctuated = assertNotNull(MeshSeqCodec.parseChatMessage(punctuated))
         assertTrue(parsedPunctuated.isPureSequenceMessage)
         assertEquals(1, parsedPunctuated.matches.size)
         assertEquals(ringtone, parsedPunctuated.matches[0].canonicalText)
         assertNotNull(MeshSeqCodec.content(punctuated))
 
-        val unsupported = MeshSeqCodec.TEXT_PREFIX +
-            encodeBase91(byteArrayOf(0x54, 0x50, 0x01, 60, 4, 1, 0x08))
+        val unsupported = MeshSeqCodec.encode(byteArrayOf(0x54, 0x50, 0x01, 60, 4, 1, 0x08))
         assertFalse(MeshSeqCodec.isMeshSeqText(unsupported))
+        assertNull(MeshSeqCodec.inspectPasted(unsupported))
         assertNull(MeshSeqCodec.content(unsupported))
         assertTrue(MeshSeqCodec.findSequences(unsupported).isEmpty())
-        assertFailsWith<MeshSeqCodecException.Unsupported> {
-            MeshSeqCodec.validatedRawPayload(unsupported)
-        }
 
-        val empty = MeshSeqCodec.TEXT_PREFIX + encodeBase91(byteArrayOf(0x44, 0x50, 0x80.toByte()))
+        val empty = MeshSeqCodec.encode(byteArrayOf(0x44, 0x50, 0x80.toByte()))
         assertFalse(MeshSeqCodec.isMeshSeqText(empty))
+        assertNull(MeshSeqCodec.inspectPasted(empty))
         assertNull(MeshSeqCodec.content(empty))
         assertTrue(MeshSeqCodec.findSequences(empty).isEmpty())
-        assertFailsWith<MeshSeqCodecException.Damaged> {
-            MeshSeqCodec.validatedRawPayload(empty)
-        }
     }
 
     @Test
     fun `empty sequences are damaged and empty groups stay finite on a playable song`() {
-        val emptyText = MeshSeqCodec.TEXT_PREFIX + encodeBase91(byteArrayOf(0x44, 0x50, 0x80.toByte()))
-        assertFailsWith<MeshSeqCodecException.Damaged> {
-            MeshSeqCodec.validatedRawPayload(fromText = emptyText)
-        }
+        val emptyText = MeshSeqCodec.encode(byteArrayOf(0x44, 0x50, 0x80.toByte()))
+        assertFalse(MeshSeqCodec.isMeshSeqText(emptyText))
+        assertNull(MeshSeqCodec.inspectPasted(emptyText))
 
         val emptyGroupPayload = byteArrayOf(0x44, 0x50, 0x11, 60, 0x00, 0x02, 0x07, 0x07, 0x06, 0x04, 0, 0, 1, 0)
-        val emptyGroupText = MeshSeqCodec.TEXT_PREFIX + encodeBase91(emptyGroupPayload)
+        val emptyGroupText = MeshSeqCodec.encode(emptyGroupPayload)
         val summary = assertIs<MeshSeqContent.Sequence>(MeshSeqCodec.content(emptyGroupText)).summary
         assertTrue(summary.isPlayable)
         assertTrue(summary.durationSeconds > 0.0 && summary.durationSeconds.isFinite())
@@ -121,17 +91,15 @@ class MeshSeqCodecTest {
     @Test
     fun `sub-second loop bit stays off until the listener turns it on`() {
         val payload = byteArrayOf(0x44, 0x50, 0x81.toByte(), 60, 81, 1, 0x08)
-        val text = MeshSeqCodec.TEXT_PREFIX + encodeBase91(payload)
-        val summary = assertIs<MeshSeqCodec.PastedParse.Decoded>(MeshSeqCodec.parsePasted(text)).summary
+        val text = MeshSeqCodec.encode(payload)
+        val summary = assertIs<MeshSeqContent.Sequence>(MeshSeqCodec.content(text)).summary
         assertTrue(summary.durationSeconds < MIN_LOOP_SECONDS)
         assertFalse(summary.loopByDefault)
         assertTrue(summary.isPlayable)
 
         val oneSecondPayload = byteArrayOf(0x44, 20, 0x81.toByte(), 60, 81, 1, 0x0B)
-        val oneSecondText = MeshSeqCodec.TEXT_PREFIX + encodeBase91(oneSecondPayload)
-        val oneSecondSummary = assertIs<MeshSeqCodec.PastedParse.Decoded>(
-            MeshSeqCodec.parsePasted(oneSecondText),
-        ).summary
+        val oneSecondText = MeshSeqCodec.encode(oneSecondPayload)
+        val oneSecondSummary = assertIs<MeshSeqContent.Sequence>(MeshSeqCodec.content(oneSecondText)).summary
         assertTrue(abs(oneSecondSummary.durationSeconds - MIN_LOOP_SECONDS) < 0.000_001)
         assertTrue(oneSecondSummary.loopByDefault)
     }
@@ -145,7 +113,7 @@ class MeshSeqCodecTest {
         assertTrue(drumsContent.summary.waveformBars.any { it > 0f })
 
         val restOnlyPayload = byteArrayOf(0x44, 0x50, 0x01, 60, 0x00, 0x02, 0x07, 0x07)
-        val restOnly = MeshSeqCodec.TEXT_PREFIX + encodeBase91(restOnlyPayload)
+        val restOnly = MeshSeqCodec.encode(restOnlyPayload)
         val restContent = assertIs<MeshSeqContent.Sequence>(MeshSeqCodec.content(restOnly))
         assertTrue(restContent.summary.isPlayable)
         assertEquals(MeshSeqSummary.WAVEFORM_BAR_COUNT, restContent.summary.waveformBars.size)
@@ -162,7 +130,7 @@ class MeshSeqCodecTest {
         assertTrue((summary.waveformBars.minOrNull() ?: 1f) < 0.4f)
 
         val noteThenRestPayload = byteArrayOf(0x44, 0x50, 0x01, 60, 81, 2, 0x08, 0x07)
-        val tailRestText = MeshSeqCodec.TEXT_PREFIX + encodeBase91(noteThenRestPayload)
+        val tailRestText = MeshSeqCodec.encode(noteThenRestPayload)
         val tailRest = assertIs<MeshSeqContent.Sequence>(MeshSeqCodec.content(tailRestText)).summary
         assertEquals(MeshSeqSummary.WAVEFORM_BAR_COUNT, tailRest.waveformBars.size)
         assertEquals(1f, tailRest.waveformBars.first())
@@ -188,7 +156,7 @@ class MeshSeqCodecTest {
             0x0F,
             0x07,
         )
-        val text = MeshSeqCodec.TEXT_PREFIX + encodeBase91(payload)
+        val text = MeshSeqCodec.encode(payload)
         val summary = assertIs<MeshSeqContent.Sequence>(MeshSeqCodec.content(text)).summary
         val bars = summary.waveformBars
         assertEquals(MeshSeqSummary.WAVEFORM_BAR_COUNT, bars.size)
@@ -203,22 +171,11 @@ class MeshSeqCodecTest {
     @Test
     fun `waveform bars draw a kick shorter than a snare`() {
         val payload = byteArrayOf(0x44, 0x50, 0x04, 0x03, 0x01, 0x00, 0x00, 0x01)
-        val text = MeshSeqCodec.TEXT_PREFIX + encodeBase91(payload)
+        val text = MeshSeqCodec.encode(payload)
         val summary = assertIs<MeshSeqContent.Sequence>(MeshSeqCodec.content(text)).summary
         val bars = summary.waveformBars
         assertEquals(MeshSeqSummary.WAVEFORM_BAR_COUNT, bars.size)
         assertTrue(bars[24] > bars[0])
-    }
-
-    @Test
-    fun `extractTitleMessage reads Type 7 without full LZ decode`() {
-        val root = loadVectorFile()
-        for (vector in root.vectors) {
-            val text = vector.text
-            if (vector.expect.error == null && text != null) {
-                assertEquals(vector.expect.message, MeshSeqCodec.extractTitleMessage(text), vector.name)
-            }
-        }
     }
 
     @Test
@@ -230,20 +187,81 @@ class MeshSeqCodecTest {
             10, 5, 1, 35, 0, 50, 0x99.toByte(),
             6, 2, 0x03, 0x00,
         )
-        val text = MeshSeqCodec.TEXT_PREFIX + encodeBase91(payload)
+        val text = MeshSeqCodec.encode(payload)
         val summary = assertIs<MeshSeqContent.Sequence>(MeshSeqCodec.content(text)).summary
         assertEquals(MeshSeqSummary.WAVEFORM_BAR_COUNT, summary.waveformBars.size)
         assertTrue((summary.waveformBars.firstOrNull() ?: 0f) > 0f)
 
         val repeated = byteArrayOf(0x44, 0x50, 0x11, 60, 81, 1, 0x08, 10, 0, 10, 2, 0, 35)
-        assertFailsWith<MeshSeqCodecException.Damaged> {
-            MeshSeqCodec.validatedRawPayload(fromText = MeshSeqCodec.TEXT_PREFIX + encodeBase91(repeated))
-        }
+        val repeatedText = MeshSeqCodec.encode(repeated)
+        assertFalse(MeshSeqCodec.isMeshSeqText(repeatedText))
+        assertNull(MeshSeqCodec.inspectPasted(repeatedText))
 
         val tooManyPatterns = hexToBytes("446e1d0e3c51062b43542b436407010110045515010108")
-        assertFailsWith<MeshSeqCodecException.Damaged> {
-            MeshSeqCodec.validatedRawPayload(fromText = MeshSeqCodec.TEXT_PREFIX + encodeBase91(tooManyPatterns))
+        val tooManyText = MeshSeqCodec.encode(tooManyPatterns)
+        assertFalse(MeshSeqCodec.isMeshSeqText(tooManyText))
+        assertNull(MeshSeqCodec.inspectPasted(tooManyText))
+    }
+
+    @Test
+    fun `chat scanner handles emoji UTF-16 spans ZWNJ ZWJ and prose stripping`() {
+        val ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
+
+        val emojiPrefixed = "\uD83C\uDFB5 $ringtone"
+        val parsedEmoji = assertNotNull(MeshSeqCodec.parseChatMessage(emojiPrefixed))
+        assertEquals(1, parsedEmoji.matches.size)
+        assertEquals(3 until (3 + ringtone.length), parsedEmoji.matches[0].range)
+        assertEquals(ringtone, emojiPrefixed.substring(parsedEmoji.matches[0].range))
+        assertEquals("\uD83C\uDFB5", parsedEmoji.proseText)
+        assertEquals("\uD83C\uDFB5", MeshSeqCodec.proseExcludingSequences(emojiPrefixed))
+
+        val emojiWrapped = "\uD83C\uDFB6\uD83C\uDFB5 $ringtone! \uD83C\uDFA7 $ringtone"
+        val parsedWrapped = assertNotNull(MeshSeqCodec.parseChatMessage(emojiWrapped))
+        assertEquals(2, parsedWrapped.matches.size)
+        for (match in parsedWrapped.matches) {
+            assertEquals(ringtone, emojiWrapped.substring(match.range))
         }
+        assertEquals(parsedWrapped.proseText, MeshSeqCodec.proseExcludingSequences(emojiWrapped))
+
+        for (invisible in listOf("\u200C", "\u200D")) {
+            val injected = "${MeshSeqCodec.TEXT_PREFIX}$invisible${ringtone.removePrefix(MeshSeqCodec.TEXT_PREFIX)}"
+            assertTrue(MeshSeqCodec.isMeshSeqText(injected))
+            assertEquals(ringtone, MeshSeqCodec.canonicalPastedText(injected))
+            val inspected = assertIs<MeshSeqCodec.PastedInspection.Valid>(MeshSeqCodec.inspectPasted(injected))
+            assertEquals(ringtone, inspected.canonicalText)
+            val content = assertIs<MeshSeqContent.Sequence>(MeshSeqCodec.content(injected))
+            assertEquals(ringtone, content.summary.canonicalText)
+
+            val mixed = "check $injected"
+            val parsedMixed = assertNotNull(MeshSeqCodec.parseChatMessage(mixed))
+            assertEquals(1, parsedMixed.matches.size)
+            assertEquals(ringtone, parsedMixed.matches[0].canonicalText)
+            assertEquals(injected, mixed.substring(parsedMixed.matches[0].range))
+            assertEquals("check", parsedMixed.proseText)
+            assertEquals("check", MeshSeqCodec.proseExcludingSequences(mixed))
+            assertEquals(
+                "check \u266A Music sequence",
+                MeshSeqCodec.fastDisplaySummaryText(mixed, fallbackTitle = "Music sequence"),
+            )
+            assertIs<MeshSeqChannelDraft.Datagram>(
+                MeshSeqChannelDraft.evaluate(text = injected, senderNameByteCount = 5, supportsChannelData = true),
+            )
+        }
+
+        val familyMessage = "👨‍👩‍👧‍👦 check $ringtone"
+        val parsedFamily = assertNotNull(MeshSeqCodec.parseChatMessage(familyMessage))
+        assertEquals("👨‍👩‍👧‍👦 check", parsedFamily.proseText)
+        assertEquals("👨‍👩‍👧‍👦 check", MeshSeqCodec.proseExcludingSequences(familyMessage))
+
+        val zwjWrapped = "❤️‍🔥 $ringtone 🏳️‍🌈"
+        val parsedZwjWrapped = assertNotNull(MeshSeqCodec.parseChatMessage(zwjWrapped))
+        assertEquals("❤️‍🔥 🏳️‍🌈", parsedZwjWrapped.proseText)
+        assertEquals("❤️‍🔥 🏳️‍🌈", MeshSeqCodec.proseExcludingSequences(zwjWrapped))
+
+        val danglingZwj = "listen \u200D$ringtone now"
+        val parsedDanglingZwj = assertNotNull(MeshSeqCodec.parseChatMessage(danglingZwj))
+        assertEquals("listen now", parsedDanglingZwj.proseText)
+        assertEquals("listen now", MeshSeqCodec.proseExcludingSequences(danglingZwj))
     }
 
     @Test
@@ -254,23 +272,15 @@ class MeshSeqCodecTest {
             assertFalse(MeshSeqCodec.isMeshSeqText(edge), edge)
         }
 
-        val root = loadVectorFile()
-        val mangled = root.vectors.first { it.name.contains("phone-mangled", ignoreCase = true) }
-        val mangledSummary = assertIs<MeshSeqCodec.PastedParse.Decoded>(
-            MeshSeqCodec.parsePasted(assertNotNull(mangled.text)),
-        ).summary
-        assertEquals(mangled.expect.bpm, mangledSummary.bpm)
-
         val ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
-        assertTrue(MeshSeqCodec.isMeshSeqText("\uFEFF\u2060$ringtone\u200C\u001C"))
+        val mangled = " \uFEFF\u2060sq1:#fKA\u200Byc7W0pXd1Em&+\u201CuJPY\u201D\u200C\u001C "
+        assertTrue(MeshSeqCodec.isMeshSeqText(mangled))
+        assertEquals(ringtone, MeshSeqCodec.canonicalPastedText(mangled))
 
-        val punctuationTargets = listOf("extension 4" to ".", "traveler" to "!", "party line" to "!")
-        for ((nameSub, punct) in punctuationTargets) {
-            val vector = root.vectors.first { it.name.contains(nameSub, ignoreCase = true) }
-            val vectorText = assertNotNull(vector.text)
-            val matches = MeshSeqCodec.findSequences("Listen $vectorText$punct")
-            assertEquals(1, matches.size, vector.name)
-            assertEquals(cleanMeshSeqText(vectorText), matches.first().canonicalText, vector.name)
+        for (punct in listOf(".", "!")) {
+            val matches = MeshSeqCodec.findSequences("Listen $ringtone$punct")
+            assertEquals(1, matches.size, punct)
+            assertEquals(ringtone, matches.first().canonicalText, punct)
         }
     }
 
@@ -280,21 +290,27 @@ class MeshSeqCodecTest {
         val mixed = assertNotNull(MeshSeqCodec.parseChatMessage("check $song1! nice"))
         assertEquals(1, mixed.matches.size)
         assertEquals("check ! nice", mixed.proseText)
+        assertEquals("check ! nice", MeshSeqCodec.proseExcludingSequences("check $song1! nice"))
         assertFalse(mixed.isPureSequenceMessage)
 
         val multi = assertNotNull(MeshSeqCodec.parseChatMessage("$song1\u00A0and\n$song1"))
         assertEquals(2, multi.matches.size)
         assertEquals("and", multi.proseText)
+        assertEquals("and", MeshSeqCodec.proseExcludingSequences("$song1\u00A0and\n$song1"))
         assertFalse(multi.isPureSequenceMessage)
+
+        assertEquals("", MeshSeqCodec.proseExcludingSequences(song1))
+        assertEquals("plain message", MeshSeqCodec.proseExcludingSequences("plain message"))
+        assertEquals("foo sq1:hello", MeshSeqCodec.proseExcludingSequences("foo sq1:hello"))
 
         assertTrue(MeshSeqCodec.findSequences("x$song1").isEmpty())
         assertTrue(MeshSeqCodec.findSequences("foo sq1:hello").isEmpty())
 
-        val raw = MeshSeqCodec.rawPayload(song1).copyOf()
+        val raw = assertIs<MeshSeqCodec.PastedInspection.Valid>(MeshSeqCodec.inspectPasted(song1)).rawPayload.copyOf()
         raw[2] = (raw[2].toInt() or 0x10).toByte()
         val titleBytes = "Traveler".encodeToByteArray()
         val titledPayload = raw + byteArrayOf(7, titleBytes.size.toByte()) + titleBytes
-        val titledSong = MeshSeqCodec.TEXT_PREFIX + encodeBase91(titledPayload)
+        val titledSong = MeshSeqCodec.encode(titledPayload)
 
         assertEquals(
             "listen ♪ Music sequence",
@@ -323,49 +339,80 @@ class MeshSeqCodecTest {
         assertNull(MeshSeqCodec.unicastDraftCanSend("sq1:invalid!", maxBytes = 150))
         assertEquals(true, MeshSeqCodec.unicastDraftCanSend("\uFEFF$ringtone\u200B", maxBytes = 150))
         assertEquals(false, MeshSeqCodec.unicastDraftCanSend(ringtone, maxBytes = 10))
-        val giant = MeshSeqCodec.TEXT_PREFIX + encodeBase91(ByteArray(300) { 0x11 })
+        val giant = MeshSeqCodec.encode(ByteArray(300) { 0x11 })
+        assertIs<MeshSeqCodec.PastedInspection.Oversized>(MeshSeqCodec.inspectPasted(giant))
         assertEquals(false, MeshSeqCodec.unicastDraftCanSend(giant, maxBytes = 500))
 
-        assertEquals("", cleanMeshSeqName("\uFEFF\u200E\u001F  "))
+        assertEquals("", MeshSeqCodec.cleanName("\uFEFF\u200E\u001F  "))
         val longDirty = "  \u202EAlice   " + "B".repeat(40) + "\u00A0"
-        val cleanedName = cleanMeshSeqName(longDirty)
+        val cleanedName = MeshSeqCodec.cleanName(longDirty)
         assertEquals(32, cleanedName.codePointCount(0, cleanedName.length))
         assertTrue(cleanedName.startsWith("Alice B"))
     }
 
     @Test
-    fun `transport encodes decodes and enforces 165 byte wire limit`() {
+    fun `transport builds dataField within 165 byte wire limit and classifies datagram messages`() {
         val ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
         val sendTime = 1_765_200_000L
-        val payload = MeshSeqTransport.encode(text = ringtone, senderName = "Ada 🎶", sendTime = sendTime)
-        val raw = MeshSeqCodec.rawPayload(ringtone)
-        assertEquals(MeshSeqTransport.FORMAT_BYTE, raw[0].toInt() and 0xFF)
+        val senderName = "Ada 🎶"
+        val senderBytes = senderName.encodeToByteArray()
+        val payload = MeshSeqTransport.dataField(text = ringtone, senderName = senderName, sendTime = sendTime)
+        assertTrue(payload.size > 1 + senderBytes.size)
+        assertEquals(senderBytes.size, payload[0].toInt() and 0xFF)
+        assertContentEquals(senderBytes, payload.copyOfRange(1, 1 + senderBytes.size))
+        assertEquals(MeshSeqTransport.FORMAT_BYTE, payload[1 + senderBytes.size].toInt() and 0xFF)
 
-        val decoded = assertNotNull(MeshSeqTransport.decode(MeshSeqTransport.APPLICATION_DATA_TYPE, payload))
-        assertEquals("Ada 🎶", decoded.senderName)
-        assertEquals(ringtone, decoded.text)
-        assertEquals(sendTime, decoded.sendTime)
-        assertNull(MeshSeqTransport.decode(0xFFFF, payload))
-
-        val exact165 = MeshSeqTransport.encode(
-            text = MeshSeqCodec.TEXT_PREFIX + encodeBase91(playableBody(149)),
+        val exact165 = MeshSeqTransport.dataField(
+            text = MeshSeqCodec.encode(playableBody(149)),
             senderName = "",
             sendTime = sendTime,
         )
         assertEquals(ChatConstants.MAXIMUM_CHANNEL_DATA_BYTES, exact165.size)
-        assertNotNull(MeshSeqTransport.decode(MeshSeqTransport.APPLICATION_DATA_TYPE, exact165))
 
-        val over166 = uniffi.mc1_ffi.encodeChannelAppDataEnvelope(
-            appPayload = MeshSeqTransport.applicationPayload(body = playableBody(150), sendTime = sendTime),
+        val over166 = MeshSeqTransport.dataField(
+            text = MeshSeqCodec.encode(playableBody(150)),
             senderName = "",
+            sendTime = sendTime,
         )
         assertEquals(ChatConstants.MAXIMUM_CHANNEL_DATA_BYTES + 1, over166.size)
-        assertNull(MeshSeqTransport.decode(MeshSeqTransport.APPLICATION_DATA_TYPE, over166))
+        assertFailsWith<MeshSeqCodecException.Damaged> {
+            MeshSeqTransport.dataField(text = "sq1:hello", senderName = "Ada", sendTime = sendTime)
+        }
+        assertFailsWith<MeshSeqCodecException.Damaged> {
+            MeshSeqTransport.dataField(text = "plain text", senderName = "Ada", sendTime = sendTime)
+        }
+
+        val matchingKey = "${DeduplicationKey.CHANNEL_PREFIX}1-${DeduplicationKey.CHANNEL_MESH_SEQ_MARKER}-abcd"
+        val incomingDatagram = sampleMessage(
+            text = ringtone,
+            channelIndex = 1,
+            direction = MessageDirection.INCOMING,
+            senderNodeName = "Alice",
+            deduplicationKey = matchingKey,
+        )
+        assertTrue(incomingDatagram.isDatagramMeshSeq)
+        assertFalse(incomingDatagram.copy(text = "sq1:hello").isDatagramMeshSeq)
+        assertFalse(incomingDatagram.copy(text = "plain text").isDatagramMeshSeq)
+        assertFalse(incomingDatagram.copy(deduplicationKey = "ch-1-other").isDatagramMeshSeq)
+        assertFalse(incomingDatagram.copy(channelIndex = null).isDatagramMeshSeq)
+
+        val outgoingDatagram = sampleMessage(
+            text = ringtone,
+            channelIndex = 1,
+            direction = MessageDirection.OUTGOING,
+            senderNodeName = "Alice",
+            deduplicationKey = null,
+        )
+        assertTrue(outgoingDatagram.isDatagramMeshSeq)
+        assertFalse(outgoingDatagram.copy(senderNodeName = null).isDatagramMeshSeq)
+        assertFalse(outgoingDatagram.copy(channelIndex = null).isDatagramMeshSeq)
     }
 
     @Test
     fun `ChannelRichDraft evaluates sq1 across firmware and 165 vs 166 wire boundary`() {
         val ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
+        assertNull(ChannelRichDraft.evaluate(text = "plain text", senderNameByteCount = 5, supportsChannelData = true))
+
         val draft = assertIs<ChannelRichDraft.MeshSeq>(
             ChannelRichDraft.evaluate(text = ringtone, senderNameByteCount = 5, supportsChannelData = true),
         ).draft
@@ -379,16 +426,17 @@ class MeshSeqCodecTest {
 
         val senderName = "救援隊"
         val senderBytes = senderName.encodeToByteArray().size
-        val text165 = MeshSeqCodec.TEXT_PREFIX + encodeBase91(playableBody(140))
+        val text165 = MeshSeqCodec.encode(playableBody(140))
         val exact = ChannelRichDraft.evaluate(
             text = text165,
             senderNameByteCount = senderBytes,
             supportsChannelData = true,
+            senderName = "  \u202E$senderName\u00A0 ",
         )
         assertEquals(true, exact?.isSendable)
         assertEquals(false, exact?.isOverLimit)
 
-        val text166 = MeshSeqCodec.TEXT_PREFIX + encodeBase91(playableBody(141))
+        val text166 = MeshSeqCodec.encode(playableBody(141))
         val over = ChannelRichDraft.evaluate(
             text = text166,
             senderNameByteCount = senderBytes,
@@ -406,34 +454,35 @@ class MeshSeqCodecTest {
 
         val rawTextOver = ByteArray(118) { 0x0B }
         val bigPayload = byteArrayOf(0x44, 0x50, 0x01, 60, 4, 118) + rawTextOver
-        val bigText = MeshSeqCodec.TEXT_PREFIX + encodeBase91(bigPayload)
+        val bigText = MeshSeqCodec.encode(bigPayload)
         assertTrue(bigText.encodeToByteArray().size > ChatConstants.maxChannelMessageLength(5))
         assertIs<MeshSeqChannelDraft.RequiresChannelDataFirmware>(
             MeshSeqChannelDraft.evaluate(text = bigText, senderNameByteCount = 5, supportsChannelData = false),
         )
+
+        val giant = MeshSeqCodec.encode(ByteArray(300) { 0x11 })
+        val oversized = assertIs<MeshSeqChannelDraft.Oversized>(
+            MeshSeqChannelDraft.evaluate(text = giant, senderNameByteCount = 5, supportsChannelData = true),
+        )
+        assertTrue(oversized.isOverLimit)
+        assertFalse(oversized.isSendable)
     }
 
     @Test
-    fun `MeshSeqSynth prepare aborts when cancel token is cancelled`() {
+    fun `MeshSeqSynth prepare aborts when coroutine is cancelled`() = runTest {
         val ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
-        val activeToken = FfiCancelToken()
+        val plan = assertNotNull(MeshSeqSynth.prepare(ringtone))
         try {
-            val plan = assertNotNull(MeshSeqSynth.prepare(ringtone, cancel = activeToken))
-            try {
-                assertTrue(plan.isPlayable)
-            } finally {
-                plan.close()
-            }
+            assertTrue(plan.isPlayable)
         } finally {
-            activeToken.close()
+            plan.close()
         }
 
-        val cancelledToken = FfiCancelToken()
-        try {
-            cancelledToken.cancel()
-            assertNull(MeshSeqSynth.prepare(ringtone, cancel = cancelledToken))
-        } finally {
-            cancelledToken.close()
+        val cancelledJob = Job().apply { cancel() }
+        assertFailsWith<CancellationException> {
+            withContext(cancelledJob) {
+                MeshSeqSynth.prepare(ringtone)
+            }
         }
     }
 
@@ -442,6 +491,10 @@ class MeshSeqCodecTest {
         val ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
         assertNull(MeshSeqCodec.fastDisplaySummaryText("plain message", fallbackTitle = "Music sequence"))
         assertNull(MeshSeqCodec.fastDisplaySummaryText("sq1:AAAA", fallbackTitle = "Music sequence"))
+        assertEquals(
+            "plain message",
+            MeshSeqCodec.displaySummaryText("plain message", fallbackTitle = "Music sequence"),
+        )
         assertEquals(
             "Music sequence",
             MeshSeqCodec.fastDisplaySummaryText(ringtone, fallbackTitle = "Music sequence"),
@@ -456,35 +509,35 @@ class MeshSeqCodecTest {
         )
     }
 
-    private fun resolveVectorText(vector: VectorCase): String {
-        val text = vector.text
-        if (text != null) {
-            val cleaned = cleanMeshSeqText(text)
-            assertTrue(cleaned.startsWith(MeshSeqCodec.TEXT_PREFIX), vector.name)
-            return cleaned
-        }
-        val hex = vector.hex ?: error("Vector ${vector.name} had neither text nor hex")
-        return MeshSeqCodec.TEXT_PREFIX + encodeBase91(hexToBytes(hex))
-    }
-
-    private fun loadVectorFile(): VectorFile {
-        val file = resolveFixturesDir().resolve("meshseq-test-vectors.json")
-        return json.decodeFromString(VectorFile.serializer(), file.readText())
-    }
-
-    private fun resolveFixturesDir(): File {
-        System.getProperty("mc1.servicesFixturesDir")?.let { prop ->
-            val dir = File(prop)
-            if (dir.isDirectory) return dir
-        }
-        var current: File? = File(System.getProperty("user.dir")).canonicalFile
-        while (current != null) {
-            val candidate = current.resolve("MC1Services/Tests/MC1ServicesTests/Fixtures")
-            if (candidate.isDirectory) return candidate
-            current = current.parentFile
-        }
-        error("Could not locate MC1Services/Tests/MC1ServicesTests/Fixtures from user.dir")
-    }
+    private fun sampleMessage(
+        text: String,
+        channelIndex: Int?,
+        direction: MessageDirection,
+        senderNodeName: String?,
+        deduplicationKey: String?,
+    ): MessageDto = MessageDto(
+        id = Uuid("00000000-0000-0000-0000-000000000001"),
+        radioID = Uuid("00000000-0000-0000-0000-000000000002"),
+        text = text,
+        timestamp = 1_765_200_000L,
+        createdAt = 1_765_200_000.0,
+        direction = direction,
+        status = MessageStatus.DELIVERED,
+        textType = TextType.PLAIN,
+        pathLength = 0,
+        isRead = true,
+        heardRepeats = 0,
+        sendCount = 1,
+        retryAttempt = 0,
+        maxRetryAttempts = 0,
+        linkPreviewFetched = false,
+        containsSelfMention = false,
+        mentionSeen = false,
+        timestampCorrected = false,
+        channelIndex = channelIndex,
+        senderNodeName = senderNodeName,
+        deduplicationKey = deduplicationKey,
+    )
 
     private fun playableBody(messageBytes: Int): ByteArray {
         val lengthBytes = if (messageBytes < 128) {
@@ -502,26 +555,6 @@ class MeshSeqCodecTest {
             clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
         }
     }
-
-    @Serializable
-    private data class VectorFile(val vectors: List<VectorCase>)
-
-    @Serializable
-    private data class VectorCase(
-        val name: String,
-        val text: String? = null,
-        val hex: String? = null,
-        val expect: VectorExpect,
-    )
-
-    @Serializable
-    private data class VectorExpect(
-        val error: String? = null,
-        val bpm: Int? = null,
-        @SerialName("length_steps")
-        val lengthSteps: Int? = null,
-        val message: String? = null,
-    )
 
     private companion object {
         const val MIN_LOOP_SECONDS = 1.0

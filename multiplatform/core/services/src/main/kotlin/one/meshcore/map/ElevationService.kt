@@ -115,13 +115,9 @@ class ElevationService(private val httpClient: GeoHttpClient, private val json: 
             val count = sampleCount.coerceIn(2, MAX_POINTS_PER_REQUEST)
             val start = GeoCoordinate(from.latitude, from.longitude)
             val end = GeoCoordinate(to.latitude, to.longitude)
-            val samples = ArrayList<LatLng>(count)
-            for (index in 0 until count) {
-                val fraction = index.toDouble() / (count - 1)
-                val coordinate = RFCalculator.interpolateCoordinate(start, end, fraction) ?: return emptyList()
-                samples += LatLng(coordinate.latitude, coordinate.longitude)
+            return RFCalculator.sampleGreatCircle(start, end, count).map { sample ->
+                LatLng(sample.coordinate.latitude, sample.coordinate.longitude)
             }
-            return samples
         }
 
         fun optimalSampleCount(distanceMeters: Double): Int = when {

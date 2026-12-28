@@ -14,7 +14,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class McoImageIngestAndReactionTest {
-    private val sampleIm4 = MCOImageCodec.text(fromAppPayload = MCOImageCodec.channelAppPayload("im3:g/5WjAL`NA"))
+    private val sampleIm4 = MCOImageCodec.encodeRaster(
+        image = (MCOImageCodec.content("im3:g/5WjAL`NA") as MCOImageContent.Raster).image,
+        transport = MCOImageRasterTransport.CHANNEL_DATA,
+        nonce = 0,
+    ).text
 
     @Test
     fun `language detector, notifications, and previews hide raw Base91 on MCOimg`() = runTest {

@@ -3,14 +3,10 @@ package one.meshcore.ui.meshseq
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.staticCompositionLocalOf
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,7 +17,6 @@ import one.meshcore.meshseq.MeshSeqPlaybackScope
 import one.meshcore.meshseq.MeshSeqPlaybackTarget
 import one.meshcore.meshseq.MeshSeqSynth
 import one.meshcore.model.Uuid
-import uniffi.mc1_ffi.FfiCancelToken
 import java.util.concurrent.atomic.AtomicLong
 
 private const val DEFAULT_SAMPLE_RATE = MeshSeqSynth.DEFAULT_SAMPLE_RATE
@@ -109,6 +104,9 @@ class MeshSeqPlaybackController(
     private var noisyUnregister: (() -> Unit)? = null
 
     @Volatile
+    private var activeStream: MeshSeqSynth.Stream? = null
+
+    @Volatile
     private var requestedLoop: Boolean = false
 
     fun togglePlay(
@@ -165,22 +163,17 @@ class MeshSeqPlaybackController(
         )
 
         prepareJob = scope.launch {
-            val prepared = preparePlanCancellable(generation = generation, canonicalText = canonicalText)
+            val prepared = MeshSeqSynth.prepare(
+                canonicalText = canonicalText,
+                dispatcher = computeDispatcher,
+            )
             if (!isActive || generation != playGeneration.get()) {
                 prepared?.close()
                 return@launch
             }
 
             if (prepared == null) {
-                stateUpdates.value = stateUpdates.value.copy(
-                    activeTarget = null,
-                    isPlaying = false,
-                    isPreparing = false,
-                    durationSeconds = 0.0,
-                    playbackStartOffsetSeconds = 0.0,
-                    playbackAnchorWallNanos = null,
-                    errorMessage = errorMessage,
-                )
+                failPlayback(errorMessage)
                 return@launch
             }
             val replaced = synchronized(planCacheLock) { preparedPlanCache.put(canonicalText, prepared) }
@@ -257,6 +250,7 @@ class MeshSeqPlaybackController(
         )
         if (isActiveTarget && (snapshot.isPlaying || snapshot.isPreparing)) {
             requestedLoop = nextLoop
+            activeStream?.setLooping(nextLoop)
         }
         val isActivePlaying = isActiveTarget && snapshot.isPlaying
         if (isActivePlaying && !nextLoop && snapshot.durationSeconds <= 0.0) {
@@ -288,15 +282,6 @@ class MeshSeqPlaybackController(
         }
     }
 
-    fun clearPlanCache() {
-        synchronized(planCacheLock) {
-            for (plan in preparedPlanCache.values) {
-                plan.close()
-            }
-            preparedPlanCache.clear()
-        }
-    }
-
     fun stopIfScopeMatches(scope: MeshSeqPlaybackScope) {
         val active = stateUpdates.value.activeTarget ?: return
         if (active.scope == scope) stop()
@@ -314,51 +299,17 @@ class MeshSeqPlaybackController(
     fun progressFraction(target: MeshSeqPlaybackTarget): Float =
         stateUpdates.value.progressFraction(target, environment.currentTimeNanos())
 
-    private suspend fun preparePlanCancellable(generation: Long, canonicalText: String): MeshSeqSynth.Plan? {
-        val cancelToken = FfiCancelToken()
-        val tokenLock = Any()
-        var finished = false
-        var producedPlan: MeshSeqSynth.Plan? = null
-        try {
-            val plan = coroutineScope {
-                val watcher = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        awaitCancellation()
-                    } finally {
-                        synchronized(tokenLock) {
-                            if (!finished) cancelToken.cancel()
-                        }
-                    }
-                }
-                try {
-                    withContext(computeDispatcher) {
-                        if (!isActive || generation != playGeneration.get()) {
-                            synchronized(tokenLock) {
-                                if (!finished) cancelToken.cancel()
-                            }
-                            return@withContext null
-                        }
-                        MeshSeqSynth.prepare(canonicalText = canonicalText, cancel = cancelToken).also {
-                            producedPlan = it
-                        }
-                    }
-                } finally {
-                    synchronized(tokenLock) { finished = true }
-                    watcher.cancel()
-                }
-            }
-            producedPlan = null
-            return plan
-        } catch (cancelled: CancellationException) {
-            producedPlan?.close()
-            producedPlan = null
-            throw cancelled
-        } finally {
-            synchronized(tokenLock) {
-                finished = true
-                cancelToken.close()
-            }
-        }
+    private fun failPlayback(errorMessage: String) {
+        stateUpdates.value = stateUpdates.value.copy(
+            activeTarget = null,
+            isPlaying = false,
+            isPreparing = false,
+            durationSeconds = 0.0,
+            playbackStartOffsetSeconds = 0.0,
+            playbackAnchorWallNanos = null,
+            isActiveLooping = false,
+            errorMessage = errorMessage,
+        )
     }
 
     private fun startPreparedPlayback(
@@ -378,15 +329,7 @@ class MeshSeqPlaybackController(
         } ?: return
         val (isPlayable, duration) = planInfo
         if (!isPlayable || duration <= 0.0) {
-            stateUpdates.value = stateUpdates.value.copy(
-                activeTarget = null,
-                isPlaying = false,
-                isPreparing = false,
-                durationSeconds = 0.0,
-                playbackStartOffsetSeconds = 0.0,
-                playbackAnchorWallNanos = null,
-                errorMessage = errorMessage,
-            )
+            failPlayback(errorMessage)
             return
         }
 
@@ -402,15 +345,7 @@ class MeshSeqPlaybackController(
             scope.launch { handleFocusEvent(generation, event) }
         }
         if (focus == null) {
-            stateUpdates.value = stateUpdates.value.copy(
-                activeTarget = null,
-                isPlaying = false,
-                isPreparing = false,
-                durationSeconds = 0.0,
-                playbackStartOffsetSeconds = 0.0,
-                playbackAnchorWallNanos = null,
-                errorMessage = errorMessage,
-            )
+            failPlayback(errorMessage)
             return
         }
 
@@ -418,15 +353,7 @@ class MeshSeqPlaybackController(
             environment.createAudioSession(sampleRate = DEFAULT_SAMPLE_RATE, bufferFrames = AUDIO_BUFFER_FRAMES)
         } catch (_: IllegalStateException) {
             focus.release()
-            stateUpdates.value = stateUpdates.value.copy(
-                activeTarget = null,
-                isPlaying = false,
-                isPreparing = false,
-                durationSeconds = 0.0,
-                playbackStartOffsetSeconds = 0.0,
-                playbackAnchorWallNanos = null,
-                errorMessage = errorMessage,
-            )
+            failPlayback(errorMessage)
             return
         }
 
@@ -458,6 +385,8 @@ class MeshSeqPlaybackController(
 
         focusHandle = focus
         activeAudioSession = session
+        activeStream = stream
+        stream.setLooping(requestedLoop)
         noisyUnregister = unregisterNoisy
 
         val nowNanos = environment.currentTimeNanos()
@@ -469,17 +398,13 @@ class MeshSeqPlaybackController(
             pausedOffsetsSeconds = stateUpdates.value.pausedOffsetsSeconds - target,
             playbackStartOffsetSeconds = startOffset,
             playbackAnchorWallNanos = nowNanos,
-            isActiveLooping = loop,
+            isActiveLooping = requestedLoop,
             errorMessage = null,
         )
 
         val job = scope.launch {
-            val completedNormally = try {
-                withContext(computeDispatcher) {
-                    streamAudioChunks(generation, session, stream)
-                }
-            } finally {
-                stream.close()
+            val completedNormally = withContext(computeDispatcher) {
+                streamAudioChunks(generation, session, stream)
             }
             if (completedNormally && generation == playGeneration.get() && isActive) {
                 finishPlaybackNaturally(target)
@@ -496,24 +421,19 @@ class MeshSeqPlaybackController(
     ): Boolean {
         val chunk = FloatArray(RENDER_CHUNK_FRAMES)
         var totalFramesWritten = 0L
-        try {
-            while (!stream.isFinished && generation == playGeneration.get()) {
-                val frames = stream.renderChunkInto(
-                    destination = chunk,
-                    frameCount = RENDER_CHUNK_FRAMES,
-                    looping = requestedLoop,
-                )
-                if (frames <= 0) break
-                if (generation != playGeneration.get()) return false
-                val written = session.writeBlocking(chunk, frames)
-                if (written < 0) return false
-                totalFramesWritten += written
-            }
-            if (!stream.isFinished || generation != playGeneration.get()) return false
-            return session.awaitNaturalDrain(totalFramesWritten) && generation == playGeneration.get()
-        } finally {
-            stream.close()
+        while (!stream.isFinished && generation == playGeneration.get()) {
+            val frames = stream.renderChunkInto(
+                destination = chunk,
+                frameCount = RENDER_CHUNK_FRAMES,
+            )
+            if (frames <= 0) break
+            if (generation != playGeneration.get()) return false
+            val written = session.writeBlocking(chunk, frames)
+            if (written < 0) return false
+            totalFramesWritten += written
         }
+        if (!stream.isFinished || generation != playGeneration.get()) return false
+        return session.awaitNaturalDrain(totalFramesWritten) && generation == playGeneration.get()
     }
 
     private fun finishPlaybackNaturally(target: MeshSeqPlaybackTarget) {
@@ -543,6 +463,7 @@ class MeshSeqPlaybackController(
     }
 
     private fun teardownActivePlayback(abort: Boolean) {
+        activeStream = null
         val session = activeAudioSession
         activeAudioSession = null
         if (abort) {

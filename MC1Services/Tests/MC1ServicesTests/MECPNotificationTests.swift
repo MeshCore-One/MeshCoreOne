@@ -1,4 +1,5 @@
 import Foundation
+import MC1FFIBindings
 @testable import MC1Services
 import Testing
 
@@ -22,7 +23,7 @@ struct MECPNotificationTests {
 
   @Test
   func `MCOimg arrival body names the drawing instead of showing Base91`() throws {
-    let text = try MCOImageCodec.text(fromAppPayload: #require(Data(base64Encoded: "E3oBjQBCvgE=")))
+    let text = try "im3:" + encodeBase91(data: #require(Data(base64Encoded: "E3oBjQBCvgE=")))
     let body = NotificationService.arrivalBody(messageText: text, senderName: "Ada", bundle: .module)
     #expect(body == "Ada: Pixel drawing")
   }

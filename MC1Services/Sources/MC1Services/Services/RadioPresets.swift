@@ -111,9 +111,6 @@ public enum RadioPresets {
 
   public static let all: [RadioPreset] = catalog.presets.map(RadioPreset.init(ffi:))
   public static let repeatPresets: [RadioPreset] = catalog.repeatPresets.map(RadioPreset.init(ffi:))
-  public static let continents: [String: RadioRegion] = Dictionary(
-    uniqueKeysWithValues: catalog.continents.map { ($0.countryCode, RadioRegion(ffi: $0.region)) }
-  )
 
   private static let byID: [String: RadioPreset] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
   private static let repeatByID: [String: RadioPreset] = Dictionary(uniqueKeysWithValues: repeatPresets.map { ($0.id, $0) })

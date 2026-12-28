@@ -149,7 +149,7 @@ class IpAddressClassifierTest {
         assertPublic("127.0.0.1.5")
         assertPublic("256.0.0.1")
         assertPublic("192.168.1.-1")
-        assertPublic("fe80::1%eth0")
+        assertPrivate("fe80::1%eth0")
         assertPublic("1:2:3:4:5:6:7:8:9")
         assertPublic("gggg::1")
     }

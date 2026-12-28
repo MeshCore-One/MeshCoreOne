@@ -64,8 +64,11 @@ struct MCOImageRenderer: View {
   static func bitmap(_ image: MCOImageRaster) -> CGImage? {
     guard image.width > 0, image.height > 0, image.pixels.count == image.width * image.height else { return nil }
     var bytes = [UInt8](repeating: 0, count: image.pixels.count * bytesPerPixel)
-    for (index, reference) in image.pixels.enumerated() where reference != image.transparentColor {
-      let rgb = MCOImagePalette.color(reference, profile: image.profile)
+    let transparent = image.transparentColor.flatMap(UInt16.init(exactly:))
+    for index in image.pixels.indices {
+      let reference = image.pixels[index]
+      guard reference != transparent else { continue }
+      let rgb = MCOImagePalette.color(Int(reference), profile: image.profile)
       let offset = index * bytesPerPixel
       bytes[offset] = UInt8((rgb >> 16) & 0xFF)
       bytes[offset + 1] = UInt8((rgb >> 8) & 0xFF)

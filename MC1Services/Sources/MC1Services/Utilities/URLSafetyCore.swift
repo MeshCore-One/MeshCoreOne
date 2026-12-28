@@ -23,20 +23,7 @@ public enum URLSafetyCore {
   }
 
   public static func isPrivateOrReservedIPLiteral(_ address: String) -> Bool {
-    let candidate: String
-    if address.hasPrefix("["), address.hasSuffix("]"), address.count >= 2 {
-      let inner = address.dropFirst().dropLast()
-      if inner.contains(":"), let zoneIndex = inner.firstIndex(of: "%") {
-        candidate = String(inner[..<zoneIndex])
-      } else {
-        candidate = address
-      }
-    } else if address.contains(":"), let zoneIndex = address.firstIndex(of: "%") {
-      candidate = String(address[..<zoneIndex])
-    } else {
-      candidate = address
-    }
-    return classifyIpLiteral(address: candidate) == .privateOrReserved
+    classifyIpLiteral(address: address) == .privateOrReserved
   }
 
   public static func isPrivateOrReservedIPBytes(_ bytes: Data) -> Bool {

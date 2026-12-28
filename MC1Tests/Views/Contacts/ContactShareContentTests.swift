@@ -21,7 +21,7 @@ struct ContactShareContentTests {
     let uri = ContactShareContent.uri(name: "Alice", publicKey: key, type: .chat)
     #expect(uri.hasPrefix("meshcore://contact/add?"))
     #expect(!uri.contains(" "))
-    let parsed = try #require(MeshCoreURLParser.parseContactURL(uri))
+    let parsed = try #require(MeshCoreURLCodec.parseContactURL(uri))
     #expect(parsed.name == "Alice")
     #expect(parsed.publicKey == key)
     #expect(parsed.contactType == .chat)
@@ -31,7 +31,7 @@ struct ContactShareContentTests {
   func `uri preserves contact type`() throws {
     let key = try #require(Data(hexString: Self.keyHex))
     let uri = ContactShareContent.uri(name: "Relay", publicKey: key, type: .repeater)
-    let parsed = try #require(MeshCoreURLParser.parseContactURL(uri))
+    let parsed = try #require(MeshCoreURLCodec.parseContactURL(uri))
     #expect(parsed.contactType == .repeater)
   }
 }

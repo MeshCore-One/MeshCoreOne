@@ -1,4 +1,5 @@
 import Foundation
+import MC1FFIBindings
 @testable import MC1Services
 import Testing
 
@@ -39,9 +40,8 @@ struct ChatSearchQueryTests {
   }
 
   @Test
-  func `MCOimg payloads are excluded from text search`() throws {
-    let payload = Data([0x13, 0x01, 0x02, 0x03, 0x04])
-    let imageText = try MCOImageCodec.text(fromAppPayload: payload)
+  func `MCOimg payloads are excluded from text search`() {
+    let imageText = "im3:" + encodeBase91(data: Data([0x13, 0x01, 0x02, 0x03, 0x04]))
     let bodyToken = String(imageText.dropFirst(4).prefix(2))
     let query = ChatSearchQuery(rawQuery: bodyToken)
 

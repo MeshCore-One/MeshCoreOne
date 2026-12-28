@@ -227,7 +227,7 @@ sealed interface RecordedRustSend {
 class RecordingRustEngineStepper(
     var beforeSend: (suspend () -> Unit)? = null,
     var sendError: (() -> Throwable?)? = null,
-    var prepareChannelMessage: (suspend (ByteArray, String, Boolean) -> PreparedChannelMessage)? = null,
+    var prepareChannelMessage: (suspend (ByteArray, String, Boolean, String?) -> PreparedChannelMessage)? = null,
 ) {
     val sends = mutableListOf<RecordedRustSend>()
 
@@ -270,7 +270,8 @@ class RecordingRustEngineStepper(
         radioId: ByteArray,
         text: String,
         forceGroupText: Boolean,
-    ): PreparedChannelMessage = prepareChannelMessage?.invoke(radioId, text, forceGroupText)
+        senderNameOverride: String?,
+    ): PreparedChannelMessage = prepareChannelMessage?.invoke(radioId, text, forceGroupText, senderNameOverride)
         ?: PreparedChannelMessage(
             canonicalText = text,
             senderNodeName = null,

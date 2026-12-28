@@ -32,8 +32,19 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class McoImageSendAndDrainTest {
-    private val sampleIm3 = "im3:g/5WjAL`NA"
-    private val sampleIm4 = MCOImageCodec.text(fromAppPayload = MCOImageCodec.channelAppPayload(sampleIm3))
+    private val sampleRaster = (MCOImageCodec.content("im3:g/5WjAL`NA") as MCOImageContent.Raster).image
+    private val sampleIm3 = MCOImageCodec.encodeRaster(
+        image = sampleRaster,
+        transport = MCOImageRasterTransport.DIRECT,
+        nonce = 0,
+    ).text
+    private val sampleIm4Encoded = MCOImageCodec.encodeRaster(
+        image = sampleRaster,
+        transport = MCOImageRasterTransport.CHANNEL_DATA,
+        senderNameByteCount = 0,
+        nonce = 0,
+    )
+    private val sampleIm4 = sampleIm4Encoded.text
 
     private data class RecordedChannelSend(
         val messageId: Uuid,
@@ -108,8 +119,10 @@ class McoImageSendAndDrainTest {
             val service = MessageService(
                 store = store,
                 dispatchSessionAction = recorder::dispatch,
-                prepareChannelMessageAction = { radioId, text, forceGroupText ->
-                    runtime.host.runBlockingIo { it.prepareChannelMessage(radioId, text, forceGroupText) }
+                prepareChannelMessageAction = { radioId, text, forceGroupText, senderNameOverride ->
+                    runtime.host.runBlockingIo {
+                        it.prepareChannelMessage(radioId, text, forceGroupText, senderNameOverride)
+                    }
                 },
                 activeRadioId = { ChatFixtures.RADIO },
                 identity = MessageServiceIdentity(now = { NOW_SECONDS }, newMessageId = Uuid::random),
@@ -178,7 +191,7 @@ class McoImageSendAndDrainTest {
 
     @Test
     fun `channel MCO1 resend succeeds after lengthening radio nodeName when stored senderNodeName fits`() = runTest {
-        val payloadSize = MCOImageCodec.appPayload(fromText = sampleIm4).size
+        val payloadSize = sampleIm4Encoded.wireByteCount - 1
         val longName = "L".repeat(MCOImageWireBudget.MAXIMUM_CHANNEL_DATA_BYTES - payloadSize)
         val device = testDevice(MODERN_FW, NODE_NAME)
         val link = TestMeshLink(
@@ -244,6 +257,10 @@ class McoImageSendAndDrainTest {
         withRustChannelService(firmwareVersion = LEGACY_FW) { _, _, service, _, stepper ->
             assertFailsWith<MessageServiceException.ChannelDataUnsupported> {
                 service.sendChannelMessage(sampleIm4, CHANNEL_INDEX, ChatFixtures.RADIO)
+            }
+            val damagedIm3 = "im3:${encodeBase91(byteArrayOf(0x13, 0x00))}"
+            assertFailsWith<MessageServiceException.SendFailed> {
+                service.sendChannelMessage(damagedIm3, CHANNEL_INDEX, ChatFixtures.RADIO)
             }
 
             service.sendChannelMessage(sampleIm3, CHANNEL_INDEX, ChatFixtures.RADIO)

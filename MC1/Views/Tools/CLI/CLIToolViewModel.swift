@@ -25,7 +25,7 @@ final class CLIToolViewModel {
   var pendingLoginContact: ContactDTO?
 
   /// A parsed dangerous local command awaiting a yes/no confirmation line.
-  var pendingConfirmation: CLILocalCommand?
+  var pendingConfirmation: CLICommandSupport.LocalCommand?
 
   // MARK: - Completion State
 
@@ -351,7 +351,7 @@ final class CLIToolViewModel {
     }
 
     if activeSession?.isLocal == true {
-      switch CLILocalCommandParser.parse(raw) {
+      switch CLICommandSupport.parseLocalCommand(raw) {
       case let .command(command):
         if case .powerOff = command, connectedDevice?.supportsRadioCLI != true {
           appendOutput("\(L10n.Tools.Tools.Cli.unknownCommand) \(cmd)", type: .error)

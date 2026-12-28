@@ -7,7 +7,8 @@ import one.meshcore.mcoimg.MCOImageTransport
 import one.meshcore.meshseq.MeshSeqCodec
 import one.meshcore.meshseq.MeshSeqContent
 import one.meshcore.meshseq.MeshSeqTransport
-import uniffi.mc1_ffi.contentBasedDedupKey
+import uniffi.mc1_codecs.MessageTransport
+import uniffi.mc1_ffi.inferMessageTransport
 
 val MessageDto.mcoImage: MCOImageContent?
     get() = MCOImageCodec.content(text)
@@ -15,22 +16,18 @@ val MessageDto.mcoImage: MCOImageContent?
 val MessageDto.isChannelMCOImage: Boolean
     get() = channelIndex != null && MCOImageCodec.isMCOImageText(text)
 
-// Outgoing group-data MCOimg stores "im4:"; incoming stores sender time 0 with a
-// non-group-text key.
 val MessageDto.isDatagramMCOImage: Boolean
     get() {
-        val index = channelIndex
-        if (!isChannelMCOImage || index == null) return false
-        if (isOutgoing) return MCOImageCodec.isChannelDataText(text)
-        if (senderTimestamp != 0L) return false
-        val groupTextKey = contentBasedDedupKey(
-            contactId = null,
+        val index = channelIndex ?: return false
+        if (!MCOImageCodec.hasMCOImagePrefix(text)) return false
+        return inferMessageTransport(
             channelIndex = index.toUByte(),
+            isOutgoing = isOutgoing,
+            text = text,
+            senderTimestamp = senderTimestamp?.toUInt(),
             senderNodeName = senderNodeName,
-            timestamp = 0u,
-            content = text,
-        )
-        return deduplicationKey != groupTextKey
+            deduplicationKey = deduplicationKey,
+        ) == MessageTransport.CHANNEL_DATA_MCO_IMAGE
     }
 
 val MessageDto.hasWireSendTime: Boolean
@@ -52,12 +49,15 @@ val MessageDto.isChannelMeshSeq: Boolean
 val MessageDto.isDatagramMeshSeq: Boolean
     get() {
         val index = channelIndex ?: return false
-        if (isOutgoing) {
-            return senderNodeName != null && runCatching { MeshSeqCodec.rawPayload(fromText = text) }.isSuccess
-        }
-        val prefix = "${DeduplicationKey.CHANNEL_PREFIX}$index-${DeduplicationKey.CHANNEL_MESH_SEQ_MARKER}-"
-        if (deduplicationKey?.startsWith(prefix) != true) return false
-        return runCatching { MeshSeqCodec.rawPayload(fromText = text) }.isSuccess
+        if (!text.contains(MeshSeqCodec.TEXT_PREFIX)) return false
+        return inferMessageTransport(
+            channelIndex = index.toUByte(),
+            isOutgoing = isOutgoing,
+            text = text,
+            senderTimestamp = senderTimestamp?.toUInt(),
+            senderNodeName = senderNodeName,
+            deduplicationKey = deduplicationKey,
+        ) == MessageTransport.CHANNEL_DATA_MESH_SEQ
     }
 
 val MessageDto.isChannelDatagram: Boolean

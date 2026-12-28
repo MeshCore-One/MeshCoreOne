@@ -1,5 +1,6 @@
 pub mod chat;
 pub mod decoder;
+pub mod draft;
 pub mod drum;
 pub mod dsp;
 pub mod error;
@@ -14,15 +15,19 @@ pub mod voice;
 pub use {
     chat::{
         FORMAT_BYTE, MAXIMUM_INSPECTABLE_BODY_CHARS, MeshSeqChatMatchRecord,
-        MeshSeqChatParseRecord, MeshSeqPastedSummary, TEXT_PREFIX, fast_display_summary_text,
-        find_mesh_seq_spans, is_valid_v4_song, mesh_seq_data_field, mesh_seq_raw_payload_from_text,
-        parse_channel_mesh_seq, parse_chat_summaries, parse_mesh_seq_chat, parse_pasted_mesh_seq,
-        parse_pasted_summary, prose_excluding_sequences, validate_payload,
+        MeshSeqChatParseRecord, MeshSeqPastedBody, MeshSeqPastedSummary, TEXT_PREFIX,
+        fast_display_summary_text, find_mesh_seq_spans, inspect_pasted_mesh_seq, is_valid_v4_song,
+        mesh_seq_data_field, mesh_seq_raw_payload_from_text, parse_channel_mesh_seq,
+        parse_chat_summaries, parse_pasted_mesh_seq, parse_pasted_summary,
+        prose_excluding_sequences, validate_payload,
     },
     decoder::{
         DEFAULT_SYNCHRONOUS_EVENT_CAP, MeshSeqSummaryRecord, SUPPORTED_REVISION,
-        WAVEFORM_BAR_COUNT, decode_header_only, decode_song, decode_song_capped, decode_summary,
-        extract_title_message, make_summary,
+        WAVEFORM_BAR_COUNT, decode_song, decode_song_capped, make_summary,
+    },
+    draft::{
+        MAX_COMPOSED_CHANNEL_TEXT_BYTES, MeshSeqChannelDraft, evaluate_channel_draft,
+        max_composed_channel_text_bytes,
     },
     error::MeshSeqCodecError,
     loudness::{

@@ -441,4 +441,31 @@ class MeshSeqPlaybackControllerTest {
         ShadowLooper.shadowMainLooper().idle()
         assertEquals(1, noisyTriggered)
     }
+
+    @Test
+    fun `toggleLoop off during looping playback updates stream and drains naturally`() {
+        val env = FakeEnvironment().apply { blockWritesInSession = false }
+        withWorkerController(env) { ctrl ->
+            ctrl.play(target = target1, canonicalText = ringtone, loop = true)
+            assertTrue(env.firstWriteReached.await(2, TimeUnit.SECONDS))
+            runBlocking {
+                withTimeout(2_000L) {
+                    ctrl.state.first { it.isPlaying(target1) && it.isActiveLooping }
+                }
+            }
+
+            ctrl.toggleLoop(target = target1, canonicalText = ringtone, defaultLoop = true)
+            runBlocking {
+                withTimeout(5_000L) {
+                    ctrl.state.first { !it.isPlaying && it.activeTarget == null }
+                }
+            }
+
+            assertEquals(1, env.sessions.size)
+            assertTrue(env.sessions[0].framesWritten > 0)
+            assertTrue(env.sessions[0].drainedNaturally)
+            assertFalse(env.sessions[0].stopped)
+            assertTrue(env.sessions[0].releaseLatch.await(2, TimeUnit.SECONDS))
+        }
+    }
 }

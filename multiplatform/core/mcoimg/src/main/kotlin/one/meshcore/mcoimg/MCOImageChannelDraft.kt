@@ -1,7 +1,6 @@
 package one.meshcore.mcoimg
 
 import androidx.compose.runtime.Immutable
-import one.meshcore.chat.ChatConstants
 import uniffi.mc1_codecs.McoImageChannelDraft
 import uniffi.mc1_ffi.mcoImageEvaluateChannelDraft
 
@@ -48,15 +47,12 @@ sealed interface MCOImageChannelDraft {
 
     companion object {
         fun evaluate(text: String, senderNameByteCount: Int, supportsChannelData: Boolean?): MCOImageChannelDraft? {
-            if (!MCOImageCodec.hasMcoImagePrefix(text)) return null
+            if (!MCOImageCodec.hasMCOImagePrefix(text)) return null
             val safeNameBytes = maxOf(0, senderNameByteCount)
-            val maxTextBytes = maxOf(0, ChatConstants.maxChannelMessageLength(safeNameBytes))
             return mcoImageEvaluateChannelDraft(
                 text = text,
                 senderNameByteCount = safeNameBytes.toUInt(),
                 supportsChannelData = supportsChannelData,
-                maxChannelDataBytes = ChatConstants.MAXIMUM_CHANNEL_DATA_BYTES.toUInt(),
-                maxChannelTextBytes = maxTextBytes.toUInt(),
             )?.toDomain()
         }
     }

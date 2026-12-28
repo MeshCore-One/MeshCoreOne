@@ -257,6 +257,62 @@
       "command": null,
       "max_graphemes": 5,
       "expected": "🔥🔥🔥🔥🔥..."
+    },
+    {
+      "label": "password-command-reply",
+      "response": "password now: my secret pass",
+      "command": "password my secret pass",
+      "max_graphemes": 60,
+      "expected": "[REDACTED]"
+    },
+    {
+      "label": "password-command-wire-tag-reply",
+      "response": "> password now: hunter2",
+      "command": "0A|password hunter2",
+      "max_graphemes": 60,
+      "expected": "> [REDACTED]"
+    },
+    {
+      "label": "set-pin-command-reply",
+      "response": "> pin is now 123456",
+      "command": "set pin 123456",
+      "max_graphemes": 60,
+      "expected": "> [REDACTED]"
+    },
+    {
+      "label": "set-wifi-ssid-command-reply",
+      "response": "> wifi.ssid is now My Home Net (set wifi.pwd too, then reboot)",
+      "command": "0B|set wifi.ssid My Home Net",
+      "max_graphemes": 80,
+      "expected": "> [REDACTED]"
+    },
+    {
+      "label": "set-non-secret-command-reply",
+      "response": "> ok",
+      "command": "set name RepeaterOne",
+      "max_graphemes": 40,
+      "expected": "> ok"
+    },
+    {
+      "label": "unmatched-password-now-reply",
+      "response": "password now: my secret pass",
+      "command": null,
+      "max_graphemes": 60,
+      "expected": "password now: [REDACTED]"
+    },
+    {
+      "label": "unmatched-pin-is-now-reply",
+      "response": "> pin is now 004242",
+      "command": null,
+      "max_graphemes": 60,
+      "expected": "> pin is now [REDACTED]"
+    },
+    {
+      "label": "unmatched-wifi-ssid-is-now-reply",
+      "response": "> wifi.ssid is now My Home Net (set wifi.pwd too, then reboot)",
+      "command": null,
+      "max_graphemes": 80,
+      "expected": "> wifi.ssid is now [REDACTED] (set wifi.pwd too, then reboot)"
     }
   ],
   "redact_text": [
@@ -339,6 +395,71 @@
       "label": "quoted-kv-followed-by-text-is-idempotent",
       "input": "password=\"abc\"def",
       "expected": "password=[REDACTED]def"
+    },
+    {
+      "label": "firmware-prose-password-now-with-spaces",
+      "input": "password now: correct horse battery",
+      "expected": "password now: [REDACTED]"
+    },
+    {
+      "label": "firmware-prose-password-now-multiline",
+      "input": "0A|password now: my secret\nstatus=ok",
+      "expected": "0A|password now: [REDACTED]\nstatus=ok"
+    },
+    {
+      "label": "firmware-prose-pin-is-now",
+      "input": "> pin is now 123456",
+      "expected": "> pin is now [REDACTED]"
+    },
+    {
+      "label": "firmware-prose-pin-word-boundary",
+      "input": "spin is now 123456",
+      "expected": "spin is now 123456"
+    },
+    {
+      "label": "firmware-prose-wifi-ssid-is-now-full",
+      "input": "> wifi.ssid is now My Home Net (set wifi.pwd too, then reboot)",
+      "expected": "> wifi.ssid is now [REDACTED] (set wifi.pwd too, then reboot)"
+    },
+    {
+      "label": "firmware-prose-wifi-ssid-is-now-eol",
+      "input": "> wifi.ssid is now MeshNet\nok",
+      "expected": "> wifi.ssid is now [REDACTED]\nok"
+    },
+    {
+      "label": "json-double-quoted-keys",
+      "input": "{\"password\": \"secret\", \"wifi.pwd\": \"hunter2\", \"pin\": 123456}",
+      "expected": "{\"password\": [REDACTED], \"wifi.pwd\": [REDACTED], \"pin\": [REDACTED]}"
+    },
+    {
+      "label": "json-single-quoted-keys",
+      "input": "{'guest.password': 'gp secret', 'wifi.ssid': 'HomeNet'}",
+      "expected": "{'guest.password': [REDACTED], 'wifi.ssid': [REDACTED]}"
+    },
+    {
+      "label": "escaped-quote-inside-quoted-value",
+      "input": "password=\"abc\\\"secretTail\" ok=1",
+      "expected": "password=[REDACTED] ok=1"
+    },
+    {
+      "label": "escaped-backslash-before-closing-quote",
+      "input": "password=\"abc\\\\\" ok=1",
+      "expected": "password=[REDACTED] ok=1"
+    },
+    {
+      "label": "json-quoted-key-with-escaped-quote-value",
+      "input": "{\"password\": \"abc\\\"secretTail\", \"ok\": true}",
+      "expected": "{\"password\": [REDACTED], \"ok\": true}"
+    },
+    {
+      "label": "escaped-quote-unclosed-before-newline",
+      "input": "password=\"unclosed\\\"\npin=1234",
+      "expected": "password=\"unclosed\\\"\npin=[REDACTED]"
+    },
+    {
+      "label": "escaped-backslash-unclosed-before-newline",
+      "input": "password=\"unclosed\\\npin=1234",
+      "expected": "password=\"unclosed\\\npin=[REDACTED]"
     }
   ],
   "node_name": [

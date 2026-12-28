@@ -11,7 +11,7 @@ struct ScanContactQRView: View {
 
   let onComplete: (ContactDTO) -> Void
 
-  @State private var scannedContact: MeshCoreURLParser.ContactResult?
+  @State private var scannedContact: ContactResult?
   @State private var existingContact: ContactDTO?
   @State private var isResolvingScan = false
   @State private var isImporting = false
@@ -158,7 +158,7 @@ struct ScanContactQRView: View {
   private func handleScanResult(_ result: String) {
     guard scannedContact == nil, !isImporting, !isResolvingScan else { return }
 
-    guard let parsed = MeshCoreURLParser.parseContactURL(result) else {
+    guard let parsed = MeshCoreURLCodec.parseContactURL(result) else {
       logger.error("Invalid QR code format: \(result)")
       errorMessage = L10n.Contacts.Contacts.Scan.Error.invalidFormat
       errorHapticTrigger += 1
@@ -173,7 +173,7 @@ struct ScanContactQRView: View {
   }
 
   @MainActor
-  private func presentScannedContact(_ parsed: MeshCoreURLParser.ContactResult) async {
+  private func presentScannedContact(_ parsed: ContactResult) async {
     defer { isResolvingScan = false }
     guard scannedContact == nil, !isImporting else { return }
 
@@ -204,7 +204,7 @@ struct ScanContactQRView: View {
   }
 
   @MainActor
-  private func importContact(_ contact: MeshCoreURLParser.ContactResult) async {
+  private func importContact(_ contact: ContactResult) async {
     guard !isImporting else { return }
 
     guard let services = appState.services,

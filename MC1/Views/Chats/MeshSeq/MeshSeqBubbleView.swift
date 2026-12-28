@@ -28,18 +28,7 @@ struct MeshSeqBubbleView: View {
     switch content {
     case let .sequence(summary):
       sequenceView(summary)
-    case .unsupported:
-      degradedView(L10n.Chats.Chats.Meshseq.unsupported)
-    case .damaged:
-      degradedView(L10n.Chats.Chats.Meshseq.damaged)
     }
-  }
-
-  private func degradedView(_ label: String) -> some View {
-    Label(label, systemImage: "music.note.slash")
-      .font(.subheadline)
-      .foregroundStyle(secondaryColor)
-      .fixedSize(horizontal: false, vertical: true)
   }
 
   private func sequenceView(_ summary: MeshSeqSummary) -> some View {

@@ -6,7 +6,7 @@ import Testing
 
 /// Exercises the tokenizer directly: each detector in isolation, the documented priority
 /// resolving overlaps, the non-overlap invariant, first-coordinate `mapCoordinate` derivation,
-/// and the `%.6f` round-trip through `MeshCoreURLParser`.
+/// and the `%.6f` round-trip through `MeshCoreURLCodec`.
 @Suite("MessageLinkTokenizer Tests")
 @MainActor
 struct MessageLinkTokenizerTests {
@@ -203,12 +203,12 @@ struct MessageLinkTokenizerTests {
   // MARK: - Round-trip
 
   @Test
-  func `A coordinate token URL round-trips through MeshCoreURLParser with dot-decimals`() throws {
+  func `A coordinate token URL round-trips through MeshCoreURLCodec with dot-decimals`() throws {
     let text = "37.334900, -122.009020"
     let result = tokenize(text)
     let token = try #require(token(result, covering: text, in: text))
     let url = try #require(token.url)
-    let coordinate = try #require(MeshCoreURLParser.parseMapURL(url.absoluteString))
+    let coordinate = try #require(MeshCoreURLCodec.parseMapURL(url.absoluteString))
     #expect(abs(coordinate.latitude - 37.3349) < 0.000001)
     #expect(abs(coordinate.longitude - -122.00902) < 0.000001)
     #expect(url.absoluteString.contains("lat=37.334900"))
@@ -224,7 +224,7 @@ struct MessageLinkTokenizerTests {
     #expect(token.range == text.startIndex..<text.endIndex)
     let url = try #require(token.url)
     #expect(url.absoluteString == "meshcore://map?lat=49.025300&lon=-122.361000")
-    let parsed = try #require(MeshCoreURLParser.parseMapURL(url.absoluteString))
+    let parsed = try #require(MeshCoreURLCodec.parseMapURL(url.absoluteString))
     #expect(abs(parsed.latitude - 49.02530) < 0.000001)
     #expect(abs(parsed.longitude - -122.36100) < 0.000001)
     let mapCoord = try #require(result.mapCoordinate)

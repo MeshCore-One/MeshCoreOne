@@ -2,8 +2,6 @@ import Foundation
 internal import MC1FFIBindings
 
 public enum LogRedaction {
-  static let passwordPlaceholder = "[REDACTED]"
-
   static func publicKeyHex(_ key: Data, prefixLength: Int = 6) -> String {
     key.prefix(prefixLength).map { String(format: "%02x", $0) }.joined()
   }
@@ -17,7 +15,7 @@ public enum LogRedaction {
   }
 
   public static func cliResponse(_ response: String, command: String? = nil, maxGraphemes: Int = 40) -> String {
-    redactCliResponse(response: response, command: command, maxGraphemes: UInt32(max(0, maxGraphemes)))
+    redactCliResponse(response: response, command: command, maxGraphemes: UInt32(clamping: max(0, maxGraphemes)))
   }
 
   public static func redactText(_ text: String) -> String {

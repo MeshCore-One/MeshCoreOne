@@ -3,9 +3,11 @@
 use mc1_codecs::grapheme::{graphemes, is_emoji_grapheme, truncate_graphemes};
 use mc1_codecs::media::{
     Base91Error, ChannelMessagePreflightError, MAXIMUM_CHANNEL_DATA_BYTES, MCO_IMAGE_APP_DATA_TYPE,
-    MessageTransport, classify_channel_datagram_for_transport, clean_mesh_seq_name, decode_base91,
-    encode_base91, is_base91_text, max_channel_text_bytes, mesh_seq_data_field,
-    mesh_seq_raw_payload_from_text, prepare_channel_message,
+    MessageTransport, channel_app_data_envelope_framed_len,
+    classify_channel_datagram_for_transport, clean_mesh_seq_name, decode_base91,
+    decode_channel_app_data_envelope, encode_base91, encode_channel_app_data_envelope,
+    is_base91_text, max_channel_text_bytes, mesh_seq_data_field, mesh_seq_raw_payload_from_text,
+    prepare_channel_message,
 };
 use mc1_codecs::reactions::{
     MCO_EMOJI_TABLE, compute_mco_reaction_hash, format_reaction_summary, generate_message_hash,
@@ -68,6 +70,21 @@ fn prepare_channel_message_enforces_fw11_165b_datagram_and_node_name_plain_budge
     assert_eq!(forced_im3.canonical_text, sample_im3);
     assert!(forced_im3.force_group_text);
 
+    let damaged_im3 = format!("im3:{}", encode_base91(&[0x13, 0x00, 0x00, 0x00, 0x1F]));
+    assert_eq!(
+        prepare_channel_message(&damaged_im3, "Alice", 11, true),
+        Err(ChannelMessagePreflightError::InvalidDatagramPayload)
+    );
+    assert_eq!(
+        prepare_channel_message(&damaged_im3, "Alice", 10, false),
+        Err(ChannelMessagePreflightError::InvalidDatagramPayload)
+    );
+    let unsupported_im5 = format!("im5:{}", encode_base91(&[0x15, 0x00, 0x01]));
+    assert_eq!(
+        prepare_channel_message(&unsupported_im5, "Alice", 11, true),
+        Err(ChannelMessagePreflightError::InvalidDatagramPayload)
+    );
+
     let oversized_im4 = format!("im4:{}", encode_base91(&[0x02; 160]));
     assert!(matches!(
         prepare_channel_message(&oversized_im4, "Alice", 11, false),
@@ -117,6 +134,15 @@ fn prepare_channel_message_enforces_fw11_165b_datagram_and_node_name_plain_budge
             actual,
         }) if actual > MAXIMUM_CHANNEL_DATA_BYTES
     ));
+
+    let encoded = encode_channel_app_data_envelope(&[0x14, 0x01, 0x02], "Alice");
+    assert_eq!(channel_app_data_envelope_framed_len(3, 5), encoded.len());
+    let (sender_name, app_payload) =
+        decode_channel_app_data_envelope(&encoded).expect("valid envelope");
+    assert_eq!(sender_name, "Alice");
+    assert_eq!(app_payload, &[0x14, 0x01, 0x02]);
+    assert!(decode_channel_app_data_envelope(&[0x80, 0x00, 0x01]).is_none());
+    assert!(decode_channel_app_data_envelope(&[0x81, 0x81, 0x81, 0x81, 0x01, 0x41]).is_none());
 }
 
 #[test]

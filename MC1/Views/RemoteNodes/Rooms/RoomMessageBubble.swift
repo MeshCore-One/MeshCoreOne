@@ -11,6 +11,7 @@ struct RoomMessageBubble: View {
   let showSenderName: Bool
   let showAvatar: Bool
   var translation: MessageTranslationChrome?
+  var mcoImage: MCOImageContent?
   var meshSeqs: [MeshSeqContent] = []
   var proseText: String?
   var formattedProse: AttributedString?
@@ -34,7 +35,6 @@ struct RoomMessageBubble: View {
   }
 
   var body: some View {
-    let mcoImage = MCOImageCodec.content(from: message.text)
     let resolvedProse = proseText ?? MeshSeqCodec.proseExcludingSequences(from: message.text)
     let visible = MessageVisibleBody(stored: resolvedProse, translation: translation)
     let isPureSequence = !meshSeqs.isEmpty && resolvedProse.isEmpty
@@ -120,7 +120,7 @@ struct RoomMessageBubble: View {
     let resolvedMeshSeqs = meshSeqs.isEmpty ? (parsed?.contents ?? []) : meshSeqs
     let resolvedProse = proseText ?? parsed?.proseText ?? message.text
     return spokenLabel(
-      mcoImage: MCOImageCodec.content(from: message.text),
+      mcoImage: mcoImage ?? MCOImageCodec.content(from: message.text),
       meshSeqs: resolvedMeshSeqs,
       visible: MessageVisibleBody(stored: resolvedProse, translation: translation)
     )

@@ -1,8 +1,7 @@
 use std::ops::Range;
+use std::sync::Arc;
 
-use crate::media::MeshSeqPastedBody;
-
-use super::chat::parse_pasted_mesh_seq;
+use super::chat::{MeshSeqPastedBody, parse_pasted_mesh_seq};
 use super::decoder::decode_song;
 use super::error::MeshSeqCodecError;
 use super::song::MeshSeqSong;
@@ -39,7 +38,7 @@ pub struct RenderPlan {
 
 #[derive(Debug, Clone)]
 pub struct PreparedSynthPlan {
-    pub plan: RenderPlan,
+    pub plan: Arc<RenderPlan>,
     pub trim_gain: f32,
 }
 
@@ -200,14 +199,28 @@ impl RenderPlan {
         max_scan_seconds: f64,
         is_cancelled: impl Fn() -> bool,
     ) -> f32 {
-        if !self.is_playable() || sample_rate <= 0.0 {
+        Self::estimate_headroom_gain_arc(
+            Arc::new(self.clone()),
+            sample_rate,
+            max_scan_seconds,
+            is_cancelled,
+        )
+    }
+
+    fn estimate_headroom_gain_arc(
+        plan: Arc<Self>,
+        sample_rate: f64,
+        max_scan_seconds: f64,
+        is_cancelled: impl Fn() -> bool,
+    ) -> f32 {
+        if !plan.is_playable() || sample_rate <= 0.0 {
             return 1.0;
         }
-        let scan_seconds = (self.pass_duration_seconds
+        let scan_seconds = (plan.pass_duration_seconds
             + SynthConstants::MAX_TAIL_EXTENSION_SECONDS)
             .min(max_scan_seconds);
         let mut stream = SynthStream::new(
-            self.clone(),
+            plan,
             sample_rate,
             false,
             1.0,
@@ -258,14 +271,15 @@ impl PreparedSynthPlan {
         if is_cancelled() {
             return None;
         }
-        let plan = RenderPlan::new(song);
+        let plan = Arc::new(RenderPlan::new(song));
         if !plan.is_playable() {
             return Some(Self {
                 plan,
                 trim_gain: 1.0,
             });
         }
-        let trim_gain = plan.estimate_headroom_gain(
+        let trim_gain = RenderPlan::estimate_headroom_gain_arc(
+            Arc::clone(&plan),
             SynthConstants::HEADROOM_SAMPLE_RATE,
             SynthConstants::MAX_HEADROOM_SCAN_SECONDS,
             &is_cancelled,

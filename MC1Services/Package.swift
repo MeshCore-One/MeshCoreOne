@@ -39,8 +39,7 @@ let package = Package(
         "MC1LegacyMigration"
       ],
       resources: [
-        .process("MECP"),
-        .copy("Fixtures")
+        .process("MECP")
       ]
     )
   ]

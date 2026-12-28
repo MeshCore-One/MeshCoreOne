@@ -48,7 +48,7 @@ import one.meshcore.mcoimg.MCOImageContent
 import one.meshcore.mcoimg.MCOImageFigure
 import one.meshcore.mcoimg.MCOImagePalette
 import one.meshcore.mcoimg.MCOImageRaster
-import one.meshcore.mcoimg.MCOImageTransport
+import one.meshcore.mcoimg.MCOImageRasterTransport
 import one.meshcore.mcoimg.MCOImageV4Point
 import one.meshcore.mcoimg.MCOImageV4Style
 import one.meshcore.mcoimg.MCOImageWireBudget
@@ -62,16 +62,26 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 private const val STROKE_MITER_LIMIT = 4f
-private const val RED_SHIFT = 16
-private const val GREEN_SHIFT = 8
-private const val BYTE_MASK = 0xFF
-private const val OPAQUE_ALPHA_MASK = 0xFF shl 24
+private const val USHORT_MASK = 0xFFFF
 private const val HALF = 2f
 
 @Composable
 internal fun MCOImageRenderer(content: MCOImageContent, modifier: Modifier = Modifier) {
     val cachedRootBitmap = remember(content) {
         (content as? MCOImageContent.Raster)?.let { buildRasterImageBitmap(it.image) }
+    }
+    val document = (content as? MCOImageContent.Document)?.document
+    val cachedDocumentRasters = remember(document) {
+        document?.figures
+            ?.mapIndexedNotNull { index, figure ->
+                if (figure is MCOImageFigure.Raster) {
+                    buildRasterImageBitmap(figure.image)?.let { index to it }
+                } else {
+                    null
+                }
+            }
+            ?.toMap()
+            .orEmpty()
     }
     Canvas(modifier = modifier) {
         when (content) {
@@ -83,21 +93,22 @@ internal fun MCOImageRenderer(content: MCOImageContent, modifier: Modifier = Mod
             }
 
             is MCOImageContent.Document -> {
-                val document = content.document
-                drawScaledContent(document.width, document.height) {
-                    document.backgroundColor?.let { background ->
+                val doc = content.document
+                drawScaledContent(doc.width, doc.height) {
+                    doc.backgroundColor?.let { background ->
                         drawRect(
-                            color = mcoPaletteColor(background, profile = document.profile),
+                            color = mcoPaletteColor(background, profile = doc.profile),
                             topLeft = Offset.Zero,
-                            size = Size(document.width.toFloat(), document.height.toFloat()),
+                            size = Size(doc.width.toFloat(), doc.height.toFloat()),
                         )
                     }
-                    for (figure in document.figures) {
+                    doc.figures.forEachIndexed { index, figure ->
                         drawFigure(
                             figure = figure,
-                            profile = document.profile,
-                            canvasWidth = document.width,
-                            canvasHeight = document.height,
+                            profile = doc.profile,
+                            canvasWidth = doc.width,
+                            canvasHeight = doc.height,
+                            cachedRasterBitmap = cachedDocumentRasters[index],
                         )
                     }
                 }
@@ -135,11 +146,6 @@ private inline fun DrawScope.drawScaledContent(
     }
 }
 
-internal fun DrawScope.drawRaster(image: MCOImageRaster, origin: Offset = Offset.Zero) {
-    val bitmap = buildRasterImageBitmap(image) ?: return
-    drawRasterBitmap(bitmap, origin, image.width, image.height)
-}
-
 internal fun DrawScope.drawRasterBitmap(bitmap: ImageBitmap, origin: Offset, width: Int, height: Int) {
     drawImage(
         image = bitmap,
@@ -155,14 +161,14 @@ internal fun buildRasterImageBitmap(image: MCOImageRaster): ImageBitmap? {
     if (image.width <= 0 || image.height <= 0 || image.pixels.size != image.width * image.height) {
         return null
     }
-    val argb = IntArray(image.pixels.size)
-    image.pixels.forEachIndexed { index, reference ->
-        if (reference != image.transparentColor) {
-            val rgb = MCOImagePalette.color(reference, profile = image.profile)
-            argb[index] = OPAQUE_ALPHA_MASK or
-                (((rgb shr RED_SHIFT) and BYTE_MASK) shl RED_SHIFT) or
-                (((rgb shr GREEN_SHIFT) and BYTE_MASK) shl GREEN_SHIFT) or
-                (rgb and BYTE_MASK)
+    val pixels = image.pixels
+    val argb = IntArray(pixels.size)
+    val transparent = image.transparentColor
+    val profile = image.profile
+    for (index in pixels.indices) {
+        val reference = pixels[index].toInt() and USHORT_MASK
+        if (reference != transparent) {
+            argb[index] = MCOImagePalette.color(reference, profile = profile)
         }
     }
     return android.graphics.Bitmap.createBitmap(
@@ -173,7 +179,13 @@ internal fun buildRasterImageBitmap(image: MCOImageRaster): ImageBitmap? {
     ).asImageBitmap().also { check(it.config == ImageBitmapConfig.Argb8888) }
 }
 
-private fun DrawScope.drawFigure(figure: MCOImageFigure, profile: Int, canvasWidth: Int, canvasHeight: Int) {
+private fun DrawScope.drawFigure(
+    figure: MCOImageFigure,
+    profile: Int,
+    canvasWidth: Int,
+    canvasHeight: Int,
+    cachedRasterBitmap: ImageBitmap?,
+) {
     when (figure) {
         is MCOImageFigure.Dot -> drawDot(figure, profile)
         is MCOImageFigure.Line -> {
@@ -217,8 +229,14 @@ private fun DrawScope.drawFigure(figure: MCOImageFigure, profile: Int, canvasWid
         }
 
         is MCOImageFigure.Raster -> {
+            val bitmap = cachedRasterBitmap ?: return
             val origin = figure.origin
-            drawRaster(figure.image, Offset(origin.x.toFloat(), origin.y.toFloat()))
+            drawRasterBitmap(
+                bitmap = bitmap,
+                origin = Offset(origin.x.toFloat(), origin.y.toFloat()),
+                width = figure.image.width,
+                height = figure.image.height,
+            )
         }
     }
 }
@@ -374,12 +392,10 @@ enum class PixelPaintTransport {
             CHANNEL_DATA -> MCOImageWireBudget.MAXIMUM_CHANNEL_DATA_BYTES
         }
 
-    fun encodedByteCount(text: String, senderName: String): Int = when (this) {
-        DIRECT -> text.encodeToByteArray().size
-        CHANNEL_TEXT -> senderName.encodeToByteArray().size +
-            ChatConstants.CHANNEL_SENDER_PREFIX_SEPARATOR_UTF8_COUNT +
-            text.encodeToByteArray().size
-        CHANNEL_DATA -> MCOImageTransport.encode(text = text, senderName = senderName).size
+    fun toRasterTransport(): MCOImageRasterTransport = when (this) {
+        DIRECT -> MCOImageRasterTransport.DIRECT
+        CHANNEL_TEXT -> MCOImageRasterTransport.CHANNEL_TEXT
+        CHANNEL_DATA -> MCOImageRasterTransport.CHANNEL_DATA
     }
 
     companion object {
@@ -604,14 +620,5 @@ internal object MCOImageTextRenderer {
     }
 }
 
-internal fun mcoPaletteColor(reference: Int, profile: Int): Color {
-    val rgb = one.meshcore.mcoimg.MCOImagePalette.color(reference, profile = profile)
-    return Color(
-        red = (rgb shr RED_SHIFT) and BYTE_MASK,
-        green = (rgb shr GREEN_SHIFT) and BYTE_MASK,
-        blue = rgb and BYTE_MASK,
-        alpha = OPAQUE_ALPHA,
-    )
-}
-
-private const val OPAQUE_ALPHA = 0xFF
+internal fun mcoPaletteColor(reference: Int, profile: Int): Color =
+    Color(MCOImagePalette.color(reference, profile = profile))

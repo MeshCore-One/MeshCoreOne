@@ -1,4 +1,5 @@
 import Foundation
+import MC1FFIBindings
 @testable import MC1Services
 import Testing
 
@@ -102,7 +103,7 @@ struct MECPCatalogTests {
     let data = Data(#"{"severities":{"0":{"local":"MAYDAY"}},"codes":{},"ui":{}}"#.utf8)
     let pack = try #require(MECPCatalog.LanguagePack(data: data))
     let english = MECPCatalog.LanguagePack(severityLocal: [:], codes: [:], unknownCode: nil)
-    let message = try #require(MECPDecode.decode("MECP/0/Z99"))
+    let message = try #require(decodeMecpMessage(text: "MECP/0/Z99"))
     #expect(MECPCatalog.phrase(for: "Z99", message: message, pack: pack, english: english, locale: Locale(identifier: "en")) == "Z99: Unknown code")
   }
 
@@ -135,9 +136,18 @@ struct MECPCatalogTests {
   }
 
   @Test
-  func `canRead accepts an envelope and rejects other text`() {
+  func `canRead and reading decode valid envelopes and reject non-MECP or malformed text`() throws {
+    let decoded = try #require(decodeMecpMessage(text: "MECP/0/M01"))
+    #expect(decoded.severity == .mayday)
+    #expect(decoded.codes == ["M01"])
     #expect(MECPCatalog.canRead("MECP/0/M01"))
-    #expect(MECPCatalog.canRead("hello") == false)
+    #expect(MECPCatalog.reading("MECP/0/M01", bundle: .module, preferredLocalizations: ["en"]) == "MAYDAY\nInjury")
+
+    for rejected in ["", "hello", "mecp/0/M01", " MECP/0/M01", "MECP/5/M01"] {
+      #expect(!MECPCatalog.canRead(rejected), "\(rejected)")
+      #expect(MECPCatalog.reading(rejected, bundle: .module, preferredLocalizations: ["en"]) == nil, "\(rejected)")
+      #expect(MECPCatalog.displayText(rejected, bundle: .module, preferredLocalizations: ["en"]) == rejected, "\(rejected)")
+    }
   }
 
   private func display(_ text: String, localization: String) -> String {

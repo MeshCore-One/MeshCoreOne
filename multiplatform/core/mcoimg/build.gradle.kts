@@ -1,4 +1,3 @@
-import one.meshcore.buildlogic.RelocatableDirArgProvider
 import one.meshcore.buildlogic.configureMc1FfiHostNativeLib
 
 plugins {
@@ -11,15 +10,10 @@ dependencies {
     compileOnly(libs.androidx.compose.runtime.annotation)
 
     testImplementation(kotlin("test"))
-    testImplementation(libs.kotlinx.serialization.json)
     testImplementation(project(":core:rust-ffi"))
 }
 
 val rootDir = rootProject.layout.projectDirectory
-val servicesFixturesDir = rootProject.layout.projectDirectory.dir("../MC1Services/Tests/MC1ServicesTests/Fixtures")
-val mcoimgFixturesDir = rootProject.layout.projectDirectory.dir("../scripts/mcoimg/fixtures")
 tasks.withType<Test>().configureEach {
     configureMc1FfiHostNativeLib(rootDir)
-    jvmArgumentProviders.add(RelocatableDirArgProvider("mc1.servicesFixturesDir", servicesFixturesDir))
-    jvmArgumentProviders.add(RelocatableDirArgProvider("mc1.mcoimgFixturesDir", mcoimgFixturesDir))
 }

@@ -1,4 +1,5 @@
 import Foundation
+import MC1Services
 import SwiftUI
 
 /// Builds the VoiceOver "open" actions for a message bubble's links. The bubble combines its
@@ -58,17 +59,15 @@ enum MessageLinkAccessibility {
       guard let host = url.host(), !host.isEmpty else { return openLink }
       return L10n.Chats.Chats.Message.Action.openWebLink(host)
 
-    case MeshCoreURLParser.scheme:
-      switch url.host() {
-      case "map":
+    case MeshCoreURLCodec.scheme:
+      switch MeshCoreURLCodec.parse(url.absoluteString) {
+      case .map:
         return L10n.Chats.Chats.Message.Action.openMapLink
-      case "contact":
-        guard let name = MeshCoreURLParser.parseContactURL(url.absoluteString)?.name else { return openLink }
-        return L10n.Chats.Chats.Message.Action.addContact(name)
-      case "channel":
-        guard let name = MeshCoreURLParser.parseChannelURL(url.absoluteString)?.name else { return openLink }
-        return L10n.Chats.Chats.Message.Action.openChannel(name)
-      default:
+      case let .contact(contact):
+        return L10n.Chats.Chats.Message.Action.addContact(contact.name)
+      case let .channel(channel):
+        return L10n.Chats.Chats.Message.Action.openChannel(channel.name)
+      case nil:
         return openLink
       }
 

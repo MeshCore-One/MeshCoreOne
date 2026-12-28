@@ -2,15 +2,16 @@
 
 use mc1_codecs::mcoimg::{
     McoDrawOp, McoImageChannelDraft, McoImageContent, McoImageError, McoImageRaster,
-    McoImageV4Style, V3_SUBTYPE, V4_SUBTYPE, app_payload_from_text,
+    McoImageV4Point, McoImageV4Style, McoRasterTransport, V3_SUBTYPE, V4_SUBTYPE,
+    app_payload_from_text,
     bits::LsbBitWriter,
     channel_app_payload, decode_text, decode_v3_body, decode_v3_body_without_nonce, decode_v4_body,
-    encode_channel_data, encode_v3, evaluate_channel_draft, palette, palette_table, refresh_nonce,
-    text, text_from_app_payload,
+    encode_channel_data, encode_raster, encode_v3, evaluate_channel_draft, palette, palettes,
+    refresh_nonce, text, text_from_app_payload,
     v4::{V4AstPoint, V4Figure, decode_body_ast},
     wrap_v3_body,
 };
-use mc1_codecs::media::max_channel_text_bytes;
+use mc1_codecs::media::{MAXIMUM_CHANNEL_DATA_BYTES, max_composed_channel_text_bytes};
 use serde_json::{Value, json};
 
 fn decode_base64(input: &str) -> Vec<u8> {
@@ -442,8 +443,7 @@ fn flatten_expected_figures(figures: &[Value], out: &mut Vec<Value>) -> bool {
 
 #[test]
 fn v4_golden_fixtures_match_both_nested_ast_and_flattened_ops() {
-    let raw =
-        include_str!("../../../MC1Services/Tests/MC1ServicesTests/Fixtures/MCOimgV4Fixtures.json");
+    let raw = include_str!("../../../fixtures/mcoimg/MCOimgV4Fixtures.json");
     let root: Value = serde_json::from_str(raw).unwrap();
     let fixtures = root["fixtures"].as_array().unwrap();
     assert_eq!(fixtures.len(), 126);
@@ -494,8 +494,6 @@ fn v4_golden_fixtures_match_both_nested_ast_and_flattened_ops() {
             assert_eq!(flat.height, ast.height);
             assert_eq!(flat.profile, ast.profile);
             assert_eq!(flat.background_color, ast.background_color);
-            assert_eq!(flat.target_name, ast.target_name);
-            assert_eq!(flat.reply_timestamp, ast.reply_timestamp);
             assert_eq!(
                 actual_flat_ops, expected_flat_ops,
                 "flattened ops mismatch for {encoded}"
@@ -629,6 +627,126 @@ fn v4_anti_amplification_and_edge_cases() {
     );
     let ok_empty_text = decode_v4_body(&repeated_text_body("", 4)).unwrap();
     assert_eq!(ok_empty_text.ops.len(), 4);
+
+    let ok_path_points = decode_v4_body(&repeated_path_body(32, 1024)).unwrap();
+    assert_eq!(ok_path_points.ops.len(), 1024);
+    assert_eq!(
+        decode_v4_body(&repeated_path_body(32, 1025)),
+        Err(McoImageError::Unsupported)
+    );
+    assert_eq!(
+        decode_v4_body(&repeated_grouped_path_body(32, 1025)),
+        Err(McoImageError::Unsupported)
+    );
+}
+
+fn repeated_path_body(points_per_path: usize, total_copies: usize) -> Vec<u8> {
+    let mut b = V4FixtureBits::new();
+    b.writer.write(9, 4);
+    b.writer.write(0, 1);
+    b.writer.compact(points_per_path - 2);
+    for _ in 0..points_per_path {
+        b.writer.write(1, 2);
+        b.writer.write(1, 2);
+    }
+    let repeat_count = total_copies - 1;
+    if repeat_count >= 2 {
+        b.writer.write(15, 4);
+        b.writer.write(12, 4);
+        b.writer.write(1, 1);
+        b.writer.write(1, 1);
+        b.writer.write(0, 2);
+        b.writer.write(0, 3);
+        b.writer.write(0, 3);
+        b.writer.compact(repeat_count - 2);
+        b.writer.write(0, 1);
+    }
+    b.finish()
+}
+
+fn repeated_grouped_path_body(points_per_path: usize, total_copies: usize) -> Vec<u8> {
+    let mut b = V4FixtureBits::new();
+    b.writer.write(15, 4);
+    b.writer.write(13, 4);
+    b.writer.compact(0);
+    b.writer.write(9, 4);
+    b.writer.write(0, 1);
+    b.writer.compact(points_per_path - 2);
+    for _ in 0..points_per_path {
+        b.writer.write(1, 2);
+        b.writer.write(1, 2);
+    }
+    let repeat_count = total_copies - 1;
+    if repeat_count >= 2 {
+        b.writer.write(15, 4);
+        b.writer.write(12, 4);
+        b.writer.write(1, 1);
+        b.writer.write(1, 1);
+        b.writer.write(0, 2);
+        b.writer.write(0, 3);
+        b.writer.write(0, 3);
+        b.writer.compact(repeat_count - 2);
+        b.writer.write(0, 1);
+    }
+    b.finish()
+}
+
+#[test]
+fn v4_history_ring_buffer_wraps_across_more_than_eight_figures() {
+    let mut writer = LsbBitWriter::default();
+    writer.write(0, 2);
+    writer.write(0, 4);
+    writer.write(0, 2);
+    writer.write(15, 6);
+    writer.write(0, 1);
+
+    for x in 0u32..10 {
+        writer.write(4, 4);
+        writer.write(x + 2, 5);
+        writer.write(2, 5);
+    }
+
+    writer.write(15, 4);
+    writer.write(9, 4);
+    writer.write(7, 3);
+    writer.write(1, 1);
+    writer.write(0, 2);
+    writer.write(0, 3);
+    writer.write(2, 3);
+
+    writer.write(15, 4);
+    writer.write(9, 4);
+    writer.write(7, 3);
+    writer.write(1, 1);
+    writer.write(0, 2);
+    writer.write(0, 3);
+    writer.write(4, 3);
+
+    writer.write(14, 4);
+    writer.write(0, 2);
+    writer.write(2, 3);
+    writer.write(0, 3);
+
+    writer.write(0, 4);
+    let mut body = vec![0u8];
+    body.extend_from_slice(&writer.into_bytes());
+
+    let doc = decode_v4_body(&body).unwrap();
+    assert_eq!(doc.ops.len(), 13);
+    let points: Vec<McoImageV4Point> = doc
+        .ops
+        .iter()
+        .map(|op| match *op {
+            McoDrawOp::Dot { point, .. } => point,
+            ref other => panic!("expected Dot, got {other:?}"),
+        })
+        .collect();
+    for x in 0i16..10 {
+        assert_eq!(points[x as usize], McoImageV4Point { x, y: 0 });
+    }
+    assert_eq!(points[10], McoImageV4Point { x: 2, y: 1 });
+    assert_eq!(points[11], McoImageV4Point { x: 3, y: 2 });
+    assert_eq!(points[12], McoImageV4Point { x: 4, y: 2 });
 }
 
 fn pack_msb_bits(bits: &[u8]) -> Vec<u8> {
@@ -643,8 +761,7 @@ fn pack_msb_bits(bits: &[u8]) -> Vec<u8> {
 
 #[test]
 fn mcotext_golden_fixtures_and_error_cases() {
-    let raw =
-        include_str!("../../../MC1Services/Tests/MC1ServicesTests/Fixtures/MCOTextFixtures.json");
+    let raw = include_str!("../../../fixtures/mcoimg/MCOTextFixtures.json");
     let root: Value = serde_json::from_str(raw).unwrap();
     let fixtures = root["fixtures"].as_array().unwrap();
     assert_eq!(fixtures.len(), 17);
@@ -685,20 +802,32 @@ fn mcotext_golden_fixtures_and_error_cases() {
 
 #[test]
 fn palette_tables_all_16_profiles_match_invariants() {
-    for profile in 0..palette::PROFILE_COUNT {
-        let table = palette_table(profile).unwrap();
-        let refs = palette::profile_references(profile);
-        assert_eq!(table.colors_rgba.len(), refs.len() * 4);
-        assert_eq!(table.references_le.len(), refs.len() * 2);
-        assert_eq!(table.white_ref, palette::white_ref(profile));
-        assert_eq!(table.black_ref, palette::black_ref(profile));
+    let packed = palettes();
+    assert_eq!(packed.fixed_rgb24.len(), palette::FIXED_PALETTES.len());
+    assert_eq!(packed.global_512_rgb24.len(), palette::GLOBAL_512.len() * 3);
 
+    for (profile, colors) in palette::FIXED_PALETTES.iter().enumerate() {
+        let rgb24 = &packed.fixed_rgb24[profile];
+        assert_eq!(rgb24.len(), colors.len() * 3);
+        for (idx, &rgb) in colors.iter().enumerate() {
+            assert_eq!(rgb24[idx * 3], ((rgb >> 16) & 0xFF) as u8);
+            assert_eq!(rgb24[idx * 3 + 1], ((rgb >> 8) & 0xFF) as u8);
+            assert_eq!(rgb24[idx * 3 + 2], (rgb & 0xFF) as u8);
+        }
+    }
+
+    for (idx, &rgb) in palette::GLOBAL_512.iter().enumerate() {
+        assert_eq!(packed.global_512_rgb24[idx * 3], ((rgb >> 16) & 0xFF) as u8);
+        assert_eq!(
+            packed.global_512_rgb24[idx * 3 + 1],
+            ((rgb >> 8) & 0xFF) as u8
+        );
+        assert_eq!(packed.global_512_rgb24[idx * 3 + 2], (rgb & 0xFF) as u8);
+    }
+
+    for profile in 0..palette::PROFILE_COUNT {
+        let refs = palette::profile_references(profile);
         for (stored, &expected_ref) in refs.iter().enumerate() {
-            let unpacked_ref = u16::from_le_bytes([
-                table.references_le[stored * 2],
-                table.references_le[stored * 2 + 1],
-            ]);
-            assert_eq!(unpacked_ref, expected_ref);
             assert_eq!(
                 palette::ref_from_stored(stored, profile).unwrap(),
                 expected_ref
@@ -707,27 +836,88 @@ fn palette_tables_all_16_profiles_match_invariants() {
                 palette::stored_from_ref(expected_ref, profile).unwrap(),
                 stored
             );
-
-            let rgb = palette::color_rgb(expected_ref, profile);
-            assert_eq!(table.colors_rgba[stored * 4], ((rgb >> 16) & 0xFF) as u8);
-            assert_eq!(table.colors_rgba[stored * 4 + 1], ((rgb >> 8) & 0xFF) as u8);
-            assert_eq!(table.colors_rgba[stored * 4 + 2], (rgb & 0xFF) as u8);
-            assert_eq!(table.colors_rgba[stored * 4 + 3], 0xFF);
         }
 
-        assert_eq!(palette::color_rgb(table.white_ref, profile), 0xFFFFFF);
-        assert_eq!(palette::color_rgb(table.black_ref, profile), 0x000000);
-    }
-
-    assert!(palette_table(16).is_none());
-    assert!(palette_table(255).is_none());
-
-    for (dyn_p, fixed_p) in [(9u8, 2u8), (10, 3), (11, 4), (12, 5)] {
         assert_eq!(
-            palette_table(dyn_p).unwrap().colors_rgba,
-            palette_table(fixed_p).unwrap().colors_rgba
+            palette::color_rgb(palette::white_ref(profile), profile),
+            0xFFFFFF
+        );
+        assert_eq!(
+            palette::color_rgb(palette::black_ref(profile), profile),
+            0x000000
         );
     }
+
+    for (dyn_p, fixed_p) in [(9u8, 2u8), (10, 3), (11, 4), (12, 5)] {
+        let dyn_colors: Vec<u32> = palette::profile_references(dyn_p)
+            .iter()
+            .map(|&r| palette::color_rgb(r, dyn_p))
+            .collect();
+        let fixed_colors: Vec<u32> = palette::profile_references(fixed_p)
+            .iter()
+            .map(|&r| palette::color_rgb(r, fixed_p))
+            .collect();
+        assert_eq!(dyn_colors, fixed_colors);
+    }
+}
+
+#[test]
+fn encode_raster_covers_all_transports_and_rejects_invalid_rasters() {
+    let mut pixels = vec![0u16; 16 * 16];
+    pixels[0] = 2;
+    pixels[17] = 3;
+    pixels[255] = 7;
+    let image = McoImageRaster::from_pixels(16, 16, 2, &pixels, None);
+    let sender = "救援隊";
+    let sender_len = sender.len() as u32;
+
+    let direct = encode_raster(&image, McoRasterTransport::Direct, sender_len, 0x2A).unwrap();
+    assert!(direct.text.starts_with("im3:"));
+    assert_eq!(direct.wire_byte_count, direct.text.len() as u32);
+    assert_eq!(
+        decode_text(&direct.text),
+        Some(McoImageContent::Raster {
+            image: image.clone(),
+        })
+    );
+
+    let channel_text =
+        encode_raster(&image, McoRasterTransport::ChannelText, sender_len, 0x2A).unwrap();
+    assert_eq!(channel_text.text, direct.text);
+    assert_eq!(
+        channel_text.wire_byte_count,
+        sender_len + 2 + channel_text.text.len() as u32
+    );
+
+    let channel_data =
+        encode_raster(&image, McoRasterTransport::ChannelData, sender_len, 0x2A).unwrap();
+    assert!(channel_data.text.starts_with("im4:"));
+    assert_eq!(
+        channel_data.wire_byte_count,
+        encode_channel_data(&channel_data.text, sender)
+            .unwrap()
+            .len() as u32
+    );
+    match decode_text(&channel_data.text) {
+        Some(McoImageContent::Document { document }) => {
+            assert_eq!(
+                (document.width, document.height, document.profile),
+                (16, 16, 2)
+            );
+            assert_eq!(document.ops.len(), 1);
+            match &document.ops[0] {
+                McoDrawOp::Raster { image: decoded, .. } => assert_eq!(decoded, &image),
+                other => panic!("expected Raster op, got {other:?}"),
+            }
+        }
+        other => panic!("expected Document, got {other:?}"),
+    }
+
+    let invalid = McoImageRaster::from_pixels(0, 1, 0, &[], None);
+    assert_eq!(
+        encode_raster(&invalid, McoRasterTransport::Direct, 5, 0),
+        Err(McoImageError::Damaged)
+    );
 }
 
 fn v4_text_with_wire_size(target_size: usize, sender_name: &str) -> String {
@@ -748,65 +938,45 @@ fn v4_text_with_wire_size(target_size: usize, sender_name: &str) -> String {
 }
 
 #[test]
-fn channel_draft_evaluation_covers_163_and_165_budgets_and_gating() {
+fn channel_draft_evaluation_owns_165_datagram_and_139_text_budgets() {
     let sample_v4 = r#" im4:S[wr7*}F]C)qzB$geYLC[N;DH"~MdZ4^Vt6D=N7y49>]XBco_wR|x(YYqbUgg4B[^yTy3+T|eLd(wioM?ttPFlwJS,<:BIP#671iF,s/H:SK`ICjcEfRTD5I#i|b&>%uXeKNrp8U~$fCAA"#;
     let sample_v3 = "im3:g/5WjAL`NA";
+    let max_data_bytes = MAXIMUM_CHANNEL_DATA_BYTES as u32;
+    assert_eq!(max_data_bytes, 165);
 
-    for max_data_bytes in [163u32, 165u32] {
-        let sender = "TestNode";
-        let max_text = max_channel_text_bytes(sender) as u32;
-        let expected_wire = encode_channel_data(sample_v4, sender).unwrap().len() as u32;
-        assert!(expected_wire <= max_data_bytes);
+    let sender = "TestNode";
+    let expected_wire = encode_channel_data(sample_v4, sender).unwrap().len() as u32;
+    assert!(expected_wire <= max_data_bytes);
 
-        let draft = evaluate_channel_draft(
-            sample_v4,
-            sender.len() as u32,
-            Some(true),
-            max_data_bytes,
-            max_text,
-        )
-        .unwrap();
-        match &draft {
-            McoImageChannelDraft::Datagram {
-                content: McoImageContent::Document { .. },
-                byte_count,
-                max_bytes,
-            } => {
-                assert_eq!(*byte_count, expected_wire);
-                assert_eq!(*max_bytes, max_data_bytes);
-            }
-            other => panic!("expected datagram document, got {other:?}"),
+    let draft = evaluate_channel_draft(sample_v4, sender.len() as u32, Some(true)).unwrap();
+    match &draft {
+        McoImageChannelDraft::Datagram {
+            content: McoImageContent::Document { .. },
+            byte_count,
+            max_bytes,
+        } => {
+            assert_eq!(*byte_count, expected_wire);
+            assert_eq!(*max_bytes, max_data_bytes);
         }
-        assert!(draft.is_sendable());
-        assert!(!draft.is_over_limit());
-
-        let utf8_sender = "救援隊";
-        let exact_text = v4_text_with_wire_size(max_data_bytes as usize, utf8_sender);
-        let exact_draft = evaluate_channel_draft(
-            &exact_text,
-            utf8_sender.len() as u32,
-            Some(true),
-            max_data_bytes,
-            max_channel_text_bytes(utf8_sender) as u32,
-        )
-        .unwrap();
-        assert!(exact_draft.is_sendable());
-        assert!(!exact_draft.is_over_limit());
-
-        let over_text = v4_text_with_wire_size((max_data_bytes + 1) as usize, utf8_sender);
-        let over_draft = evaluate_channel_draft(
-            &over_text,
-            utf8_sender.len() as u32,
-            Some(true),
-            max_data_bytes,
-            max_channel_text_bytes(utf8_sender) as u32,
-        )
-        .unwrap();
-        assert!(!over_draft.is_sendable());
-        assert!(over_draft.is_over_limit());
+        other => panic!("expected datagram document, got {other:?}"),
     }
+    assert!(draft.is_sendable());
+    assert!(!draft.is_over_limit());
 
-    let legacy_v4 = evaluate_channel_draft(sample_v4, 8, Some(false), 163, 150).unwrap();
+    let utf8_sender = "救援隊";
+    let exact_text = v4_text_with_wire_size(max_data_bytes as usize, utf8_sender);
+    let exact_draft =
+        evaluate_channel_draft(&exact_text, utf8_sender.len() as u32, Some(true)).unwrap();
+    assert!(exact_draft.is_sendable());
+    assert!(!exact_draft.is_over_limit());
+
+    let over_text = v4_text_with_wire_size((max_data_bytes + 1) as usize, utf8_sender);
+    let over_draft =
+        evaluate_channel_draft(&over_text, utf8_sender.len() as u32, Some(true)).unwrap();
+    assert!(!over_draft.is_sendable());
+    assert!(over_draft.is_over_limit());
+
+    let legacy_v4 = evaluate_channel_draft(sample_v4, 8, Some(false)).unwrap();
     assert!(matches!(
         legacy_v4,
         McoImageChannelDraft::RequiresChannelDataFirmware { content: Some(_) }
@@ -814,22 +984,15 @@ fn channel_draft_evaluation_covers_163_and_165_budgets_and_gating() {
     assert!(!legacy_v4.is_sendable());
     assert!(legacy_v4.preview_content().is_some());
 
-    let disconnected_v4 = evaluate_channel_draft(sample_v4, 0, None, 163, 158).unwrap();
+    let disconnected_v4 = evaluate_channel_draft(sample_v4, 0, None).unwrap();
     assert!(matches!(
         disconnected_v4,
-        McoImageChannelDraft::Datagram { .. }
+        McoImageChannelDraft::Datagram { max_bytes: 165, .. }
     ));
 
     let peer = "Peer";
     let expected_v3_wire = encode_channel_data(sample_v3, peer).unwrap().len() as u32;
-    let upgraded_v3 = evaluate_channel_draft(
-        sample_v3,
-        peer.len() as u32,
-        Some(true),
-        165,
-        max_channel_text_bytes(peer) as u32,
-    )
-    .unwrap();
+    let upgraded_v3 = evaluate_channel_draft(sample_v3, peer.len() as u32, Some(true)).unwrap();
     assert!(matches!(
         upgraded_v3,
         McoImageChannelDraft::Datagram {
@@ -839,73 +1002,70 @@ fn channel_draft_evaluation_covers_163_and_165_budgets_and_gating() {
         } if byte_count == expected_v3_wire
     ));
 
+    let expected_peer_text_budget = max_composed_channel_text_bytes(peer.len()) as u32;
+    assert_eq!(expected_peer_text_budget, 133);
     for support in [Some(false), None] {
-        let text_v3 = evaluate_channel_draft(
-            sample_v3,
-            peer.len() as u32,
-            support,
-            165,
-            max_channel_text_bytes(peer) as u32,
-        )
-        .unwrap();
+        let text_v3 = evaluate_channel_draft(sample_v3, peer.len() as u32, support).unwrap();
         assert!(matches!(
             text_v3,
             McoImageChannelDraft::GroupText {
                 byte_count,
                 max_bytes,
                 ..
-            } if byte_count == sample_v3.len() as u32 && max_bytes == max_channel_text_bytes(peer) as u32
+            } if byte_count == sample_v3.len() as u32 && max_bytes == expected_peer_text_budget
         ));
     }
 
     for damaged in ["im4:!", "im3:!", "im4:A"] {
         assert_eq!(
-            evaluate_channel_draft(damaged, 5, Some(true), 163, 153),
+            evaluate_channel_draft(damaged, 5, Some(true)),
             Some(McoImageChannelDraft::Damaged)
         );
     }
 
     for unsupported in ["im5:AA", "im12:AB"] {
         assert_eq!(
-            evaluate_channel_draft(unsupported, 5, Some(true), 163, 153),
+            evaluate_channel_draft(unsupported, 5, Some(true)),
             Some(McoImageChannelDraft::Unsupported)
         );
     }
 
     let unsupported_mode = text_from_app_payload(&[V4_SUBTYPE, 0x00, 0x02]).unwrap();
     assert_eq!(
-        evaluate_channel_draft(&unsupported_mode, 5, Some(true), 163, 153),
+        evaluate_channel_draft(&unsupported_mode, 5, Some(true)),
         Some(McoImageChannelDraft::Unsupported)
     );
 
     let huge_v4 = format!("im4:{}", "A".repeat(4000));
-    let oversized_v4 = evaluate_channel_draft(&huge_v4, 10, Some(true), 163, 148).unwrap();
+    let oversized_v4 = evaluate_channel_draft(&huge_v4, 10, Some(true)).unwrap();
     assert!(matches!(
         oversized_v4,
         McoImageChannelDraft::Oversized {
             byte_count,
-            max_bytes: 163,
-        } if byte_count > 163
+            max_bytes: 165,
+        } if byte_count > 165
     ));
     assert!(oversized_v4.is_over_limit());
     assert!(oversized_v4.preview_content().is_none());
 
     assert_eq!(
-        evaluate_channel_draft(&huge_v4, 10, Some(false), 163, 148),
+        evaluate_channel_draft(&huge_v4, 10, Some(false)),
         Some(McoImageChannelDraft::RequiresChannelDataFirmware { content: None })
     );
 
     let huge_v3 = format!("im3:{}", "A".repeat(4000));
+    let expected_10b_text_budget = max_composed_channel_text_bytes(10) as u32;
+    assert_eq!(expected_10b_text_budget, 127);
     for support in [Some(false), None] {
         assert_eq!(
-            evaluate_channel_draft(&huge_v3, 10, support, 163, 148),
+            evaluate_channel_draft(&huge_v3, 10, support),
             Some(McoImageChannelDraft::Oversized {
                 byte_count: huge_v3.len() as u32,
-                max_bytes: 148,
+                max_bytes: expected_10b_text_budget,
             })
         );
     }
-    let oversized_v3_data = evaluate_channel_draft(&huge_v3, 10, Some(true), 165, 148).unwrap();
+    let oversized_v3_data = evaluate_channel_draft(&huge_v3, 10, Some(true)).unwrap();
     assert!(matches!(
         oversized_v3_data,
         McoImageChannelDraft::Oversized {
@@ -921,10 +1081,7 @@ fn channel_draft_evaluation_covers_163_and_165_budgets_and_gating() {
         "im on my way",
         "important:https://example.com",
     ] {
-        assert_eq!(
-            evaluate_channel_draft(ordinary, 8, Some(true), 163, 150),
-            None
-        );
+        assert_eq!(evaluate_channel_draft(ordinary, 8, Some(true)), None);
     }
 }
 

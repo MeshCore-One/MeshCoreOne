@@ -12,7 +12,7 @@ struct RegionalSubdivisionLocalizationTests {
 
   @Test
   func `every catalog subdivision key resolves in every locale`() throws {
-    let keys = (RegionalAreas.usSubdivisions + RegionalAreas.auSubdivisions).map {
+    let keys = (RegionalAreas.subdivisions(for: "US") + RegionalAreas.subdivisions(for: "AU")).map {
       "region.subdivision.\($0.id)"
     }
     #expect(keys.count == 59)

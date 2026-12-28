@@ -373,7 +373,7 @@ extension ChatViewModel {
   func lastMessagePreview(id: UUID) -> String? {
     guard let text = lastMessageCache[id]?.text else { return nil }
     if MCOImageCodec.isMCOImageText(text) { return L10n.Chats.Chats.Mcoimg.image }
-    if text.contains(MeshSeqCodec.textPrefix) {
+    if MeshSeqCodec.containsTextPrefix(text) {
       if let cached = meshSeqPreviewCache[id], cached.text == text {
         return cached.preview ?? MECPCatalog.displayText(text)
       }

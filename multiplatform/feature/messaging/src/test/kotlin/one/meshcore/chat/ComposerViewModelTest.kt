@@ -274,7 +274,11 @@ class ComposerViewModelTest {
         )
         try {
             val ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
-            val im4 = MCOImageCodec.text(fromAppPayload = MCOImageCodec.channelAppPayload("im3:g/5WjAL`NA"))
+            val im4 = MCOImageCodec.encodeRaster(
+                image = (MCOImageCodec.content("im3:g/5WjAL`NA") as one.meshcore.mcoimg.MCOImageContent.Raster).image,
+                transport = one.meshcore.mcoimg.MCOImageRasterTransport.CHANNEL_DATA,
+                nonce = 0,
+            ).text
 
             vm.setText(ringtone)
             advanceUntilIdle()

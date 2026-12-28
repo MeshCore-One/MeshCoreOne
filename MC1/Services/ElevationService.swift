@@ -37,6 +37,22 @@ enum ElevationServiceError: LocalizedError {
 protocol ElevationServiceProtocol: Sendable {
   func fetchElevation(at coordinate: CLLocationCoordinate2D) async throws -> Double
   func fetchElevations(along path: [CLLocationCoordinate2D]) async throws -> [ElevationSample]
+  func fetchElevations(
+    from: CLLocationCoordinate2D,
+    to: CLLocationCoordinate2D,
+    sampleCount: Int
+  ) async throws -> [ElevationSample]
+}
+
+extension ElevationServiceProtocol {
+  func fetchElevations(
+    from: CLLocationCoordinate2D,
+    to: CLLocationCoordinate2D,
+    sampleCount: Int
+  ) async throws -> [ElevationSample] {
+    let coordinates = ElevationService.sampleCoordinates(from: from, to: to, sampleCount: sampleCount)
+    return try await fetchElevations(along: coordinates)
+  }
 }
 
 // MARK: - Service
@@ -85,6 +101,25 @@ actor ElevationService: ElevationServiceProtocol {
     return first.elevation
   }
 
+  func fetchElevations(
+    from: CLLocationCoordinate2D,
+    to: CLLocationCoordinate2D,
+    sampleCount: Int
+  ) async throws -> [ElevationSample] {
+    let sampled = Self.sampleGreatCircle(from: from, to: to, sampleCount: sampleCount)
+    guard !sampled.isEmpty else {
+      throw ElevationServiceError.noData
+    }
+    let elevations = try await fetchElevationValues(for: sampled.map(\.coordinate))
+    return zip(sampled, elevations).map { sample, elevation in
+      ElevationSample(
+        coordinate: sample.coordinate,
+        elevation: elevation,
+        distanceFromAMeters: sample.distanceMeters
+      )
+    }
+  }
+
   /// Fetch elevations for multiple coordinates along a path
   /// - Parameter path: Array of coordinates to get elevations for
   /// - Returns: Array of elevation samples with distances calculated from first point
@@ -102,6 +137,20 @@ actor ElevationService: ElevationServiceProtocol {
       coordinatesToFetch = subsample(path, targetCount: Self.maxPointsPerRequest)
     }
 
+    let elevations = try await fetchElevationValues(for: coordinatesToFetch)
+    let startCoordinate = coordinatesToFetch[0]
+
+    return coordinatesToFetch.enumerated().map { index, coordinate in
+      let distanceFromA = index == 0 ? 0 : RFCalculator.distance(from: startCoordinate, to: coordinate)
+      return ElevationSample(
+        coordinate: coordinate,
+        elevation: elevations[index],
+        distanceFromAMeters: distanceFromA
+      )
+    }
+  }
+
+  private func fetchElevationValues(for coordinatesToFetch: [CLLocationCoordinate2D]) async throws -> [Double] {
     // Build URL with query parameters (using POSIX locale to ensure dot decimal separator)
     let coordinateFormat = FloatingPointFormatStyle<Double>
       .number
@@ -128,34 +177,26 @@ actor ElevationService: ElevationServiceProtocol {
       throw ElevationServiceError.invalidResponse
     }
 
-    // Make request with retry on rate limit
     let data = try await performRequest(url: url)
-
-    // Parse response
     let elevations = try parseElevationResponse(data)
 
     guard elevations.count == coordinatesToFetch.count else {
       throw ElevationServiceError.invalidResponse
     }
 
-    // Build elevation samples with distance from first point
-    var samples: [ElevationSample] = []
-    let startCoordinate = coordinatesToFetch[0]
-
-    for (index, coordinate) in coordinatesToFetch.enumerated() {
-      let distanceFromA = RFCalculator.distance(from: startCoordinate, to: coordinate)
-      let sample = ElevationSample(
-        coordinate: coordinate,
-        elevation: elevations[index],
-        distanceFromAMeters: distanceFromA
-      )
-      samples.append(sample)
-    }
-
-    return samples
+    return elevations
   }
 
   // MARK: - Static Methods
+
+  static func sampleGreatCircle(
+    from: CLLocationCoordinate2D,
+    to: CLLocationCoordinate2D,
+    sampleCount: Int
+  ) -> [RFCalculator.GreatCircleSample] {
+    let count = max(2, min(sampleCount, maxPointsPerRequest))
+    return RFCalculator.sampleGreatCircle(from: from, to: to, count: count)
+  }
 
   /// Generate evenly spaced coordinates between two points
   /// - Parameters:
@@ -168,20 +209,7 @@ actor ElevationService: ElevationServiceProtocol {
     to: CLLocationCoordinate2D,
     sampleCount: Int
   ) -> [CLLocationCoordinate2D] {
-    let count = max(2, min(sampleCount, maxPointsPerRequest))
-
-    var coordinates: [CLLocationCoordinate2D] = []
-    coordinates.reserveCapacity(count)
-
-    for i in 0..<count {
-      let fraction = Double(i) / Double(count - 1)
-      guard let coordinate = RFCalculator.interpolateCoordinate(from: from, to: to, fraction: fraction) else {
-        return []
-      }
-      coordinates.append(coordinate)
-    }
-
-    return coordinates
+    sampleGreatCircle(from: from, to: to, sampleCount: sampleCount).map(\.coordinate)
   }
 
   /// Calculate optimal sample count based on distance

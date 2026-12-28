@@ -23,7 +23,7 @@ private const val STATUS_EVENT_BUFFER_CAPACITY = 64
 class MessageService internal constructor(
     internal val store: MessageStore,
     internal val dispatchSessionAction: suspend (FfiSessionAction) -> Unit,
-    internal val prepareChannelMessageAction: suspend (ByteArray, String, Boolean) -> PreparedChannelMessage,
+    internal val prepareChannelMessageAction: suspend (ByteArray, String, Boolean, String?) -> PreparedChannelMessage,
     val activeRadioId: () -> Uuid?,
     identity: MessageServiceIdentity,
 ) {
@@ -35,8 +35,10 @@ class MessageService internal constructor(
     ) : this(
         store = store,
         dispatchSessionAction = host::dispatch,
-        prepareChannelMessageAction = { radioId, text, forceGroupText ->
-            host.runBlockingIo { it.prepareChannelMessage(radioId, text, forceGroupText) }
+        prepareChannelMessageAction = { radioId, text, forceGroupText, senderNameOverride ->
+            host.runBlockingIo {
+                it.prepareChannelMessage(radioId, text, forceGroupText, senderNameOverride)
+            }
         },
         activeRadioId = activeRadioId,
         identity = identity,

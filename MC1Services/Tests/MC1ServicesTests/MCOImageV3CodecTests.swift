@@ -3,80 +3,32 @@ import Foundation
 import Testing
 
 struct MCOImageV3CodecTests {
-  private static let profileNames = [
-    "mono", "master4", "master8", "master16", "master32", "master64", "grayscale16", "grayscale32", "grayscale8",
-    "dynamicGlobal8", "dynamicGlobal16", "dynamicGlobal32", "dynamicGlobal64", "dynamicGlobal128", "dynamicGlobal256", "dynamicGlobal512"
-  ]
+  @Test func `encodeRaster round-trips across transports and profiles`() throws {
+    let image = MCOImageRaster(width: 4, height: 2, profile: 2, pixels: [0, 1, 2, 3, 4, 5, 6, 7], transparentColor: 0)
+    let direct = try MCOImageCodec.encodeRaster(image, transport: .direct, senderNameByteCount: 0, nonce: 0x2A)
+    #expect(direct.text.hasPrefix("im3:"))
+    #expect(direct.wireByteCount == direct.text.utf8.count)
+    #expect(MCOImageCodec.content(from: direct.text) == .raster(image))
 
-  private struct Fixtures: Decodable {
-    let fixtures: [Fixture]
-  }
+    let channelText = try MCOImageCodec.encodeRaster(image, transport: .channelText, senderNameByteCount: 5, nonce: 0x2A)
+    #expect(channelText.text == direct.text)
+    #expect(channelText.wireByteCount == 5 + ProtocolLimits.channelSenderPrefixSeparatorUTF8Count + direct.text.utf8.count)
 
-  private struct Fixture: Decodable {
-    let name: String
-    let bodyBase64: String
-    let text: String
-    let width: Int
-    let height: Int
-    let paletteProfile: String
-    let pixels: [Int]
-    let transparentColor: Int?
-
-    var image: MCOImageRaster {
-      MCOImageRaster(width: width, height: height, profile: MCOImageV3CodecTests.profileNames.firstIndex(of: paletteProfile)!,
-                     pixels: pixels, transparentColor: transparentColor)
+    let channelData = try MCOImageCodec.encodeRaster(image, transport: .channelData, senderNameByteCount: 5, nonce: 0x2A)
+    #expect(channelData.text.hasPrefix("im4:"))
+    guard case let .document(document) = MCOImageCodec.content(from: channelData.text) else {
+      Issue.record("Expected wrapped V4 document for channelData raster")
+      return
     }
-  }
-
-  private func fixtures() throws -> [Fixture] {
-    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-      .appendingPathComponent("../../../scripts/mcoimg/fixtures/v3-upstream-decoder.json").standardizedFileURL
-    return try JSONDecoder().decode(Fixtures.self, from: Data(contentsOf: file)).fixtures
-  }
-
-  @Test func `decodes all upstream containers and algorithms`() throws {
-    let fixtures = try fixtures()
-    #expect(fixtures.count == 39)
-    for fixture in fixtures {
-      let body = try #require(Data(base64Encoded: fixture.bodyBase64))
-      #expect(try MCOImageV3Codec.decodeBody(body) == fixture.image, "\(fixture.name)")
-      #expect(try MCOImageV3Codec.decodeBodyWithoutPacketNonce(Data(body.dropFirst())) == fixture.image, "\(fixture.name)")
-      #expect(try MCOImageCodec.appPayload(fromText: fixture.text) == Data([0x13]) + body, "\(fixture.name)")
+    #expect(document.width == 4)
+    #expect(document.height == 2)
+    #expect(document.profile == 2)
+    #expect(document.figures.count == 1)
+    guard case let .raster(_, embedded) = document.figures[0] else {
+      Issue.record("Expected embedded raster figure")
+      return
     }
-  }
-
-  @Test func `encoding preserves pixels across profiles and nonces`() throws {
-    for profile in 0..<MCOImagePalette.profileCount {
-      let refs = MCOImagePalette.profileReferences(profile)
-      let pixels = (0..<256).map { refs[($0 % 16 + $0 / 16) % refs.count] }
-      let image = MCOImageRaster(width: 16, height: 16, profile: profile, pixels: pixels, transparentColor: refs.first)
-      let first = try MCOImageV3Codec.encode(image, nonce: 0)
-      let second = try MCOImageV3Codec.encode(image, nonce: 255)
-      #expect(first.first == 0)
-      #expect(second.first == 255)
-      #expect(try MCOImageV3Codec.decodeBody(first) == image)
-      #expect(try MCOImageV3Codec.decodeBody(second) == image)
-    }
-  }
-
-  @Test func `truncation and trailing bytes do not render a partial MCOimg`() throws {
-    for fixture in try fixtures() {
-      let body = try #require(Data(base64Encoded: fixture.bodyBase64))
-      for count in 0..<body.count {
-        #expect(throws: MCOImageCodecError.self) { try MCOImageV3Codec.decodeBody(body.prefix(count)) }
-      }
-      #expect(throws: MCOImageCodecError.damaged) { try MCOImageV3Codec.decodeBody(body + Data([0])) }
-    }
-  }
-
-  @Test func `distinguishes unknown algorithms from damaged geometry and padding`() throws {
-    #expect(throws: MCOImageCodecError.unsupported) { try MCOImageV3Codec.decodeBody(Data([0, 0, 0, 31])) }
-    let noncanonical = Data([0x00, 0x00, 0x8D, 0x01, 0x0C])
-    #expect(throws: MCOImageCodecError.damaged) { try MCOImageV3Codec.decodeBody(noncanonical) }
-    let solid = MCOImageRaster(width: 1, height: 1, profile: 15, pixels: [511])
-    var corruptPadding = try MCOImageV3Codec.encode(solid, nonce: 0)
-    corruptPadding[corruptPadding.count - 1] |= 128
-    #expect(throws: MCOImageCodecError.damaged) { try MCOImageV3Codec.decodeBody(corruptPadding) }
+    #expect(embedded == image)
   }
 
   @Test func `rejects invalid pixel references and dimensions`() {
@@ -87,25 +39,36 @@ struct MCOImageV3CodecTests {
       MCOImageRaster(width: 1, height: 1, profile: 9, pixels: [1]),
       MCOImageRaster(width: 2, height: 2, profile: 0, pixels: [0])
     ] {
-      #expect(throws: MCOImageCodecError.damaged) { try MCOImageV3Codec.encode(image, nonce: 0) }
+      #expect(throws: MCOImageCodecError.damaged) {
+        try MCOImageCodec.encodeRaster(image, transport: .direct, senderNameByteCount: 0, nonce: 0)
+      }
     }
-    #expect(throws: MCOImageCodecError.damaged) { try MCOImageCodec.appPayload(fromText: "im3:A\\") }
+    #expect(MCOImageCodec.content(from: "im3:A\\") == nil)
+    #expect(MCOImageCodec.content(from: "im3:!") == .damaged)
+    #expect(MCOImageCodec.content(from: "im5:AA") == .unsupported)
+    #expect(MCOImageCodec.content(from: "hello world") == nil)
   }
 
-  @Test func `dynamic profiles use global 512 references and exact palette colors`() throws {
-    for profile in 0..<MCOImagePalette.profileCount {
-      let references = MCOImagePalette.profileReferences(profile)
-      #expect(MCOImagePalette.colors(profile: profile).count == references.count)
-      for (stored, ref) in references.enumerated() {
-        #expect(try MCOImagePalette.ref(fromStored: stored, profile: profile) == ref)
-        #expect(try MCOImagePalette.stored(fromRef: ref, profile: profile) == stored)
-      }
-      #expect(MCOImagePalette.color(MCOImagePalette.white(profile: profile), profile: profile) == 0xFFFFFF)
-      #expect(MCOImagePalette.color(MCOImagePalette.black(profile: profile), profile: profile) == 0)
+  @Test func `palettes preserve counts and chromatic RGB24 channel ordering`() {
+    let expectedCounts = [2, 4, 8, 16, 32, 64, 16, 32, 8, 8, 16, 32, 64, 128, 256, 512]
+    for (profile, expected) in expectedCounts.enumerated() {
+      #expect(MCOImagePalette.count(profile: profile) == expected)
     }
-    #expect(MCOImagePalette.colors(profile: 9) == MCOImagePalette.colors(profile: 2))
-    #expect(MCOImagePalette.colors(profile: 10) == MCOImagePalette.colors(profile: 3))
-    #expect(MCOImagePalette.colors(profile: 11) == MCOImagePalette.colors(profile: 4))
-    #expect(MCOImagePalette.colors(profile: 12) == MCOImagePalette.colors(profile: 5))
+    #expect(MCOImagePalette.count(profile: -1) == 0)
+    #expect(MCOImagePalette.count(profile: 16) == 0)
+
+    #expect(MCOImagePalette.color(0, profile: 2) == 0xFFFFFF)
+    #expect(MCOImagePalette.color(2, profile: 2) == 0x000000)
+    #expect(MCOImagePalette.color(3, profile: 2) == 0xFE2400)
+    #expect(MCOImagePalette.color(4, profile: 2) == 0xF1D100)
+    #expect(MCOImagePalette.color(6, profile: 2) == 0x3D69FF)
+
+    #expect(MCOImagePalette.color(5, profile: 3) == 0xFF8400)
+    #expect(MCOImagePalette.color(11, profile: 3) == 0x7FDCFF)
+
+    #expect(MCOImagePalette.color(1, profile: 9) == 0xF1D3B3)
+    #expect(MCOImagePalette.color(4, profile: 15) == 0x9B633E)
+    #expect(MCOImagePalette.color(63, profile: 15) == 0x000000)
+    #expect(MCOImagePalette.color(512, profile: 15) == 0)
   }
 }

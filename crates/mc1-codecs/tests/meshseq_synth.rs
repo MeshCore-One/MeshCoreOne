@@ -1,15 +1,19 @@
 #![forbid(unsafe_code)]
 
 use std::f64::consts::TAU;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use mc1_codecs::media::MeshSeqPastedBody;
+use mc1_codecs::media::encode_base91;
 use mc1_codecs::meshseq::dsp::{Biquad, BiquadKind, WaveTableBank};
 use mc1_codecs::meshseq::tables::{
-    INSTRUMENT_COUNT, InstrumentRecipe, SynthConstants, Waveform, instrument_recipe,
+    INSTRUMENT_COUNT, InstrumentRecipe, SynthConstants, Waveform, instrument_level,
+    instrument_recipe,
 };
 use mc1_codecs::meshseq::{
-    MeshSeqDrumPattern, MeshSeqDrums, MeshSeqNote, MeshSeqSong, MeshSeqVoice, PreparedSynthPlan,
-    RenderPlan, SynthStream, decode_song, decode_waveform_bars_le, parse_pasted_mesh_seq,
+    MeshSeqDrumPattern, MeshSeqDrums, MeshSeqNote, MeshSeqPastedBody, MeshSeqSong, MeshSeqVoice,
+    PreparedSynthPlan, RenderPlan, SynthStream, TEXT_PREFIX, WAVEFORM_BAR_COUNT, WaveformLoudness,
+    build_waveform_bars, decode_song, parse_pasted_mesh_seq, parse_pasted_summary,
 };
 use serde_json::Value;
 
@@ -39,7 +43,7 @@ fn empty_song(steps_per_quarter: u8, bpm: u16) -> MeshSeqSong {
 
 fn render_reference(song: MeshSeqSong, sample_rate: f64, seconds: f64, looping: bool) -> Vec<f32> {
     let mut stream = SynthStream::new(
-        RenderPlan::new(song),
+        Arc::new(RenderPlan::new(song)),
         sample_rate,
         looping,
         1.0,
@@ -81,9 +85,7 @@ fn ringtone_demo_renders_finite_non_silent_audio_within_clipping_ceiling() {
     let mut sum_squares = 0.0_f64;
     let mut all_finite = true;
 
-    while let Some(bytes) = stream.render_chunk_f32_le(44_100, false) {
-        assert_eq!(bytes.len() % 4, 0);
-        let chunk = decode_waveform_bars_le(&bytes);
+    while let Some(chunk) = stream.render_next_chunk(44_100) {
         chunk_count += 1;
         for sample in chunk {
             if !sample.is_finite() {
@@ -116,7 +118,7 @@ fn all_128_gm_instruments_and_all_8_drums_produce_finite_non_silent_samples() {
         song.voices.push(voice);
 
         let mut stream = SynthStream::new(
-            RenderPlan::new(song),
+            Arc::new(RenderPlan::new(song)),
             SynthConstants::DEFAULT_SAMPLE_RATE,
             false,
             1.0,
@@ -150,7 +152,7 @@ fn all_128_gm_instruments_and_all_8_drums_produce_finite_non_silent_samples() {
         };
 
         let mut stream = SynthStream::new(
-            RenderPlan::new(song),
+            Arc::new(RenderPlan::new(song)),
             SynthConstants::DEFAULT_SAMPLE_RATE,
             false,
             1.0,
@@ -179,10 +181,10 @@ fn chunked_streaming_matches_single_pass_across_chunk_and_loop_boundaries() {
         pitch: 60,
     });
     song.voices.push(voice);
-    let plan = RenderPlan::new(song);
+    let plan = Arc::new(RenderPlan::new(song));
 
     let mut one_shot = SynthStream::new(
-        plan.clone(),
+        Arc::clone(&plan),
         SynthConstants::DEFAULT_SAMPLE_RATE,
         true,
         0.8,
@@ -308,11 +310,18 @@ fn chunked_drum_streaming_matches_single_pass_across_pickup_and_high_swing() {
             order: Vec::new(),
             level: None,
         };
-        let plan = RenderPlan::new(song);
+        let plan = Arc::new(RenderPlan::new(song));
         let total_frames = case.chunk_frames * 3;
 
-        let mut one_shot =
-            SynthStream::new(plan.clone(), case.sample_rate, true, 1.0, true, 0.0, None);
+        let mut one_shot = SynthStream::new(
+            Arc::clone(&plan),
+            case.sample_rate,
+            true,
+            1.0,
+            true,
+            0.0,
+            None,
+        );
         let continuous = one_shot.render_next_chunk(total_frames).unwrap_or_default();
 
         let mut chunked = SynthStream::new(plan, case.sample_rate, true, 1.0, true, 0.0, None);
@@ -366,7 +375,7 @@ fn dense_10_voice_and_8_drum_fast_sequence_stays_within_polyphony_cap() {
         level: None,
     };
 
-    let plan = RenderPlan::new(song);
+    let plan = Arc::new(RenderPlan::new(song));
     let headroom = plan.estimate_headroom_gain_default();
     assert!(headroom < 1.0 && headroom > 0.0);
 
@@ -382,7 +391,7 @@ fn dense_10_voice_and_8_drum_fast_sequence_stays_within_polyphony_cap() {
 #[test]
 fn zero_duration_song_returns_none_without_nan_or_hang() {
     let song = empty_song(4, 120);
-    let plan = RenderPlan::new(song);
+    let plan = Arc::new(RenderPlan::new(song));
     assert!(!plan.is_playable());
     assert_eq!(plan.estimate_headroom_gain_default(), 1.0);
 
@@ -397,7 +406,291 @@ fn zero_duration_song_returns_none_without_nan_or_hang() {
     );
     assert!(stream.is_finished());
     assert!(stream.render_next_chunk(44_100).is_none());
-    assert!(stream.render_chunk_f32_le(44_100, false).is_none());
+}
+
+#[test]
+fn melodic_chunk_size_invariance_at_85_and_136_bpm() {
+    let sample_rate = SynthConstants::DEFAULT_SAMPLE_RATE;
+    let total_frames = 44_100 * 3;
+
+    for (bpm, boundary_step) in [(85_u16, 5_usize), (136_u16, 4_usize)] {
+        let mut song = empty_song(4, bpm);
+        let mut voice = MeshSeqVoice::new(60, 0);
+        voice.notes = (0..32)
+            .map(|step| MeshSeqNote {
+                start_step: step,
+                length_steps: 1,
+                pitch: 60 + (step % 12) as u8,
+            })
+            .collect();
+        song.voices.push(voice);
+
+        let plan = Arc::new(RenderPlan::new(song));
+        let boundary_note = &plan.notes[boundary_step];
+        let boundary_sample = (boundary_note.start_seconds * sample_rate).round() as usize;
+        assert_eq!(
+            boundary_sample % 1_024,
+            0,
+            "expected bpm={bpm} step={boundary_step} to quantize onto a 1024-frame boundary"
+        );
+        assert!(
+            boundary_note.start_seconds * sample_rate < boundary_sample as f64,
+            "expected bpm={bpm} step={boundary_step} to round up onto chunk start"
+        );
+
+        let mut large_stream =
+            SynthStream::new(Arc::clone(&plan), sample_rate, true, 1.0, true, 0.0, None);
+        let mut large_out = Vec::with_capacity(total_frames);
+        while large_out.len() < total_frames {
+            let frames = 44_100.min(total_frames - large_out.len());
+            let chunk = large_stream.render_next_chunk(frames).unwrap();
+            large_out.extend_from_slice(&chunk);
+        }
+
+        let mut small_stream = SynthStream::new(plan, sample_rate, true, 1.0, true, 0.0, None);
+        let mut small_out = Vec::with_capacity(total_frames);
+        while small_out.len() < total_frames {
+            let frames = 1_024.min(total_frames - small_out.len());
+            let chunk = small_stream.render_next_chunk(frames).unwrap();
+            small_out.extend_from_slice(&chunk);
+        }
+
+        let post_boundary_peak = small_out[boundary_sample..boundary_sample + 256]
+            .iter()
+            .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+        assert!(
+            post_boundary_peak > 1e-3,
+            "expected non-silent boundary note at bpm={bpm}"
+        );
+        assert_eq!(
+            small_out, large_out,
+            "1024-frame and 44100-frame streams diverged at bpm={bpm}"
+        );
+    }
+}
+
+#[test]
+fn mid_stream_unloop_on_pass_one_and_two_completes_pass_with_smooth_tail_fade() {
+    let sample_rate = 16_000.0;
+    let pad_instrument = (0..INSTRUMENT_COUNT)
+        .find(|&idx| instrument_recipe(idx).release >= 0.8)
+        .expect("expected long-release instrument") as u8;
+
+    let mut song = empty_song(4, 120);
+    song.custom_bar_steps = Some(8);
+    song.drums = MeshSeqDrums::with_bars(1);
+    let mut voice = MeshSeqVoice::new(60, pad_instrument);
+    voice.notes.push(MeshSeqNote {
+        start_step: 0,
+        length_steps: 2,
+        pitch: 60,
+    });
+    voice.notes.push(MeshSeqNote {
+        start_step: 6,
+        length_steps: 2,
+        pitch: 72,
+    });
+    song.voices.push(voice);
+
+    let plan = Arc::new(RenderPlan::new(song));
+    assert!((plan.pass_duration_seconds - 1.0).abs() < 1e-9);
+
+    let pass_samples = (plan.pass_duration_seconds * sample_rate).round() as usize;
+    let tail_extension =
+        (SynthConstants::MAX_TAIL_EXTENSION_SECONDS * sample_rate).round() as usize;
+    let tail_fade_frames =
+        ((SynthConstants::TAIL_FADE_SECONDS * sample_rate).round() as usize).max(1);
+
+    let ref_total = pass_samples * 5;
+    let mut reference_stream =
+        SynthStream::new(Arc::clone(&plan), sample_rate, true, 1.0, true, 0.0, None);
+    let reference = reference_stream.render_next_chunk(ref_total).unwrap();
+
+    for unloop_pass in [1_usize, 2_usize] {
+        let mut stream =
+            SynthStream::new(Arc::clone(&plan), sample_rate, true, 1.0, true, 0.0, None);
+        let unloop_at = unloop_pass * pass_samples + pass_samples / 2;
+        let mut prefix = Vec::with_capacity(unloop_at);
+        while prefix.len() < unloop_at {
+            let frames = 1_024.min(unloop_at - prefix.len());
+            prefix.extend_from_slice(&stream.render_next_chunk(frames).unwrap());
+        }
+        assert!(!stream.is_finished());
+
+        stream.set_looping(false);
+        let mut remainder = Vec::new();
+        while let Some(chunk) = stream.render_next_chunk(1_024) {
+            remainder.extend_from_slice(&chunk);
+            assert!(
+                remainder.len() <= pass_samples * 4,
+                "stream failed to finish"
+            );
+        }
+        assert!(stream.is_finished());
+
+        let expected_end = (unloop_pass + 1) * pass_samples + tail_extension;
+        assert_eq!(
+            stream.rendered_frames(),
+            expected_end as i64,
+            "unloop on pass {unloop_pass} should finish active pass plus full tail"
+        );
+
+        let remaining_in_pass = pass_samples / 2;
+        assert_eq!(
+            &remainder[..remaining_in_pass],
+            &reference[unloop_at..unloop_at + remaining_in_pass],
+            "remaining notes in pass {unloop_pass} must not be dropped"
+        );
+
+        let next_pass_offset = remaining_in_pass + 256;
+        let ref_next_pass = unloop_at + next_pass_offset;
+        assert_ne!(
+            &remainder[next_pass_offset..next_pass_offset + 512],
+            &reference[ref_next_pass..ref_next_pass + 512],
+            "next pass after unloop_pass={unloop_pass} must not trigger"
+        );
+
+        let pre_fade_start = remainder.len() - tail_fade_frames - 128;
+        let pre_fade_peak = remainder[pre_fade_start..remainder.len() - tail_fade_frames]
+            .iter()
+            .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+        assert!(
+            pre_fade_peak > 1e-4,
+            "expected active release tail before 5ms fade on pass {unloop_pass}"
+        );
+        assert!(
+            remainder.last().copied().unwrap().abs() < 1e-6,
+            "expected 5ms tail fade to end smoothly at zero on pass {unloop_pass}"
+        );
+    }
+
+    let mut reenable_stream = SynthStream::new(plan, sample_rate, true, 1.0, true, 0.0, None);
+    let first_unloop_at = pass_samples + pass_samples / 2;
+    let mut rendered = Vec::new();
+    while rendered.len() < first_unloop_at {
+        let frames = 1_024.min(first_unloop_at - rendered.len());
+        rendered.extend_from_slice(&reenable_stream.render_next_chunk(frames).unwrap());
+    }
+    reenable_stream.set_looping(false);
+    rendered.extend_from_slice(&reenable_stream.render_next_chunk(1_024).unwrap());
+    assert!(!reenable_stream.is_finished());
+
+    reenable_stream.set_looping(true);
+    let target_after_reenable = pass_samples * 3 + pass_samples / 2;
+    while rendered.len() < target_after_reenable {
+        let frames = 1_024.min(target_after_reenable - rendered.len());
+        rendered.extend_from_slice(&reenable_stream.render_next_chunk(frames).unwrap());
+    }
+    assert!(!reenable_stream.is_finished());
+    assert_eq!(rendered, reference[..target_after_reenable]);
+
+    reenable_stream.set_looping(false);
+    while reenable_stream.render_next_chunk(1_024).is_some() {}
+    assert!(reenable_stream.is_finished());
+    assert_eq!(
+        reenable_stream.rendered_frames(),
+        (4 * pass_samples + tail_extension) as i64
+    );
+}
+
+#[test]
+fn repeat_code_recipes_55_loudness_is_bit_identical_and_fast() {
+    let mut payload = Vec::with_capacity(109);
+    payload.push((4 << 4) | 15);
+    payload.push(255);
+    payload.push(0x01);
+    payload.push(0);
+    payload.push(55);
+    payload.push(103);
+    payload.push(0x08);
+    for _ in 0..34 {
+        payload.push(0xF7);
+        payload.push(0xFE);
+        payload.push(0x00);
+    }
+    assert_eq!(payload.len(), 109);
+
+    let canonical = format!("{TEXT_PREFIX}{}", encode_base91(&payload));
+    assert_eq!(canonical.len(), 137);
+
+    let song = decode_song(&payload).unwrap();
+    assert_eq!(song.voices[0].instrument, 55);
+    assert_eq!(song.voices[0].notes.len(), 17_443);
+
+    let start = Instant::now();
+    let parsed = parse_pasted_summary(&canonical, None).expect("expected valid summary");
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(50),
+        "137-char RECIPES[55] REPEAT_CODE loudness took {elapsed:?}"
+    );
+
+    let bars = build_waveform_bars(&song, WAVEFORM_BAR_COUNT);
+    assert_eq!(bars.len(), WAVEFORM_BAR_COUNT);
+    assert!(bars.iter().all(|&b| b.is_finite() && b > 0.5));
+    if let mc1_codecs::meshseq::MeshSeqPastedSummary::Valid { summary, .. } = parsed {
+        assert_eq!(summary.decode_summary_bars(), bars);
+    } else {
+        panic!("expected valid pasted summary");
+    }
+
+    let recipe = instrument_recipe(55);
+    let step_seconds = song.step_duration_seconds();
+    let total_swung = song.swung_step(song.total_steps()) - song.swung_step(0);
+    let bucket_steps = total_swung / (WAVEFORM_BAR_COUNT as f64);
+    let (bus_gain, voice_shares) = song.mix_factors();
+    let voice_gain = bus_gain
+        * voice_shares[0]
+        * MeshSeqSong::level_gain(song.voices[0].level)
+        * f64::from(instrument_level(55));
+    let sustain = f64::from(recipe.sustain).min(0.35);
+    let decay_steps = f64::from(recipe.decay).max(0.08) * 0.45 / step_seconds;
+    let onset_weight = WaveformLoudness::amplitude_weight(55, 0, true);
+    let body_weight = WaveformLoudness::amplitude_weight(55, 0, false);
+
+    let mut power = vec![0.0_f64; WAVEFORM_BAR_COUNT];
+    let max_bucket = (WAVEFORM_BAR_COUNT - 1) as f64;
+    for note in &song.voices[0].notes {
+        let note_start = song.swung_step(note.start_step);
+        let note_end = song.swung_step(note.start_step + note.length_steps);
+        let first_bucket = (note_start / bucket_steps).floor().clamp(0.0, max_bucket) as usize;
+        let last_bucket = ((note_end - 0.0001).max(note_start) / bucket_steps)
+            .floor()
+            .clamp(first_bucket as f64, max_bucket) as usize;
+        for (bucket, slot) in power
+            .iter_mut()
+            .enumerate()
+            .take(last_bucket + 1)
+            .skip(first_bucket)
+        {
+            let overlap_start = ((bucket as f64) * bucket_steps).max(note_start);
+            let overlap_end = (((bucket + 1) as f64) * bucket_steps).min(note_end);
+            let overlap = (overlap_end - overlap_start).max(0.0) / bucket_steps;
+            if overlap <= 0.0 {
+                continue;
+            }
+            let is_onset = bucket == first_bucket;
+            let elapsed_steps = ((overlap_start + overlap_end) * 0.5 - note_start).max(0.0);
+            let adsr = sustain + (1.0 - sustain) * (-elapsed_steps / decay_steps).exp();
+            let envelope = if is_onset { 1.0 } else { 0.55 * adsr };
+            let spectral = if is_onset { onset_weight } else { body_weight };
+            let amp = voice_gain * spectral * envelope;
+            *slot += amp * amp * overlap;
+        }
+    }
+    let energies: Vec<f64> = power.into_iter().map(f64::sqrt).collect();
+    let max_energy = energies.iter().copied().fold(0.0_f64, f64::max);
+    let expected: Vec<f32> = energies
+        .into_iter()
+        .map(|e| ((e / max_energy) as f32).clamp(0.0, 1.0))
+        .collect();
+    for (idx, (&actual, &exp)) in bars.iter().zip(expected.iter()).enumerate() {
+        assert_eq!(
+            actual.to_bits(),
+            exp.to_bits(),
+            "waveform bar {idx} differed after pitch-weight caching"
+        );
+    }
 }
 
 #[test]
@@ -418,7 +711,7 @@ fn extension_10_fast_arp_collapses_group_suppresses_glide_and_renders_distinct_a
     }));
 
     let mut fast_stream = SynthStream::new(
-        RenderPlan::new(song.clone()),
+        Arc::new(RenderPlan::new(song.clone())),
         SynthConstants::DEFAULT_SAMPLE_RATE,
         false,
         1.0,
@@ -438,7 +731,7 @@ fn extension_10_fast_arp_collapses_group_suppresses_glide_and_renders_distinct_a
     let mut chord_song = song.clone();
     chord_song.voices[1].fast_arp_ms = None;
     let mut chord_stream = SynthStream::new(
-        RenderPlan::new(chord_song),
+        Arc::new(RenderPlan::new(chord_song)),
         SynthConstants::DEFAULT_SAMPLE_RATE,
         false,
         1.0,
@@ -452,7 +745,7 @@ fn extension_10_fast_arp_collapses_group_suppresses_glide_and_renders_distinct_a
     let mut noise_song = song;
     noise_song.voices[1].instrument = 122;
     let mut noise_stream = SynthStream::new(
-        RenderPlan::new(noise_song),
+        Arc::new(RenderPlan::new(noise_song)),
         SynthConstants::DEFAULT_SAMPLE_RATE,
         false,
         1.0,
@@ -574,9 +867,7 @@ fn pickup_and_swing_passes_start_at_zero_and_do_not_drift_across_loops() {
 
 #[test]
 fn rendered_audio_matches_frozen_webkit_reference() {
-    let raw = include_str!(
-        "../../../MC1Services/Tests/MC1ServicesTests/Fixtures/meshseq-synth-reference.json"
-    );
+    let raw = include_str!("../../../fixtures/meshseq/meshseq-synth-reference.json");
     let fixture: Value = serde_json::from_str(raw).unwrap();
 
     let sample_rate = fixture["sampleRate"].as_f64().unwrap();

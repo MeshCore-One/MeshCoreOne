@@ -10,7 +10,7 @@ struct JoinChannelConfirmationSheet: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.appState) private var appState
 
-  let channelResult: MeshCoreURLParser.ChannelResult
+  let channelResult: ParsedMeshCoreChannelURL
   let onComplete: (ChannelDTO?) -> Void
 
   @State private var isJoining = false
@@ -182,7 +182,7 @@ private struct ChannelNoSlotsContent: View {
 }
 
 private struct ChannelJoinConfirmationContent: View {
-  let channelResult: MeshCoreURLParser.ChannelResult
+  let channelResult: ParsedMeshCoreChannelURL
   let errorMessage: String?
   let isJoining: Bool
   let onJoin: () -> Void
@@ -257,7 +257,7 @@ private struct ChannelJoinConfirmationContent: View {
 }
 
 #Preview {
-  let result = MeshCoreURLParser.ChannelResult(
+  let result = ParsedMeshCoreChannelURL(
     name: "EmergencyOps",
     secret: Data(repeating: 0xBB, count: 16),
     regionScope: "testregion"

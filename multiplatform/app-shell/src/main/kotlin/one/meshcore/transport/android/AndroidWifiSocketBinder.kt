@@ -235,8 +235,7 @@ class AndroidWifiSocketBinder(context: Context) :
     internal fun isLocalOrLanHost(host: String): Boolean {
         val trimmed = host.trim().removeSurrounding("[", "]")
         if (trimmed.isEmpty()) return false
-        val withoutZone = trimmed.substringBefore('%')
-        return IpAddressClassifier.isPrivateOrReserved(withoutZone) ||
+        return IpAddressClassifier.isPrivateOrReserved(trimmed) ||
             trimmed.equals("localhost", ignoreCase = true) ||
             trimmed.endsWith(".local", ignoreCase = true) ||
             trimmed.endsWith(".lan", ignoreCase = true) ||
@@ -244,7 +243,7 @@ class AndroidWifiSocketBinder(context: Context) :
     }
 
     internal fun isIpLiteral(host: String): Boolean {
-        val unbracketed = host.trim().removeSurrounding("[", "]").substringBefore('%')
+        val unbracketed = host.trim().removeSurrounding("[", "]")
         if (unbracketed.isEmpty()) return false
         return IpAddressClassifier.isIpLiteral(unbracketed)
     }

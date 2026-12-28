@@ -49,9 +49,10 @@ struct PixelPaintControls: View {
   private var palette: some View {
     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: Self.paletteColumns)) {
       ForEach(0..<MCOImagePalette.count(profile: PixelPaintDraft.profile), id: \.self) { index in
-        let isSelected = index == draft.selectedColor
+        let colorIndex = UInt16(index)
+        let isSelected = colorIndex == draft.selectedColor
         Button {
-          draft.selectedColor = index
+          draft.selectedColor = colorIndex
           if draft.tool == .eraser { draft.tool = .brush }
         } label: {
           swatch(index, isSelected: isSelected)

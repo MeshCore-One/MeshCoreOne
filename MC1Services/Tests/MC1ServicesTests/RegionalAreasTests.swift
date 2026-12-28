@@ -4,13 +4,6 @@ import Testing
 
 @Suite("RegionalAreas")
 struct RegionalAreasTests {
-  @Test
-  func `continents and countries cover the same set of country codes`() {
-    let continentKeys = Set(RegionalAreas.continents.keys)
-    let countryIDs = Set(RegionalAreas.countries.map(\.id))
-    #expect(continentKeys == countryIDs)
-  }
-
   @Test(arguments: [
     ("US", "ca", "US-CA"),
     ("US", "pennsylvania", "US-PA"),

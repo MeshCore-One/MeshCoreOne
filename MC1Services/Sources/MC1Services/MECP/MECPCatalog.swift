@@ -1,4 +1,5 @@
 import Foundation
+internal import MC1FFIBindings
 
 /// Phrase reading for a decoded MECP string. The JSON packs are the phrase source.
 public enum MECPCatalog {
@@ -43,7 +44,7 @@ public enum MECPCatalog {
   }
 
   static func canRead(_ text: String, resourceBundle: Bundle) -> Bool {
-    guard MECPDecode.matchesEnvelope(text) else { return false }
+    guard text.utf8.starts(with: wirePrefix.utf8), matchesMecpEnvelope(text: text) else { return false }
     return languagePacks(in: resourceBundle)[englishStem] != nil
   }
 
@@ -53,11 +54,12 @@ public enum MECPCatalog {
 
   static func renderedLines(
     _ text: String,
-    bundle: Bundle,
-    preferredLocalizations: [String]?,
-    resourceBundle: Bundle
+    bundle: Bundle = .main,
+    preferredLocalizations: [String]? = nil,
+    resourceBundle: Bundle = .module
   ) -> [String]? {
-    guard let message = MECPDecode.decode(text) else { return nil }
+    guard text.utf8.starts(with: wirePrefix.utf8),
+          let message = decodeMecpMessage(text: text) else { return nil }
     let preferred = firstPreferredLocalization(preferredLocalizations ?? bundle.preferredLocalizations)
     let packs = languagePacks(in: resourceBundle)
     let stem = packStem(for: preferred)
@@ -122,7 +124,7 @@ public enum MECPCatalog {
 
   static func phrase(
     for code: String,
-    message: MECPMessage,
+    message: MecpMessage,
     pack: LanguagePack,
     english: LanguagePack,
     locale: Locale
@@ -140,7 +142,9 @@ public enum MECPCatalog {
   static let simplifiedChineseLocalization = "zh-Hans"
   static let absentUnknownCode = "Unknown code"
 
+  private static let wirePrefix = "MECP/"
   private static let fallbackLocalization = "en"
+  private static let etaCode = "R03"
   private static let shelterCode = "H07"
   private static let unknownCodeKey = "unknown_code"
   private static let knownLocalizationStems = Set(packStems.filter { $0 != simplifiedChineseStem })
@@ -180,8 +184,17 @@ public enum MECPCatalog {
     return stem == simplifiedChineseStem ? simplifiedChineseLocalization : stem
   }
 
+  private static func severityKey(for severity: MecpSeverity) -> String {
+    switch severity {
+    case .mayday: "0"
+    case .urgent: "1"
+    case .safety: "2"
+    case .routine: "3"
+    }
+  }
+
   private static func lines(
-    for message: MECPMessage,
+    for message: MecpMessage,
     pack: LanguagePack,
     english: LanguagePack,
     preferredLocalization: String,
@@ -189,7 +202,7 @@ public enum MECPCatalog {
   ) -> [String]? {
     var parts: [String] = []
     let locale = Locale(identifier: lprojName(for: preferredLocalization))
-    let severityKey = String(message.severity.rawValue)
+    let severityKey = severityKey(for: message.severity)
     if let label = pack.severityLocal[severityKey] ?? english.severityLocal[severityKey], !label.isEmpty {
       parts.append(label)
     }
@@ -197,9 +210,9 @@ public enum MECPCatalog {
       parts.append(phrase(for: code, message: message, pack: pack, english: english, locale: locale))
     }
     if let count = message.personCount {
-      parts.append(quantityLine(count: count, preferredLocalization: preferredLocalization, bundle: bundle))
+      parts.append(quantityLine(count: Int(count), preferredLocalization: preferredLocalization, bundle: bundle))
     }
-    if let hhmm = message.timestampHHMM {
+    if let hhmm = message.timestampHhmm {
       parts.append(clockLine(hhmm))
     }
     if let tail = message.displayTail {
@@ -209,8 +222,8 @@ public enum MECPCatalog {
   }
 
   /// Pack slot names are translated (`[time]`, `[Zeit]`), so a slot is found by position, not by name.
-  private static func fillingSlots(in template: String, code: String, message: MECPMessage, locale: Locale) -> String {
-    if code == MECPDecode.etaCode, let eta = message.eta,
+  private static func fillingSlots(in template: String, code: String, message: MecpMessage, locale: Locale) -> String {
+    if code == etaCode, let eta = message.etaMinutes,
        let replaced = replacingBracket(in: template, with: { _ in etaText(minutes: eta, locale: locale) }) {
       return replaced
     }
@@ -241,8 +254,8 @@ public enum MECPCatalog {
   private static let secondsPerMinute: Int64 = 60
 
   /// The decoder has no upper bound, so a value too large for `Duration` shows as a plain minute count.
-  private static func etaText(minutes: Int, locale: Locale) -> String {
-    let (seconds, overflow) = Int64(minutes).multipliedReportingOverflow(by: secondsPerMinute)
+  private static func etaText(minutes: Int64, locale: Locale) -> String {
+    let (seconds, overflow) = minutes.multipliedReportingOverflow(by: secondsPerMinute)
     guard !overflow else { return String(minutes) }
     return Duration.seconds(seconds)
       .formatted(.units(allowed: [.days, .hours, .minutes], width: .wide).locale(locale))

@@ -51,7 +51,6 @@ class Mc1JvmLibraryPlugin : Plugin<Project> {
         val rootDir = rootProject.layout.projectDirectory
         val fixturesDir = rootDir.dir("../fixtures/backup")
         val repoFixturesDir = rootDir.dir("../fixtures")
-        val mecpSuiteDir = rootDir.dir("../MC1Services/Tests/MC1ServicesTests/MECP")
 
         tasks.withType<Test>().configureEach {
             configureMc1TestTimeouts()
@@ -60,7 +59,6 @@ class Mc1JvmLibraryPlugin : Plugin<Project> {
             systemProperty("java.awt.headless", "true")
             jvmArgumentProviders.add(RelocatableDirArgProvider("mc1.fixturesDir", fixturesDir))
             jvmArgumentProviders.add(RelocatableDirArgProvider("mc1.repoFixturesDir", repoFixturesDir))
-            jvmArgumentProviders.add(RelocatableDirArgProvider("mc1.mecpSuiteDir", mecpSuiteDir))
         }
     }
 }

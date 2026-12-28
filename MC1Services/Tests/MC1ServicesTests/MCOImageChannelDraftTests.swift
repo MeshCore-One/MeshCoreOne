@@ -1,4 +1,5 @@
 import Foundation
+import MC1FFIBindings
 @testable import MC1Services
 import Testing
 
@@ -19,11 +20,11 @@ struct MCOImageChannelDraftTests {
       senderNameByteCount: senderName.utf8.count,
       supportsChannelData: true
     )
-    let expectedWireBytes = try MCOImageTransport.encode(
+    let expectedWireBytes = try MCOImageCodec.dataField(
       text: sampleV4WithWhitespace,
       senderName: senderName
     ).count
-    #expect(expectedWireBytes <= MCOImageWireBudget.maximumChannelDataBytes)
+    #expect(expectedWireBytes <= ProtocolLimits.channelDataMaxPayloadBytes)
     guard case let .datagram(content, byteCount, maxBytes) = draft else {
       Issue.record("Expected datagram draft, got \(String(describing: draft))")
       return
@@ -33,39 +34,39 @@ struct MCOImageChannelDraftTests {
       return
     }
     #expect(byteCount == expectedWireBytes)
-    #expect(maxBytes == MCOImageWireBudget.maximumChannelDataBytes)
+    #expect(maxBytes == ProtocolLimits.channelDataMaxPayloadBytes)
     #expect(draft?.isSendable == true)
   }
 
   @Test
-  func `exact 163-byte datagram is sendable and 164-byte datagram is rejected`() throws {
+  func `exact 165-byte datagram is sendable and 166-byte datagram is rejected`() throws {
     let senderName = "救援隊"
-    let exact = try textWithPayloadSize(163, senderName: senderName)
+    let exact = try textWithPayloadSize(165, senderName: senderName)
     let exactDraft = MCOImageChannelDraft.evaluate(
       text: exact,
       senderNameByteCount: senderName.utf8.count,
       supportsChannelData: true
     )
     guard case let .datagram(_, exactBytes, exactMax) = exactDraft else {
-      Issue.record("Expected datagram for 163-byte payload")
+      Issue.record("Expected datagram for 165-byte payload")
       return
     }
-    #expect(exactBytes == 163)
-    #expect(exactMax == 163)
+    #expect(exactBytes == 165)
+    #expect(exactMax == 165)
     #expect(exactDraft?.isSendable == true)
 
-    let oversized = try textWithPayloadSize(164, senderName: senderName)
+    let oversized = try textWithPayloadSize(166, senderName: senderName)
     let oversizedDraft = MCOImageChannelDraft.evaluate(
       text: oversized,
       senderNameByteCount: senderName.utf8.count,
       supportsChannelData: true
     )
     guard case let .datagram(_, overBytes, overMax) = oversizedDraft else {
-      Issue.record("Expected datagram for 164-byte payload")
+      Issue.record("Expected datagram for 166-byte payload")
       return
     }
-    #expect(overBytes == 164)
-    #expect(overMax == 163)
+    #expect(overBytes == 166)
+    #expect(overMax == 165)
     #expect(oversizedDraft?.isSendable == false)
     #expect(oversizedDraft?.isOverLimit == true)
   }
@@ -106,13 +107,22 @@ struct MCOImageChannelDraftTests {
       senderNameByteCount: senderName.utf8.count,
       supportsChannelData: true
     )
-    let expectedWireBytes = try MCOImageTransport.encode(text: sampleV3, senderName: senderName).count
+    guard case let .raster(image) = MCOImageCodec.content(from: sampleV3) else {
+      Issue.record("Expected sampleV3 raster")
+      return
+    }
+    let expectedWireBytes = try MCOImageCodec.encodeRaster(
+      image,
+      transport: .channelData,
+      senderNameByteCount: senderName.utf8.count,
+      nonce: 0
+    ).wireByteCount
     guard case let .datagram(_, byteCount, maxBytes) = datagramDraft else {
       Issue.record("Expected wrapped v3 datagram, got \(String(describing: datagramDraft))")
       return
     }
     #expect(byteCount == expectedWireBytes)
-    #expect(maxBytes == MCOImageWireBudget.maximumChannelDataBytes)
+    #expect(maxBytes == ProtocolLimits.channelDataMaxPayloadBytes)
 
     let legacyDraft = MCOImageChannelDraft.evaluate(
       text: sampleV3,
@@ -150,8 +160,8 @@ struct MCOImageChannelDraftTests {
   }
 
   @Test
-  func `valid im4 prefix with unsupported inner mode reports unsupported`() throws {
-    let unsupportedModeV4 = try MCOImageCodec.text(fromAppPayload: Data([MCOImageCodec.v4Subtype, 0x00, 0x02]))
+  func `valid im4 prefix with unsupported inner mode reports unsupported`() {
+    let unsupportedModeV4 = "im4:" + encodeBase91(data: Data([0x00, 0x02]))
     let draft = MCOImageChannelDraft.evaluate(
       text: unsupportedModeV4,
       senderNameByteCount: 5,
@@ -174,7 +184,7 @@ struct MCOImageChannelDraftTests {
       return
     }
     #expect(byteCount > maxBytes)
-    #expect(maxBytes == MCOImageWireBudget.maximumChannelDataBytes)
+    #expect(maxBytes == ProtocolLimits.channelDataMaxPayloadBytes)
     #expect(draft?.previewContent == nil)
     #expect(draft?.isSendable == false)
     #expect(draft?.isOverLimit == true)
@@ -228,18 +238,10 @@ struct MCOImageChannelDraftTests {
       return
     }
     #expect(byteCount > maxBytes)
-    #expect(maxBytes == MCOImageWireBudget.maximumChannelDataBytes)
+    #expect(maxBytes == ProtocolLimits.channelDataMaxPayloadBytes)
     #expect(draft?.previewContent == nil)
     #expect(draft?.isSendable == false)
     #expect(draft?.isOverLimit == true)
-  }
-
-  @Test
-  func `negative and extreme senderNameByteCount values are safely clamped`() {
-    let negative = MCOImageTransport.framedByteCount(appPayloadByteCount: 10, senderNameByteCount: -5)
-    #expect(negative == 11)
-    let overflow = MCOImageTransport.framedByteCount(appPayloadByteCount: Int.max, senderNameByteCount: 10)
-    #expect(overflow == Int.max)
   }
 
   @Test(arguments: ["hello", "im4:", "im4: hello", "im on my way", "important:https://example.com"])
@@ -248,11 +250,16 @@ struct MCOImageChannelDraftTests {
   }
 
   private func textWithPayloadSize(_ size: Int, senderName: String) throws -> String {
-    let payload = try MCOImageCodec.channelAppPayload(fromText: sampleV3)
+    guard case let .raster(image) = MCOImageCodec.content(from: sampleV3) else {
+      throw MCOImageCodecError.damaged
+    }
+    let wrappedText = try MCOImageCodec.encodeRaster(image, transport: .channelData, senderNameByteCount: 0, nonce: 0).text
+    let baseField = try MCOImageCodec.dataField(text: wrappedText, senderName: "")
+    let body = Data(baseField.dropFirst(2))
     for count in 1...200 {
       let tail = Data([1]) + Self.encodeVarUint(count) + Data(repeating: 0x74, count: count)
-      let text = try MCOImageCodec.text(fromAppPayload: payload + tail)
-      if try MCOImageTransport.encode(text: text, senderName: senderName).count == size { return text }
+      let text = "im4:" + encodeBase91(data: body + tail)
+      if try MCOImageCodec.dataField(text: text, senderName: senderName).count == size { return text }
     }
     throw MCOImageCodecError.damaged
   }

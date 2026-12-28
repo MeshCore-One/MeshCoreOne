@@ -1,4 +1,7 @@
-use crate::media::channel_app_data_envelope_framed_len;
+use crate::media::{
+    MAXIMUM_CHANNEL_DATA_BYTES, channel_app_data_envelope_framed_len,
+    max_composed_channel_text_bytes,
+};
 
 use super::{
     McoImageChannelDraft, McoImageContent, McoImageError, decode_for_channel, parse_prefix, v4,
@@ -16,8 +19,6 @@ pub fn evaluate_channel_draft(
     text: &str,
     sender_name_byte_count: u32,
     supports_channel_data: Option<bool>,
-    max_channel_data_bytes: u32,
-    max_channel_text_bytes: u32,
 ) -> Option<McoImageChannelDraft> {
     let (trimmed, version, body) = parse_prefix(text)?;
     if version != V3_VERSION && version != V4_VERSION {
@@ -25,6 +26,9 @@ pub fn evaluate_channel_draft(
     }
 
     let sender_len = sender_name_byte_count as usize;
+    let max_channel_data_bytes = u32::try_from(MAXIMUM_CHANNEL_DATA_BYTES).unwrap_or(u32::MAX);
+    let max_channel_text_bytes =
+        u32::try_from(max_composed_channel_text_bytes(sender_len)).unwrap_or(u32::MAX);
     let body_char_count = body.len();
     if body_char_count > MAXIMUM_INSPECTABLE_BODY_CHARS {
         return Some(evaluate_oversized(

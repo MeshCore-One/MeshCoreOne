@@ -5,7 +5,7 @@ import SwiftUI
 struct ContactAddConfirmationContent: View {
   @Environment(\.appTheme) private var theme
 
-  let contactResult: MeshCoreURLParser.ContactResult
+  let contactResult: ContactResult
   let existingContact: ContactDTO?
   let errorMessage: String?
   let isAdding: Bool
@@ -182,7 +182,7 @@ private enum Constants {
 #Preview("Repeater") {
   NavigationStack {
     ContactAddConfirmationContent(
-      contactResult: MeshCoreURLParser.ContactResult(
+      contactResult: ContactResult(
         name: "Example Repeater",
         publicKey: Data(repeating: 0xAA, count: 32),
         contactType: .repeater
@@ -201,7 +201,7 @@ private enum Constants {
 #Preview("Already added") {
   NavigationStack {
     ContactAddConfirmationContent(
-      contactResult: MeshCoreURLParser.ContactResult(
+      contactResult: ContactResult(
         name: "Claimed Name",
         publicKey: Data(repeating: 0xAA, count: 32),
         contactType: .repeater

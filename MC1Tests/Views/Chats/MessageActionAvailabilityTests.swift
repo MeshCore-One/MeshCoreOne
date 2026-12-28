@@ -202,7 +202,8 @@ struct MessageActionAvailabilityTests {
     let incoming = makeMessage(channelIndex: 0, text: "im4:pixel")
     #expect(MessageActionAvailability(message: incoming).canReact)
 
-    let text = try MCOImageCodec.text(fromAppPayload: Data([0x14, 0, 0, 0, 0]))
+    let image = MCOImageRaster(width: 1, height: 1, profile: 0, pixels: [0])
+    let text = try MCOImageCodec.encodeRaster(image, transport: .channelData, senderNameByteCount: 5, nonce: 0).text
     let outgoing = makeMessage(channelIndex: 0, text: text, direction: .outgoing)
     #expect(MessageActionAvailability(message: outgoing).canReact)
   }

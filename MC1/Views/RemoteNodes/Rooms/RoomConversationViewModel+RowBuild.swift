@@ -15,6 +15,9 @@ extension RoomConversationViewModel {
   func cachedParsedMeshSeqByID() -> [UUID: ParsedMeshSeqMessage] {
     var result: [UUID: ParsedMeshSeqMessage] = [:]
     let liveIDs = Set(messages.map(\.id))
+    if mcoImageCache.count > liveIDs.count {
+      mcoImageCache = mcoImageCache.filter { liveIDs.contains($0.key) }
+    }
     if meshSeqCache.count > liveIDs.count {
       meshSeqCache = meshSeqCache.filter { liveIDs.contains($0.key) }
     }
@@ -26,7 +29,7 @@ extension RoomConversationViewModel {
         if let parsed = cached.parsed {
           result[message.id] = parsed
         }
-      } else if message.text.contains(MeshSeqCodec.textPrefix) {
+      } else if MeshSeqCodec.containsTextPrefix(message.text) {
         let parsed = MeshSeqCodec.parsedSequenceMessage(from: message.text)
         meshSeqCache[message.id] = (text: message.text, parsed: parsed)
         if let parsed {
@@ -103,13 +106,33 @@ extension RoomConversationViewModel {
     return (nameIDs, avatarIDs)
   }
 
+  func cachedMCOImageByID() -> [UUID: MCOImageContent] {
+    var result: [UUID: MCOImageContent] = [:]
+    for message in messages {
+      if let cached = mcoImageCache[message.id], cached.text == message.text {
+        if let content = cached.content {
+          result[message.id] = content
+        }
+      } else {
+        let content = MCOImageCodec.content(from: message.text)
+        mcoImageCache[message.id] = (text: message.text, content: content)
+        if let content {
+          result[message.id] = content
+        }
+      }
+    }
+    return result
+  }
+
   func buildTiledRows(
     parseByID: [UUID: ParsedMeshSeqMessage],
+    mcoImageByID: [UUID: MCOImageContent],
     translations: [UUID: MessageTranslationChrome] = [:]
   ) -> [RoomTiledRow] {
     Self.tiledRows(
       in: messages,
       translations: translations,
+      mcoImageByID: mcoImageByID,
       parseByID: parseByID,
       formattedProse: { message, proseText, isPureSequence in
         self.cachedFormattedProse(
@@ -124,11 +147,15 @@ extension RoomConversationViewModel {
   static func tiledRows(
     in messages: [RoomMessageDTO],
     translations: [UUID: MessageTranslationChrome] = [:],
+    mcoImageByID: [UUID: MCOImageContent]? = nil,
     parseByID: [UUID: ParsedMeshSeqMessage]? = nil,
     formattedProse: ((RoomMessageDTO, String, Bool) -> AttributedString?)? = nil
   ) -> [RoomTiledRow] {
     let bookends = incomingBookends(in: messages)
     return messages.enumerated().map { index, message in
+      let mcoImage = mcoImageByID != nil
+        ? mcoImageByID?[message.id]
+        : MCOImageCodec.content(from: message.text)
       let parsed = parseByID != nil
         ? parseByID?[message.id]
         : MeshSeqCodec.parsedSequenceMessage(from: message.text)
@@ -145,6 +172,7 @@ extension RoomConversationViewModel {
         showSenderName: bookends.nameIDs.contains(message.id),
         showAvatar: bookends.avatarIDs.contains(message.id),
         translation: translations[message.id],
+        mcoImage: mcoImage,
         meshSeqs: parsed?.contents ?? [],
         proseText: proseText,
         formattedProse: formatted

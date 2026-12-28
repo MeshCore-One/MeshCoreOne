@@ -17,8 +17,4 @@ public struct MeshSeqTokenMatch: Sendable {
     self.rawPayload = rawPayload
     self.summary = summary
   }
-
-  public func makeSummary() -> MeshSeqSummary {
-    summary
-  }
 }

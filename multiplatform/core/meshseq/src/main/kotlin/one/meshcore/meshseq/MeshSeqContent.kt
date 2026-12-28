@@ -38,10 +38,6 @@ data class MeshSeqSummary(
 sealed interface MeshSeqContent {
     @Immutable
     data class Sequence(val summary: MeshSeqSummary) : MeshSeqContent
-
-    data object Unsupported : MeshSeqContent
-
-    data object Damaged : MeshSeqContent
 }
 
 data class MeshSeqTokenMatch(
@@ -50,8 +46,6 @@ data class MeshSeqTokenMatch(
     val rawPayload: ByteArray,
     val summary: MeshSeqSummary,
 ) {
-    fun makeSummary(): MeshSeqSummary = summary
-
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is MeshSeqTokenMatch) return false
@@ -76,7 +70,7 @@ data class MeshSeqChatMessageParse(val matches: List<MeshSeqTokenMatch>, val pro
 
     fun makeParsedMessage(): ParsedMeshSeqMessage = ParsedMeshSeqMessage(
         proseText = proseText,
-        contents = matches.map { MeshSeqContent.Sequence(it.makeSummary()) },
+        contents = matches.map { MeshSeqContent.Sequence(it.summary) },
     )
 }
 

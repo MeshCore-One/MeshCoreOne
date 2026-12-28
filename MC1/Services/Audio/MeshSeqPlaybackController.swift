@@ -283,7 +283,7 @@ final class MeshSeqPlaybackController {
         continue
       }
 
-      let samples = await Self.renderNextChunkOffMain(stream: stream, frameCount: chunkFrames, looping: loop)
+      let samples = await Self.renderNextChunkOffMain(stream: stream, frameCount: chunkFrames)
       guard !Task.isCancelled, playbackGeneration == generation else { break }
       guard let samples, !samples.isEmpty else { break }
 
@@ -345,10 +345,9 @@ final class MeshSeqPlaybackController {
   @concurrent
   private static func renderNextChunkOffMain(
     stream: MeshSeqSynth.Stream,
-    frameCount: Int,
-    looping: Bool
+    frameCount: Int
   ) async -> [Float]? {
-    stream.renderChunk(frameCount: frameCount, looping: looping)
+    stream.renderChunk(frameCount: frameCount)
   }
 
   private func durationIntervalSeconds(_ duration: Duration) -> Double {

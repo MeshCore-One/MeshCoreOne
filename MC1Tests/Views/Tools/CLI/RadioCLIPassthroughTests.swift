@@ -1,4 +1,5 @@
 @testable import MC1
+import MC1Services
 import Testing
 
 @Suite("RadioCLIPassthrough")
@@ -58,5 +59,14 @@ struct RadioCLIPassthroughTests {
     #expect(RadioCLIPassthrough.shouldSend("gps period 300"))
     #expect(RadioCLIPassthrough.shouldSend("gps once -s"))
     #expect(RadioCLIPassthrough.shouldSend("gps guard accept"))
+  }
+
+  @Test
+  func `gps passes through and unknown verbs are rejected when unmapped verbs are disallowed`() {
+    #expect(CLICommandSupport.shouldSendRadioCLI("gps", allowUnmappedVerbs: false))
+    #expect(CLICommandSupport.shouldSendRadioCLI("gps period 300", allowUnmappedVerbs: false))
+    #expect(CLICommandSupport.shouldSendRadioCLI("gps once -s", allowUnmappedVerbs: false))
+    #expect(CLICommandSupport.shouldSendRadioCLI("gps guard accept", allowUnmappedVerbs: false))
+    #expect(!CLICommandSupport.shouldSendRadioCLI("blarg", allowUnmappedVerbs: false))
   }
 }

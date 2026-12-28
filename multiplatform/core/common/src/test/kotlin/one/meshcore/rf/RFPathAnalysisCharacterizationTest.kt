@@ -130,6 +130,8 @@ class RFPathAnalysisCharacterizationTest {
         assertEquals(8500.0, worst.distanceFromAMeters)
         assertEquals(34.23055294849772, worst.obstructionHeightMeters)
         assertEquals(-166.65278266083646, worst.fresnelClearancePercent)
+        assertEquals(listOf(500.0, 2500.0, 8500.0), result.peakObstructionPerRegion.map { it.distanceFromAMeters })
+        assertEquals(worst, result.peakObstructionPerRegion.last())
     }
 
     @Test

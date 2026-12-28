@@ -3,18 +3,31 @@ use crate::grapheme::truncate_graphemes;
 pub const PASSWORD_PLACEHOLDER: &str = "[REDACTED]";
 pub const MAX_UNREDACTED_CMD_GRAPHEMES: usize = 40;
 
-const SENSITIVE_CLI_KEYS: &[&str] = &[
-    "password",
-    "guest.password",
-    "admin.password",
-    "ro.password",
-    "wifi.pwd",
-    "wifi.password",
-    "wifi.ssid",
-    "pin",
-    "bridge.secret",
-    "prv.key",
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SensitiveCliKeyClass {
+    Secret,
+    LogRedactedOnly,
+}
+
+const SENSITIVE_CLI_KEYS: &[(&str, SensitiveCliKeyClass)] = &[
+    ("password", SensitiveCliKeyClass::Secret),
+    ("guest.password", SensitiveCliKeyClass::Secret),
+    ("admin.password", SensitiveCliKeyClass::Secret),
+    ("ro.password", SensitiveCliKeyClass::Secret),
+    ("wifi.pwd", SensitiveCliKeyClass::Secret),
+    ("wifi.password", SensitiveCliKeyClass::Secret),
+    ("wifi.ssid", SensitiveCliKeyClass::LogRedactedOnly),
+    ("pin", SensitiveCliKeyClass::Secret),
+    ("bridge.secret", SensitiveCliKeyClass::Secret),
+    ("prv.key", SensitiveCliKeyClass::Secret),
 ];
+
+pub fn classify_sensitive_cli_key(key: &str) -> Option<SensitiveCliKeyClass> {
+    SENSITIVE_CLI_KEYS
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, class)| *class)
+}
 
 const SENSITIVE_KV_KEYS: &[&str] = &[
     "guest.password",
@@ -63,7 +76,8 @@ pub fn node_name(name: &str) -> String {
 }
 
 pub fn cli_command(command: &str) -> String {
-    let (wire_tag, body) = strip_wire_tag(command.trim());
+    let (wire_tag, body) = meshcore::split_cli_wire_prefix(command.trim());
+    let wire_tag = wire_tag.unwrap_or("");
     let mut parts = body.split_whitespace();
     let first = parts.next();
     let second = parts.next();
@@ -87,12 +101,28 @@ pub fn cli_command(command: &str) -> String {
 
 pub fn cli_response(response: &str, command: Option<&str>, max_graphemes: usize) -> String {
     if let Some(cmd) = command {
-        let (_, body) = strip_wire_tag(cmd.trim());
+        let (_, body) = meshcore::split_cli_wire_prefix(cmd.trim());
         let mut parts = body.split_whitespace();
-        if let (Some(first), Some(key)) = (parts.next(), parts.next())
-            && first.eq_ignore_ascii_case("get")
-            && is_sensitive_cli_key(key)
-        {
+        let first = parts.next();
+        let second = parts.next();
+        let third = parts.next();
+        let sensitive_reply = match (first, second) {
+            (Some(verb), Some(_)) if verb.eq_ignore_ascii_case("password") => true,
+            (Some(verb), Some(key))
+                if verb.eq_ignore_ascii_case("get") && is_sensitive_cli_key(key) =>
+            {
+                true
+            }
+            (Some(verb), Some(key))
+                if verb.eq_ignore_ascii_case("set")
+                    && is_sensitive_cli_key(key)
+                    && third.is_some() =>
+            {
+                true
+            }
+            _ => false,
+        };
+        if sensitive_reply {
             return if response.trim_start().starts_with('>') {
                 format!("> {PASSWORD_PLACEHOLDER}")
             } else {
@@ -128,23 +158,8 @@ pub fn redact_text(text: &str) -> String {
     }
 }
 
-fn strip_wire_tag(trimmed: &str) -> (&str, &str) {
-    let bytes = trimmed.as_bytes();
-    if bytes.len() >= 3
-        && bytes[0].is_ascii()
-        && bytes[1].is_ascii()
-        && bytes[2] == b'|'
-        && let Some((tag, rest)) = trimmed.split_at_checked(3)
-    {
-        return (tag, rest.trim_start());
-    }
-    ("", trimmed)
-}
-
 fn is_sensitive_cli_key(key: &str) -> bool {
-    SENSITIVE_CLI_KEYS
-        .iter()
-        .any(|k| k.eq_ignore_ascii_case(key))
+    classify_sensitive_cli_key(key).is_some()
 }
 
 fn truncate_with_ellipsis(text: &str, max_graphemes: usize) -> String {
@@ -298,22 +313,34 @@ fn scrub_sensitive_kv_into(segment: &str, out: &mut String) {
             break;
         }
         let at_boundary = i == 0 || bytes.get(i - 1).is_none_or(|&b| !is_ascii_word(b));
-        if at_boundary
-            && let Some(key_len) = match_sensitive_kv_key(rest)
-            && let Some(val_start) = scan_kv_separator(segment, i + key_len)
-            && let Some(val_end) = scan_kv_value_end(
-                segment,
-                val_start,
-                &mut unclosed_double_until,
-                &mut unclosed_single_until,
-            )
-        {
-            if let Some(prefix) = segment.get(i..val_start) {
-                out.push_str(prefix);
+        if at_boundary {
+            if let Some((val_start, val_end)) = match_firmware_prose(segment, i) {
+                if let Some(prefix) = segment.get(i..val_start) {
+                    out.push_str(prefix);
+                }
+                out.push_str(PASSWORD_PLACEHOLDER);
+                i = val_end;
+                continue;
             }
-            out.push_str(PASSWORD_PLACEHOLDER);
-            i = val_end;
-            continue;
+            if let Some(key_len) = match_sensitive_kv_key(rest)
+                && let Some(val_start) = scan_kv_separator(
+                    segment,
+                    after_optional_symmetric_quote(bytes, i, i + key_len),
+                )
+                && let Some(val_end) = scan_kv_value_end(
+                    segment,
+                    val_start,
+                    &mut unclosed_double_until,
+                    &mut unclosed_single_until,
+                )
+            {
+                if let Some(prefix) = segment.get(i..val_start) {
+                    out.push_str(prefix);
+                }
+                out.push_str(PASSWORD_PLACEHOLDER);
+                i = val_end;
+                continue;
+            }
         }
 
         let Some(ch) = rest.chars().next() else {
@@ -322,6 +349,96 @@ fn scrub_sensitive_kv_into(segment: &str, out: &mut String) {
         out.push(ch);
         i += ch.len_utf8();
     }
+}
+
+fn match_firmware_prose(segment: &str, start: usize) -> Option<(usize, usize)> {
+    const PASSWORD_NOW: &str = "password now:";
+    const PIN_IS_NOW: &str = "pin is now";
+    const WIFI_SSID_IS_NOW: &str = "wifi.ssid is now";
+    const WIFI_SSID_SUFFIX: &str = " (set wifi.pwd";
+
+    let rest = segment.get(start..)?;
+    if starts_with_ascii_ignore_case(rest, PASSWORD_NOW) {
+        let val_start = skip_horizontal_whitespace(segment, start + PASSWORD_NOW.len());
+        let val_end = find_line_end(segment, val_start);
+        return (val_end > val_start).then_some((val_start, val_end));
+    }
+    if starts_with_ascii_ignore_case(rest, PIN_IS_NOW) {
+        let after_prefix = start + PIN_IS_NOW.len();
+        let val_start = skip_horizontal_whitespace(segment, after_prefix);
+        if val_start > after_prefix {
+            let val_end = scan_unquoted_token_end(segment, val_start)?;
+            return Some((val_start, val_end));
+        }
+    }
+    if starts_with_ascii_ignore_case(rest, WIFI_SSID_IS_NOW) {
+        let after_prefix = start + WIFI_SSID_IS_NOW.len();
+        let val_start = skip_horizontal_whitespace_before(segment, after_prefix, WIFI_SSID_SUFFIX);
+        if val_start > after_prefix {
+            let line_end = find_line_end(segment, val_start);
+            let line = segment.get(val_start..line_end)?;
+            let val_end = find_ascii_ignore_case(line, WIFI_SSID_SUFFIX)
+                .map_or(line_end, |offset| val_start + offset);
+            return (val_end > val_start).then_some((val_start, val_end));
+        }
+    }
+    None
+}
+
+fn after_optional_symmetric_quote(bytes: &[u8], key_start: usize, key_end: usize) -> usize {
+    if let Some(open) = key_start
+        .checked_sub(1)
+        .and_then(|idx| bytes.get(idx).copied())
+        && matches!(open, b'"' | b'\'')
+        && bytes.get(key_end).copied() == Some(open)
+    {
+        return key_end + 1;
+    }
+    key_end
+}
+
+fn skip_horizontal_whitespace(s: &str, mut pos: usize) -> usize {
+    let bytes = s.as_bytes();
+    while matches!(bytes.get(pos), Some(b' ' | b'\t')) {
+        pos += 1;
+    }
+    pos
+}
+
+fn skip_horizontal_whitespace_before(s: &str, mut pos: usize, stop_prefix: &str) -> usize {
+    let bytes = s.as_bytes();
+    while matches!(bytes.get(pos), Some(b' ' | b'\t')) {
+        if let Some(rem) = s.get(pos..)
+            && starts_with_ascii_ignore_case(rem, stop_prefix)
+        {
+            break;
+        }
+        pos += 1;
+    }
+    pos
+}
+
+fn find_line_end(s: &str, mut pos: usize) -> usize {
+    let bytes = s.as_bytes();
+    while let Some(&b) = bytes.get(pos) {
+        if b == b'\r' || b == b'\n' {
+            break;
+        }
+        pos += 1;
+    }
+    pos
+}
+
+fn find_ascii_ignore_case(haystack: &str, needle: &str) -> Option<usize> {
+    let hay = haystack.as_bytes();
+    let ndl = needle.as_bytes();
+    if ndl.is_empty() || ndl.len() > hay.len() {
+        return None;
+    }
+    (0..=hay.len() - ndl.len()).find(|&idx| {
+        hay.get(idx..idx + ndl.len())
+            .is_some_and(|window| window.eq_ignore_ascii_case(ndl))
+    })
 }
 
 fn match_sensitive_kv_key(s: &str) -> Option<usize> {
@@ -374,6 +491,12 @@ fn scan_kv_value_end(
             find_closing_quote(segment.as_bytes(), val_start, b'\'', unclosed_single_until)?;
         return Some(close + 1);
     }
+
+    scan_unquoted_token_end(segment, val_start)
+}
+
+fn scan_unquoted_token_end(segment: &str, val_start: usize) -> Option<usize> {
+    let rest = segment.get(val_start..)?;
     if rest.starts_with(PASSWORD_PLACEHOLDER) {
         return Some(val_start + PASSWORD_PLACEHOLDER.len());
     }
@@ -410,6 +533,18 @@ fn find_closing_quote(
     }
     let mut pos = open_pos + 1;
     while let Some(&b) = bytes.get(pos) {
+        if b == b'\\' {
+            match bytes.get(pos + 1).copied() {
+                Some(b'\r' | b'\n') | None => {
+                    *unclosed_until = pos + 1;
+                    return None;
+                }
+                Some(_) => {
+                    pos += 2;
+                    continue;
+                }
+            }
+        }
         if b == quote {
             return Some(pos);
         }

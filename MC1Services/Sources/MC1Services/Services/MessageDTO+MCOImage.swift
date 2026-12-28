@@ -32,7 +32,7 @@ public extension MessageDTO {
   }
 
   var channelDatagramDataType: UInt16? {
-    if isDatagramMCOImage { return MCOImageTransport.applicationDataType }
+    if isDatagramMCOImage { return MCOImageCodec.applicationDataType }
     if isDatagramMeshSeq { return MeshSeqTransport.applicationDataType }
     return nil
   }
@@ -48,7 +48,7 @@ public extension MessageDTO {
   var channelDatagramDataField: Data? {
     if isDatagramMCOImage {
       guard let name = senderNodeName, !name.isEmpty else { return nil }
-      return try? MCOImageTransport.dataField(text: text, senderName: name)
+      return try? MCOImageCodec.dataField(text: text, senderName: name)
     }
     if isDatagramMeshSeq {
       guard let name = senderNodeName else { return nil }

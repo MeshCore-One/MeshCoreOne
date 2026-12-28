@@ -4,285 +4,6 @@ import Testing
 
 @Suite("RFCalculator Tests")
 struct RFCalculatorTests {
-  // MARK: - Wavelength Tests
-
-  @Test
-  func `Wavelength at 910 MHz is approximately 0.3294m`() {
-    let wavelength = RFCalculator.wavelength(frequencyMHz: 910)
-    // Expected: c / f = 299792458 / 910000000 ≈ 0.3294422
-    #expect(abs(wavelength - 0.3294) < 0.001)
-  }
-
-  @Test
-  func `Wavelength at 2400 MHz is approximately 0.125m`() {
-    let wavelength = RFCalculator.wavelength(frequencyMHz: 2400)
-    // Expected: 299792458 / 2400000000 ≈ 0.1249
-    #expect(abs(wavelength - 0.125) < 0.001)
-  }
-
-  @Test
-  func `Wavelength returns 0 for zero frequency`() {
-    let wavelength = RFCalculator.wavelength(frequencyMHz: 0)
-    #expect(wavelength == 0)
-  }
-
-  @Test
-  func `Wavelength returns 0 for negative frequency`() {
-    let wavelength = RFCalculator.wavelength(frequencyMHz: -100)
-    #expect(wavelength == 0)
-  }
-
-  // MARK: - Fresnel Radius Tests
-
-  @Test
-  func `Fresnel radius at midpoint is approximately 22.23m for 6km at 910MHz`() {
-    let radius = RFCalculator.fresnelRadius(
-      frequencyMHz: 910,
-      distanceToAMeters: 3000,
-      distanceToBMeters: 3000
-    )
-    // r = sqrt((0.3294 * 3000 * 3000) / 6000) = sqrt(494.1) ≈ 22.23
-    #expect(abs(radius - 22.23) < 0.5)
-  }
-
-  @Test
-  func `Fresnel radius at quarter point is smaller than at midpoint`() {
-    let totalDistance = 6000.0
-    let quarterPoint = totalDistance / 4
-
-    let radiusAtQuarter = RFCalculator.fresnelRadius(
-      frequencyMHz: 910,
-      distanceToAMeters: quarterPoint,
-      distanceToBMeters: totalDistance - quarterPoint
-    )
-
-    let radiusAtMidpoint = RFCalculator.fresnelRadius(
-      frequencyMHz: 910,
-      distanceToAMeters: 3000,
-      distanceToBMeters: 3000
-    )
-
-    // Quarter point radius should be smaller than midpoint
-    // r at quarter = sqrt((0.3294 * 1500 * 4500) / 6000) ≈ 19.27
-    #expect(radiusAtQuarter < radiusAtMidpoint)
-    #expect(abs(radiusAtQuarter - 19.27) < 0.5)
-  }
-
-  @Test
-  func `Fresnel radius is symmetric`() {
-    let radius1 = RFCalculator.fresnelRadius(
-      frequencyMHz: 910,
-      distanceToAMeters: 2000,
-      distanceToBMeters: 4000
-    )
-
-    let radius2 = RFCalculator.fresnelRadius(
-      frequencyMHz: 910,
-      distanceToAMeters: 4000,
-      distanceToBMeters: 2000
-    )
-
-    #expect(abs(radius1 - radius2) < 0.001)
-  }
-
-  @Test
-  func `Fresnel radius returns 0 for invalid inputs`() {
-    #expect(RFCalculator.fresnelRadius(frequencyMHz: 0, distanceToAMeters: 100, distanceToBMeters: 100) == 0)
-    #expect(RFCalculator.fresnelRadius(frequencyMHz: 910, distanceToAMeters: 0, distanceToBMeters: 100) == 0)
-    #expect(RFCalculator.fresnelRadius(frequencyMHz: 910, distanceToAMeters: 100, distanceToBMeters: 0) == 0)
-    #expect(RFCalculator.fresnelRadius(frequencyMHz: -100, distanceToAMeters: 100, distanceToBMeters: 100) == 0)
-  }
-
-  // MARK: - Earth Bulge Tests
-
-  @Test
-  func `Earth bulge at midpoint with k=0.25 is approximately 2.82m for 6km`() {
-    let bulge = RFCalculator.earthBulge(
-      distanceToAMeters: 3000,
-      distanceToBMeters: 3000,
-      refractionK: 0.25
-    )
-    // h = (3000 * 3000) / (2 * 0.25 * 6371000) = 9000000 / 3185500 ≈ 2.82
-    #expect(abs(bulge - 2.82) < 0.05)
-  }
-
-  @Test
-  func `Earth bulge with standard atmosphere k=1.33 is smaller`() {
-    let bulgeConservative = RFCalculator.earthBulge(
-      distanceToAMeters: 3000,
-      distanceToBMeters: 3000,
-      refractionK: 0.25
-    )
-
-    let bulgeStandard = RFCalculator.earthBulge(
-      distanceToAMeters: 3000,
-      distanceToBMeters: 3000,
-      refractionK: 1.33
-    )
-
-    // Standard atmosphere (k=1.33) gives smaller bulge due to larger effective earth radius
-    // h = (3000 * 3000) / (2 * 1.33 * 6371000) ≈ 0.53m
-    #expect(bulgeStandard < bulgeConservative)
-    #expect(abs(bulgeStandard - 0.53) < 0.05)
-  }
-
-  @Test
-  func `Earth bulge is symmetric`() {
-    let bulge1 = RFCalculator.earthBulge(
-      distanceToAMeters: 2000,
-      distanceToBMeters: 4000,
-      refractionK: 1.0
-    )
-
-    let bulge2 = RFCalculator.earthBulge(
-      distanceToAMeters: 4000,
-      distanceToBMeters: 2000,
-      refractionK: 1.0
-    )
-
-    #expect(abs(bulge1 - bulge2) < 0.001)
-  }
-
-  @Test
-  func `Earth bulge returns 0 for invalid inputs`() {
-    #expect(RFCalculator.earthBulge(distanceToAMeters: 0, distanceToBMeters: 100, refractionK: 1.0) == 0)
-    #expect(RFCalculator.earthBulge(distanceToAMeters: 100, distanceToBMeters: 0, refractionK: 1.0) == 0)
-    #expect(RFCalculator.earthBulge(distanceToAMeters: 100, distanceToBMeters: 100, refractionK: 0) == 0)
-    #expect(RFCalculator.earthBulge(distanceToAMeters: 100, distanceToBMeters: 100, refractionK: -1) == 0)
-  }
-
-  // MARK: - Path Loss Tests
-
-  @Test
-  func `Path loss is approximately 107.2 dB for 6km at 910MHz`() {
-    let loss = RFCalculator.pathLoss(distanceMeters: 6000, frequencyMHz: 910)
-    // FSPL = 20*log10(6000) + 20*log10(910) - 27.55
-    //      = 75.56 + 59.18 - 27.55 ≈ 107.19
-    #expect(abs(loss - 107.2) < 0.5)
-  }
-
-  @Test
-  func `Path loss increases with distance`() {
-    let loss1km = RFCalculator.pathLoss(distanceMeters: 1000, frequencyMHz: 910)
-    let loss2km = RFCalculator.pathLoss(distanceMeters: 2000, frequencyMHz: 910)
-    let loss4km = RFCalculator.pathLoss(distanceMeters: 4000, frequencyMHz: 910)
-
-    #expect(loss2km > loss1km)
-    #expect(loss4km > loss2km)
-
-    // Doubling distance adds ~6dB
-    #expect(abs((loss2km - loss1km) - 6.02) < 0.1)
-    #expect(abs((loss4km - loss2km) - 6.02) < 0.1)
-  }
-
-  @Test
-  func `Path loss increases with frequency`() {
-    let loss400MHz = RFCalculator.pathLoss(distanceMeters: 1000, frequencyMHz: 400)
-    let loss900MHz = RFCalculator.pathLoss(distanceMeters: 1000, frequencyMHz: 900)
-    let loss2400MHz = RFCalculator.pathLoss(distanceMeters: 1000, frequencyMHz: 2400)
-
-    #expect(loss900MHz > loss400MHz)
-    #expect(loss2400MHz > loss900MHz)
-  }
-
-  @Test
-  func `Path loss returns 0 for invalid inputs`() {
-    #expect(RFCalculator.pathLoss(distanceMeters: 0, frequencyMHz: 910) == 0)
-    #expect(RFCalculator.pathLoss(distanceMeters: 1000, frequencyMHz: 0) == 0)
-    #expect(RFCalculator.pathLoss(distanceMeters: -100, frequencyMHz: 910) == 0)
-    #expect(RFCalculator.pathLoss(distanceMeters: 1000, frequencyMHz: -910) == 0)
-  }
-
-  // MARK: - Diffraction Loss Tests
-
-  @Test
-  func `Diffraction loss is zero for clear line-of-sight (v below grazing)`() {
-    // Large negative obstruction height = clear path well below LOS
-    let loss = RFCalculator.diffractionLoss(
-      obstructionHeightMeters: -50,
-      distanceToAMeters: 3000,
-      distanceToBMeters: 3000,
-      frequencyMHz: 910
-    )
-    #expect(loss == 0)
-  }
-
-  @Test
-  func `Diffraction loss is approximately 6 dB for grazing (v near 0)`() {
-    // At v=0 (grazing), the obstruction is exactly on the line of sight
-    let loss = RFCalculator.diffractionLoss(
-      obstructionHeightMeters: 0,
-      distanceToAMeters: 3000,
-      distanceToBMeters: 3000,
-      frequencyMHz: 910
-    )
-    // At v=0: L ≈ 6.02 dB
-    #expect(abs(loss - 6.0) < 1.0)
-  }
-
-  @Test
-  func `Diffraction loss increases for blocked path (v near 1)`() {
-    // Calculate the obstruction height that gives v ≈ 1
-    // v = h * sqrt(2 * (d1 + d2) / (lambda * d1 * d2))
-    // For 6km at 910MHz: sqrt(2 * 6000 / (0.3294 * 3000 * 3000)) ≈ 0.0636
-    // So h = 1 / 0.0636 ≈ 15.7m for v = 1
-    let loss = RFCalculator.diffractionLoss(
-      obstructionHeightMeters: 15.7,
-      distanceToAMeters: 3000,
-      distanceToBMeters: 3000,
-      frequencyMHz: 910
-    )
-    // ITU-R P.526 J(v) at v ≈ 1 is ≈ 13.9 dB
-    #expect(abs(loss - 13.9) < 0.5)
-  }
-
-  @Test
-  func `Diffraction loss is greater for larger obstructions`() {
-    let lossSmall = RFCalculator.diffractionLoss(
-      obstructionHeightMeters: 5,
-      distanceToAMeters: 3000,
-      distanceToBMeters: 3000,
-      frequencyMHz: 910
-    )
-
-    let lossMedium = RFCalculator.diffractionLoss(
-      obstructionHeightMeters: 15,
-      distanceToAMeters: 3000,
-      distanceToBMeters: 3000,
-      frequencyMHz: 910
-    )
-
-    let lossLarge = RFCalculator.diffractionLoss(
-      obstructionHeightMeters: 30,
-      distanceToAMeters: 3000,
-      distanceToBMeters: 3000,
-      frequencyMHz: 910
-    )
-
-    #expect(lossMedium > lossSmall)
-    #expect(lossLarge > lossMedium)
-  }
-
-  @Test
-  func `Diffraction loss matches ITU-R P.526 reference value at strong obstruction (v ≈ 2.4)`() {
-    // h ≈ 37.7m gives v ≈ 2.4 for 6km at 910MHz; ITU-R P.526 J(2.4) ≈ 20.5 dB.
-    // A wrong-sign polynomial approximation reads ≈ 35 dB here, so this anchors the regime.
-    let loss = RFCalculator.diffractionLoss(
-      obstructionHeightMeters: 37.7,
-      distanceToAMeters: 3000,
-      distanceToBMeters: 3000,
-      frequencyMHz: 910
-    )
-    #expect(abs(loss - 20.5) < 0.7)
-  }
-
-  @Test
-  func `Diffraction loss returns 0 for invalid inputs`() {
-    #expect(RFCalculator.diffractionLoss(obstructionHeightMeters: 10, distanceToAMeters: 0, distanceToBMeters: 100, frequencyMHz: 910) == 0)
-    #expect(RFCalculator.diffractionLoss(obstructionHeightMeters: 10, distanceToAMeters: 100, distanceToBMeters: 0, frequencyMHz: 910) == 0)
-    #expect(RFCalculator.diffractionLoss(obstructionHeightMeters: 10, distanceToAMeters: 100, distanceToBMeters: 100, frequencyMHz: 0) == 0)
-  }
-
   // MARK: - Haversine Distance Tests
 
   @Test
@@ -338,6 +59,68 @@ struct RFCalculatorTests {
 
     // Expected: ~1 km = 1000 meters (within 50m tolerance)
     #expect(abs(distance - 1000) < 100)
+  }
+
+  @Test
+  func `sampleGreatCircle returns endpoints, cumulative distances, and empty for antipodal points`() throws {
+    let start = CLLocationCoordinate2D(latitude: 37.7749, longitude: -122.4194)
+    let end = CLLocationCoordinate2D(latitude: 37.8049, longitude: -122.3894)
+    let samples = RFCalculator.sampleGreatCircle(from: start, to: end, count: 5)
+    let total = RFCalculator.distance(from: start, to: end)
+
+    #expect(samples.count == 5)
+    let first = try #require(samples.first)
+    let last = try #require(samples.last)
+    #expect(first.coordinate.latitude == start.latitude)
+    #expect(first.coordinate.longitude == start.longitude)
+    #expect(first.distanceMeters == 0)
+    #expect(last.coordinate.latitude == end.latitude)
+    #expect(last.coordinate.longitude == end.longitude)
+    #expect(abs(last.distanceMeters - total) < 1e-6)
+    #expect(abs(samples[2].distanceMeters - total * 0.5) < 1e-6)
+
+    #expect(RFCalculator.sampleGreatCircle(from: start, to: end, count: 0).isEmpty)
+    #expect(RFCalculator.sampleGreatCircle(
+      from: CLLocationCoordinate2D(latitude: 0, longitude: 0),
+      to: CLLocationCoordinate2D(latitude: 0, longitude: 180),
+      count: 5
+    ).isEmpty)
+  }
+
+  @Test
+  func `profileSamples maps typed Rust samples and rejects empty profiles`() {
+    #expect(RFCalculator.profileSamples(
+      from: [],
+      startHeightMeters: 10,
+      endHeightMeters: 10,
+      frequencyMHz: 910,
+      refractionK: 1.33
+    ).isEmpty)
+
+    let elevationProfile = [0.0, 3000.0, 6000.0].map { distance in
+      ElevationSample(
+        coordinate: CLLocationCoordinate2D(latitude: 0, longitude: 0),
+        elevation: 100,
+        distanceFromAMeters: distance
+      )
+    }
+    let samples = RFCalculator.profileSamples(
+      from: elevationProfile,
+      startHeightMeters: 50,
+      endHeightMeters: 50,
+      frequencyMHz: 910,
+      refractionK: 1.33
+    )
+
+    #expect(samples.count == 3)
+    #expect(samples[0].x == 0)
+    #expect(samples[0].yLOS == 150)
+    #expect(samples[0].fresnelRadius == 0)
+    #expect(samples[1].x == 3000)
+    #expect(samples[1].yTerrain > 100.5)
+    #expect(samples[1].fresnelRadius > 20)
+    #expect(samples[2].x == 6000)
+    #expect(samples[2].fresnelRadius == 0)
   }
 }
 

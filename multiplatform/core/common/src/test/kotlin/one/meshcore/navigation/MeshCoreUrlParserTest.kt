@@ -2,13 +2,13 @@ package one.meshcore.navigation
 
 import one.meshcore.channel.ChannelSecret
 import one.meshcore.model.ContactType
-import one.meshcore.model.decodeHex
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.remotenode.MAX_REGION_NAME_BYTES
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -217,13 +217,67 @@ class MeshCoreUrlParserTest {
 
     @Test
     fun hashtagSecretMismatchIsTrueOnlyWhenSecretIsNotThePublicHash() {
-        val privateSecret = assertNotNull(decodeHex(SECRET_HEX))
-        assertTrue(MeshCoreDeepLink.Channel(name = "#test", secret = privateSecret).hasHashtagSecretMismatch)
-        assertFalse(
-            MeshCoreDeepLink.Channel(name = "#test", secret = ChannelSecret.hashSecret("#test"))
-                .hasHashtagSecretMismatch,
+        val mismatched = assertNotNull(
+            MeshCoreUrlParser.parseChannelUrl("meshcore://channel/add?name=%23test&secret=$SECRET_HEX"),
         )
-        assertFalse(MeshCoreDeepLink.Channel(name = "Ops", secret = privateSecret).hasHashtagSecretMismatch)
+        assertTrue(mismatched.hasHashtagSecretMismatch)
+
+        val publicHashHex = ChannelSecret.hashSecret("#test").toUppercaseHex()
+        val matchingExplicit = assertNotNull(
+            MeshCoreUrlParser.parseChannelUrl("meshcore://channel/add?name=%23test&secret=$publicHashHex"),
+        )
+        assertFalse(matchingExplicit.hasHashtagSecretMismatch)
+
+        val derived = assertNotNull(
+            MeshCoreUrlParser.parseChannelUrl("meshcore://channel/add?name=%23test"),
+        )
+        assertFalse(derived.hasHashtagSecretMismatch)
+
+        val nonHashtag = assertNotNull(
+            MeshCoreUrlParser.parseChannelUrl("meshcore://channel/add?name=Ops&secret=$SECRET_HEX"),
+        )
+        assertFalse(nonHashtag.hasHashtagSecretMismatch)
+    }
+
+    @Test
+    fun parseDispatchesAllFiveVariantsAndRejectsNonMeshCoreSchemes() {
+        assertNull(MeshCoreUrlParser.parse("https://example.com/channel"))
+        assertNull(MeshCoreUrlParser.parse("plain text message"))
+
+        val channel = assertIs<MeshCoreDeepLink.Channel>(
+            MeshCoreUrlParser.parse("meshcore://channel/add?name=%23test&secret=$SECRET_HEX"),
+        )
+        assertEquals("#test", channel.name)
+        assertTrue(channel.hasHashtagSecretMismatch)
+
+        val contact = assertIs<MeshCoreDeepLink.Contact>(
+            MeshCoreUrlParser.parse("meshcore://contact/add?name=Node&public_key=$VALID_HEX&type=2"),
+        )
+        assertEquals("Node", contact.name)
+        assertEquals(ContactType.REPEATER, contact.type)
+
+        val map = assertIs<MeshCoreDeepLink.Map>(
+            MeshCoreUrlParser.parse("meshcore://map?lat=37.334900&lon=-122.009020"),
+        )
+        assertEquals(37.3349, map.latitude, 0.000001)
+        assertEquals(-122.00902, map.longitude, 0.000001)
+
+        val dm = assertIs<MeshCoreDeepLink.SendMessage>(
+            MeshCoreUrlParser.parse("meshcore://send?kind=contact&name=Alice&text=hi"),
+        )
+        assertEquals(MeshCoreDeepLink.SendMessage.Kind.CONTACT, dm.kind)
+        assertEquals("Alice", dm.targetId)
+
+        val channelSend = assertIs<MeshCoreDeepLink.SendMessage>(
+            MeshCoreUrlParser.parse("meshcore://send?kind=channel&id=chan-1&text=status"),
+        )
+        assertEquals(MeshCoreDeepLink.SendMessage.Kind.CHANNEL, channelSend.kind)
+        assertEquals("chan-1", channelSend.targetId)
+
+        val advert = assertIs<MeshCoreDeepLink.SendAdvert>(
+            MeshCoreUrlParser.parse("meshcore://advert?reach=flood"),
+        )
+        assertTrue(advert.flood)
     }
 
     @Test

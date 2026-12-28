@@ -78,7 +78,6 @@ class Mc1AndroidLibraryPlugin : Plugin<Project> {
         val rootDir = rootProject.layout.projectDirectory
         val fixturesDir = rootDir.dir("../fixtures/backup")
         val repoFixturesDir = rootDir.dir("../fixtures")
-        val mecpSuiteDir = rootDir.dir("../MC1Services/Tests/MC1ServicesTests/MECP")
         val androidResDir = rootDir.dir("core/resources/src/main/res")
 
         tasks.withType<Test>().configureEach {
@@ -94,7 +93,6 @@ class Mc1AndroidLibraryPlugin : Plugin<Project> {
             configureMc1FfiHostNativeLib(rootDir)
             jvmArgumentProviders.add(RelocatableDirArgProvider("mc1.fixturesDir", fixturesDir))
             jvmArgumentProviders.add(RelocatableDirArgProvider("mc1.repoFixturesDir", repoFixturesDir))
-            jvmArgumentProviders.add(RelocatableDirArgProvider("mc1.mecpSuiteDir", mecpSuiteDir))
             jvmArgumentProviders.add(RelocatableDirArgProvider("mc1.androidResDir", androidResDir))
         }
     }

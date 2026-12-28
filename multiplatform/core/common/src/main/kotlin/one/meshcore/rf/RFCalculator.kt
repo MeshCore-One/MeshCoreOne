@@ -1,59 +1,15 @@
 package one.meshcore.rf
 
 import uniffi.mc1_codecs.RfClearanceStatus
-import uniffi.mc1_ffi.rfAnalyzeProfileLe
-import uniffi.mc1_ffi.rfBuildProfileSamplesLe
-import uniffi.mc1_ffi.rfDiffractionLoss
+import uniffi.mc1_codecs.RfElevationPoint
+import uniffi.mc1_codecs.RfObstructionPoint
+import uniffi.mc1_ffi.rfAnalyzeProfile
+import uniffi.mc1_ffi.rfBuildProfileSamples
 import uniffi.mc1_ffi.rfDistanceMeters
-import uniffi.mc1_ffi.rfEarthBulge
-import uniffi.mc1_ffi.rfFresnelRadius
 import uniffi.mc1_ffi.rfInterpolateCoordinate
-import uniffi.mc1_ffi.rfPathLoss
-import uniffi.mc1_ffi.rfWavelength
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import uniffi.mc1_ffi.rfSampleGreatCircle
 
 object RFCalculator {
-
-    const val SPEED_OF_LIGHT: Double = 299_792_458.0
-
-    const val EARTH_RADIUS_KM: Double = 6371.0
-
-    const val CLEAR_CLEARANCE_THRESHOLD: Double = 80.0
-
-    const val MARGINAL_CLEARANCE_THRESHOLD: Double = 60.0
-
-    fun wavelength(frequencyMHz: Double): Double = rfWavelength(frequencyMhz = frequencyMHz)
-
-    fun fresnelRadius(frequencyMHz: Double, distanceToAMeters: Double, distanceToBMeters: Double): Double =
-        rfFresnelRadius(
-            frequencyMhz = frequencyMHz,
-            d1Meters = distanceToAMeters,
-            d2Meters = distanceToBMeters,
-        )
-
-    fun earthBulge(distanceToAMeters: Double, distanceToBMeters: Double, refractionK: Double): Double = rfEarthBulge(
-        d1Meters = distanceToAMeters,
-        d2Meters = distanceToBMeters,
-        refractionK = refractionK,
-    )
-
-    fun pathLoss(distanceMeters: Double, frequencyMHz: Double): Double = rfPathLoss(
-        distanceMeters = distanceMeters,
-        frequencyMhz = frequencyMHz,
-    )
-
-    fun diffractionLoss(
-        obstructionHeightMeters: Double,
-        distanceToAMeters: Double,
-        distanceToBMeters: Double,
-        frequencyMHz: Double,
-    ): Double = rfDiffractionLoss(
-        obstructionHeightMeters = obstructionHeightMeters,
-        d1Meters = distanceToAMeters,
-        d2Meters = distanceToBMeters,
-        frequencyMhz = frequencyMHz,
-    )
 
     fun distance(from: GeoCoordinate, to: GeoCoordinate): Double = rfDistanceMeters(
         lat1 = from.latitude,
@@ -71,6 +27,22 @@ object RFCalculator {
             fraction = fraction,
         ) ?: return null
         return GeoCoordinate(latitude = coordinate.latitude, longitude = coordinate.longitude)
+    }
+
+    fun sampleGreatCircle(from: GeoCoordinate, to: GeoCoordinate, count: Int): List<GreatCircleSample> {
+        if (count <= 0) return emptyList()
+        return rfSampleGreatCircle(
+            lat1 = from.latitude,
+            lon1 = from.longitude,
+            lat2 = to.latitude,
+            lon2 = to.longitude,
+            count = count.toUInt(),
+        ).map { sample ->
+            GreatCircleSample(
+                coordinate = GeoCoordinate(latitude = sample.latitude, longitude = sample.longitude),
+                distanceMeters = sample.distanceMeters,
+            )
+        }
     }
 
     fun analyzePath(
@@ -111,26 +83,14 @@ object RFCalculator {
         refractionK: Double,
         useFirstSampleAsOrigin: Boolean,
     ): PathAnalysisResult {
-        val raw = rfAnalyzeProfileLe(
-            samplesF64Le = packSamplesLe(elevationProfile),
+        val raw = rfAnalyzeProfile(
+            samples = elevationProfile.toRfElevationPoints(),
             startHeightM = startHeightMeters,
             endHeightM = endHeightMeters,
             frequencyMhz = frequencyMHz,
             refractionK = refractionK,
             useFirstSampleAsOrigin = useFirstSampleAsOrigin,
         )
-        if (raw == null || raw.obstructionsF64Le.size % OBSTRUCTION_BYTES != 0) {
-            return emptyResult(frequencyMHz, refractionK)
-        }
-        val buffer = ByteBuffer.wrap(raw.obstructionsF64Le).order(ByteOrder.LITTLE_ENDIAN)
-        val count = raw.obstructionsF64Le.size / OBSTRUCTION_BYTES
-        val obstructionPoints = List(count) {
-            ObstructionPoint(
-                distanceFromAMeters = buffer.getDouble(),
-                obstructionHeightMeters = buffer.getDouble(),
-                fresnelClearancePercent = buffer.getDouble(),
-            )
-        }
         return PathAnalysisResult(
             distanceMeters = raw.distanceMeters,
             freeSpacePathLoss = raw.freeSpacePathLoss,
@@ -138,22 +98,17 @@ object RFCalculator {
             totalPathLoss = raw.totalPathLoss,
             clearanceStatus = mapClearanceStatus(raw.clearanceStatus),
             worstClearancePercent = raw.worstClearancePercent,
-            obstructionPoints = obstructionPoints,
+            obstructionPoints = raw.obstructionPoints.map(::mapObstructionPoint),
+            peakObstructionPerRegion = raw.peakObstructionPerRegion.map(::mapObstructionPoint),
             frequencyMHz = raw.frequencyMhz,
             refractionK = raw.refractionK,
         )
     }
 
-    private fun emptyResult(frequencyMHz: Double, refractionK: Double): PathAnalysisResult = PathAnalysisResult(
-        distanceMeters = 0.0,
-        freeSpacePathLoss = 0.0,
-        peakDiffractionLoss = 0.0,
-        totalPathLoss = 0.0,
-        clearanceStatus = ClearanceStatus.Blocked,
-        worstClearancePercent = 0.0,
-        obstructionPoints = emptyList(),
-        frequencyMHz = frequencyMHz,
-        refractionK = refractionK,
+    private fun mapObstructionPoint(point: RfObstructionPoint): ObstructionPoint = ObstructionPoint(
+        distanceFromAMeters = point.distanceFromAMeters,
+        obstructionHeightMeters = point.obstructionHeightMeters,
+        fresnelClearancePercent = point.fresnelClearancePercent,
     )
 
     private fun mapClearanceStatus(status: RfClearanceStatus): ClearanceStatus = when (status) {
@@ -164,17 +119,11 @@ object RFCalculator {
     }
 }
 
-private const val INPUT_SAMPLE_BYTES: Int = 16
-private const val OBSTRUCTION_BYTES: Int = 24
-private const val PROFILE_SAMPLE_BYTES: Int = 32
-
-private fun packSamplesLe(samples: List<ElevationSample>): ByteArray {
-    val buffer = ByteBuffer.allocate(samples.size * INPUT_SAMPLE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
-    for (sample in samples) {
-        buffer.putDouble(sample.distanceFromAMeters)
-        buffer.putDouble(sample.elevation)
-    }
-    return buffer.array()
+private fun List<ElevationSample>.toRfElevationPoints(): List<RfElevationPoint> = map { sample ->
+    RfElevationPoint(
+        distanceFromAMeters = sample.distanceFromAMeters,
+        elevationMeters = sample.elevation,
+    )
 }
 
 // rawValue is persisted; declaration order (clear < marginal < partialObstruction < blocked)
@@ -219,12 +168,6 @@ fun ProfileSample.yVisibleBottom(band: FresnelBand): Double {
 private const val MIN_FILL_SAMPLES = 2
 
 object FresnelZoneRenderer {
-    fun losHeight(atDistance: Double, totalDistance: Double, heightA: Double, heightB: Double): Double {
-        if (totalDistance <= 0) return heightA
-        val fraction = atDistance / totalDistance
-        return heightA + fraction * (heightB - heightA)
-    }
-
     fun buildProfileSamples(
         elevationProfile: List<ElevationSample>,
         pointAHeight: Double,
@@ -233,28 +176,26 @@ object FresnelZoneRenderer {
         refractionK: Double,
     ): List<ProfileSample> {
         if (elevationProfile.isEmpty()) return emptyList()
-        val raw = rfBuildProfileSamplesLe(
-            samplesF64Le = packSamplesLe(elevationProfile),
+        return rfBuildProfileSamples(
+            samples = elevationProfile.toRfElevationPoints(),
             startHeightM = pointAHeight,
             endHeightM = pointBHeight,
             frequencyMhz = frequencyMHz,
             refractionK = refractionK,
-        ) ?: return emptyList()
-        if (raw.size % PROFILE_SAMPLE_BYTES != 0) return emptyList()
-        val buffer = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-        val count = raw.size / PROFILE_SAMPLE_BYTES
-        return List(count) {
+        ).map { sample ->
             ProfileSample(
-                x = buffer.getDouble(),
-                yTerrain = buffer.getDouble(),
-                yLos = buffer.getDouble(),
-                fresnelRadius = buffer.getDouble(),
+                x = sample.x,
+                yTerrain = sample.yTerrain,
+                yLos = sample.yLos,
+                fresnelRadius = sample.fresnelRadius,
             )
         }
     }
 }
 
 data class GeoCoordinate(val latitude: Double, val longitude: Double)
+
+data class GreatCircleSample(val coordinate: GeoCoordinate, val distanceMeters: Double)
 
 data class LineOfSightShareLabels(
     val title: String,
@@ -298,6 +239,7 @@ data class PathAnalysisResult(
     val clearanceStatus: ClearanceStatus,
     val worstClearancePercent: Double,
     val obstructionPoints: List<ObstructionPoint>,
+    val peakObstructionPerRegion: List<ObstructionPoint> = emptyList(),
     val frequencyMHz: Double,
     val refractionK: Double,
 ) {
@@ -309,42 +251,6 @@ data class PathAnalysisResult(
 
     val worstObstructionPoint: ObstructionPoint?
         get() = obstructionPoints.minByOrNull { it.fresnelClearancePercent }
-
-    private companion object {
-        const val REGION_GAP_MULTIPLIER = 2.5
-    }
-
-    val peakObstructionPerRegion: List<ObstructionPoint>
-        get() {
-            if (obstructionPoints.size < 2) return obstructionPoints
-
-            var minGap = Double.POSITIVE_INFINITY
-            for (i in 1 until obstructionPoints.size) {
-                val gap = obstructionPoints[i].distanceFromAMeters - obstructionPoints[i - 1].distanceFromAMeters
-                if (gap > 0 && gap < minGap) minGap = gap
-            }
-            if (!minGap.isFinite()) return listOf(obstructionPoints[0])
-
-            val gapThreshold = minGap * REGION_GAP_MULTIPLIER
-
-            val regions = mutableListOf<ObstructionPoint>()
-            var regionWorst = obstructionPoints[0]
-
-            for (i in 1 until obstructionPoints.size) {
-                val point = obstructionPoints[i]
-                val gap = point.distanceFromAMeters - obstructionPoints[i - 1].distanceFromAMeters
-
-                if (gap > gapThreshold) {
-                    regions.add(regionWorst)
-                    regionWorst = point
-                } else if (point.fresnelClearancePercent < regionWorst.fresnelClearancePercent) {
-                    regionWorst = point
-                }
-            }
-            regions.add(regionWorst)
-
-            return regions
-        }
 }
 
 data class ProfileSample(val x: Double, val yTerrain: Double, val yLos: Double, val fresnelRadius: Double) {

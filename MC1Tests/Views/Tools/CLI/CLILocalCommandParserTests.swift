@@ -1,4 +1,5 @@
 @testable import MC1
+import MC1Services
 import Testing
 
 @Suite("CLILocalCommandParser")
@@ -6,7 +7,7 @@ struct CLILocalCommandParserTests {
   // MARK: - Happy paths
 
   @Test(arguments: [
-    ("clock", CLILocalCommand.clock),
+    ("clock", CLICommandSupport.LocalCommand.clock),
     ("CLOCK", .clock),
     ("clock sync", .clockSync),
     ("clock SYNC", .clockSync),
@@ -35,33 +36,33 @@ struct CLILocalCommandParserTests {
     ("set radio 869.525,250,11,5", .setRadio(frequencyMHz: 869.525, bandwidthKHz: 250, spreadingFactor: 11, codingRate: 5)),
     ("set radio 869.525, 250, 11, 5", .setRadio(frequencyMHz: 869.525, bandwidthKHz: 250, spreadingFactor: 11, codingRate: 5)),
   ])
-  func `parses valid commands`(line: String, expected: CLILocalCommand) {
-    #expect(CLILocalCommandParser.parse(line) == .command(expected))
+  func `parses valid commands`(line: String, expected: CLICommandSupport.LocalCommand) {
+    #expect(CLICommandSupport.parseLocalCommand(line) == .command(expected))
   }
 
   @Test
   func `preserves name case and inner spaces`() {
-    #expect(CLILocalCommandParser.parse("set name  Mixed CASE  ") == .command(.setName("Mixed CASE")))
+    #expect(CLICommandSupport.parseLocalCommand("set name  Mixed CASE  ") == .command(.setName("Mixed CASE")))
   }
 
   // MARK: - Fall-through (not a local command)
 
   @Test(arguments: ["", "   ", "help", "clear", "session list", "login node", "logout", "nodes", "channels", "wat"])
   func `unrecognized first words fall through`(line: String) {
-    #expect(CLILocalCommandParser.parse(line) == .notLocal)
+    #expect(CLICommandSupport.parseLocalCommand(line) == .notLocal)
   }
 
   // MARK: - Confirmation tier
 
   @Test
   func `dangerous commands require confirmation`() {
-    #expect(CLILocalCommand.reboot.requiresConfirmation)
-    #expect(CLILocalCommand.powerOff.requiresConfirmation)
-    #expect(CLILocalCommand.powerOff.displayName == "poweroff")
-    #expect(CLILocalCommand.setFrequency(869.5).requiresConfirmation)
-    #expect(CLILocalCommand.setRadio(frequencyMHz: 869.5, bandwidthKHz: 250, spreadingFactor: 11, codingRate: 5).requiresConfirmation)
-    #expect(!CLILocalCommand.setTxPower(22).requiresConfirmation)
-    #expect(!CLILocalCommand.clock.requiresConfirmation)
+    #expect(CLICommandSupport.LocalCommand.reboot.requiresConfirmation)
+    #expect(CLICommandSupport.LocalCommand.powerOff.requiresConfirmation)
+    #expect(CLICommandSupport.LocalCommand.powerOff.displayName == "poweroff")
+    #expect(CLICommandSupport.LocalCommand.setFrequency(869.5).requiresConfirmation)
+    #expect(CLICommandSupport.LocalCommand.setRadio(frequencyMHz: 869.5, bandwidthKHz: 250, spreadingFactor: 11, codingRate: 5).requiresConfirmation)
+    #expect(!CLICommandSupport.LocalCommand.setTxPower(22).requiresConfirmation)
+    #expect(!CLICommandSupport.LocalCommand.clock.requiresConfirmation)
   }
 
   // MARK: - Error paths
@@ -71,22 +72,22 @@ struct CLILocalCommandParserTests {
     "get   ",
   ])
   func `get without a key is bad arguments`(line: String) {
-    #expect(CLILocalCommandParser.parse(line) == .invalid(.badArguments(.get)))
+    #expect(CLICommandSupport.parseLocalCommand(line) == .invalid(.badArguments(.get)))
   }
 
   @Test(arguments: ["set", "set name", "set name    "])
   func `set without value is bad arguments`(line: String) {
-    #expect(CLILocalCommandParser.parse(line) == .invalid(.badArguments(.set)))
+    #expect(CLICommandSupport.parseLocalCommand(line) == .invalid(.badArguments(.set)))
   }
 
   @Test(arguments: ["set public.key abcd", "set bat 42"])
   func `read-only keys are not settable`(line: String) {
-    #expect(CLILocalCommandParser.parse(line) == .invalid(.badArguments(.set)))
+    #expect(CLICommandSupport.parseLocalCommand(line) == .invalid(.badArguments(.set)))
   }
 
   @Test(arguments: ["set tx abc", "set lat notanumber", "set freq xyz"])
   func `non-numeric set values are bad arguments`(line: String) {
-    #expect(CLILocalCommandParser.parse(line) == .invalid(.badArguments(.set)))
+    #expect(CLICommandSupport.parseLocalCommand(line) == .invalid(.badArguments(.set)))
   }
 
   @Test(arguments: [
@@ -98,12 +99,12 @@ struct CLILocalCommandParserTests {
     "set path.hash.mode 9", // > 2
   ])
   func `out-of-range set values are reported`(line: String) {
-    #expect(CLILocalCommandParser.parse(line) == .invalid(.valueOutOfRange))
+    #expect(CLICommandSupport.parseLocalCommand(line) == .invalid(.valueOutOfRange))
   }
 
   @Test(arguments: ["set radio 869.525", "set radio 869.525,250,11", "set radio a,b,c,d"])
   func `malformed set radio is bad arguments`(line: String) {
-    #expect(CLILocalCommandParser.parse(line) == .invalid(.badArguments(.setRadio)))
+    #expect(CLICommandSupport.parseLocalCommand(line) == .invalid(.badArguments(.setRadio)))
   }
 
   @Test(arguments: [
@@ -113,13 +114,13 @@ struct CLILocalCommandParserTests {
     "set radio 869.525,250,11,9", // cr > 8
   ])
   func `out-of-range set radio fields are reported`(line: String) {
-    #expect(CLILocalCommandParser.parse(line) == .invalid(.valueOutOfRange))
+    #expect(CLICommandSupport.parseLocalCommand(line) == .invalid(.valueOutOfRange))
   }
 
   // MARK: - Custom-var fallthrough (bare get/set)
 
   @Test(arguments: [
-    ("get custom", CLILocalCommand.getCustomVars),
+    ("get custom", CLICommandSupport.LocalCommand.getCustomVars),
     ("GET CUSTOM", .getCustomVars),
     ("get gps", .getCustomVar("gps")),
     ("get GPS", .getCustomVar("GPS")), // key kept verbatim (firmware is case-sensitive)
@@ -128,12 +129,12 @@ struct CLILocalCommandParserTests {
     ("get _custom", .getCustomVar("custom")), // `_` reaches a var named like the dump verb
     ("get __x", .getCustomVar("_x")), // only one leading `_` is stripped
   ])
-  func `bare get falls through to a custom var`(line: String, expected: CLILocalCommand) {
-    #expect(CLILocalCommandParser.parse(line) == .command(expected))
+  func `bare get falls through to a custom var`(line: String, expected: CLICommandSupport.LocalCommand) {
+    #expect(CLICommandSupport.parseLocalCommand(line) == .command(expected))
   }
 
   @Test(arguments: [
-    ("set gps 1", CLILocalCommand.setCustomVar(key: "gps", value: "1")),
+    ("set gps 1", CLICommandSupport.LocalCommand.setCustomVar(key: "gps", value: "1")),
     ("set gps_interval 60", .setCustomVar(key: "gps_interval", value: "60")),
     ("set label Field Node 3", .setCustomVar(key: "label", value: "Field Node 3")), // inner spaces survive
     ("set url a:b", .setCustomVar(key: "url", value: "a:b")), // ':' allowed in a value
@@ -141,14 +142,14 @@ struct CLILocalCommandParserTests {
     ("set wifi_ssid -", .setCustomVar(key: "wifi_ssid", value: "-")), // firmware-side clear convention
     ("set _tx 22", .setCustomVar(key: "tx", value: "22")), // `_` forces custom routing past typed `tx`
   ])
-  func `bare set falls through to a custom var`(line: String, expected: CLILocalCommand) {
-    #expect(CLILocalCommandParser.parse(line) == .command(expected))
+  func `bare set falls through to a custom var`(line: String, expected: CLICommandSupport.LocalCommand) {
+    #expect(CLICommandSupport.parseLocalCommand(line) == .command(expected))
   }
 
   @Test
   func `typed keys keep priority over custom-var fallthrough`() {
-    #expect(CLILocalCommandParser.parse("get tx") == .command(.getKey(.tx)))
-    #expect(CLILocalCommandParser.parse("set TX 22") == .command(.setTxPower(22)))
+    #expect(CLICommandSupport.parseLocalCommand("get tx") == .command(.getKey(.tx)))
+    #expect(CLICommandSupport.parseLocalCommand("set TX 22") == .command(.setTxPower(22)))
   }
 
   @Test(arguments: [
@@ -159,7 +160,7 @@ struct CLILocalCommandParserTests {
     "get bad,key", // ',' in key
   ])
   func `structurally invalid custom-var tokens are reported`(line: String) {
-    #expect(CLILocalCommandParser.parse(line) == .invalid(.invalidCustomVarToken))
+    #expect(CLICommandSupport.parseLocalCommand(line) == .invalid(.invalidCustomVarToken))
   }
 
   @Test
@@ -167,14 +168,14 @@ struct CLILocalCommandParserTests {
     // key(1) + ":" (1) + value counts UTF-8 bytes, not characters: "é" is 2 bytes.
     let overValue = "a" + String(repeating: "é", count: 69) // 1 + 138 = 139 bytes
     #expect("k:\(overValue)".utf8.count == 141)
-    #expect(CLILocalCommandParser.parse("set k \(overValue)") == .invalid(.invalidCustomVarToken))
+    #expect(CLICommandSupport.parseLocalCommand("set k \(overValue)") == .invalid(.invalidCustomVarToken))
   }
 
   @Test
   func `custom-var set pair at the byte limit is accepted`() {
     let atLimit = "a" + String(repeating: "é", count: 68) // 1 + 136 = 137 bytes
     #expect("k:\(atLimit)".utf8.count == 139)
-    #expect(CLILocalCommandParser.parse("set k \(atLimit)") == .command(.setCustomVar(key: "k", value: atLimit)))
+    #expect(CLICommandSupport.parseLocalCommand("set k \(atLimit)") == .command(.setCustomVar(key: "k", value: atLimit)))
   }
 
   @Test(arguments: [
@@ -184,12 +185,12 @@ struct CLILocalCommandParserTests {
     "get _", // empty post-strip key
   ])
   func `missing custom-var pieces render bad arguments`(line: String) {
-    let usage: CLILocalUsage = line.hasPrefix("get") ? .get : .set
-    #expect(CLILocalCommandParser.parse(line) == .invalid(.badArguments(usage)))
+    let usage: CLICommandSupport.LocalUsage = line.hasPrefix("get") ? .get : .set
+    #expect(CLICommandSupport.parseLocalCommand(line) == .invalid(.badArguments(usage)))
   }
 
   @Test(arguments: ["sensor list", "sensor get gps", "sensor set gps 1"])
   func `sensor is no longer a local command`(line: String) {
-    #expect(CLILocalCommandParser.parse(line) == .notLocal)
+    #expect(CLICommandSupport.parseLocalCommand(line) == .notLocal)
   }
 }

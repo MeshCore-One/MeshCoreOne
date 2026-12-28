@@ -2,6 +2,7 @@
 """Run independent v4 command tests against the released Dart implementation.
 
 Usage: export_v4_reference.py UPSTREAM OUTPUT_DIRECTORY COMMAND_TEST_SOURCE
+Canonical OUTPUT_DIRECTORY is `fixtures/mcoimg`.
 Then run the printed flutter test command in UPSTREAM.
 Decoder: HDDen/meshcore-open tag 9.5.1-mod-1.9.0, commit
 fe375741226588440e268002b4975349b2e95ffe. Command test assembly source:

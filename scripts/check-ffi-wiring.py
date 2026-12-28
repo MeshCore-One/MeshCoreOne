@@ -58,11 +58,18 @@ def host_cdylib_path(repo_root: Path) -> Path:
     return repo_root / "target" / "debug" / name
 
 
-def ensure_generated_bindings(repo_root: Path, bindings_override: Path | None) -> tuple[Path, Path | None]:
+def ensure_generated_bindings(
+    repo_root: Path, bindings_override: Path | None
+) -> tuple[Path, Path | None, Path | None]:
     if bindings_override is not None:
         kt_path = bindings_override.resolve()
         app_kt_path = kt_path.parents[1] / "mc1_app" / "mc1_app.kt"
-        return kt_path, (app_kt_path if app_kt_path.is_file() else None)
+        codecs_kt_path = kt_path.parents[1] / "mc1_codecs" / "mc1_codecs.kt"
+        return (
+            kt_path,
+            (app_kt_path if app_kt_path.is_file() else None),
+            (codecs_kt_path if codecs_kt_path.is_file() else None),
+        )
     subprocess.run(
         ["cargo", "rustc", "-q", "-p", "mc1-ffi", "--lib", "--crate-type", "cdylib"],
         cwd=repo_root,
@@ -73,12 +80,15 @@ def ensure_generated_bindings(repo_root: Path, bindings_override: Path | None) -
     out_dir = repo_root / META_OUT_DIR
     kt_path = out_dir / "uniffi" / "mc1_ffi" / "mc1_ffi.kt"
     app_kt_path = out_dir / "uniffi" / "mc1_app" / "mc1_app.kt"
+    codecs_kt_path = out_dir / "uniffi" / "mc1_codecs" / "mc1_codecs.kt"
     cdylib_mtime = cdylib.stat().st_mtime_ns
     if (
         not kt_path.is_file()
         or not app_kt_path.is_file()
+        or not codecs_kt_path.is_file()
         or kt_path.stat().st_mtime_ns < cdylib_mtime
         or app_kt_path.stat().st_mtime_ns < cdylib_mtime
+        or codecs_kt_path.stat().st_mtime_ns < cdylib_mtime
     ):
         out_dir.mkdir(parents=True, exist_ok=True)
         subprocess.run(
@@ -92,7 +102,7 @@ def ensure_generated_bindings(repo_root: Path, bindings_override: Path | None) -
             check=True,
             stdout=subprocess.DEVNULL,
         )
-    return kt_path, app_kt_path
+    return kt_path, app_kt_path, codecs_kt_path
 
 
 def parse_kotlin_enums(kt_src: str) -> dict[str, list[tuple[str, list[str]]]]:
@@ -122,7 +132,7 @@ def parse_kotlin_enums(kt_src: str) -> dict[str, list[tuple[str, list[str]]]]:
                     elif cur_v is not None:
                         cur_types.extend(re.findall(r":\s*(?:uniffi\.\w+\.)?([A-Z]\w*)\b", ln))
                 else:
-                    vm = re.match(r"^\s*([A-Z][A-Z0-9_]*)\s*[,;]", ln)
+                    vm = re.match(r"^\s*([A-Z][A-Z0-9_]*)(?:\([^)]*\))?\s*[,;]", ln)
                     if vm:
                         variants.append((vm.group(1), []))
             elif depth == 2 and cur_v is not None:
@@ -135,7 +145,9 @@ def parse_kotlin_enums(kt_src: str) -> dict[str, list[tuple[str, list[str]]]]:
     return enums
 
 
-def parse_uniffi_surface(kt_src: str, app_kt_src: str = "") -> dict[str, object]:
+def parse_uniffi_surface(
+    kt_src: str, app_kt_src: str = "", codecs_kt_src: str = ""
+) -> dict[str, object]:
     callback_traits = set(re.findall(r"UniffiVTableCallbackInterface(\w+)", kt_src))
     rust_methods = {
         (sym.split("_", 1)[0], camel): sym
@@ -186,7 +198,8 @@ def parse_uniffi_surface(kt_src: str, app_kt_src: str = "") -> dict[str, object]
 
     ffi_enums = parse_kotlin_enums(kt_src)
     app_enums = parse_kotlin_enums(app_kt_src) if app_kt_src else {}
-    all_enums = {**app_enums, **ffi_enums}
+    codecs_enums = parse_kotlin_enums(codecs_kt_src) if codecs_kt_src else {}
+    all_enums = {**codecs_enums, **app_enums, **ffi_enums}
 
     event_leaves: list[str] = []
     event_enums: set[str] = set()
@@ -208,29 +221,39 @@ def parse_uniffi_surface(kt_src: str, app_kt_src: str = "") -> dict[str, object]
     mutations = [v for v, _ in ffi_enums.get("FfiStoreMutation", [])]
     commands = [
         f"{ename}.{vname}"
-        for ename in sorted(ffi_enums)
-        if ename not in event_enums and ename not in {"FfiStoreMutation", "FfiException"}
-        for vname, _ in ffi_enums[ename]
+        for ename in sorted(all_enums)
+        if ename not in event_enums
+        and ename != "FfiStoreMutation"
+        and not ename.endswith("Exception")
+        for vname, _ in all_enums[ename]
     ]
+    all_kt_src = "\n".join((kt_src, app_kt_src, codecs_kt_src))
     enum_methods: dict[str, set[tuple[str, str]]] = {}
     for m in re.finditer(r"fun `(\w+)`\(([^)]*)\)", kt_src):
         mname, params = m.group(1), m.group(2)
         for pm in re.finditer(r"`?(\w+)`?\s*:\s*(?:uniffi\.\w+\.)?([A-Z]\w*)\??", params):
             enum_methods.setdefault(pm.group(2), set()).add((mname, pm.group(1)))
-    enum_fields: dict[str, set[tuple[str, str]]] = {}
+    enum_return_fns: dict[str, set[str]] = {}
     for m in re.finditer(
-        r"data class ([A-Z]\w*)\s*\(([^)]*)\)",
+        r"fun `(\w+)`\([^)]*\)\s*:\s*(?:uniffi\.\w+\.)?([A-Z]\w*)\??\s*(?:\{|=)",
         kt_src,
     ):
-        owner_case = m.group(1)[:1].lower() + m.group(1)[1:]
+        enum_return_fns.setdefault(m.group(2), set()).add(m.group(1))
+    enum_fields: dict[str, set[tuple[str, str, str]]] = {}
+    for m in re.finditer(
+        r"data class ([A-Z]\w*)\s*\(([^)]*)\)",
+        all_kt_src,
+    ):
+        owner_type = m.group(1)
+        owner_case = owner_type[:1].lower() + owner_type[1:]
         for fm in re.finditer(r"\b(?:val|var)\s+`(\w+)`\s*:\s*(?:uniffi\.\w+\.)?([A-Z]\w*)\??", m.group(2)):
-            enum_fields.setdefault(fm.group(2), set()).add((owner_case, fm.group(1)))
+            enum_fields.setdefault(fm.group(2), set()).add((owner_type, owner_case, fm.group(1)))
 
     return {
         "objects": objects, "callbacks": callbacks, "constructors": constructors,
         "top_funcs": top_funcs, "event_leaves": event_leaves, "event_enums": event_enums,
         "mutations": mutations, "commands": commands, "enum_methods": enum_methods,
-        "enum_fields": enum_fields,
+        "enum_return_fns": enum_return_fns, "enum_fields": enum_fields,
     }
 
 
@@ -391,9 +414,11 @@ def _swift_command_wired(
     variant: str,
     swift_no_imports: list[tuple[str, str]],
     swift_all_text: str,
+    swift_ffi_files: list[tuple[str, str, str]],
     swift_ffi_text: str,
     enum_methods: dict[str, set[tuple[str, str]]],
-    enum_fields: dict[str, set[tuple[str, str]]],
+    enum_return_fns: dict[str, set[str]],
+    enum_fields: dict[str, set[tuple[str, str, str]]],
     swift_wrappers: dict[str, set[tuple[str, str | None]]],
 ) -> bool:
     if _swift_variant_wired(enum_name, variant, swift_no_imports, swift_all_text):
@@ -406,6 +431,11 @@ def _swift_command_wired(
             re.S,
         ):
             return True
+    for fn_name in enum_return_fns.get(enum_name, set()):
+        fn_re = re.compile(rf"\b{re.escape(fn_name)}\s*\(")
+        case_re = re.compile(rf"(?<!\w)\.{re.escape(case)}\b")
+        if any(fn_re.search(body) and case_re.search(body) for _, _, body in swift_ffi_files):
+            return True
     for fn_name, label in swift_wrappers.get(enum_name, set()):
         if label is None:
             pat = rf"\b{re.escape(fn_name)}\s*\(\s*\.{re.escape(case)}\b"
@@ -413,11 +443,17 @@ def _swift_command_wired(
             pat = rf"\b{re.escape(fn_name)}\s*\([^)]*\b{re.escape(label)}\s*:\s*\.{re.escape(case)}\b"
         if re.search(pat, swift_ffi_text, re.S):
             return True
-    for owner_case, field_name in enum_fields.get(enum_name, set()):
+    for owner_type, owner_case, field_name in enum_fields.get(enum_name, set()):
         if re.search(
             rf"\b{re.escape(owner_case)}\s*\([^)]*\b{re.escape(field_name)}\s*:\s*\.{re.escape(case)}\b",
             swift_ffi_text,
             re.S,
+        ):
+            return True
+        owner_re = re.compile(rf"\b{re.escape(owner_type)}\b")
+        cmp_re = re.compile(rf"\.{re.escape(field_name)}\s*(?:==|!=)\s*\.{re.escape(case)}\b")
+        if cmp_re.search(swift_ffi_text) or any(
+            owner_re.search(body) and cmp_re.search(body) for _, body in swift_no_imports
         ):
             return True
     return False
@@ -465,10 +501,11 @@ def inspect_wiring(
     bindings_override: Path | None = None,
     swift_roots: list[Path] | None = None,
 ) -> tuple[dict[str, dict[str, list[str]]], list[str]]:
-    kt_path, app_kt_path = ensure_generated_bindings(repo_root, bindings_override)
+    kt_path, app_kt_path, codecs_kt_path = ensure_generated_bindings(repo_root, bindings_override)
     kt_gen = kt_path.read_text(encoding="utf-8")
     app_kt_gen = app_kt_path.read_text(encoding="utf-8") if app_kt_path is not None else ""
-    surf = parse_uniffi_surface(kt_gen, app_kt_gen)
+    codecs_kt_gen = codecs_kt_path.read_text(encoding="utf-8") if codecs_kt_path is not None else ""
+    surf = parse_uniffi_surface(kt_gen, app_kt_gen, codecs_kt_gen)
     prod = load_kotlin_prod_files(repo_root)
     if not prod:
         return {}, ["no production Kotlin files found under multiplatform/"]
@@ -502,7 +539,22 @@ def inspect_wiring(
         strip_unit_event_branches(t, event_enums) if p.endswith(EXHAUSTIVE_ROUTERS) else t for p, t in prod_no_imports
     )
 
-    kt_commands = {c for c in surf["commands"] if re.search(rf"\b{re.escape(c)}\b", all_text)}  # type: ignore[union-attr]
+    kt_enum_aliases: dict[str, list[tuple[str, str]]] = {}
+    for _, raw in prod:
+        body = strip_imports(raw)
+        for am in re.finditer(r"^\s*import\s+uniffi\.\w+\.([A-Z]\w*)\s+as\s+([A-Z]\w*)\b", raw, re.M):
+            kt_enum_aliases.setdefault(am.group(1), []).append((am.group(2), body))
+
+    def _kt_command_wired(cmd: str) -> bool:
+        if re.search(rf"\b{re.escape(cmd)}\b", all_text):
+            return True
+        ename, vname = cmd.split(".", 1)
+        return any(
+            re.search(rf"\b{re.escape(alias)}\.{re.escape(vname)}\b", body)
+            for alias, body in kt_enum_aliases.get(ename, ())
+        )
+
+    kt_commands = {c for c in surf["commands"] if _kt_command_wired(c)}  # type: ignore[union-attr]
     kt_events = {e for e in surf["event_leaves"] if re.search(rf"\b{re.escape(e)}\b", event_text)}  # type: ignore[union-attr]
     kt_mutations = {m for m in surf["mutations"] if re.search(rf"\bFfiStoreMutation\.{re.escape(m)}\b", all_text)}  # type: ignore[union-attr]
     kt_methods: set[str] = set()
@@ -563,7 +615,8 @@ def inspect_wiring(
         ]
         swift_event_all = "\n".join(t for _, t in swift_event_no_imports)
         enum_methods: dict[str, set[tuple[str, str]]] = surf["enum_methods"]  # type: ignore[assignment]
-        enum_fields: dict[str, set[tuple[str, str]]] = surf["enum_fields"]  # type: ignore[assignment]
+        enum_return_fns: dict[str, set[str]] = surf["enum_return_fns"]  # type: ignore[assignment]
+        enum_fields: dict[str, set[tuple[str, str, str]]] = surf["enum_fields"]  # type: ignore[assignment]
         swift_wrappers = _collect_swift_enum_wrappers(swift_ffi_text)
 
         sw_commands = {
@@ -572,8 +625,10 @@ def inspect_wiring(
                 *c.split(".", 1),
                 swift_no_imports,
                 swift_all_text,
+                swift_ffi_files,
                 swift_ffi_text,
                 enum_methods,
+                enum_return_fns,
                 enum_fields,
                 swift_wrappers,
             )
@@ -589,8 +644,10 @@ def inspect_wiring(
                 m,
                 swift_no_imports,
                 swift_all_text,
+                swift_ffi_files,
                 swift_ffi_text,
                 enum_methods,
+                enum_return_fns,
                 enum_fields,
                 swift_wrappers,
             )

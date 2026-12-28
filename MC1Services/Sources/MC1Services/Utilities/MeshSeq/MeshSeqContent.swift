@@ -44,6 +44,4 @@ public struct MeshSeqSummary: Sendable, Hashable {
 
 public enum MeshSeqContent: Sendable, Hashable {
   case sequence(MeshSeqSummary)
-  case unsupported
-  case damaged
 }

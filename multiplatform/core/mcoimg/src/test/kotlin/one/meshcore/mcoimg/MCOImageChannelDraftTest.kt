@@ -13,8 +13,12 @@ class MCOImageChannelDraftTest {
     private val sampleIm3 = "im3:g/5WjAL`NA"
 
     private fun sampleIm4(): String {
-        val v4Payload = MCOImageCodec.channelAppPayload(sampleIm3)
-        return MCOImageCodec.text(fromAppPayload = v4Payload)
+        val raster = (MCOImageCodec.content(sampleIm3) as MCOImageContent.Raster).image
+        return MCOImageCodec.encodeRaster(
+            image = raster,
+            transport = MCOImageRasterTransport.CHANNEL_DATA,
+            nonce = 0,
+        ).text
     }
 
     @Test

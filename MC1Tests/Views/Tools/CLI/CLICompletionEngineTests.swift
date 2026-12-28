@@ -1060,6 +1060,29 @@ struct CLICompletionEngineTests {
   }
 
   @Test
+  func `remote set keys exclude read-only keys`() {
+    let engine = createEngine()
+    let readOnlyKeys = [
+      "acl",
+      "public.key",
+      "role",
+      "bridge.type",
+      "bootloader.ver",
+      "pwrmgt.support",
+      "pwrmgt.source",
+      "pwrmgt.bootreason",
+      "pwrmgt.bootmv",
+    ]
+    for target in [CLIRemoteTarget?.none, .repeater, .room, .sensor, .radio] {
+      let setKeys = engine.completions(for: "set ", isLocal: false, remoteTarget: target)
+      #expect(setKeys.contains("name"))
+      for key in readOnlyKeys {
+        #expect(!setKeys.contains(key))
+      }
+    }
+  }
+
+  @Test
   func `applying keeps bare gps queries tight and set keys spaced`() {
     let engine = createEngine()
     engine.radioCLIEnabled = true

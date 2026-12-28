@@ -217,7 +217,7 @@ extension ChatMessageBakeState {
     if let existingMeshSeq = cached.meshSeq, existingMeshSeq.text == message.text {
       seqParse = existingMeshSeq.parsed
       newMeshSeqParse = nil
-    } else if message.text.contains(MeshSeqCodec.textPrefix) {
+    } else if MeshSeqCodec.containsTextPrefix(message.text) {
       let parsed = MeshSeqCodec.parsedSequenceMessage(from: message.text)
       seqParse = parsed
       newMeshSeqParse = MeshSeqEntry(text: message.text, parsed: parsed)

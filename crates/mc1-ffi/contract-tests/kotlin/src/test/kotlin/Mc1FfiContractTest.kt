@@ -535,9 +535,9 @@ class Mc1FfiContractTest {
                     FfiSessionAction.SetDmSendBudget(3u, 2u),
                     EngineClock(5_038UL, 1_700_001_012u),
                 )
-                assertTrue(contentBasedDedupKey(ByteArray(16) { 0x22 }, null, null, 10u, "hi").startsWith("dm-"))
+                assertEquals(4, encodeOutboundFrame(byteArrayOf(0x01)).size)
                 assertThrows(FfiException.InvalidArgument::class.java) {
-                    contentBasedDedupKey(ByteArray(15) { 0x22 }, null, null, 10u, "hi")
+                    encodeOutboundFrame(ByteArray(0))
                 }
                 assertThrows(FfiException.InvalidState::class.java) {
                     runtime.dispatchSessionAction(
@@ -600,7 +600,6 @@ class Mc1FfiContractTest {
         val catalog = radioPresetCatalog()
         assertEquals(30, catalog.presets.size)
         assertEquals(3, catalog.repeatPresets.size)
-        assertEquals(36, catalog.continents.size)
         assertEquals(36, catalog.countries.size)
         assertEquals(51, catalog.countries.firstOrNull { it.id == "US" }?.subdivisions?.size)
         assertEquals("US-CA", matchSubdivision("US", "california"))
@@ -633,7 +632,7 @@ class Mc1FfiContractTest {
             val stream = plan.createStream(44_100.0, false, 0.0, null)
             try {
                 assertFalse(stream.isFinished())
-                val firstChunk = stream.renderChunkF32Le(1_024u, false)
+                val firstChunk = stream.renderChunkF32Le(1_024u)
                 assertNotNull(firstChunk)
                 assertEquals(1_024 * 4, firstChunk!!.size)
                 val buf = ByteBuffer.wrap(firstChunk).order(ByteOrder.LITTLE_ENDIAN)
@@ -647,16 +646,325 @@ class Mc1FfiContractTest {
                 assertTrue(peak <= 0.9201f)
                 var guard = 0
                 while (!stream.isFinished() && guard < 200) {
-                    stream.renderChunkF32Le(44_100u, false)
+                    stream.renderChunkF32Le(44_100u)
                     guard += 1
                 }
                 assertTrue(stream.isFinished())
-                assertNull(stream.renderChunkF32Le(1_024u, false))
+                assertNull(stream.renderChunkF32Le(1_024u))
             } finally {
                 stream.close()
+            }
+
+            val loopingStream = plan.createStream(44_100.0, true, 0.0, null)
+            try {
+                val passFrames = kotlin.math.round(plan.passDurationSeconds() * 44_100.0).toInt()
+                var rendered = 0
+                while (rendered < passFrames + 1_024) {
+                    val chunk = loopingStream.renderChunkF32Le(4_096u)
+                    assertNotNull(chunk)
+                    rendered += chunk!!.size / 4
+                }
+                assertFalse(loopingStream.isFinished())
+                loopingStream.setLooping(false)
+                var loopGuard = 0
+                while (!loopingStream.isFinished() && loopGuard < 200) {
+                    loopingStream.renderChunkF32Le(44_100u)
+                    loopGuard += 1
+                }
+                assertTrue(loopingStream.isFinished())
+                assertNull(loopingStream.renderChunkF32Le(1_024u))
+            } finally {
+                loopingStream.close()
             }
         } finally {
             plan?.close()
         }
+    }
+
+    @Test
+    fun meshSeqProseInspectDisplaySummaryAndChannelDraftExports() {
+        val ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
+        assertEquals("plain text", proseExcludingMeshSeq("plain text"))
+        assertEquals("", proseExcludingMeshSeq(ringtone))
+        assertEquals("listen now", proseExcludingMeshSeq("listen $ringtone now"))
+        assertEquals(
+            "listen ♪ Music sequence",
+            fastMeshSeqDisplaySummary("listen $ringtone", "Music sequence"),
+        )
+        assertNull(fastMeshSeqDisplaySummary("plain text", "Music sequence"))
+
+        val inspected = inspectMeshSeqPasted("\uFEFF$ringtone\u200B", 240u)
+        assertTrue(inspected is MeshSeqPastedBody.Valid)
+        val valid = inspected as MeshSeqPastedBody.Valid
+        assertEquals(ringtone, valid.canonicalText)
+        assertTrue(valid.rawPayload.isNotEmpty())
+        assertNull(inspectMeshSeqPasted("sq1:AAAA", 240u))
+
+        val giant = "sq1:" + encodeBase91(ByteArray(300) { 0x11 })
+        val oversized = inspectMeshSeqPasted(giant, 240u)
+        assertTrue(oversized is MeshSeqPastedBody.Oversized)
+        assertTrue((oversized as MeshSeqPastedBody.Oversized).cleanedBodyBytes > 240u)
+
+        val datagram = meshSeqEvaluateChannelDraft(ringtone, 5u, true, null)
+        assertTrue(datagram is MeshSeqChannelDraft.Datagram)
+        val dg = datagram as MeshSeqChannelDraft.Datagram
+        assertTrue(dg.summary.isPlayable)
+        assertEquals(165u, dg.maxBytes)
+        assertTrue(dg.byteCount <= dg.maxBytes)
+
+        val groupText = meshSeqEvaluateChannelDraft(ringtone, 5u, false, null)
+        assertTrue(groupText is MeshSeqChannelDraft.GroupText)
+        val gt = groupText as MeshSeqChannelDraft.GroupText
+        assertEquals(132u, gt.maxBytes)
+        assertEquals(ringtone.encodeToByteArray().size.toUInt(), gt.byteCount)
+
+        val oversizedDraft = meshSeqEvaluateChannelDraft(giant, 5u, true, null)
+        assertTrue(oversizedDraft is MeshSeqChannelDraft.Oversized)
+        val ov = oversizedDraft as MeshSeqChannelDraft.Oversized
+        assertEquals(165u, ov.maxBytes)
+        assertTrue(ov.byteCount > ov.maxBytes)
+
+        assertNull(meshSeqEvaluateChannelDraft("plain text", 5u, true, null))
+    }
+
+    @Test
+    fun mcoImagePalettesEncodeRasterAndChannelDraftExports() {
+        val palettes = mcoImagePalettes()
+        assertEquals(listOf(6, 12, 24, 48, 96, 192, 48, 96, 24), palettes.fixedRgb24.map { it.size })
+        assertEquals(1_536, palettes.global512Rgb24.size)
+        val profile2 = palettes.fixedRgb24[2]
+        assertEquals(0xFF, profile2[0].toInt() and 0xFF)
+        assertEquals(0xFF, profile2[1].toInt() and 0xFF)
+        assertEquals(0xFF, profile2[2].toInt() and 0xFF)
+        assertEquals(0xFE, profile2[9].toInt() and 0xFF)
+        assertEquals(0x24, profile2[10].toInt() and 0xFF)
+        assertEquals(0x00, profile2[11].toInt() and 0xFF)
+        assertEquals(0xFE, palettes.global512Rgb24[91 * 3].toInt() and 0xFF)
+        assertEquals(0x24, palettes.global512Rgb24[91 * 3 + 1].toInt() and 0xFF)
+        assertEquals(0x00, palettes.global512Rgb24[91 * 3 + 2].toInt() and 0xFF)
+
+        val pixelsLe = ByteArray(16 * 16 * 2)
+        pixelsLe[0] = 2
+        pixelsLe[34] = 3
+        val raster = McoImageRaster(
+            width = 16u,
+            height = 16u,
+            profile = 2u,
+            pixelsLe = pixelsLe,
+            transparentColor = null,
+        )
+
+        val direct = mcoImageEncodeRaster(raster, McoRasterTransport.DIRECT, 5u, 42u)
+        assertTrue(direct.text.startsWith("im3:"))
+        assertTrue(isMcoImageText(direct.text))
+        assertEquals(direct.text.encodeToByteArray().size.toUInt(), direct.wireByteCount)
+        val decodedDirect = mcoImageDecodeText(direct.text)
+        assertTrue(decodedDirect is McoImageContent.Raster)
+        assertArrayEquals(pixelsLe, (decodedDirect as McoImageContent.Raster).image.pixelsLe)
+
+        val channelText = mcoImageEncodeRaster(raster, McoRasterTransport.CHANNEL_TEXT, 5u, 42u)
+        assertEquals(direct.text, channelText.text)
+        assertEquals((5 + 2 + channelText.text.encodeToByteArray().size).toUInt(), channelText.wireByteCount)
+
+        val channelData = mcoImageEncodeRaster(raster, McoRasterTransport.CHANNEL_DATA, 5u, 42u)
+        assertTrue(channelData.text.startsWith("im4:"))
+        val dataField = mcoImageDataField(channelData.text, "Alice")
+        assertNotNull(dataField)
+        assertEquals(dataField!!.size.toUInt(), channelData.wireByteCount)
+        val decodedDoc = mcoImageDecodeText(channelData.text)
+        assertTrue(decodedDoc is McoImageContent.Document)
+        val doc = (decodedDoc as McoImageContent.Document).document
+        assertEquals(16u.toUShort(), doc.width)
+        assertEquals(16u.toUShort(), doc.height)
+        assertEquals(2u.toUByte(), doc.profile)
+        assertEquals(1, doc.ops.size)
+
+        val refreshed = mcoImageRefreshNonce(channelData.text, 42u)
+        assertNotEquals(channelData.text, refreshed)
+        assertTrue(mcoImageDecodeText(refreshed) is McoImageContent.Document)
+
+        val invalidRaster = McoImageRaster(0u, 1u, 0u, ByteArray(0), null)
+        assertThrows(McoImageException.Damaged::class.java) {
+            mcoImageEncodeRaster(invalidRaster, McoRasterTransport.DIRECT, 5u, 0u)
+        }
+
+        val datagramDraft = mcoImageEvaluateChannelDraft(channelData.text, 5u, true)
+        assertTrue(datagramDraft is McoImageChannelDraft.Datagram)
+        val dg = datagramDraft as McoImageChannelDraft.Datagram
+        assertEquals(165u, dg.maxBytes)
+        assertEquals(channelData.wireByteCount, dg.byteCount)
+
+        val groupTextDraft = mcoImageEvaluateChannelDraft(direct.text, 5u, false)
+        assertTrue(groupTextDraft is McoImageChannelDraft.GroupText)
+        val gt = groupTextDraft as McoImageChannelDraft.GroupText
+        assertEquals(132u, gt.maxBytes)
+        assertEquals(direct.text.encodeToByteArray().size.toUInt(), gt.byteCount)
+
+        val requiresFw = mcoImageEvaluateChannelDraft(channelData.text, 5u, false)
+        assertTrue(requiresFw is McoImageChannelDraft.RequiresChannelDataFirmware)
+        assertNotNull((requiresFw as McoImageChannelDraft.RequiresChannelDataFirmware).content)
+
+        assertNull(mcoImageEvaluateChannelDraft("plain text", 5u, true))
+    }
+
+    @Test
+    fun unifiedMeshCoreUrlParserAndCliPassthroughAndSetFilter() {
+        val secretHex = "00112233445566778899AABBCCDDEEFF"
+        val keyHex = "A1432C142E1615EAB6414856F58C90CD61E7C5901650142E5EFE4D2F1332654D"
+
+        val mismatched = parseMeshcoreUrl(
+            "meshcore://channel/add?name=%23test&secret=$secretHex&region_scope=west",
+        )
+        assertTrue(mismatched is ParsedMeshCoreUrl.Channel)
+        val chMismatch = mismatched as ParsedMeshCoreUrl.Channel
+        assertEquals("#test", chMismatch.name)
+        assertEquals(16, chMismatch.secret.size)
+        assertEquals("west", chMismatch.regionScope)
+        assertTrue(chMismatch.hasHashtagSecretMismatch)
+
+        val derived = parseMeshcoreUrl("meshcore://channel/add?name=%23Test")
+        assertTrue(derived is ParsedMeshCoreUrl.Channel)
+        val chDerived = derived as ParsedMeshCoreUrl.Channel
+        assertEquals("#test", chDerived.name)
+        assertEquals(16, chDerived.secret.size)
+        assertNull(chDerived.regionScope)
+        assertFalse(chDerived.hasHashtagSecretMismatch)
+
+        val contact = parseMeshcoreUrl("meshcore://contact/add?name=Relay&public_key=$keyHex&type=2")
+        assertTrue(contact is ParsedMeshCoreUrl.Contact)
+        val c = contact as ParsedMeshCoreUrl.Contact
+        assertEquals("Relay", c.name)
+        assertEquals(32, c.publicKey.size)
+        assertEquals(2u.toUByte(), c.contactType)
+
+        val map = parseMeshcoreUrl("meshcore://map?lat=37.334900&lon=-122.009020")
+        assertTrue(map is ParsedMeshCoreUrl.Map)
+        val m = map as ParsedMeshCoreUrl.Map
+        assertEquals(37.3349, m.latitude, 1e-6)
+        assertEquals(-122.00902, m.longitude, 1e-6)
+
+        val send = parseMeshcoreUrl(
+            "meshcore://send?kind=contact&id=a0000000-0000-0000-0000-000000000001&text=hi+there",
+        )
+        assertTrue(send is ParsedMeshCoreUrl.SendMessage)
+        val s = send as ParsedMeshCoreUrl.SendMessage
+        assertEquals(ParsedSendMessageKind.CONTACT, s.kind)
+        assertEquals("A0000000-0000-0000-0000-000000000001", s.targetId)
+        assertEquals("hi+there", s.text)
+        assertNull(s.targetLabel)
+
+        val advert = parseMeshcoreUrl("meshcore://advert?reach=flood")
+        assertEquals(ParsedMeshCoreUrl.SendAdvert(flood = true), advert)
+        assertNull(parseMeshcoreUrl("meshcore://unknown?foo=bar"))
+
+        assertTrue(cliShouldSendRadioCli("gps", false))
+        assertTrue(cliShouldSendRadioCli("gps fix", false))
+        assertFalse(cliShouldSendRadioCli("blarg", false))
+        assertTrue(cliShouldSendRadioCli("blarg", true))
+
+        val remoteSet = cliCompletions(
+            input = "set ",
+            target = CliCompletionTarget.REMOTE_REPEATER,
+            includeSessionCommands = true,
+            radioCliEnabled = false,
+            nodeNames = emptyList(),
+            customVarKeys = emptyList(),
+        )
+        assertTrue(remoteSet.contains("name"))
+        assertFalse(remoteSet.contains("public.key"))
+        assertFalse(remoteSet.contains("bootloader.ver"))
+        assertFalse(remoteSet.contains("pwrmgt.bootmv"))
+    }
+
+    @Test
+    fun typedRfProfileAnalysisSamplesAndGreatCircleBatchSampling() {
+        val flat = (0..20).map { idx ->
+            RfElevationPoint(distanceFromAMeters = idx * 300.0, elevationMeters = 0.0)
+        }
+        val clear = rfAnalyzeProfile(
+            samples = flat,
+            startHeightM = 50.0,
+            endHeightM = 50.0,
+            frequencyMhz = 910.0,
+            refractionK = 1.0,
+            useFirstSampleAsOrigin = false,
+        )
+        assertEquals(RfClearanceStatus.CLEAR, clear.clearanceStatus)
+        assertEquals(6000.0, clear.distanceMeters)
+        assertTrue(clear.obstructionPoints.isEmpty())
+        assertTrue(clear.peakObstructionPerRegion.isEmpty())
+
+        val multiRidge = (0..40).map { idx ->
+            val elev = when (idx) {
+                7 -> 60.0
+                8 -> 95.0
+                9 -> 65.0
+                20 -> 70.0
+                21 -> 120.0
+                22 -> 65.0
+                32 -> 60.0
+                33 -> 85.0
+                else -> 0.0
+            }
+            RfElevationPoint(distanceFromAMeters = idx * 250.0, elevationMeters = elev)
+        }
+        val blocked = rfAnalyzeProfile(
+            samples = multiRidge,
+            startHeightM = 40.0,
+            endHeightM = 40.0,
+            frequencyMhz = 906.0,
+            refractionK = 1.33,
+            useFirstSampleAsOrigin = false,
+        )
+        assertEquals(RfClearanceStatus.BLOCKED, blocked.clearanceStatus)
+        assertTrue(blocked.obstructionPoints.isNotEmpty())
+        assertEquals(
+            listOf(2000.0, 5250.0, 8250.0),
+            blocked.peakObstructionPerRegion.map { it.distanceFromAMeters },
+        )
+
+        val segment = listOf(
+            RfElevationPoint(5000.0, 100.0),
+            RfElevationPoint(7500.0, 120.0),
+            RfElevationPoint(10000.0, 140.0),
+        )
+        val quads = rfBuildProfileSamples(
+            samples = segment,
+            startHeightM = 10.0,
+            endHeightM = 20.0,
+            frequencyMhz = 906.0,
+            refractionK = 1.33,
+        )
+        assertEquals(3, quads.size)
+        assertEquals(5000.0, quads[0].x)
+        assertEquals(110.0, quads[0].yLos)
+        assertEquals(0.0, quads[0].fresnelRadius)
+        assertEquals(7500.0, quads[1].x)
+        assertEquals(135.0, quads[1].yLos)
+        assertTrue(quads[1].fresnelRadius > 0.0)
+        assertEquals(10000.0, quads[2].x)
+        assertEquals(160.0, quads[2].yLos)
+        assertEquals(0.0, quads[2].fresnelRadius)
+        assertTrue(rfBuildProfileSamples(emptyList(), 10.0, 10.0, 906.0, 1.33).isEmpty())
+
+        val totalDistance = rfDistanceMeters(37.7749, -122.4194, 37.8049, -122.3894)
+        assertTrue(rfSampleGreatCircle(37.7749, -122.4194, 37.8049, -122.3894, 0u).isEmpty())
+        assertTrue(rfSampleGreatCircle(0.0, 0.0, 0.0, 180.0, 10u).isEmpty())
+
+        val one = rfSampleGreatCircle(37.7749, -122.4194, 37.8049, -122.3894, 1u)
+        assertEquals(1, one.size)
+        assertEquals(37.7749, one[0].latitude)
+        assertEquals(0.0, one[0].distanceMeters)
+
+        val batch = rfSampleGreatCircle(37.7749, -122.4194, 37.8049, -122.3894, 25u)
+        assertEquals(25, batch.size)
+        assertEquals(37.7749, batch.first().latitude)
+        assertEquals(0.0, batch.first().distanceMeters)
+        assertEquals(37.8049, batch.last().latitude)
+        assertEquals(totalDistance, batch.last().distanceMeters)
+        val mid = rfInterpolateCoordinate(37.7749, -122.4194, 37.8049, -122.3894, 0.5)
+        assertNotNull(mid)
+        assertEquals(mid!!.latitude, batch[12].latitude)
+        assertEquals(mid.longitude, batch[12].longitude)
     }
 }

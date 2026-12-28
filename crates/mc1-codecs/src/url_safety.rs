@@ -1,3 +1,4 @@
+use meshcore::decode_hex_nibble;
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
@@ -94,7 +95,7 @@ pub fn evaluate_url_safety(url: &str) -> UrlSafetyEvaluation {
                 return UrlSafetyEvaluation::Rejected;
             }
         }
-        let Some(decoded) = percent_decode_utf8(raw_inner) else {
+        let Some(decoded) = percent_decode_utf8(raw_inner, false) else {
             return UrlSafetyEvaluation::Rejected;
         };
         if decoded.is_empty() || has_disallowed_host_chars(&decoded) {
@@ -128,7 +129,7 @@ pub fn evaluate_url_safety(url: &str) -> UrlSafetyEvaluation {
         return UrlSafetyEvaluation::Rejected;
     }
 
-    let Some(decoded) = percent_decode_utf8(raw_host) else {
+    let Some(decoded) = percent_decode_utf8(raw_host, false) else {
         return UrlSafetyEvaluation::Rejected;
     };
     if decoded.is_empty() || has_disallowed_non_bracketed_host_chars(&decoded) {
@@ -161,15 +162,15 @@ pub fn classify_ip_literal(address: &str) -> IpLiteralClassification {
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'))
     {
-        return match Ipv6Addr::from_str(inner) {
-            Ok(v6) => {
+        return match parse_ipv6_literal(inner) {
+            Some(v6) => {
                 if is_private_ipv6(v6.octets()) {
                     IpLiteralClassification::PrivateOrReserved
                 } else {
                     IpLiteralClassification::Public
                 }
             }
-            Err(_) => IpLiteralClassification::NotIpLiteral,
+            None => IpLiteralClassification::NotIpLiteral,
         };
     }
 
@@ -181,7 +182,7 @@ pub fn classify_ip_literal(address: &str) -> IpLiteralClassification {
         };
     }
 
-    if let Ok(v6) = Ipv6Addr::from_str(address) {
+    if let Some(v6) = parse_ipv6_literal(address) {
         return if is_private_ipv6(v6.octets()) {
             IpLiteralClassification::PrivateOrReserved
         } else {
@@ -190,6 +191,29 @@ pub fn classify_ip_literal(address: &str) -> IpLiteralClassification {
     }
 
     IpLiteralClassification::NotIpLiteral
+}
+
+fn parse_ipv6_literal(candidate: &str) -> Option<Ipv6Addr> {
+    let addr = match candidate.split_once('%') {
+        Some((host, zone)) => {
+            if !is_valid_ipv6_zone(zone) {
+                return None;
+            }
+            host
+        }
+        None => candidate,
+    };
+    Ipv6Addr::from_str(addr).ok()
+}
+
+fn is_valid_ipv6_zone(zone: &str) -> bool {
+    !zone.is_empty()
+        && !zone.bytes().any(|b| {
+            b <= 0x20
+                || b == 0x7F
+                || matches!(b, b'%' | b'[' | b']' | b'/' | b'\\' | b'?' | b'#' | b'@')
+        })
+        && !zone.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 pub fn is_private_or_reserved_ip_bytes(bytes: &[u8]) -> bool {
@@ -215,7 +239,7 @@ pub fn normalize_url_host(host: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let Some(decoded) = percent_decode_utf8(trimmed) else {
+    let Some(decoded) = percent_decode_utf8(trimmed, false) else {
         return String::new();
     };
     if has_disallowed_host_chars(&decoded) {
@@ -334,34 +358,32 @@ fn has_disallowed_non_bracketed_host_chars(s: &str) -> bool {
             .any(|b| matches!(b, b'/' | b'\\' | b'?' | b'#' | b'@' | b':' | b'[' | b']'))
 }
 
-fn percent_decode_utf8(input: &str) -> Option<String> {
+pub(crate) fn percent_decode_utf8(input: &str, plus_as_space: bool) -> Option<String> {
     if !input.as_bytes().contains(&b'%') {
-        return Some(input.to_owned());
+        return Some(if plus_as_space && input.as_bytes().contains(&b'+') {
+            input.replace('+', " ")
+        } else {
+            input.to_owned()
+        });
     }
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hi = hex_nibble(*bytes.get(i + 1)?)?;
-            let lo = hex_nibble(*bytes.get(i + 2)?)?;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
+            let hi = decode_hex_nibble(*bytes.get(i + 1)?)?;
+            let lo = decode_hex_nibble(*bytes.get(i + 2)?)?;
             out.push((hi << 4) | lo);
             i += 3;
+        } else if plus_as_space && b == b'+' {
+            out.push(b' ');
+            i += 1;
         } else {
-            out.push(bytes[i]);
+            out.push(b);
             i += 1;
         }
     }
     String::from_utf8(out).ok()
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -474,6 +496,9 @@ mod tests {
             "fd00::1",
             "fe80::1",
             "[fe80::1]",
+            "fe80::1%eth0",
+            "[fe80::1%en0]",
+            "fe80::1%12",
             "fe80::abcd:ef01:2345:6789",
             "febf::1",
             "fe80::5efe:8.8.8.8",
@@ -489,10 +514,13 @@ mod tests {
                 IpLiteralClassification::PrivateOrReserved,
                 "{addr} must be private/reserved"
             );
-            let bare = addr
+            let unbracketed = addr
                 .strip_prefix('[')
                 .and_then(|s| s.strip_suffix(']'))
                 .unwrap_or(addr);
+            let bare = unbracketed
+                .split_once('%')
+                .map_or(unbracketed, |(host, _)| host);
             let parsed = Ipv6Addr::from_str(bare).unwrap();
             assert!(
                 is_private_or_reserved_ip_bytes(&parsed.octets()),
@@ -504,6 +532,8 @@ mod tests {
             "2001:4860:4860::8888",
             "2606:4700:4700::1111",
             "[2606:4700:4700::1111]",
+            "2606:4700:4700::1111%eth0",
+            "[2606:4700:4700::1111%en0]",
             "::ffff:8.8.8.8",
             "64:ff9b::93.184.216.34",
             "2002:0808:0808::1",
@@ -527,8 +557,12 @@ mod tests {
             "[127.0.0.1]",
             "[::1",
             "::1]",
-            "fe80::1%eth0",
-            "[fe80::1%en0]",
+            "fe80::1%",
+            "[fe80::1%]",
+            "fe80::1%eth0%1",
+            "fe80::1%eth 0",
+            "fe80::1%eth0]",
+            "127.0.0.1%eth0",
             " 127.0.0.1 ",
             "2130706433",
             "0x7f000001",
@@ -744,10 +778,27 @@ mod tests {
             vec!["evil-example.com".to_owned(), "mixed.case.bad".to_owned()]
         );
 
-        let bundled = include_str!("../../../MC1/Resources/urlhaus-filter-hosts-online.txt");
-        let parsed = parse_urlhaus_hosts(bundled);
-        assert_eq!(parsed.len(), 552);
-        assert!(parsed.contains(&"0022a601.pphost.net".to_owned()));
+        let sample_urlhaus = concat!(
+            "# Title: Online Malicious Hosts Blocklist\r\n",
+            "# Source: https://urlhaus.abuse.ch/api/\r\n",
+            "\r\n",
+            "0.0.0.0 z-host.example\n",
+            "0.0.0.0 0022a601.pphost.net\n",
+            "0.0.0.0 0022A601.PPHOST.NET.\n",
+            "0.0.0.0 %61lpha.example # comment\r\n",
+            "0.0.0.0 bad%ZZ.example\n",
+            "127.0.0.1 beta.example\n",
+        );
+        let parsed = parse_urlhaus_hosts(sample_urlhaus);
+        assert_eq!(
+            parsed,
+            vec![
+                "0022a601.pphost.net".to_owned(),
+                "alpha.example".to_owned(),
+                "beta.example".to_owned(),
+                "z-host.example".to_owned(),
+            ]
+        );
         assert!(parsed.windows(2).all(|w| w[0] < w[1]));
     }
 }

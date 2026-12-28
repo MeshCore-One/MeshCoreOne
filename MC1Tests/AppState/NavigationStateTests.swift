@@ -629,7 +629,7 @@ struct NavigationStateTests {
     appState.navigation.nodesSelection = .discovery
     appState.navigation.selectedTool = .tracePath
     appState.navigation.selectedSetting = .radio
-    appState.navigation.pendingContactLink = MeshCoreURLParser.ContactResult(
+    appState.navigation.pendingContactLink = ContactResult(
       name: "Alex",
       publicKey: Data(repeating: 0xAB, count: 32),
       contactType: .chat

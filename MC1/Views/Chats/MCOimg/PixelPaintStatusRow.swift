@@ -68,7 +68,7 @@ struct PixelPaintStatusRow: View {
 }
 
 private struct MeasurementKey: Equatable {
-  let pixels: [Int]
+  let pixels: [UInt16]
   let transport: PixelPaintTransport
   let senderName: String
 }

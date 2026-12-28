@@ -18,7 +18,7 @@ use crate::runtime::FfiCancelToken;
 use mc1_app::radio_presets::{self as presets, RadioRegionFilter};
 use mc1_app::{NoReplyCommandKind, RadioPresetCatalog, RadioRegion, SensorSettingsPage};
 use mc1_codecs::{
-    ContactId, dedup, log_redaction, mcoimg, mecp, media, meshcore_url, reactions, rf, url_safety,
+    dedup, log_redaction, mcoimg, mecp, media, meshcore_url, reactions, rf, url_safety,
 };
 use meshcore::{CliResponse, generate_identity_seeded};
 use std::sync::Arc;
@@ -273,16 +273,6 @@ pub fn is_mco_image_text(text: String) -> bool {
 }
 
 #[uniffi::export]
-pub fn is_mco_image_channel_data_text(text: String) -> bool {
-    mcoimg::is_mco_image_channel_data_text(&text)
-}
-
-#[uniffi::export]
-pub fn mco_image_app_payload_from_text(text: String) -> Option<Vec<u8>> {
-    mcoimg::mco_image_app_payload_from_text(&text)
-}
-
-#[uniffi::export]
 pub fn mco_image_data_field(text: String, sender_name: String) -> Option<Vec<u8>> {
     mcoimg::mco_image_data_field(&text, &sender_name)
 }
@@ -290,16 +280,6 @@ pub fn mco_image_data_field(text: String, sender_name: String) -> Option<Vec<u8>
 #[uniffi::export]
 pub fn mco_image_decode_text(text: String) -> Option<mcoimg::McoImageContent> {
     mcoimg::decode_text(&text)
-}
-
-#[uniffi::export]
-pub fn mco_image_text_from_app_payload(payload: Vec<u8>) -> Result<String, mcoimg::McoImageError> {
-    mcoimg::text_from_app_payload(&payload)
-}
-
-#[uniffi::export]
-pub fn mco_image_channel_app_payload(text: String) -> Result<Vec<u8>, mcoimg::McoImageError> {
-    mcoimg::channel_app_payload(&text)
 }
 
 #[uniffi::export]
@@ -311,35 +291,18 @@ pub fn mco_image_refresh_nonce(
 }
 
 #[uniffi::export]
-pub fn mco_image_decode_v3_body(
-    body: Vec<u8>,
-) -> Result<mcoimg::McoImageRaster, mcoimg::McoImageError> {
-    mcoimg::decode_v3_body(&body)
-}
-
-#[uniffi::export]
-pub fn mco_image_encode_v3(
+pub fn mco_image_encode_raster(
     image: mcoimg::McoImageRaster,
+    transport: mcoimg::McoRasterTransport,
+    sender_name_byte_count: u32,
     nonce: u8,
-) -> Result<Vec<u8>, mcoimg::McoImageError> {
-    mcoimg::encode_v3(&image, nonce)
+) -> Result<mcoimg::EncodedMcoRaster, mcoimg::McoImageError> {
+    mcoimg::encode_raster(&image, transport, sender_name_byte_count, nonce)
 }
 
 #[uniffi::export]
-pub fn mco_image_decode_v4_body(
-    body: Vec<u8>,
-) -> Result<mcoimg::McoImageV4Document, mcoimg::McoImageError> {
-    mcoimg::decode_v4_body(&body)
-}
-
-#[uniffi::export]
-pub fn mco_image_wrap_v3_body(body: Vec<u8>) -> Result<Vec<u8>, mcoimg::McoImageError> {
-    mcoimg::wrap_v3_body(&body)
-}
-
-#[uniffi::export]
-pub fn mco_image_palette_table(profile: u8) -> Option<mcoimg::McoImagePaletteTable> {
-    mcoimg::palette_table(profile)
+pub fn mco_image_palettes() -> mcoimg::McoImagePalettes {
+    mcoimg::palettes()
 }
 
 #[uniffi::export]
@@ -347,21 +310,8 @@ pub fn mco_image_evaluate_channel_draft(
     text: String,
     sender_name_byte_count: u32,
     supports_channel_data: Option<bool>,
-    max_channel_data_bytes: u32,
-    max_channel_text_bytes: u32,
 ) -> Option<mcoimg::McoImageChannelDraft> {
-    mcoimg::evaluate_channel_draft(
-        &text,
-        sender_name_byte_count,
-        supports_channel_data,
-        max_channel_data_bytes,
-        max_channel_text_bytes,
-    )
-}
-
-#[uniffi::export]
-pub fn encode_channel_app_data_envelope(app_payload: Vec<u8>, sender_name: String) -> Vec<u8> {
-    media::encode_channel_app_data_envelope(&app_payload, &sender_name)
+    mcoimg::evaluate_channel_draft(&text, sender_name_byte_count, supports_channel_data)
 }
 
 #[uniffi::export]
@@ -392,52 +342,6 @@ pub fn zc_vcontact_public_key(self_public_key: Vec<u8>) -> Option<PublicKey32> {
 #[uniffi::export]
 pub fn room_message_dedup_key(timestamp: u32, author_key_prefix: Vec<u8>, text: String) -> String {
     dedup::room_message_dedup_key(timestamp, &author_key_prefix, &text)
-}
-
-#[uniffi::export]
-pub fn content_based_dedup_key(
-    contact_id: Option<Vec<u8>>,
-    channel_index: Option<u8>,
-    sender_node_name: Option<String>,
-    timestamp: u32,
-    content: String,
-) -> Result<String, FfiError> {
-    let cid = contact_id
-        .map(|bytes| {
-            let len = bytes.len();
-            <[u8; 16]>::try_from(bytes)
-                .map(ContactId)
-                .map_err(|_| FfiError::InvalidArgument {
-                    detail: format!("contact_id must be 16 bytes, got {len}"),
-                })
-        })
-        .transpose()?;
-    Ok(dedup::content_based_dedup_key(
-        cid.as_ref(),
-        channel_index,
-        sender_node_name.as_deref(),
-        timestamp,
-        &content,
-    ))
-}
-
-#[uniffi::export]
-pub fn decode_channel_app_data_envelope(raw: Vec<u8>) -> Option<media::ChannelAppDataEnvelope> {
-    media::decode_channel_app_data_envelope(&raw).map(|(sender_name, app_payload)| {
-        media::ChannelAppDataEnvelope {
-            sender_name,
-            app_payload: app_payload.to_vec(),
-        }
-    })
-}
-
-#[uniffi::export]
-pub fn channel_app_data_envelope_framed_len(app_payload_len: u32, sender_name_len: u32) -> u32 {
-    let len = media::channel_app_data_envelope_framed_len(
-        app_payload_len as usize,
-        sender_name_len as usize,
-    );
-    u32::try_from(len).unwrap_or(u32::MAX)
 }
 
 #[uniffi::export]
@@ -560,23 +464,8 @@ pub fn matches_mecp_envelope(text: String) -> bool {
 }
 
 #[uniffi::export]
-pub fn parse_meshcore_channel_url(input: String) -> Option<meshcore_url::ParsedChannelUrl> {
-    meshcore_url::parse_channel_url(&input)
-}
-
-#[uniffi::export]
-pub fn parse_meshcore_contact_url(input: String) -> Option<meshcore_url::ParsedContactUrl> {
-    meshcore_url::parse_contact_url(&input)
-}
-
-#[uniffi::export]
-pub fn parse_meshcore_map_url(input: String) -> Option<meshcore_url::ParsedMapUrl> {
-    meshcore_url::parse_map_url(&input)
-}
-
-#[uniffi::export]
-pub fn has_hashtag_secret_mismatch(name: String, secret: Vec<u8>) -> bool {
-    meshcore_url::has_hashtag_secret_mismatch(&name, &secret)
+pub fn parse_meshcore_url(input: String) -> Option<meshcore_url::ParsedMeshCoreUrl> {
+    meshcore_url::parse_meshcore_url(&input)
 }
 
 #[uniffi::export]
@@ -599,16 +488,16 @@ pub fn export_meshcore_channel_uri(
 }
 
 #[uniffi::export]
-pub fn rf_analyze_profile_le(
-    samples_f64_le: Vec<u8>,
+pub fn rf_analyze_profile(
+    samples: Vec<rf::RfElevationPoint>,
     start_height_m: f64,
     end_height_m: f64,
     frequency_mhz: f64,
     refraction_k: f64,
     use_first_sample_as_origin: bool,
-) -> Option<rf::RfPathAnalysisResult> {
-    rf::analyze_profile_le(
-        &samples_f64_le,
+) -> rf::RfPathAnalysis {
+    rf::analyze_profile(
+        &samples,
         start_height_m,
         end_height_m,
         frequency_mhz,
@@ -618,20 +507,31 @@ pub fn rf_analyze_profile_le(
 }
 
 #[uniffi::export]
-pub fn rf_build_profile_samples_le(
-    samples_f64_le: Vec<u8>,
+pub fn rf_build_profile_samples(
+    samples: Vec<rf::RfElevationPoint>,
     start_height_m: f64,
     end_height_m: f64,
     frequency_mhz: f64,
     refraction_k: f64,
-) -> Option<Vec<u8>> {
-    rf::build_profile_samples_le(
-        &samples_f64_le,
+) -> Vec<rf::RfProfileSample> {
+    rf::build_profile_samples(
+        &samples,
         start_height_m,
         end_height_m,
         frequency_mhz,
         refraction_k,
     )
+}
+
+#[uniffi::export]
+pub fn rf_sample_great_circle(
+    lat1: f64,
+    lon1: f64,
+    lat2: f64,
+    lon2: f64,
+    count: u32,
+) -> Vec<rf::RfGreatCircleSample> {
+    rf::sample_great_circle(lat1, lon1, lat2, lon2, count)
 }
 
 #[uniffi::export]
@@ -648,39 +548,4 @@ pub fn rf_interpolate_coordinate(
     fraction: f64,
 ) -> Option<rf::RfGeoCoordinate> {
     rf::interpolate_coordinate(lat1, lon1, lat2, lon2, fraction)
-}
-
-#[uniffi::export]
-pub fn rf_wavelength(frequency_mhz: f64) -> f64 {
-    rf::wavelength(frequency_mhz)
-}
-
-#[uniffi::export]
-pub fn rf_fresnel_radius(frequency_mhz: f64, d1_meters: f64, d2_meters: f64) -> f64 {
-    rf::fresnel_radius(frequency_mhz, d1_meters, d2_meters)
-}
-
-#[uniffi::export]
-pub fn rf_earth_bulge(d1_meters: f64, d2_meters: f64, refraction_k: f64) -> f64 {
-    rf::earth_bulge(d1_meters, d2_meters, refraction_k)
-}
-
-#[uniffi::export]
-pub fn rf_path_loss(distance_meters: f64, frequency_mhz: f64) -> f64 {
-    rf::path_loss(distance_meters, frequency_mhz)
-}
-
-#[uniffi::export]
-pub fn rf_diffraction_loss(
-    obstruction_height_meters: f64,
-    d1_meters: f64,
-    d2_meters: f64,
-    frequency_mhz: f64,
-) -> f64 {
-    rf::diffraction_loss(
-        obstruction_height_meters,
-        d1_meters,
-        d2_meters,
-        frequency_mhz,
-    )
 }

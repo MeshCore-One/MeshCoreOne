@@ -426,9 +426,9 @@ struct MC1FFIContractTests {
         action: .setDmSendBudget(directAttempts: 3, floodAttempts: 2),
         clock: EngineClock(monotonic: 5038, unix: 1_700_001_012)
       )
-      #expect(try contentBasedDedupKey(contactId: Data(repeating: 0x22, count: 16), channelIndex: nil, senderNodeName: nil, timestamp: 10, content: "hi").hasPrefix("dm-"))
+      #expect(try encodeOutboundFrame(payload: Data([0x01])).count == 4)
       expectFfiError("InvalidArgument", { if case .InvalidArgument = $0 { true } else { false } }) {
-        _ = try contentBasedDedupKey(contactId: Data(repeating: 0x22, count: 15), channelIndex: nil, senderNodeName: nil, timestamp: 10, content: "hi")
+        _ = try encodeOutboundFrame(payload: Data())
       }
       #expect(throws: FfiError.self) {
         try runtime.dispatchSessionAction(
@@ -475,7 +475,6 @@ struct MC1FFIContractTests {
     let catalog = radioPresetCatalog()
     #expect(catalog.presets.count == 30)
     #expect(catalog.repeatPresets.count == 3)
-    #expect(catalog.continents.count == 36)
     #expect(catalog.countries.count == 36)
     #expect(catalog.countries.first { $0.id == "US" }?.subdivisions.count == 51)
     #expect(matchSubdivision(countryCode: "US", normalized: "california") == "US-CA")
@@ -642,14 +641,14 @@ struct MC1FFIContractTests {
     #expect(plan.isPlayable())
     #expect(plan.passDurationSeconds() > 0)
 
-    let stream = plan.createStream(sampleRate: 44_100, looping: false, startTimeSeconds: 0, maxOutputSeconds: nil)
+    let stream = plan.createStream(sampleRate: 44100, looping: false, startTimeSeconds: 0, maxOutputSeconds: nil)
     #expect(!stream.isFinished())
-    let firstChunk = try #require(stream.renderChunkF32Le(frameCount: 1_024, looping: false))
-    #expect(firstChunk.count == 1_024 * 4)
+    let firstChunk = try #require(stream.renderChunkF32Le(frameCount: 1024))
+    #expect(firstChunk.count == 1024 * 4)
 
     var peak: Float = 0
     firstChunk.withUnsafeBytes { raw in
-      for idx in 0..<1_024 {
+      for idx in 0..<1024 {
         let bits = UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: idx * 4, as: UInt32.self))
         let sample = Float(bitPattern: bits)
         #expect(sample.isFinite)
@@ -661,10 +660,392 @@ struct MC1FFIContractTests {
 
     var guardCount = 0
     while !stream.isFinished(), guardCount < 200 {
-      _ = stream.renderChunkF32Le(frameCount: 44_100, looping: false)
+      _ = stream.renderChunkF32Le(frameCount: 44100)
       guardCount += 1
     }
     #expect(stream.isFinished())
-    #expect(stream.renderChunkF32Le(frameCount: 1_024, looping: false) == nil)
+    #expect(stream.renderChunkF32Le(frameCount: 1024) == nil)
+
+    let loopingStream = plan.createStream(sampleRate: 44100, looping: true, startTimeSeconds: 0, maxOutputSeconds: nil)
+    let passFrames = Int((plan.passDurationSeconds() * 44100).rounded())
+    var rendered = 0
+    while rendered < passFrames + 1024 {
+      let chunk = try #require(loopingStream.renderChunkF32Le(frameCount: 4096))
+      rendered += chunk.count / 4
+    }
+    #expect(!loopingStream.isFinished())
+    loopingStream.setLooping(looping: false)
+    var loopGuard = 0
+    while !loopingStream.isFinished(), loopGuard < 200 {
+      _ = loopingStream.renderChunkF32Le(frameCount: 44100)
+      loopGuard += 1
+    }
+    #expect(loopingStream.isFinished())
+    #expect(loopingStream.renderChunkF32Le(frameCount: 1024) == nil)
+  }
+
+  @Test
+  func `MeshSeq prose, pasted inspect, display summary, and channel draft exports`() throws {
+    let ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
+    #expect(proseExcludingMeshSeq(text: "plain text") == "plain text")
+    #expect(proseExcludingMeshSeq(text: ringtone) == "")
+    #expect(proseExcludingMeshSeq(text: "listen \(ringtone) now") == "listen now")
+    #expect(fastMeshSeqDisplaySummary(text: "listen \(ringtone)", fallbackTitle: "Music sequence") == "listen ♪ Music sequence")
+    #expect(fastMeshSeqDisplaySummary(text: "plain text", fallbackTitle: "Music sequence") == nil)
+
+    let inspected = try #require(inspectMeshSeqPasted(text: "\u{FEFF}\(ringtone)\u{200B}", maxBodyBytes: 240))
+    if case let .valid(canonicalText, rawPayload) = inspected {
+      #expect(canonicalText == ringtone)
+      #expect(!rawPayload.isEmpty)
+    } else {
+      Issue.record("expected valid MeshSeqPastedBody")
+    }
+    #expect(inspectMeshSeqPasted(text: "sq1:AAAA", maxBodyBytes: 240) == nil)
+    let giant = "sq1:" + encodeBase91(data: Data(repeating: 0x11, count: 300))
+    if case let .oversized(cleanedBodyBytes) = inspectMeshSeqPasted(text: giant, maxBodyBytes: 240) {
+      #expect(cleanedBodyBytes > 240)
+    } else {
+      Issue.record("expected oversized MeshSeqPastedBody")
+    }
+
+    let datagram = try #require(meshSeqEvaluateChannelDraft(
+      text: ringtone,
+      senderNameByteCount: 5,
+      supportsChannelData: true,
+      senderName: nil
+    ))
+    if case let .datagram(summary, byteCount, maxBytes) = datagram {
+      #expect(summary.isPlayable)
+      #expect(maxBytes == 165)
+      #expect(byteCount <= maxBytes)
+    } else {
+      Issue.record("expected datagram draft")
+    }
+
+    let groupText = try #require(meshSeqEvaluateChannelDraft(
+      text: ringtone,
+      senderNameByteCount: 5,
+      supportsChannelData: false,
+      senderName: nil
+    ))
+    if case let .groupText(_, byteCount, maxBytes) = groupText {
+      #expect(maxBytes == 132)
+      #expect(byteCount == UInt32(ringtone.utf8.count))
+    } else {
+      Issue.record("expected groupText draft")
+    }
+
+    let oversizedDraft = try #require(meshSeqEvaluateChannelDraft(
+      text: giant,
+      senderNameByteCount: 5,
+      supportsChannelData: true,
+      senderName: nil
+    ))
+    if case let .oversized(byteCount, maxBytes) = oversizedDraft {
+      #expect(maxBytes == 165)
+      #expect(byteCount > maxBytes)
+    } else {
+      Issue.record("expected oversized draft")
+    }
+
+    #expect(meshSeqEvaluateChannelDraft(
+      text: "plain text",
+      senderNameByteCount: 5,
+      supportsChannelData: true,
+      senderName: nil
+    ) == nil)
+  }
+
+  @Test
+  func `MCOimg palettes, single-call raster encode, and channel draft exports`() throws {
+    let palettes = mcoImagePalettes()
+    #expect(palettes.fixedRgb24.map(\.count) == [6, 12, 24, 48, 96, 192, 48, 96, 24])
+    #expect(palettes.global512Rgb24.count == 1536)
+    let profile2 = palettes.fixedRgb24[2]
+    #expect(profile2[0] == 0xFF && profile2[1] == 0xFF && profile2[2] == 0xFF)
+    #expect(profile2[9] == 0xFE && profile2[10] == 0x24 && profile2[11] == 0x00)
+    #expect(palettes.global512Rgb24[91 * 3] == 0xFE)
+    #expect(palettes.global512Rgb24[91 * 3 + 1] == 0x24)
+    #expect(palettes.global512Rgb24[91 * 3 + 2] == 0x00)
+
+    var pixelsLe = Data(repeating: 0, count: 16 * 16 * 2)
+    pixelsLe[0] = 2
+    pixelsLe[34] = 3
+    let raster = McoImageRaster(
+      width: 16,
+      height: 16,
+      profile: 2,
+      pixelsLe: pixelsLe,
+      transparentColor: nil
+    )
+
+    let direct = try mcoImageEncodeRaster(
+      image: raster,
+      transport: .direct,
+      senderNameByteCount: 5,
+      nonce: 42
+    )
+    #expect(direct.text.hasPrefix("im3:"))
+    #expect(isMcoImageText(text: direct.text))
+    #expect(direct.wireByteCount == UInt32(direct.text.utf8.count))
+    #expect(mcoImageDecodeText(text: direct.text) == .raster(image: raster))
+
+    let channelText = try mcoImageEncodeRaster(
+      image: raster,
+      transport: .channelText,
+      senderNameByteCount: 5,
+      nonce: 42
+    )
+    #expect(channelText.text == direct.text)
+    #expect(channelText.wireByteCount == UInt32(5 + 2 + channelText.text.utf8.count))
+
+    let channelData = try mcoImageEncodeRaster(
+      image: raster,
+      transport: .channelData,
+      senderNameByteCount: 5,
+      nonce: 42
+    )
+    #expect(channelData.text.hasPrefix("im4:"))
+    let dataField = try #require(mcoImageDataField(text: channelData.text, senderName: "Alice"))
+    #expect(channelData.wireByteCount == UInt32(dataField.count))
+    if case let .document(document) = try #require(mcoImageDecodeText(text: channelData.text)) {
+      #expect(document.width == 16)
+      #expect(document.height == 16)
+      #expect(document.profile == 2)
+      #expect(document.ops.count == 1)
+    } else {
+      Issue.record("expected V4 document from encoded channelData raster")
+    }
+
+    let refreshed = try mcoImageRefreshNonce(text: channelData.text, candidateNonce: 42)
+    #expect(refreshed != channelData.text)
+    #expect(mcoImageDecodeText(text: refreshed) == mcoImageDecodeText(text: channelData.text))
+
+    let invalidRaster = McoImageRaster(
+      width: 0,
+      height: 1,
+      profile: 0,
+      pixelsLe: Data(),
+      transparentColor: nil
+    )
+    #expect(throws: McoImageError.Damaged) {
+      _ = try mcoImageEncodeRaster(
+        image: invalidRaster,
+        transport: .direct,
+        senderNameByteCount: 5,
+        nonce: 0
+      )
+    }
+
+    let datagramDraft = try #require(mcoImageEvaluateChannelDraft(
+      text: channelData.text,
+      senderNameByteCount: 5,
+      supportsChannelData: true
+    ))
+    if case let .datagram(_, byteCount, maxBytes) = datagramDraft {
+      #expect(maxBytes == 165)
+      #expect(byteCount == channelData.wireByteCount)
+    } else {
+      Issue.record("expected datagram draft")
+    }
+
+    let groupTextDraft = try #require(mcoImageEvaluateChannelDraft(
+      text: direct.text,
+      senderNameByteCount: 5,
+      supportsChannelData: false
+    ))
+    if case let .groupText(_, byteCount, maxBytes) = groupTextDraft {
+      #expect(maxBytes == 132)
+      #expect(byteCount == UInt32(direct.text.utf8.count))
+    } else {
+      Issue.record("expected groupText draft")
+    }
+
+    let requiresFw = try #require(mcoImageEvaluateChannelDraft(
+      text: channelData.text,
+      senderNameByteCount: 5,
+      supportsChannelData: false
+    ))
+    if case let .requiresChannelDataFirmware(content) = requiresFw {
+      #expect(content != nil)
+    } else {
+      Issue.record("expected requiresChannelDataFirmware draft")
+    }
+
+    #expect(mcoImageEvaluateChannelDraft(
+      text: "plain text",
+      senderNameByteCount: 5,
+      supportsChannelData: true
+    ) == nil)
+  }
+
+  @Test
+  func `Unified MeshCore URL parser and CLI radio passthrough and set filter`() throws {
+    let secretHex = "00112233445566778899AABBCCDDEEFF"
+    let keyHex = "A1432C142E1615EAB6414856F58C90CD61E7C5901650142E5EFE4D2F1332654D"
+
+    let mismatched = try #require(parseMeshcoreUrl(
+      input: "meshcore://channel/add?name=%23test&secret=\(secretHex)&region_scope=west"
+    ))
+    if case let .channel(name, secret, regionScope, hasHashtagSecretMismatch) = mismatched {
+      #expect(name == "#test")
+      #expect(secret.count == 16)
+      #expect(regionScope == "west")
+      #expect(hasHashtagSecretMismatch)
+    } else {
+      Issue.record("expected .channel variant")
+    }
+
+    let derived = try #require(parseMeshcoreUrl(input: "meshcore://channel/add?name=%23Test"))
+    if case let .channel(name, secret, regionScope, hasHashtagSecretMismatch) = derived {
+      #expect(name == "#test")
+      #expect(secret.count == 16)
+      #expect(regionScope == nil)
+      #expect(!hasHashtagSecretMismatch)
+    } else {
+      Issue.record("expected .channel variant for hashtag")
+    }
+
+    let contact = try #require(parseMeshcoreUrl(
+      input: "meshcore://contact/add?name=Relay&public_key=\(keyHex)&type=2"
+    ))
+    if case let .contact(name, publicKey, contactType) = contact {
+      #expect(name == "Relay")
+      #expect(publicKey.count == 32)
+      #expect(contactType == 2)
+    } else {
+      Issue.record("expected .contact variant")
+    }
+
+    let map = try #require(parseMeshcoreUrl(input: "meshcore://map?lat=37.334900&lon=-122.009020"))
+    if case let .map(latitude, longitude) = map {
+      #expect(abs(latitude - 37.3349) < 1e-6)
+      #expect(abs(longitude - -122.00902) < 1e-6)
+    } else {
+      Issue.record("expected .map variant")
+    }
+
+    let send = try #require(parseMeshcoreUrl(
+      input: "meshcore://send?kind=contact&id=a0000000-0000-0000-0000-000000000001&text=hi+there"
+    ))
+    if case let .sendMessage(kind, targetId, text, targetLabel) = send {
+      #expect(kind == .contact)
+      #expect(targetId == "A0000000-0000-0000-0000-000000000001")
+      #expect(text == "hi+there")
+      #expect(targetLabel == nil)
+    } else {
+      Issue.record("expected .sendMessage variant")
+    }
+
+    let advert = try #require(parseMeshcoreUrl(input: "meshcore://advert?reach=flood"))
+    #expect(advert == .sendAdvert(flood: true))
+    #expect(parseMeshcoreUrl(input: "meshcore://unknown?foo=bar") == nil)
+
+    #expect(cliShouldSendRadioCli(line: "gps", allowUnmappedVerbs: false))
+    #expect(cliShouldSendRadioCli(line: "gps fix", allowUnmappedVerbs: false))
+    #expect(!cliShouldSendRadioCli(line: "blarg", allowUnmappedVerbs: false))
+    #expect(cliShouldSendRadioCli(line: "blarg", allowUnmappedVerbs: true))
+
+    let remoteSet = cliCompletions(
+      input: "set ",
+      target: .remoteRepeater,
+      includeSessionCommands: true,
+      radioCliEnabled: false,
+      nodeNames: [],
+      customVarKeys: []
+    )
+    #expect(remoteSet.contains("name"))
+    #expect(!remoteSet.contains("public.key"))
+    #expect(!remoteSet.contains("bootloader.ver"))
+    #expect(!remoteSet.contains("pwrmgt.bootmv"))
+  }
+
+  @Test
+  func `Typed RF profile analysis, profile samples, and great circle batch sampling`() throws {
+    let flat = (0...20).map { idx in
+      RfElevationPoint(distanceFromAMeters: Double(idx) * 300.0, elevationMeters: 0.0)
+    }
+    let clear = rfAnalyzeProfile(
+      samples: flat,
+      startHeightM: 50.0,
+      endHeightM: 50.0,
+      frequencyMhz: 910.0,
+      refractionK: 1.0,
+      useFirstSampleAsOrigin: false
+    )
+    #expect(clear.clearanceStatus == .clear)
+    #expect(clear.distanceMeters == 6000.0)
+    #expect(clear.obstructionPoints.isEmpty)
+    #expect(clear.peakObstructionPerRegion.isEmpty)
+
+    let multiRidge = (0...40).map { idx -> RfElevationPoint in
+      let elev = switch idx {
+      case 7: 60.0
+      case 8: 95.0
+      case 9: 65.0
+      case 20: 70.0
+      case 21: 120.0
+      case 22: 65.0
+      case 32: 60.0
+      case 33: 85.0
+      default: 0.0
+      }
+      return RfElevationPoint(distanceFromAMeters: Double(idx) * 250.0, elevationMeters: elev)
+    }
+    let blocked = rfAnalyzeProfile(
+      samples: multiRidge,
+      startHeightM: 40.0,
+      endHeightM: 40.0,
+      frequencyMhz: 906.0,
+      refractionK: 1.33,
+      useFirstSampleAsOrigin: false
+    )
+    #expect(blocked.clearanceStatus == .blocked)
+    #expect(!blocked.obstructionPoints.isEmpty)
+    #expect(blocked.peakObstructionPerRegion.map(\.distanceFromAMeters) == [2000.0, 5250.0, 8250.0])
+
+    let segment = [
+      RfElevationPoint(distanceFromAMeters: 5000.0, elevationMeters: 100.0),
+      RfElevationPoint(distanceFromAMeters: 7500.0, elevationMeters: 120.0),
+      RfElevationPoint(distanceFromAMeters: 10000.0, elevationMeters: 140.0)
+    ]
+    let quads = rfBuildProfileSamples(
+      samples: segment,
+      startHeightM: 10.0,
+      endHeightM: 20.0,
+      frequencyMhz: 906.0,
+      refractionK: 1.33
+    )
+    #expect(quads.count == 3)
+    #expect(quads[0].x == 5000.0 && quads[0].yLos == 110.0 && quads[0].fresnelRadius == 0.0)
+    #expect(quads[1].x == 7500.0 && quads[1].yLos == 135.0 && quads[1].fresnelRadius > 0.0)
+    #expect(quads[2].x == 10000.0 && quads[2].yLos == 160.0 && quads[2].fresnelRadius == 0.0)
+    #expect(rfBuildProfileSamples(
+      samples: [],
+      startHeightM: 10.0,
+      endHeightM: 10.0,
+      frequencyMhz: 906.0,
+      refractionK: 1.33
+    ).isEmpty)
+
+    let totalDistance = rfDistanceMeters(lat1: 37.7749, lon1: -122.4194, lat2: 37.8049, lon2: -122.3894)
+    #expect(rfSampleGreatCircle(lat1: 37.7749, lon1: -122.4194, lat2: 37.8049, lon2: -122.3894, count: 0).isEmpty)
+    #expect(rfSampleGreatCircle(lat1: 0.0, lon1: 0.0, lat2: 0.0, lon2: 180.0, count: 10).isEmpty)
+
+    let one = rfSampleGreatCircle(lat1: 37.7749, lon1: -122.4194, lat2: 37.8049, lon2: -122.3894, count: 1)
+    #expect(one.count == 1 && one[0].latitude == 37.7749 && one[0].distanceMeters == 0.0)
+
+    let batch = rfSampleGreatCircle(lat1: 37.7749, lon1: -122.4194, lat2: 37.8049, lon2: -122.3894, count: 25)
+    #expect(batch.count == 25)
+    #expect(batch.first?.latitude == 37.7749 && batch.first?.distanceMeters == 0.0)
+    #expect(batch.last?.latitude == 37.8049 && batch.last?.distanceMeters == totalDistance)
+    let mid = try #require(rfInterpolateCoordinate(
+      lat1: 37.7749,
+      lon1: -122.4194,
+      lat2: 37.8049,
+      lon2: -122.3894,
+      fraction: 0.5
+    ))
+    #expect(batch[12].latitude == mid.latitude && batch[12].longitude == mid.longitude)
   }
 }

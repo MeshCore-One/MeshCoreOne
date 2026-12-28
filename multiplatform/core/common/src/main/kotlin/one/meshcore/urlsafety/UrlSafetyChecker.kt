@@ -33,6 +33,12 @@ import kotlin.coroutines.EmptyCoroutineContext
 object UrlSafetyChecker {
     const val DNS_TIMEOUT_MS: Long = 5_000
 
+    fun normalizedHost(url: String): String? = when (val eval = evaluateUrlSafety(url)) {
+        is UrlSafetyEvaluation.PublicIpLiteral -> eval.host
+        is UrlSafetyEvaluation.NeedsDns -> eval.host
+        UrlSafetyEvaluation.AllowListed, UrlSafetyEvaluation.Rejected -> null
+    }
+
     suspend fun isSafe(
         url: String,
         resolver: HostResolver,
@@ -70,9 +76,7 @@ object InetAddressHostResolver : HostResolver {
     override suspend fun resolve(host: String): List<String>? = runInterruptible(Dispatchers.IO) {
         try {
             InetAddress.getAllByName(host)
-                // Drop any IPv6 zone id ("fe80::1%eth0") so the classifier sees a clean literal;
-                // it rejects '%' outright, which would otherwise let a scoped address slip through.
-                .mapNotNull { it.hostAddress?.substringBefore('%') }
+                .mapNotNull { it.hostAddress }
                 .filter { it.isNotEmpty() }
                 .ifEmpty { null }
         } catch (_: UnknownHostException) {

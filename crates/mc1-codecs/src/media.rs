@@ -97,12 +97,19 @@ pub use crate::mcoimg::{
 pub use crate::meshseq::{
     clean_mesh_seq_message, clean_mesh_seq_name, clean_mesh_seq_text, find_mesh_seq_spans,
     is_valid_v4_song, mesh_seq_data_field, mesh_seq_raw_payload_from_text, parse_channel_mesh_seq,
-    parse_mesh_seq_chat, parse_pasted_mesh_seq, prose_excluding_sequences,
-    trim_mesh_seq_text_edges,
+    parse_pasted_mesh_seq, prose_excluding_sequences, trim_mesh_seq_text_edges,
 };
 pub const MESH_SEQ_APP_DATA_TYPE: u16 = 0x0180;
 pub const CHANNEL_DATA_MIN_FIRMWARE_VERSION: u8 = 11;
 pub const DATAGRAM_MATCH_WINDOW_SECONDS: u32 = 300;
+pub const MAX_COMPOSED_CHANNEL_TEXT_BYTES: usize = 139;
+pub const CHANNEL_SENDER_PREFIX_SEPARATOR_UTF8_BYTES: usize = 2;
+
+pub const fn max_composed_channel_text_bytes(sender_name_byte_count: usize) -> usize {
+    MAX_COMPOSED_CHANNEL_TEXT_BYTES.saturating_sub(
+        sender_name_byte_count.saturating_add(CHANNEL_SENDER_PREFIX_SEPARATOR_UTF8_BYTES),
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -168,31 +175,6 @@ pub fn prepare_channel_message_for_device(
     )
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MeshSeqPastedBody {
-    Valid {
-        canonical_text: String,
-        raw_payload: Vec<u8>,
-    },
-    Oversized {
-        cleaned_body_bytes: u32,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MeshSeqSpanUtf16 {
-    pub start_utf16: u32,
-    pub end_utf16: u32,
-    pub canonical_text: String,
-    pub raw_payload: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MeshSeqChatParse {
-    pub spans: Vec<MeshSeqSpanUtf16>,
-    pub prose_text: String,
-}
-
 pub fn prepare_channel_message(
     text: &str,
     node_name: &str,
@@ -239,6 +221,12 @@ pub fn prepare_channel_message(
                     MAXIMUM_CHANNEL_DATA_BYTES,
                 );
             }
+        }
+        if app_payload[0] == crate::mcoimg::V3_SUBTYPE {
+            crate::mcoimg::decode_v3_body(&app_payload[1..])
+                .map_err(|_| ChannelMessagePreflightError::InvalidDatagramPayload)?;
+        } else if app_payload[0] != crate::mcoimg::V4_SUBTYPE {
+            return Err(ChannelMessagePreflightError::InvalidDatagramPayload);
         }
         return prepared_msg(
             trimmed.to_owned(),
@@ -293,13 +281,6 @@ const fn varint_len(mut n: usize) -> usize {
         len += 1;
     }
     len
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ChannelAppDataEnvelope {
-    pub sender_name: String,
-    pub app_payload: Vec<u8>,
 }
 
 pub const fn channel_app_data_envelope_framed_len(

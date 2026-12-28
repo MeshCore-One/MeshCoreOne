@@ -21,15 +21,11 @@ nonisolated enum PixelPaintTransport: Sendable {
     self != .direct
   }
 
-  /// Wire bytes counted against `byteLimit`. Channel sizes include the sender name.
-  func encodedByteCount(text: String, senderName: String) throws -> Int {
+  var rasterTransport: MCOImageRasterTransport {
     switch self {
-    case .direct:
-      text.utf8.count
-    case .channelText:
-      senderName.utf8.count + ProtocolLimits.channelSenderPrefixSeparatorUTF8Count + text.utf8.count
-    case .channelData:
-      try MCOImageTransport.encode(text: text, senderName: senderName).count
+    case .direct: .direct
+    case .channelText: .channelText
+    case .channelData: .channelData
     }
   }
 
@@ -37,7 +33,7 @@ nonisolated enum PixelPaintTransport: Sendable {
     switch self {
     case .direct: ProtocolLimits.maxDirectMessageLength
     case .channelText: ProtocolLimits.maxChannelMessageTotalLength
-    case .channelData: MCOImageWireBudget.maximumChannelDataBytes
+    case .channelData: ProtocolLimits.channelDataMaxPayloadBytes
     }
   }
 }

@@ -161,8 +161,9 @@ class ChatSearchQuery(rawQuery: String) {
         private const val MESH_SEQ_PREFIX: String = "sq1:"
 
         fun normalizeSearchableText(raw: String): String {
-            if (raw.encodeToByteArray().size <= MAX_MECP_DECODE_BYTES && MECPCatalog.canRead(raw)) {
-                return MECPCatalog.displayText(raw, deviceMecpLanguage())
+            if (raw.encodeToByteArray().size <= MAX_MECP_DECODE_BYTES) {
+                val presented = MECPCatalog.presentedReading(raw, deviceMecpLanguage())
+                if (presented.reading != null) return presented.display
             }
             if (!raw.contains('<') && !raw.contains("@[")) return raw
             return MessageTextLinkifier.linkify(raw, currentUserName = null).formatted.displayString

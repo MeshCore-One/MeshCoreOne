@@ -895,15 +895,6 @@ fn initial_device_locked_and_ordered_unlock_and_error_mappings() {
     .unwrap();
     rt.shutdown();
 
-    assert!(matches!(
-        mc1_ffi::content_based_dedup_key(Some(vec![1; 15]), None, None, 10, "hi".into()),
-        Err(FfiError::InvalidArgument { .. })
-    ));
-    assert!(
-        mc1_ffi::content_based_dedup_key(Some(vec![1; 16]), None, None, 10, "hi".into())
-            .unwrap()
-            .starts_with("dm-")
-    );
     let io_full = std::io::Error::from(std::io::ErrorKind::StorageFull);
     assert!(matches!(FfiError::from(io_full), FfiError::DiskFull));
     assert!(matches!(

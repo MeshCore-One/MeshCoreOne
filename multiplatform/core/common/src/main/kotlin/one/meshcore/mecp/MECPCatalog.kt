@@ -42,7 +42,8 @@ object MECPCatalog {
 
     fun licenseText(): String? = readMecpLicense()
 
-    fun canRead(text: String): Boolean = MECPDecode.matchesEnvelope(text) && packsByStem[ENGLISH_STEM] != null
+    fun canRead(text: String): Boolean =
+        text.startsWith(WIRE_PREFIX) && matchesMecpEnvelope(text) && packsByStem[ENGLISH_STEM] != null
 
     fun displayText(text: String, preferredLocalization: String, packs: Map<String, LanguagePack>): String =
         renderedLines(text, preferredLocalization, packs)?.joinToString(" ") ?: text
@@ -61,9 +62,9 @@ object MECPCatalog {
         }
     }
 
-    fun phrase(
+    private fun phrase(
         code: String,
-        message: MECPMessage,
+        message: MecpMessage,
         pack: LanguagePack,
         english: LanguagePack,
         localization: String,
@@ -82,33 +83,41 @@ object MECPCatalog {
         preferredLocalization: String,
         packs: Map<String, LanguagePack>,
     ): List<String>? {
-        val message = MECPDecode.decode(text) ?: return null
+        if (!text.startsWith(WIRE_PREFIX)) return null
+        val message = decodeMecpMessage(text) ?: return null
         val english = packs[ENGLISH_STEM] ?: return null
         val pack = packs[packStem(preferredLocalization)] ?: english
         return lines(message, pack, english, preferredLocalization)
     }
 
     private fun lines(
-        message: MECPMessage,
+        message: MecpMessage,
         pack: LanguagePack,
         english: LanguagePack,
         preferredLocalization: String,
     ): List<String>? {
         val parts = mutableListOf<String>()
-        val label = pack.severityLocal[message.severity.raw.toString()]
-            ?: english.severityLocal[message.severity.raw.toString()]
+        val sevKey = severityKey(message.severity)
+        val label = pack.severityLocal[sevKey] ?: english.severityLocal[sevKey]
         if (!label.isNullOrEmpty()) parts.add(label)
         val localization = localizationTag(preferredLocalization)
         for (code in message.codes) parts.add(phrase(code, message, pack, english, localization))
         message.personCount?.let { parts.add(quantityLine(it, preferredLocalization)) }
-        message.timestampHHMM?.let { parts.add(clockLine(it)) }
+        message.timestampHhmm?.let { parts.add(clockLine(it)) }
         message.displayTail?.let { parts.add(it) }
         return parts.ifEmpty { null }
     }
 
-    private fun fillingSlots(template: String, code: String, message: MECPMessage, localization: String): String {
-        if (code == MECPDecode.ETA_CODE) {
-            val eta = message.eta
+    private fun severityKey(severity: MecpSeverity): String = when (severity) {
+        MecpSeverity.MAYDAY -> "0"
+        MecpSeverity.URGENT -> "1"
+        MecpSeverity.SAFETY -> "2"
+        MecpSeverity.ROUTINE -> "3"
+    }
+
+    private fun fillingSlots(template: String, code: String, message: MecpMessage, localization: String): String {
+        if (code == ETA_CODE) {
+            val eta = message.etaMinutes
             if (eta != null) {
                 replacingBracket(template) { mecpEtaText(eta, localization) }?.let { return it }
             }
@@ -137,6 +146,8 @@ object MECPCatalog {
         stem to pack
     }.toMap()
 
+    private const val WIRE_PREFIX: String = "MECP/"
+    private const val ETA_CODE: String = "R03"
     private const val SHELTER_CODE: String = "H07"
     private const val UNKNOWN_CODE_KEY: String = "unknown_code"
     private const val HOUR_DIGITS: Int = 2
@@ -193,75 +204,6 @@ private data class MecpPackFile(
 
 @Serializable
 private data class MecpSeverityLabel(val local: String = "")
-
-object MECPDecode {
-    fun decode(input: String): MECPMessage? {
-        if (!input.startsWith(WIRE_PREFIX)) return null
-        return decodeMecpMessage(input)?.let(MECPMessage::fromFfi)
-    }
-
-    internal fun matchesEnvelope(input: String): Boolean = input.startsWith(WIRE_PREFIX) && matchesMecpEnvelope(input)
-
-    internal const val ETA_CODE: String = "R03"
-    private const val WIRE_PREFIX: String = "MECP/"
-}
-
-class MECPMessage(
-    val severity: Severity,
-    val codes: List<String>,
-    val freetext: String?,
-    val personCount: Long? = null,
-    val timestampHHMM: String? = null,
-    val eta: Long? = null,
-    val displayTail: String? = null,
-) {
-    enum class Severity(val raw: Int) {
-        MAYDAY(0),
-        URGENT(1),
-        SAFETY(2),
-        ROUTINE(3),
-        ;
-
-        companion object {
-            fun fromRaw(raw: Int): Severity? = entries.firstOrNull { it.raw == raw }
-
-            internal fun fromFfi(ffi: MecpSeverity): Severity = when (ffi) {
-                MecpSeverity.MAYDAY -> MAYDAY
-                MecpSeverity.URGENT -> URGENT
-                MecpSeverity.SAFETY -> SAFETY
-                MecpSeverity.ROUTINE -> ROUTINE
-            }
-        }
-    }
-
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is MECPMessage) return false
-        return severity == other.severity && codes == other.codes && freetext == other.freetext
-    }
-
-    override fun hashCode(): Int {
-        var result = severity.hashCode()
-        result = HASH_MULTIPLIER * result + codes.hashCode()
-        result = HASH_MULTIPLIER * result + (freetext?.hashCode() ?: 0)
-        return result
-    }
-
-    companion object {
-        const val MAX_UTF8_BYTES: Int = 200
-        private const val HASH_MULTIPLIER: Int = 31
-
-        internal fun fromFfi(ffi: MecpMessage): MECPMessage = MECPMessage(
-            severity = Severity.fromFfi(ffi.severity),
-            codes = ffi.codes,
-            freetext = ffi.freetext,
-            personCount = ffi.personCount,
-            timestampHHMM = ffi.timestampHhmm,
-            eta = ffi.etaMinutes,
-            displayTail = ffi.displayTail,
-        )
-    }
-}
 
 fun quantityLine(count: Long, preferredLocalization: String): String {
     val localization = localizationTag(preferredLocalization)

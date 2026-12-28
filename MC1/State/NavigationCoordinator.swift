@@ -86,10 +86,10 @@ final class NavigationCoordinator {
   var pendingMapFocus: MapFocusRequest?
 
   /// Pending contact-add confirmation triggered by a `meshcore://contact/add` link tap inside any chat surface.
-  var pendingContactLink: MeshCoreURLParser.ContactResult?
+  var pendingContactLink: ContactResult?
 
   /// Pending channel-join confirmation triggered by a `meshcore://channel/...` link tap inside any chat surface.
-  var pendingChannelLink: MeshCoreURLParser.ChannelResult?
+  var pendingChannelLink: ParsedMeshCoreChannelURL?
 
   /// Pending hashtag-channel join sheet triggered by a `meshcoreone://hashtag/...` link tap inside any chat surface.
   var pendingHashtag: HashtagJoinRequest?

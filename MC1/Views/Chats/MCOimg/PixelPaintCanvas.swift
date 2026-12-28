@@ -46,7 +46,7 @@ struct PixelPaintCanvas: View {
     .accessibilityLabel(L10n.Chats.Chats.Mcoimg.canvas)
     .accessibilityValue(L10n.Chats.Chats.Mcoimg.cursorPosition(
       cursorColumn + 1, cursorRow + 1,
-      PixelPaintDraft.colorName(draft.pixels[cursorRow * Self.side + cursorColumn])
+      PixelPaintDraft.colorName(Int(draft.pixels[cursorRow * Self.side + cursorColumn]))
     ))
     .accessibilityHint(L10n.Chats.Chats.Mcoimg.canvasHint)
     .accessibilityIdentifier("pixelPaintCanvas")

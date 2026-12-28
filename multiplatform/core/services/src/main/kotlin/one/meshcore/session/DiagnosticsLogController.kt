@@ -23,7 +23,6 @@ import one.meshcore.settings.DebugLogBuffer
 import one.meshcore.settings.DebugLogExport
 import one.meshcore.settings.DebugLogStore
 import one.meshcore.settings.DeviceDiagnostics
-import one.meshcore.settings.LogRedaction
 import one.meshcore.settings.PlatformDiagnostics
 import one.meshcore.settings.exportRetainedDebugLog
 import one.meshcore.settings.setDebugLogCollection
@@ -148,7 +147,7 @@ class DiagnosticsLogController internal constructor(
                 append(base)
                 append(RUST_LOG_HEADER)
                 for (line in rustLines) {
-                    append(LogRedaction.redactText(line))
+                    append(line)
                     append('\n')
                 }
             }

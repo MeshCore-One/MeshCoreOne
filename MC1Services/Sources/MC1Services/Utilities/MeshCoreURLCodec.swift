@@ -1,15 +1,27 @@
+import CoreLocation
 import Foundation
 internal import MC1FFIBindings
 
-public struct ParsedMeshCoreChannelURL: Equatable, Sendable {
+public struct ParsedMeshCoreChannelURL: Identifiable, Equatable, Sendable {
   public let name: String
   public let secret: Data
   public let regionScope: String?
+  public let hasHashtagSecretMismatch: Bool
 
-  public init(name: String, secret: Data, regionScope: String? = nil) {
+  public var id: String {
+    secret.uppercaseHexString()
+  }
+
+  public init(
+    name: String,
+    secret: Data,
+    regionScope: String? = nil,
+    hasHashtagSecretMismatch: Bool = false
+  ) {
     self.name = name
     self.secret = secret
     self.regionScope = regionScope
+    self.hasHashtagSecretMismatch = hasHashtagSecretMismatch
   }
 }
 
@@ -21,50 +33,65 @@ public struct ParsedMeshCoreMapCoordinate: Equatable, Sendable {
     self.latitude = latitude
     self.longitude = longitude
   }
+
+  public var coordinate: CLLocationCoordinate2D {
+    CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+  }
+}
+
+public enum ParsedMeshCoreLink: Sendable {
+  case channel(ParsedMeshCoreChannelURL)
+  case contact(ContactResult)
+  case map(ParsedMeshCoreMapCoordinate)
 }
 
 public enum MeshCoreURLCodec {
   public static let scheme = "meshcore"
   private static let schemePrefix = "meshcore://".utf8
 
-  public static func parseChannelURL(_ input: String) -> ParsedMeshCoreChannelURL? {
+  public static func parse(_ input: String) -> ParsedMeshCoreLink? {
     guard input.utf8.starts(with: schemePrefix),
-          let parsed = parseMeshcoreChannelUrl(input: input) else {
+          let parsed = parseMeshcoreUrl(input: input) else {
       return nil
     }
-    return ParsedMeshCoreChannelURL(
-      name: parsed.name,
-      secret: parsed.secret,
-      regionScope: parsed.regionScope
-    )
+    switch parsed {
+    case let .channel(name, secret, regionScope, hasHashtagSecretMismatch):
+      return .channel(
+        ParsedMeshCoreChannelURL(
+          name: name,
+          secret: secret,
+          regionScope: regionScope,
+          hasHashtagSecretMismatch: hasHashtagSecretMismatch
+        )
+      )
+    case let .contact(name, publicKey, contactType):
+      return .contact(
+        ContactResult(
+          name: name,
+          publicKey: publicKey,
+          contactType: ContactType(rawValue: contactType) ?? .chat
+        )
+      )
+    case let .map(latitude, longitude):
+      return .map(ParsedMeshCoreMapCoordinate(latitude: latitude, longitude: longitude))
+    default:
+      return nil
+    }
+  }
+
+  public static func parseChannelURL(_ input: String) -> ParsedMeshCoreChannelURL? {
+    guard case let .channel(result)? = parse(input) else { return nil }
+    return result
   }
 
   public static func parseContactURL(_ input: String) -> ContactResult? {
-    guard input.utf8.starts(with: schemePrefix),
-          let parsed = parseMeshcoreContactUrl(input: input) else {
-      return nil
-    }
-    let contactType = ContactType(rawValue: parsed.contactType) ?? .chat
-    return ContactResult(
-      name: parsed.name,
-      publicKey: parsed.publicKey,
-      contactType: contactType
-    )
+    guard case let .contact(result)? = parse(input) else { return nil }
+    return result
   }
 
-  public static func parseMapURL(_ input: String) -> ParsedMeshCoreMapCoordinate? {
-    guard input.utf8.starts(with: schemePrefix),
-          let parsed = parseMeshcoreMapUrl(input: input) else {
-      return nil
-    }
-    return ParsedMeshCoreMapCoordinate(
-      latitude: parsed.latitude,
-      longitude: parsed.longitude
-    )
-  }
-
-  public static func hasHashtagSecretMismatch(name: String, secret: Data) -> Bool {
-    MC1FFIBindings.hasHashtagSecretMismatch(name: name, secret: secret)
+  public static func parseMapURL(_ input: String) -> CLLocationCoordinate2D? {
+    guard case let .map(coordinate)? = parse(input) else { return nil }
+    return coordinate.coordinate
   }
 
   public static func normalizedRegionScope(_ value: String?) -> String? {

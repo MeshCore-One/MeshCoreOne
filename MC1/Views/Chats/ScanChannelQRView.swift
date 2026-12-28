@@ -11,7 +11,7 @@ struct ScanChannelQRView: View {
   let availableSlots: [UInt8]
   let onComplete: (ChannelDTO?) -> Void
 
-  @State private var scannedChannel: MeshCoreURLParser.ChannelResult?
+  @State private var scannedChannel: ParsedMeshCoreChannelURL?
   @State private var selectedSlot: UInt8
   @State private var isJoining = false
   @State private var errorMessage: String?
@@ -52,7 +52,7 @@ struct ScanChannelQRView: View {
   // MARK: - Private Methods
 
   private func handleScanResult(_ result: String) {
-    guard let parsed = MeshCoreURLParser.parseChannelURL(result) else {
+    guard let parsed = MeshCoreURLCodec.parseChannelURL(result) else {
       errorMessage = L10n.Chats.Chats.ScanQR.Error.invalidFormat
       return
     }
@@ -153,7 +153,7 @@ private struct ScannerContent: View {
 private struct ScanConfirmationContent: View {
   @Environment(\.appTheme) private var theme
 
-  let scannedChannel: MeshCoreURLParser.ChannelResult
+  let scannedChannel: ParsedMeshCoreChannelURL
   let isJoining: Bool
   let errorMessage: String?
   let onJoin: () -> Void

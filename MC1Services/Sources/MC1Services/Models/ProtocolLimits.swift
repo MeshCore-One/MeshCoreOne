@@ -23,7 +23,7 @@ public enum ProtocolLimits {
   public static let maxRemotePasswordBytes = 15
 
   public static let floodPathSentinel: UInt8 = 0xFF
-  public static let channelDataMaxPayloadBytes = 163
+  public static let channelDataMaxPayloadBytes = 165
   public static let channelDataMaxReceiveBytes = 165
   public static let latitudeRange: ClosedRange<Double> = -90...90
   public static let longitudeRange: ClosedRange<Double> = -180...180

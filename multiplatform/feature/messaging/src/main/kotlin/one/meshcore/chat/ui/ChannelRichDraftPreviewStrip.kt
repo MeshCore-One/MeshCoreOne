@@ -488,7 +488,9 @@ private fun resolveValidMeshSeqStatus(
 ): RichDraftStatus {
     val isOverLimit = isReady && byteCount > maxBytes
     val tooLarge = resources.getString(R.string.chats_meshseq_too_large_inline)
-    val sequenceTitle = (content as? MeshSeqContent.Sequence)?.summary?.message?.trim()?.ifEmpty { null }
+    val sequenceTitle = when (content) {
+        is MeshSeqContent.Sequence -> content.summary.message?.trim()?.ifEmpty { null }
+    }
     val titleText = when {
         isOverLimit -> tooLarge
         sequenceTitle != null -> sequenceTitle

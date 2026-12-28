@@ -16,9 +16,8 @@ import kotlinx.coroutines.withContext
 import one.meshcore.core.resources.R
 import one.meshcore.mcoimg.MCOImageCodec
 import one.meshcore.mcoimg.MCOImageCodecException
+import one.meshcore.mcoimg.MCOImageEncodedRaster
 import one.meshcore.mcoimg.MCOImageRaster
-import one.meshcore.mcoimg.MCOImageV3Codec
-import one.meshcore.mcoimg.MCOImageV4Codec
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -46,7 +45,7 @@ data class PixelPaintDraftState(
             width = PixelPaintDraft.SIDE,
             height = PixelPaintDraft.SIDE,
             profile = PixelPaintDraft.PROFILE,
-            pixels = pixels,
+            pixels = ShortArray(pixels.size) { pixels[it].toShort() },
         )
 
     fun isOverBudget(transport: PixelPaintTransport): Boolean =
@@ -134,7 +133,7 @@ class PixelPaintDraft {
         onWillSend: () -> Unit,
         onAdmitted: () -> Unit,
         messages: PixelPaintErrorMessages = PixelPaintErrorMessages(),
-        encode: suspend (MCOImageRaster, PixelPaintTransport) -> String = ::encodePixelDrawing,
+        encode: suspend (MCOImageRaster, PixelPaintTransport, Int) -> MCOImageEncodedRaster = ::encodePixelDrawing,
     ) {
         if (!isCurrent(attempt.generation)) return
         val result = outcome(
@@ -161,10 +160,11 @@ class PixelPaintDraft {
         onSend: suspend (String) -> Boolean,
         onWillSend: () -> Unit,
         messages: PixelPaintErrorMessages,
-        encode: suspend (MCOImageRaster, PixelPaintTransport) -> String,
+        encode: suspend (MCOImageRaster, PixelPaintTransport, Int) -> MCOImageEncodedRaster,
     ): SubmissionResult {
-        val text = try {
-            encode(snapshot, transport)
+        val senderNameBytes = senderName().encodeToByteArray().size
+        val encoded = try {
+            encode(snapshot, transport, senderNameBytes)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -172,12 +172,7 @@ class PixelPaintDraft {
         }
         if (!isCurrent(generation)) return SubmissionResult.Retired
         if (!isReady()) return SubmissionResult.Failed(messages.unableToSendTitle, messages.unableToSendMessage)
-        val bytes = try {
-            transport.encodedByteCount(text = text, senderName = senderName())
-        } catch (_: MCOImageCodecException) {
-            return failedOrRetired(generation, messages.encodingFailedTitle, messages.encodingFailed)
-        }
-        if (!isCurrent(generation)) return SubmissionResult.Retired
+        val bytes = encoded.wireByteCount
         val limit = transport.byteLimit
         if (bytes > limit) {
             val detail = if (transport.isChannel) {
@@ -189,7 +184,7 @@ class PixelPaintDraft {
         }
         mutableState.update { it.copy(isAdmitting = true) }
         onWillSend()
-        val accepted = onSend(text)
+        val accepted = onSend(encoded.text)
         if (!isCurrent(generation)) return SubmissionResult.Retired
         return if (accepted) SubmissionResult.Admitted else SubmissionResult.Rejected
     }
@@ -274,23 +269,16 @@ private const val BYTE_MASK = 0xFF
 suspend fun encodePixelDrawing(
     image: MCOImageRaster,
     transport: PixelPaintTransport,
+    senderNameByteCount: Int,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
     randomNonce: () -> Int = { Random.nextInt(BYTE_SPACE) },
-): String = withContext(dispatcher) {
-    val body = MCOImageV3Codec.encode(image, nonce = randomNonce() and BYTE_MASK)
-    val payload = if (transport == PixelPaintTransport.CHANNEL_DATA) {
-        val wrapped = MCOImageV4Codec.wrappingV3Body(body)
-        ByteArray(1 + wrapped.size).apply {
-            this[0] = MCOImageCodec.V4_SUBTYPE.toByte()
-            wrapped.copyInto(this, destinationOffset = 1)
-        }
-    } else {
-        ByteArray(1 + body.size).apply {
-            this[0] = MCOImageCodec.V3_SUBTYPE.toByte()
-            body.copyInto(this, destinationOffset = 1)
-        }
-    }
-    MCOImageCodec.text(fromAppPayload = payload)
+): MCOImageEncodedRaster = withContext(dispatcher) {
+    MCOImageCodec.encodeRaster(
+        image = image,
+        transport = transport.toRasterTransport(),
+        senderNameByteCount = senderNameByteCount,
+        nonce = randomNonce() and BYTE_MASK,
+    )
 }
 
 private val NEIGHBOR_OFFSETS = listOf(
@@ -443,13 +431,12 @@ fun PixelPaintDraft.resetPixels() {
 suspend fun PixelPaintDraft.measure(
     transport: PixelPaintTransport,
     senderName: String,
-    encode: suspend (MCOImageRaster, PixelPaintTransport) -> String = ::encodePixelDrawing,
+    encode: suspend (MCOImageRaster, PixelPaintTransport, Int) -> MCOImageEncodedRaster = ::encodePixelDrawing,
 ) {
     val snapshot = current()
     val measuredPixels = snapshot.pixels
     val count = try {
-        val text = encode(snapshot.image, transport)
-        transport.encodedByteCount(text = text, senderName = senderName)
+        encode(snapshot.image, transport, senderName.encodeToByteArray().size).wireByteCount
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: MCOImageCodecException) {

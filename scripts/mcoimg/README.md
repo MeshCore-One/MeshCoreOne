@@ -10,10 +10,13 @@ exchange. The Swift encoder deliberately searches a smaller candidate set than
 Dart; decoded pixels, rather than identical compressed bytes, establish
 compatibility.
 
-V4 has no published cross-runtime fixture exchange. Its fixture JSON records
-streams independently assembled by the later upstream command tests, decoded
-by the tagged Dart codec. `export_v4_reference.py` instruments those tests to
-export document dumps and rejection classes. The assembly source revision and
+V4 has no published cross-runtime fixture exchange. Its canonical fixture JSON
+lives at `fixtures/mcoimg/MCOimgV4Fixtures.json` (with MCOtxt vectors at
+`fixtures/mcoimg/MCOTextFixtures.json`), verified by
+`crates/mc1-codecs/tests/mcoimg.rs`. It records streams independently assembled
+by the later upstream command tests, decoded by the tagged Dart codec.
+`export_v4_reference.py` instruments those tests to export document dumps and
+rejection classes into `fixtures/mcoimg/`. The assembly source revision and
 export command must accompany regenerated fixture evidence. Text and raster
 layers are compared as decoded values; platform fonts and antialiasing are
 client choices.
@@ -31,9 +34,9 @@ and text decoding and compares every pixel, palette profile, dimension, and
 transparent color. It runs under Flutter because the original palette code
 imports `dart:ui`. A minimal verification pubspec needs `flutter`, `crypto`,
 and `flutter_test`; do not substitute codec or palette implementations.
-`MCOImageV3CodecTests` additionally covers malformed dimensions, unknown
-algorithm IDs, nonzero padding, every fixture truncation, trailing bytes,
-invalid color references, nonce changes, and exact palette anchors.
+`crates/mc1-codecs/tests/mcoimg.rs` additionally covers malformed dimensions,
+unknown algorithm IDs, nonzero padding, every fixture truncation, trailing
+bytes, invalid color references, nonce changes, and exact palette anchors.
 
 ## v4 mixed raster verification
 
