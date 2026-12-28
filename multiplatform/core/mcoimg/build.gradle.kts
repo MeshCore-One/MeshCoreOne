@@ -3,16 +3,15 @@ import one.meshcore.buildlogic.configureMc1FfiHostNativeLib
 
 plugins {
     id("mc1.jvm.library")
-    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 dependencies {
     api(project(":core:common"))
     implementation(project(":core:rust-ffi"))
     compileOnly(libs.androidx.compose.runtime.annotation)
-    implementation(libs.kotlinx.serialization.json)
 
     testImplementation(kotlin("test"))
+    testImplementation(libs.kotlinx.serialization.json)
     testImplementation(project(":core:rust-ffi"))
 }
 

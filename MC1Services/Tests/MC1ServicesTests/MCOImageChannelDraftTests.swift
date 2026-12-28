@@ -250,12 +250,22 @@ struct MCOImageChannelDraftTests {
   private func textWithPayloadSize(_ size: Int, senderName: String) throws -> String {
     let payload = try MCOImageCodec.channelAppPayload(fromText: sampleV3)
     for count in 1...200 {
-      var length = MCOImageBitWriter()
-      length.varUint(count)
-      let tail = Data([1]) + length.data + Data(repeating: 0x74, count: count)
+      let tail = Data([1]) + Self.encodeVarUint(count) + Data(repeating: 0x74, count: count)
       let text = try MCOImageCodec.text(fromAppPayload: payload + tail)
       if try MCOImageTransport.encode(text: text, senderName: senderName).count == size { return text }
     }
     throw MCOImageCodecError.damaged
+  }
+
+  private static func encodeVarUint(_ value: Int) -> Data {
+    var remaining = value
+    var bytes: [UInt8] = []
+    repeat {
+      var byte = UInt8(remaining & 0x7F)
+      remaining >>= 7
+      if remaining != 0 { byte |= 0x80 }
+      bytes.append(byte)
+    } while remaining != 0
+    return Data(bytes)
   }
 }

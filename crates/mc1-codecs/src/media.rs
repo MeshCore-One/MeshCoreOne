@@ -90,7 +90,10 @@ pub fn decode_base91(text: &str) -> Result<Vec<u8>, Base91Error> {
     Ok(out)
 }
 
-pub const MCO_IMAGE_APP_DATA_TYPE: u16 = 0x0120;
+pub use crate::mcoimg::{
+    MCO_IMAGE_APP_DATA_TYPE, is_mco_image_channel_data_text, is_mco_image_text,
+    mco_image_app_payload_from_text, mco_image_data_field,
+};
 pub const MESH_SEQ_APP_DATA_TYPE: u16 = 0x0180;
 pub const CHANNEL_DATA_MIN_FIRMWARE_VERSION: u8 = 11;
 pub const DATAGRAM_MATCH_WINDOW_SECONDS: u32 = 300;
@@ -309,12 +312,14 @@ pub fn prepare_channel_message(
                     MAXIMUM_CHANNEL_DATA_BYTES,
                 );
             }
-            if app_payload[0] == 0x13 && firmware_version >= CHANNEL_DATA_MIN_FIRMWARE_VERSION {
+            if app_payload[0] == crate::mcoimg::V3_SUBTYPE
+                && firmware_version >= CHANNEL_DATA_MIN_FIRMWARE_VERSION
+            {
                 if node_name.is_empty() {
                     return Err(ChannelMessagePreflightError::InvalidDatagramPayload);
                 }
-                let wrapped = wrap_v3_mco_image_body(&app_payload[1..])
-                    .ok_or(ChannelMessagePreflightError::InvalidDatagramPayload)?;
+                let wrapped = crate::mcoimg::wrap_v3_body(&app_payload[1..])
+                    .map_err(|_| ChannelMessagePreflightError::InvalidDatagramPayload)?;
                 let promoted = format!("im4:{}", encode_base91(&wrapped));
                 let envelope_len = channel_app_data_envelope_len(1 + wrapped.len(), node_name);
                 return prepared_msg(
@@ -365,165 +370,6 @@ pub fn prepare_channel_message(
         text.len(),
         max_channel_text_bytes(node_name),
     )
-}
-
-struct LsbBitReader<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> LsbBitReader<'a> {
-    fn read(&mut self, bits: u32) -> Option<u32> {
-        let end = self.pos.checked_add(bits as usize)?;
-        if end > self.bytes.len().checked_mul(8)? {
-            return None;
-        }
-        let mut val = 0u32;
-        for shift in 0..bits {
-            let bit = (self.bytes[self.pos / 8] >> (self.pos % 8)) & 1;
-            val |= u32::from(bit) << shift;
-            self.pos += 1;
-        }
-        Some(val)
-    }
-}
-
-#[derive(Default)]
-struct LsbBitWriter {
-    bytes: Vec<u8>,
-    pos: usize,
-}
-
-impl LsbBitWriter {
-    fn write(&mut self, val: u32, bits: u32) {
-        for shift in 0..bits {
-            if self.pos.is_multiple_of(8) {
-                self.bytes.push(0);
-            }
-            let bit = ((val >> shift) & 1) as u8;
-            let idx = self.pos / 8;
-            self.bytes[idx] |= bit << (self.pos % 8);
-            self.pos += 1;
-        }
-    }
-
-    fn compact(&mut self, mut val: usize) {
-        match val {
-            0..=3 => {
-                self.write(0, 1);
-                self.write(val as u32, 2);
-            }
-            4..=19 => {
-                self.write(1, 2);
-                self.write((val - 4) as u32, 4);
-            }
-            20..=275 => {
-                self.write(3, 3);
-                self.write((val - 20) as u32, 8);
-            }
-            _ => {
-                self.write(7, 3);
-                loop {
-                    let mut byte = (val & 0x7F) as u32;
-                    val >>= 7;
-                    if val != 0 {
-                        byte |= 0x80;
-                    }
-                    self.write(byte, 8);
-                    if val == 0 {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn read_v3_mco_image_dimensions(reader: &mut LsbBitReader<'_>) -> Option<(u32, u32)> {
-    match reader.read(2)? {
-        0 => {
-            let side = reader.read(6)? + 1;
-            Some((side, side))
-        }
-        1 => {
-            let (w, h) = (reader.read(5)? + 1, reader.read(5)? + 1);
-            (w != h).then_some((w, h))
-        }
-        2 => {
-            let (w, h) = (reader.read(6)? + 1, reader.read(6)? + 1);
-            (w != h && (w > 32 || h > 32)).then_some((w, h))
-        }
-        _ => {
-            let rect = reader.read(1)? != 0;
-            let w = reader.read(8)? + 1;
-            let h = if rect { reader.read(8)? + 1 } else { w };
-            let valid = if rect {
-                w != h && (w > 64 || h > 64)
-            } else {
-                w > 64
-            };
-            valid.then_some((w, h))
-        }
-    }
-}
-
-fn wrap_v3_mco_image_body(body: &[u8]) -> Option<Vec<u8>> {
-    if body.len() < 3 {
-        return None;
-    }
-    let header = body[1];
-    let profile = u32::from(header & 0x0F);
-    let has_transparent = (header & 0x80) != 0;
-    let mut reader = LsbBitReader {
-        bytes: body,
-        pos: 16,
-    };
-    let (width, height) = read_v3_mco_image_dimensions(&mut reader)?;
-
-    let mut w = LsbBitWriter::default();
-    w.write(1, 2);
-    w.write(profile, 4);
-    if width == height && width <= 64 {
-        w.write(0, 2);
-        w.write(width - 1, 6);
-    } else if width.max(height) <= 32 {
-        w.write(1, 2);
-        w.write(width - 1, 5);
-        w.write(height - 1, 5);
-    } else if width.max(height) <= 64 {
-        w.write(2, 2);
-        w.write(width - 1, 6);
-        w.write(height - 1, 6);
-    } else {
-        w.write(3, 2);
-        w.write(u32::from(width != height), 1);
-        w.write(width - 1, 8);
-        if width != height {
-            w.write(height - 1, 8);
-        }
-    }
-    w.write(u32::from(has_transparent), 1);
-    if has_transparent {
-        w.write(0, 1);
-    }
-    w.write(15, 4);
-    w.write(14, 4);
-    for size in [width, height] {
-        let margin = size.div_ceil(8).clamp(1, 16);
-        let bits = (u32::BITS - (size + 2 * margin - 1).leading_zeros()).max(1);
-        w.write(margin, bits);
-    }
-    w.write(u32::from(header >> 4), 4);
-    w.compact(body.len() - 2);
-    for &b in &body[2..] {
-        w.write(u32::from(b), 8);
-    }
-    w.write(0, 4);
-
-    let mut out = Vec::with_capacity(1 + w.bytes.len());
-    out.push(body[0]);
-    out.extend_from_slice(&w.bytes);
-    Some(out)
 }
 
 pub const fn datagram_match_window(anchor: u32) -> RangeInclusive<u32> {
@@ -606,33 +452,6 @@ pub fn encode_channel_app_data_envelope(app_payload: &[u8], sender_name: &str) -
     out.extend_from_slice(nb);
     out.extend_from_slice(app_payload);
     out
-}
-
-pub fn is_mco_image_text(text: &str) -> bool {
-    parse_mco_image_prefix(text).is_some()
-}
-
-pub fn is_mco_image_channel_data_text(text: &str) -> bool {
-    parse_mco_image_prefix(text).is_some_and(|(v, _)| v == 4)
-}
-
-pub fn mco_image_app_payload_from_text(text: &str) -> Option<Vec<u8>> {
-    let (v, body) = parse_mco_image_prefix(text)?;
-    let decoded = decode_base91(body).ok().filter(|d| !d.is_empty())?;
-    if v == 4 {
-        let mut out = Vec::with_capacity(1 + decoded.len());
-        out.push(0x14);
-        out.extend_from_slice(&decoded);
-        return Some(out);
-    }
-    (decoded[0] == (0x10 | v)).then_some(decoded)
-}
-
-pub fn mco_image_data_field(text: &str, sender_name: &str) -> Option<Vec<u8>> {
-    Some(encode_channel_app_data_envelope(
-        &mco_image_app_payload_from_text(text)?,
-        sender_name,
-    ))
 }
 
 fn clean_mesh_seq_scalars(text: &str, max_code_points: usize) -> String {
@@ -798,15 +617,6 @@ pub fn classify_channel_datagram_for_transport(
             ))
         }
     }
-}
-
-fn parse_mco_image_prefix(text: &str) -> Option<(u8, &str)> {
-    let (digits, body) = text.trim().strip_prefix("im")?.split_once(':')?;
-    if digits.is_empty() || digits.len() > 2 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let v = digits.parse::<u8>().ok()?;
-    (v <= 0x0F && is_base91_text(body)).then_some((v, body))
 }
 
 fn prefix_len(s: &str, pred: impl Fn(u32) -> bool) -> usize {

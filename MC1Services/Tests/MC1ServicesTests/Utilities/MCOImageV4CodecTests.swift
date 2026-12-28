@@ -72,7 +72,7 @@ struct MCOImageV4CodecTests {
         }
       } else {
         let actual = try dump(MCOImageV4Codec.decodeBody(body))
-        let expected = try #require(fixture["document"] as? [String: Any])
+        let expected = try flattenExpectedGroups(in: #require(fixture["document"] as? [String: Any]))
         #expect(try canonicalJSON(actual) == canonicalJSON(expected), "Body: \(encoded)")
       }
     }
@@ -80,6 +80,26 @@ struct MCOImageV4CodecTests {
 
   private func canonicalJSON(_ value: [String: Any]) throws -> Data {
     try JSONSerialization.data(withJSONObject: value, options: .sortedKeys)
+  }
+
+  private func flattenExpectedGroups(in document: [String: Any]) -> [String: Any] {
+    var flattened = document
+    if let figures = document["figures"] as? [[String: Any]] {
+      flattened["figures"] = flattenExpectedFigures(figures)
+    }
+    return flattened
+  }
+
+  private func flattenExpectedFigures(_ figures: [[String: Any]]) -> [[String: Any]] {
+    var out: [[String: Any]] = []
+    for figure in figures {
+      if (figure["kind"] as? String) == "group", let children = figure["figures"] as? [[String: Any]] {
+        out.append(contentsOf: flattenExpectedFigures(children))
+      } else {
+        out.append(figure)
+      }
+    }
+    return out
   }
 
   private func repeatedDots(count: Int) -> Data {
@@ -214,8 +234,6 @@ struct MCOImageV4CodecTests {
       let resolvedWidth = width ?? max(1, min(canvasWidth, canvasWidth - origin.x))
       result.merge(["kind": "text", "origin": point(origin), "width": resolvedWidth, "alignment": alignment,
                     "fontSize": fontSize, "text": text]) { _, new in new }
-    case let .group(figures, _):
-      result.merge(["kind": "group", "figures": figures.map { dump($0, canvasWidth: canvasWidth) }]) { _, new in new }
     case let .raster(origin, image):
       result.merge(["kind": "raster", "origin": point(origin), "width": image.width, "height": image.height,
                     "profile": image.profile, "pixels": image.pixels,

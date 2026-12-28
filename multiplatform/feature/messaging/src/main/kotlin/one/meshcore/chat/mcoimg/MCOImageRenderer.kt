@@ -216,12 +216,6 @@ private fun DrawScope.drawFigure(figure: MCOImageFigure, profile: Int, canvasWid
             )
         }
 
-        is MCOImageFigure.Group -> {
-            for (child in figure.figures) {
-                drawFigure(child, profile = profile, canvasWidth = canvasWidth, canvasHeight = canvasHeight)
-            }
-        }
-
         is MCOImageFigure.Raster -> {
             val origin = figure.origin
             drawRaster(figure.image, Offset(origin.x.toFloat(), origin.y.toFloat()))

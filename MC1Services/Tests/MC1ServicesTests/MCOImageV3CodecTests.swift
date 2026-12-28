@@ -71,14 +71,8 @@ struct MCOImageV3CodecTests {
 
   @Test func `distinguishes unknown algorithms from damaged geometry and padding`() throws {
     #expect(throws: MCOImageCodecError.unsupported) { try MCOImageV3Codec.decodeBody(Data([0, 0, 0, 31])) }
-    var noncanonical = MCOImageBitWriter()
-    noncanonical.write(0, 8)
-    noncanonical.write(0, 8)
-    noncanonical.write(1, 2)
-    noncanonical.write(3, 5)
-    noncanonical.write(3, 5)
-    noncanonical.write(192, 8)
-    #expect(throws: MCOImageCodecError.damaged) { try MCOImageV3Codec.decodeBody(noncanonical.data) }
+    let noncanonical = Data([0x00, 0x00, 0x8D, 0x01, 0x0C])
+    #expect(throws: MCOImageCodecError.damaged) { try MCOImageV3Codec.decodeBody(noncanonical) }
     let solid = MCOImageRaster(width: 1, height: 1, profile: 15, pixels: [511])
     var corruptPadding = try MCOImageV3Codec.encode(solid, nonce: 0)
     corruptPadding[corruptPadding.count - 1] |= 128

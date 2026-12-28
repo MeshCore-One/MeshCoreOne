@@ -1,3 +1,5 @@
+internal import MC1FFIBindings
+
 public struct MCOImageV4Point: Sendable, Hashable {
   public let x: Int
   public let y: Int
@@ -6,8 +8,11 @@ public struct MCOImageV4Point: Sendable, Hashable {
     self.x = x
     self.y = y
   }
+}
 
-  func translated(x: Int, y: Int) -> Self {
-    Self(x: self.x + x, y: self.y + y)
+extension MCOImageV4Point {
+  init(_ ffi: McoImageV4Point) {
+    self.x = Int(ffi.x)
+    self.y = Int(ffi.y)
   }
 }

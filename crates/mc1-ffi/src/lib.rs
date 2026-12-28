@@ -16,7 +16,7 @@ use crate::error::FfiError;
 use crate::runtime::FfiCancelToken;
 use mc1_app::radio_presets::{self as presets, RadioRegionFilter};
 use mc1_app::{NoReplyCommandKind, RadioPresetCatalog, RadioRegion, SensorSettingsPage};
-use mc1_codecs::{ContactId, dedup, log_redaction, mecp, media, reactions, url_safety};
+use mc1_codecs::{ContactId, dedup, log_redaction, mcoimg, mecp, media, reactions, url_safety};
 use meshcore::{CliResponse, generate_identity_seeded};
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -220,33 +220,100 @@ pub fn match_county(
 }
 
 #[uniffi::export]
-pub fn is_base91_text(text: String) -> bool {
-    media::is_base91_text(&text)
-}
-
-#[uniffi::export]
 pub fn encode_base91(data: Vec<u8>) -> String {
     media::encode_base91(&data)
 }
 
 #[uniffi::export]
 pub fn is_mco_image_text(text: String) -> bool {
-    media::is_mco_image_text(&text)
+    mcoimg::is_mco_image_text(&text)
 }
 
 #[uniffi::export]
 pub fn is_mco_image_channel_data_text(text: String) -> bool {
-    media::is_mco_image_channel_data_text(&text)
+    mcoimg::is_mco_image_channel_data_text(&text)
 }
 
 #[uniffi::export]
 pub fn mco_image_app_payload_from_text(text: String) -> Option<Vec<u8>> {
-    media::mco_image_app_payload_from_text(&text)
+    mcoimg::mco_image_app_payload_from_text(&text)
 }
 
 #[uniffi::export]
 pub fn mco_image_data_field(text: String, sender_name: String) -> Option<Vec<u8>> {
-    media::mco_image_data_field(&text, &sender_name)
+    mcoimg::mco_image_data_field(&text, &sender_name)
+}
+
+#[uniffi::export]
+pub fn mco_image_decode_text(text: String) -> Option<mcoimg::McoImageContent> {
+    mcoimg::decode_text(&text)
+}
+
+#[uniffi::export]
+pub fn mco_image_text_from_app_payload(payload: Vec<u8>) -> Result<String, mcoimg::McoImageError> {
+    mcoimg::text_from_app_payload(&payload)
+}
+
+#[uniffi::export]
+pub fn mco_image_channel_app_payload(text: String) -> Result<Vec<u8>, mcoimg::McoImageError> {
+    mcoimg::channel_app_payload(&text)
+}
+
+#[uniffi::export]
+pub fn mco_image_refresh_nonce(
+    text: String,
+    candidate_nonce: u8,
+) -> Result<String, mcoimg::McoImageError> {
+    mcoimg::refresh_nonce(&text, candidate_nonce)
+}
+
+#[uniffi::export]
+pub fn mco_image_decode_v3_body(
+    body: Vec<u8>,
+) -> Result<mcoimg::McoImageRaster, mcoimg::McoImageError> {
+    mcoimg::decode_v3_body(&body)
+}
+
+#[uniffi::export]
+pub fn mco_image_encode_v3(
+    image: mcoimg::McoImageRaster,
+    nonce: u8,
+) -> Result<Vec<u8>, mcoimg::McoImageError> {
+    mcoimg::encode_v3(&image, nonce)
+}
+
+#[uniffi::export]
+pub fn mco_image_decode_v4_body(
+    body: Vec<u8>,
+) -> Result<mcoimg::McoImageV4Document, mcoimg::McoImageError> {
+    mcoimg::decode_v4_body(&body)
+}
+
+#[uniffi::export]
+pub fn mco_image_wrap_v3_body(body: Vec<u8>) -> Result<Vec<u8>, mcoimg::McoImageError> {
+    mcoimg::wrap_v3_body(&body)
+}
+
+#[uniffi::export]
+pub fn mco_image_palette_table(profile: u8) -> Option<mcoimg::McoImagePaletteTable> {
+    mcoimg::palette_table(profile)
+}
+
+#[uniffi::export]
+pub fn mco_image_evaluate_channel_draft(
+    text: String,
+    sender_name_byte_count: u32,
+    supports_channel_data: Option<bool>,
+    max_channel_data_bytes: u32,
+    max_channel_text_bytes: u32,
+) -> Option<mcoimg::McoImageChannelDraft> {
+    mcoimg::evaluate_channel_draft(
+        &text,
+        sender_name_byte_count,
+        supports_channel_data,
+        max_channel_data_bytes,
+        max_channel_text_bytes,
+    )
 }
 
 #[uniffi::export]

@@ -32,6 +32,8 @@ struct ErrorDispatchCoverageTests {
       + "by ConnectionManager.mapBridgeConnectError before reaching .errorAlert.",
     "FfiError": "Internal UniFFI error from MC1FFIBindings; mapped to domain errors inside "
       + "MC1Services before reaching view alerts.",
+    "McoImageError": "Internal UniFFI error from MC1FFIBindings; mapped to MCOImageCodecError inside "
+      + "MC1Services before reaching view alerts.",
   ]
 
   // MARK: - Test

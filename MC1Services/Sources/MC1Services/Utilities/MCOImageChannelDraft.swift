@@ -1,6 +1,6 @@
 import Foundation
+internal import MC1FFIBindings
 
-/// Channel-composer evaluation of pasted or composed MCOimg text.
 public enum MCOImageChannelDraft: Sendable, Equatable {
   case datagram(content: MCOImageContent, byteCount: Int, maxBytes: Int)
   case groupText(content: MCOImageContent, byteCount: Int, maxBytes: Int)
@@ -8,16 +8,6 @@ public enum MCOImageChannelDraft: Sendable, Equatable {
   case requiresChannelDataFirmware(content: MCOImageContent?)
   case damaged
   case unsupported
-
-  private static let v3Version = 3
-  private static let v4Version = 4
-  /// Bounds synchronous Base91 + V3/V4 decoding on `@MainActor`.
-  /// 163 binary bytes encodes to at most 202 Base91 chars, so anything past 240 chars cannot fit.
-  private static let maximumInspectableBodyChars = 240
-  private static let base91PairChars = 2
-  private static let base91MinimumPairBits = 13
-  private static let bitsPerByte = 8
-  private static let v4SubtypeHeaderBytes = 1
 
   public var previewContent: MCOImageContent? {
     switch self {
@@ -55,94 +45,33 @@ public enum MCOImageChannelDraft: Sendable, Equatable {
     senderNameByteCount: Int,
     supportsChannelData: Bool?
   ) -> MCOImageChannelDraft? {
-    guard let parsed = MCOImageCodec.parsePrefix(in: text) else { return nil }
-    guard parsed.version == v3Version || parsed.version == v4Version else { return .unsupported }
-
+    guard MCOImageCodec.hasMCOImagePrefix(text) else { return nil }
     let safeNameBytes = max(0, senderNameByteCount)
-    let bodyCharCount = parsed.body.utf8.count
-    if bodyCharCount > maximumInspectableBodyChars {
-      return evaluateOversized(
-        version: parsed.version,
-        trimmedUTF8Count: parsed.trimmed.utf8.count,
-        bodyCharCount: bodyCharCount,
-        senderNameByteCount: safeNameBytes,
-        supportsChannelData: supportsChannelData
-      )
-    }
-
-    let decoded: (content: MCOImageContent, rawPayload: Data)
-    do {
-      decoded = try MCOImageCodec.decodeForChannel(version: parsed.version, body: parsed.body)
-    } catch MCOImageCodecError.unsupported {
-      return .unsupported
-    } catch {
-      return .damaged
-    }
-
-    if parsed.version == v4Version {
-      if supportsChannelData == false {
-        return .requiresChannelDataFirmware(content: decoded.content)
-      }
-      let wireBytes = MCOImageTransport.framedByteCount(
-        appPayloadByteCount: decoded.rawPayload.count,
-        senderNameByteCount: safeNameBytes
-      )
-      return .datagram(
-        content: decoded.content,
-        byteCount: wireBytes,
-        maxBytes: MCOImageWireBudget.maximumChannelDataBytes
-      )
-    }
-
-    if supportsChannelData == true, case let .raster(image) = decoded.content {
-      let wrappedBody = MCOImageV4Codec.wrappingV3Body(Data(decoded.rawPayload.dropFirst()), image: image)
-      let wireBytes = MCOImageTransport.framedByteCount(
-        appPayloadByteCount: v4SubtypeHeaderBytes + wrappedBody.count,
-        senderNameByteCount: safeNameBytes
-      )
-      return .datagram(
-        content: decoded.content,
-        byteCount: wireBytes,
-        maxBytes: MCOImageWireBudget.maximumChannelDataBytes
-      )
-    }
-
-    return .groupText(
-      content: decoded.content,
-      byteCount: parsed.trimmed.utf8.count,
-      maxBytes: ProtocolLimits.maxChannelMessageLength(nodeNameByteCount: safeNameBytes)
-    )
+    return mcoImageEvaluateChannelDraft(
+      text: text,
+      senderNameByteCount: UInt32(clamping: safeNameBytes),
+      supportsChannelData: supportsChannelData,
+      maxChannelDataBytes: UInt32(clamping: MCOImageWireBudget.maximumChannelDataBytes),
+      maxChannelTextBytes: UInt32(clamping: ProtocolLimits.maxChannelMessageLength(nodeNameByteCount: safeNameBytes))
+    ).map(MCOImageChannelDraft.init)
   }
+}
 
-  private static func evaluateOversized(
-    version: Int,
-    trimmedUTF8Count: Int,
-    bodyCharCount: Int,
-    senderNameByteCount: Int,
-    supportsChannelData: Bool?
-  ) -> MCOImageChannelDraft {
-    if version == v4Version, supportsChannelData == false {
-      return .requiresChannelDataFirmware(content: nil)
+extension MCOImageChannelDraft {
+  init(_ ffi: McoImageChannelDraft) {
+    switch ffi {
+    case let .datagram(content, byteCount, maxBytes):
+      self = .datagram(content: MCOImageContent(content), byteCount: Int(byteCount), maxBytes: Int(maxBytes))
+    case let .groupText(content, byteCount, maxBytes):
+      self = .groupText(content: MCOImageContent(content), byteCount: Int(byteCount), maxBytes: Int(maxBytes))
+    case let .oversized(byteCount, maxBytes):
+      self = .oversized(byteCount: Int(byteCount), maxBytes: Int(maxBytes))
+    case let .requiresChannelDataFirmware(content):
+      self = .requiresChannelDataFirmware(content: content.map(MCOImageContent.init))
+    case .damaged:
+      self = .damaged
+    case .unsupported:
+      self = .unsupported
     }
-    if version == v3Version, supportsChannelData != true {
-      return .oversized(
-        byteCount: trimmedUTF8Count,
-        maxBytes: ProtocolLimits.maxChannelMessageLength(nodeNameByteCount: senderNameByteCount)
-      )
-    }
-    let pairs = bodyCharCount / base91PairChars
-    let (bits, bitsOverflow) = pairs.multipliedReportingOverflow(by: base91MinimumPairBits)
-    let lowerBoundBytes = bitsOverflow ? Int.max : (bits / bitsPerByte)
-    let payloadLowerBound = version == v4Version
-      ? (lowerBoundBytes == Int.max ? Int.max : lowerBoundBytes + v4SubtypeHeaderBytes)
-      : lowerBoundBytes
-    let wireLowerBound = MCOImageTransport.framedByteCount(
-      appPayloadByteCount: payloadLowerBound,
-      senderNameByteCount: senderNameByteCount
-    )
-    return .oversized(
-      byteCount: wireLowerBound,
-      maxBytes: MCOImageWireBudget.maximumChannelDataBytes
-    )
   }
 }

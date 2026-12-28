@@ -111,7 +111,7 @@ class MCOImageV3CodecTest {
             assertEquals(fixture.image, MCOImageV3Codec.decodeBody(body), fixture.name)
             assertEquals(
                 fixture.image,
-                MCOImageV3Codec.decodeBodyWithoutPacketNonce(body.copyOfRange(1, body.size)),
+                MCOImageV3Codec.decodeBody(byteArrayOf(0) + body.copyOfRange(1, body.size)),
                 fixture.name,
             )
             assertContentEquals(
@@ -164,15 +164,9 @@ class MCOImageV3CodecTest {
         assertFailsWith<MCOImageCodecException.Unsupported> {
             MCOImageV3Codec.decodeBody(byteArrayOf(0, 0, 0, 31))
         }
-        val noncanonical = MCOImageBitWriter()
-        noncanonical.write(0, 8)
-        noncanonical.write(0, 8)
-        noncanonical.write(1, 2)
-        noncanonical.write(3, 5)
-        noncanonical.write(3, 5)
-        noncanonical.write(192, 8)
+        val noncanonical = byteArrayOf(0x00, 0x00, 0x8D.toByte(), 0x01, 0x0C)
         assertFailsWith<MCOImageCodecException.Damaged> {
-            MCOImageV3Codec.decodeBody(noncanonical.data)
+            MCOImageV3Codec.decodeBody(noncanonical)
         }
         val solid = MCOImageRaster(width = 1, height = 1, profile = 15, pixels = listOf(511))
         val corruptPadding = MCOImageV3Codec.encode(solid, nonce = 0).copyOf()
@@ -219,54 +213,5 @@ class MCOImageV3CodecTest {
         assertContentEquals(MCOImagePalette.colors(3), MCOImagePalette.colors(10))
         assertContentEquals(MCOImagePalette.colors(4), MCOImagePalette.colors(11))
         assertContentEquals(MCOImagePalette.colors(5), MCOImagePalette.colors(12))
-    }
-}
-
-class MCOTextCodecTest {
-    @Test
-    fun frozenGenerationZeroReferenceVectors() {
-        val fixturesDir = File(requireNotNull(System.getProperty("mc1.servicesFixturesDir")))
-        val file = fixturesDir.resolve("MCOTextFixtures.json")
-        val root = Json.parseToJsonElement(file.readText()).jsonObject
-        val fixtures = root.getValue("fixtures").jsonArray
-        assertEquals(17, fixtures.size)
-        for (element in fixtures) {
-            val fixture = element.jsonObject
-            val encoded = fixture.getValue("dataBase64").jsonPrimitive.content
-            val data = Base64.getDecoder().decode(encoded)
-            val bitLength = fixture.getValue("bitLength").jsonPrimitive.int
-            val expected = fixture.getValue("text").jsonPrimitive.content
-            assertEquals(expected, MCOTextCodec.decode(data, bitLength))
-        }
-    }
-
-    @Test
-    fun rawUtf8DoesNotRequireKnownModelGeneration() {
-        val bits = listOf(0, 0, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0)
-        val header = packBits(bits)
-        val payload = header + "Help".encodeToByteArray()
-        assertEquals("Help", MCOTextCodec.decode(payload, bitLength = 48))
-    }
-
-    @Test
-    fun rejectsPendingShiftAndInvalidUtf8() {
-        val shift = listOf(0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0)
-        assertFailsWith<MCOImageCodecException.Damaged> {
-            MCOTextCodec.decode(packBits(shift), bitLength = shift.size)
-        }
-        assertFailsWith<MCOImageCodecException.Damaged> {
-            MCOTextCodec.decode(byteArrayOf(0x23, 0x90.toByte(), 0xFF.toByte()), bitLength = 24)
-        }
-    }
-
-    private fun packBits(bits: List<Int>): ByteArray {
-        val bytes = ByteArray((bits.size + 7) / 8)
-        bits.forEachIndexed { index, bit ->
-            if (bit != 0) {
-                val i = index / 8
-                bytes[i] = (bytes[i].toInt() or (1 shl (7 - (index % 8)))).toByte()
-            }
-        }
-        return bytes
     }
 }

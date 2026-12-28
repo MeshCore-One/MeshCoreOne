@@ -103,10 +103,36 @@ class MCOImageV4CodecTest {
                 }
             } else {
                 val actual = dumpDocument(MCOImageV4Codec.decodeBody(body))
-                val expected = fixture.getValue("document")
+                val expected = flattenExpectedGroups(fixture.getValue("document").jsonObject)
                 assertEquals(canonicalize(expected), canonicalize(actual), "Body: $encoded")
             }
         }
+    }
+
+    private fun flattenExpectedGroups(document: JsonObject): JsonObject = JsonObject(
+        document.mapValues { (key, value) ->
+            if (key == "figures" && value is JsonArray) {
+                JsonArray(flattenExpectedFigures(value))
+            } else {
+                value
+            }
+        },
+    )
+
+    private fun flattenExpectedFigures(figures: JsonArray): List<JsonElement> {
+        val out = ArrayList<JsonElement>(figures.size)
+        for (element in figures) {
+            val obj = element.jsonObject
+            if (obj["kind"]?.jsonPrimitive?.content == "group") {
+                val children = obj["figures"]?.jsonArray
+                if (children != null) {
+                    out.addAll(flattenExpectedFigures(children))
+                }
+            } else {
+                out.add(element)
+            }
+        }
+        return out
     }
 
     private fun canonicalize(element: JsonElement): JsonElement = when (element) {
@@ -181,10 +207,6 @@ class MCOImageV4CodecTest {
                 put("alignment", figure.alignment)
                 put("fontSize", figure.fontSize)
                 put("text", figure.text)
-            }
-            is MCOImageFigure.Group -> {
-                put("kind", "group")
-                put("figures", buildJsonArray { figure.figures.forEach { add(dumpFigure(it, canvasWidth)) } })
             }
             is MCOImageFigure.Raster -> {
                 put("kind", "raster")

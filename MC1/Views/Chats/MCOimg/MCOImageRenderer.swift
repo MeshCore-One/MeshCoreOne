@@ -123,10 +123,6 @@ struct MCOImageRenderer: View {
     case let .text(origin, width, alignment, fontSize, text, style):
       drawText(text, origin: origin, width: width, alignment: alignment, fontSize: fontSize,
                style: style, profile: profile, canvasSize: canvasSize, context: &context)
-    case let .group(figures, _):
-      for child in figures {
-        self.figure(child, profile: profile, canvasSize: canvasSize, context: &context)
-      }
     case let .raster(origin, image):
       raster(image, origin: CGPoint(x: origin.x, y: origin.y), context: &context)
     }
