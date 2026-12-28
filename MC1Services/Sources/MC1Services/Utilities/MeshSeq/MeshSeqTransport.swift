@@ -22,7 +22,8 @@ public enum MeshSeqTransport: Sendable {
   }
 
   public static func dataField(text: String, senderName: String, sendTime: UInt32) throws -> Data {
-    guard let field = meshSeqDataField(text: text, senderName: senderName, sendTime: sendTime) else {
+    guard text.contains(MeshSeqCodec.textPrefix),
+          let field = meshSeqDataField(text: text, senderName: senderName, sendTime: sendTime) else {
       throw MeshSeqCodecError.damaged
     }
     return field

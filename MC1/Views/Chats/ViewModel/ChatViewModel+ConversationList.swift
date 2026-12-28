@@ -377,12 +377,10 @@ extension ChatViewModel {
       if let cached = meshSeqPreviewCache[id], cached.text == text {
         return cached.preview ?? MECPCatalog.displayText(text)
       }
-      if let parsed = MeshSeqCodec.parseChatMessage(text) {
-        let preview = MeshSeqCodec.displaySummaryText(
-          for: text,
-          parsed: parsed,
-          fallbackTitle: L10n.Chats.Chats.Meshseq.sequence
-        )
+      if let preview = MeshSeqCodec.fastDisplaySummaryText(
+        for: text,
+        fallbackTitle: L10n.Chats.Chats.Meshseq.sequence
+      ) {
         meshSeqPreviewCache[id] = (text: text, preview: preview)
         return preview
       }

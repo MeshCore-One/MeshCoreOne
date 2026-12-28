@@ -7,17 +7,17 @@ public extension MeshSeqCodec {
   }
 
   static func parseChatMessage(_ text: String) -> MeshSeqChatMessageParse? {
-    guard let parsed = parseMeshSeqChat(text: text) else { return nil }
-    let matches = parsed.spans.compactMap { span -> MeshSeqTokenMatch? in
-      guard let range = utf16Range(in: text, start: Int(span.startUtf16), end: Int(span.endUtf16)),
-            let song = decodeSynchronousSong(from: span.rawPayload) else {
+    guard text.contains(textPrefix),
+          let parsed = parseMeshSeqChat(text: text) else { return nil }
+    let matches = parsed.matches.compactMap { match -> MeshSeqTokenMatch? in
+      guard let range = utf16Range(in: text, start: Int(match.startUtf16), end: Int(match.endUtf16)) else {
         return nil
       }
       return MeshSeqTokenMatch(
         range: range,
-        canonicalText: span.canonicalText,
-        rawPayload: span.rawPayload,
-        song: song
+        canonicalText: match.canonicalText,
+        rawPayload: match.rawPayload,
+        summary: makeSummary(from: match.summary)
       )
     }
     guard !matches.isEmpty else { return nil }
@@ -33,21 +33,36 @@ public extension MeshSeqCodec {
     return parseChatMessage(text)?.proseText ?? text
   }
 
+  static func fastDisplaySummaryText(for text: String, fallbackTitle: String) -> String? {
+    guard text.contains(textPrefix) else { return nil }
+    return fastMeshSeqDisplaySummary(text: text, fallbackTitle: fallbackTitle)
+  }
+
   static func displaySummaryText(
     for text: String,
     parsed: MeshSeqChatMessageParse? = nil,
     fallbackTitle: String
   ) -> String {
-    guard let resolved = parsed ?? parseChatMessage(text) else { return text }
-    if resolved.isPureSequenceMessage, resolved.matches.count == 1 {
-      if let title = trimmedTitle(for: resolved.matches[0]) {
+    if let parsed {
+      return formatDisplaySummaryText(for: text, parsed: parsed, fallbackTitle: fallbackTitle)
+    }
+    return fastDisplaySummaryText(for: text, fallbackTitle: fallbackTitle) ?? text
+  }
+
+  private static func formatDisplaySummaryText(
+    for text: String,
+    parsed: MeshSeqChatMessageParse,
+    fallbackTitle: String
+  ) -> String {
+    if parsed.isPureSequenceMessage, parsed.matches.count == 1 {
+      if let title = trimmedTitle(for: parsed.matches[0]) {
         return "♪ \(title)"
       }
       return fallbackTitle
     }
     var output = ""
     var cursor = text.startIndex
-    for match in resolved.matches {
+    for match in parsed.matches {
       output.append(contentsOf: text[cursor..<match.range.lowerBound])
       if let title = trimmedTitle(for: match) {
         output.append("♪ \(title)")
@@ -63,7 +78,7 @@ public extension MeshSeqCodec {
   }
 
   private static func trimmedTitle(for match: MeshSeqTokenMatch) -> String? {
-    if let raw = match.song.message?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+    if let raw = match.summary.message?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
       return raw
     }
     return nil

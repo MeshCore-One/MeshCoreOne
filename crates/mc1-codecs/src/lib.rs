@@ -10,6 +10,7 @@ pub mod log_redaction;
 pub mod mcoimg;
 pub mod mecp;
 pub mod media;
+pub mod meshseq;
 pub mod reactions;
 pub mod url_safety;
 

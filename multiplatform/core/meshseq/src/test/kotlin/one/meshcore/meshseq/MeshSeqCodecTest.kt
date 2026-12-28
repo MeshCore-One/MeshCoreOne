@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import one.meshcore.chat.ChatConstants
 import one.meshcore.meshseq.synth.MeshSeqRenderPlan
-import uniffi.mc1_codecs.MeshSeqPastedBody
+import uniffi.mc1_codecs.MeshSeqPastedSummary
 import uniffi.mc1_ffi.cleanMeshSeqMessage
 import uniffi.mc1_ffi.cleanMeshSeqName
 import uniffi.mc1_ffi.cleanMeshSeqText
@@ -515,8 +515,8 @@ class MeshSeqCodecTest {
             val cleaned = cleanMeshSeqText(text)
             assertTrue(cleaned.startsWith(MeshSeqCodec.TEXT_PREFIX), vector.name)
             return when (val parsed = parseMeshSeqPasted(text, null)) {
-                is MeshSeqPastedBody.Valid -> parsed.rawPayload
-                is MeshSeqPastedBody.Oversized, null -> {
+                is MeshSeqPastedSummary.Valid -> parsed.rawPayload
+                is MeshSeqPastedSummary.Oversized, null -> {
                     assertTrue(vector.expect.error != null, "Expected valid payload for vector ${vector.name}")
                     null
                 }

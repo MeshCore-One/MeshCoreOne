@@ -71,12 +71,7 @@ sealed interface MeshSeqChannelDraft {
                 )
             }
             val decoded = parsed as MeshSeqCodec.PastedParse.Decoded
-            val summary = MeshSeqV4Decoder.makeSummary(
-                song = decoded.song,
-                payloadByteCount = decoded.rawPayload.size,
-                canonicalText = decoded.canonicalText,
-            )
-            val content = MeshSeqContent.Sequence(summary)
+            val content = MeshSeqContent.Sequence(decoded.summary)
             if (supportsChannelData == false) {
                 val maxTextBytes = ChatConstants.maxChannelMessageLength(safeNameBytes)
                 val canonicalBytes = decoded.canonicalText.encodeToByteArray().size

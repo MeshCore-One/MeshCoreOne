@@ -55,7 +55,7 @@ public enum MeshSeqChannelDraft: Sendable, Equatable {
 
     let canonical: String
     let rawPayload: Data
-    let song: MeshSeqSong
+    let summary: MeshSeqSummary
     switch parsed {
     case let .oversized(bodyCharCount):
       return evaluateOversized(
@@ -63,17 +63,12 @@ public enum MeshSeqChannelDraft: Sendable, Equatable {
         senderNameByteCount: datagramNameBytes,
         supportsChannelData: supportsChannelData
       )
-    case let .decoded(decodedCanonical, decodedRaw, decodedSong):
+    case let .decoded(decodedCanonical, decodedRaw, decodedSummary):
       canonical = decodedCanonical
       rawPayload = decodedRaw
-      song = decodedSong
+      summary = decodedSummary
     }
 
-    let summary = MeshSeqV4Decoder.makeSummary(
-      song: song,
-      payloadByteCount: rawPayload.count,
-      canonicalText: canonical
-    )
     let content = MeshSeqContent.sequence(summary)
     if supportsChannelData == false {
       let maxTextBytes = ProtocolLimits.maxChannelMessageLength(nodeNameByteCount: safeNameBytes)

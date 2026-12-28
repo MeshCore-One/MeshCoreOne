@@ -1,11 +1,18 @@
 package one.meshcore.meshseq
 
-import uniffi.mc1_codecs.MeshSeqPastedBody
+import uniffi.mc1_codecs.MeshSeqPastedSummary
+import uniffi.mc1_codecs.MeshSeqSummaryRecord
 import uniffi.mc1_ffi.cleanMeshSeqText
 import uniffi.mc1_ffi.encodeBase91
+import uniffi.mc1_ffi.extractMeshSeqTitle
+import uniffi.mc1_ffi.fastMeshSeqDisplaySummary
+import uniffi.mc1_ffi.meshSeqRawPayload
 import uniffi.mc1_ffi.parseMeshSeqChat
 import uniffi.mc1_ffi.parseMeshSeqPasted
 import uniffi.mc1_ffi.trimMeshSeqTextEdges
+import uniffi.mc1_ffi.validateMeshSeqPayload
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 sealed class MeshSeqCodecException(message: String) : Exception(message) {
     data object Unsupported : MeshSeqCodecException("Unsupported MeshSeq format")
@@ -19,7 +26,8 @@ object MeshSeqCodec {
     const val MAXIMUM_INSPECTABLE_BODY_CHARS = 240
 
     internal sealed interface PastedParse {
-        data class Decoded(val canonicalText: String, val rawPayload: ByteArray, val song: MeshSeqSong) : PastedParse
+        data class Decoded(val canonicalText: String, val rawPayload: ByteArray, val summary: MeshSeqSummary) :
+            PastedParse
 
         data class Oversized(val cleanedBodyCount: Int) : PastedParse
     }
@@ -35,12 +43,13 @@ object MeshSeqCodec {
     }
 
     fun extractTitleMessage(text: String): String? {
+        if (!text.contains(TEXT_PREFIX)) return null
         val rawPayload = try {
             rawPayload(fromText = text)
         } catch (_: MeshSeqCodecException) {
             return null
         }
-        return MeshSeqV4Decoder.extractTitleMessage(rawPayload)
+        return extractMeshSeqTitle(rawPayload)
     }
 
     fun canonicalText(fromText: String): String {
@@ -69,44 +78,30 @@ object MeshSeqCodec {
     fun decodeSong(fromPayload: ByteArray): MeshSeqSong = MeshSeqV4Decoder.decode(payload = fromPayload)
 
     fun validatedRawPayload(fromText: String): ByteArray {
-        val raw = strictPastedRawPayload(fromText)
-        MeshSeqV4Decoder.decode(
-            payload = raw,
-            maxTotalExpandedEvents = MeshSeqV4Decoder.DEFAULT_SYNCHRONOUS_EVENT_CAP,
-        )
-        return raw
+        if (!fromText.contains(TEXT_PREFIX)) throw MeshSeqCodecException.Damaged
+        return try {
+            validateMeshSeqPayload(fromText)
+        } catch (error: uniffi.mc1_codecs.MeshSeqCodecException) {
+            throw mapCodecError(error)
+        }
     }
 
     fun findSequences(inText: String): List<MeshSeqTokenMatch> = parseChatMessage(inText)?.matches.orEmpty()
 
     fun fastDisplaySummaryText(forText: String, fallbackTitle: String): String? {
-        val parsed = parseMeshSeqChat(forText) ?: return null
-        val items = parsed.spans.mapNotNull { span ->
-            try {
-                MeshSeqV4Decoder.parseHeader(span.rawPayload)
-            } catch (_: MeshSeqCodecException) {
-                return@mapNotNull null
-            }
-            val title = MeshSeqV4Decoder.extractTitleMessage(span.rawPayload)?.trim()?.ifEmpty { null }
-            (span.startUtf16.toInt() until span.endUtf16.toInt()) to title
-        }
-        if (items.isEmpty()) return null
-        if (parsed.proseText.isEmpty() && items.size == 1) {
-            val title = items[0].second
-            return if (title != null) "♪ $title" else fallbackTitle
-        }
-        return formatSummaryReplacements(forText = forText, items = items, fallbackTitle = fallbackTitle)
+        if (!forText.contains(TEXT_PREFIX)) return null
+        return fastMeshSeqDisplaySummary(forText, fallbackTitle)
     }
 
     fun parseChatMessage(text: String): MeshSeqChatMessageParse? {
+        if (!text.contains(TEXT_PREFIX)) return null
         val parsed = parseMeshSeqChat(text) ?: return null
-        val matches = parsed.spans.mapNotNull { span ->
-            val song = decodeSynchronousSong(span.rawPayload) ?: return@mapNotNull null
+        val matches = parsed.matches.map { match ->
             MeshSeqTokenMatch(
-                range = span.startUtf16.toInt() until span.endUtf16.toInt(),
-                canonicalText = span.canonicalText,
-                rawPayload = span.rawPayload,
-                song = song,
+                range = match.startUtf16.toInt() until match.endUtf16.toInt(),
+                canonicalText = match.canonicalText,
+                rawPayload = match.rawPayload,
+                summary = makeSummary(match.summary),
             )
         }
         if (matches.isEmpty()) return null
@@ -115,30 +110,32 @@ object MeshSeqCodec {
 
     fun parsedSequenceMessage(text: String): ParsedMeshSeqMessage? = parseChatMessage(text)?.makeParsedMessage()
 
-    fun proseExcludingSequences(fromText: String): String = parseMeshSeqChat(fromText)?.proseText ?: fromText
-
-    fun displaySummaryText(forText: String, parsed: MeshSeqChatMessageParse? = null, fallbackTitle: String): String {
-        val resolved = parsed ?: parseChatMessage(forText) ?: return forText
-        if (resolved.isPureSequenceMessage && resolved.matches.size == 1) {
-            val title = trimmedTitle(resolved.matches[0])
-            return if (title != null) "♪ $title" else fallbackTitle
-        }
-        return formatSummaryReplacements(
-            forText = forText,
-            items = resolved.matches.map { it.range to trimmedTitle(it) },
-            fallbackTitle = fallbackTitle,
-        )
+    fun proseExcludingSequences(fromText: String): String {
+        if (!fromText.contains(TEXT_PREFIX)) return fromText
+        return parseMeshSeqChat(fromText)?.proseText ?: fromText
     }
 
-    private fun formatSummaryReplacements(
+    fun displaySummaryText(forText: String, parsed: MeshSeqChatMessageParse? = null, fallbackTitle: String): String {
+        if (parsed != null) {
+            return formatDisplaySummaryText(forText = forText, parsed = parsed, fallbackTitle = fallbackTitle)
+        }
+        return fastDisplaySummaryText(forText = forText, fallbackTitle = fallbackTitle) ?: forText
+    }
+
+    private fun formatDisplaySummaryText(
         forText: String,
-        items: List<Pair<IntRange, String?>>,
+        parsed: MeshSeqChatMessageParse,
         fallbackTitle: String,
     ): String {
+        if (parsed.isPureSequenceMessage && parsed.matches.size == 1) {
+            val title = trimmedTitle(parsed.matches[0])
+            return if (title != null) "♪ $title" else fallbackTitle
+        }
         val output = StringBuilder(forText.length)
         var cursor = 0
-        for ((range, title) in items) {
-            output.append(forText, cursor, range.first)
+        for (match in parsed.matches) {
+            output.append(forText, cursor, match.range.first)
+            val title = trimmedTitle(match)
             when {
                 title != null -> output.append("♪ ").append(title)
                 fallbackTitle.isNotEmpty() -> {
@@ -146,7 +143,7 @@ object MeshSeqCodec {
                 }
                 else -> output.append('♪')
             }
-            cursor = range.last + 1
+            cursor = match.range.last + 1
         }
         output.append(forText, cursor, forText.length)
         return trimMeshSeqTextEdges(output.toString())
@@ -156,37 +153,48 @@ object MeshSeqCodec {
         if (!text.contains(TEXT_PREFIX)) return null
         return when (val pasted = parseMeshSeqPasted(text, MAXIMUM_INSPECTABLE_BODY_CHARS.toUInt())) {
             null -> null
-            is MeshSeqPastedBody.Oversized -> PastedParse.Oversized(pasted.cleanedBodyBytes.toInt())
-            is MeshSeqPastedBody.Valid -> {
-                val song = decodeSynchronousSong(pasted.rawPayload) ?: return null
-                PastedParse.Decoded(
-                    canonicalText = pasted.canonicalText,
-                    rawPayload = pasted.rawPayload,
-                    song = song,
-                )
-            }
+            is MeshSeqPastedSummary.Oversized -> PastedParse.Oversized(pasted.cleanedBodyBytes.toInt())
+            is MeshSeqPastedSummary.Valid -> PastedParse.Decoded(
+                canonicalText = pasted.canonicalText,
+                rawPayload = pasted.rawPayload,
+                summary = makeSummary(pasted.summary),
+            )
         }
     }
 
-    internal fun decodeSynchronousSong(rawPayload: ByteArray): MeshSeqSong? = try {
-        MeshSeqV4Decoder.decode(
-            payload = rawPayload,
-            maxTotalExpandedEvents = MeshSeqV4Decoder.DEFAULT_SYNCHRONOUS_EVENT_CAP,
-        )
-    } catch (_: MeshSeqCodecException) {
-        null
-    } catch (_: MeshSeqV4Decoder.ExceededTotalEventCapException) {
-        null
+    internal fun makeSummary(record: MeshSeqSummaryRecord): MeshSeqSummary = MeshSeqSummary(
+        canonicalText = record.canonicalText,
+        payloadByteCount = record.payloadByteCount.toInt(),
+        durationSeconds = record.durationSeconds,
+        isPlayable = record.isPlayable,
+        bpm = record.bpm.toInt(),
+        meterLabel = record.meterLabel,
+        voiceCount = record.voiceCount.toInt(),
+        hasDrums = record.hasDrums,
+        loopByDefault = record.loopByDefault,
+        message = record.message,
+        waveformBars = decodeWaveformBars(record.waveformBarsF32Le),
+    )
+
+    internal fun mapCodecError(error: uniffi.mc1_codecs.MeshSeqCodecException): MeshSeqCodecException = when (error) {
+        is uniffi.mc1_codecs.MeshSeqCodecException.Unsupported -> MeshSeqCodecException.Unsupported
+        is uniffi.mc1_codecs.MeshSeqCodecException.Damaged -> MeshSeqCodecException.Damaged
+    }
+
+    private fun decodeWaveformBars(data: ByteArray): List<Float> {
+        val count = data.size / Float.SIZE_BYTES
+        if (count <= 0) return emptyList()
+        val buffer = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        return List(count) { buffer.float }
     }
 
     private fun trimmedTitle(match: MeshSeqTokenMatch): String? {
-        val raw = match.song.message?.trim() ?: return null
+        val raw = match.summary.message?.trim() ?: return null
         return raw.ifEmpty { null }
     }
 
-    private fun strictPastedRawPayload(fromText: String): ByteArray =
-        when (val body = parseMeshSeqPasted(fromText, null)) {
-            is MeshSeqPastedBody.Valid -> body.rawPayload
-            is MeshSeqPastedBody.Oversized, null -> throw MeshSeqCodecException.Damaged
-        }
+    private fun strictPastedRawPayload(fromText: String): ByteArray {
+        if (!fromText.contains(TEXT_PREFIX)) throw MeshSeqCodecException.Damaged
+        return meshSeqRawPayload(fromText) ?: throw MeshSeqCodecException.Damaged
+    }
 }

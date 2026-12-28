@@ -1,4 +1,5 @@
 import Foundation
+internal import MC1FFIBindings
 
 public enum MeshSeqV4Decoder: Sendable {
   public static let supportedRevision = 4
@@ -85,54 +86,17 @@ public enum MeshSeqV4Decoder: Sendable {
 
   /// Fast O(payload bytes) Type 7 message extraction without LZ decompression or drum expansion.
   public static func extractTitleMessage(from data: Data) -> String? {
-    let bytes = Array(data)
-    guard let header = try? parseHeader(bytes) else { return nil }
-    guard (header.partsFlags & 0x10) != 0 else { return nil }
-    var cursor = header.bodyStart
-
-    for voiceIndex in 0..<Self.coreVoiceCount where (header.partsFlags & (1 << voiceIndex)) != 0 {
-      guard cursor + 3 <= bytes.count else { return nil }
-      cursor += 2
-      guard let count = try? readVarint(bytes: bytes, cursor: &cursor, limit: bytes.count),
-            cursor + count <= bytes.count else { return nil }
-      cursor += count
-    }
-
-    if (header.partsFlags & 0x04) != 0 {
-      guard cursor < bytes.count else { return nil }
-      let mask = bytes[cursor]
-      cursor += 1
-      let bytesPerSound = (header.song.patternSteps + 7) / 8
-      let skip = mask.nonzeroBitCount * bytesPerSound
-      guard cursor + skip <= bytes.count else { return nil }
-      cursor += skip
-    }
-
-    while cursor < bytes.count {
-      guard cursor + 2 <= bytes.count else { return nil }
-      let type = bytes[cursor]
-      cursor += 1
-      guard let length = try? readVarint(bytes: bytes, cursor: &cursor, limit: bytes.count),
-            cursor + length <= bytes.count else { return nil }
-      if type == extMessage, length > 0 {
-        return MeshSeqTextCleaner.cleanMessage(Data(bytes[cursor..<(cursor + length)]))
-      }
-      cursor += length
-    }
-    return nil
+    extractMeshSeqTitle(payload: data)
   }
 
   public static func decodeSummary(from data: Data, canonicalText: String) throws -> MeshSeqSummary {
     do {
-      let song = try decode(payload: data, maxTotalExpandedEvents: defaultSynchronousEventCap)
-      return makeSummary(song: song, payloadByteCount: data.count, canonicalText: canonicalText)
-    } catch MeshSeqCodecError.damaged {
-      throw MeshSeqCodecError.damaged
-    } catch MeshSeqCodecError.unsupported {
-      throw MeshSeqCodecError.unsupported
+      let record = try decodeMeshSeqSummary(payload: data, canonicalText: canonicalText)
+      return MeshSeqCodec.makeSummary(from: record)
+    } catch let error as MC1FFIBindings.MeshSeqCodecError {
+      throw MeshSeqCodec.mapCodecError(error)
     } catch {
-      let song = try decodeHeaderOnly(from: data)
-      return makeSummary(song: song, payloadByteCount: data.count, canonicalText: canonicalText)
+      throw MeshSeqCodecError.damaged
     }
   }
 

@@ -44,13 +44,9 @@ data class MeshSeqTokenMatch(
     val range: IntRange,
     val canonicalText: String,
     val rawPayload: ByteArray,
-    val song: MeshSeqSong,
+    val summary: MeshSeqSummary,
 ) {
-    fun makeSummary(): MeshSeqSummary = MeshSeqV4Decoder.makeSummary(
-        song = song,
-        payloadByteCount = rawPayload.size,
-        canonicalText = canonicalText,
-    )
+    fun makeSummary(): MeshSeqSummary = summary
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -58,14 +54,14 @@ data class MeshSeqTokenMatch(
         return range == other.range &&
             canonicalText == other.canonicalText &&
             rawPayload.contentEquals(other.rawPayload) &&
-            song == other.song
+            summary == other.summary
     }
 
     override fun hashCode(): Int {
         var result = range.hashCode()
         result = 31 * result + canonicalText.hashCode()
         result = 31 * result + rawPayload.contentHashCode()
-        result = 31 * result + song.hashCode()
+        result = 31 * result + summary.hashCode()
         return result
     }
 }

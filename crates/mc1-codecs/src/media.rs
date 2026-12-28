@@ -1,4 +1,4 @@
-use std::{borrow::Cow, mem, ops::RangeInclusive};
+use std::ops::RangeInclusive;
 
 use crate::dedup::content_based_dedup_key;
 pub use meshcore::protocol_limits::{
@@ -94,12 +94,15 @@ pub use crate::mcoimg::{
     MCO_IMAGE_APP_DATA_TYPE, is_mco_image_channel_data_text, is_mco_image_text,
     mco_image_app_payload_from_text, mco_image_data_field,
 };
+pub use crate::meshseq::{
+    clean_mesh_seq_message, clean_mesh_seq_name, clean_mesh_seq_text, find_mesh_seq_spans,
+    is_valid_v4_song, mesh_seq_data_field, mesh_seq_raw_payload_from_text, parse_channel_mesh_seq,
+    parse_mesh_seq_chat, parse_pasted_mesh_seq, prose_excluding_sequences,
+    trim_mesh_seq_text_edges,
+};
 pub const MESH_SEQ_APP_DATA_TYPE: u16 = 0x0180;
 pub const CHANNEL_DATA_MIN_FIRMWARE_VERSION: u8 = 11;
 pub const DATAGRAM_MATCH_WINDOW_SECONDS: u32 = 300;
-const SQ1: &str = "sq1:";
-const DUR: [usize; 8] = [1, 2, 3, 4, 6, 8, 12, 16];
-const TRAILING_PUNCT: &[char] = &['.', ',', ')', '!', '?', ':', '"'];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -165,30 +168,7 @@ pub fn prepare_channel_message_for_device(
     )
 }
 
-fn strip_sq1_body(text: &str) -> Option<&str> {
-    let body = text
-        .trim_matches(|c: char| is_dropped_text_scalar(c as u32))
-        .strip_prefix(SQ1)?;
-    if is_token_whitespace_scalar(body.chars().next()? as u32) {
-        return None;
-    }
-    Some(body)
-}
-
-fn parse_sq1_body(body: &str) -> Option<(String, Vec<u8>)> {
-    let cleaned = clean_mesh_seq_text(body);
-    if cleaned.is_empty() || cleaned.len() > 240 || !is_base91_text(&cleaned) {
-        return None;
-    }
-    let raw = decode_base91(&cleaned).ok()?;
-    if raw.is_empty() || encode_base91(&raw) != cleaned || !is_valid_v4_song(&raw) {
-        return None;
-    }
-    Some((cleaned, raw))
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum MeshSeqPastedBody {
     Valid {
         canonical_text: String,
@@ -200,7 +180,6 @@ pub enum MeshSeqPastedBody {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MeshSeqSpanUtf16 {
     pub start_utf16: u32,
     pub end_utf16: u32,
@@ -209,79 +188,9 @@ pub struct MeshSeqSpanUtf16 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MeshSeqChatParse {
     pub spans: Vec<MeshSeqSpanUtf16>,
     pub prose_text: String,
-}
-
-pub fn trim_mesh_seq_text_edges(text: &str) -> String {
-    text.trim_matches(|c: char| is_dropped_text_scalar(c as u32))
-        .to_owned()
-}
-
-pub fn parse_pasted_mesh_seq(
-    text: &str,
-    max_body_bytes: Option<usize>,
-) -> Option<MeshSeqPastedBody> {
-    let body = strip_sq1_body(text)?;
-    let cleaned = clean_mesh_seq_text(body);
-    if cleaned.is_empty() || !is_base91_text(&cleaned) {
-        return None;
-    }
-    if max_body_bytes.is_some_and(|max| cleaned.len() > max) {
-        return Some(MeshSeqPastedBody::Oversized {
-            cleaned_body_bytes: u32::try_from(cleaned.len()).unwrap_or(u32::MAX),
-        });
-    }
-    let raw = decode_base91(&cleaned).ok()?;
-    if raw.is_empty() || encode_base91(&raw) != cleaned {
-        return None;
-    }
-    Some(MeshSeqPastedBody::Valid {
-        canonical_text: format!("{SQ1}{cleaned}"),
-        raw_payload: raw,
-    })
-}
-
-pub fn parse_channel_mesh_seq(text: &str) -> Option<(String, Vec<u8>)> {
-    let (cleaned, raw) = parse_sq1_body(strip_sq1_body(text)?)?;
-    Some((format!("{SQ1}{cleaned}"), raw))
-}
-
-pub fn parse_mesh_seq_chat(text: &str) -> Option<MeshSeqChatParse> {
-    if !text.contains(SQ1) {
-        return None;
-    }
-    let byte_spans = find_mesh_seq_spans(text);
-    if byte_spans.is_empty() {
-        return None;
-    }
-    let prose_text = build_prose_text(text, &byte_spans);
-    let mut spans = Vec::with_capacity(byte_spans.len());
-    let mut prev_byte = 0usize;
-    let mut utf16_pos = 0usize;
-    for &(start_byte, end_byte) in &byte_spans {
-        utf16_pos += text[prev_byte..start_byte]
-            .chars()
-            .map(char::len_utf16)
-            .sum::<usize>();
-        let start_utf16 = utf16_pos;
-        utf16_pos += text[start_byte..end_byte]
-            .chars()
-            .map(char::len_utf16)
-            .sum::<usize>();
-        let end_utf16 = utf16_pos;
-        prev_byte = end_byte;
-        let (cleaned, raw_payload) = parse_sq1_body(&text[start_byte + SQ1.len()..end_byte])?;
-        spans.push(MeshSeqSpanUtf16 {
-            start_utf16: u32::try_from(start_utf16).unwrap_or(u32::MAX),
-            end_utf16: u32::try_from(end_utf16).unwrap_or(u32::MAX),
-            canonical_text: format!("{SQ1}{cleaned}"),
-            raw_payload,
-        });
-    }
-    Some(MeshSeqChatParse { spans, prose_text })
 }
 
 pub fn prepare_channel_message(
@@ -454,62 +363,6 @@ pub fn encode_channel_app_data_envelope(app_payload: &[u8], sender_name: &str) -
     out
 }
 
-fn clean_mesh_seq_scalars(text: &str, max_code_points: usize) -> String {
-    let (mut chars, mut space) = (Vec::with_capacity(text.len()), false);
-    for ch in text.chars() {
-        let cp = ch as u32;
-        if is_msg_space(cp) {
-            space |= !chars.is_empty();
-        } else if !is_msg_dropped(cp) {
-            if mem::take(&mut space) {
-                chars.push(' ');
-            }
-            chars.push(ch);
-        }
-    }
-    trim_edges(&mut chars);
-    chars.truncate(max_code_points);
-    trim_edges(&mut chars);
-    chars.into_iter().collect()
-}
-
-pub fn clean_mesh_seq_name(name: &str) -> String {
-    clean_mesh_seq_scalars(name, 32)
-}
-
-pub fn clean_mesh_seq_message(bytes: &[u8]) -> Option<String> {
-    let cleaned = clean_mesh_seq_scalars(&String::from_utf8_lossy(bytes), 40);
-    (!cleaned.is_empty()).then_some(cleaned)
-}
-
-pub fn clean_mesh_seq_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        let cp = ch as u32;
-        if matches!(cp, 0x201C..=0x201F | 0x2033 | 0x02BA) {
-            out.push('"');
-        } else if cp == 0x2026 {
-            out.push_str("...");
-        } else if !is_dropped_text_scalar(cp) {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-pub fn mesh_seq_raw_payload_from_text(text: &str) -> Option<Vec<u8>> {
-    parse_sq1_body(strip_sq1_body(text)?).map(|(_, raw)| raw)
-}
-
-pub fn mesh_seq_data_field(text: &str, sender_name: &str, send_time: u32) -> Option<Vec<u8>> {
-    let raw = mesh_seq_raw_payload_from_text(text)?;
-    let mut payload = Vec::with_capacity(5 + raw.len());
-    payload.push(0x44);
-    payload.extend_from_slice(&send_time.to_le_bytes());
-    payload.extend_from_slice(&raw);
-    Some(encode_channel_app_data_envelope(&payload, sender_name))
-}
-
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -616,331 +469,5 @@ pub fn classify_channel_datagram_for_transport(
                 mesh_seq_data_field(text, sender, sender_timestamp.unwrap_or(timestamp))?,
             ))
         }
-    }
-}
-
-fn prefix_len(s: &str, pred: impl Fn(u32) -> bool) -> usize {
-    s.chars()
-        .take_while(|c| pred(*c as u32))
-        .map(char::len_utf8)
-        .sum()
-}
-
-pub fn prose_excluding_sequences(raw: &str) -> Option<Cow<'_, str>> {
-    if !raw.contains(SQ1) {
-        return Some(Cow::Borrowed(raw));
-    }
-    let matches = find_mesh_seq_spans(raw);
-    if matches.is_empty() {
-        return Some(Cow::Borrowed(raw));
-    }
-    let prose = build_prose_text(raw, &matches);
-    (!prose.is_empty()).then_some(Cow::Owned(prose))
-}
-
-pub fn find_mesh_seq_spans(text: &str) -> Vec<(usize, usize)> {
-    let (mut matches, mut cur) = (Vec::new(), 0usize);
-    while cur < text.len() {
-        cur += prefix_len(&text[cur..], is_token_whitespace_scalar);
-        if cur >= text.len() {
-            break;
-        }
-        let tok_start = cur;
-        cur += prefix_len(&text[cur..], |cp| !is_token_whitespace_scalar(cp));
-        let start = tok_start + prefix_len(&text[tok_start..cur], is_invisible_dropped_scalar);
-        if !text[start..cur].starts_with(SQ1) {
-            continue;
-        }
-        let body = start + SQ1.len();
-        if body >= cur {
-            continue;
-        }
-        if parse_sq1_body(&text[body..cur]).is_some() {
-            matches.push((start, cur));
-            continue;
-        }
-        let vis_end = cur
-            - text[body..cur]
-                .chars()
-                .rev()
-                .take_while(|c| is_invisible_dropped_scalar(*c as u32))
-                .map(char::len_utf8)
-                .sum::<usize>();
-        if let Some(last) = text[body..vis_end].chars().next_back()
-            && TRAILING_PUNCT.contains(&last)
-            && vis_end - last.len_utf8() > body
-            && parse_sq1_body(&text[body..vis_end - last.len_utf8()]).is_some()
-        {
-            matches.push((start, vis_end - last.len_utf8()));
-        }
-    }
-    matches
-}
-
-fn read_varint(bytes: &[u8], cur: &mut usize, limit: usize) -> Option<usize> {
-    let first = *bytes.get(*cur)?;
-    *cur += 1;
-    if (first & 0x80) == 0 {
-        return (*cur <= limit).then_some(usize::from(first));
-    }
-    let second = *bytes.get(*cur)?;
-    *cur += 1;
-    (*cur <= limit && (second & 0x80) == 0)
-        .then_some(usize::from(first & 0x7F) | (usize::from(second) << 7))
-}
-
-fn skip_drum_mask(bytes: &[u8], cur: usize, byte_count: usize, limit: usize) -> Option<usize> {
-    usize::try_from(bytes.get(cur)?.count_ones())
-        .ok()?
-        .checked_mul(byte_count)?
-        .checked_add(cur + 1)
-        .filter(|&n| n <= limit)
-}
-
-fn read_voice_max_step(
-    bytes: &[u8],
-    cur: &mut usize,
-    limit: usize,
-    total: &mut usize,
-) -> Option<usize> {
-    if cur.checked_add(3)? > limit || bytes[*cur] > 99 {
-        return None;
-    }
-    *cur += 2;
-    let len = read_varint(bytes, cur, limit)?;
-    let end = cur.checked_add(len)?;
-    if end > limit {
-        return None;
-    }
-    let (mut steps, mut j) = (Vec::new(), *cur);
-    while j < end {
-        let (code, dur) = (bytes[j] >> 3, usize::from(bytes[j] & 7));
-        j += 1;
-        if code == 30 {
-            let y = *bytes.get(j)?;
-            j += 1;
-            let (count, dist) = if (y & 0x80) != 0 {
-                let z = *bytes.get(j)?;
-                j += 1;
-                (
-                    ((dur << 6) | (usize::from(y >> 1) & 63)) + 2,
-                    ((usize::from(y & 1) << 8) | usize::from(z)) + 1,
-                )
-            } else {
-                (
-                    ((dur << 1) | usize::from((y >> 6) & 1)) + 2,
-                    usize::from(y & 63) + 1,
-                )
-            };
-            let from = steps.len().checked_sub(dist)?;
-            *total = total.checked_add(count)?;
-            if j > end || steps.len().saturating_add(count) > 65_535 || *total > 65_535 {
-                return None;
-            }
-            for q in 0..count {
-                steps.push(steps[from + q]);
-            }
-        } else {
-            *total = total.checked_add(1)?;
-            if steps.len() >= 65_535 || *total > 65_535 {
-                return None;
-            }
-            steps.push(DUR[dur]);
-        }
-    }
-    *cur = end;
-    Some(steps.into_iter().sum())
-}
-
-pub fn is_valid_v4_song(bytes: &[u8]) -> bool {
-    if bytes.len() < 3 {
-        return false;
-    }
-    let (rev, spq, bpm, parts) = (
-        bytes[0] >> 4,
-        u16::from(bytes[0] & 0x0F),
-        u16::from(bytes[1]) + 40,
-        bytes[2],
-    );
-    if rev != 4 || spq == 0 {
-        return false;
-    }
-    let mut cur = 3usize;
-    let bar_steps = if (parts & 0x08) != 0 {
-        let Some(&b) = bytes.get(cur).filter(|&&b| b != 0) else {
-            return false;
-        };
-        cur += 1;
-        usize::from(b)
-    } else {
-        usize::from(spq) * 4
-    };
-    let Some(pat_steps) = bar_steps.checked_mul(usize::from((parts >> 5) & 3) + 1) else {
-        return false;
-    };
-    let (mut total, mut max_steps) = (0usize, 0usize);
-    for v in 0..2 {
-        if (parts & (1 << v)) != 0 {
-            let Some(s) = read_voice_max_step(bytes, &mut cur, bytes.len(), &mut total) else {
-                return false;
-            };
-            max_steps = max_steps.max(s);
-        }
-    }
-    let (has_drums, byte_count) = ((parts & 0x04) != 0, pat_steps.div_ceil(8));
-    if has_drums {
-        let Some(next) = skip_drum_mask(bytes, cur, byte_count, bytes.len()) else {
-            return false;
-        };
-        cur = next;
-    }
-    let mut order_len = 0usize;
-    if (parts & 0x10) != 0 {
-        let mut seen = [false; 11];
-        while cur < bytes.len() {
-            if cur + 2 > bytes.len() {
-                return false;
-            }
-            let kind = bytes[cur];
-            cur += 1;
-            if (1..=10).contains(&kind) && mem::replace(&mut seen[kind as usize], true) {
-                return false;
-            }
-            let Some(end) = read_varint(bytes, &mut cur, bytes.len())
-                .and_then(|l| cur.checked_add(l))
-                .filter(|&e| e <= bytes.len())
-            else {
-                return false;
-            };
-            if end > cur && kind == 1 {
-                let extra = usize::from(bytes[cur]);
-                if extra >= 8 {
-                    return false;
-                }
-                let mut bc = cur + 1;
-                for _ in 0..extra {
-                    let Some(next) = skip_drum_mask(bytes, bc, byte_count, end) else {
-                        return false;
-                    };
-                    bc = next;
-                }
-                while bc < end {
-                    order_len = order_len.saturating_add(usize::from(bytes[bc] & 31) + 1);
-                    bc += 1;
-                }
-            } else if end > cur && kind == 2 {
-                let (mask, mut bc) = (bytes[cur], cur + 1);
-                for k in 0..8 {
-                    if (mask & (1 << k)) != 0 {
-                        let Some(s) = read_voice_max_step(bytes, &mut bc, end, &mut total) else {
-                            return false;
-                        };
-                        max_steps = max_steps.max(s);
-                    }
-                }
-            } else if end > cur && kind == 4 {
-                let mut bc = cur;
-                while bc < end {
-                    let Some(next) = skip_drum_mask(bytes, bc + 1, byte_count, end) else {
-                        return false;
-                    };
-                    bc = next;
-                }
-            }
-            cur = end;
-        }
-    } else if cur < bytes.len() {
-        return false;
-    }
-    let drum_steps = if order_len > 0 {
-        order_len * bar_steps
-    } else {
-        pat_steps
-    };
-    let total_steps = if has_drums {
-        max_steps.max(drum_steps)
-    } else {
-        max_steps
-    };
-    total_steps > 0 && (total_steps as f64) * 60.0 / f64::from(bpm) / f64::from(spq) <= 600.0
-}
-
-fn build_prose_text(text: &str, matches: &[(usize, usize)]) -> String {
-    let (mut raw, mut cur) = (String::with_capacity(text.len()), 0usize);
-    for &(s, e) in matches {
-        raw.push_str(&text[cur..s]);
-        cur = e;
-    }
-    raw.push_str(&text[cur..]);
-    let trimmed = raw.trim_matches(|c: char| is_dropped_text_scalar(c as u32));
-    let (mut norm, mut ws) = (String::with_capacity(trimmed.len()), false);
-    for ch in trimmed.chars() {
-        let cp = ch as u32;
-        if is_invisible_dropped_scalar(cp) {
-            continue;
-        }
-        if is_token_whitespace_scalar(cp) && cp != 0x000A && cp != 0x000D {
-            if !mem::replace(&mut ws, true) {
-                norm.push(ch);
-            }
-        } else {
-            norm.push(ch);
-            ws = false;
-        }
-    }
-    let out = norm
-        .trim_matches(|c: char| is_dropped_text_scalar(c as u32))
-        .to_owned();
-    if let &[(.., end)] = matches {
-        let mut chars = out.chars();
-        if let Some(sole) = chars.next()
-            && chars.next().is_none()
-            && TRAILING_PUNCT.contains(&sole)
-            && text[end..].starts_with(sole)
-            && text[end..]
-                .chars()
-                .skip(1)
-                .all(|c| is_dropped_text_scalar(c as u32))
-        {
-            return String::new();
-        }
-    }
-    out
-}
-
-const fn is_token_whitespace_scalar(cp: u32) -> bool {
-    is_msg_space(cp) || is_msg_trim(cp) || cp == 0x0085
-}
-
-const fn is_invisible_dropped_scalar(cp: u32) -> bool {
-    matches!(cp, 0x001C..=0x001F | 0x200B..=0x200D | 0x2060 | 0xFEFF)
-}
-
-const fn is_dropped_text_scalar(cp: u32) -> bool {
-    is_token_whitespace_scalar(cp) || is_invisible_dropped_scalar(cp)
-}
-
-const fn is_msg_space(cp: u32) -> bool {
-    matches!(cp, 0x0009..=0x000D | 0x0020 | 0x2028 | 0x2029)
-}
-
-const fn is_msg_trim(cp: u32) -> bool {
-    matches!(
-        cp,
-        0x0020 | 0x00A0 | 0x1680 | 0x2000..=0x200A | 0x202F | 0x205F | 0x3000
-    )
-}
-
-const fn is_msg_dropped(cp: u32) -> bool {
-    matches!(cp, 0x0000..=0x001F | 0x007F..=0x009F | 0x061C | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0xFEFF)
-}
-
-fn trim_edges(chars: &mut Vec<char>) {
-    match chars.iter().position(|&c| !is_msg_trim(c as u32)) {
-        Some(s) => drop(chars.drain(..s)),
-        None => chars.clear(),
-    }
-    while chars.last().is_some_and(|&c| is_msg_trim(c as u32)) {
-        chars.pop();
     }
 }

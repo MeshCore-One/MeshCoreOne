@@ -38,8 +38,10 @@ object MeshSeqTransport {
         )
     }
 
-    fun dataField(text: String, senderName: String, sendTime: Long): ByteArray =
-        meshSeqDataField(text, senderName, sendTime.toUInt()) ?: throw MeshSeqCodecException.Damaged
+    fun dataField(text: String, senderName: String, sendTime: Long): ByteArray {
+        if (!text.contains(MeshSeqCodec.TEXT_PREFIX)) throw MeshSeqCodecException.Damaged
+        return meshSeqDataField(text, senderName, sendTime.toUInt()) ?: throw MeshSeqCodecException.Damaged
+    }
 
     fun decode(dataType: Int, data: ByteArray): DecodedDatagram? {
         if (dataType != APPLICATION_DATA_TYPE ||

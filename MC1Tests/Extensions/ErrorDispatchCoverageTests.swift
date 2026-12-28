@@ -34,6 +34,8 @@ struct ErrorDispatchCoverageTests {
       + "MC1Services before reaching view alerts.",
     "McoImageError": "Internal UniFFI error from MC1FFIBindings; mapped to MCOImageCodecError inside "
       + "MC1Services before reaching view alerts.",
+    "MeshSeqCodecError": "Internal UniFFI error from MC1FFIBindings; mapped to MC1Services.MeshSeqCodecError "
+      + "inside MC1Services before reaching view alerts.",
   ]
 
   // MARK: - Test
