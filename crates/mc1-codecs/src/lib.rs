@@ -9,5 +9,6 @@ pub mod identity;
 pub mod log_redaction;
 pub mod media;
 pub mod reactions;
+pub mod url_safety;
 
 pub use {dedup::*, identity::*};

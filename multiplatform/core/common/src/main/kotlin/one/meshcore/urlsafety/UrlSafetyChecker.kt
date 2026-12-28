@@ -19,6 +19,10 @@ import one.meshcore.network.readBoundedBytes
 import one.meshcore.prefs.PreferencesStore
 import one.meshcore.runExceptionFallback
 import one.meshcore.text.percentDecodeUtf8
+import uniffi.mc1_codecs.UrlSafetyEvaluation
+import uniffi.mc1_ffi.evaluateUrlSafety
+import uniffi.mc1_ffi.normalizeUrlHost
+import uniffi.mc1_ffi.parseUrlhausHosts
 import java.io.File
 import java.net.InetAddress
 import java.net.UnknownHostException
@@ -27,37 +31,18 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 
 object UrlSafetyChecker {
-    val allowedHosts: Set<String> = setOf("media.giphy.com", "i.giphy.com")
-
     const val DNS_TIMEOUT_MS: Long = 5_000
-
-    private val allowedSchemes = setOf("http", "https")
-
-    private const val MAX_ASCII_CONTROL_OR_SPACE: Int = 0x20
-    private const val ASCII_DELETE: Int = 0x7F
 
     suspend fun isSafe(
         url: String,
         resolver: HostResolver,
         isBlockedHost: suspend (String) -> Boolean = { false },
-    ): Boolean {
-        val rawHost = httpHost(url) ?: return false
-        if (rawHost.any { it.code <= MAX_ASCII_CONTROL_OR_SPACE || it.code == ASCII_DELETE } || '%' in rawHost) {
-            return false
-        }
-        val host = MalwareDomainFilter.normalizeHost(rawHost)
-        if (host.isEmpty()) return false
-        if (host in allowedHosts) return true
-        if (IpAddressClassifier.isPrivateOrReserved(host)) return false
-        if (isBlockedHost(host)) return false
-        return resolveAndCheck(host, resolver)
-    }
-
-    private fun httpHost(url: String): String? {
-        val components = UrlComponents.parse(url) ?: return null
-        val scheme = components.scheme?.lowercase()
-        if (scheme !in allowedSchemes) return null
-        return components.host
+    ): Boolean = when (val eval = evaluateUrlSafety(url)) {
+        UrlSafetyEvaluation.AllowListed -> true
+        UrlSafetyEvaluation.Rejected -> false
+        is UrlSafetyEvaluation.PublicIpLiteral -> !isBlockedHost(eval.host)
+        is UrlSafetyEvaluation.NeedsDns ->
+            if (isBlockedHost(eval.host)) false else resolveAndCheck(eval.host, resolver)
     }
 
     private suspend fun resolveAndCheck(host: String, resolver: HostResolver): Boolean {
@@ -227,25 +212,9 @@ class MalwareDomainFilter(private val source: BlocklistSource) {
 
         const val LAST_REFRESH_KEY: String = "MalwareDomainFilter.lastRefresh"
 
-        fun normalizeHost(host: String): String {
-            val trimmed = host.trim()
-            val decoded = if ('%' in trimmed) percentDecodeUtf8(trimmed) ?: return "" else trimmed
-            return decoded.trim().lowercase().trimEnd('.')
-        }
+        fun normalizeHost(host: String): String = normalizeUrlHost(host)
 
-        fun parseHostsFile(text: String): Set<String> {
-            val domains = mutableSetOf<String>()
-            for (rawLine in text.lineSequence()) {
-                val cleanLine = rawLine.trim()
-                if (cleanLine.isEmpty() || cleanLine.startsWith("#")) continue
-                val whitespaceIndex = cleanLine.indexOfFirst { it.isWhitespace() }
-                if (whitespaceIndex > 0) {
-                    val host = normalizeHost(cleanLine.substring(whitespaceIndex + 1))
-                    if (host.isNotEmpty()) domains.add(host)
-                }
-            }
-            return domains
-        }
+        fun parseHostsFile(text: String): Set<String> = parseUrlhausHosts(text).toSet()
     }
 }
 

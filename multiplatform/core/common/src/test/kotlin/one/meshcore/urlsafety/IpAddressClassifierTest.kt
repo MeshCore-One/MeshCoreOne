@@ -153,4 +153,13 @@ class IpAddressClassifierTest {
         assertPublic("1:2:3:4:5:6:7:8:9")
         assertPublic("gggg::1")
     }
+
+    @Test
+    fun detectsIpv4TranslatedIsatapAndUnwrapsNat64PublicAddress() {
+        assertPrivate("::ffff:0:127.0.0.1")
+        assertPrivate("::ffff:0:8.8.8.8")
+        assertPublic("64:ff9b::93.184.216.34")
+        assertPrivate("64:ff9b::127.0.0.1")
+        assertPrivate("::5efe:127.0.0.1")
+    }
 }

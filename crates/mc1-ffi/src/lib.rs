@@ -16,7 +16,7 @@ use crate::error::FfiError;
 use crate::runtime::FfiCancelToken;
 use mc1_app::radio_presets::{self as presets, RadioRegionFilter};
 use mc1_app::{NoReplyCommandKind, RadioPresetCatalog, RadioRegion, SensorSettingsPage};
-use mc1_codecs::{ContactId, dedup, log_redaction, media, reactions};
+use mc1_codecs::{ContactId, dedup, log_redaction, media, reactions, url_safety};
 use meshcore::{CliResponse, generate_identity_seeded};
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -436,4 +436,29 @@ pub fn redact_cli_response(
 #[uniffi::export]
 pub fn redact_node_name(name: String) -> String {
     log_redaction::node_name(&name)
+}
+
+#[uniffi::export]
+pub fn evaluate_url_safety(url: String) -> url_safety::UrlSafetyEvaluation {
+    url_safety::evaluate_url_safety(&url)
+}
+
+#[uniffi::export]
+pub fn classify_ip_literal(address: String) -> url_safety::IpLiteralClassification {
+    url_safety::classify_ip_literal(&address)
+}
+
+#[uniffi::export]
+pub fn is_private_or_reserved_ip_bytes(bytes: Vec<u8>) -> bool {
+    url_safety::is_private_or_reserved_ip_bytes(&bytes)
+}
+
+#[uniffi::export]
+pub fn normalize_url_host(host: String) -> String {
+    url_safety::normalize_url_host(&host)
+}
+
+#[uniffi::export]
+pub fn parse_urlhaus_hosts(text: String) -> Vec<String> {
+    url_safety::parse_urlhaus_hosts(&text)
 }

@@ -183,6 +183,8 @@ struct URLSafetyCheckerTests {
     #expect(!URLSafetyChecker.isPrivateOrReserved("2002:0808:0808::1"))
     #expect(URLSafetyChecker.isPrivateOrReserved("fec0::1"))
     #expect(URLSafetyChecker.isPrivateOrReserved("100::1"))
+    #expect(URLSafetyChecker.isPrivateOrReserved("2001::1"))
+    #expect(URLSafetyChecker.isPrivateOrReserved("::5efe:127.0.0.1"))
     #expect(URLSafetyChecker.isPrivateOrReserved("2001:db8::1"))
   }
 
