@@ -22,7 +22,6 @@ kotlin {
         commonMain {
             kotlin.srcDir(syncUniffiKotlinBindings)
             dependencies {
-                api(project(":core:common"))
                 implementation(libs.kotlinx.coroutines.core)
                 compileOnly(libs.jna.jvm)
             }

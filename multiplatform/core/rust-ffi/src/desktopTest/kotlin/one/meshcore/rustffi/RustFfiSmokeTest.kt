@@ -1,6 +1,5 @@
 package one.meshcore.rustffi
 
-import one.meshcore.model.Uuid
 import uniffi.mc1_ffi.FfiEventBatch
 import uniffi.mc1_ffi.FfiSecretLoadResult
 import uniffi.mc1_ffi.FfiSecretStore
@@ -11,41 +10,9 @@ import uniffi.mc1_ffi.initLogging
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
-import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 
 class RustFfiSmokeTest {
-    @Test
-    fun uuidBytesRoundTripMatchesRfc4122BigEndian() {
-        val original = Uuid("01234567-89AB-CDEF-0123-456789ABCDEF")
-        val bytes = original.toFfiBytes()
-        assertEquals(16, bytes.size)
-        assertContentEquals(
-            byteArrayOf(
-                0x01,
-                0x23,
-                0x45,
-                0x67,
-                0x89.toByte(),
-                0xAB.toByte(),
-                0xCD.toByte(),
-                0xEF.toByte(),
-                0x01,
-                0x23,
-                0x45,
-                0x67,
-                0x89.toByte(),
-                0xAB.toByte(),
-                0xCD.toByte(),
-                0xEF.toByte(),
-            ),
-            bytes,
-        )
-        assertEquals(original, bytes.toMc1Uuid())
-        assertFailsWith<IllegalArgumentException> { ByteArray(15).toMc1Uuid() }
-    }
-
     @Test
     fun runtimeOpensAndQueriesInsideMultiplatformGradle() {
         initLogging()

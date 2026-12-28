@@ -60,6 +60,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
@@ -67,6 +68,36 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RustStoreAdaptersTest {
+    @Test
+    fun uuidBytesRoundTripMatchesRfc4122BigEndian() {
+        val original = Uuid("01234567-89AB-CDEF-0123-456789ABCDEF")
+        val bytes = original.toFfiBytes()
+        assertEquals(16, bytes.size)
+        assertContentEquals(
+            byteArrayOf(
+                0x01,
+                0x23,
+                0x45,
+                0x67,
+                0x89.toByte(),
+                0xAB.toByte(),
+                0xCD.toByte(),
+                0xEF.toByte(),
+                0x01,
+                0x23,
+                0x45,
+                0x67,
+                0x89.toByte(),
+                0xAB.toByte(),
+                0xCD.toByte(),
+                0xEF.toByte(),
+            ),
+            bytes,
+        )
+        assertEquals(original, bytes.toMc1Uuid())
+        assertFailsWith<IllegalArgumentException> { ByteArray(15).toMc1Uuid() }
+    }
+
     private class CountingDispatcher(private val delegate: CoroutineDispatcher) : CoroutineDispatcher() {
         val dispatches = AtomicInteger(0)
 
