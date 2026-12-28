@@ -8,6 +8,9 @@ const MAX_HOUR: u8 = 23;
 const MINUTES_PER_HOUR: i64 = 60;
 const MINUTES_PER_DAY: i64 = 1440;
 const MAX_APP_DESIGNATOR_BYTES: usize = 32;
+const MAX_LATITUDE: f64 = 90.0;
+const MAX_LONGITUDE: f64 = 180.0;
+const MAX_CALLSIGN_BYTES: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -165,15 +168,23 @@ fn extract(freetext: Option<&str>, codes: &[String]) -> Extraction {
     let mut removed: Vec<Range<usize>> = Vec::new();
     let mut out = Extraction::default();
 
-    // Claim order is fixed by MECP §6.1: app designator, timestamp, person count, then R03 duration.
+    // Claim order is fixed by MECP §6.1: app designator, GPS, timestamp, callsign, person count, then R03 duration.
     if let Some(designator) = app_designator(text, codes) {
         claimed.push(designator);
+    }
+
+    if let Some(position) = first_position(text, &claimed) {
+        claimed.push(position);
     }
 
     if let Some((hhmm, range)) = first_timestamp(text, &claimed) {
         out.timestamp_hhmm = Some(hhmm);
         claimed.push(range.clone());
         removed.push(range);
+    }
+
+    if let Some(callsign) = first_callsign(text, &claimed) {
+        claimed.push(callsign);
     }
 
     if let Some((count, range)) = first_pax(text, &claimed) {
@@ -290,6 +301,155 @@ fn app_designator(text: &str, codes: &[String]) -> Option<Range<usize>> {
     is_bounded(&range, text).then_some(range)
 }
 
+struct PositionMatch {
+    range: Range<usize>,
+    lat: Range<usize>,
+    lon: Range<usize>,
+}
+
+fn first_position(text: &str, claimed: &[Range<usize>]) -> Option<Range<usize>> {
+    let bytes = text.as_bytes();
+    let mut cursor = 0;
+    while cursor < bytes.len() {
+        let m = find_first_position_match(bytes, cursor)?;
+        let valid = is_bounded(&m.range, text)
+            && !overlaps(claimed, &m.range)
+            && text
+                .get(m.lat)
+                .and_then(|s| s.parse::<f64>().ok())
+                .is_some_and(|lat| lat.abs() <= MAX_LATITUDE)
+            && text
+                .get(m.lon)
+                .and_then(|s| s.parse::<f64>().ok())
+                .is_some_and(|lon| lon.abs() <= MAX_LONGITUDE);
+        if valid {
+            return Some(m.range);
+        }
+        cursor = m.range.end;
+    }
+    None
+}
+
+fn find_first_position_match(bytes: &[u8], cursor: usize) -> Option<PositionMatch> {
+    let mut pos = cursor;
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        let d1_start = if b == b'+' || b == b'-' {
+            if !bytes.get(pos + 1).is_some_and(u8::is_ascii_digit) {
+                pos += 1;
+                continue;
+            }
+            pos + 1
+        } else if b.is_ascii_digit() {
+            pos
+        } else {
+            pos += 1;
+            continue;
+        };
+
+        let mut d1_end = d1_start + 1;
+        while d1_end < bytes.len() && bytes[d1_end].is_ascii_digit() {
+            d1_end += 1;
+        }
+
+        if let Some(m) = match_position_tail(bytes, pos, d1_end) {
+            return Some(m);
+        }
+
+        pos = d1_end;
+    }
+    None
+}
+
+fn match_position_tail(bytes: &[u8], start: usize, d1_end: usize) -> Option<PositionMatch> {
+    if bytes.get(d1_end) != Some(&b'.') {
+        return None;
+    }
+    let f1_start = d1_end + 1;
+    if !bytes.get(f1_start).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut f1_end = f1_start + 1;
+    while f1_end < bytes.len() && bytes[f1_end].is_ascii_digit() {
+        f1_end += 1;
+    }
+
+    if bytes.get(f1_end) != Some(&b',') {
+        return None;
+    }
+    let lon_start = if bytes.get(f1_end + 1) == Some(&b' ') {
+        f1_end + 2
+    } else {
+        f1_end + 1
+    };
+
+    let d2_start = if matches!(bytes.get(lon_start), Some(b'+' | b'-')) {
+        lon_start + 1
+    } else {
+        lon_start
+    };
+    if !bytes.get(d2_start).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut d2_end = d2_start + 1;
+    while d2_end < bytes.len() && bytes[d2_end].is_ascii_digit() {
+        d2_end += 1;
+    }
+
+    if bytes.get(d2_end) != Some(&b'.') {
+        return None;
+    }
+    let f2_start = d2_end + 1;
+    if !bytes.get(f2_start).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut f2_end = f2_start + 1;
+    while f2_end < bytes.len() && bytes[f2_end].is_ascii_digit() {
+        f2_end += 1;
+    }
+
+    Some(PositionMatch {
+        range: start..f2_end,
+        lat: start..f1_end,
+        lon: lon_start..f2_end,
+    })
+}
+
+fn first_callsign(text: &str, claimed: &[Range<usize>]) -> Option<Range<usize>> {
+    let bytes = text.as_bytes();
+    let mut cursor = 0;
+    while cursor < bytes.len() {
+        let rel = bytes.get(cursor..)?.iter().position(|&b| b == b'~')?;
+        let tilde = cursor + rel;
+        let body_start = tilde + 1;
+        if !bytes.get(body_start).is_some_and(u8::is_ascii_alphanumeric) {
+            cursor = body_start;
+            continue;
+        }
+        let mut end = body_start + 1;
+        while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
+            end += 1;
+        }
+        while bytes.get(end) == Some(&b'/')
+            && bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric)
+        {
+            end += 2;
+            while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
+                end += 1;
+            }
+        }
+        let range = tilde..end;
+        if is_bounded(&range, text)
+            && !overlaps(claimed, &range)
+            && end - body_start <= MAX_CALLSIGN_BYTES
+        {
+            return Some(range);
+        }
+        cursor = end;
+    }
+    None
+}
+
 fn first_timestamp(text: &str, claimed: &[Range<usize>]) -> Option<(String, Range<usize>)> {
     let bytes = text.as_bytes();
     let mut cursor = 0;
@@ -401,7 +561,7 @@ fn first_pax(text: &str, claimed: &[Range<usize>]) -> Option<(i64, Range<usize>)
         let digits = text.get(start..digit_end)?;
         if is_bounded(&range, text)
             && !overlaps(claimed, &range)
-            && is_valid_number(digits, start, text)
+            && is_valid_number(digits, start, text, claimed)
         {
             let count = text.get(nonzero..digit_end)?.parse::<i64>().ok()?;
             return Some((count, range));
@@ -476,7 +636,7 @@ fn first_duration(
             None => None,
         };
         if !overlaps(claimed, &m.range)
-            && is_valid_number(count, m.count_range.start, text)
+            && is_valid_number(count, m.count_range.start, text, claimed)
             && let Some(minutes) = parse_duration_minutes(count, extra, unit)
             && minutes > 0
         {
@@ -641,9 +801,9 @@ fn bare_duration(text: &str, claimed: &[Range<usize>]) -> Option<(i64, Range<usi
     let range = 0..end;
     let digits = text.get(num_start..end)?;
     if overlaps(claimed, &range)
-        || is_followed_by_fraction_or_clock_minutes(end, text)
+        || is_followed_by_fraction_or_clock_minutes(end, text, claimed)
         || !is_bounded(&range, text)
-        || is_colon_clock_minutes(digits, num_start, text)
+        || is_colon_clock_minutes(digits, num_start, text, claimed)
     {
         return None;
     }
@@ -661,33 +821,52 @@ fn parse_duration_minutes(count: &str, extra: Option<&str>, unit: DurationUnit) 
     scaled.checked_add(extra_minutes)
 }
 
-fn is_valid_number(digits: &str, start: usize, text: &str) -> bool {
-    !is_decimal_fraction(start, text) && !is_colon_clock_minutes(digits, start, text)
+fn byte_at(index: usize, bytes: &[u8], claimed: &[Range<usize>]) -> Option<u8> {
+    let &b = bytes.get(index)?;
+    if claimed.iter().any(|r| r.contains(&index)) {
+        Some(b' ')
+    } else {
+        Some(b)
+    }
 }
 
-fn is_decimal_fraction(before: usize, text: &str) -> bool {
+fn is_valid_number(digits: &str, start: usize, text: &str, claimed: &[Range<usize>]) -> bool {
+    !is_decimal_fraction(start, text, claimed)
+        && !is_colon_clock_minutes(digits, start, text, claimed)
+}
+
+fn is_decimal_fraction(before: usize, text: &str, claimed: &[Range<usize>]) -> bool {
     let bytes = text.as_bytes();
-    before >= 2 && matches!(bytes[before - 1], b'.' | b',') && bytes[before - 2].is_ascii_digit()
+    before >= 2
+        && matches!(byte_at(before - 1, bytes, claimed), Some(b'.' | b','))
+        && byte_at(before - 2, bytes, claimed).is_some_and(|b| b.is_ascii_digit())
 }
 
-fn is_colon_clock_minutes(digits: &str, before: usize, text: &str) -> bool {
+fn is_colon_clock_minutes(
+    digits: &str,
+    before: usize,
+    text: &str,
+    claimed: &[Range<usize>],
+) -> bool {
     let d = digits.as_bytes();
     if d.len() != 2 || !(b'0'..=b'5').contains(&d[0]) || !d[1].is_ascii_digit() {
         return false;
     }
     let bytes = text.as_bytes();
-    if before < 2 || bytes[before - 1] != b':' {
+    if before < 2 || byte_at(before - 1, bytes, claimed) != Some(b':') {
         return false;
     }
     let colon = before - 1;
+    let is_unclaimed_digit =
+        |idx: usize| byte_at(idx, bytes, claimed).is_some_and(|b| b.is_ascii_digit());
     let mut hour_start = colon - 1;
-    if !bytes[hour_start].is_ascii_digit() {
+    if !is_unclaimed_digit(hour_start) {
         return false;
     }
-    if hour_start > 0 && bytes[hour_start - 1].is_ascii_digit() {
+    if hour_start > 0 && is_unclaimed_digit(hour_start - 1) {
         hour_start -= 1;
     }
-    if hour_start > 0 && bytes[hour_start - 1].is_ascii_digit() {
+    if hour_start > 0 && is_unclaimed_digit(hour_start - 1) {
         return false;
     }
     let Some(hour_str) = text.get(hour_start..colon) else {
@@ -696,18 +875,20 @@ fn is_colon_clock_minutes(digits: &str, before: usize, text: &str) -> bool {
     hour_str.parse::<u8>().is_ok_and(|hour| hour <= MAX_HOUR)
 }
 
-fn is_followed_by_fraction_or_clock_minutes(end: usize, text: &str) -> bool {
+fn is_followed_by_fraction_or_clock_minutes(
+    end: usize,
+    text: &str,
+    claimed: &[Range<usize>],
+) -> bool {
     let bytes = text.as_bytes();
-    let Some(&sep) = bytes.get(end) else {
+    let Some(sep) = byte_at(end, bytes, claimed) else {
         return false;
     };
     match sep {
-        b'.' | b',' => bytes.get(end + 1).is_some_and(u8::is_ascii_digit),
+        b'.' | b',' => byte_at(end + 1, bytes, claimed).is_some_and(|b| b.is_ascii_digit()),
         b':' => {
-            bytes
-                .get(end + 1)
-                .is_some_and(|b| (b'0'..=b'5').contains(b))
-                && bytes.get(end + 2).is_some_and(u8::is_ascii_digit)
+            byte_at(end + 1, bytes, claimed).is_some_and(|b| (b'0'..=b'5').contains(&b))
+                && byte_at(end + 2, bytes, claimed).is_some_and(|b| b.is_ascii_digit())
         }
         _ => false,
     }
@@ -1094,6 +1275,106 @@ mod tests {
             unit_eta_in_designator.display_tail.as_deref(),
             Some("eta 45min")
         );
+    }
+
+    #[test]
+    fn characters_claimed_by_timestamp_are_not_decimal_or_clock_hour() {
+        for (tail, timestamp, pax) in [
+            ("@1430,4pax", "1430", 4),
+            ("@14:30,4pax", "1430", 4),
+            ("@6:12:12pax", "0612", 12),
+        ] {
+            let message = decode(&format!("MECP/1/S01 {tail}")).unwrap();
+            assert_eq!(message.timestamp_hhmm.as_deref(), Some(timestamp), "{tail}");
+            assert_eq!(message.person_count, Some(pax), "{tail}");
+        }
+        for tail in ["@1430,45min", "@6:12:45min"] {
+            let message = decode(&format!("MECP/2/R03 {tail}")).unwrap();
+            assert_eq!(message.eta_minutes, Some(45), "{tail}");
+        }
+    }
+
+    #[test]
+    fn claimed_position_or_callsign_is_not_decimal_or_clock_hour() {
+        let after_position = decode("MECP/0/M01 47.3769,8.5417,4pax").unwrap();
+        assert_eq!(after_position.person_count, Some(4));
+        assert_eq!(
+            after_position.display_tail.as_deref(),
+            Some("47.3769,8.5417,")
+        );
+
+        let position_first = decode("MECP/0/P05 @6:30.5,8.5").unwrap();
+        assert_eq!(position_first.timestamp_hhmm, None);
+        assert_eq!(position_first.display_tail.as_deref(), Some("@6:30.5,8.5"));
+
+        let after_callsign = decode("MECP/3/L20 ~12:30pax").unwrap();
+        assert_eq!(after_callsign.person_count, Some(30));
+        assert_eq!(after_callsign.display_tail.as_deref(), Some("~12:"));
+    }
+
+    #[test]
+    fn position_claim_ranges_signs_spacing_and_resumption() {
+        for tail in [
+            "-90.0, 180.0,4pax",
+            "+90.0,-180.0,4pax",
+            "91.0,8.5 47.3,8.5,4pax",
+            "47.3,181.0 47.3,8.5,4pax",
+            "1.2,x 47.3,8.5,4pax",
+            "1.2.3,4.5,4pax",
+            "+-47.3,8.5 47.3,8.5,4pax",
+        ] {
+            let message = decode(&format!("MECP/0/M01 {tail}")).unwrap();
+            assert_eq!(message.person_count, Some(4), "{tail}");
+        }
+
+        for tail in [
+            "91.0,8.5,4pax",
+            "47.3,181.0,4pax",
+            "47.3,  8.5,4pax",
+            "+-47.3,8.5,4pax",
+            "91.0,47.3,8.5,4pax",
+        ] {
+            let message = decode(&format!("MECP/0/M01 {tail}")).unwrap();
+            assert_eq!(message.person_count, None, "{tail}");
+        }
+    }
+
+    #[test]
+    fn callsign_claim_length_slashes_boundaries_and_resumption() {
+        for tail in [
+            "~123456789/12:30pax",
+            "~1234567890/12 ~12:30pax",
+            "~ ~12:30pax",
+            "~~AB ~12:30pax",
+            "~A/ ~12:30pax",
+            "~A/B/ ~12:30pax",
+            "\u{2014}~12:30pax",
+        ] {
+            let message = decode(&format!("MECP/3/L20 {tail}")).unwrap();
+            assert_eq!(message.person_count, Some(30), "{tail}");
+        }
+
+        for tail in [
+            "~~12:30pax",
+            "~1234567890/12:30pax",
+            "~A/12 ~12:30pax",
+            "~A//12:30pax",
+            "\u{00E9}~12:30pax",
+        ] {
+            let message = decode(&format!("MECP/3/L20 {tail}")).unwrap();
+            assert_eq!(message.person_count, None, "{tail}");
+        }
+    }
+
+    #[test]
+    fn bare_duration_ignores_following_claimed_position() {
+        let after_comma = decode("MECP/2/R03 15,47.3769,8.5417").unwrap();
+        assert_eq!(after_comma.eta_minutes, Some(15));
+        assert_eq!(after_comma.display_tail.as_deref(), Some(",47.3769,8.5417"));
+
+        let after_colon = decode("MECP/2/R03 15:30.5,8.5").unwrap();
+        assert_eq!(after_colon.eta_minutes, Some(15));
+        assert_eq!(after_colon.display_tail.as_deref(), Some(":30.5,8.5"));
     }
 
     #[test]
