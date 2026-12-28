@@ -261,6 +261,33 @@ struct MECPDecodeTests {
     #expect(etaInDesignator.displayTail == "eta 45")
   }
 
+  /// MECP §6.1 rule 6: the decimal and clock checks read claimed characters as spaces.
+  @Test
+  func `characters claimed by a timestamp are not a decimal or a clock hour`() throws {
+    for (tail, timestamp, pax) in [("@1430,4pax", "1430", 4), ("@14:30,4pax", "1430", 4), ("@6:12:12pax", "0612", 12)] {
+      let message = try #require(MECPDecode.decode("MECP/1/S01 \(tail)"), "\(tail)")
+      #expect(message.timestampHHMM == timestamp, "\(tail)")
+      #expect(message.personCount == pax, "\(tail)")
+    }
+    for tail in ["@1430,45min", "@6:12:45min"] {
+      let message = try #require(MECPDecode.decode("MECP/2/R03 \(tail)"), "\(tail)")
+      #expect(message.eta == 45, "\(tail)")
+    }
+  }
+
+  /// MECP §6.1 rule 5: GPS is claimed before the timestamp and a callsign before the person count.
+  @Test
+  func `a claimed position or callsign is not a decimal or a clock hour`() throws {
+    let afterPosition = try #require(MECPDecode.decode("MECP/0/M01 47.3769,8.5417,4pax"))
+    #expect(afterPosition.personCount == 4)
+
+    let positionFirst = try #require(MECPDecode.decode("MECP/0/P05 @6:30.5,8.5"))
+    #expect(positionFirst.timestampHHMM == nil)
+
+    let afterCallsign = try #require(MECPDecode.decode("MECP/3/L20 ~12:30pax"))
+    #expect(afterCallsign.personCount == 30)
+  }
+
   @Test
   func `whitespace left after a removal collapses, and a following word stays`() throws {
     let onlyWhitespace = try #require(MECPDecode.decode("MECP/1/S01 4pax\t@1430"))

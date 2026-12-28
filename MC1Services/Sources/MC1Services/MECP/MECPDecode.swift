@@ -69,16 +69,25 @@ public enum MECPDecode {
     var removed = RangeSet<String.Index>()
     var extraction = Extraction()
 
-    // Claim the app designator, timestamp, person count, then duration. A later match skips characters an
-    // earlier one claimed. The designator stays in the tail.
+    // MECP §6.1 rule 5 order: app designator, GPS, timestamp, callsign, person count, then duration. A later
+    // match skips characters an earlier one claimed. MC1 does not show the designator, GPS or callsign, so they
+    // are only claimed and stay in the tail. It reads no language hint or reference, so it claims neither.
     if let designator = appDesignator(in: freetext, codes: codes) {
       claimed.insert(contentsOf: designator)
+    }
+
+    if let position = firstPosition(in: freetext, excluding: claimed) {
+      claimed.insert(contentsOf: position)
     }
 
     if let match = firstTimestamp(in: freetext, excluding: claimed) {
       extraction.timestampHHMM = match.digits
       claimed.insert(contentsOf: match.range)
       removed.insert(contentsOf: match.range)
+    }
+
+    if let callsign = firstCallsign(in: freetext, excluding: claimed) {
+      claimed.insert(contentsOf: callsign)
     }
 
     if let pax = firstPax(in: freetext, excluding: claimed) {
@@ -103,6 +112,9 @@ public enum MECPDecode {
   static let asciiZero: UInt32 = 0x30
   static let asciiFive: UInt32 = 0x35
   private static let asciiNine: UInt32 = 0x39
+  private static let maxLatitude = 90.0
+  private static let maxLongitude = 180.0
+  private static let maxCallsignLength = 12
 
   /// MECP 1.4.0 §6.1 person count decoding pattern, without the boundaries `isBounded` checks.
   private static var paxPattern: Regex<(Substring, Substring)> {
@@ -113,6 +125,16 @@ public enum MECPDecode {
   /// hours come first so `@2300` matches whole rather than as `@230` followed by `0`.
   private static var timestampPattern: Regex<(Substring, Substring, Substring)> {
     #/@(2[0-3]|[01][0-9]|[0-9]):?([0-5][0-9])/#.matchingSemantics(.unicodeScalar)
+  }
+
+  /// MECP §6.1 GPS decoding pattern, without the boundaries `isBounded` checks.
+  private static var positionPattern: Regex<(Substring, Substring, Substring)> {
+    #/([+-]?[0-9]+\.[0-9]+), ?([+-]?[0-9]+\.[0-9]+)/#.matchingSemantics(.unicodeScalar)
+  }
+
+  /// MECP §6.1 callsign decoding pattern, without the boundaries `isBounded` checks.
+  private static var callsignPattern: Regex<(Substring, Substring)> {
+    #/~([A-Za-z0-9]+(?:/[A-Za-z0-9]+)*)/#.matchingSemantics(.unicodeScalar)
   }
 
   static func overlaps(_ claimed: RangeSet<String.Index>, _ range: Range<String.Index>) -> Bool {
@@ -130,7 +152,7 @@ public enum MECPDecode {
       let digits = text[match.range.lowerBound..<match.1.endIndex]
       if isBounded(match.range, in: text),
          !overlaps(claimed, match.range),
-         isValidPax(digits: digits, before: match.range.lowerBound, in: text) {
+         isValidPax(digits: digits, before: match.range.lowerBound, in: text, claimed: claimed) {
         guard let count = Int(match.1) else { return nil }
         return (count, match.range)
       }
@@ -143,19 +165,37 @@ public enum MECPDecode {
     scalar.value >= asciiZero && scalar.value <= asciiNine
   }
 
-  private static func isValidPax(digits: Substring, before start: String.Index, in text: String) -> Bool {
-    !isDecimalFraction(before: start, in: text)
-      && !isColonClockMinutes(digits: digits, before: start, in: text)
+  private static func isValidPax(
+    digits: Substring,
+    before start: String.Index,
+    in text: String,
+    claimed: RangeSet<String.Index>
+  ) -> Bool {
+    !isDecimalFraction(before: start, in: text, claimed: claimed)
+      && !isColonClockMinutes(digits: digits, before: start, in: text, claimed: claimed)
+  }
+
+  /// MECP §6.1 rule 6: a check on the characters around a match reads claimed characters as spaces.
+  static func scalar(
+    at index: String.Index,
+    in text: String,
+    claimed: RangeSet<String.Index>
+  ) -> Unicode.Scalar {
+    claimed.contains(index) ? " " : text.unicodeScalars[index]
   }
 
   /// A digit, then `.` or `,`, marks a fraction or a coordinate rather than a person count.
-  static func isDecimalFraction(before start: String.Index, in text: String) -> Bool {
+  static func isDecimalFraction(
+    before start: String.Index,
+    in text: String,
+    claimed: RangeSet<String.Index>
+  ) -> Bool {
     let scalars = text.unicodeScalars
     guard start > scalars.startIndex else { return false }
     let sepIndex = scalars.index(before: start)
-    let sep = scalars[sepIndex]
+    let sep = scalar(at: sepIndex, in: text, claimed: claimed)
     guard sep == "." || sep == ",", sepIndex > scalars.startIndex else { return false }
-    return isASCIIDigit(scalars[scalars.index(before: sepIndex)])
+    return isASCIIDigit(scalar(at: scalars.index(before: sepIndex), in: text, claimed: claimed))
   }
 
   /// Minutes of an `H:MM` or `HH:MM` clock, with or without `@`, are not a person count when the
@@ -163,7 +203,8 @@ public enum MECPDecode {
   static func isColonClockMinutes(
     digits: Substring,
     before start: String.Index,
-    in text: String
+    in text: String,
+    claimed: RangeSet<String.Index>
   ) -> Bool {
     let digitScalars = digits.unicodeScalars
     guard digitScalars.count == clockPartDigits else { return false }
@@ -174,19 +215,22 @@ public enum MECPDecode {
     }
 
     let scalars = text.unicodeScalars
+    let isUnclaimedDigit = { (index: String.Index) in isASCIIDigit(scalar(at: index, in: text, claimed: claimed)) }
     guard start > scalars.startIndex else { return false }
     let colonIndex = scalars.index(before: start)
-    guard scalars[colonIndex] == ":", colonIndex > scalars.startIndex else { return false }
+    guard scalar(at: colonIndex, in: text, claimed: claimed) == ":", colonIndex > scalars.startIndex else {
+      return false
+    }
 
     var hourStart = scalars.index(before: colonIndex)
-    guard isASCIIDigit(scalars[hourStart]) else { return false }
+    guard isUnclaimedDigit(hourStart) else { return false }
     if hourStart > scalars.startIndex {
       let prev = scalars.index(before: hourStart)
-      if isASCIIDigit(scalars[prev]) {
+      if isUnclaimedDigit(prev) {
         hourStart = prev
       }
     }
-    if hourStart > scalars.startIndex, isASCIIDigit(scalars[scalars.index(before: hourStart)]) {
+    if hourStart > scalars.startIndex, isUnclaimedDigit(scalars.index(before: hourStart)) {
       return false
     }
     guard let hour = Int(text[hourStart..<colonIndex]) else { return false }
@@ -236,6 +280,46 @@ public enum MECPDecode {
       if isBounded(match.range, in: text), !overlaps(claimed, match.range) {
         let hour = match.1.count == 1 ? "0\(match.1)" : String(match.1)
         return (hour + match.2, match.range)
+      }
+      cursor = match.range.upperBound
+    }
+    return nil
+  }
+
+  /// The first bounded GPS position within ±90, ±180 that misses `claimed`.
+  private static func firstPosition(
+    in text: String,
+    excluding claimed: RangeSet<String.Index>
+  ) -> Range<String.Index>? {
+    firstClaim(of: positionPattern, in: text, excluding: claimed) { match in
+      guard let latitude = Double(match.1), let longitude = Double(match.2) else { return false }
+      return abs(latitude) <= maxLatitude && abs(longitude) <= maxLongitude
+    }
+  }
+
+  /// The first bounded callsign of at most 12 characters that misses `claimed`.
+  private static func firstCallsign(
+    in text: String,
+    excluding claimed: RangeSet<String.Index>
+  ) -> Range<String.Index>? {
+    firstClaim(of: callsignPattern, in: text, excluding: claimed) { match in
+      match.1.unicodeScalars.count <= maxCallsignLength
+    }
+  }
+
+  /// The range of the first bounded match of `pattern` that misses `claimed` and passes `isValid`. A rejected
+  /// match resumes the search after its end (rule 6).
+  private static func firstClaim<Output>(
+    of pattern: Regex<Output>,
+    in text: String,
+    excluding claimed: RangeSet<String.Index>,
+    where isValid: (Regex<Output>.Match) -> Bool
+  ) -> Range<String.Index>? {
+    let scalars = text.unicodeScalars
+    var cursor = scalars.startIndex
+    while cursor < scalars.endIndex, let match = Substring(scalars[cursor...]).firstMatch(of: pattern) {
+      if isBounded(match.range, in: text), !overlaps(claimed, match.range), isValid(match) {
+        return match.range
       }
       cursor = match.range.upperBound
     }

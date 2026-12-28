@@ -88,7 +88,7 @@ extension MECPDecode {
       let extraMinutes = match.output.count > minutesGroup ? match.output[minutesGroup].substring : nil
       if let count = match.output[countGroup].substring,
          !overlaps(claimed, match.range),
-         isValidUnitNumber(count, in: text),
+         isValidUnitNumber(count, in: text, claimed: claimed),
          let minutes = minutes(count, extraMinutes, unit: unit), minutes > 0 {
         return (minutes, match.range)
       }
@@ -101,18 +101,22 @@ extension MECPDecode {
   private static func bareDuration(in text: String, excluding claimed: RangeSet<String.Index>) -> Claim<Int>? {
     guard let match = text.prefixMatch(of: bareDurationPattern),
           !overlaps(claimed, match.range),
-          !isFollowedByFractionOrClockMinutes(match.range.upperBound, in: text),
+          !isFollowedByFractionOrClockMinutes(match.range.upperBound, in: text, claimed: claimed),
           isBounded(match.range, in: text),
-          !isColonClockMinutes(digits: match.1, before: match.1.startIndex, in: text),
+          !isColonClockMinutes(digits: match.1, before: match.1.startIndex, in: text, claimed: claimed),
           let minutes = Int(match.1), minutes > 0 else {
       return nil
     }
     return (minutes, match.range)
   }
 
-  private static func isValidUnitNumber(_ digits: Substring, in text: String) -> Bool {
-    !isDecimalFraction(before: digits.startIndex, in: text)
-      && !isColonClockMinutes(digits: digits, before: digits.startIndex, in: text)
+  private static func isValidUnitNumber(
+    _ digits: Substring,
+    in text: String,
+    claimed: RangeSet<String.Index>
+  ) -> Bool {
+    !isDecimalFraction(before: digits.startIndex, in: text, claimed: claimed)
+      && !isColonClockMinutes(digits: digits, before: digits.startIndex, in: text, claimed: claimed)
   }
 
   private static func minutes(_ count: Substring, _ extraMinutes: Substring?, unit: DurationUnit) -> Int? {
@@ -126,12 +130,15 @@ extension MECPDecode {
   }
 
   /// `.` or `,` then a digit, or `:` then a minute value, after the bare number.
-  private static func isFollowedByFractionOrClockMinutes(_ end: String.Index, in text: String) -> Bool {
+  private static func isFollowedByFractionOrClockMinutes(
+    _ end: String.Index,
+    in text: String,
+    claimed: RangeSet<String.Index>
+  ) -> Bool {
     let scalars = text.unicodeScalars
     guard end < scalars.endIndex else { return false }
-    let separator = scalars[end]
-    let rest = scalars[scalars.index(after: end)...]
-    switch separator {
+    let rest = scalars.indices[scalars.index(after: end)...].lazy.map { scalar(at: $0, in: text, claimed: claimed) }
+    switch scalar(at: end, in: text, claimed: claimed) {
     case ".", ",":
       return rest.first.map(isASCIIDigit) ?? false
     case ":":
