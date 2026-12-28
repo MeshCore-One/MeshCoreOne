@@ -18,7 +18,7 @@ use crate::runtime::FfiCancelToken;
 use mc1_app::radio_presets::{self as presets, RadioRegionFilter};
 use mc1_app::{NoReplyCommandKind, RadioPresetCatalog, RadioRegion, SensorSettingsPage};
 use mc1_codecs::{
-    ContactId, dedup, log_redaction, mcoimg, mecp, media, meshcore_url, reactions, url_safety,
+    ContactId, dedup, log_redaction, mcoimg, mecp, media, meshcore_url, reactions, rf, url_safety,
 };
 use meshcore::{CliResponse, generate_identity_seeded};
 use std::sync::Arc;
@@ -596,4 +596,91 @@ pub fn export_meshcore_channel_uri(
     region_scope: Option<String>,
 ) -> String {
     meshcore_url::export_channel_uri(&name, &secret, region_scope.as_deref())
+}
+
+#[uniffi::export]
+pub fn rf_analyze_profile_le(
+    samples_f64_le: Vec<u8>,
+    start_height_m: f64,
+    end_height_m: f64,
+    frequency_mhz: f64,
+    refraction_k: f64,
+    use_first_sample_as_origin: bool,
+) -> Option<rf::RfPathAnalysisResult> {
+    rf::analyze_profile_le(
+        &samples_f64_le,
+        start_height_m,
+        end_height_m,
+        frequency_mhz,
+        refraction_k,
+        use_first_sample_as_origin,
+    )
+}
+
+#[uniffi::export]
+pub fn rf_build_profile_samples_le(
+    samples_f64_le: Vec<u8>,
+    start_height_m: f64,
+    end_height_m: f64,
+    frequency_mhz: f64,
+    refraction_k: f64,
+) -> Option<Vec<u8>> {
+    rf::build_profile_samples_le(
+        &samples_f64_le,
+        start_height_m,
+        end_height_m,
+        frequency_mhz,
+        refraction_k,
+    )
+}
+
+#[uniffi::export]
+pub fn rf_distance_meters(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    rf::distance_meters(lat1, lon1, lat2, lon2)
+}
+
+#[uniffi::export]
+pub fn rf_interpolate_coordinate(
+    lat1: f64,
+    lon1: f64,
+    lat2: f64,
+    lon2: f64,
+    fraction: f64,
+) -> Option<rf::RfGeoCoordinate> {
+    rf::interpolate_coordinate(lat1, lon1, lat2, lon2, fraction)
+}
+
+#[uniffi::export]
+pub fn rf_wavelength(frequency_mhz: f64) -> f64 {
+    rf::wavelength(frequency_mhz)
+}
+
+#[uniffi::export]
+pub fn rf_fresnel_radius(frequency_mhz: f64, d1_meters: f64, d2_meters: f64) -> f64 {
+    rf::fresnel_radius(frequency_mhz, d1_meters, d2_meters)
+}
+
+#[uniffi::export]
+pub fn rf_earth_bulge(d1_meters: f64, d2_meters: f64, refraction_k: f64) -> f64 {
+    rf::earth_bulge(d1_meters, d2_meters, refraction_k)
+}
+
+#[uniffi::export]
+pub fn rf_path_loss(distance_meters: f64, frequency_mhz: f64) -> f64 {
+    rf::path_loss(distance_meters, frequency_mhz)
+}
+
+#[uniffi::export]
+pub fn rf_diffraction_loss(
+    obstruction_height_meters: f64,
+    d1_meters: f64,
+    d2_meters: f64,
+    frequency_mhz: f64,
+) -> f64 {
+    rf::diffraction_loss(
+        obstruction_height_meters,
+        d1_meters,
+        d2_meters,
+        frequency_mhz,
+    )
 }

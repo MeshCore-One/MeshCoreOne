@@ -39,47 +39,18 @@ enum FresnelZoneRenderer {
     frequencyMHz: Double,
     refractionK: Double
   ) -> [ProfileSample] {
-    guard let first = elevationProfile.first,
-          let last = elevationProfile.last else { return [] }
-
-    // Calculate segment-relative distances for Fresnel/LOS calculations
-    // This handles both full paths (offset=0) and segment slices (offset>0)
-    let segmentOffset = first.distanceFromAMeters
-    let segmentLength = last.distanceFromAMeters - segmentOffset
-
-    let heightA = first.elevation + pointAHeight
-    let heightB = last.elevation + pointBHeight
-
-    return elevationProfile.map { sample in
-      // Use segment-relative distances for physics calculations
-      let distanceFromSegmentStart = sample.distanceFromAMeters - segmentOffset
-      let distanceToSegmentEnd = segmentLength - distanceFromSegmentStart
-
-      let yLOS = losHeight(
-        atDistance: distanceFromSegmentStart,
-        totalDistance: segmentLength,
-        heightA: heightA,
-        heightB: heightB
-      )
-
-      let radius = RFCalculator.fresnelRadius(
-        frequencyMHz: frequencyMHz,
-        distanceToAMeters: distanceFromSegmentStart,
-        distanceToBMeters: distanceToSegmentEnd
-      )
-
-      let earthBulge = RFCalculator.earthBulge(
-        distanceToAMeters: distanceFromSegmentStart,
-        distanceToBMeters: distanceToSegmentEnd,
-        refractionK: refractionK
-      )
-
-      // Preserve original x-coordinate for correct rendering position
-      return ProfileSample(
-        x: sample.distanceFromAMeters,
-        yTerrain: sample.elevation + earthBulge,
-        yLOS: yLOS,
-        fresnelRadius: radius
+    RFCalculator.profileSampleQuads(
+      from: elevationProfile,
+      startHeightMeters: pointAHeight,
+      endHeightMeters: pointBHeight,
+      frequencyMHz: frequencyMHz,
+      refractionK: refractionK
+    ).map { quad in
+      ProfileSample(
+        x: quad.x,
+        yTerrain: quad.yTerrain,
+        yLOS: quad.yLOS,
+        fresnelRadius: quad.fresnelRadius
       )
     }
   }

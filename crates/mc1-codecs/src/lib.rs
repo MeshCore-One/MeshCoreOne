@@ -13,6 +13,7 @@ pub mod media;
 pub mod meshcore_url;
 pub mod meshseq;
 pub mod reactions;
+pub mod rf;
 pub mod url_safety;
 
 pub use {dedup::*, identity::*};
