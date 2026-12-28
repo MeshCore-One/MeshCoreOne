@@ -572,6 +572,155 @@ pub const COUNTRY_CONTINENTS: &[(&str, RadioRegion)] = &[
     ("KR", Asia),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubdivisionSpec {
+    pub id: &'static str,
+    pub code: &'static str,
+    pub english_name: &'static str,
+    pub extra_names: &'static [&'static str],
+}
+
+const fn subdivision(
+    id: &'static str,
+    code: &'static str,
+    english_name: &'static str,
+    extra_names: &'static [&'static str],
+) -> SubdivisionSpec {
+    SubdivisionSpec {
+        id,
+        code,
+        english_name,
+        extra_names,
+    }
+}
+
+pub const US_SUBDIVISIONS: &[SubdivisionSpec] = &[
+    subdivision("US-AL", "AL", "Alabama", &[]),
+    subdivision("US-AK", "AK", "Alaska", &[]),
+    subdivision("US-AZ", "AZ", "Arizona", &[]),
+    subdivision("US-AR", "AR", "Arkansas", &[]),
+    subdivision("US-CA", "CA", "California", &[]),
+    subdivision("US-CO", "CO", "Colorado", &[]),
+    subdivision("US-CT", "CT", "Connecticut", &[]),
+    subdivision("US-DE", "DE", "Delaware", &[]),
+    subdivision(
+        "US-DC",
+        "DC",
+        "District of Columbia",
+        &["washington dc", "washington d.c."],
+    ),
+    subdivision("US-FL", "FL", "Florida", &[]),
+    subdivision("US-GA", "GA", "Georgia", &[]),
+    subdivision("US-HI", "HI", "Hawaii", &[]),
+    subdivision("US-ID", "ID", "Idaho", &[]),
+    subdivision("US-IL", "IL", "Illinois", &[]),
+    subdivision("US-IN", "IN", "Indiana", &[]),
+    subdivision("US-IA", "IA", "Iowa", &[]),
+    subdivision("US-KS", "KS", "Kansas", &[]),
+    subdivision("US-KY", "KY", "Kentucky", &[]),
+    subdivision("US-LA", "LA", "Louisiana", &[]),
+    subdivision("US-ME", "ME", "Maine", &[]),
+    subdivision("US-MD", "MD", "Maryland", &[]),
+    subdivision("US-MA", "MA", "Massachusetts", &[]),
+    subdivision("US-MI", "MI", "Michigan", &[]),
+    subdivision("US-MN", "MN", "Minnesota", &[]),
+    subdivision("US-MS", "MS", "Mississippi", &[]),
+    subdivision("US-MO", "MO", "Missouri", &[]),
+    subdivision("US-MT", "MT", "Montana", &[]),
+    subdivision("US-NE", "NE", "Nebraska", &[]),
+    subdivision("US-NV", "NV", "Nevada", &[]),
+    subdivision("US-NH", "NH", "New Hampshire", &[]),
+    subdivision("US-NJ", "NJ", "New Jersey", &[]),
+    subdivision("US-NM", "NM", "New Mexico", &[]),
+    subdivision("US-NY", "NY", "New York", &[]),
+    subdivision("US-NC", "NC", "North Carolina", &[]),
+    subdivision("US-ND", "ND", "North Dakota", &[]),
+    subdivision("US-OH", "OH", "Ohio", &[]),
+    subdivision("US-OK", "OK", "Oklahoma", &[]),
+    subdivision("US-OR", "OR", "Oregon", &[]),
+    subdivision("US-PA", "PA", "Pennsylvania", &[]),
+    subdivision("US-RI", "RI", "Rhode Island", &[]),
+    subdivision("US-SC", "SC", "South Carolina", &[]),
+    subdivision("US-SD", "SD", "South Dakota", &[]),
+    subdivision("US-TN", "TN", "Tennessee", &[]),
+    subdivision("US-TX", "TX", "Texas", &[]),
+    subdivision("US-UT", "UT", "Utah", &[]),
+    subdivision("US-VT", "VT", "Vermont", &[]),
+    subdivision("US-VA", "VA", "Virginia", &[]),
+    subdivision("US-WA", "WA", "Washington", &[]),
+    subdivision("US-WV", "WV", "West Virginia", &[]),
+    subdivision("US-WI", "WI", "Wisconsin", &[]),
+    subdivision("US-WY", "WY", "Wyoming", &[]),
+];
+
+pub const AU_SUBDIVISIONS: &[SubdivisionSpec] = &[
+    subdivision("AU-ACT", "ACT", "Australian Capital Territory", &[]),
+    subdivision("AU-NSW", "NSW", "New South Wales", &[]),
+    subdivision("AU-NT", "NT", "Northern Territory", &[]),
+    subdivision("AU-QLD", "QLD", "Queensland", &[]),
+    subdivision("AU-SA", "SA", "South Australia", &[]),
+    subdivision("AU-TAS", "TAS", "Tasmania", &[]),
+    subdivision("AU-VIC", "VIC", "Victoria", &[]),
+    subdivision("AU-WA", "WA", "Western Australia", &[]),
+];
+
+pub const CA_SUBDIVISIONS: &[SubdivisionSpec] = &[
+    subdivision("CA-AB", "AB", "Alberta", &[]),
+    subdivision("CA-BC", "BC", "British Columbia", &[]),
+    subdivision("CA-MB", "MB", "Manitoba", &[]),
+    subdivision("CA-NB", "NB", "New Brunswick", &[]),
+    subdivision(
+        "CA-NL",
+        "NL",
+        "Newfoundland and Labrador",
+        &["newfoundland"],
+    ),
+    subdivision("CA-NS", "NS", "Nova Scotia", &[]),
+    subdivision("CA-NT", "NT", "Northwest Territories", &["nwt"]),
+    subdivision("CA-NU", "NU", "Nunavut", &[]),
+    subdivision("CA-ON", "ON", "Ontario", &[]),
+    subdivision("CA-PE", "PE", "Prince Edward Island", &["pei"]),
+    subdivision("CA-QC", "QC", "Quebec", &[]),
+    subdivision("CA-SK", "SK", "Saskatchewan", &[]),
+    subdivision("CA-YT", "YT", "Yukon", &["yukon territory"]),
+];
+
+pub const US_COUNTIES: &[(&str, &[&str])] = &[("US-CA", SOCAL_COUNTIES)];
+
+fn subdivisions_for_country(country_code: &str) -> &'static [SubdivisionSpec] {
+    match country_code {
+        "US" => US_SUBDIVISIONS,
+        "AU" => AU_SUBDIVISIONS,
+        "CA" => CA_SUBDIVISIONS,
+        _ => &[],
+    }
+}
+
+pub fn match_subdivision(country_code: &str, normalized: &str) -> Option<String> {
+    subdivisions_for_country(country_code)
+        .iter()
+        .find(|spec| {
+            spec.code.eq_ignore_ascii_case(normalized)
+                || spec.english_name.eq_ignore_ascii_case(normalized)
+                || spec.extra_names.contains(&normalized)
+        })
+        .map(|spec| spec.id.to_owned())
+}
+
+pub fn match_county(country_code: &str, state_code: &str, normalized: &str) -> Option<String> {
+    if country_code != "US" {
+        return None;
+    }
+    US_COUNTIES
+        .iter()
+        .find(|(state, _)| *state == state_code)
+        .and_then(|(_, counties)| {
+            counties
+                .contains(&normalized)
+                .then(|| normalized.to_owned())
+        })
+}
+
 pub const STANDARD_BANDWIDTHS_HZ: &[u32] = &[
     7_800, 10_400, 15_600, 20_800, 31_250, 41_700, 62_500, 125_000, 250_000, 500_000,
 ];
@@ -910,6 +1059,21 @@ pub struct CountryContinent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CountrySubdivisionEntry {
+    pub id: String,
+    pub english_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CountryCatalogEntry {
+    pub id: String,
+    pub region: RadioRegion,
+    pub subdivisions: Vec<CountrySubdivisionEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RadioParamLimits {
     pub frequency_min_khz: u32,
     pub frequency_max_khz: u32,
@@ -929,6 +1093,7 @@ pub struct RadioPresetCatalog {
     pub presets: Vec<RadioPresetEntry>,
     pub repeat_presets: Vec<RadioPresetEntry>,
     pub continents: Vec<CountryContinent>,
+    pub countries: Vec<CountryCatalogEntry>,
     pub limits: RadioParamLimits,
 }
 
@@ -976,6 +1141,20 @@ pub fn radio_preset_catalog() -> RadioPresetCatalog {
             .map(|(code, region)| CountryContinent {
                 country_code: (*code).to_owned(),
                 region: *region,
+            })
+            .collect(),
+        countries: COUNTRY_CONTINENTS
+            .iter()
+            .map(|(code, region)| CountryCatalogEntry {
+                id: (*code).to_owned(),
+                region: *region,
+                subdivisions: subdivisions_for_country(code)
+                    .iter()
+                    .map(|spec| CountrySubdivisionEntry {
+                        id: spec.id.to_owned(),
+                        english_name: spec.english_name.to_owned(),
+                    })
+                    .collect(),
             })
             .collect(),
         limits: RadioParamLimits {
@@ -1074,6 +1253,159 @@ mod tests {
         }
         for code in ["JP", "KR"] {
             assert_eq!(regions_for_country(Some(code))[0], RadioRegion::Asia);
+        }
+    }
+
+    #[test]
+    fn country_catalog_matches_continents_and_subdivision_counts() {
+        use std::collections::BTreeSet;
+
+        let catalog = radio_preset_catalog();
+        assert_eq!(catalog.countries.len(), 36);
+        let continent_codes: BTreeSet<&str> = catalog
+            .continents
+            .iter()
+            .map(|c| c.country_code.as_str())
+            .collect();
+        let country_ids: BTreeSet<&str> = catalog.countries.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(continent_codes, country_ids);
+
+        let subs_for = |code: &str| -> BTreeSet<&str> {
+            catalog
+                .countries
+                .iter()
+                .find(|c| c.id == code)
+                .expect("country present")
+                .subdivisions
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect()
+        };
+
+        let us_ids = subs_for("US");
+        assert_eq!(us_ids.len(), 51);
+        for id in ["US-CA", "US-TX", "US-DC", "US-HI"] {
+            assert!(us_ids.contains(id), "missing {id}");
+        }
+
+        let au_ids = subs_for("AU");
+        assert_eq!(
+            au_ids,
+            BTreeSet::from([
+                "AU-ACT", "AU-NSW", "AU-NT", "AU-QLD", "AU-SA", "AU-TAS", "AU-VIC", "AU-WA",
+            ])
+        );
+
+        let ca_ids = subs_for("CA");
+        assert_eq!(
+            ca_ids,
+            BTreeSet::from([
+                "CA-AB", "CA-BC", "CA-MB", "CA-NB", "CA-NL", "CA-NS", "CA-NT", "CA-NU", "CA-ON",
+                "CA-PE", "CA-QC", "CA-SK", "CA-YT",
+            ])
+        );
+
+        for country in &catalog.countries {
+            if !matches!(country.id.as_str(), "US" | "AU" | "CA") {
+                assert!(
+                    country.subdivisions.is_empty(),
+                    "unexpected subdivisions for {}",
+                    country.id
+                );
+            }
+        }
+
+        for (country, specs) in [
+            ("US", US_SUBDIVISIONS),
+            ("AU", AU_SUBDIVISIONS),
+            ("CA", CA_SUBDIVISIONS),
+        ] {
+            for spec in specs {
+                assert_eq!(spec.id, format!("{country}-{}", spec.code));
+            }
+        }
+    }
+
+    #[test]
+    fn match_subdivision_resolves_codes_names_and_aliases() {
+        let cases = [
+            ("US", "ca", Some("US-CA")),
+            ("US", "california", Some("US-CA")),
+            ("US", "California", Some("US-CA")),
+            ("US", "pennsylvania", Some("US-PA")),
+            ("US", "pa", Some("US-PA")),
+            ("US", "new jersey", Some("US-NJ")),
+            ("US", "delaware", Some("US-DE")),
+            ("US", "maryland", Some("US-MD")),
+            ("US", "texas", Some("US-TX")),
+            ("US", "tx", Some("US-TX")),
+            ("US", "district of columbia", Some("US-DC")),
+            ("US", "dc", Some("US-DC")),
+            ("US", "washington dc", Some("US-DC")),
+            ("US", "washington d.c.", Some("US-DC")),
+            ("AU", "qld", Some("AU-QLD")),
+            ("AU", "queensland", Some("AU-QLD")),
+            ("AU", "south australia", Some("AU-SA")),
+            ("AU", "wa", Some("AU-WA")),
+            ("AU", "victoria", Some("AU-VIC")),
+            ("AU", "nsw", Some("AU-NSW")),
+            ("CA", "pei", Some("CA-PE")),
+            ("CA", "nwt", Some("CA-NT")),
+            ("CA", "newfoundland", Some("CA-NL")),
+            ("CA", "yukon territory", Some("CA-YT")),
+            ("CA", "british columbia", Some("CA-BC")),
+            ("CA", "bc", Some("CA-BC")),
+            ("CA", "quebec", Some("CA-QC")),
+            ("CA", "qc", Some("CA-QC")),
+            ("US", "zz", None),
+            ("US", "pr", None),
+            ("US", "", None),
+            ("DE", "bavaria", None),
+            ("XX", "california", None),
+            ("CA", "california", None),
+            ("AU", "tx", None),
+        ];
+        for (country, normalized, expected) in cases {
+            assert_eq!(
+                match_subdivision(country, normalized).as_deref(),
+                expected,
+                "country={country} normalized={normalized:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn match_county_resolves_socal_and_rejects_misses() {
+        assert_eq!(SOCAL_COUNTIES.len(), 10);
+        for county in SOCAL_COUNTIES {
+            assert_eq!(
+                match_county("US", "US-CA", county).as_deref(),
+                Some(*county)
+            );
+        }
+        assert_eq!(
+            match_county("US", "US-CA", "los angeles").as_deref(),
+            Some("los angeles")
+        );
+        assert_eq!(
+            match_county("US", "US-CA", "san luis obispo").as_deref(),
+            Some("san luis obispo")
+        );
+
+        let misses = [
+            ("US", "US-CA", "sacramento"),
+            ("US", "US-PA", "philadelphia"),
+            ("US", "US-TX", "los angeles"),
+            ("AU", "AU-QLD", "los angeles"),
+            ("CA", "CA-ON", "york"),
+            ("US", "", "los angeles"),
+        ];
+        for (country, state, normalized) in misses {
+            assert_eq!(
+                match_county(country, state, normalized),
+                None,
+                "country={country} state={state} normalized={normalized:?}"
+            );
         }
     }
 }

@@ -206,6 +206,20 @@ pub fn nearest_repeat_preset_id(frequency_khz: u32) -> Option<String> {
 }
 
 #[uniffi::export]
+pub fn match_subdivision(country_code: String, normalized: String) -> Option<String> {
+    presets::match_subdivision(&country_code, &normalized)
+}
+
+#[uniffi::export]
+pub fn match_county(
+    country_code: String,
+    state_code: String,
+    normalized: String,
+) -> Option<String> {
+    presets::match_county(&country_code, &state_code, &normalized)
+}
+
+#[uniffi::export]
 pub fn is_base91_text(text: String) -> bool {
     media::is_base91_text(&text)
 }

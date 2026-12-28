@@ -7,6 +7,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import one.meshcore.backup.RegionSelection
 import one.meshcore.backup.RegionSource
 import one.meshcore.chat.translation.platformRegionDisplayName
+import one.meshcore.settings.RadioPresets
 import one.meshcore.theme.AppColorSchemePreference
 import kotlin.math.abs
 import kotlin.math.max
@@ -113,7 +114,7 @@ internal suspend fun locationFixOrNull(read: suspend () -> LatLng): LatLng? = tr
 }
 
 object RegionalAreas : RegionalAreasMatcher {
-    data class Subdivision(val id: String, val englishName: String, val normalizedNames: Set<String>)
+    data class Subdivision(val id: String, val englishName: String)
 
     data class Country(val id: String, val subdivisions: List<Subdivision> = emptyList())
 
@@ -122,132 +123,20 @@ object RegionalAreas : RegionalAreasMatcher {
     fun administrativeAreaKind(countryCode: String?): AdministrativeAreaKind =
         if (countryCode == "CA") AdministrativeAreaKind.PROVINCE else AdministrativeAreaKind.STATE
 
-    val usSubdivisions: List<Subdivision> = listOf(
-        us("AL", "Alabama"),
-        us("AK", "Alaska"),
-        us("AZ", "Arizona"),
-        us("AR", "Arkansas"),
-        us("CA", "California"),
-        us("CO", "Colorado"),
-        us("CT", "Connecticut"),
-        us("DE", "Delaware"),
-        us("DC", "District of Columbia", extra = listOf("washington dc", "washington d.c.")),
-        us("FL", "Florida"),
-        us("GA", "Georgia"),
-        us("HI", "Hawaii"),
-        us("ID", "Idaho"),
-        us("IL", "Illinois"),
-        us("IN", "Indiana"),
-        us("IA", "Iowa"),
-        us("KS", "Kansas"),
-        us("KY", "Kentucky"),
-        us("LA", "Louisiana"),
-        us("ME", "Maine"),
-        us("MD", "Maryland"),
-        us("MA", "Massachusetts"),
-        us("MI", "Michigan"),
-        us("MN", "Minnesota"),
-        us("MS", "Mississippi"),
-        us("MO", "Missouri"),
-        us("MT", "Montana"),
-        us("NE", "Nebraska"),
-        us("NV", "Nevada"),
-        us("NH", "New Hampshire"),
-        us("NJ", "New Jersey"),
-        us("NM", "New Mexico"),
-        us("NY", "New York"),
-        us("NC", "North Carolina"),
-        us("ND", "North Dakota"),
-        us("OH", "Ohio"),
-        us("OK", "Oklahoma"),
-        us("OR", "Oregon"),
-        us("PA", "Pennsylvania"),
-        us("RI", "Rhode Island"),
-        us("SC", "South Carolina"),
-        us("SD", "South Dakota"),
-        us("TN", "Tennessee"),
-        us("TX", "Texas"),
-        us("UT", "Utah"),
-        us("VT", "Vermont"),
-        us("VA", "Virginia"),
-        us("WA", "Washington"),
-        us("WV", "West Virginia"),
-        us("WI", "Wisconsin"),
-        us("WY", "Wyoming"),
-    )
+    val countries: List<Country> by lazy {
+        RadioPresets.catalog.countries.map { entry ->
+            Country(
+                id = entry.id,
+                subdivisions = entry.subdivisions.map { Subdivision(id = it.id, englishName = it.englishName) },
+            )
+        }
+    }
 
-    val auSubdivisions: List<Subdivision> = listOf(
-        au("ACT", "Australian Capital Territory"),
-        au("NSW", "New South Wales"),
-        au("NT", "Northern Territory"),
-        au("QLD", "Queensland"),
-        au("SA", "South Australia"),
-        au("TAS", "Tasmania"),
-        au("VIC", "Victoria"),
-        au("WA", "Western Australia"),
-    )
+    val usSubdivisions: List<Subdivision> by lazy { subdivisions(US_COUNTRY_CODE) }
 
-    val caSubdivisions: List<Subdivision> = listOf(
-        ca("AB", "Alberta"),
-        ca("BC", "British Columbia"),
-        ca("MB", "Manitoba"),
-        ca("NB", "New Brunswick"),
-        ca("NL", "Newfoundland and Labrador", extra = listOf("newfoundland")),
-        ca("NS", "Nova Scotia"),
-        ca("NT", "Northwest Territories", extra = listOf("nwt")),
-        ca("NU", "Nunavut"),
-        ca("ON", "Ontario"),
-        ca("PE", "Prince Edward Island", extra = listOf("pei")),
-        ca("QC", "Quebec"),
-        ca("SK", "Saskatchewan"),
-        ca("YT", "Yukon", extra = listOf("yukon territory")),
-    )
+    val auSubdivisions: List<Subdivision> by lazy { subdivisions("AU") }
 
-    val countries: List<Country> = listOf(
-        Country("US", usSubdivisions),
-        Country("CA", caSubdivisions),
-        Country("CR"),
-        Country("CL"),
-        Country("BR"),
-        Country("AU", auSubdivisions),
-        Country("NZ"),
-        Country("GB"),
-        Country("IE"),
-        Country("DE"),
-        Country("FR"),
-        Country("IT"),
-        Country("ES"),
-        Country("PT"),
-        Country("NL"),
-        Country("BE"),
-        Country("CH"),
-        Country("AT"),
-        Country("CZ"),
-        Country("PL"),
-        Country("DK"),
-        Country("SE"),
-        Country("NO"),
-        Country("FI"),
-        Country("GR"),
-        Country("HU"),
-        Country("SK"),
-        Country("RO"),
-        Country("VN"),
-        Country("TH"),
-        Country("MY"),
-        Country("SG"),
-        Country("PH"),
-        Country("ID"),
-        Country("JP"),
-        Country("KR"),
-    )
-
-    val usCounties: Map<String, Set<String>> = mapOf(
-        "US-CA" to setOf(
-            "los angeles", "orange", "san diego", "riverside", "san bernardino",
-            "ventura", "imperial", "kern", "santa barbara", "san luis obispo",
-        ),
-    )
+    val caSubdivisions: List<Subdivision> by lazy { subdivisions("CA") }
 
     fun showsSubdivisionPicker(countryCode: String?): Boolean = subdivisions(countryCode).size > 1
 
@@ -258,14 +147,12 @@ object RegionalAreas : RegionalAreasMatcher {
 
     override fun matchSubdivision(country: String, normalized: String?): String? {
         if (normalized == null) return null
-        val entry = countries.firstOrNull { it.id == country } ?: return null
-        return entry.subdivisions.firstOrNull { normalized in it.normalizedNames }?.id
+        return uniffi.mc1_ffi.matchSubdivision(countryCode = country, normalized = normalized)
     }
 
     override fun matchCounty(country: String, state: String?, normalized: String?): String? {
-        if (country != US_COUNTRY_CODE || state == null || normalized == null) return null
-        val counties = usCounties[state] ?: return null
-        return normalized.takeIf { it in counties }
+        if (state == null || normalized == null) return null
+        return uniffi.mc1_ffi.matchCounty(countryCode = country, stateCode = state, normalized = normalized)
     }
 
     fun countriesSortedByLocalizedName(inLocale: String): List<Country> =
@@ -296,26 +183,9 @@ object RegionalAreas : RegionalAreasMatcher {
 
     private const val US_COUNTRY_CODE = "US"
 
-    private val englishSubdivisionFallbacks: Map<String, String> =
+    private val englishSubdivisionFallbacks: Map<String, String> by lazy {
         (usSubdivisions + auSubdivisions + caSubdivisions).associate { it.id to it.englishName }
-}
-
-private fun us(code: String, name: String, extra: List<String> = emptyList()): RegionalAreas.Subdivision =
-    subdivision(country = "US", code = code, name = name, extra = extra)
-
-private fun au(code: String, name: String, extra: List<String> = emptyList()): RegionalAreas.Subdivision =
-    subdivision(country = "AU", code = code, name = name, extra = extra)
-
-private fun ca(code: String, name: String, extra: List<String> = emptyList()): RegionalAreas.Subdivision =
-    subdivision(country = "CA", code = code, name = name, extra = extra)
-
-private fun subdivision(country: String, code: String, name: String, extra: List<String>): RegionalAreas.Subdivision {
-    val names = buildSet {
-        add(name.lowercase())
-        add(code.lowercase())
-        extra.forEach { add(it.lowercase()) }
     }
-    return RegionalAreas.Subdivision(id = "$country-$code", englishName = name, normalizedNames = names)
 }
 
 fun List<LatLng>.boundingRegion(paddingMultiplier: Double = DEFAULT_PADDING_MULTIPLIER): MapCameraRegion? {

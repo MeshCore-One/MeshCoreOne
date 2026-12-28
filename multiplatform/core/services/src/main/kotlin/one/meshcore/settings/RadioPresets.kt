@@ -16,7 +16,7 @@ import uniffi.mc1_ffi.visibleRadioPresetIds
 import uniffi.mc1_app.RadioRegion as RustRadioRegion
 
 object RadioPresets {
-    private val catalog by lazy { radioPresetCatalog() }
+    internal val catalog by lazy { radioPresetCatalog() }
 
     val all: List<RadioPreset> by lazy { catalog.presets.map { it.toDomain() } }
 

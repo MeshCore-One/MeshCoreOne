@@ -173,14 +173,15 @@ pub use radio_link::{
     CommandHandle, CommandOutput, ContactFetchResult, RadioLinkConfig, RouteRepairPolicy,
 };
 pub use radio_presets::{
-    COUNTRY_CONTINENTS, CountryContinent, DEFAULT_RECOMMENDATION_PRIORITY,
-    FAVORITE_RECOMMENDATION_PRIORITY, PresetAvailability, RADIO_BANDWIDTH_MAX_HZ,
-    RADIO_BANDWIDTH_MIN_HZ, RADIO_CODING_RATE_MAX, RADIO_CODING_RATE_MIN, RADIO_FREQUENCY_MAX_KHZ,
-    RADIO_FREQUENCY_MIN_KHZ, RADIO_PRESETS, RADIO_SPREADING_FACTOR_MAX, RADIO_SPREADING_FACTOR_MIN,
-    RADIO_TX_POWER_FLOOR, REPEAT_RADIO_PRESETS, RadioParamLimits, RadioPresetAvailability,
-    RadioPresetCatalog, RadioPresetEntry, RadioPresetSpec, RadioRegion, STANDARD_BANDWIDTHS_HZ,
-    is_valid_repeat_frequency, radio_preset_catalog, reconcile_catalog_preset_id,
-    validate_radio_params,
+    AU_SUBDIVISIONS, CA_SUBDIVISIONS, COUNTRY_CONTINENTS, CountryCatalogEntry, CountryContinent,
+    CountrySubdivisionEntry, DEFAULT_RECOMMENDATION_PRIORITY, FAVORITE_RECOMMENDATION_PRIORITY,
+    PresetAvailability, RADIO_BANDWIDTH_MAX_HZ, RADIO_BANDWIDTH_MIN_HZ, RADIO_CODING_RATE_MAX,
+    RADIO_CODING_RATE_MIN, RADIO_FREQUENCY_MAX_KHZ, RADIO_FREQUENCY_MIN_KHZ, RADIO_PRESETS,
+    RADIO_SPREADING_FACTOR_MAX, RADIO_SPREADING_FACTOR_MIN, RADIO_TX_POWER_FLOOR,
+    REPEAT_RADIO_PRESETS, RadioParamLimits, RadioPresetAvailability, RadioPresetCatalog,
+    RadioPresetEntry, RadioPresetSpec, RadioRegion, STANDARD_BANDWIDTHS_HZ, SubdivisionSpec,
+    US_COUNTIES, US_SUBDIVISIONS, is_valid_repeat_frequency, match_county, match_subdivision,
+    radio_preset_catalog, reconcile_catalog_preset_id, validate_radio_params,
 };
 pub use radio_wifi::{
     RadioWiFiCredentials, RadioWiFiStatus, WIFI_CONNECTED_STATUS, WIFI_DISABLED_VALUE,
