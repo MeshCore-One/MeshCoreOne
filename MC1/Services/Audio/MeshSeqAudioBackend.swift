@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import MC1Services
 import OSLog
 
 protocol MeshSeqAudioBackend: Sendable {
@@ -11,13 +12,11 @@ protocol MeshSeqAudioBackend: Sendable {
 }
 
 actor AVAudioMeshSeqBackend: MeshSeqAudioBackend {
-  private static let defaultSampleRate: Double = 44100
-
   private let logger = Logger(subsystem: "com.mc1", category: "MeshSeqAudio")
   private var engine: AVAudioEngine?
   private var playerNode: AVAudioPlayerNode?
   private var format: AVAudioFormat?
-  private var sampleRate: Double = AVAudioMeshSeqBackend.defaultSampleRate
+  private var sampleRate: Double = MeshSeqSynth.defaultSampleRate
   private var sessionActive = false
 
   func start(sampleRate: Double) async throws {

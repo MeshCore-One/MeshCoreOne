@@ -70,13 +70,6 @@ object MeshSeqCodec {
 
     fun rawPayload(fromText: String): ByteArray = strictPastedRawPayload(fromText)
 
-    fun decodeSong(fromText: String): MeshSeqSong {
-        val raw = strictPastedRawPayload(fromText)
-        return MeshSeqV4Decoder.decode(payload = raw)
-    }
-
-    fun decodeSong(fromPayload: ByteArray): MeshSeqSong = MeshSeqV4Decoder.decode(payload = fromPayload)
-
     fun validatedRawPayload(fromText: String): ByteArray {
         if (!fromText.contains(TEXT_PREFIX)) throw MeshSeqCodecException.Damaged
         return try {

@@ -52,19 +52,15 @@ object MeshSeqTransport {
         val unwrapped = decodeChannelAppDataEnvelope(data) ?: return null
         if (unwrapped.senderName.encodeToByteArray().size > MAXIMUM_SENDER_NAME_BYTES) return null
         val parsed = parseAppPayload(unwrapped.appPayload) ?: return null
+        val text = MeshSeqCodec.TEXT_PREFIX + encodeBase91(parsed.second)
         try {
-            MeshSeqV4Decoder.decode(
-                payload = parsed.second,
-                maxTotalExpandedEvents = MeshSeqV4Decoder.DEFAULT_SYNCHRONOUS_EVENT_CAP,
-            )
+            MeshSeqCodec.validatedRawPayload(fromText = text)
         } catch (_: MeshSeqCodecException) {
-            return null
-        } catch (_: MeshSeqV4Decoder.ExceededTotalEventCapException) {
             return null
         }
         return DecodedDatagram(
             senderName = unwrapped.senderName,
-            text = MeshSeqCodec.TEXT_PREFIX + encodeBase91(parsed.second),
+            text = text,
             sendTime = parsed.first,
         )
     }

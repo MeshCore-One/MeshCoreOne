@@ -9,7 +9,7 @@ final class MeshSeqPlaybackController {
   private static let lookaheadSeconds: Double = 1.5
   private static let chunkSeconds: Double = 1.0
   private static let pollInterval: Duration = .milliseconds(100)
-  private static let defaultMaxLoopDurationSeconds: Double = 300
+  private static let defaultMaxLoopDurationSeconds: Double = MeshSeqSynth.defaultMaxLoopDurationSeconds
 
   private(set) var activeTarget: MeshSeqPlaybackTarget?
   private(set) var isPlaying = false
@@ -28,7 +28,7 @@ final class MeshSeqPlaybackController {
   @ObservationIgnored private var playbackStartOffsetSeconds: Double = 0
   @ObservationIgnored private var playbackWallStart: ContinuousClock.Instant?
   @ObservationIgnored private var activeCanonicalText: String?
-  @ObservationIgnored private var cachedRenderPlan: (canonicalText: String, plan: MeshSeqRenderPlan, trimGain: Float)?
+  @ObservationIgnored private var cachedPlan: (canonicalText: String, plan: MeshSeqSynth.Plan)?
   @ObservationIgnored var observerTokens: [NSObjectProtocol] = []
 
   init(
@@ -202,21 +202,21 @@ final class MeshSeqPlaybackController {
     initialFraction: Double,
     maxOutputSeconds: Double?
   ) async {
-    let prepared: (plan: MeshSeqRenderPlan, trimGain: Float)?
-    if let cached = cachedRenderPlan, cached.canonicalText == canonicalText {
-      prepared = (cached.plan, cached.trimGain)
+    let prepared: MeshSeqSynth.Plan?
+    if let cached = cachedPlan, cached.canonicalText == canonicalText {
+      prepared = cached.plan
     } else {
       await backend.stopPlayback()
       guard !Task.isCancelled, playbackGeneration == generation else { return }
-      let decoded = await Self.prepareRenderPlan(canonicalText: canonicalText)
+      let decoded = await MeshSeqSynth.prepare(canonicalText: canonicalText)
       guard !Task.isCancelled, playbackGeneration == generation else { return }
       if let decoded {
-        cachedRenderPlan = (canonicalText, decoded.plan, decoded.trimGain)
+        cachedPlan = (canonicalText, decoded)
       }
       prepared = decoded
     }
 
-    guard let prepared, prepared.plan.isPlayable else {
+    guard let prepared, prepared.isPlayable else {
       if playbackGeneration == generation {
         await backend.stopAndDeactivate()
         if !Task.isCancelled, playbackGeneration == generation {
@@ -226,12 +226,12 @@ final class MeshSeqPlaybackController {
       return
     }
 
-    durationSeconds = prepared.plan.passDurationSeconds
+    durationSeconds = prepared.passDurationSeconds
     let resolvedOffset = startOffsetSeconds ?? (initialFraction * durationSeconds)
     playbackStartOffsetSeconds = min(max(0, resolvedOffset), max(0, durationSeconds))
 
     do {
-      try await backend.start(sampleRate: MeshSeqSynthConstants.defaultSampleRate)
+      try await backend.start(sampleRate: MeshSeqSynth.defaultSampleRate)
     } catch {
       if !Task.isCancelled, playbackGeneration == generation {
         await backend.stopAndDeactivate()
@@ -250,8 +250,7 @@ final class MeshSeqPlaybackController {
 
     await streamChunks(
       generation: generation,
-      plan: prepared.plan,
-      trimGain: prepared.trimGain,
+      plan: prepared,
       loop: loop,
       startOffsetSeconds: playbackStartOffsetSeconds,
       maxOutputSeconds: maxOutputSeconds
@@ -260,20 +259,16 @@ final class MeshSeqPlaybackController {
 
   private func streamChunks(
     generation: UInt64,
-    plan: MeshSeqRenderPlan,
-    trimGain: Float,
+    plan: MeshSeqSynth.Plan,
     loop: Bool,
     startOffsetSeconds: Double,
     maxOutputSeconds: Double?
   ) async {
-    let sampleRate = MeshSeqSynthConstants.defaultSampleRate
+    let sampleRate = MeshSeqSynth.defaultSampleRate
     let chunkFrames = max(1, Int((Self.chunkSeconds * sampleRate).rounded()))
-    var stream = MeshSeqSynthStream(
-      plan: plan,
+    let stream = plan.makeStream(
       sampleRate: sampleRate,
-      loop: loop,
-      trimGain: trimGain,
-      applySoftClip: true,
+      looping: loop,
       startTimeSeconds: startOffsetSeconds,
       maxOutputSeconds: maxOutputSeconds
     )
@@ -288,10 +283,9 @@ final class MeshSeqPlaybackController {
         continue
       }
 
-      let chunk = await Self.renderNextChunkOffMain(stream: stream, frameCount: chunkFrames)
-      stream = chunk.updatedStream
+      let samples = await Self.renderNextChunkOffMain(stream: stream, frameCount: chunkFrames, looping: loop)
       guard !Task.isCancelled, playbackGeneration == generation else { break }
-      guard let samples = chunk.samples, !samples.isEmpty else { break }
+      guard let samples, !samples.isEmpty else { break }
 
       do {
         try await backend.scheduleChunk(samples)
@@ -349,22 +343,12 @@ final class MeshSeqPlaybackController {
   }
 
   @concurrent
-  private static func prepareRenderPlan(canonicalText: String) async -> (plan: MeshSeqRenderPlan, trimGain: Float)? {
-    guard let song = try? MeshSeqCodec.decodeSong(from: canonicalText) else { return nil }
-    let plan = MeshSeqRenderPlan(song: song)
-    guard plan.isPlayable else { return (plan, 1.0) }
-    let trimGain = plan.estimateHeadroomGain(isCancelled: { Task.isCancelled })
-    return (plan, trimGain)
-  }
-
-  @concurrent
   private static func renderNextChunkOffMain(
-    stream: MeshSeqSynthStream,
-    frameCount: Int
-  ) async -> (samples: [Float]?, updatedStream: MeshSeqSynthStream) {
-    var copy = stream
-    let samples = copy.renderNextChunk(frameCount: frameCount)
-    return (samples, copy)
+    stream: MeshSeqSynth.Stream,
+    frameCount: Int,
+    looping: Bool
+  ) async -> [Float]? {
+    stream.renderChunk(frameCount: frameCount, looping: looping)
   }
 
   private func durationIntervalSeconds(_ duration: Duration) -> Double {

@@ -55,18 +55,9 @@ public enum MeshSeqCodec: Sendable {
     }
   }
 
-  /// Base91-only extraction of raw `sq1` bytes (no `MeshSeqV4Decoder` invocation).
+  /// Base91-only extraction of raw `sq1` bytes.
   public static func rawPayload(fromText text: String) throws -> Data {
     try strictPastedRawPayload(fromText: text)
-  }
-
-  public static func decodeSong(from text: String) throws -> MeshSeqSong {
-    let raw = try strictPastedRawPayload(fromText: text)
-    return try MeshSeqV4Decoder.decode(payload: raw)
-  }
-
-  public static func decodeSong(fromPayload payload: Data) throws -> MeshSeqSong {
-    try MeshSeqV4Decoder.decode(payload: payload)
   }
 
   public static func validatedRawPayload(fromText text: String) throws -> Data {

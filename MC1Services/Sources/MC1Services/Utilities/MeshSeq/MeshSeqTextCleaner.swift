@@ -8,10 +8,6 @@ public enum MeshSeqTextCleaner: Sendable {
     cleanMeshSeqText(text: text)
   }
 
-  public static func cleanMessage(_ bytes: Data) -> String? {
-    cleanMeshSeqMessage(bytes: bytes)
-  }
-
   public static func cleanName(_ name: String) -> String {
     cleanMeshSeqName(name: name)
   }

@@ -28,6 +28,10 @@ data class MeshSeqSummary(
             val secs = rounded % SECONDS_PER_MINUTE
             return "$mins:${secs.toString().padStart(2, '0')}"
         }
+
+    companion object {
+        const val WAVEFORM_BAR_COUNT: Int = 48
+    }
 }
 
 @Immutable

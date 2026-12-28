@@ -4,9 +4,12 @@ pub mod drum;
 pub mod dsp;
 pub mod error;
 pub mod loudness;
+pub mod plan;
 pub mod song;
+pub mod stream;
 pub mod tables;
 pub mod text;
+pub mod voice;
 
 pub use {
     chat::{
@@ -26,11 +29,14 @@ pub use {
         AWeightFilter, WaveformLoudness, build_waveform_bars, decode_waveform_bars_le,
         encode_waveform_bars_le,
     },
+    plan::{FastArp, PlannedNote, PreparedSynthPlan, RenderPlan},
     song::{
         FastArpGroup, FastArpGroupMap, MeshSeqDrumHit, MeshSeqDrumPattern, MeshSeqDrums,
         MeshSeqHeldSegment, MeshSeqNote, MeshSeqSong, MeshSeqVoice,
     },
+    stream::SynthStream,
     text::{
         clean_mesh_seq_message, clean_mesh_seq_name, clean_mesh_seq_text, trim_mesh_seq_text_edges,
     },
+    voice::ActiveVoice,
 };

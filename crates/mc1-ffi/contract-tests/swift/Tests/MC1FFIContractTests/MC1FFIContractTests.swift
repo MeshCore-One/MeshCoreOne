@@ -629,4 +629,42 @@ struct MC1FFIContractTests {
       withExtendedLifetime(old) {}
     }
   }
+
+  @Test
+  func `MeshSeq synth plan and stream render packed PCM and honor cancel`() throws {
+    let ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
+    let cancelled = FfiCancelToken()
+    cancelled.cancel()
+    #expect(prepareMeshSeqPlan(canonicalText: ringtone, cancel: cancelled) == nil)
+    #expect(prepareMeshSeqPlan(canonicalText: "not a sequence", cancel: nil) == nil)
+
+    let plan = try #require(prepareMeshSeqPlan(canonicalText: ringtone, cancel: nil))
+    #expect(plan.isPlayable())
+    #expect(plan.passDurationSeconds() > 0)
+
+    let stream = plan.createStream(sampleRate: 44_100, looping: false, startTimeSeconds: 0, maxOutputSeconds: nil)
+    #expect(!stream.isFinished())
+    let firstChunk = try #require(stream.renderChunkF32Le(frameCount: 1_024, looping: false))
+    #expect(firstChunk.count == 1_024 * 4)
+
+    var peak: Float = 0
+    firstChunk.withUnsafeBytes { raw in
+      for idx in 0..<1_024 {
+        let bits = UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: idx * 4, as: UInt32.self))
+        let sample = Float(bitPattern: bits)
+        #expect(sample.isFinite)
+        peak = max(peak, abs(sample))
+      }
+    }
+    #expect(peak > 1e-4)
+    #expect(peak <= 0.9201)
+
+    var guardCount = 0
+    while !stream.isFinished(), guardCount < 200 {
+      _ = stream.renderChunkF32Le(frameCount: 44_100, looping: false)
+      guardCount += 1
+    }
+    #expect(stream.isFinished())
+    #expect(stream.renderChunkF32Le(frameCount: 1_024, looping: false) == nil)
+  }
 }

@@ -616,4 +616,47 @@ class Mc1FfiContractTest {
             validateRadioParams(100u, 62_500u, 7u, 5u, 20, 22)
         }
     }
+
+    @Test
+    fun meshSeqSynthPlanAndStreamRenderPackedPcmAndHonorCancel() {
+        val ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
+        val cancelled = FfiCancelToken()
+        cancelled.cancel()
+        assertNull(prepareMeshSeqPlan(ringtone, cancelled))
+        assertNull(prepareMeshSeqPlan("not a sequence", null))
+
+        val plan = prepareMeshSeqPlan(ringtone, null)
+        assertNotNull(plan)
+        try {
+            assertTrue(plan!!.isPlayable())
+            assertTrue(plan.passDurationSeconds() > 0.0)
+            val stream = plan.createStream(44_100.0, false, 0.0, null)
+            try {
+                assertFalse(stream.isFinished())
+                val firstChunk = stream.renderChunkF32Le(1_024u, false)
+                assertNotNull(firstChunk)
+                assertEquals(1_024 * 4, firstChunk!!.size)
+                val buf = ByteBuffer.wrap(firstChunk).order(ByteOrder.LITTLE_ENDIAN)
+                var peak = 0f
+                repeat(1_024) {
+                    val sample = buf.float
+                    assertTrue(sample.isFinite())
+                    peak = maxOf(peak, kotlin.math.abs(sample))
+                }
+                assertTrue(peak > 1e-4f)
+                assertTrue(peak <= 0.9201f)
+                var guard = 0
+                while (!stream.isFinished() && guard < 200) {
+                    stream.renderChunkF32Le(44_100u, false)
+                    guard += 1
+                }
+                assertTrue(stream.isFinished())
+                assertNull(stream.renderChunkF32Le(1_024u, false))
+            } finally {
+                stream.close()
+            }
+        } finally {
+            plan?.close()
+        }
+    }
 }

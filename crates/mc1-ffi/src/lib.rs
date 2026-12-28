@@ -3,6 +3,7 @@ pub mod custom_types;
 pub mod error;
 pub mod events;
 pub mod logging;
+pub mod meshseq;
 #[cfg(feature = "apple-swiftdata-migration")]
 pub mod migration;
 pub mod mutations;
@@ -16,9 +17,7 @@ use crate::error::FfiError;
 use crate::runtime::FfiCancelToken;
 use mc1_app::radio_presets::{self as presets, RadioRegionFilter};
 use mc1_app::{NoReplyCommandKind, RadioPresetCatalog, RadioRegion, SensorSettingsPage};
-use mc1_codecs::{
-    ContactId, dedup, log_redaction, mcoimg, mecp, media, meshseq, reactions, url_safety,
-};
+use mc1_codecs::{ContactId, dedup, log_redaction, mcoimg, mecp, media, reactions, url_safety};
 use meshcore::{CliResponse, generate_identity_seeded};
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -321,82 +320,6 @@ pub fn mco_image_evaluate_channel_draft(
 #[uniffi::export]
 pub fn encode_channel_app_data_envelope(app_payload: Vec<u8>, sender_name: String) -> Vec<u8> {
     media::encode_channel_app_data_envelope(&app_payload, &sender_name)
-}
-
-#[uniffi::export]
-pub fn clean_mesh_seq_text(text: String) -> String {
-    meshseq::clean_mesh_seq_text(&text)
-}
-
-#[uniffi::export]
-pub fn clean_mesh_seq_name(name: String) -> String {
-    meshseq::clean_mesh_seq_name(&name)
-}
-
-#[uniffi::export]
-pub fn clean_mesh_seq_message(bytes: Vec<u8>) -> Option<String> {
-    meshseq::clean_mesh_seq_message(&bytes)
-}
-
-#[uniffi::export]
-pub fn mesh_seq_data_field(text: String, sender_name: String, send_time: u32) -> Option<Vec<u8>> {
-    meshseq::mesh_seq_data_field(&text, &sender_name, send_time)
-}
-
-#[uniffi::export]
-pub fn mesh_seq_raw_payload(text: String) -> Option<Vec<u8>> {
-    match meshseq::parse_pasted_mesh_seq(&text, None)? {
-        media::MeshSeqPastedBody::Valid { raw_payload, .. } => Some(raw_payload),
-        media::MeshSeqPastedBody::Oversized { .. } => None,
-    }
-}
-
-#[uniffi::export]
-pub fn trim_mesh_seq_text_edges(text: String) -> String {
-    meshseq::trim_mesh_seq_text_edges(&text)
-}
-
-#[uniffi::export]
-pub fn parse_mesh_seq_pasted(
-    text: String,
-    max_body_bytes: Option<u32>,
-) -> Option<meshseq::MeshSeqPastedSummary> {
-    meshseq::parse_pasted_summary(&text, max_body_bytes.map(|n| n as usize))
-}
-
-#[uniffi::export]
-pub fn parse_mesh_seq_chat(text: String) -> Option<meshseq::MeshSeqChatParseRecord> {
-    meshseq::parse_chat_summaries(&text)
-}
-
-#[uniffi::export]
-pub fn decode_mesh_seq_summary(
-    payload: Vec<u8>,
-    canonical_text: String,
-) -> Result<meshseq::MeshSeqSummaryRecord, meshseq::MeshSeqCodecError> {
-    meshseq::decode_summary(&payload, &canonical_text)
-}
-
-#[uniffi::export]
-pub fn fast_mesh_seq_display_summary(text: String, fallback_title: String) -> Option<String> {
-    meshseq::fast_display_summary_text(&text, &fallback_title)
-}
-
-#[uniffi::export]
-pub fn extract_mesh_seq_title(payload: Vec<u8>) -> Option<String> {
-    meshseq::extract_title_message(&payload)
-}
-
-#[uniffi::export]
-pub fn validate_mesh_seq_payload(text: String) -> Result<Vec<u8>, meshseq::MeshSeqCodecError> {
-    let raw = match meshseq::parse_pasted_mesh_seq(&text, None) {
-        Some(media::MeshSeqPastedBody::Valid { raw_payload, .. }) => raw_payload,
-        Some(media::MeshSeqPastedBody::Oversized { .. }) | None => {
-            return Err(meshseq::MeshSeqCodecError::Damaged);
-        }
-    };
-    meshseq::validate_payload(&raw)?;
-    Ok(raw)
 }
 
 #[uniffi::export]

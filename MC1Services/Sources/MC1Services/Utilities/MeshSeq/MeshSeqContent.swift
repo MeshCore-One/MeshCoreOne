@@ -1,6 +1,8 @@
 import Foundation
 
 public struct MeshSeqSummary: Sendable, Hashable {
+  public static let waveformBarCount = 48
+
   public let canonicalText: String
   public let payloadByteCount: Int
   public let durationSeconds: Double
