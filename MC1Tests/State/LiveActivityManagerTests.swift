@@ -208,9 +208,10 @@ struct LiveActivityManagerTests {
   @Test
   func `device lock notifications pause rate updates while still tracking rx timestamps`() async throws {
     let center = NotificationCenter()
-    let manager = LiveActivityManager()
-    manager.startObservingDeviceLockState(notificationCenter: center, initiallyLocked: false)
-    defer { manager.stopObservingDeviceLockState() }
+    let appState = AppState(isPlaceholder: true)
+    appState.installProtectedDataObservers(notificationCenter: center, initiallyLocked: false)
+    defer { appState.shutdown() }
+    let manager = appState.liveActivityManager
 
     #expect(!manager.isDeviceLocked)
     center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)

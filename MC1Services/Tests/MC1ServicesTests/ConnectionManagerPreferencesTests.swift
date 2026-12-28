@@ -29,14 +29,15 @@ struct ConnectionManagerPreferencesTests {
     let runtime = try TestRustRuntime(rootDirectory: rustRoot)
     try await ConnectionManagerTestHarness.withHarness(runtime: runtime) { harness in
       let manager = harness.manager
+      let store = manager.persistenceStore
       let expectedRustTextRulesURL = rustRoot.appending(path: "TextRules.json")
-      #expect(manager.textRulesURL.standardizedFileURL == expectedRustTextRulesURL.standardizedFileURL)
-      #expect(manager.legacyTextRulesURL?.standardizedFileURL == legacyURL.standardizedFileURL)
+      #expect(store.textRulesURL.standardizedFileURL == expectedRustTextRulesURL.standardizedFileURL)
+      #expect(store.legacyTextRulesURL?.standardizedFileURL == legacyURL.standardizedFileURL)
       #expect(!FileManager.default.fileExists(atPath: expectedRustTextRulesURL.path))
 
-      manager.loadTextRules()
-      #expect(!manager.isTextRulesLoading)
-      #expect(manager.textRulesPreference?.rules == [legacyRule])
+      store.loadTextRules()
+      #expect(!store.isTextRulesLoading)
+      #expect(store.textRulesPreference?.rules == [legacyRule])
       #expect(!FileManager.default.fileExists(atPath: expectedRustTextRulesURL.path))
       #expect(try Data(contentsOf: legacyURL) == legacyOriginalBytes)
 
@@ -54,13 +55,13 @@ struct ConnectionManagerPreferencesTests {
       await harness.bleTransport.injectInboundFrame(Data([Self.pushMessagesWaiting]))
 
       try await waitUntil("runtime should store clean message and block legacy rule match") {
-        let delivered = try await manager.persistenceStore.fetchMessages(radioID: radioID, channelIndex: 0)
-        let blocked = try await manager.persistenceStore.recentlyBlockedMessages()
+        let delivered = try await store.fetchMessages(radioID: radioID, channelIndex: 0)
+        let blocked = try await store.recentlyBlockedMessages()
         return delivered.map(\.text) == ["Trail clear"] && blocked.count == 1
       }
 
       let newRule = TextRulesPreference.Rule(phrase: "PHISHING", lookIn: .message, match: .contains)
-      try manager.updateTextRules { $0.append(newRule) }
+      try store.updateTextRules { $0.append(newRule) }
       await Task { @MainActor in }.value
       try await harness.runtime.host.runWrite { _ in }
 
@@ -73,15 +74,12 @@ struct ConnectionManagerPreferencesTests {
       )
       #expect(persistedRustPreference.rules == [legacyRule, newRule])
 
-      let reopened = ConnectionManager(
-        stateMachine: MockBLEStateMachine(),
-        transport: MockMeshTransport(),
+      let reopened = RustDataStore(
         textRulesURL: expectedRustTextRulesURL,
         legacyTextRulesURL: legacyURL
       )
       reopened.loadTextRules()
       #expect(reopened.textRulesPreference?.rules == [legacyRule, newRule])
-      reopened.defaultsObserverTask?.cancel()
 
       harness.bleResponder.enqueueInboundMessages([
         Self.channelMessageFrame(sender: "BadActor", body: "PHISHING link", timestamp: 1_700_000_202)
@@ -89,10 +87,10 @@ struct ConnectionManagerPreferencesTests {
       await harness.bleTransport.injectInboundFrame(Data([Self.pushMessagesWaiting]))
 
       try await waitUntil("updated TextRules pushed to runtime should block newly added phrase") {
-        let blocked = try await manager.persistenceStore.recentlyBlockedMessages()
+        let blocked = try await store.recentlyBlockedMessages()
         return blocked.count == 2
       }
-      let finalDelivered = try await manager.persistenceStore.fetchMessages(radioID: radioID, channelIndex: 0)
+      let finalDelivered = try await store.fetchMessages(radioID: radioID, channelIndex: 0)
       #expect(finalDelivered.map(\.text) == ["Trail clear"])
       #expect(try Data(contentsOf: legacyURL) == legacyOriginalBytes)
     }
@@ -159,7 +157,7 @@ struct ConnectionManagerPreferencesTests {
       )
       try await waitUntil("updated DM budget allows 160-byte DM to reach wire") {
         harness.bleResponder.sentFrames.contains {
-          $0.first == ConnectionManagerTestHarness.RadioResponder.cmdSendMessage
+          $0.first == CommandCode.sendMessage.rawValue
         }
       }
       let stored = try #require(try await manager.persistenceStore.fetchMessage(id: messageID))
@@ -200,7 +198,7 @@ struct ConnectionManagerPreferencesTests {
       let framesWithFallbackEnabled = harness.bleResponder.sentFrames
       #expect(framesWithFallbackEnabled.contains { $0.first == TestMeshLink.cmdSendLogin })
       #expect(framesWithFallbackEnabled.contains {
-        $0.first == ConnectionManagerTestHarness.RadioResponder.cmdResetPath
+        $0.first == CommandCode.resetPath.rawValue
       })
 
       harness.defaults.set(false, forKey: AppStorageKey.remoteFloodFallback.rawValue)
@@ -215,7 +213,7 @@ struct ConnectionManagerPreferencesTests {
       let framesWithFallbackDisabled = harness.bleResponder.sentFrames
       #expect(framesWithFallbackDisabled.contains { $0.first == TestMeshLink.cmdSendLogin })
       #expect(!framesWithFallbackDisabled.contains {
-        $0.first == ConnectionManagerTestHarness.RadioResponder.cmdResetPath
+        $0.first == CommandCode.resetPath.rawValue
       })
     }
   }

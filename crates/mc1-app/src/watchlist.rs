@@ -126,7 +126,7 @@ pub(crate) fn entries_to_failure_map(
 
 fn err_to_outcome(err: SessionError) -> Out {
     match err {
-        SessionError::Preempted { .. } | SessionError::Cancelled => Out::Cancelled,
+        SessionError::Preempted | SessionError::Cancelled => Out::Cancelled,
         SessionError::Timeout => Out::Failed(F::NoReply),
         _ => Out::Failed(F::Other),
     }
@@ -254,11 +254,7 @@ impl AppEngine {
             // Firmware persists repeater ACLs in /s_contacts across reboots and local BLE blips.
             let existing = self
                 .store
-                .fetch_remote_node_session_with_local_meta_by_public_key(
-                    run.progress.radio_id.0,
-                    &run.pk.0,
-                )?
-                .map(|m| m.session)
+                .fetch_remote_node_session_by_public_key(run.progress.radio_id.0, &run.pk.0)?
                 .filter(|s| s.role == REMOTE_NODE_ROLE_REPEATER && s.last_connected_date.is_some());
             if let Some(s) = existing {
                 run.session_id = Some(s.id);
@@ -366,7 +362,7 @@ impl AppEngine {
         }
         let owner = LoginOwner::Watchlist;
         let prio = MeshRequestPriority::Background;
-        let mut driver = Box::new(LoginExchangeDriver::new(owner, rid, run.pk, prio, secret));
+        let mut driver = LoginExchangeDriver::new(owner, rid, run.pk, prio, secret);
         driver.allow_flood_fallback = false;
         let step = self.start_login_exchange(driver, cx.clock, cx.sq);
         if matches!(&step, LoginDriverStep::InProgress(_)) {
@@ -403,7 +399,8 @@ impl AppEngine {
         match step {
             LoginDriverStep::InProgress(d) => {
                 if let Some(a) = self.active.as_mut() {
-                    a.watchlist = WatchlistRunState::Running(run, WatchlistStage::LoggingIn(d));
+                    a.watchlist =
+                        WatchlistRunState::Running(run, WatchlistStage::LoggingIn(Box::new(d)));
                 }
                 Ok(())
             }
@@ -467,9 +464,14 @@ impl AppEngine {
             WatchlistStage::Status { is_check, .. } => match out {
                 Ok(CommandOutput::Status(status)) => {
                     let metrics = status_to_metrics(&status);
-                    let _ = self
-                        .store
-                        .record_watchlist_status(&run.pk.0, &metrics, now)?;
+                    let _ = self.store.record_node_status_snapshot(
+                        &run.pk.0,
+                        Some(&metrics),
+                        None,
+                        None,
+                        None,
+                        now,
+                    )?;
                     self.clear_watchlist_failure(rid, cid, cx.fx)?;
                     let ttl_fresh = self
                         .watchlist_firmware_checked
@@ -505,7 +507,7 @@ impl AppEngine {
                     self.clear_watchlist_failure(rid, cid, cx.fx)?;
                     Out::Succeeded
                 }
-                Err(SessionError::Preempted { .. } | SessionError::Cancelled) => Out::Cancelled,
+                Err(SessionError::Preempted | SessionError::Cancelled) => Out::Cancelled,
                 Err(SessionError::Timeout) => {
                     let ex = run.fw_ver.as_deref();
                     let legacy =
@@ -534,7 +536,7 @@ impl AppEngine {
                         let e_opt = (!entries.is_empty()).then_some(entries.as_slice());
                         let _ = self
                             .store
-                            .record_watchlist_telemetry(&run.pk.0, e_opt, loc, now)?;
+                            .record_node_status_snapshot(&run.pk.0, None, e_opt, None, loc, now)?;
                     }
                     if has_batt {
                         Out::Succeeded

@@ -30,12 +30,12 @@ struct LogExportLifecycleTests {
       let currentRequestID = try #require(run.manager.connectionRequestID)
       let fields = [
         "request=\(request.id)", "attempt=\(ObjectIdentifier(attempt))", "link=\(link.generation)",
-        "binding=\(ObjectIdentifier(link.resource.binding))", "rustGen=\(link.resource.rustGeneration)",
+        "resource=\(ObjectIdentifier(link.resource))", "rustGen=\(link.resource.rustGeneration)",
         "physicalGeneration=\(origin.generation)", "device=\(link.device.id.uuidString.prefix(8))"
       ]
       let records = [
         ["event=disconnectAdmitted,", "request=\(currentRequestID)", "currentLink=\(link.generation)",
-         "currentBinding=\(ObjectIdentifier(link.resource.binding))", "reason=\(DisconnectReason.userInitiated.rawValue)"],
+         "currentResource=\(ObjectIdentifier(link.resource))", "reason=\(DisconnectReason.userInitiated.rawValue)"],
         ["event=dispose,", "currentRequest=\(currentRequestID)"] + fields,
         ["event=state,", "request=\(currentRequestID)", "currentRequest=\(currentRequestID)",
          "state=disconnected", "link=none"]
@@ -85,7 +85,7 @@ struct LogExportLifecycleTests {
       #expect(run.manager.connectionState == .connecting)
       #expect(run.manager.installedLink == nil)
       #expect(run.manager.desiredRequest === request)
-      #expect(!first.resource.binding.isActive)
+      #expect(!first.resource.isActive)
       #expect(!first.services.isAcceptingRuntimeWork)
       #expect(run.manager.connectionTeardownCount == 0)
       #expect(await run.radio.disconnectCount == 0)
@@ -110,9 +110,8 @@ struct LogExportLifecycleTests {
       #expect(run.manager.activeBLERecovery == nil)
       #expect(next.generation != first.generation)
       #expect(next.resource !== first.resource)
-      #expect(next.resource.binding !== first.resource.binding)
       #expect(next.resource.rustGeneration != first.resource.rustGeneration)
-      #expect(next.resource.binding.isActive)
+      #expect(next.resource.isActive)
       #expect(next.device.id == first.device.id)
       #expect(next.device.radioID == first.device.radioID)
       #expect(try await next.services.settingsService.getBattery().level == 3700)
@@ -123,17 +122,16 @@ struct LogExportLifecycleTests {
       let common = ["request=\(request.id)", "reconnectCycle=\(cycle.id)", "reconnectGeneration=\(cycle.generation)"]
       let retired = common + [
         "attempt=\(ObjectIdentifier(firstAttempt))", "link=\(first.generation)",
-        "binding=\(ObjectIdentifier(first.resource.binding))", "rustGen=\(first.resource.rustGeneration)",
+        "resource=\(ObjectIdentifier(first.resource))", "rustGen=\(first.resource.rustGeneration)",
         "physicalGeneration=\(lossOrigin.generation)", "reason=preservePhysical"
       ]
       let successor = common + [
-        "binding=\(ObjectIdentifier(next.resource.binding))", "rustGen=\(next.resource.rustGeneration)"
+        "resource=\(ObjectIdentifier(next.resource))", "rustGen=\(next.resource.rustGeneration)"
       ]
       let records = [
         ["event=dispose,"] + retired,
         ["event=retired,"] + retired,
-        ["event=attemptStarted,", "attempt=\(ObjectIdentifier(nextAttempt))",
-         "binding=\(ObjectIdentifier(next.resource.binding))"] + common,
+        ["event=attemptStarted,", "attempt=\(ObjectIdentifier(nextAttempt))"] + common,
         ["event=published, \(nextOwner)", "state=syncing"] + successor,
         ["event=state, \(nextOwner)", "state=ready"] + successor
       ]
@@ -177,7 +175,7 @@ struct LogExportLifecycleTests {
       pairing.isSessionActive = false
       manager = ConnectionManager(
         modelContainer: container, defaults: defaults, stateMachine: MockBLEStateMachine(), transport: radio,
-        pairing: AccessorySetupPairingService(accessorySetupKit: pairing)
+        pairing: pairing
       )
       app = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager)
       bootstrap = DebugLogBuffer(dataStore: manager.persistenceStore)

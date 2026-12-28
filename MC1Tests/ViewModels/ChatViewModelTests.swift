@@ -1244,8 +1244,7 @@ struct ChatViewModelOrphanRecoveryTests {
       timestamp: 1000,
       text: "see https://example.com/\(UUID().uuidString)"
     )
-    let writer = try #require(viewModel.timelineWriter)
-    writer.replaceAll([message])
+    coordinator.replaceAll([message], owner: viewModel.timeline)
     viewModel.buildItems()
     await coordinator.buildItemsTask?.value
 

@@ -30,7 +30,6 @@ struct ChatPrewarmRefresherTests {
       connectionState: { .disconnected },
       connectedDevice: { nil },
       currentRadioID: { nil },
-      reactionService: { nil },
       chatSendQueueService: { nil },
       inlineImageDimensionsStore: { nil },
       prefetchDataStore: { nil }
@@ -44,7 +43,6 @@ struct ChatPrewarmRefresherTests {
     ChatTimelinePrimer.Dependencies(
       registry: { registry },
       dataStore: { dataStore },
-      reactionService: { nil },
       connectedDeviceNodeName: { nil },
       inlineImageDimensionsStore: { nil },
       prefetchDataStore: { nil }

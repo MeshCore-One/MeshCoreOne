@@ -403,7 +403,7 @@ public actor RemoteNodeService {
       publicKey: session.publicKey,
       pointCount: decoded.points.count
     )
-    return MC1Services.TelemetryResponse(ffi: decoded.raw)
+    return MC1Services.TelemetryResponse(ffi: decoded)
   }
 
   public func requestOwnerInfo(
@@ -610,13 +610,14 @@ public actor RemoteNodeService {
   }
 }
 
-public actor RepeaterAdminService {
+public actor RemoteAdminService {
   public static let defaultPubkeyPrefixLength: UInt8 = 6
 
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   public let remoteNodeService: RemoteNodeService
   public let radioID: UUID
+  public let role: RemoteNodeRole
 
   private var telemetryResponseHandler: (@Sendable (TelemetryResponse) async -> Void)?
   private var statusResponseHandler: (@Sendable (StatusResponse) async -> Void)?
@@ -627,12 +628,14 @@ public actor RepeaterAdminService {
     host: RustRuntimeHost,
     remoteNodeService: RemoteNodeService,
     dataStore: RustDataStore? = nil,
-    radioID: UUID
+    radioID: UUID,
+    role: RemoteNodeRole
   ) {
     self.host = host
     self.dataStore = dataStore ?? RustDataStore(host: host)
     self.remoteNodeService = remoteNodeService
     self.radioID = radioID
+    self.role = role
   }
 
   public func stopEventMonitoring() async {
@@ -654,7 +657,7 @@ public actor RepeaterAdminService {
     }
     let outcome = try await remoteNodeService.performNodeLogin(
       publicKey: contact.publicKey,
-      role: .repeater,
+      role: role,
       name: contact.displayName,
       password: password,
       rememberPassword: rememberPassword,
@@ -806,7 +809,7 @@ public actor RepeaterAdminService {
   func handleInboundCLI(senderPrefix: Data, text: String) async {
     guard let handler = cliResponseHandler,
           let contact = try? await dataStore.fetchContact(radioID: radioID, publicKeyPrefix: senderPrefix),
-          contact.type == .repeater else {
+          RemoteNodeRole(contactType: contact.type) == role else {
       return
     }
     let message = ContactMessage(
@@ -822,115 +825,8 @@ public actor RepeaterAdminService {
   }
 }
 
-public actor RoomAdminService {
-  public let host: RustRuntimeHost
-  public let dataStore: RustDataStore
-  public let remoteNodeService: RemoteNodeService
-  public let radioID: UUID
-
-  private var telemetryResponseHandler: (@Sendable (TelemetryResponse) async -> Void)?
-  private var statusResponseHandler: (@Sendable (StatusResponse) async -> Void)?
-  private var cliResponseHandler: (@Sendable (ContactMessage, ContactDTO) async -> Void)?
-
-  public init(
-    host: RustRuntimeHost,
-    remoteNodeService: RemoteNodeService,
-    dataStore: RustDataStore? = nil,
-    radioID: UUID
-  ) {
-    self.host = host
-    self.dataStore = dataStore ?? RustDataStore(host: host)
-    self.remoteNodeService = remoteNodeService
-    self.radioID = radioID
-  }
-
-  public func stopEventMonitoring() async {
-    clearHandlers()
-  }
-
-  public func requestStatus(
-    sessionID: UUID,
-    priority: MeshRequestPriority = .interactive
-  ) async throws -> MC1Services.StatusResponse {
-    let response = try await remoteNodeService.requestStatus(sessionID: sessionID, priority: priority, expectedRadioID: radioID)
-    await statusResponseHandler?(response)
-    return response
-  }
-
-  public func requestTelemetry(
-    sessionID: UUID,
-    priority: MeshRequestPriority = .interactive
-  ) async throws -> MC1Services.TelemetryResponse {
-    let response = try await remoteNodeService.requestTelemetry(sessionID: sessionID, priority: priority, expectedRadioID: radioID)
-    await telemetryResponseHandler?(response)
-    return response
-  }
-
-  public func sendCommand(
-    sessionID: UUID,
-    command: String,
-    timeout: Duration = RemoteOperationTimeoutPolicy.defaultCLITimeout
-  ) async throws -> String {
-    try await remoteNodeService.sendCLICommand(sessionID: sessionID, command: command, timeout: timeout, expectedRadioID: radioID)
-  }
-
-  public func sendRawCommand(
-    sessionID: UUID,
-    command: String,
-    timeout: Duration = RemoteOperationTimeoutPolicy.defaultCLITimeout
-  ) async throws -> String {
-    try await remoteNodeService.sendRawCLICommand(sessionID: sessionID, command: command, timeout: timeout, expectedRadioID: radioID)
-  }
-
-  public func invokeStatusHandler(_ status: StatusResponse) async {
-    await statusResponseHandler?(status)
-  }
-
-  public func invokeCLIHandler(_ message: ContactMessage, fromContact contact: ContactDTO) async {
-    await cliResponseHandler?(message, contact)
-  }
-
-  public func setStatusHandler(_ handler: @escaping @Sendable (StatusResponse) async -> Void) {
-    statusResponseHandler = handler
-  }
-
-  public func setTelemetryHandler(_ handler: @escaping @Sendable (TelemetryResponse) async -> Void) {
-    telemetryResponseHandler = handler
-  }
-
-  public func setCLIHandler(_ handler: @escaping @Sendable (ContactMessage, ContactDTO) async -> Void) {
-    cliResponseHandler = handler
-  }
-
-  public func clearHandlers() {
-    telemetryResponseHandler = nil
-    statusResponseHandler = nil
-    cliResponseHandler = nil
-  }
-
-  public func clearStatusHandlers() {
-    telemetryResponseHandler = nil
-    statusResponseHandler = nil
-  }
-
-  func handleInboundCLI(senderPrefix: Data, text: String) async {
-    guard let handler = cliResponseHandler,
-          let contact = try? await dataStore.fetchContact(radioID: radioID, publicKeyPrefix: senderPrefix),
-          contact.type == .room else {
-      return
-    }
-    let message = ContactMessage(
-      senderPublicKeyPrefix: senderPrefix,
-      pathLength: contact.outPathLength,
-      textType: MeshTextType.cliData.rawValue,
-      senderTimestamp: Date(),
-      signature: nil,
-      text: text,
-      snr: nil
-    )
-    await handler(message, contact)
-  }
-}
+public typealias RepeaterAdminService = RemoteAdminService
+public typealias RoomAdminService = RemoteAdminService
 
 public actor RoomServerService {
   public let host: RustRuntimeHost
@@ -1150,7 +1046,7 @@ public actor BinaryProtocolService {
       let decoded = try await host.runCancellableAsyncOp { runtime, clock, cancel in
         try await runtime.getSelfTelemetry(clock: clock, cancel: cancel)
       }
-      return MC1Services.TelemetryResponse(ffi: decoded.raw)
+      return MC1Services.TelemetryResponse(ffi: decoded)
     } catch {
       throw RustErrorBridge.mapBinaryProtocolError(error)
     }
@@ -1170,7 +1066,7 @@ public actor BinaryProtocolService {
           cancel: cancel
         )
       }
-      return MC1Services.TelemetryResponse(ffi: decoded.raw)
+      return MC1Services.TelemetryResponse(ffi: decoded)
     } catch {
       throw RustErrorBridge.mapBinaryProtocolError(error)
     }

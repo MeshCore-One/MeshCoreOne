@@ -4,7 +4,7 @@
 
   extension ASAccessory {
     /// Test fixture. ASK does not expose a public labeled initializer; KVC fills
-    /// the readonly identity fields used by `AccessorySetupPairingService`.
+    /// the readonly identity fields used by `AccessorySetupKitService`.
     convenience init(bluetoothIdentifier: UUID, displayName: String) {
       self.init()
       setValue(bluetoothIdentifier, forKey: "bluetoothIdentifier")

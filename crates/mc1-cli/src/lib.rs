@@ -245,7 +245,7 @@ pub fn execute_on_stream<S: CliStream>(args: CliArgs, s: S) -> Res<String> {
 fn dispatch<S: CliStream>(h: &mut Host<S>, st: &SqliteStore, args: &CliArgs) -> Res<Value> {
     use Subcommand as S;
     let tid = DeviceId(new_uuid_v4().map_err(proto)?);
-    let (dev_id, rid) = step_wait!(h, TransportConnected { transport_id: tid, connection_method: None, utc_offset_secs: None, force_full_sync: false } =>
+    let (dev_id, rid) = step_wait!(h, TransportConnected { transport_id: tid, connection_method: None, utc_offset_secs: None } =>
         Eff::Push(mc1_app::PushEvent::SyncCompleted { result, .. }) if !result.is_connection_usable() => Some(Err(proto("initial sync failed"))),
         Eff::Push(mc1_app::PushEvent::ConnectionStateChanged(Conn::Ready { device_id, radio_id, .. })) => Some(Ok((*device_id, *radio_id))),
     )?;

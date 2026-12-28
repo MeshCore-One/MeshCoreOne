@@ -70,73 +70,6 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable, Codable {
   /// Sorted multi-match set. Empty when the backup key is missing.
   public var regionScopeMatches: [String]
   public var transportRawValue: UInt8?
-  public var hasLegacyPreviewBlobs: Bool = false
-
-  /// Explicit Codable so backups predating ``sortDate`` decode cleanly.
-  /// Legacy envelopes have no `sortDate` key; it falls back to `createdAt`,
-  /// which must be decoded first. Every other field decodes exactly as the
-  /// synthesized Codable did, preserving the existing wire format.
-  private enum CodingKeys: String, CodingKey {
-    case id, radioID, contactID, channelIndex, text, timestamp, createdAt,
-         sortDate, direction, status, textType, ackCode, pathLength, snr, rssi,
-         pathNodes, senderKeyPrefix, senderNodeName, isRead, replyToID,
-         roundTripTime, heardRepeats, sendCount, retryAttempt, maxRetryAttempts,
-         deduplicationKey, linkPreviewURL, linkPreviewTitle, linkPreviewImageData,
-         linkPreviewIconData, linkPreviewFetched, containsSelfMention, mentionSeen,
-         failureSeen, timestampCorrected, senderTimestamp, reactionSummary,
-         reactionTargetMessageID, reactionSenderName, routeType,
-         regionScope, regionScopeMatches, transportRawValue
-  }
-
-  public init(from decoder: Decoder) throws {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    id = try container.decode(UUID.self, forKey: .id)
-    radioID = try container.decode(UUID.self, forKey: .radioID)
-    contactID = try container.decodeIfPresent(UUID.self, forKey: .contactID)
-    channelIndex = try container.decodeIfPresent(UInt8.self, forKey: .channelIndex)
-    text = try container.decode(String.self, forKey: .text)
-    timestamp = try container.decode(UInt32.self, forKey: .timestamp)
-    let createdAt = try container.decode(Date.self, forKey: .createdAt)
-    self.createdAt = createdAt
-    sortDate = try container.decodeIfPresent(Date.self, forKey: .sortDate) ?? createdAt
-    direction = try container.decode(MessageDirection.self, forKey: .direction)
-    status = try container.decode(MessageStatus.self, forKey: .status)
-    textType = try container.decode(TextType.self, forKey: .textType)
-    ackCode = try container.decodeIfPresent(UInt32.self, forKey: .ackCode)
-    pathLength = try container.decode(UInt8.self, forKey: .pathLength)
-    snr = try container.decodeIfPresent(Double.self, forKey: .snr)
-    rssi = try container.decodeIfPresent(Int.self, forKey: .rssi)
-    pathNodes = try container.decodeIfPresent(Data.self, forKey: .pathNodes)
-    senderKeyPrefix = try container.decodeIfPresent(Data.self, forKey: .senderKeyPrefix)
-    senderNodeName = try container.decodeIfPresent(String.self, forKey: .senderNodeName)
-    isRead = try container.decode(Bool.self, forKey: .isRead)
-    replyToID = try container.decodeIfPresent(UUID.self, forKey: .replyToID)
-    roundTripTime = try container.decodeIfPresent(UInt32.self, forKey: .roundTripTime)
-    heardRepeats = try container.decode(Int.self, forKey: .heardRepeats)
-    sendCount = try container.decode(Int.self, forKey: .sendCount)
-    retryAttempt = try container.decode(Int.self, forKey: .retryAttempt)
-    maxRetryAttempts = try container.decode(Int.self, forKey: .maxRetryAttempts)
-    deduplicationKey = try container.decodeIfPresent(String.self, forKey: .deduplicationKey)
-    linkPreviewURL = try container.decodeIfPresent(String.self, forKey: .linkPreviewURL)
-    linkPreviewTitle = try container.decodeIfPresent(String.self, forKey: .linkPreviewTitle)
-    linkPreviewImageData = try container.decodeIfPresent(Data.self, forKey: .linkPreviewImageData)
-    linkPreviewIconData = try container.decodeIfPresent(Data.self, forKey: .linkPreviewIconData)
-    linkPreviewFetched = try container.decode(Bool.self, forKey: .linkPreviewFetched)
-    containsSelfMention = try container.decode(Bool.self, forKey: .containsSelfMention)
-    mentionSeen = try container.decode(Bool.self, forKey: .mentionSeen)
-    failureSeen = try container.decodeIfPresent(Bool.self, forKey: .failureSeen) ?? false
-    timestampCorrected = try container.decode(Bool.self, forKey: .timestampCorrected)
-    senderTimestamp = try container.decodeIfPresent(UInt32.self, forKey: .senderTimestamp)
-    reactionSummary = try container.decodeIfPresent(String.self, forKey: .reactionSummary)
-    reactionTargetMessageID = try container.decodeIfPresent(UUID.self, forKey: .reactionTargetMessageID)
-    reactionSenderName = try container.decodeIfPresent(String.self, forKey: .reactionSenderName)
-    routeType = try container.decodeIfPresent(RouteType.self, forKey: .routeType)
-    regionScope = try container.decodeIfPresent(String.self, forKey: .regionScope)
-    // Missing key → []; do not invent matches from regionScope.
-    regionScopeMatches = try container.decodeIfPresent([String].self, forKey: .regionScopeMatches) ?? []
-    transportRawValue = try container.decodeIfPresent(UInt8.self, forKey: .transportRawValue)
-    hasLegacyPreviewBlobs = false
-  }
 
   /// Memberwise initializer for creating DTOs directly
   public init(
@@ -182,8 +115,7 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable, Codable {
     routeType: RouteType? = nil,
     regionScope: String? = nil,
     regionScopeMatches: [String] = [],
-    transportRawValue: UInt8? = nil,
-    hasLegacyPreviewBlobs: Bool = false
+    transportRawValue: UInt8? = nil
   ) {
     self.id = id
     self.radioID = radioID
@@ -228,7 +160,6 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable, Codable {
     self.regionScope = regionScope
     self.regionScopeMatches = regionScopeMatches
     self.transportRawValue = transportRawValue
-    self.hasLegacyPreviewBlobs = hasLegacyPreviewBlobs
   }
 
   public var resolvedTransport: MessageTransport? {

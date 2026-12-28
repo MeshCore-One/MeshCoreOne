@@ -11,7 +11,6 @@ public enum LegacyMigrationError: Error, Sendable, Equatable, LocalizedError {
   case insufficientDiskSpace(requiredBytes: UInt64, availableBytes: UInt64)
   case cancelled
   case cloneFailed(String)
-  case fingerprintFailed(String)
   case writerFailed(String)
   case textRulesMigrationFailed(String)
 
@@ -25,8 +24,6 @@ public enum LegacyMigrationError: Error, Sendable, Equatable, LocalizedError {
       "Migration was cancelled."
     case let .cloneFailed(detail):
       "Failed to clone legacy store: \(detail)"
-    case let .fingerprintFailed(detail):
-      "Failed to fingerprint legacy store: \(detail)"
     case let .writerFailed(detail):
       "Failed to write migrated database: \(detail)"
     case let .textRulesMigrationFailed(detail):
@@ -70,18 +67,15 @@ public struct LegacyMigrationProgress: Sendable, Equatable {
 
 public struct LegacyMigrationResult: Sendable, Equatable {
   public let fingerprint: String
-  public let archivedPriorDatabaseName: String?
   public let migratedTableCounts: [String: Int]
   public let migratedTextRulesCount: Int
 
   public init(
     fingerprint: String,
-    archivedPriorDatabaseName: String?,
     migratedTableCounts: [String: Int],
     migratedTextRulesCount: Int
   ) {
     self.fingerprint = fingerprint
-    self.archivedPriorDatabaseName = archivedPriorDatabaseName
     self.migratedTableCounts = migratedTableCounts
     self.migratedTextRulesCount = migratedTextRulesCount
   }
@@ -400,7 +394,6 @@ public struct LegacySwiftDataMigrator: Sendable {
     onProgress?(LegacyMigrationProgress(phase: .completed, completedRows: max(completedRows, totalRows), totalRows: totalRows))
     return LegacyMigrationResult(
       fingerprint: fingerprint,
-      archivedPriorDatabaseName: nil,
       migratedTableCounts: counts,
       migratedTextRulesCount: stagedTextRules?.ruleCount ?? 0
     )
@@ -1939,8 +1932,32 @@ public struct LegacySwiftDataMigrator: Sendable {
     let encoder = JSONEncoder()
     encoder.dataEncodingStrategy = .base64
     encoder.dateEncodingStrategy = .secondsSince1970
-    encoder.keyEncodingStrategy = .useDefaultKeys
+    // Top-level migration row structs deserialize as snake_case in Rust, while nested backup DTOs keep camelCase keys.
+    encoder.keyEncodingStrategy = .custom { codingPath in
+      guard let last = codingPath.last else { return MigrationCodingKey(stringValue: "") }
+      if last is any PreservesCamelCaseKey { return last }
+      return MigrationCodingKey(stringValue: Self.camelToSnakeCase(last.stringValue))
+    }
     return encoder
+  }
+
+  private static func camelToSnakeCase(_ key: String) -> String {
+    let chars = Array(key)
+    var result = ""
+    result.reserveCapacity(chars.count + 4)
+    for (index, char) in chars.enumerated() {
+      if char.isUppercase {
+        let prevIsLowerOrDigit = index > 0 && (chars[index - 1].isLowercase || chars[index - 1].isNumber)
+        let nextIsLower = index + 1 < chars.count && chars[index + 1].isLowercase
+        if index > 0, prevIsLowerOrDigit || nextIsLower {
+          result.append("_")
+        }
+        result.append(char.lowercased())
+      } else {
+        result.append(char)
+      }
+    }
+    return result
   }
 
   private func checkCancelled(_ cancel: FfiCancelToken) throws {
@@ -2262,15 +2279,40 @@ private struct LegacyTextRulesPreference: Codable {
 
 // MARK: - Rust Migration JSON Row Payloads
 
+private protocol PreservesCamelCaseKey: CodingKey {}
+
+private struct MigrationCodingKey: CodingKey {
+  let stringValue: String
+  let intValue: Int?
+
+  init(stringValue: String) {
+    self.stringValue = stringValue
+    intValue = nil
+  }
+
+  init?(intValue: Int) {
+    stringValue = String(intValue)
+    self.intValue = intValue
+  }
+}
+
 private struct BluetoothMethodPayload: Encodable, Equatable {
   let peripheralUUID: UUID
   let displayName: String?
+
+  private enum CodingKeys: String, PreservesCamelCaseKey {
+    case peripheralUUID, displayName
+  }
 }
 
 private struct WifiMethodPayload: Encodable, Equatable {
   let host: String
   let port: UInt16
   let displayName: String?
+
+  private enum CodingKeys: String, PreservesCamelCaseKey {
+    case host, port, displayName
+  }
 }
 
 private enum ConnectionMethodPayload: Encodable, Equatable {
@@ -2351,51 +2393,6 @@ private struct DeviceRowPayload: Encodable {
   var connectionMethods: [ConnectionMethodPayload]
   var knownRegions: [String]
 
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case radioID = "radio_id"
-    case publicKey = "public_key"
-    case nodeName = "node_name"
-    case firmwareVersion = "firmware_version"
-    case firmwareVersionString = "firmware_version_string"
-    case manufacturerName = "manufacturer_name"
-    case buildDate = "build_date"
-    case maxContacts = "max_contacts"
-    case maxChannels = "max_channels"
-    case frequency
-    case bandwidth
-    case spreadingFactor = "spreading_factor"
-    case codingRate = "coding_rate"
-    case txPower = "tx_power"
-    case maxTxPower = "max_tx_power"
-    case latitude
-    case longitude
-    case blePin = "ble_pin"
-    case clientRepeat = "client_repeat"
-    case pathHashMode = "path_hash_mode"
-    case defaultFloodScopeName = "default_flood_scope_name"
-    case preRepeatFrequency = "pre_repeat_frequency"
-    case preRepeatBandwidth = "pre_repeat_bandwidth"
-    case preRepeatSpreadingFactor = "pre_repeat_spreading_factor"
-    case preRepeatCodingRate = "pre_repeat_coding_rate"
-    case manualAddContacts = "manual_add_contacts"
-    case autoAddConfig = "auto_add_config"
-    case autoAddMaxHops = "auto_add_max_hops"
-    case multiAcks = "multi_acks"
-    case telemetryModeBase = "telemetry_mode_base"
-    case telemetryModeLoc = "telemetry_mode_loc"
-    case telemetryModeEnv = "telemetry_mode_env"
-    case advertLocationPolicy = "advert_location_policy"
-    case lastConnected = "last_connected"
-    case lastContactSync = "last_contact_sync"
-    case isActive = "is_active"
-    case ocvPreset = "ocv_preset"
-    case appliedRadioPresetID = "applied_radio_preset_id"
-    case customOCVArrayString = "custom_ocv_array_string"
-    case connectionMethods = "connection_methods"
-    case knownRegions = "known_regions"
-  }
-
   mutating func mergeAuxiliary(from duplicate: DeviceRowPayload) {
     for region in duplicate.knownRegions where !knownRegions.contains(region) {
       knownRegions.append(region)
@@ -2425,12 +2422,6 @@ private struct ContactAvatarRowPayload: Encodable {
   let publicKeyHex: String
   let imageData: Data
   let updatedAt: Double
-
-  private enum CodingKeys: String, CodingKey {
-    case publicKeyHex = "public_key_hex"
-    case imageData = "image_data"
-    case updatedAt = "updated_at"
-  }
 }
 
 private struct ContactRowPayload: Encodable {
@@ -2461,36 +2452,6 @@ private struct ContactRowPayload: Encodable {
   let isMyNode: Bool
   let myNodeFirmwareVersion: String?
   let avatarImageData: Data?
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case radioID = "radio_id"
-    case textRulesOverride = "text_rules_override"
-    case publicKey = "public_key"
-    case name
-    case typeRawValue = "type_raw_value"
-    case flags
-    case outPathLength = "out_path_length"
-    case outPath = "out_path"
-    case lastAdvertTimestamp = "last_advert_timestamp"
-    case latitude
-    case longitude
-    case lastModified = "last_modified"
-    case lastHeardTimestamp = "last_heard_timestamp"
-    case nickname
-    case isBlocked = "is_blocked"
-    case isMuted = "is_muted"
-    case isFavorite = "is_favorite"
-    case isPinned = "is_pinned"
-    case lastMessageDate = "last_message_date"
-    case unreadCount = "unread_count"
-    case unreadMentionCount = "unread_mention_count"
-    case ocvPreset = "ocv_preset"
-    case customOCVArrayString = "custom_ocv_array_string"
-    case isMyNode = "is_my_node"
-    case myNodeFirmwareVersion = "my_node_firmware_version"
-    case avatarImageData = "avatar_image_data"
-  }
 }
 
 private struct ChannelRowPayload: Encodable {
@@ -2509,24 +2470,6 @@ private struct ChannelRowPayload: Encodable {
   let isPinned: Bool
   let regionScope: String?
   let floodScopeModeRawValue: String
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case radioID = "radio_id"
-    case textRulesOverride = "text_rules_override"
-    case channelIndex = "channel_index"
-    case name
-    case secret
-    case isEnabled = "is_enabled"
-    case lastMessageDate = "last_message_date"
-    case unreadCount = "unread_count"
-    case unreadMentionCount = "unread_mention_count"
-    case notificationLevel = "notification_level"
-    case legacyIsMuted = "legacy_is_muted"
-    case isPinned = "is_pinned"
-    case regionScope = "region_scope"
-    case floodScopeModeRawValue = "flood_scope_mode_raw_value"
-  }
 }
 
 private struct MessageRowPayload: Encodable {
@@ -2572,51 +2515,6 @@ private struct MessageRowPayload: Encodable {
   let routeTypeRawValue: Int64
   let regionScope: String?
   let regionScopeMatches: [String]
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case radioID = "radio_id"
-    case contactID = "contact_id"
-    case channelIndex = "channel_index"
-    case text
-    case timestamp
-    case createdAt = "created_at"
-    case sortDate = "sort_date"
-    case directionRawValue = "direction_raw_value"
-    case statusRawValue = "status_raw_value"
-    case textTypeRawValue = "text_type_raw_value"
-    case ackCode = "ack_code"
-    case pathLength = "path_length"
-    case snr
-    case rssi
-    case pathNodes = "path_nodes"
-    case senderKeyPrefix = "sender_key_prefix"
-    case senderNodeName = "sender_node_name"
-    case isRead = "is_read"
-    case replyToID = "reply_to_id"
-    case roundTripTime = "round_trip_time"
-    case heardRepeats = "heard_repeats"
-    case sendCount = "send_count"
-    case retryAttempt = "retry_attempt"
-    case maxRetryAttempts = "max_retry_attempts"
-    case deduplicationKey = "deduplication_key"
-    case linkPreviewURL = "link_preview_url"
-    case linkPreviewTitle = "link_preview_title"
-    case linkPreviewImageData = "link_preview_image_data"
-    case linkPreviewIconData = "link_preview_icon_data"
-    case linkPreviewFetched = "link_preview_fetched"
-    case containsSelfMention = "contains_self_mention"
-    case mentionSeen = "mention_seen"
-    case failureSeen = "failure_seen"
-    case timestampCorrected = "timestamp_corrected"
-    case senderTimestamp = "sender_timestamp"
-    case reactionSummary = "reaction_summary"
-    case reactionTargetMessageID = "reaction_target_message_id"
-    case reactionSenderName = "reaction_sender_name"
-    case routeTypeRawValue = "route_type_raw_value"
-    case regionScope = "region_scope"
-    case regionScopeMatches = "region_scope_matches"
-  }
 }
 
 private struct MessageRepeatRowPayload: Encodable {
@@ -2628,17 +2526,6 @@ private struct MessageRepeatRowPayload: Encodable {
   let snr: Double?
   let rssi: Int64?
   let rxLogEntryID: UUID?
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case messageID = "message_id"
-    case receivedAt = "received_at"
-    case pathNodes = "path_nodes"
-    case pathLength = "path_length"
-    case snr
-    case rssi
-    case rxLogEntryID = "rx_log_entry_id"
-  }
 }
 
 private struct ReactionRowPayload: Encodable {
@@ -2652,19 +2539,6 @@ private struct ReactionRowPayload: Encodable {
   let channelIndex: UInt8?
   let contactID: UUID?
   let radioID: UUID
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case messageID = "message_id"
-    case emoji
-    case senderName = "sender_name"
-    case messageHash = "message_hash"
-    case rawText = "raw_text"
-    case receivedAt = "received_at"
-    case channelIndex = "channel_index"
-    case contactID = "contact_id"
-    case radioID = "radio_id"
-  }
 }
 
 private struct RemoteNodeSessionRowPayload: Encodable {
@@ -2690,31 +2564,6 @@ private struct RemoteNodeSessionRowPayload: Encodable {
   let neighborCount: Int64
   let lastSyncTimestamp: UInt32
   let lastMessageDate: Double?
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case radioID = "radio_id"
-    case textRulesOverride = "text_rules_override"
-    case publicKey = "public_key"
-    case name
-    case roleRawValue = "role_raw_value"
-    case latitude
-    case longitude
-    case isConnected = "is_connected"
-    case permissionLevelRawValue = "permission_level_raw_value"
-    case lastConnectedDate = "last_connected_date"
-    case lastBatteryMillivolts = "last_battery_millivolts"
-    case lastUptimeSeconds = "last_uptime_seconds"
-    case lastNoiseFloor = "last_noise_floor"
-    case unreadCount = "unread_count"
-    case notificationLevel = "notification_level"
-    case legacyIsMuted = "legacy_is_muted"
-    case isPinned = "is_pinned"
-    case lastRxAirtimeSeconds = "last_rx_airtime_seconds"
-    case neighborCount = "neighbor_count"
-    case lastSyncTimestamp = "last_sync_timestamp"
-    case lastMessageDate = "last_message_date"
-  }
 }
 
 private struct RoomMessageRowPayload: Encodable {
@@ -2733,24 +2582,6 @@ private struct RoomMessageRowPayload: Encodable {
   let retryAttempt: Int64
   let maxRetryAttempts: Int64
   let failureSeen: Bool
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case sessionID = "session_id"
-    case authorKeyPrefix = "author_key_prefix"
-    case authorName = "author_name"
-    case text
-    case timestamp
-    case createdAt = "created_at"
-    case isFromSelf = "is_from_self"
-    case deduplicationKey = "deduplication_key"
-    case statusRawValue = "status_raw_value"
-    case ackCode = "ack_code"
-    case roundTripTime = "round_trip_time"
-    case retryAttempt = "retry_attempt"
-    case maxRetryAttempts = "max_retry_attempts"
-    case failureSeen = "failure_seen"
-  }
 }
 
 private struct SavedTracePathRowPayload: Encodable {
@@ -2760,15 +2591,6 @@ private struct SavedTracePathRowPayload: Encodable {
   let pathBytes: Data
   let hashSize: Int64
   let createdDate: Double
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case radioID = "radio_id"
-    case name
-    case pathBytes = "path_bytes"
-    case hashSize = "hash_size"
-    case createdDate = "created_date"
-  }
 }
 
 private struct TracePathRunRowPayload: Encodable {
@@ -2778,15 +2600,6 @@ private struct TracePathRunRowPayload: Encodable {
   let success: Bool
   let roundTripMs: Int64
   let hopsSNR: [Double]
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case savedPathID = "saved_path_id"
-    case date
-    case success
-    case roundTripMs = "round_trip_ms"
-    case hopsSNR = "hops_snr"
-  }
 }
 
 private struct BlockedChannelSenderRowPayload: Encodable {
@@ -2794,19 +2607,16 @@ private struct BlockedChannelSenderRowPayload: Encodable {
   let name: String
   let radioID: UUID
   let dateBlocked: Double
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case name
-    case radioID = "radio_id"
-    case dateBlocked = "date_blocked"
-  }
 }
 
 private struct NeighborSnapshotEntryPayload: Encodable {
   let publicKeyPrefix: Data
   let secondsAgo: Int64
   let snr: Double
+
+  private enum CodingKeys: String, PreservesCamelCaseKey {
+    case publicKeyPrefix, secondsAgo, snr
+  }
 }
 
 private struct TelemetrySnapshotEntryPayload: Encodable {
@@ -2842,35 +2652,6 @@ private struct NodeStatusSnapshotRowPayload: Encodable {
   let latitude: Double?
   let longitude: Double?
   let altitude: Double?
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case timestamp
-    case nodePublicKey = "node_public_key"
-    case selfRadioID = "self_radio_id"
-    case batteryMillivolts = "battery_millivolts"
-    case lastSNR = "last_snr"
-    case lastRSSI = "last_rssi"
-    case noiseFloor = "noise_floor"
-    case uptimeSeconds = "uptime_seconds"
-    case rxAirtimeSeconds = "rx_airtime_seconds"
-    case packetsSent = "packets_sent"
-    case packetsReceived = "packets_received"
-    case receiveErrors = "receive_errors"
-    case sentDirect = "sent_direct"
-    case sentFlood = "sent_flood"
-    case receivedDirect = "received_direct"
-    case receivedFlood = "received_flood"
-    case directDuplicates = "direct_duplicates"
-    case floodDuplicates = "flood_duplicates"
-    case postedCount = "posted_count"
-    case postPushCount = "post_push_count"
-    case neighborSnapshots = "neighbor_snapshots"
-    case telemetryEntries = "telemetry_entries"
-    case latitude
-    case longitude
-    case altitude
-  }
 }
 
 private struct DiscoveredNodeRowPayload: Encodable {
@@ -2887,22 +2668,6 @@ private struct DiscoveredNodeRowPayload: Encodable {
   let outPath: Data
   let inboundHopCount: Int64?
   let inboundHopAdvertTimestamp: UInt32?
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case radioID = "radio_id"
-    case publicKey = "public_key"
-    case name
-    case typeRawValue = "type_raw_value"
-    case lastHeard = "last_heard"
-    case lastAdvertTimestamp = "last_advert_timestamp"
-    case latitude
-    case longitude
-    case outPathLength = "out_path_length"
-    case outPath = "out_path"
-    case inboundHopCount = "inbound_hop_count"
-    case inboundHopAdvertTimestamp = "inbound_hop_advert_timestamp"
-  }
 }
 
 private struct LinkPreviewDataRowPayload: Encodable {
@@ -2913,16 +2678,6 @@ private struct LinkPreviewDataRowPayload: Encodable {
   let imageWidth: Int64?
   let imageHeight: Int64?
   let fetchedAt: Double
-
-  private enum CodingKeys: String, CodingKey {
-    case url
-    case title
-    case imageData = "image_data"
-    case iconData = "icon_data"
-    case imageWidth = "image_width"
-    case imageHeight = "image_height"
-    case fetchedAt = "fetched_at"
-  }
 }
 
 private struct PendingSendRowPayload: Encodable {
@@ -2944,25 +2699,4 @@ private struct PendingSendRowPayload: Encodable {
   let ackCodes: [Data]?
   let ackSentAt: Double?
   let ackDeadline: Double?
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case radioID = "radio_id"
-    case messageID = "message_id"
-    case kindRawValue = "kind_raw_value"
-    case contactID = "contact_id"
-    case channelIndex = "channel_index"
-    case isResend = "is_resend"
-    case isSingleAttempt = "is_single_attempt"
-    case messageText = "message_text"
-    case messageTimestamp = "message_timestamp"
-    case localNodeName = "local_node_name"
-    case sequence
-    case enqueuedAt = "enqueued_at"
-    case attemptCount = "attempt_count"
-    case nextWireAttempt = "next_wire_attempt"
-    case ackCodes = "ack_codes"
-    case ackSentAt = "ack_sent_at"
-    case ackDeadline = "ack_deadline"
-  }
 }

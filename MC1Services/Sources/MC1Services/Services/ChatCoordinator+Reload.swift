@@ -1,9 +1,18 @@
 import Foundation
 
-/// Internal: reload scheduling is reached from app code only via
-/// `ChatTimelineWriter.enqueueReload`; `hardReset`/`cancelInFlight` are
-/// coordinator/registry internals.
 extension ChatCoordinator {
+  public func enqueueReload(updatedMessageIDs: Set<UUID>, owner: AnyObject) {
+    ifCurrentOwner(owner, operation: "enqueueReload") {
+      enqueueReload(updatedMessageIDs: updatedMessageIDs)
+    }
+  }
+
+  public func enqueueReload(messageID: UUID, owner: AnyObject) {
+    ifCurrentOwner(owner, operation: "enqueueReload") {
+      enqueueReload(messageID: messageID)
+    }
+  }
+
   /// Single chokepoint for ack / retry / fail / heard-repeat / reaction
   /// events. Unions IDs into `pendingReloadIDs` and schedules a coalesced
   /// load if one is not already in flight. The load takes an atomic
@@ -44,35 +53,60 @@ extension ChatCoordinator {
     reloadInFlight = false
   }
 
-  /// Per-ID fetch + in-place update. Routes through `dataStore` bound at
-  /// construction. A fetch returning nil for an ID that the coordinator
-  /// still holds is treated as inconsistency and triggers `hardReset`.
-  /// After each successful refresh, `renderItemRebuilder` rebuilds the
-  /// corresponding `MessageItem` so ack / retry / fail / heard-repeat /
-  /// reaction events refresh the rendered bubble without a full
-  /// `buildItems()` cycle.
+  /// Batch fetch + atomic in-place update for coalesced reload IDs. A missing
+  /// store row for an in-memory ID triggers `hardReset`; refreshed visible rows
+  /// rebuild in timeline order via `renderItemRebuilder`.
   private func applyReloadedIDs(_ ids: Set<UUID>) async {
+    let knownIDs = ids.filter { messagesByID[$0] != nil }
+    guard !knownIDs.isEmpty else { return }
+
+    let fetchedByID: [UUID: MessageDTO]
+    do {
+      fetchedByID = try await dataStore.fetchMessages(ids: Array(knownIDs))
+    } catch {
+      logger.warning("applyReloadedIDs batch fetch failed for \(knownIDs.count) ids: \(String(describing: error))")
+      return
+    }
+    guard !Task.isCancelled, !hardResetInFlight else { return }
+
+    var indexByID: [UUID: Int] = [:]
+    indexByID.reserveCapacity(messages.count)
+    for (index, message) in messages.enumerated() {
+      indexByID[message.id] = index
+    }
+
     var inconsistencyDetected = false
-    var refreshedIDs: [UUID] = []
-    for id in ids {
-      do {
-        if let fetched = try await dataStore.fetchMessage(id: id) {
-          guard messagesByID[id] != nil else { continue }
-          update(messageID: id) { dto in
-            dto = fetched
-          }
-          if removeHiddenOutgoingReaction(messageID: id) { continue }
-          refreshedIDs.append(id)
-        } else if messagesByID[id] != nil {
-          inconsistencyDetected = true
-          logger.warning("applyReloadedIDs: fetch returned nil for known id \(id, privacy: .public)")
+    var refreshedWithIndex: [(Int, UUID)] = []
+    refreshedWithIndex.reserveCapacity(knownIDs.count)
+    var hiddenReactionIDs: [UUID] = []
+    var mutated = false
+
+    for id in knownIDs {
+      guard let index = indexByID[id] else { continue }
+      if let fetched = fetchedByID[id] {
+        messages[index] = fetched
+        messagesByID[id] = fetched
+        mutated = true
+        if fetched.isHiddenOutgoingReaction(isDM: fetched.contactID != nil) {
+          hiddenReactionIDs.append(id)
+        } else {
+          refreshedWithIndex.append((index, id))
         }
-      } catch {
-        logger.warning("applyReloadedIDs fetch failed for \(id, privacy: .public): \(String(describing: error))")
+      } else {
+        inconsistencyDetected = true
+        logger.warning("applyReloadedIDs: fetch returned nil for known id \(id, privacy: .public)")
       }
     }
-    if let rebuilder = renderItemRebuilder {
-      for id in refreshedIDs {
+
+    if mutated {
+      renderStateID &+= 1
+    }
+    for id in hiddenReactionIDs {
+      _ = removeHiddenOutgoingReaction(messageID: id)
+    }
+    if let rebuilder = renderItemRebuilder, !refreshedWithIndex.isEmpty {
+      refreshedWithIndex.sort { $0.0 < $1.0 }
+      for (_, id) in refreshedWithIndex {
         rebuilder(id)
       }
     }

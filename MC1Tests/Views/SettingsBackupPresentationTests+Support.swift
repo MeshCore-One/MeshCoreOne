@@ -91,7 +91,10 @@ extension SettingsBackupPresentationTests {
       appBuild: "1",
       manifest: BackupManifest()
     )
-    let data = try makeBackupJSONEncoder().encode(envelope).zlibCompressed()
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .secondsSince1970
+    encoder.outputFormatting = .sortedKeys
+    let data = try (encoder.encode(envelope) as NSData).compressed(using: .zlib) as Data
     let url = FileManager.default.temporaryDirectory
       .appendingPathComponent("settings-backup-\(UUID().uuidString).mc1backup")
     try data.write(to: url, options: .atomic)

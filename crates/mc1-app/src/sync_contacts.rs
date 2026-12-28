@@ -47,12 +47,10 @@ pub const fn incremental_since(stored: u32) -> u32 {
 
 fn emit_advert_sync_done(
     fx: &mut Fx,
-    radio_id: RadioId,
-    outcome: AdvertContactSyncOutcome,
+    _radio_id: RadioId,
+    _outcome: AdvertContactSyncOutcome,
 ) -> AppRes {
-    fx.push(EngineEffect::Push(
-        crate::types::PushEvent::AdvertContactSyncCompleted { radio_id, outcome },
-    ));
+    fx.push(EngineEffect::Dirty(crate::types::DirtyScopes::CONTACTS));
     Ok(())
 }
 
@@ -309,9 +307,9 @@ impl AppEngine {
     ) -> AppRes {
         let blocked_pks: BTreeSet<Vec<u8>> = self
             .store
-            .fetch_blocked_contacts_with_avatar_meta(radio_id.0)?
+            .fetch_blocked_contacts(radio_id.0)?
             .into_iter()
-            .map(|c| c.contact.public_key)
+            .map(|c| c.public_key)
             .collect();
         if !blocked_pks.is_empty() {
             for contact in &mut fetch_result.contacts {

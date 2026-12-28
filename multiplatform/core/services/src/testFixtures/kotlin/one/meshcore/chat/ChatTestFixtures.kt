@@ -304,11 +304,6 @@ class InMemoryMessageStore : MessageStore {
     override suspend fun fetchDeviceNodeName(radioID: Uuid): String? = mutex.withLock { deviceNodeNames[radioID] }
 
     override suspend fun fetchDevice(radioID: Uuid): DeviceDto? = mutex.withLock { devices[radioID] }
-
-    override suspend fun updateMessageText(id: Uuid, text: String) = mutex.withLock {
-        messages[id]?.let { messages[id] = it.copy(text = text) }
-        Unit
-    }
 }
 
 const val TEST_NOW_SECONDS: Double = 1_700_000_000.0

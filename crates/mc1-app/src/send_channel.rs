@@ -367,10 +367,12 @@ impl AppEngine {
                 .iter()
                 .any(|r| r.id == ch.item.pending_send_id)
             {
-                let _ = self.store.update_message_status_unless_delivered(
-                    ch.item.message_id,
-                    MESSAGE_STATUS_PENDING,
-                )?;
+                let _ = self
+                    .store
+                    .update_message_status_unless_delivered_with_reaction(
+                        ch.item.message_id,
+                        MESSAGE_STATUS_PENDING,
+                    )?;
                 if let Some(a) = self.active.as_mut() {
                     a.send_queue.channel_queue.push_front(ch.item);
                     a.send_queue.channel_park_until = Some(Self::park_deadline_from(cx.clock));

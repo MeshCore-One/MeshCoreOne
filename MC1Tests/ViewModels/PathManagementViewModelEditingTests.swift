@@ -5,22 +5,6 @@ import Testing
 
 @Suite("PathManagementViewModel Editing")
 struct PathManagementViewModelEditingTests {
-  // MARK: - PickerNode.isFavorite
-
-  @Test
-  func `Contact with isFavorite=true reports favorite`() {
-    let contact = ContactDTO.fixture(isFavorite: true)
-    let node = PickerNode.contact(contact)
-    #expect(node.isFavorite == true)
-  }
-
-  @Test
-  func `Discovered node is never favorite`() {
-    let discovered = DiscoveredNodeDTO.fixture()
-    let node = PickerNode.discovered(discovered)
-    #expect(node.isFavorite == false)
-  }
-
   // MARK: - insert(_:at:)
 
   @Test
@@ -615,14 +599,14 @@ struct PathManagementViewModelEditingTests {
       longitude: 0,
       lastModified: Date(timeIntervalSince1970: 0)
     ))
-    let pairing = MockAccessorySetupKitService()
+    let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: transport,
-      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+      pairing: pairing
     )
     do {
       _ = try await manager.connect(to: UUID())
@@ -706,14 +690,14 @@ struct PathManagementViewModelEditingTests {
       longitude: 0,
       lastModified: Date(timeIntervalSince1970: 0)
     ))
-    let pairing = MockAccessorySetupKitService()
+    let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: transport,
-      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+      pairing: pairing
     )
     do {
       _ = try await manager.connect(to: UUID())

@@ -6,7 +6,7 @@ use crate::store::{
     BlockTransition, CHUNK_BIND_LIMIT, ContactNicknameUpdate, ContactPreferenceCommit,
     TextRulesOverride, blob_uuid, check_finite, check_opt_finite,
     discovered_nodes::{enforce_discovered_node_cap_tx, insert_discovered_node_tx},
-    text_rules::{bind_recently_blocked_contacts_tx, parse_opt_override},
+    text_rules::parse_opt_override,
 };
 use meshcore::{ContactFlags, ContactType, MeshContact};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Value};
@@ -16,26 +16,13 @@ pub(crate) const CONTACT_SELECT_COLS: &str = "id, radio_id, public_key, name, ty
 
 const CONTACT_SELECT_COLS_JOIN: &str = "c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.last_modified, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, (a.public_key IS NOT NULL), a.updated_at, c.text_rules_override";
 
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ContactWithAvatarMeta {
-    pub contact: ContactDto,
-    pub has_avatar: bool,
-    pub avatar_updated_at: Option<f64>,
-    pub text_rules_override: TextRulesOverride,
-}
-
-fn map_contact_with_avatar_meta_row(row: &Row<'_>) -> Result<ContactWithAvatarMeta, StorageError> {
-    let contact = map_contact_row(row)?;
-    let has_avatar: bool = row.get(24)?;
-    let avatar_updated_at: Option<f64> = row.get(25)?;
+fn map_contact_with_meta_row(row: &Row<'_>) -> Result<ContactDto, StorageError> {
+    let mut contact = map_contact_row(row)?;
+    contact.has_avatar = row.get(24)?;
+    contact.avatar_updated_at = row.get(25)?;
     let ovr: Option<String> = row.get(26)?;
-    Ok(ContactWithAvatarMeta {
-        contact,
-        has_avatar,
-        avatar_updated_at,
-        text_rules_override: parse_opt_override(ovr),
-    })
+    contact.text_rules_override = parse_opt_override(ovr);
+    Ok(contact)
 }
 
 pub(crate) fn map_contact_row(row: &Row<'_>) -> Result<ContactDto, StorageError> {
@@ -50,6 +37,8 @@ pub(crate) fn map_contact_row(row: &Row<'_>) -> Result<ContactDto, StorageError>
         is_pinned: g 16, last_message_date: g 17, unread_count: g 18,
         unread_mention_count: g 19, ocv_preset: g 20, custom_ocv_array_string: g 21,
         is_my_node: g 22, my_node_firmware_version: g 23, avatar_image_data = None,
+        has_avatar = false, avatar_updated_at = None,
+        text_rules_override = TextRulesOverride::Inherit,
     })
 }
 
@@ -79,22 +68,22 @@ fn query_contacts_meta_list(
     where_clause: &str,
     order_by: &str,
     params: impl rusqlite::Params,
-) -> Result<Vec<ContactWithAvatarMeta>, StorageError> {
+) -> Result<Vec<ContactDto>, StorageError> {
     let sql = format!(
         "SELECT {CONTACT_SELECT_COLS_JOIN} FROM {CONTACT_JOIN_FROM} WHERE {where_clause} ORDER BY {order_by};"
     );
-    store.with_read(|conn| query_all(conn, &sql, params, map_contact_with_avatar_meta_row))
+    store.with_read(|conn| query_all(conn, &sql, params, map_contact_with_meta_row))
 }
 
 fn query_contact_meta_opt(
     store: &SqliteStore,
     where_clause: &str,
     params: impl rusqlite::Params,
-) -> Result<Option<ContactWithAvatarMeta>, StorageError> {
+) -> Result<Option<ContactDto>, StorageError> {
     let sql = format!(
         "SELECT {CONTACT_SELECT_COLS_JOIN} FROM {CONTACT_JOIN_FROM} WHERE {where_clause} LIMIT 1;"
     );
-    store.with_read(|conn| query_opt(conn, &sql, params, map_contact_with_avatar_meta_row))
+    store.with_read(|conn| query_opt(conn, &sql, params, map_contact_with_meta_row))
 }
 
 pub(crate) fn query_contact_opt(
@@ -159,51 +148,32 @@ impl SqliteStore {
         &self,
         id: UuidBytes,
     ) -> Result<Option<ContactDto>, StorageError> {
-        self.with_read(|conn| query_contact_without_avatar_opt(conn, "id = ?1", &&id[..]))
+        query_contact_meta_opt(self, "c.id = ?1", [&id[..]])
+    }
+
+    pub fn fetch_contact_by_id(
+        &self,
+        radio_id: UuidBytes,
+        id: UuidBytes,
+    ) -> Result<Option<ContactDto>, StorageError> {
+        query_contact_meta_opt(
+            self,
+            "c.id = ?1 AND c.radio_id = ?2",
+            params![&id[..], &radio_id[..]],
+        )
     }
 
     pub fn fetch_contacts_without_avatars(
         &self,
         radio_id: UuidBytes,
     ) -> Result<Vec<ContactDto>, StorageError> {
-        Ok(self
-            .fetch_contacts_with_avatar_meta(radio_id)?
-            .into_iter()
-            .map(|c| c.contact)
-            .collect())
-    }
-
-    pub fn fetch_contact_without_avatar_by_public_key(
-        &self,
-        radio_id: UuidBytes,
-        public_key: &[u8],
-    ) -> Result<Option<ContactDto>, StorageError> {
-        Ok(self
-            .fetch_contact_with_avatar_meta_by_public_key(radio_id, public_key)?
-            .map(|c| c.contact))
-    }
-
-    pub fn fetch_contact_without_avatar_by_prefix(
-        &self,
-        radio_id: UuidBytes,
-        prefix: &[u8],
-    ) -> Result<Option<ContactDto>, StorageError> {
-        Ok(self
-            .fetch_contact_with_avatar_meta_by_prefix(radio_id, prefix)?
-            .map(|c| c.contact))
-    }
-
-    pub fn fetch_contacts_with_avatar_meta(
-        &self,
-        radio_id: UuidBytes,
-    ) -> Result<Vec<ContactWithAvatarMeta>, StorageError> {
         query_contacts_meta_list(self, "c.radio_id = ?1", "c.name ASC", [&radio_id[..]])
     }
 
-    pub fn fetch_conversations_with_avatar_meta(
+    pub fn fetch_conversations(
         &self,
         radio_id: UuidBytes,
-    ) -> Result<Vec<ContactWithAvatarMeta>, StorageError> {
+    ) -> Result<Vec<ContactDto>, StorageError> {
         query_contacts_meta_list(
             self,
             "c.radio_id = ?1 AND c.last_message_date IS NOT NULL",
@@ -212,10 +182,10 @@ impl SqliteStore {
         )
     }
 
-    pub fn fetch_blocked_contacts_with_avatar_meta(
+    pub fn fetch_blocked_contacts(
         &self,
         radio_id: UuidBytes,
-    ) -> Result<Vec<ContactWithAvatarMeta>, StorageError> {
+    ) -> Result<Vec<ContactDto>, StorageError> {
         query_contacts_meta_list(
             self,
             "c.radio_id = ?1 AND c.is_blocked != 0",
@@ -224,30 +194,11 @@ impl SqliteStore {
         )
     }
 
-    pub fn fetch_contact_with_avatar_meta_by_id(
-        &self,
-        radio_id: UuidBytes,
-        id: UuidBytes,
-    ) -> Result<Option<ContactWithAvatarMeta>, StorageError> {
-        query_contact_meta_opt(
-            self,
-            "c.id = ?1 AND c.radio_id = ?2",
-            params![&id[..], &radio_id[..]],
-        )
-    }
-
-    pub fn fetch_contact_with_avatar_meta_by_id_any_radio(
-        &self,
-        id: UuidBytes,
-    ) -> Result<Option<ContactWithAvatarMeta>, StorageError> {
-        query_contact_meta_opt(self, "c.id = ?1", [&id[..]])
-    }
-
-    pub fn fetch_contact_with_avatar_meta_by_public_key(
+    pub fn fetch_contact_without_avatar_by_public_key(
         &self,
         radio_id: UuidBytes,
         public_key: &[u8],
-    ) -> Result<Option<ContactWithAvatarMeta>, StorageError> {
+    ) -> Result<Option<ContactDto>, StorageError> {
         query_contact_meta_opt(
             self,
             "c.radio_id = ?1 AND c.public_key = ?2",
@@ -255,11 +206,11 @@ impl SqliteStore {
         )
     }
 
-    pub fn fetch_contact_with_avatar_meta_by_prefix(
+    pub fn fetch_contact_without_avatar_by_prefix(
         &self,
         radio_id: UuidBytes,
         prefix: &[u8],
-    ) -> Result<Option<ContactWithAvatarMeta>, StorageError> {
+    ) -> Result<Option<ContactDto>, StorageError> {
         if prefix.is_empty() {
             return Ok(None);
         }
@@ -279,7 +230,7 @@ impl SqliteStore {
         };
         Ok(candidates
             .into_iter()
-            .find(|c| c.contact.public_key.starts_with(prefix)))
+            .find(|c| c.public_key.starts_with(prefix)))
     }
 
     pub fn fetch_contact_ids(&self, radio_id: UuidBytes) -> Result<Vec<UuidBytes>, StorageError> {
@@ -321,11 +272,7 @@ impl SqliteStore {
         radio_id: UuidBytes,
         frame: &MeshContact,
     ) -> Result<(UuidBytes, bool), StorageError> {
-        self.with_write_tx(|tx| {
-            let result = upsert_contact_from_frame_tx(tx, &radio_id, frame, 0)?;
-            bind_recently_blocked_contacts_tx(tx, &HashSet::from([radio_id]))?;
-            Ok(result)
-        })
+        self.with_write_tx(|tx| upsert_contact_from_frame_tx(tx, &radio_id, frame, 0))
     }
 
     pub fn batch_save_contacts_from_frames(
@@ -348,7 +295,6 @@ impl SqliteStore {
                 };
                 upsert_contact_from_frame_tx(tx, &radio_id, frame, heard)?;
             }
-            bind_recently_blocked_contacts_tx(tx, &HashSet::from([radio_id]))?;
             Ok(frames.len())
         })
     }
@@ -735,11 +681,21 @@ impl SqliteStore {
         id: UuidBytes,
     ) -> Result<(bool, bool), StorageError> {
         self.with_write_tx(|tx| {
-            let meta = query_opt(tx, "SELECT radio_id, public_key, is_my_node, is_blocked FROM contacts WHERE id = ?1 LIMIT 1;", [&id[..]], |r| Ok((blob_uuid(r, 0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?)))?;
+            let meta = query_opt(
+                tx,
+                "SELECT public_key, is_my_node, is_blocked FROM contacts WHERE id = ?1 LIMIT 1;",
+                [&id[..]],
+                |r| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        r.get::<_, bool>(1)?,
+                        r.get::<_, bool>(2)?,
+                    ))
+                },
+            )?;
             delete_contact_cascade_tx(tx, &id, true)?;
-            if let Some((radio_id, pk, was_my_node, was_blocked)) = meta {
+            if let Some((pk, was_my_node, was_blocked)) = meta {
                 tx.execute("DELETE FROM contacts WHERE id = ?1;", [&id[..]])?;
-                bind_recently_blocked_contacts_tx(tx, &HashSet::from([radio_id]))?;
                 reap_orphan_avatar_for_contact_tx(tx, &pk, &id)?;
                 Ok((was_my_node, was_blocked))
             } else {
@@ -775,7 +731,6 @@ impl SqliteStore {
                 deleted_keys.insert(pk.clone());
             }
             if !deleted_ids.is_empty() {
-                bind_recently_blocked_contacts_tx(tx, &HashSet::from([radio_id]))?;
                 reap_orphan_avatars_for_radio_tx(tx, &deleted_keys, &radio_id)?;
             }
             Ok(deleted_ids)
@@ -931,12 +886,16 @@ impl SqliteStore {
             if let Some(bytes) = normalized_avatar_data(image_data) {
                 upsert_contact_avatar_tx(tx, &contact.public_key, bytes, updated_at)?;
                 contact.avatar_image_data = Some(bytes.to_vec());
+                contact.has_avatar = true;
+                contact.avatar_updated_at = Some(updated_at);
             } else if !contact.public_key.is_empty() {
                 tx.execute(
                     "DELETE FROM contact_avatars WHERE public_key = ?1;",
                     [contact.public_key.as_slice()],
                 )?;
                 contact.avatar_image_data = None;
+                contact.has_avatar = false;
+                contact.avatar_updated_at = None;
             }
             Ok(contact)
         })

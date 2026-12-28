@@ -1,10 +1,7 @@
 package one.meshcore.textrules
 
-import one.meshcore.mcoimg.MCOImageCodec
-import one.meshcore.meshseq.MeshSeqCodec
 import one.meshcore.rustffi.toFfiBytes
 import one.meshcore.rustffi.toMc1Uuid
-import uniffi.mc1_ffi.matchTextRules
 import uniffi.mc1_store.TextRule as RustTextRule
 import uniffi.mc1_store.TextRuleHighlight as RustTextRuleHighlight
 import uniffi.mc1_store.TextRuleLookIn as RustTextRuleLookIn
@@ -146,11 +143,3 @@ fun RustTextRuleMatch.toDomainRuleMatch(body: String?, sender: String?): TextRul
             senderHighlights.mapNotNull { h -> utf8SpanToUtf16Highlight(text, h.location.toInt(), h.length.toInt()) }
         }.orEmpty(),
     )
-
-fun TextRulesPreference.firstMatch(body: String?, sender: String?): TextRulesPreference.RuleMatch? {
-    val rustMatch = matchTextRules(preference = toFfiPreference(), body = body, sender = sender) ?: return null
-    val effectiveBody = body
-        ?.takeUnless { MCOImageCodec.isMCOImageText(it) }
-        ?.let { MeshSeqCodec.proseExcludingSequences(it).ifEmpty { null } }
-    return rustMatch.toDomainRuleMatch(body = effectiveBody, sender = sender)
-}

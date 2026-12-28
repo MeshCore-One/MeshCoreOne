@@ -33,15 +33,31 @@ impl AppEngine {
                 let had_node_config_import = this.is_node_config_import_running();
                 this.abort_all_remote_ops_for_switchover_or_erase(OpError::Cancelled, cx)?;
                 this.abort_settings_for_switchover_or_erase(false, true, cx)?;
-                this.cancel_waiting_quiet_switchover(had_node_config_import, false, cx)?;
                 this.end_sync_activity_once(cx.fx);
                 if let Some(a) = this.active.as_mut() {
+                    if matches!(
+                        &a.lifecycle,
+                        ConnectionLifecycle::Switchover(sw)
+                            if matches!(
+                                sw.stage,
+                                crate::identity::IdentitySwitchoverStage::WaitingContactQuiet { .. }
+                            )
+                    ) {
+                        a.lifecycle = ConnectionLifecycle::Syncing;
+                        if !had_node_config_import {
+                            cx.fx.push(EngineEffect::Push(
+                                crate::types::PushEvent::IdentityImportFailed(
+                                    crate::types::IdentityReceiptFailure::IdentityImportFailed,
+                                ),
+                            ));
+                        }
+                    }
                     let sync_cancels = a
                         .link
                         .cancel_matching(CommandTag::is_sync_command, cx.clock.monotonic);
                     cx.sq.extend(sync_cancels);
                     a.sync.work = crate::sync::ActiveSyncWork::Idle;
-                    a.sync.waiting_ordinary_sync = None;
+                    a.sync.waiting_ordinary_sync = false;
                     a.sync.resync_budget = None;
                     a.sync.message_drain_retry = None;
                     a.sync.suppress_notifications = false;
@@ -145,7 +161,7 @@ impl AppEngine {
         };
         if is_syncing {
             self.with_sq(clock, fx, |this, cx| {
-                this.begin_ordinary_sync(false, true, cx)
+                this.start_established_session(radio_id, cx)
             })?;
         } else if is_ready {
             self.with_sq(clock, fx, |this, cx| {
@@ -214,9 +230,7 @@ impl AppEngine {
                 self.swept_blocked_names.remove(&radio_id);
                 self.pending_reactions.remove(&radio_id);
                 self.pending_dm_reactions.remove(&radio_id);
-                fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-                    DirtyScopes::ALL,
-                )));
+                fx.push(EngineEffect::Dirty(DirtyScopes::ALL));
             }
             PairingOutcome::Failed => {
                 if row.is_some() {

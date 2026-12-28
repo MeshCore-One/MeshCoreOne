@@ -23,7 +23,7 @@ struct DeviceInfoTelemetryViewModelTests {
 
       let task = Task { await opened.model.loadTelemetry() }
       try await waitUntil("self telemetry command") { await self.commandCount(opened.transport) == 1 }
-      opened.box.snapshots = NodeSnapshotService(dataStore: otherStore)
+      opened.box.dataStore = otherStore
       await opened.transport.releaseNextHeldReply(for: .getSelfTelemetry)
       await task.value
 
@@ -130,7 +130,7 @@ struct DeviceInfoTelemetryViewModelTests {
 
       let replacementStore = replacement.store
       opened.box.service = replacement.service
-      opened.box.snapshots = NodeSnapshotService(dataStore: replacementStore)
+      opened.box.dataStore = replacementStore
       let second = Task { await opened.model.loadTelemetry() }
       try await waitUntil("replacement command") { await self.commandCount(replacement.transport) == 1 }
 
@@ -302,7 +302,7 @@ struct DeviceInfoTelemetryViewModelTests {
     let box = LinkBox(
       device: device,
       service: started.service,
-      snapshots: NodeSnapshotService(dataStore: started.store)
+      dataStore: started.store
     )
     let model = DeviceInfoTelemetryViewModel()
     box.bind(model)
@@ -317,14 +317,14 @@ struct DeviceInfoTelemetryViewModelTests {
     let transport = ConnectionTestRadioTransport(publicKey: publicKey)
     await transport.setResponsePackets(for: .getSelfTelemetry, packets: [telemetryFrame()])
     await transport.holdReplies(for: .getSelfTelemetry)
-    let pairing = MockAccessorySetupKitService()
+    let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: transport,
-      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+      pairing: pairing
     )
     do {
       if let seededDevice {
@@ -436,19 +436,19 @@ private final class LinkBox {
   var presentationRevision = 0
   var rootGeneration = 0
   var service: BinaryProtocolService
-  var snapshots: NodeSnapshotService
+  var dataStore: PersistenceStore
 
-  init(device: DeviceDTO, service: BinaryProtocolService, snapshots: NodeSnapshotService) {
+  init(device: DeviceDTO, service: BinaryProtocolService, dataStore: PersistenceStore) {
     self.device = device
     self.service = service
-    self.snapshots = snapshots
+    self.dataStore = dataStore
   }
 
   func bind(_ model: DeviceInfoTelemetryViewModel) {
     model.configure(
       device: { self.device },
       readyScope: { self.scope() },
-      nodeSnapshotService: { self.snapshots }
+      dataStore: { self.dataStore }
     )
     model.synchronizePresentation()
   }

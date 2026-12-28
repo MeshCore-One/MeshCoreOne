@@ -30,60 +30,6 @@ public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable, Codable {
     ChannelFloodScopeStorage.recompose(modeRawValue: floodScopeModeRawValue, regionName: regionScope)
   }
 
-  /// Explicit Codable so backups predating ``floodScopeModeRawValue`` decode cleanly.
-  /// Legacy envelopes: missing key + non-nil `regionScope` → `.specific`; missing key +
-  /// nil `regionScope` → `.inherit` (matches the corrective post-migration semantics).
-  private enum CodingKeys: String, CodingKey {
-    case id, radioID, index, name, secret, isEnabled, lastMessageDate,
-         unreadCount, unreadMentionCount, notificationLevel, isPinned, isFavorite,
-         floodScopeModeRawValue, regionScope
-  }
-
-  public init(from decoder: Decoder) throws {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    id = try container.decode(UUID.self, forKey: .id)
-    radioID = try container.decode(UUID.self, forKey: .radioID)
-    index = try container.decode(UInt8.self, forKey: .index)
-    name = try container.decode(String.self, forKey: .name)
-    secret = try container.decode(Data.self, forKey: .secret)
-    isEnabled = try container.decode(Bool.self, forKey: .isEnabled)
-    lastMessageDate = try container.decodeIfPresent(Date.self, forKey: .lastMessageDate)
-    unreadCount = try container.decode(Int.self, forKey: .unreadCount)
-    unreadMentionCount = try container.decodeIfPresent(Int.self, forKey: .unreadMentionCount) ?? 0
-    notificationLevel = try container.decodeIfPresent(NotificationLevel.self, forKey: .notificationLevel) ?? .all
-    // A missing `isPinned` key uses the legacy `isFavorite` key, else false.
-    if let pinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) {
-      isPinned = pinned
-    } else {
-      isPinned = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
-    }
-    let region = try container.decodeIfPresent(String.self, forKey: .regionScope)
-    regionScope = region
-    if let raw = try container.decodeIfPresent(String.self, forKey: .floodScopeModeRawValue) {
-      floodScopeModeRawValue = raw
-    } else {
-      let mode: ChannelFloodScopeStorage.Mode = (region != nil) ? .specific : .inherit
-      floodScopeModeRawValue = mode.rawValue
-    }
-  }
-
-  public func encode(to encoder: Encoder) throws {
-    var container = encoder.container(keyedBy: CodingKeys.self)
-    try container.encode(id, forKey: .id)
-    try container.encode(radioID, forKey: .radioID)
-    try container.encode(index, forKey: .index)
-    try container.encode(name, forKey: .name)
-    try container.encode(secret, forKey: .secret)
-    try container.encode(isEnabled, forKey: .isEnabled)
-    try container.encodeIfPresent(lastMessageDate, forKey: .lastMessageDate)
-    try container.encode(unreadCount, forKey: .unreadCount)
-    try container.encode(unreadMentionCount, forKey: .unreadMentionCount)
-    try container.encode(notificationLevel, forKey: .notificationLevel)
-    try container.encode(isPinned, forKey: .isPinned)
-    try container.encode(floodScopeModeRawValue, forKey: .floodScopeModeRawValue)
-    try container.encodeIfPresent(regionScope, forKey: .regionScope)
-  }
-
   /// Memberwise initializer for creating DTOs directly
   public init(
     id: UUID,
@@ -135,27 +81,6 @@ public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable, Codable {
     let storage = ChannelFloodScopeStorage.decompose(floodScope)
     copy.floodScopeModeRawValue = storage.mode.rawValue
     copy.regionScope = storage.regionName
-    return copy
-  }
-
-  /// Relocates the channel to a different slot while preserving raw flood-scope values for migration.
-  func with(index newIndex: UInt8) -> ChannelDTO {
-    var copy = self
-    copy.index = newIndex
-    return copy
-  }
-
-  /// Replaces the row ID so backup import cannot overwrite a different channel with the same ID.
-  func with(id newID: UUID) -> ChannelDTO {
-    var copy = self
-    copy.id = newID
-    return copy
-  }
-
-  /// Changes the raw region name without normalizing the stored flood scope.
-  func with(regionScope: String?) -> ChannelDTO {
-    var copy = self
-    copy.regionScope = regionScope
     return copy
   }
 

@@ -51,8 +51,7 @@ struct DebugLogCollectionGateTests {
         let category = UUID().uuidString
         UserDefaults.standard.removeObject(forKey: Self.key)
         guard UserDefaults.standard.object(forKey: Self.key) == nil else { continue }
-        DebugLogBuffer.shared = nil
-        DebugLogBuffer.resetPendingStateForTesting()
+        await DebugLogGlobalTestLock.clearSharedPending()
         DebugLogBuffer.record(
           DebugLogEntryDTO(level: .info, subsystem: "test", category: category, message: "dropped")
         )
@@ -85,8 +84,7 @@ struct DebugLogCollectionGateTests {
         UserDefaults.standard.set(false, forKey: Self.key)
         guard UserDefaults.standard.object(forKey: Self.key) != nil,
               UserDefaults.standard.bool(forKey: Self.key) == false else { continue }
-        DebugLogBuffer.shared = nil
-        DebugLogBuffer.resetPendingStateForTesting()
+        await DebugLogGlobalTestLock.clearSharedPending()
         DebugLogBuffer.record(
           DebugLogEntryDTO(level: .info, subsystem: "test", category: category, message: "dropped")
         )
@@ -135,8 +133,7 @@ struct DebugLogCollectionGateTests {
       #expect(try await store.countDebugLogEntries() == 0)
 
       UserDefaults.standard.set(true, forKey: Self.key)
-      DebugLogBuffer.shared = nil
-      DebugLogBuffer.resetPendingStateForTesting()
+      await DebugLogGlobalTestLock.clearSharedPending()
       let buffer2 = DebugLogBuffer(dataStore: store)
       #expect(writeAndReadBack(buffer2))
       await buffer2.flush()
@@ -231,7 +228,6 @@ struct DebugLogCollectionGateTests {
       for _ in 0..<Self.maxReadBackAttempts {
         let category = UUID().uuidString
         guard writeAndReadBack(buffer) else { continue }
-        DebugLogBuffer.resetPendingStateForTesting()
 
         let logger = PersistentLogger(subsystem: "test.persist-gate", category: category)
         logger.debug("debug-line")
@@ -260,8 +256,7 @@ struct DebugLogCollectionGateTests {
 
       for _ in 0..<Self.maxReadBackAttempts {
         UserDefaults.standard.set(true, forKey: Self.key)
-        DebugLogBuffer.shared = nil
-        DebugLogBuffer.resetPendingStateForTesting()
+        await DebugLogGlobalTestLock.clearSharedPending()
 
         let store = SpyDebugLogPersister()
         await store.seed(

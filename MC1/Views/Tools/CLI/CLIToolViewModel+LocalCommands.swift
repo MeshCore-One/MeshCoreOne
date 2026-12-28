@@ -242,7 +242,7 @@ extension CLIToolViewModel {
     do {
       try await powerOffRadio()
       output(LocalCommandOutput.okPoweringOff)
-    } catch is PowerOffSuperseded {
+    } catch is CancellationError {
       return
     } catch {
       guard !Task.isCancelled else { return }

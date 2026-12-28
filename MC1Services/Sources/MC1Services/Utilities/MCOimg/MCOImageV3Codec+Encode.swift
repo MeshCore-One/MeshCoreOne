@@ -1,4 +1,5 @@
 import Foundation
+internal import MC1FFIBindings
 
 extension MCOImageV3Codec {
   public static func encode(_ image: MCOImageRaster, nonce: UInt8) throws -> Data {
@@ -43,8 +44,11 @@ extension MCOImageV3Codec {
       }
       try addBlockCandidates(image, nonce: nonce, pixels: cropped, bounds: bounds, background: background, candidates: &candidates)
     }
-    guard let best = candidates.min(by: {
-      $0.count == $1.count ? MCOImageBase91.encode($0).utf8.count < MCOImageBase91.encode($1).utf8.count : $0.count < $1.count
+    guard let best = candidates.min(by: { lhs, rhs in
+      if lhs.count == rhs.count {
+        return encodeBase91(data: lhs).utf8.count < encodeBase91(data: rhs).utf8.count
+      }
+      return lhs.count < rhs.count
     }) else { throw MCOImageCodecError.damaged }
     return best
   }

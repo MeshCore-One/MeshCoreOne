@@ -176,127 +176,73 @@ struct RustDataStoreTests {
   func `Bug-Locking #10a: RecentlyBlockedMessageDTO highlight NSRanges align across ZWJ emoji Cyrillic and CJK`() async throws {
     let fixture = try TestRustRuntime()
     defer { fixture.shutdown() }
-    let store = RustDataStore(host: fixture.host)
-
-    let seededRadioID = UUID()
-    _ = try await fixture.seedBackup(
-      devices: [TestRustRuntime.SeedDevice(radioID: seededRadioID, nodeName: "CompanionOne")],
-      channels: [TestRustRuntime.SeedChannel(radioID: seededRadioID, index: 0, name: "#mesh-global")]
-    )
-    let seededDevice = try #require(try await store.fetchDevices().first)
-    let radioID = seededDevice.radioID
-    let seededChannel = try #require(try await store.fetchChannel(radioID: radioID, index: 0))
-    let conversationID = seededChannel.id
-    let sender = "👨‍👩‍👧‍👦 Привет 👩🏽‍🔬 🇯🇵 МешКор-ノード ⚡️"
-    let body = "Start 👨‍👩‍👧‍👦 skin 👩🏽‍🔬 flag 🇯🇵 Привет メッシュコア blocked-phrase и снова Привет メッシュコア end"
-
-    let bodyTarget = "Привет メッシュコア"
-    let senderTarget = "🇯🇵 МешКор-ノード"
-
-    var bodyPref = TextRulesPreference()
-    bodyPref.append(
-      TextRulesPreference.Rule(
-        phrase: bodyTarget,
-        lookIn: .message,
-        match: .contains
-      )
-    )
-    let ffiBodyMatch = try #require(
-      matchTextRules(preference: bodyPref.ffiValue, body: body, sender: sender)
-    )
-    #expect(ffiBodyMatch.bodyHighlights.count == 2)
-
-    var senderPref = TextRulesPreference()
-    senderPref.append(
-      TextRulesPreference.Rule(
-        phrase: senderTarget,
-        lookIn: .sender,
-        match: .contains
-      )
-    )
-    let ffiSenderMatch = try #require(
-      matchTextRules(preference: senderPref.ffiValue, body: body, sender: sender)
-    )
-    #expect(ffiSenderMatch.senderHighlights.count == 1)
-
-    let combinedFfiMatch = MC1FFIBindings.TextRuleMatch(
-      rule: ffiBodyMatch.rule,
-      bodyHighlights: ffiBodyMatch.bodyHighlights,
-      senderHighlights: ffiSenderMatch.senderHighlights
+    let store = RustDataStore(
+      host: fixture.host,
+      textRulesURL: fixture.rootDirectory.appending(path: "TextRules.json"),
+      legacyTextRulesURL: nil
     )
 
-    let projectedMatch = TextRulesPreference.RuleMatch(
-      ffi: combinedFfiMatch,
-      body: body,
-      sender: sender
-    )
-    #expect(projectedMatch.bodyHighlights.count == 2)
-    #expect(projectedMatch.senderHighlights.count == 1)
+    let target = "Привет メッシュコア"
+    let sender = "👨‍👩‍👧‍👦 👩🏽‍🔬 🇯🇵 \(target) ⚡️"
+    let body = "Start 👨‍👩‍👧‍👦 skin 👩🏽‍🔬 flag 🇯🇵 \(target) blocked-phrase и снова \(target) end"
 
-    for highlight in projectedMatch.bodyHighlights {
-      let nsExtracted = (body as NSString).substring(with: highlight.nsRange)
-      let swiftRange = try #require(highlight.range(in: body))
-      #expect(nsExtracted == bodyTarget)
-      #expect(String(body[swiftRange]) == bodyTarget)
+    let link = TestMeshLink(nodeName: "BlockedUTF16Radio")
+    _ = try await fixture.connectLink(link)
+
+    store.loadTextRules()
+    try store.updateTextRules {
+      $0.append(TextRulesPreference.Rule(phrase: target, lookIn: .messageOrSender, match: .contains))
     }
+    await store.pushTextRulesToRuntime()
 
-    let senderHighlight = try #require(projectedMatch.senderHighlights.first)
-    #expect((sender as NSString).substring(with: senderHighlight.nsRange) == senderTarget)
-    let senderSwiftRange = try #require(senderHighlight.range(in: sender))
-    #expect(String(sender[senderSwiftRange]) == senderTarget)
-
-    let entryID = UUID()
-    let entry = RecentlyBlockedMessageDTO(
-      id: entryID,
-      identity: RecentlyBlockedMessageDTO.Identity(
-        radioID: radioID,
-        conversationID: conversationID,
-        senderPrefix: Data([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]),
-        senderTimestamp: 1_700_000_123,
-        textType: TextType.plain.rawValue,
-        wireText: Data(body.utf8)
-      ),
-      arrivedAt: Date(timeIntervalSince1970: 1_700_000_125),
-      body: body,
-      sender: sender,
-      conversationName: "#mesh-global",
-      radioName: "CompanionOne",
-      match: projectedMatch,
-      contactID: nil
+    let pendingFrame = Mutex<Data?>(
+      Data([ResponseCode.channelMessageReceived.rawValue, 0x00, 0x01, 0x00])
+        + TestMeshLink.littleEndianBytes(TestMeshLink.defaultUnixSeconds + 200)
+        + Data("\(sender): \(body)".utf8)
     )
+    link.setCommandInterceptor { command, _ in
+      guard command == TestMeshLink.cmdGetMessage else { return nil }
+      if let frame = pendingFrame.withLock({ let next = $0; $0 = nil; return next }) {
+        return [frame]
+      }
+      return [Data([TestMeshLink.respNoMoreMessages])]
+    }
 
     let updates = store.recentlyBlockedUpdates()
-    try await store.recordRecentlyBlockedMessage(entry)
-    let receivedNotification: Bool = await withTaskGroup(of: Bool.self) { group in
-      group.addTask {
-        for await _ in updates {
-          return true
-        }
-        return false
+    let sawUpdate = Mutex(false)
+    let updateObserver = Task {
+      for await _ in updates {
+        sawUpdate.withLock { $0 = true }
+        break
       }
-      group.addTask {
-        try? await Task.sleep(for: .seconds(2))
-        return false
-      }
-      let first = await group.next() ?? false
-      group.cancelAll()
-      return first
     }
-    #expect(receivedNotification == true)
+    defer { updateObserver.cancel() }
+    for _ in 0..<10 { await Task.yield() }
 
-    let storedEntries = try await store.recentlyBlockedMessages()
-    #expect(storedEntries.count == 1)
-    let roundTripped = try #require(storedEntries.first)
-    #expect(roundTripped.id == entryID)
-    #expect(roundTripped.match.bodyHighlights.count == 2)
-    #expect(roundTripped.match.senderHighlights.count == 1)
+    link.pushInboundFrame(Data([0x83]))
 
-    for highlight in roundTripped.match.bodyHighlights {
-      #expect((roundTripped.body as NSString).substring(with: highlight.nsRange) == bodyTarget)
+    try await waitUntil("runtime should persist blocked message and notify recentlyBlockedUpdates") {
+      sawUpdate.withLock { $0 }
     }
-    let storedSenderText = try #require(roundTripped.sender)
-    let storedSenderHighlight = try #require(roundTripped.match.senderHighlights.first)
-    #expect((storedSenderText as NSString).substring(with: storedSenderHighlight.nsRange) == senderTarget)
+    let blocked = try await store.recentlyBlockedMessages()
+
+    let entry = try #require(blocked.first)
+    #expect(blocked.count == 1)
+    #expect(entry.body == body)
+    #expect(entry.sender == sender)
+    #expect(entry.match.bodyHighlights.count == 2)
+    #expect(entry.match.senderHighlights.count == 1)
+
+    for highlight in entry.match.bodyHighlights {
+      #expect((body as NSString).substring(with: highlight.nsRange) == target)
+      let swiftRange = try #require(highlight.range(in: body))
+      #expect(String(body[swiftRange]) == target)
+    }
+
+    let senderHighlight = try #require(entry.match.senderHighlights.first)
+    #expect((sender as NSString).substring(with: senderHighlight.nsRange) == target)
+    let senderSwiftRange = try #require(senderHighlight.range(in: sender))
+    #expect(String(sender[senderSwiftRange]) == target)
 
     let validEmojiSpan = RustUtf8HighlightBridge.utf8SpanToUtf16Range(
       in: "👨‍👩‍👧‍👦",
@@ -415,7 +361,6 @@ struct RustDataStoreTests {
     let legacySummary = try #require(try await store.fetchMessage(id: legacyMessageID))
     #expect(legacySummary.linkPreviewURL == "https://meshcore.one/legacy")
     #expect(legacySummary.linkPreviewTitle == "Legacy Guide")
-    #expect(legacySummary.hasLegacyPreviewBlobs == false)
     #expect(legacySummary.linkPreviewImageData == nil)
     #expect(legacySummary.linkPreviewIconData == nil)
 
@@ -426,14 +371,13 @@ struct RustDataStoreTests {
 
     let modernSummary = try #require(try await store.fetchMessage(id: modernMessageID))
     #expect(modernSummary.linkPreviewURL == "https://meshcore.one/modern")
-    #expect(modernSummary.hasLegacyPreviewBlobs == false)
     #expect(try await store.fetchLinkPreview(url: "https://meshcore.one/modern") == nil)
   }
 
   // MARK: - Bug-Locking Test #10c: ContactDTO.hasAvatar & Lazy Avatar Hydration
 
   @Test
-  func `Bug-Locking #10c: ContactDTO reflects ContactWithAvatarMeta.hasAvatar and lazy fetchContactAvatars loads and removes bytes`() async throws {
+  func `Bug-Locking #10c: ContactDTO reflects ContactDto.hasAvatar and lazy fetchContactAvatars loads and removes bytes`() async throws {
     let fixture = try TestRustRuntime()
     defer { fixture.shutdown() }
     let store = RustDataStore(host: fixture.host)
@@ -1297,11 +1241,12 @@ struct RustDataStoreTests {
     let (_, radioID) = try await fixture.connectLink(link)
     let store = RustDataStore(host: fixture.host)
     let remoteService = RemoteNodeService(host: fixture.host, dataStore: store)
-    let repeaterAdmin = RepeaterAdminService(
+    let repeaterAdmin = RemoteAdminService(
       host: fixture.host,
       remoteNodeService: remoteService,
       dataStore: store,
-      radioID: radioID
+      radioID: radioID,
+      role: .repeater
     )
     let roomServer = RoomServerService(host: fixture.host, dataStore: store, radioID: radioID)
 
@@ -1812,8 +1757,8 @@ struct RustDataStoreTests {
     let framesBefore = link.sentFrames.count
 
     let remote = RemoteNodeService(host: fixture.host, dataStore: store)
-    let repeater = RepeaterAdminService(host: fixture.host, remoteNodeService: remote, dataStore: store, radioID: activeRadioID)
-    let roomAdmin = RoomAdminService(host: fixture.host, remoteNodeService: remote, dataStore: store, radioID: activeRadioID)
+    let repeater = RemoteAdminService(host: fixture.host, remoteNodeService: remote, dataStore: store, radioID: activeRadioID, role: .repeater)
+    let roomAdmin = RemoteAdminService(host: fixture.host, remoteNodeService: remote, dataStore: store, radioID: activeRadioID, role: .roomServer)
     let roomServer = RoomServerService(host: fixture.host, dataStore: store, radioID: activeRadioID)
     let foreignBinary = BinaryProtocolService(host: fixture.host, radioID: foreignRadioID)
     let foreignContact = try #require(try await store.fetchContact(id: foreignContactID))

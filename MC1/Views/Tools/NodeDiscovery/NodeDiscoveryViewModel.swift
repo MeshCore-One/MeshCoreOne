@@ -133,8 +133,6 @@ final class NodeDiscoveryViewModel {
   private var scanTicket: Epoch.Ticket?
   private var scanDeadline: Date?
   private var acceptResponses = false
-  private var listenGeneration: UInt = 0
-  private var listenWake: CheckedContinuation<Void, Never>?
   private var addEpochs: [Data: Epoch] = [:]
   private var addTickets: [Data: Epoch.Ticket] = [:]
 
@@ -145,7 +143,6 @@ final class NodeDiscoveryViewModel {
     var scanDurationForTesting: TimeInterval?
     var listenLoopIterationsForTesting = 0
     var isListeningForTesting = false
-    var isWaitingForSessionForTesting = false
 
     func setScanDeadlineForTesting(_ date: Date) {
       scanDeadline = date
@@ -197,7 +194,7 @@ final class NodeDiscoveryViewModel {
         guard ticket.isCurrent(in: self.scanEpoch), !Task.isCancelled else { return }
         let tagData = withUnsafeBytes(of: tag.littleEndian) { Data($0) }
         self.armScanDeadline(ticket: ticket)
-        await self.listen(ticket: ticket, tag: tagData, filter: activeFilter, responses: responses, subscribed: subscribed)
+        await self.listen(ticket: ticket, tag: tagData, filter: activeFilter, responses: responses)
       } catch is CancellationError {
         if !Task.isCancelled, ticket.isCurrent(in: self.scanEpoch) {
           self.finishScan()
@@ -217,12 +214,6 @@ final class NodeDiscoveryViewModel {
     _ = visible
   }
 
-  /// Same-device ready. Wakes a scan that is waiting for a session.
-  func reattachIfWaiting() {
-    guard isScanning, acceptResponses else { return }
-    wakeListener()
-  }
-
   /// Foreground return. A deadline that passed while suspended finishes the scan.
   func expireScanIfDeadlinePassed() {
     guard isScanning, let deadline = scanDeadline, Date() >= deadline else { return }
@@ -232,11 +223,9 @@ final class NodeDiscoveryViewModel {
 
   func stopScan() {
     scanEpoch.bump()
-    listenGeneration &+= 1
     scanTicket = nil
     scanDeadline = nil
     acceptResponses = false
-    wakeListener()
     timeoutTask?.cancel()
     timeoutTask = nil
     scanTask?.cancel()
@@ -321,67 +310,37 @@ final class NodeDiscoveryViewModel {
     ticket: Epoch.Ticket,
     tag: Data,
     filter: NodeDiscoveryFilter,
-    responses initialResponses: AsyncStream<DiscoverResponse>?,
-    subscribed initialServices: ServiceContainer?
+    responses: AsyncStream<DiscoverResponse>?
   ) async {
-    var bufferedResponses = initialResponses
-    var bufferedServices = initialServices
-    while ticket.isCurrent(in: scanEpoch), acceptResponses, !Task.isCancelled {
-      guard let subscribed = bufferedServices ?? services else {
-        await waitForSession()
-        continue
-      }
-      let responses: AsyncStream<DiscoverResponse> = if let bufferedResponses {
-        bufferedResponses
-      } else {
-        await subscribed.discoverResponses()
-      }
-      bufferedResponses = nil
-      bufferedServices = nil
-      let generation = listenGeneration
-      #if DEBUG
-        isListeningForTesting = true
-      #endif
-      for await response in responses {
-        #if DEBUG
-          listenLoopIterationsForTesting += 1
-        #endif
-        guard generation == listenGeneration, ticket.isCurrent(in: scanEpoch), acceptResponses else { break }
-        if response.tag == tag {
-          guard (scanDeadline.map { Date() < $0 } ?? false),
-                let type = ContactType(rawValue: response.nodeType),
-                filter.matches(type) else { continue }
-          appendOrUpdateResult(from: response, filter: filter)
-        }
-      }
-      #if DEBUG
-        if generation == listenGeneration {
-          isListeningForTesting = false
-        }
-      #endif
-      guard ticket.isCurrent(in: scanEpoch), acceptResponses else { return }
-      let next = self.services
-      if next == nil || next?.connectionGeneration == subscribed.connectionGeneration {
-        await waitForSession()
-      }
-    }
-  }
-
-  private func waitForSession() async {
-    #if DEBUG
-      isWaitingForSessionForTesting = true
-    #endif
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-      listenWake = continuation
+    guard let responses else {
+      guard ticket.isCurrent(in: scanEpoch), acceptResponses, !Task.isCancelled else { return }
+      errorMessage = MeshCoreError.notConnected.userFacingMessage
+      finishScan()
+      return
     }
     #if DEBUG
-      isWaitingForSessionForTesting = false
+      isListeningForTesting = true
     #endif
-  }
-
-  private func wakeListener() {
-    listenWake?.resume()
-    listenWake = nil
+    for await response in responses {
+      #if DEBUG
+        listenLoopIterationsForTesting += 1
+      #endif
+      guard ticket.isCurrent(in: scanEpoch), acceptResponses, !Task.isCancelled else { break }
+      if response.tag == tag {
+        guard (scanDeadline.map { Date() < $0 } ?? false),
+              let type = ContactType(rawValue: response.nodeType),
+              filter.matches(type) else { continue }
+        appendOrUpdateResult(from: response, filter: filter)
+      }
+    }
+    #if DEBUG
+      if ticket.isCurrent(in: scanEpoch) {
+        isListeningForTesting = false
+      }
+    #endif
+    guard ticket.isCurrent(in: scanEpoch), acceptResponses, !Task.isCancelled else { return }
+    errorMessage = MeshCoreError.notConnected.userFacingMessage
+    finishScan()
   }
 
   private func loadNameResolutionData(radioID: UUID, ticket: Epoch.Ticket) async {
@@ -443,7 +402,6 @@ final class NodeDiscoveryViewModel {
 
   private func finishScan() {
     acceptResponses = false
-    wakeListener()
     scanTask?.cancel()
     scanTask = nil
     timeoutTask?.cancel()

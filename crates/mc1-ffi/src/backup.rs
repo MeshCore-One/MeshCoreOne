@@ -124,20 +124,6 @@ impl Drop for FfiStagedBackup {
     }
 }
 
-struct CommitQuiesceGuard<'a> {
-    runtime: &'a Mc1Runtime,
-    now_unix: u32,
-    active: bool,
-}
-
-impl Drop for CommitQuiesceGuard<'_> {
-    fn drop(&mut self) {
-        if self.active {
-            let _ = self.runtime.finish_backup_commit(false, self.now_unix);
-        }
-    }
-}
-
 #[cfg(unix)]
 fn dup_borrowed_fd_cloexec(raw_fd: i32) -> Result<std::os::fd::OwnedFd, FfiError> {
     use std::os::fd::FromRawFd;
@@ -377,24 +363,15 @@ impl Mc1Runtime {
         mut local_user_defaults: Option<BackupUserDefaultsDto>,
         cancel: Arc<FfiCancelToken>,
     ) -> Result<FfiImportResult, FfiError> {
-        self.with_backup_commit_cancel(&cancel, || {
-            self.begin_backup_commit()?;
-            let mut guard = CommitQuiesceGuard {
-                runtime: self,
+        let cancel_for_commit = Arc::clone(&cancel);
+        self.run_backup_commit_on_worker(now_unix, &cancel, move |store| {
+            let res = commit_staged_backup(
+                store,
+                staged.take()?,
                 now_unix,
-                active: true,
-            };
-            let res = self.with_store(|store| {
-                Ok(commit_staged_backup(
-                    store,
-                    staged.take()?,
-                    now_unix,
-                    local_user_defaults.as_mut(),
-                    cancel.flag(),
-                )?)
-            })?;
-            guard.active = false;
-            self.finish_backup_commit(true, now_unix)?;
+                local_user_defaults.as_mut(),
+                cancel_for_commit.flag(),
+            )?;
             let ud = res
                 .user_defaults_restored
                 .then_some(local_user_defaults)

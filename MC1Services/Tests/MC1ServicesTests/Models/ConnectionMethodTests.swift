@@ -31,9 +31,11 @@ struct ConnectionMethodTests {
     // Decode-of-frozen-input and the symmetric round-trip do not pin the encoder's output:
     // a synthesized-Codable change that altered encode and decode in lockstep would pass
     // both while still bricking files written by the current app. This asserts the produced
-    // JSON. makeBackupJSONEncoder() uses .sortedKeys, so the literal is key-stable.
+    // JSON. `.sortedKeys` keeps the literal key-stable.
     let wifi: ConnectionMethod = .wifi(host: "192.168.1.50", port: 5000, displayName: "Field Radio")
-    let json = try String(decoding: makeBackupJSONEncoder().encode(wifi), as: UTF8.self)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    let json = try String(decoding: encoder.encode(wifi), as: UTF8.self)
     #expect(json == #"{"wifi":{"displayName":"Field Radio","host":"192.168.1.50","port":5000}}"#)
   }
 }

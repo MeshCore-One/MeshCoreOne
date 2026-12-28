@@ -3,11 +3,10 @@ import Foundation
 @testable import MC1Services
 import Testing
 
-/// A cold prime `ChatViewModel` (navigation prefetch, arrival-time refresh)
-/// sharing a live conversation's `ChatCoordinator` must never bake items
-/// from its own empty preview state over the live view model's loaded
-/// items: `ChatTimelineWriter` drops stale writes at the coordinator, and
-/// the request-path self-heal repairs any row that still desyncs.
+/// A cold prime `ChatViewModel` sharing a live conversation's `ChatCoordinator`
+/// must never bake items over the live view model's loaded items: `ChatCoordinator`
+/// drops stale owner writes directly, and the request-path self-heal repairs any
+/// row that still desyncs.
 @Suite("Chat timeline clobber regression")
 @MainActor
 struct ChatTimelineClobberRegressionTests {
@@ -44,24 +43,14 @@ struct ChatTimelineClobberRegressionTests {
   }
 
   /// Binds `viewModel` to `coordinator` the way `bindCoordinator` does:
-  /// writer and rebuild hooks installed as one act.
-  private func bind(_ viewModel: ChatViewModel, to coordinator: ChatCoordinator, role: ChatWriterRole) {
-    viewModel.attachCoordinator(coordinator)
-    let writer = coordinator.bindWriter(
-      owner: viewModel,
-      role: role,
-      renderItemRebuilder: { [weak viewModel] messageID in
-        viewModel?.rebuildDisplayItem(for: messageID)
-      },
-      renderStateInvalidated: { [weak viewModel] _ in
-        viewModel?.buildItems()
-      }
-    )
-    viewModel.timeline.adoptForTesting(coordinator: coordinator, writer: writer)
+  /// ownership and rebuild hooks installed as one act.
+  @discardableResult
+  private func bind(_ viewModel: ChatViewModel, to coordinator: ChatCoordinator, role: ChatWriterRole) -> Bool {
+    viewModel.bindCoordinatorForTesting(coordinator, role: role)
   }
 
   @Test
-  func `a stale prime view model cannot bake its cold state over the live timeline`() throws {
+  func `a stale prime view model cannot bake over the live timeline`() throws {
     let registry = try makeRegistry()
     let radioID = UUID()
     let contactID = UUID()
@@ -72,13 +61,13 @@ struct ChatTimelineClobberRegressionTests {
     // the user then opens the chat, and the prime's in-flight work lands
     // late.
     let primeVM = ChatViewModel()
-    bind(primeVM, to: coordinator, role: .prime)
-    #expect(primeVM.timelineWriter != nil)
+    #expect(bind(primeVM, to: coordinator, role: .prime))
+    #expect(primeVM.timeline.isOwner)
 
     let liveVM = ChatViewModel()
-    bind(liveVM, to: coordinator, role: .interactive)
-    let liveWriter = try #require(liveVM.timelineWriter)
-    #expect(liveWriter.isCurrent)
+    #expect(bind(liveVM, to: coordinator, role: .interactive))
+    #expect(liveVM.timeline.isOwner)
+    #expect(!primeVM.timeline.isOwner)
 
     // Live view model appends the row and settles its preview state; the
     // baked item no longer carries the shimmer fragment.
@@ -88,8 +77,7 @@ struct ChatTimelineClobberRegressionTests {
     let settledItem = try #require(coordinator.renderState.items.first { $0.id == message.id })
     let renderStateIDAfterSettle = coordinator.renderStateID
 
-    // The stale prime's late rebuild: cold previewStates would bake the
-    // shimmer back. The stale writer must drop it at the coordinator.
+    // The stale prime's late rebuild must drop at the coordinator.
     primeVM.rebuildDisplayItem(for: message.id)
 
     let itemAfter = try #require(coordinator.renderState.items.first { $0.id == message.id })
@@ -106,22 +94,42 @@ struct ChatTimelineClobberRegressionTests {
     let message = makeLinkMessage(radioID: radioID, contactID: contactID)
 
     let liveVM = ChatViewModel()
-    bind(liveVM, to: coordinator, role: .interactive)
+    #expect(bind(liveVM, to: coordinator, role: .interactive))
     liveVM.appendMessageIfNew(message)
     let itemBefore = try #require(coordinator.renderState.items.first { $0.id == message.id })
 
-    // A prime arriving while the chat is open gets no writer, and its
+    // A prime arriving while the chat is open is denied ownership, and its
     // rebuild attempts are inert.
     let primeVM = ChatViewModel()
-    bind(primeVM, to: coordinator, role: .prime)
-    #expect(primeVM.timelineWriter == nil)
+    #expect(!bind(primeVM, to: coordinator, role: .prime))
+    #expect(!primeVM.timeline.isOwner)
 
     primeVM.rebuildDisplayItem(for: message.id)
     let itemAfter = try #require(coordinator.renderState.items.first { $0.id == message.id })
     #expect(itemAfter == itemBefore)
 
-    // The live view model keeps both its hooks and its write access.
-    #expect(liveVM.timelineWriter?.isCurrent == true)
+    // The live view model keeps both its hooks and its ownership.
+    #expect(liveVM.timeline.isOwner)
+  }
+
+  @Test
+  func `view models sharing a coordinator reuse one shared bake state`() throws {
+    let registry = try makeRegistry()
+    let radioID = UUID()
+    let contactID = UUID()
+    let coordinator = registry.coordinator(for: .dm(radioID: radioID, contactID: contactID))
+    let message = makeLinkMessage(radioID: radioID, contactID: contactID)
+
+    let primaryPane = ChatViewModel()
+    #expect(bind(primaryPane, to: coordinator, role: .interactive))
+    primaryPane.appendMessageIfNew(message)
+    primaryPane.bake.previewStates[message.id] = .noPreview
+
+    let secondaryPane = ChatViewModel()
+    secondaryPane.attachCoordinator(coordinator)
+
+    #expect(primaryPane.bake === secondaryPane.bake)
+    #expect(secondaryPane.bake.previewStates[message.id] == .noPreview)
   }
 
   @Test

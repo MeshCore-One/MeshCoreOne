@@ -183,14 +183,14 @@ struct NotificationQuickReplyWiringTests {
       publicKey: Data(repeating: 0x01, count: ProtocolLimits.publicKeySize),
       maxChannels: 4
     )
-    let picker = MockAccessorySetupKitService()
+    let picker = MockAccessorySetupKitService(requiresActiveSession: false)
     picker.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: radio,
-      pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false)
+      pairing: picker
     )
     _ = try await manager.connect(to: UUID())
     let services = try #require(manager.services)

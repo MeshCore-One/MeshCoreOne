@@ -304,11 +304,6 @@ extension ConnectionManager {
 
     switch disposition {
     case .removed:
-      if deferredBLERecovery?.requestID == context.requestID
-        || deferredBLERecovery?.origin.deviceID == deviceID
-        || deferredBLERecovery?.origin.deviceID == pairingID {
-        deferredBLERecovery = nil
-      }
       let sourceIsCurrent = ownsRemovalSource(context)
       if sourceIsCurrent,
          let request = desiredRequest,
@@ -342,9 +337,10 @@ extension ConnectionManager {
 
     case .cancelled where !isFactoryReset:
       radioCleanup[radioID] = nil
-      rustHost?.resetSyncStageAfterCancelledErase(for: radioID)
       if let link = installedLink, link.device.radioID == radioID {
         await link.services.syncCoordinator.resetAfterCancelledErase()
+      } else {
+        rustHost?.resetSyncStageAfterCancelledErase(for: radioID)
       }
       guard ownsRemovalSource(context) else { return .superseded }
       throw DevicePairingError.cancelled
@@ -412,25 +408,11 @@ extension ConnectionManager {
     return task
   }
 
-  private func takeMatchingDeferredBLERecovery(for target: ActiveRadioEraseTarget) -> DeferredBLERecovery? {
-    guard let deferred = deferredBLERecovery else { return nil }
-    if let link = installedLink, let generation = target.generation, link.generation != generation {
-      return nil
-    }
-    let matchesTarget = deferred.origin.deviceID == target.deviceID
-      || deferred.origin.deviceID == target.pairingID
-      || (installedLink.map { target.matches(link: $0) && $0.requestID == deferred.requestID } ?? false)
-    guard matchesTarget else { return nil }
-    deferredBLERecovery = nil
-    return deferred
-  }
-
   private func retireDeadLinkAfterNonRemovalErase(target: ActiveRadioEraseTarget) async {
-    let deferred = takeMatchingDeferredBLERecovery(for: target)
     guard let link = installedLink,
           target.generation == nil || link.generation == target.generation,
           target.matches(link: link),
-          !link.resource.binding.isActive else { return }
+          !link.resource.isActive else { return }
 
     if link.target.transportType == .bluetooth,
        radioCleanup[target.radioID] == nil,
@@ -438,36 +420,23 @@ extension ConnectionManager {
        request.id == link.requestID,
        owns(request),
        connectionIntent.wantsConnection,
-       !(shouldDeferOpportunisticReconnect && request.origin != .pairing) {
-      if let deferred,
-         deferred.requestID == request.id,
-         !powerOffSuppressesReconnect(for: deferred.origin.deviceID) {
-        await enterBLERecovery(request, origin: deferred.origin)
-        if let reconnectedOrigin = deferred.reconnectedOrigin {
-          await handleBLELifecycleEvent(.reconnected(reconnectedOrigin))
+       !(shouldDeferOpportunisticReconnect && request.origin != .pairing),
+       linkDropReasons.withLock({ $0[link.rustGeneration] }) == .autoReconnecting {
+      let liveOrigin = await transport.lifecycleOrigin
+      let alreadyReconnected = await transport.isConnected
+      guard installedLink === link,
+            target.generation == nil || link.generation == target.generation,
+            !link.resource.isActive,
+            owns(request),
+            radioCleanup[target.radioID] == nil,
+            connectionIntent.wantsConnection,
+            !(shouldDeferOpportunisticReconnect && request.origin != .pairing) else { return }
+      if let liveOrigin, liveOrigin.deviceID == link.target.deviceID {
+        await enterBLERecovery(request, origin: liveOrigin)
+        if alreadyReconnected {
+          await handleBLELifecycleEvent(.reconnected(liveOrigin))
         }
         return
-      }
-      if deferred == nil,
-         linkDropReasons.withLock({ $0[link.rustGeneration] }) == .autoReconnecting {
-        let liveOrigin = await transport.lifecycleOrigin
-        let alreadyReconnected = await transport.isConnected
-        guard installedLink === link,
-              target.generation == nil || link.generation == target.generation,
-              !link.resource.binding.isActive,
-              owns(request),
-              radioCleanup[target.radioID] == nil,
-              connectionIntent.wantsConnection,
-              !(shouldDeferOpportunisticReconnect && request.origin != .pairing) else { return }
-        if let liveOrigin,
-           liveOrigin.deviceID == link.target.deviceID,
-           !powerOffSuppressesReconnect(for: liveOrigin.deviceID) {
-          await enterBLERecovery(request, origin: liveOrigin)
-          if alreadyReconnected {
-            await handleBLELifecycleEvent(.reconnected(liveOrigin))
-          }
-          return
-        }
       }
     }
 

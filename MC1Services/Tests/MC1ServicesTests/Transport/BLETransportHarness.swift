@@ -151,59 +151,6 @@ final class BLETransportHarness: @unchecked Sendable {
     state.withLock { $0.peers[peer.deviceID] = peer }
   }
 
-  /// An empty radio with one unused channel slot and no queued messages.
-  static func emptyRadioFrames(for data: Data) -> [Data] {
-    switch data.first {
-    case CommandCode.appStart.rawValue:
-      var response = Data([ResponseCode.selfInfo.rawValue, 1, 22, 22])
-      response.append(Data(repeating: 1, count: 32))
-      response.append(Data(repeating: 0, count: 12))
-      for value: UInt32 in [915_000, 125_000] {
-        response.append(withUnsafeBytes(of: value.littleEndian) { Data($0) })
-      }
-      response.append(contentsOf: [7, 5])
-      return [response]
-    case CommandCode.deviceQuery.rawValue:
-      var response = Data([ResponseCode.deviceInfo.rawValue, 14, 1, 1])
-      response.append(Data(repeating: 0, count: 76))
-      return [response]
-    case CommandCode.getAutoAddConfig.rawValue:
-      return [Data([ResponseCode.autoAddConfig.rawValue, 0])]
-    case CommandCode.getContacts.rawValue:
-      return [Data([ResponseCode.contactStart.rawValue, 0, 0, 0, 0]), Data([ResponseCode.contactEnd.rawValue, 0, 0, 0, 0])]
-    case CommandCode.getChannel.rawValue:
-      let index = data.count > 1 ? data[1] : 0
-      return [Data([ResponseCode.channelInfo.rawValue, index]) + Data(repeating: 0, count: 48)]
-    case CommandCode.getMessage.rawValue:
-      return [Data([ResponseCode.noMoreMessages.rawValue])]
-    case CommandCode.getTime.rawValue:
-      var timestamp = UInt32(Date().timeIntervalSince1970).littleEndian
-      return [Data([ResponseCode.currentTime.rawValue]) + withUnsafeBytes(of: &timestamp) { Data($0) }]
-    case CommandCode.setTime.rawValue:
-      return [Data([ResponseCode.ok.rawValue])]
-    case CommandCode.getBattery.rawValue:
-      return [Data([ResponseCode.battery.rawValue, 0x74, 0x0E])]
-    case CommandCode.setFloodScope.rawValue:
-      return [Data([ResponseCode.ok.rawValue])]
-    case CommandCode.runCliCommand.rawValue:
-      let command = String(decoding: data.dropFirst(), as: UTF8.self)
-      let parsed = Self.splitCLICommand(command)
-      let body = parsed.command.hasPrefix("get ") ? "> 0" : "OK"
-      let text = parsed.prefix.isEmpty || body.hasPrefix(parsed.prefix) ? body : parsed.prefix + body
-      return [Data([ResponseCode.cliReply.rawValue]) + Data(text.utf8)]
-    default:
-      return [Data([ResponseCode.error.rawValue, 1])]
-    }
-  }
-
-  private static func splitCLICommand(_ command: String) -> (prefix: String, command: String) {
-    let bytes = Array(command.utf8.prefix(while: { $0 != 0 }).drop(while: { $0 == 0x20 }))
-    guard bytes.count > 4, bytes[2] == 0x7C else {
-      return ("", String(decoding: bytes, as: UTF8.self))
-    }
-    return (String(decoding: bytes.prefix(3), as: UTF8.self), String(decoding: bytes.dropFirst(3), as: UTF8.self))
-  }
-
   private func issueWrite(_ data: Data, type: CBCharacteristicWriteType) {
     let callback = state.withLock { current -> (@Sendable (Data) -> [Data])? in
       current.writes.append(data)

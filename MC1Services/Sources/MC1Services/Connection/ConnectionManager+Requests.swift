@@ -78,10 +78,8 @@ extension ConnectionManager {
       continuing: origin == .recovery || origin == .launch ? previous : nil
     )
     desiredRequest = request
-    deferredBLERecovery = nil
     logLifecycle("admitted", context: lifecycleContext(request: request, attempt: nil, link: nil))
-    invalidatePowerOffForConnectionChange()
-    previous?.binding?.revoke()
+    previous?.revokeAttempt()
     previous?.worker?.cancel()
     clearBLERecovery()
     stopReconnectionWatchdog()
@@ -129,15 +127,8 @@ extension ConnectionManager {
       Task { @MainActor [weak self] in
         guard let self, self.owns(request), request.committedGeneration == nil else { return }
         request.worker?.cancel()
-        #if DEBUG
-          self.testAdmissionCancellationFinished = false
-          await self.testAdmissionCancellationHandler?()
-        #endif
         guard self.owns(request), request.committedGeneration == nil else { return }
-        request.admissionBinding?.revoke()
-        #if DEBUG
-          self.testAdmissionCancellationFinished = true
-        #endif
+        request.admissionAttempt?.revoke()
       }
     }
   }
@@ -145,13 +136,12 @@ extension ConnectionManager {
   func installAttempt(_ attempt: ConnectionAttempt, on request: ConnectionRequest, ownedByAdmissionWorker: Bool) {
     request.attempt = attempt
     if ownedByAdmissionWorker {
-      request.admissionBinding = attempt.binding
+      request.admissionAttempt = attempt
     }
   }
 
   private func runConnectionRequest(_ request: ConnectionRequest) async throws -> ConnectionResult {
     var lastError: any Error = ConnectionError.deviceNotFound
-    var lastBluetoothError: (any Error)?
     for index in request.targets.indices {
       request.targetIndex = index
       do {
@@ -186,16 +176,9 @@ extension ConnectionManager {
         if error is CancellationError || Task.isCancelled {
           return await settleCurrentCancellation(request)
         }
-        if case .bluetooth = request.target { lastBluetoothError = error }
       }
     }
     guard owns(request) else { return .superseded }
-    if let lastBluetoothError {
-      switch lastBluetoothError {
-      case BLEError.bluetoothPoweredOff, BLEError.bluetoothUnavailable, BLEError.bluetoothUnauthorized: break
-      default: recordConnectionFailure()
-      }
-    }
     if request.origin == .launch,
        let bluetoothIndex = request.targets.firstIndex(where: { $0.transportType == .bluetooth }) {
       request.targetIndex = bluetoothIndex
@@ -250,7 +233,6 @@ extension ConnectionManager {
     let attempt = ConnectionAttempt(target: request.target)
     installAttempt(attempt, on: request, ownedByAdmissionWorker: AdmissionWorkerInstallation.isActive)
     logLifecycle("attemptStarted", context: lifecycleContext(request: request, attempt: attempt, link: nil))
-    let binding = attempt.binding
     do {
       let resource = try await openRustConnectionResource(
         request,
@@ -281,7 +263,6 @@ extension ConnectionManager {
          attempt.target.transportType == .bluetooth,
          let deviceID = attempt.target.deviceID,
          !radioEraseBlocksReconnect,
-         !powerOffSuppressesReconnect(for: deviceID),
          !shouldDeferOpportunisticReconnect || request.origin == .pairing {
         let autoReconnecting = await stateMachine.isAutoReconnecting
         let connectedID = await stateMachine.connectedDeviceID
@@ -291,8 +272,7 @@ extension ConnectionManager {
           await enterBLERecovery(request, origin: origin)
         }
       }
-      // Retirement revokes every binding, so classify an already-lost owned attempt before cleanup.
-      let establishmentError: any Error = if error is CancellationError, !binding.isActive, owns(request), request.attempt === attempt,
+      let establishmentError: any Error = if error is CancellationError, !attempt.isActive, owns(request), request.attempt === attempt,
                                              !Task.isCancelled, request.worker?.isCancelled != true, !request.handedOff {
         ConnectionError.notConnected
       } else {

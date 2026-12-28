@@ -111,9 +111,8 @@ extension ChatScrollRequestDeliveryTests {
   func `canonical-only presence still installs a scroll waiter`() async throws {
     let fixture = try await makeFixture(isChannel: false)
     let coordinator = try #require(fixture.timeline.coordinator)
-    let writer = try #require(fixture.timeline.writer)
     let target = try #require(fixture.timeline.items.last)
-    writer.updateRenderState { $0.removingItem(id: target.id) }
+    fixture.timeline.updateRenderState { $0.removingItem(id: target.id) }
     #expect(fixture.timeline.messagesByID[target.id] != nil)
     #expect(fixture.timeline.itemIndexByID[target.id] == nil)
     #expect(fixture.timeline.renderState.hasMoreMessages)
@@ -148,10 +147,9 @@ extension ChatScrollRequestDeliveryTests {
     let fixture = try await makeFixture(isChannel: false)
     let target = try #require(fixture.messages.first)
     var run = try beginFailedPage(fixture, targetID: target.id)
-    let writer = try #require(fixture.timeline.writer)
     defer { clearDeliveryHooks(fixture, coordinator: run.coordinator) { run.task.cancel() } }
     try await installWaiter(&run)
-    #expect(publish(useSetRenderState: useSetRenderState, on: run, writer: writer) {
+    #expect(publish(useSetRenderState: useSetRenderState, on: run, timeline: fixture.timeline) {
       $0.with(hasMoreMessages: false)
     })
     try await awaitDelivery(run, "ending history did not retire the request")
@@ -167,16 +165,15 @@ extension ChatScrollRequestDeliveryTests {
     let fixture = try await makeFixture(isChannel: false)
     let target = try #require(fixture.messages.first)
     var run = try beginFailedPage(fixture, targetID: target.id)
-    let writer = try #require(fixture.timeline.writer)
     defer { clearDeliveryHooks(fixture, coordinator: run.coordinator) { run.task.cancel() } }
     try await installWaiter(&run)
     let before = run.coordinator.renderState
     switch write {
     case .spinnerUpdate, .spinnerSet:
       let useSetRenderState = write == .spinnerSet
-      #expect(publish(useSetRenderState: useSetRenderState, on: run, writer: writer) { $0.with(isLoadingOlder: true) })
+      #expect(publish(useSetRenderState: useSetRenderState, on: run, timeline: fixture.timeline) { $0.with(isLoadingOlder: true) })
       #expect(run.coordinator.scrollRenderWaiter?.token == run.token)
-      #expect(publish(useSetRenderState: useSetRenderState, on: run, writer: writer) { $0.with(isLoadingOlder: false) })
+      #expect(publish(useSetRenderState: useSetRenderState, on: run, timeline: fixture.timeline) { $0.with(isLoadingOlder: false) })
     case .otherAdmission:
       let other = try #require(fixture.messages.dropFirst().first)
       try #require(fixture.timeline.itemIndexByID[other.id] == nil)
@@ -270,13 +267,13 @@ extension ChatScrollRequestDeliveryTests {
   private func publish(
     useSetRenderState: Bool,
     on run: FailedPageRun,
-    writer: ChatTimelineWriter,
+    timeline: ChatTimeline,
     _ transform: (ChatRenderState) -> ChatRenderState
   ) -> Bool {
     if useSetRenderState {
       return run.coordinator.setRenderState(transform(run.coordinator.renderState), capturedID: run.coordinator.renderStateID)
     }
-    writer.updateRenderState(transform)
+    timeline.updateRenderState(transform)
     return true
   }
 

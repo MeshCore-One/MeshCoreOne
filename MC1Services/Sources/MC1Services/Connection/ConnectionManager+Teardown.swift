@@ -33,7 +33,7 @@ extension ConnectionManager {
     let wasSimulator = oldLink?.target == .simulator
     oldLink?.resource.revoke()
     candidate?.revoke()
-    previousRequest?.binding?.revoke()
+    previousRequest?.revokeAttempt()
     let workers = retiringWorkers
     retiringWorkers.removeAll()
     if !retainMembership {
@@ -47,9 +47,6 @@ extension ConnectionManager {
     let worker = Task { @MainActor in
       defer { self.endConnectionTeardown() }
       await predecessor?.value
-      #if DEBUG
-        await self.testConnectionTeardownHandler?()
-      #endif
       if wasSimulator {
         await self.simulatorMode.disconnect()
       }
@@ -100,16 +97,14 @@ extension ConnectionManager {
       await barrier.value
       return
     }
+    let shouldClosePhysical = closePhysical && owns(request)
     let resource = attempt.resource
     let prepared = attempt.preparedServices
     let context = lifecycleContext(request: request, attempt: attempt, link: nil, resource: resource)
-    let retirementReason = closePhysical ? "closePhysical" : "preservePhysical"
+    let retirementReason = shouldClosePhysical ? "closePhysical" : "preservePhysical"
     logLifecycle("candidateDispose", context: context, reason: retirementReason)
-    attempt.binding.revoke()
-    #if DEBUG
-      await testCandidateRetirementHandler?(attempt.binding)
-    #endif
-    await resource?.retire(closePhysical: closePhysical)
+    attempt.revoke()
+    await resource?.retire(closePhysical: shouldClosePhysical)
     await prepared?.tearDown()
     logLifecycle("candidateRetired", context: context, reason: retirementReason)
   }

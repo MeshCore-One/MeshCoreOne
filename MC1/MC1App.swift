@@ -254,10 +254,6 @@ private final class AppBootstrapController {
         Task { @MainActor [weak self] in
           await self?.openRuntimeOffMain(isProtectedDataAvailable: isProtected)
         }
-      case let .runSlowVerification(paths):
-        Task { @MainActor [weak self] in
-          await self?.runSlowVerification(paths: paths)
-        }
       case .runDeferredUnlockBootstrap:
         Task { @MainActor [weak self] in
           await self?.runDeferredUnlockBootstrap()
@@ -273,8 +269,6 @@ private final class AppBootstrapController {
     switch machine.state {
     case .ready:
       break
-    case .verifyingMigration:
-      intentBridge.markPending()
     case .awaitingProtectedData:
       if machine.hasStartedInitialBootstrap, !machine.isDeferredUnlockBootstrapInFlight {
         intentBridge.markUnavailable()
@@ -369,45 +363,6 @@ private final class AppBootstrapController {
         return .deferredUntilUnlock
       }
       Self.fatalRuntimeOpenError(error)
-    }
-  }
-
-  private func runSlowVerification(paths: LegacyMigrationPaths) async {
-    do {
-      let status = try await BackgroundTaskRunner.live.run(named: "VerifyLegacyMigration") {
-        try await Self.runOnBootstrapQueue {
-          try SwiftDataFingerprint.check(
-            legacyStoreURL: paths.legacyStoreURL,
-            dbDirectory: paths.dbDirectory,
-            stagingDirectory: paths.stagingDirectory
-          )
-        }
-      }
-      switch status {
-      case .noLegacyStore, .upToDate:
-        execute(
-          machine.applySlowVerificationOutcome(
-            .readyForRuntime(isProtectedDataAvailable: UIApplication.shared.isProtectedDataAvailable),
-            paths: paths
-          )
-        )
-      case .needsMigration:
-        execute(machine.applySlowVerificationOutcome(.needsMigration, paths: paths))
-      }
-    } catch {
-      logger.error("Legacy fingerprint check failed: \(error.localizedDescription)")
-      if !UIApplication.shared.isProtectedDataAvailable {
-        execute(machine.applySlowVerificationOutcome(.deferredUntilUnlock, paths: paths))
-      } else if FileManager.default.fileExists(atPath: paths.legacyStoreURL.path) {
-        execute(machine.applySlowVerificationOutcome(.failed(message: error.userFacingMessage), paths: paths))
-      } else {
-        execute(
-          machine.applySlowVerificationOutcome(
-            .readyForRuntime(isProtectedDataAvailable: UIApplication.shared.isProtectedDataAvailable),
-            paths: paths
-          )
-        )
-      }
     }
   }
 
@@ -634,9 +589,6 @@ struct MC1App: App {
           }
         }
 
-    case .verifyingMigration:
-      ProgressView()
-
     case let .needsMigration(paths):
       LegacyMigrationBootstrapView(
         progress: bootstrap.migrationProgress,
@@ -689,6 +641,9 @@ struct MC1App: App {
     if scenePhase != .background {
       Self.configureTipsIfNeeded()
     }
+    if scenePhase == .active {
+      await appState.prepareForegroundLaunch()
+    }
 
     #if DEBUG
       if ProcessInfo.processInfo.isScreenshotMode {
@@ -705,7 +660,6 @@ struct MC1App: App {
       await appState.initialize()
     #endif
 
-    await runInitialForegroundReconciliationIfNeeded()
     #if DEBUG
       if let launchRoute = ProcessInfo.processInfo.launchRoute {
         await appState.navigation.applyLaunchRoute(
@@ -799,13 +753,6 @@ struct MC1App: App {
     try? Tips.configure([
       .displayFrequency(.immediate)
     ])
-  }
-
-  private func runInitialForegroundReconciliationIfNeeded() async {
-    guard scenePhase == .active else { return }
-    let appState = bootstrap.appState
-    appState.updateScenePhase(.active)
-    await appState.handleReturnToForeground()
   }
 }
 

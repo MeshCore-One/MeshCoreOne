@@ -8,22 +8,18 @@ import Testing
 struct NodeLocationCaptureTests {
   private let publicKey = Data(repeating: 0x42, count: 32)
 
-  /// Builds a raw LPP frame carrying one GPS point on a non-zero channel, and
-  /// confirms it decodes as expected before feeding it to the view model, so the
-  /// fixture is validated by the real decoder rather than trusted blindly.
   private func gpsOnlyResponse(lat: Double, lon: Double, alt: Double = 0) -> TelemetryResponse {
-    func int24BE(_ scaled: Int32) -> [UInt8] {
-      [UInt8((scaled >> 16) & 0xFF), UInt8((scaled >> 8) & 0xFF), UInt8(scaled & 0xFF)]
-    }
-    var bytes: [UInt8] = [0x01, LPPSensorType.gps.rawValue]
-    bytes += int24BE(Int32((lat * 10000).rounded()))
-    bytes += int24BE(Int32((lon * 10000).rounded()))
-    // Altitude on the wire is 0.01 m fixed point; the decoder returns meters.
-    bytes += int24BE(Int32((alt * 100).rounded()))
-    let raw = Data(bytes)
-    let decoded = LPPDecoder.decode(raw)
-    #expect(decoded.contains { if case .gps = $0.value { true } else { false } })
-    return TelemetryResponse(publicKeyPrefix: publicKey.prefix(6), tag: nil, rawData: raw)
+    let point = LPPDataPoint(
+      channel: 1,
+      type: .gps,
+      value: .gps(latitude: lat, longitude: lon, altitude: alt)
+    )
+    return TelemetryResponse(
+      publicKeyPrefix: publicKey.prefix(6),
+      tag: nil,
+      rawData: Data(),
+      dataPoints: [point]
+    )
   }
 
   @Test

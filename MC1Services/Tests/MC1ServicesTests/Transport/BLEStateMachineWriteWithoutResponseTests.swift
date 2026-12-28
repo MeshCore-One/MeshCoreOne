@@ -218,15 +218,11 @@ struct BLEStateMachineWriteWithoutResponseTests {
     let harness = BLETransportHarness(supportsWriteWithoutResponse: true)
     let machine = BLEStateMachine(centralManager: harness.central)
     _ = try await harness.connect(machine)
-    let binding = SessionTransportBinding()
-    await machine.setSessionBinding(binding)
-    let bleTransport = iOSBLETransport(stateMachine: machine)
-    let boundTransport = await bleTransport.makeSessionTransport(deviceID: harness.deviceID, binding: binding)
 
     let observed = OSAllocatedUnfairLock(initialState: (callbacks: 0, payloadsBeforeCallback: -1))
     harness.isReadyToWrite = false
     let sendTask = Task {
-      try await boundTransport.sendWithoutResponse(Data([0x1F, 0x01])) {
+      try await machine.sendWithoutResponse(Data([0x1F, 0x01])) {
         observed.withLock {
           $0.callbacks += 1
           $0.payloadsBeforeCallback = harness.writePayloads.count
@@ -248,18 +244,14 @@ struct BLEStateMachineWriteWithoutResponseTests {
   }
 
   @Test
-  func `sendWithoutResponse invokes notifyingSubmitted on ESP32 write-with-response fallback and skips when revoked`() async throws {
+  func `sendWithoutResponse invokes notifyingSubmitted on ESP32 write-with-response fallback and skips when disconnected`() async throws {
     let harness = BLETransportHarness(supportsWriteWithoutResponse: false)
     let machine = BLEStateMachine(centralManager: harness.central)
     _ = try await harness.connect(machine)
-    let binding = SessionTransportBinding()
-    await machine.setSessionBinding(binding)
-    let bleTransport = iOSBLETransport(stateMachine: machine)
-    let boundTransport = await bleTransport.makeSessionTransport(deviceID: harness.deviceID, binding: binding)
 
     let callbackCount = OSAllocatedUnfairLock(initialState: 0)
     let task = Task {
-      try await boundTransport.sendWithoutResponse(Data([0x1F, 0x02])) {
+      try await machine.sendWithoutResponse(Data([0x1F, 0x02])) {
         callbackCount.withLock { $0 += 1 }
       }
     }
@@ -268,10 +260,10 @@ struct BLEStateMachineWriteWithoutResponseTests {
     await harness.acknowledge(machine)
     try await task.value
 
-    binding.revoke()
+    await machine.disconnect()
     let skippedCallbacks = OSAllocatedUnfairLock(initialState: 0)
-    await #expect(throws: CancellationError.self) {
-      try await boundTransport.sendWithoutResponse(Data([0x1F, 0x03])) {
+    await #expect(throws: MeshTransportError.notConnected) {
+      try await machine.sendWithoutResponse(Data([0x1F, 0x03])) {
         skippedCallbacks.withLock { $0 += 1 }
       }
     }

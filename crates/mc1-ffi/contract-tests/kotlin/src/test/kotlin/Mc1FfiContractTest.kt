@@ -425,7 +425,7 @@ class Mc1FfiContractTest {
                 assertThrows(FfiException.ChannelDataUnsupported::class.java) {
                     runtime.prepareChannelMessage(radioId, "im4:AB", false)
                 }
-                assertEquals(128, runtime.fetchContactAvatars(listOf(contacts[0].contact.publicKey)).single().imageData.size)
+                assertEquals(128, runtime.fetchContactAvatars(listOf(contacts[0].publicKey)).single().imageData.size)
                 val dmKey = FfiConversationKey.Direct(radioId, contactId)
                 assertEquals(1, runtime.fetchMessageWindow(dmKey, null, 50u).messages.size)
                 assertEquals(1, runtime.fetchRoomMessages(radioId, roomId, null, null).size)

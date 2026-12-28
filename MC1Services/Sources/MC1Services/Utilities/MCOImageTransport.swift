@@ -3,8 +3,6 @@ internal import MC1FFIBindings
 
 public enum MCOImageTransport {
   public static let applicationDataType: UInt16 = 0x0120
-  public static let imageSubtype: UInt8 = 0x01
-  private static let subtypeShift: UInt8 = 4
 
   /// A datagram has no clock, so two copies with the same data field are one picture only
   /// within this many seconds of each other. Flood repeats land well inside it; a later
@@ -46,17 +44,5 @@ public enum MCOImageTransport {
       appPayloadByteCount: appPayloadByteCount,
       senderNameByteCount: senderNameByteCount
     )
-  }
-
-  public static func decode(_ datagram: ChannelDatagram) -> (senderName: String, text: String)? {
-    guard datagram.dataType == applicationDataType,
-          datagram.data.count <= ChannelAppDataEnvelope.maximumReceiveChannelDataBytes,
-          let unwrapped = ChannelAppDataEnvelope.decode(datagram.data),
-          let firstByte = unwrapped.appPayload.first,
-          firstByte >> subtypeShift == imageSubtype,
-          let text = try? MCOImageCodec.text(fromAppPayload: unwrapped.appPayload) else {
-      return nil
-    }
-    return (senderName: unwrapped.senderName, text: text)
   }
 }

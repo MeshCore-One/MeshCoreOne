@@ -45,14 +45,14 @@ struct TracePathListenerTests {
     let defaults = try #require(UserDefaults(suiteName: suite))
     let container = try TestRustContainer()
     let transport = ConnectionTestRadioTransport()
-    let pairing = MockAccessorySetupKitService()
+    let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: transport,
-      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+      pairing: pairing
     )
     do {
       _ = try await manager.connect(to: UUID())
@@ -140,6 +140,41 @@ struct TracePathListenerTests {
     } catch {
       await newLink?.close()
       await oldLink.close()
+      throw error
+    }
+  }
+
+  @Test
+  func `Stream end during an active trace aborts immediately and surfaces disconnected error`() async throws {
+    let link = try await makeConnectedLink()
+    do {
+      let viewModel = TracePathViewModel()
+      viewModel.configure(dependencies: TracePathViewModel.Dependencies(
+        dataStore: { nil },
+        services: { link.services },
+        advertisementService: { link.services.advertisementService },
+        connectedDevice: { nil },
+        bestAvailableLocation: { nil }
+      ))
+      let repeater = ContactDTO.testFixture(
+        radioID: UUID(),
+        publicKey: Data([0xAB] + Array(repeating: 0, count: 31)),
+        name: "Tower",
+        typeRawValue: ContactType.repeater.rawValue
+      )
+      viewModel.addNode(repeater)
+      viewModel.startTrace()
+      try await waitUntil(timeout: .seconds(1), "trace should be running") { viewModel.isRunning }
+
+      await link.services.advertisementService.stopEventMonitoring()
+      try await waitUntil(timeout: .seconds(1), "stream end should abort active trace") {
+        !viewModel.isRunning && viewModel.errorMessage == MeshCoreError.notConnected.userFacingMessage
+      }
+      #expect(viewModel.result == nil)
+      viewModel.stopListening()
+      await link.close()
+    } catch {
+      await link.close()
       throw error
     }
   }

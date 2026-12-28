@@ -5,13 +5,9 @@ extension ConnectionManager {
     await stateMachine.activate()
     try requireOwnership(request)
     if try await handOffToOwningBluetoothLink(request, deviceID: deviceID) { return true }
-    if try await startAdoptingSystemLink(request, deviceID: deviceID) { return true }
-    // willRestoreState can claim the peripheral after the idle sample that let
-    // adoption start. Dialing then cancels that restored link on teardown.
-    if try await handOffToOwningBluetoothLink(request, deviceID: deviceID) { return true }
     let heldElsewhere = await isDeviceConnectedToOtherApp(deviceID)
     try requireOwnership(request)
-    if heldElsewhere, !isOwnedSystemConnectedLink(deviceID) || request.origin == .recovery {
+    if heldElsewhere {
       persistDisconnectDiagnostic("source=ble.otherAppConnected, device=\(deviceID.uuidString.prefix(8))")
       throw BLEError.deviceConnectedToOtherApp
     }
@@ -30,37 +26,6 @@ extension ConnectionManager {
     await enterBLERecovery(request, origin: origin)
     if let recovery = activeBLERecovery, recovery.requestID == request.id {
       try await reconcileBLERecoveryCompletion(request, recovery: recovery, origin: origin)
-    }
-    return true
-  }
-
-  private func startAdoptingSystemLink(_ request: ConnectionRequest, deviceID: UUID) async throws -> Bool {
-    guard isOwnedSystemConnectedLink(deviceID) else { return false }
-    let diagnostics = await stateMachine.linkDiagnostics
-    try requireOwnership(request)
-    guard diagnostics.phase == .idle else { return false }
-    let systemConnected = await stateMachine.isDeviceConnectedToSystem(deviceID)
-    try requireOwnership(request)
-    guard systemConnected else { return false }
-    persistDisconnectDiagnostic("source=ble.adoptSystemConnectedPeripheral, device=\(deviceID.uuidString.prefix(8))")
-    request.handedOff = true
-    let recovery = beginBLERecovery(deviceID: deviceID, requestID: request.id)
-    publishPending(request, phase: .connecting)
-    let started = await stateMachine.startAdoptingSystemConnectedPeripheral(deviceID)
-    try requireOwnership(request)
-    if !started {
-      request.handedOff = false
-      clearBLERecovery()
-      return false
-    }
-    let origin = await transport.lifecycleOrigin
-    try requireOwnership(request)
-    guard isCurrentBLERecovery(recovery) else { return true }
-    if let origin, origin.deviceID == deviceID {
-      request.physicalOrigin = origin
-      try await reconcileBLERecoveryCompletion(request, recovery: recovery, origin: origin)
-    } else {
-      armBLERecoveryTimeout(recovery)
     }
     return true
   }
@@ -113,7 +78,6 @@ extension ConnectionManager {
           continuing: desiredRequest
         )
         desiredRequest = request
-        deferredBLERecovery = nil
       }
       await enterBLERecovery(request, origin: origin)
       guard let recovery = activeBLERecovery, owns(request) else { return }
@@ -176,9 +140,6 @@ extension ConnectionManager {
   /// Bluetooth radio came back while the user still wants a connection.
   /// Follows the admitted Bluetooth choice, or saved selection without a request.
   func handleBluetoothPoweredOn() async {
-    #if DEBUG
-      defer { testBluetoothPoweredOnHandlerRuns += 1 }
-    #endif
     guard connectionIntent.wantsConnection,
           connectionState == .disconnected,
           let deviceID = opportunisticBluetoothDeviceID else { return }

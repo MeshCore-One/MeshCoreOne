@@ -276,7 +276,7 @@ struct ConnectionRecoveryCallerBoundaryTests {
       let wifi = wifi
       manager = ConnectionManager(
         modelContainer: container, defaults: defaults, stateMachine: MockBLEStateMachine(), transport: ble,
-        pairing: AccessorySetupPairingService(accessorySetupKit: picker), makeWiFiTransport: { wifi }
+        pairing: picker, makeWiFiTransport: { wifi }
       )
       app = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager)
     }

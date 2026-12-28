@@ -54,10 +54,6 @@ final class ChatMessageBakeState {
   /// Cached URL detection results to avoid re-running NSDataDetector on rebuilds
   var cachedURLs: [UUID: URL?] = [:]
 
-  /// Monotonic token bumped on cache clear or text-formatting env invalidation
-  /// so an in-flight off-main precompute cannot commit stale entries.
-  private(set) var bakeGeneration: UInt64 = 0
-
   /// Detected language keyed by message id. Missing key = not yet run;
   /// `.undetermined` = ran, no code.
   var detectedLanguages: [UUID: DetectedLanguage] = [:]
@@ -105,13 +101,8 @@ final class ChatMessageBakeState {
     inlineImageDimensionsStoreProvider = provider
   }
 
-  func bumpGeneration() {
-    bakeGeneration &+= 1
-  }
-
   func invalidateFormattedTextCache() {
     formattedTextCache.removeAll()
-    bakeGeneration &+= 1
   }
 
   /// Drops cached per-message bake entries outside `liveIDs` after a disjoint window replacement.

@@ -70,13 +70,15 @@ impl LocalMigrationWriter {
                     row.sort_date
                 };
                 let dedup_key = row.deduplication_key.clone().or_else(|| {
-                    Some(content_based_dedup_key(
-                        row.contact_id.map(ContactId).as_ref(),
-                        row.channel_index,
-                        row.sender_node_name.as_deref(),
-                        row.timestamp,
-                        &row.text,
-                    ))
+                    (row.direction_raw_value != MESSAGE_DIRECTION_OUTGOING).then(|| {
+                        content_based_dedup_key(
+                            row.contact_id.map(ContactId).as_ref(),
+                            row.channel_index,
+                            row.sender_node_name.as_deref(),
+                            row.timestamp,
+                            &row.text,
+                        )
+                    })
                 });
                 let transport = MessageTransport::infer(
                     row.channel_index,

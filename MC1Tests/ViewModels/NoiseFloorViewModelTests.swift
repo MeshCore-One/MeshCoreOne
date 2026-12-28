@@ -161,14 +161,14 @@ struct NoiseFloorViewModelTests {
     let container = try TestRustContainer()
     let radio = ConnectionTestRadioTransport()
     await radio.setResponsePackets(for: .getStats, packets: [makeRadioStatsPacket()])
-    let pairing = MockAccessorySetupKitService()
+    let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: radio,
-      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+      pairing: pairing
     )
     do {
       _ = try await manager.connect(to: UUID())
@@ -242,14 +242,14 @@ struct NoiseFloorViewModelTests {
     let container = try TestRustContainer(clock: clock)
     let radio = ConnectionTestRadioTransport()
     await radio.setResponsePackets(for: .getStats, packets: [])
-    let pairing = MockAccessorySetupKitService()
+    let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: radio,
-      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+      pairing: pairing
     )
     do {
       _ = try await manager.connect(to: UUID())

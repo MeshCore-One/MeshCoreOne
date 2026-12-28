@@ -150,8 +150,8 @@ struct MCOImageChannelDraftTests {
   }
 
   @Test
-  func `valid im4 prefix with unsupported inner mode reports unsupported`() {
-    let unsupportedModeV4 = "im4:" + MCOImageBase91.encode(Data([0x00, 0x02]))
+  func `valid im4 prefix with unsupported inner mode reports unsupported`() throws {
+    let unsupportedModeV4 = try MCOImageCodec.text(fromAppPayload: Data([MCOImageCodec.v4Subtype, 0x00, 0x02]))
     let draft = MCOImageChannelDraft.evaluate(
       text: unsupportedModeV4,
       senderNameByteCount: 5,

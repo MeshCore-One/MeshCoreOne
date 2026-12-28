@@ -80,7 +80,7 @@ struct ChatSearchQueryTests {
     titledPayload.append(7)
     titledPayload.append(UInt8(titleBytes.count))
     titledPayload.append(contentsOf: titleBytes)
-    let titled = MeshSeqCodec.textPrefix + Base91.encode(titledPayload)
+    let titled = MeshSeqCodec.text(fromPayload: titledPayload)
 
     #expect(ChatSearchQuery.normalizeSearchableText(untitled) == "♪")
     #expect(ChatSearchQuery.normalizeSearchableText(titled) == "♪ Nokia Tune")

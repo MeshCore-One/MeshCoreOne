@@ -189,14 +189,14 @@ struct LiveMapViewModelTests {
 
     let containerA = try TestRustContainer()
     let radioA = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xA1, count: 32))
-    let pairingA = MockAccessorySetupKitService()
+    let pairingA = MockAccessorySetupKitService(requiresActiveSession: false)
     pairingA.isSessionActive = false
     let managerA = ConnectionManager(
       modelContainer: containerA,
       defaults: defaultsA,
       stateMachine: MockBLEStateMachine(),
       transport: radioA,
-      pairing: AccessorySetupPairingService(accessorySetupKit: pairingA, requiresActiveSession: false)
+      pairing: pairingA
     )
     let servicesB = try ServiceContainer.forTesting()
 

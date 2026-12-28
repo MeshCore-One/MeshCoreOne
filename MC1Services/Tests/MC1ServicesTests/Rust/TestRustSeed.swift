@@ -172,7 +172,7 @@ enum TestRustSeed {
     let is_read = true
     let reply_to_id: String? = nil
     let round_trip_time: UInt32? = nil
-    let heard_repeats: Int64 = 0
+    let heard_repeats: Int64
     let send_count: Int64 = 1
     let retry_attempt: Int64 = 0
     let max_retry_attempts: Int64 = 0
@@ -187,7 +187,7 @@ enum TestRustSeed {
     let failure_seen: Bool
     let timestamp_corrected = false
     let sender_timestamp: UInt32? = nil
-    let reaction_summary: String? = nil
+    let reaction_summary: String?
     let reaction_target_message_id: String? = nil
     let reaction_sender_name: String? = nil
     let route_type_raw_value: Int64 = -1
@@ -205,7 +205,9 @@ enum TestRustSeed {
       status: MessageStatus = .failed,
       textType: Int = 0,
       senderNodeName: String? = nil,
-      failureSeen: Bool = false
+      failureSeen: Bool = false,
+      heardRepeats: Int = 0,
+      reactionSummary: String? = nil
     ) {
       self.id = id.uuidString
       radio_id = radioID.uuidString
@@ -220,6 +222,8 @@ enum TestRustSeed {
       text_type_raw_value = Int64(textType)
       sender_node_name = senderNodeName
       failure_seen = failureSeen
+      heard_repeats = Int64(heardRepeats)
+      reaction_summary = reactionSummary
     }
   }
 

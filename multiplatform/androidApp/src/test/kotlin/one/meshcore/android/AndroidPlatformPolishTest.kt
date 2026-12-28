@@ -341,7 +341,7 @@ class AndroidPlatformPolishTest {
                     assertEquals(
                         false,
                         graph.rustRuntimeController.awaitHost().runBlockingIo {
-                            it.fetchMessageById(messageId.toFfiBytes())?.message?.isRead
+                            it.fetchMessageById(messageId.toFfiBytes())?.isRead
                         },
                     )
 
@@ -353,7 +353,7 @@ class AndroidPlatformPolishTest {
                     assertEquals(
                         false,
                         graph.rustRuntimeController.awaitHost().runBlockingIo {
-                            it.fetchMessageById(messageId.toFfiBytes())?.message?.isRead
+                            it.fetchMessageById(messageId.toFfiBytes())?.isRead
                         },
                     )
                 } finally {

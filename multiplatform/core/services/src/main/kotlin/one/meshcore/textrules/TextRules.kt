@@ -10,7 +10,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
-import one.meshcore.model.Uuid
 import one.meshcore.prefs.PreferencesStore
 import one.meshcore.rust.stores.RustTextRulesRepository
 
@@ -87,22 +86,4 @@ class TextRulesStore(private val preferences: PreferencesStore, private val rust
 
     suspend fun conversations(kind: TextRulesPreference.Kind? = null): List<TextRulesPreference.Conversation> =
         rustRepository.conversations(kind)
-
-    suspend fun setOverride(
-        kind: TextRulesPreference.Kind,
-        key: TextRulesPreference.Key,
-        choice: TextRulesPreference.Override,
-    ) {
-        rustRepository.setOverride(kind, key, choice)
-    }
-
-    suspend fun hasRecentlyBlocked(identity: RecentlyBlockedMessageDto.Identity): Boolean =
-        rustRepository.hasRecentlyBlocked(identity)
-
-    suspend fun hasRecentlyBlockedMessages(radioId: Uuid, conversationId: Uuid): Boolean =
-        rustRepository.hasRecentlyBlockedMessages(radioId, conversationId)
-
-    suspend fun recordRecentlyBlocked(entry: RecentlyBlockedMessageDto) {
-        rustRepository.recordRecentlyBlocked(entry)
-    }
 }

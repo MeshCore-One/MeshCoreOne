@@ -448,12 +448,13 @@ fn open_v1_db_with_legacy_preview_blobs_table_without_migration_feature() {
     drop(raw);
 
     let reopened = SqliteStore::open(paths).expect("reopen v1 db with legacy table");
-    let summary = reopened
-        .fetch_message_summary_by_id(mid)
-        .expect("fetch summary")
+    let msg = reopened
+        .fetch_message(mid)
+        .expect("fetch message")
         .expect("message present");
-    assert_eq!(summary.message.text, "cross-feature");
-    assert!(!summary.has_legacy_preview_blobs);
+    assert_eq!(msg.text, "cross-feature");
+    assert!(msg.link_preview_image_data.is_none());
+    assert!(msg.link_preview_icon_data.is_none());
 }
 
 #[test]

@@ -29,9 +29,13 @@ extension SettingsBackupPresentationTests {
     let fixture = try Fixture()
     let url = try writeBackupFile()
     defer { try? FileManager.default.removeItem(at: url) }
-    let existingData = try makeBackupJSONEncoder().encode(
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .secondsSince1970
+    encoder.outputFormatting = .sortedKeys
+    let existingJSON = try encoder.encode(
       AppBackupEnvelope(appVersion: "existing", appBuild: "1", manifest: BackupManifest())
-    ).zlibCompressed()
+    )
+    let existingData = try (existingJSON as NSData).compressed(using: .zlib) as Data
     let existingStaged = try await fixture.manager.persistenceStore.backupService().stageImport(
       data: existingData
     )

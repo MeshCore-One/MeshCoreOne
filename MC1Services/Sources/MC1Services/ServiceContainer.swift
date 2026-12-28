@@ -2,24 +2,6 @@ import Foundation
 internal import MC1FFIBindings
 import Synchronization
 
-public final class ServiceLifetime: Sendable {
-  private let active = Mutex(true)
-
-  public init() {}
-
-  public var isActive: Bool {
-    active.withLock { $0 }
-  }
-
-  public func retire() {
-    active.withLock { $0 = false }
-  }
-
-  public func checkActive() throws {
-    guard isActive else { throw CancellationError() }
-  }
-}
-
 /// Owns the service graph for one connection; retirement joins `tearDown()` before replacement.
 /// `ConnectionManager` injects its process-lifetime `RustDataStore` so reconnects share one store.
 @Observable
@@ -34,8 +16,7 @@ public final class ServiceContainer {
   public let connectionGeneration: UInt64
 
   public let dataStore: PersistenceStore
-  let receiveLifetime = ReceiveScope.Lifetime()
-  let serviceLifetime = ServiceLifetime()
+  let cancellationToken = CancellationToken()
 
   public let inlineImageDimensionsStore: InlineImageDimensionsStore
 
@@ -55,15 +36,13 @@ public final class ServiceContainer {
   public let rxLogService: RxLogService
   public let heardRepeatsService: HeardRepeatsService
   public let debugLogBuffer: DebugLogBuffer
-  public let reactionService: ReactionService
   public let nodeConfigService: NodeConfigService
-  public let nodeSnapshotService: NodeSnapshotService
 
   // MARK: - Remote Node Services
 
   public let remoteNodeService: RemoteNodeService
-  public let repeaterAdminService: RepeaterAdminService
-  public let roomAdminService: RoomAdminService
+  public let repeaterAdminService: RemoteAdminService
+  public let roomAdminService: RemoteAdminService
   public let roomServerService: RoomServerService
 
   // MARK: - Sync Coordination
@@ -94,10 +73,9 @@ public final class ServiceContainer {
   private var activeConversationSyncTask: Task<Void, Never>?
   private var pushRouterTask: Task<Void, Never>?
   private let discoverHub = StreamBroadcastHub<DiscoverResponse>(bufferingPolicy: .unbounded)
-  private var isTornDown = false
 
   public var isAcceptingRuntimeWork: Bool {
-    !isTornDown && !host.isClosed
+    cancellationToken.isActive && !host.isClosed
   }
 
   var isEventMonitoringActive: Bool {
@@ -115,7 +93,7 @@ public final class ServiceContainer {
     assignSharedDebugLogBuffer: Bool = true
   ) {
     let resolvedStore = dataStore ?? RustDataStore(host: host)
-    let (initialStage, pushStream) = host.pushEventsWithSyncStage(for: radioID)
+    let pushStream = host.pushEvents()
 
     self.host = host
     self.radioID = radioID
@@ -130,8 +108,7 @@ public final class ServiceContainer {
       dataStore: resolvedStore,
       radioID: radioID,
       notificationService: resolvedNotificationService,
-      containerLifetime: receiveLifetime,
-      initialSyncStage: initialStage,
+      cancellationToken: cancellationToken,
       autoMonitorPushEvents: false
     )
     resolvedNotificationService.isSuppressingNotifications = resolvedSyncCoordinator.initialSyncStage != .idle
@@ -169,12 +146,13 @@ public final class ServiceContainer {
       dataStore: resolvedStore
     )
     channelService = resolvedChannelService
-    settingsService = SettingsService(
+    let resolvedSettingsService = SettingsService(
       host: host,
       radioID: radioID,
       dataStore: resolvedStore,
-      lifetime: serviceLifetime
+      cancellationToken: cancellationToken
     )
+    settingsService = resolvedSettingsService
     deviceService = DeviceService(dataStore: resolvedStore, radioID: radioID)
     let resolvedAdvertisementService = AdvertisementService(
       host: host,
@@ -189,22 +167,22 @@ public final class ServiceContainer {
     if assignSharedDebugLogBuffer {
       DebugLogBuffer.shared = resolvedDebugLogBuffer
     }
-    reactionService = ReactionService(dataStore: resolvedStore)
-    nodeConfigService = NodeConfigService(host: host, lifetime: serviceLifetime)
-    nodeSnapshotService = NodeSnapshotService(dataStore: resolvedStore)
+    nodeConfigService = NodeConfigService(host: host, cancellationToken: cancellationToken)
 
-    let resolvedRepeaterAdminService = RepeaterAdminService(
+    let resolvedRepeaterAdminService = RemoteAdminService(
       host: host,
       remoteNodeService: resolvedRemoteNodeService,
       dataStore: resolvedStore,
-      radioID: radioID
+      radioID: radioID,
+      role: .repeater
     )
     repeaterAdminService = resolvedRepeaterAdminService
-    let resolvedRoomAdminService = RoomAdminService(
+    let resolvedRoomAdminService = RemoteAdminService(
       host: host,
       remoteNodeService: resolvedRemoteNodeService,
       dataStore: resolvedStore,
-      radioID: radioID
+      radioID: radioID,
+      role: .roomServer
     )
     roomAdminService = resolvedRoomAdminService
     let resolvedRoomServerService = RoomServerService(
@@ -223,7 +201,6 @@ public final class ServiceContainer {
       dataStore: resolvedStore,
       messageService: resolvedMessageService,
       notificationService: resolvedNotificationService,
-      roomServerService: resolvedRoomServerService,
       syncCoordinator: resolvedSyncCoordinator
     )
 
@@ -236,6 +213,7 @@ public final class ServiceContainer {
       contactService: resolvedContactService,
       channelService: resolvedChannelService,
       messageService: resolvedMessageService,
+      settingsService: resolvedSettingsService,
       rxLogService: resolvedRxLogService,
       heardRepeatsService: resolvedHeardRepeatsService,
       remoteNodeService: resolvedRemoteNodeService,
@@ -266,7 +244,7 @@ public final class ServiceContainer {
   // MARK: - Event Monitoring
 
   public func startEventMonitoring(radioID: UUID) async {
-    guard !isTornDown, !host.isClosed else { return }
+    guard isAcceptingRuntimeWork else { return }
     if let eventMonitoringStartTask {
       await eventMonitoringStartTask.value
       return
@@ -282,11 +260,11 @@ public final class ServiceContainer {
   }
 
   private func performEventMonitoringStart(radioID: UUID) async {
-    guard eventMonitoringState == .starting, !isTornDown, !host.isClosed else { return }
+    guard eventMonitoringState == .starting, isAcceptingRuntimeWork else { return }
     await advertisementService.startEventMonitoring(radioID: radioID)
-    guard eventMonitoringState == .starting, !isTornDown, !host.isClosed else { return }
+    guard eventMonitoringState == .starting, isAcceptingRuntimeWork else { return }
     await rxLogService.startEventMonitoring(radioID: radioID)
-    guard eventMonitoringState == .starting, !isTornDown, !host.isClosed else { return }
+    guard eventMonitoringState == .starting, isAcceptingRuntimeWork else { return }
 
     Task {
       try? await dataStore.pruneDebugLogEntries(
@@ -301,7 +279,7 @@ public final class ServiceContainer {
         value: Self.snapshotRetentionYears,
         to: .now
       ) {
-        await nodeSnapshotService.pruneOldSnapshots(olderThan: cutoff)
+        try? await dataStore.deleteOldNodeStatusSnapshots(olderThan: cutoff)
       }
     }
 
@@ -334,9 +312,7 @@ public final class ServiceContainer {
   }
 
   public func tearDown() async {
-    receiveLifetime.retire()
-    serviceLifetime.retire()
-    isTornDown = true
+    cancellationToken.cancel()
     if let tearDownTask {
       await tearDownTask.value
       return
@@ -471,11 +447,12 @@ public final class ServiceContainer {
     let contactService: ContactService
     let channelService: ChannelService
     let messageService: MessageService
+    let settingsService: SettingsService
     let rxLogService: RxLogService
     let heardRepeatsService: HeardRepeatsService
     let remoteNodeService: RemoteNodeService
-    let repeaterAdminService: RepeaterAdminService
-    let roomAdminService: RoomAdminService
+    let repeaterAdminService: RemoteAdminService
+    let roomAdminService: RemoteAdminService
     let roomServerService: RoomServerService
   }
 
@@ -501,7 +478,6 @@ public final class ServiceContainer {
          targets.connectionGeneration == 0 || gen == nil || gen == targets.connectionGeneration {
         targets.discoverHub.close()
       }
-      await targets.syncCoordinator.handlePushEvent(event)
 
     case let .meshDiscoverResponse(ffiResponse):
       targets.discoverHub.publish(DiscoverResponse(ffi: ffiResponse))
@@ -550,8 +526,7 @@ public final class ServiceContainer {
       }
       await targets.syncCoordinator.handlePushEvent(event)
 
-    case .inboundMessageCommitted, .roomMessageCommitted,
-         .syncActivityStarted, .syncActivityEnded, .syncCompleted, .syncExhausted, .radioEraseDeferred:
+    case .inboundMessageCommitted, .roomMessageCommitted, .syncActivityEnded, .syncCompleted:
       await targets.syncCoordinator.handlePushEvent(event)
 
     case let .inboundCliResponse(rawRadioID, senderPrefix, text):
@@ -587,11 +562,16 @@ public final class ServiceContainer {
       await targets.advertisementService.handlePushEvent(event)
       await targets.syncCoordinator.handlePushEvent(event)
 
+    case let .radioWiFiChanged(rawRadioID, rebootPending):
+      if let eventRadioID = UUID(ffiBytes: rawRadioID) {
+        targets.settingsService.publishRadioWiFiChanged(radioID: eventRadioID, rebootPending: rebootPending)
+      }
+
     case .identityImportSucceeded, .identityImportFailed,
+         .syncActivityStarted, .syncExhausted, .radioEraseDeferred,
          .watchlistRefreshStarted, .watchlistPhaseChanged, .watchlistTargetCompleted,
          .watchlistFailuresUpdated, .watchlistRefreshFinished,
-         .radioWiFiChanged, .meshBattery,
-         .advertContactSyncCompleted, .contactsChanged, .dirtyScopes, .rxLogEntryRecorded:
+         .meshBattery, .rxLogEntryRecorded:
       break
     }
   }
@@ -599,21 +579,23 @@ public final class ServiceContainer {
 
 // MARK: - Factory Methods
 
-public extension ServiceContainer {
-  static func forTesting(
-    host: RustRuntimeHost,
-    radioID: UUID = UUID(),
-    connectionGeneration: UInt64 = 0,
-    dataStore: PersistenceStore? = nil,
-    notificationService: NotificationService? = nil
-  ) -> ServiceContainer {
-    ServiceContainer(
-      host: host,
-      dataStore: dataStore,
-      radioID: radioID,
-      connectionGeneration: connectionGeneration,
-      notificationService: notificationService,
-      assignSharedDebugLogBuffer: false
-    )
+#if DEBUG
+  public extension ServiceContainer {
+    static func forTesting(
+      host: RustRuntimeHost,
+      radioID: UUID = UUID(),
+      connectionGeneration: UInt64 = 0,
+      dataStore: PersistenceStore? = nil,
+      notificationService: NotificationService? = nil
+    ) -> ServiceContainer {
+      ServiceContainer(
+        host: host,
+        dataStore: dataStore,
+        radioID: radioID,
+        connectionGeneration: connectionGeneration,
+        notificationService: notificationService,
+        assignSharedDebugLogBuffer: false
+      )
+    }
   }
-}
+#endif

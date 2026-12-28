@@ -110,19 +110,9 @@ actor SimulatorMockTransport: MeshTransport, RustMeshLink {
     listenerBox.withLock { $0 = listener }
   }
 
-  func receivedData(sessionBinding: SessionTransportBinding?) -> AsyncStream<Data> {
-    guard sessionBinding?.isActive ?? true else { return AsyncStream { $0.finish() } }
-    return receivedData
-  }
-
   func connect() async throws {
     _isConnected = true
     connectedFlag.withLock { $0 = true }
-  }
-
-  func connect(sessionBinding: SessionTransportBinding?) async throws {
-    try sessionBinding?.checkActive()
-    try await connect()
   }
 
   func disconnect() async {
@@ -131,16 +121,10 @@ actor SimulatorMockTransport: MeshTransport, RustMeshLink {
     continuation.finish()
   }
 
-  func disconnect(sessionBinding: SessionTransportBinding?) async {
-    await disconnect()
-  }
-
   func send(
     _ data: Data,
-    sessionBinding: SessionTransportBinding?,
     notifyingSubmitted: (@Sendable () -> Void)?
   ) async throws {
-    try sessionBinding?.checkActive()
     guard _isConnected else {
       throw MeshTransportError.notConnected
     }

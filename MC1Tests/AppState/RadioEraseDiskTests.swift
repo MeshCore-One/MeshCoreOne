@@ -40,7 +40,7 @@ struct RadioEraseDiskTests {
 
       let container = try TestRustContainer(rootDirectory: directory)
       defer { container.shutdown(removeDirectory: false) }
-      let picker = MockAccessorySetupKitService()
+      let picker = MockAccessorySetupKitService(requiresActiveSession: false)
       picker.isSessionActive = true
       picker.setPairedAccessories([ASAccessory(bluetoothIdentifier: peripheralID, displayName: "Target")])
       picker.removeAccessoryError = PairingFailure.unavailable
@@ -50,13 +50,11 @@ struct RadioEraseDiskTests {
         defaults: defaults,
         stateMachine: MockBLEStateMachine(),
         transport: MockMeshTransport(),
-        pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false)
+        pairing: picker
       )
       let store = manager.persistenceStore
       try await store.saveDevice(radio)
       try await store.saveDevice(other)
-      try await store.recordRecentlyBlockedMessage(makeDrop(radio))
-      try await store.recordRecentlyBlockedMessage(makeDrop(other))
 
       await #expect(throws: (any Error).self) {
         _ = try await manager.startRadioErase(radio, context: nil, isFactoryReset: true)
@@ -74,7 +72,7 @@ struct RadioEraseDiskTests {
 
       let container = try TestRustContainer(rootDirectory: directory)
       defer { container.shutdown(removeDirectory: false) }
-      let picker = MockAccessorySetupKitService()
+      let picker = MockAccessorySetupKitService(requiresActiveSession: false)
       picker.isSessionActive = true
       picker.setPairedAccessories([ASAccessory(bluetoothIdentifier: peripheralID, displayName: "Target")])
       picker.removeAccessoryError = nil
@@ -84,7 +82,7 @@ struct RadioEraseDiskTests {
         defaults: defaults,
         stateMachine: MockBLEStateMachine(),
         transport: MockMeshTransport(),
-        pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false)
+        pairing: picker
       )
       let reopened = manager.persistenceStore
       let target = try #require(try await reopened.fetchPendingRadioErases().first)
@@ -98,22 +96,7 @@ struct RadioEraseDiskTests {
       }
 
       #expect(try await reopened.fetchPendingRadioErases().isEmpty)
-      #expect(try await reopened.recentlyBlockedMessages().map(\.identity.radioID) == [other.radioID])
       #expect(try await reopened.fetchDevice(id: other.id) != nil)
     }
-  }
-
-  private func makeDrop(_ radio: DeviceDTO) throws -> RecentlyBlockedMessageDTO {
-    let body = "Hidden body"
-    var preference = TextRulesPreference()
-    preference.append(.init(phrase: "hidden", lookIn: .message, match: .contains))
-    return try RecentlyBlockedMessageDTO(
-      identity: .init(
-        radioID: radio.radioID, conversationID: nil, senderPrefix: nil,
-        senderTimestamp: 1, textType: 0, wireText: Data(body.utf8)
-      ),
-      arrivedAt: Date(), body: body, sender: nil, conversationName: nil, radioName: radio.nodeName,
-      match: #require(preference.firstMatch(body: body, sender: nil))
-    )
   }
 }

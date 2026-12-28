@@ -67,6 +67,9 @@ pub struct ActiveConnection {
     pub(crate) last_contact_write_mono: Option<MonotonicMillis>,
     pub(crate) wifi_reboot_pending: bool,
     pub(crate) manufacturer_name: String,
+    pub(crate) companion_rtc_floor: u32,
+    pub(crate) companion_rtc_updated_mono: Option<MonotonicMillis>,
+    pub(crate) companion_last_unique: u32,
     pub(crate) link: RadioLink<CommandTag>,
     pub(crate) radio_private_key: Option<ExpandedPrivateKey>,
     pub(crate) private_key_export_unsupported: bool,
@@ -108,6 +111,9 @@ impl ActiveConnection {
             last_contact_write_mono: None,
             wifi_reboot_pending: false,
             manufacturer_name: String::new(),
+            companion_rtc_floor: 0,
+            companion_rtc_updated_mono: None,
+            companion_last_unique: 0,
             link,
             radio_private_key: None,
             private_key_export_unsupported: false,
@@ -179,6 +185,48 @@ impl ActiveConnection {
                     .saturating_add(crate::identity::CONTACT_WRITE_QUIET_WINDOW_MS),
             )
         })
+    }
+
+    pub(crate) fn projected_companion_rtc(&self, now: MonotonicMillis, ceil: bool) -> u32 {
+        let Some(updated) = self.companion_rtc_updated_mono else {
+            return self.companion_rtc_floor;
+        };
+        let delta = now.0.saturating_sub(updated.0);
+        let elapsed_secs = (if ceil {
+            delta.saturating_add(999)
+        } else {
+            delta
+        } / 1_000)
+            .min(u64::from(u32::MAX)) as u32;
+        self.companion_rtc_floor.saturating_add(elapsed_secs)
+    }
+
+    pub(crate) fn absorb_link_rtc_updates(&mut self, clock: EngineClock) {
+        let (observed, unique_observed, unique_bumps) = self.link.take_rtc_updates();
+        if let Some(secs) = observed {
+            let projected = self.projected_companion_rtc(clock.monotonic, false);
+            self.companion_rtc_floor = projected.max(secs);
+            self.companion_rtc_updated_mono = Some(clock.monotonic);
+        }
+        if let Some(tag_secs) = unique_observed {
+            self.companion_last_unique = self.companion_last_unique.max(tag_secs);
+        }
+        for _ in 0..unique_bumps {
+            let t = self
+                .projected_companion_rtc(clock.monotonic, true)
+                .max(clock.unix.0);
+            if t <= self.companion_last_unique {
+                self.companion_last_unique = self.companion_last_unique.saturating_add(1);
+            } else {
+                self.companion_last_unique = t;
+            }
+        }
+    }
+
+    pub(crate) fn effective_room_wire_now(&self, clock: EngineClock) -> u32 {
+        self.projected_companion_rtc(clock.monotonic, false)
+            .max(self.companion_last_unique)
+            .max(clock.unix.0)
     }
 }
 
@@ -342,8 +390,8 @@ impl AppEngine {
             .iter()
             .position(|(id, _)| *id == Some(op_id))
         {
-            if let Some((_, task)) = a.settings.queue.remove(pos) {
-                task.emit_error(Some(op_id), OpError::Cancelled, fx);
+            if a.settings.queue.remove(pos).is_some() {
+                crate::settings::emit_settings_done(fx, op_id, Err(OpError::Cancelled));
             }
             return Ok(());
         }
@@ -354,17 +402,8 @@ impl AppEngine {
                 {
                     plan.applied_preset_id = None;
                     this.commit_radio_plan(plan, None, true, cx.fx)?;
-                    cx.fx.push(EngineEffect::Op(
-                        crate::types::OpCompletion::SettingsOpCompleted {
-                            op_id,
-                            result: Err(OpError::Cancelled),
-                        },
-                    ));
-                } else {
-                    active
-                        .state
-                        .emit_error(Some(op_id), OpError::Cancelled, cx.fx);
                 }
+                crate::settings::emit_settings_done(cx.fx, op_id, Err(OpError::Cancelled));
                 this.pump_radio_lane(cx)
             });
         }
@@ -394,6 +433,12 @@ impl AppEngine {
 
     pub fn active(&self) -> Option<&ActiveConnection> {
         self.active.as_ref()
+    }
+
+    pub(crate) fn effective_room_wire_now(&self, clock: EngineClock) -> u32 {
+        self.active
+            .as_ref()
+            .map_or(clock.unix.0, |a| a.effective_room_wire_now(clock))
     }
 
     pub fn next_deadline(&self) -> Option<MonotonicMillis> {
@@ -443,7 +488,6 @@ impl AppEngine {
                 transport_id,
                 connection_method,
                 utc_offset_secs,
-                force_full_sync: _,
             } => self.handle_transport_connected(
                 transport_id,
                 connection_method,
@@ -459,7 +503,11 @@ impl AppEngine {
                     .active
                     .as_mut()
                     .filter(|a| a.generation == generation)
-                    .map(|a| a.link.handle_inbound_frame(&bytes, clock.monotonic))
+                    .map(|a| {
+                        let eff = a.link.handle_inbound_frame(&bytes, clock.monotonic);
+                        a.absorb_link_rtc_updates(clock);
+                        eff
+                    })
                 {
                     self.drain_link_effects(eff, clock, fx)?;
                 }
@@ -871,12 +919,7 @@ impl AppEngine {
                 channel_index,
             } => self.handle_channel_write(op_id, channel_index, None, clock, fx)?,
             I::AddContact { op_id, contact } => {
-                self.handle_add_contact(op_id, *contact, clock, fx)?;
-                if let Some(a) = self.active.as_mut()
-                    && a.settings.local_ops.contains_key(&op_id)
-                {
-                    a.note_contact_write(clock.monotonic);
-                }
+                self.handle_add_contact(op_id, *contact, clock, fx)?
             }
             I::CancelEngineOp { op_id } => self.handle_cancel_engine_op(op_id, clock, fx)?,
         }

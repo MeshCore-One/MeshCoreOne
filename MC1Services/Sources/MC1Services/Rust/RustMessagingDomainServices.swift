@@ -824,24 +824,18 @@ public actor MessageService {
     var refreshed = message
     do {
       if message.channelIndex != nil {
-        let device = try await dataStore.fetchDevice(radioID: message.radioID)
         let forceGroupText = Self.shouldForceGroupTextOnResend(for: message)
-        if !forceGroupText, device?.supportsChannelData == true {
-          let senderName = (message.senderNodeName?.isEmpty == false ? message.senderNodeName : nil)
-            ?? device?.nodeName ?? ""
-          let canonical = try Self.prepareMCOImageDatagramText(message.text, senderNodeName: senderName)
-          refreshed.text = try MCOImageCodec.refreshNonce(in: canonical)
-        } else {
-          let prepared = try await Self.prepareChannelMessage(
-            message.text,
-            radioID: message.radioID,
-            forceGroupText: forceGroupText,
-            host: host
-          )
-          refreshed.text = try MCOImageCodec.refreshNonce(in: prepared.canonicalText)
-          guard refreshed.text.utf8.count <= Int(prepared.maxWireBytes) else {
-            throw MessageServiceError.messageTooLong
-          }
+        let senderNameOverride = message.senderNodeName.flatMap { $0.isEmpty ? nil : $0 }
+        let prepared = try await Self.prepareChannelMessage(
+          message.text,
+          radioID: message.radioID,
+          forceGroupText: forceGroupText,
+          senderNameOverride: senderNameOverride,
+          host: host
+        )
+        refreshed.text = try MCOImageCodec.refreshNonce(in: prepared.canonicalText)
+        if prepared.forceGroupText, refreshed.text.utf8.count > Int(prepared.maxWireBytes) {
+          throw MessageServiceError.messageTooLong
         }
       } else {
         refreshed.text = try MCOImageCodec.refreshNonce(in: message.text)
@@ -862,30 +856,21 @@ public actor MessageService {
     textType: TextType = .plain,
     replyToID: UUID? = nil
   ) async throws -> MessageDTO {
-    guard host.connectionState.radioIDOrNil == contact.radioID else {
-      throw MessageServiceError.notConnected
-    }
-    let preparedText = try Self.prepareDirectMessageText(text, to: contact)
-    let messageID = UUID()
+    let queue = ChatSendQueueService(radioID: contact.radioID, host: host, dataStore: dataStore)
     do {
-      try await host.dispatch(
-        .enqueueDirectMessage(
-          messageId: messageID.ffiBytes,
-          contactId: contact.id.ffiBytes,
-          text: preparedText,
-          textType: textType.rawValue,
-          replyToId: replyToID?.ffiBytes,
-          isResend: false,
-          isSingleAttempt: false
-        )
+      let admission = try await queue.enqueueDirectMessage(
+        text: text,
+        to: contact,
+        textType: textType,
+        replyToID: replyToID
       )
-    } catch {
-      throw RustErrorBridge.mapMessageError(error)
+      guard case let .queued(persisted) = admission else {
+        throw MessageServiceError.notConnected
+      }
+      return persisted
+    } catch let error as ChatSendQueueServiceError {
+      throw Self.unwrapQueueError(error)
     }
-    guard let persisted = try await dataStore.fetchMessage(id: messageID) else {
-      throw MessageServiceError.notConnected
-    }
-    return persisted
   }
 
   @discardableResult
@@ -895,38 +880,37 @@ public actor MessageService {
     radioID: UUID,
     textType: TextType = .plain
   ) async throws -> (id: UUID, timestamp: UInt32) {
-    guard host.connectionState.radioIDOrNil == radioID else {
-      throw MessageServiceError.notConnected
-    }
-    let prepared = try await Self.prepareChannelMessage(text, radioID: radioID, host: host)
-    guard host.connectionState.radioIDOrNil == radioID else {
-      throw MessageServiceError.notConnected
-    }
-    let messageID = UUID()
+    let queue = ChatSendQueueService(radioID: radioID, host: host, dataStore: dataStore)
     do {
-      try await host.dispatch(
-        .enqueueChannelMessage(
-          messageId: messageID.ffiBytes,
-          channelIndex: channelIndex,
-          text: prepared.canonicalText,
-          textType: textType.rawValue,
-          isResend: false,
-          forceGroupText: prepared.forceGroupText
-        )
+      let admission = try await queue.enqueueChannelMessage(
+        text: text,
+        channelIndex: channelIndex,
+        radioID: radioID,
+        textType: textType
       )
-    } catch {
-      throw RustErrorBridge.mapMessageError(error)
+      guard case let .queued(persisted) = admission else {
+        throw MessageServiceError.notConnected
+      }
+      return (id: persisted.id, timestamp: persisted.timestamp)
+    } catch let error as ChatSendQueueServiceError {
+      throw Self.unwrapQueueError(error)
     }
-    guard let persisted = try await dataStore.fetchMessage(id: messageID) else {
-      throw MessageServiceError.notConnected
+  }
+
+  private static func unwrapQueueError(_ error: ChatSendQueueServiceError) -> Error {
+    switch error {
+    case .notConnected:
+      MessageServiceError.notConnected
+    case let .persistFailed(underlying):
+      underlying
     }
-    return (id: messageID, timestamp: persisted.timestamp)
   }
 
   static func prepareChannelMessage(
     _ text: String,
     radioID: UUID,
     forceGroupText: Bool = false,
+    senderNameOverride: String? = nil,
     host: RustRuntimeHost
   ) async throws -> PreparedChannelMessage {
     let rawRadioID = radioID.ffiBytes
@@ -935,7 +919,8 @@ public actor MessageService {
         try runtime.prepareChannelMessage(
           radioId: rawRadioID,
           text: text,
-          forceGroupText: forceGroupText
+          forceGroupText: forceGroupText,
+          senderNameOverride: senderNameOverride
         )
       }
     } catch {
@@ -977,30 +962,14 @@ public actor MessageService {
     radioID: UUID,
     forceGroupText: Bool,
     storedSenderName: String?,
-    dataStore: RustDataStore,
     host: RustRuntimeHost
   ) async throws -> (canonicalText: String, forceGroupText: Bool) {
-    if !forceGroupText,
-       let storedSenderName,
-       let device = try await dataStore.fetchDevice(radioID: radioID),
-       device.supportsChannelData {
-      let senderName = storedSenderName.isEmpty ? device.nodeName : storedSenderName
-      if MCOImageCodec.isMCOImageText(text) {
-        return try (prepareMCOImageDatagramText(text, senderNodeName: senderName), false)
-      }
-      if let canonical = try? MeshSeqCodec.canonicalText(from: text),
-         let raw = try? MeshSeqCodec.validatedRawPayload(fromText: canonical) {
-        let wireBytes = try MeshSeqTransport.encode(rawPayload: raw, senderName: senderName, sendTime: 0).count
-        guard wireBytes <= ChannelAppDataEnvelope.maximumChannelDataBytes else {
-          throw MessageServiceError.messageTooLong
-        }
-        return (canonical, false)
-      }
-    }
+    let senderNameOverride = storedSenderName.flatMap { $0.isEmpty ? nil : $0 }
     let prepared = try await prepareChannelMessage(
       text,
       radioID: radioID,
       forceGroupText: forceGroupText,
+      senderNameOverride: senderNameOverride,
       host: host
     )
     return (prepared.canonicalText, prepared.forceGroupText)
@@ -1011,43 +980,12 @@ public actor MessageService {
       || (message.resolvedTransport == nil && message.senderNodeName == nil)
   }
 
-  static func prepareMCOImageDatagramText(
-    _ text: String,
-    senderNodeName: String
-  ) throws -> String {
-    do {
-      let datagramPayload = try MCOImageCodec.channelAppPayload(fromText: text)
-      let canonical = try MCOImageCodec.text(fromAppPayload: datagramPayload)
-      try requireChannelDatagramWireBudget(
-        payloadByteCount: datagramPayload.count,
-        senderNodeName: senderNodeName
-      )
-      return canonical
-    } catch let error as MCOImageCodecError {
-      throw mapMCOImageCodecError(error)
-    }
-  }
-
   private static func mapMCOImageCodecError(_ error: MCOImageCodecError) -> MessageServiceError {
     switch error {
     case .unsupported:
       .sendFailed("Unsupported MCO image payload.")
     case .damaged:
       .sendFailed("Damaged MCO image payload.")
-    }
-  }
-
-  private static func requireChannelDatagramWireBudget(
-    payloadByteCount: Int,
-    senderNodeName: String
-  ) throws {
-    let wireBytes = MCOImageTransport.framedByteCount(
-      appPayloadByteCount: payloadByteCount,
-      senderNameByteCount: senderNodeName.utf8.count
-    )
-    guard !senderNodeName.isEmpty,
-          wireBytes <= MCOImageWireBudget.maximumChannelDataBytes else {
-      throw MessageServiceError.messageTooLong
     }
   }
 }
@@ -1072,6 +1010,7 @@ public final class ChatSendQueueService: Sendable {
   public func enqueueDirectMessage(
     text: String,
     to contact: ContactDTO,
+    textType: TextType = .plain,
     replyToID: UUID? = nil,
     onMessageCreated: (@MainActor (MessageDTO) -> Void)? = nil
   ) async throws -> ChatSendAdmission {
@@ -1086,7 +1025,7 @@ public final class ChatSendQueueService: Sendable {
           messageId: messageID.ffiBytes,
           contactId: contact.id.ffiBytes,
           text: preparedText,
-          textType: TextType.plain.rawValue,
+          textType: textType.rawValue,
           replyToId: replyToID?.ffiBytes,
           isResend: false,
           isSingleAttempt: false
@@ -1115,15 +1054,31 @@ public final class ChatSendQueueService: Sendable {
     localNodeName _: String? = nil,
     onMessageCreated: (@MainActor (MessageDTO) -> Void)? = nil
   ) async throws -> ChatSendAdmission {
-    guard host.connectionState.radioIDOrNil == channel.radioID else {
+    try await enqueueChannelMessage(
+      text: text,
+      channelIndex: channel.index,
+      radioID: channel.radioID,
+      textType: .plain,
+      onMessageCreated: onMessageCreated
+    )
+  }
+
+  func enqueueChannelMessage(
+    text: String,
+    channelIndex: UInt8,
+    radioID: UUID,
+    textType: TextType,
+    onMessageCreated: (@MainActor (MessageDTO) -> Void)? = nil
+  ) async throws -> ChatSendAdmission {
+    guard host.connectionState.radioIDOrNil == radioID else {
       throw ChatSendQueueServiceError.notConnected
     }
     let prepared = try await MessageService.prepareChannelMessage(
       text,
-      radioID: channel.radioID,
+      radioID: radioID,
       host: host
     )
-    guard host.connectionState.radioIDOrNil == channel.radioID else {
+    guard host.connectionState.radioIDOrNil == radioID else {
       throw ChatSendQueueServiceError.notConnected
     }
     let messageID = UUID()
@@ -1131,9 +1086,9 @@ public final class ChatSendQueueService: Sendable {
       try await host.dispatch(
         .enqueueChannelMessage(
           messageId: messageID.ffiBytes,
-          channelIndex: channel.index,
+          channelIndex: channelIndex,
           text: prepared.canonicalText,
-          textType: TextType.plain.rawValue,
+          textType: textType.rawValue,
           isResend: false,
           forceGroupText: prepared.forceGroupText
         )
@@ -1171,7 +1126,6 @@ public final class ChatSendQueueService: Sendable {
       radioID: radioID,
       forceGroupText: forceGroupText,
       storedSenderName: existing?.senderNodeName,
-      dataStore: dataStore,
       host: host
     )
     guard host.connectionState.radioIDOrNil == radioID else {
@@ -1224,46 +1178,5 @@ public final class ChatSendQueueService: Sendable {
       throw RustErrorBridge.mapMessageError(error)
     }
     return try await dataStore.fetchMessage(id: messageID)
-  }
-}
-
-public actor ReactionService {
-  public init(dataStore _: RustDataStore? = nil) {}
-
-  public init(host _: RustRuntimeHost) {}
-
-  public nonisolated func buildReactionText(
-    emoji: String,
-    targetSender: String,
-    targetText: String,
-    targetTimestamp: UInt32
-  ) -> String {
-    buildReactionText(
-      emoji: emoji,
-      target: ChannelReactionTarget(
-        senderName: targetSender,
-        text: targetText,
-        timestamp: targetTimestamp
-      )
-    )
-  }
-
-  public nonisolated func buildReactionText(
-    emoji: String,
-    target: ChannelReactionTarget
-  ) -> String {
-    "@[\(target.senderName)]\(emoji)\n\(target.messageHash)"
-  }
-
-  public nonisolated func buildDMReactionText(
-    emoji: String,
-    targetText: String,
-    targetTimestamp: UInt32
-  ) -> String {
-    ReactionParser.buildDMReactionText(
-      emoji: emoji,
-      targetText: targetText,
-      targetTimestamp: targetTimestamp
-    )
   }
 }

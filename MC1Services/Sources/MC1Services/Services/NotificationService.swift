@@ -102,12 +102,6 @@ public final class NotificationService {
   /// Installed by `AppState.wireServicesIfConnected`.
   public var getBadgeCount: (@Sendable () async -> (contacts: Int, channels: Int, rooms: Int))?
 
-  /// Cached notification preferences (refreshed on each badge update)
-  private var cachedPreferences: NotificationPreferences?
-
-  /// Last time preferences were refreshed
-  private var preferencesLastRefreshed: Date = .distantPast
-
   /// Pending badge update task (for debouncing rapid updates)
   private var pendingBadgeUpdate: Task<Void, Never>?
 
@@ -224,7 +218,7 @@ public final class NotificationService {
   ) async {
     guard !isMuted, scope?.isCurrent != false, isAuthorized else { return }
 
-    // Check granular preference (uses cached preferences)
+    // Check granular preference
     guard preferences.contactMessagesEnabled else { return }
 
     // Skip system notification if suppressed (during sync window)
@@ -276,7 +270,7 @@ public final class NotificationService {
   ) async {
     guard scope.isCurrent, notificationLevel != .muted, notificationLevel != .mentionsOnly || hasSelfMention, isAuthorized else { return }
 
-    // Check granular preference (uses cached preferences)
+    // Check granular preference
     guard preferences.channelMessagesEnabled else { return }
 
     // Skip system notification if suppressed (during sync window)
@@ -602,20 +596,8 @@ public final class NotificationService {
 
   // MARK: - Badge Management Methods
 
-  /// Refresh preferences if stale (older than 5 seconds)
-  /// Note: 5s cache prevents excessive UserDefaults reads during rapid message arrival
-  private func refreshPreferencesIfNeeded() {
-    let now = Date()
-    if cachedPreferences == nil || now.timeIntervalSince(preferencesLastRefreshed) > 5.0 {
-      cachedPreferences = NotificationPreferences(defaults: notificationDefaults)
-      preferencesLastRefreshed = now
-    }
-  }
-
-  /// Get current preferences (uses cache)
   private var preferences: NotificationPreferences {
-    refreshPreferencesIfNeeded()
-    return cachedPreferences ?? NotificationPreferences(defaults: notificationDefaults)
+    NotificationPreferences(defaults: notificationDefaults)
   }
 
   /// Schedules a coalesced badge refresh without suspending the caller.

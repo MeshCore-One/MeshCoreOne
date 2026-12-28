@@ -33,7 +33,7 @@ struct ConnectionStatusLifecycleTests {
           defaults: defaults,
           stateMachine: MockBLEStateMachine(),
           transport: transport,
-          pairing: AccessorySetupPairingService(accessorySetupKit: picker)
+          pairing: picker
         )
       #else
         manager = ConnectionManager(

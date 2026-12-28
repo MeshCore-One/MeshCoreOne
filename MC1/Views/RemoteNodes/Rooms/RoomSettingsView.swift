@@ -71,7 +71,7 @@ struct RoomSettingsView: View {
       statusViewModel.configure(
         roomAdminService: { appState.connectionSnapshot(for: session.radioID)?.services.roomAdminService },
         contactService: { appState.connectionSnapshot(for: session.radioID)?.services.contactService },
-        nodeSnapshotService: { appState.connectionSnapshot(for: session.radioID)?.services.nodeSnapshotService }
+        dataStore: { appState.connectionSnapshot(for: session.radioID)?.services.dataStore }
       )
       Task {
         await statusViewModel.registerHandlers()

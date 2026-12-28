@@ -161,27 +161,6 @@ impl ActiveNodeConfigImport {
             },
         ));
     }
-
-    fn replan_other_params(&mut self, post_other: meshcore::OtherParamsConfig) {
-        let mut next_queue = VecDeque::with_capacity(self.queue.len());
-        for action in self.queue.drain(..) {
-            match action {
-                ImportAction::OtherParams { intent, .. } => {
-                    let cfg = intent.apply_to(post_other);
-                    if cfg != post_other {
-                        next_queue.push_back(ImportAction::OtherParams {
-                            intent,
-                            config: cfg,
-                        });
-                    } else {
-                        self.total = self.total.saturating_sub(1);
-                    }
-                }
-                other => next_queue.push_back(other),
-            }
-        }
-        self.queue = next_queue;
-    }
 }
 
 pub(crate) enum ActiveNodeConfigOp {
@@ -613,14 +592,6 @@ impl AppEngine {
         };
         imp.effective_radio_id = effective_radio_id;
         imp.needs_post_switchover_sync = true;
-        if let Some(post_other) = self
-            .active
-            .as_ref()
-            .and_then(|a| a.link.self_info().map(|s| s.other_params))
-            .or_else(|| self.current_active_device().map(|d| dto_other_params(&d)))
-        {
-            imp.replan_other_params(post_other);
-        }
         imp.emit_progress(ConfigImportStep::PrivateKey, cx.fx);
         self.pump_import_actions(imp, cx)
     }
@@ -693,9 +664,8 @@ impl AppEngine {
         );
         drop(imp);
         if should_emit_contacts {
-            cx.fx.push(EngineEffect::Push(
-                crate::types::PushEvent::ContactsChanged { radio_id },
-            ));
+            cx.fx
+                .push(EngineEffect::Dirty(crate::types::DirtyScopes::CONTACTS));
         }
         if result.is_err() {
             emit_import_result(op_id, result.clone(), cx.fx);
@@ -739,19 +709,21 @@ impl AppEngine {
         let Some(op) = self.take_active_node_config() else {
             return Ok(());
         };
-        let had_node_config_import = matches!(op, ActiveNodeConfigOp::Import(_));
         let post_rid = self.finish_aborted_node_config(op, err, Some((cx.clock, cx.sq)), cx.fx);
+        let recover_rid = self.active.as_ref().and_then(|a| match &a.lifecycle {
+            ConnectionLifecycle::PostSwitchoverImport => post_rid,
+            ConnectionLifecycle::Switchover(sw)
+                if matches!(
+                    sw.stage,
+                    crate::identity::IdentitySwitchoverStage::WaitingContactQuiet { .. }
+                ) =>
+            {
+                a.radio_id
+            }
+            _ => None,
+        });
         if resume_post_switchover
-            && self.cancel_waiting_quiet_switchover(had_node_config_import, true, cx)?
-        {
-            return Ok(());
-        }
-        if resume_post_switchover
-            && let Some(rid) = post_rid
-            && self
-                .active
-                .as_ref()
-                .is_some_and(|a| matches!(a.lifecycle, ConnectionLifecycle::PostSwitchoverImport))
+            && let Some(rid) = recover_rid
             && let Err(err) = self.start_established_session(rid, cx)
         {
             let _ = self.teardown_active_connection(true, false, cx.fx);

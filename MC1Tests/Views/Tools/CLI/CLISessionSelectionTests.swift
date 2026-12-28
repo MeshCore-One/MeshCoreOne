@@ -124,8 +124,7 @@ struct CLISessionSelectionTests {
         dataStore: { store },
         radioID: { radioID },
         connectedDevice: { nil },
-        powerOffRadio: {},
-        powerOffCancelAvailable: { false }
+        powerOffRadio: {}
       ),
       localDeviceName: "Test radio",
       sendSelfAdvert: { _ in }

@@ -277,14 +277,14 @@ struct NodesContactInvalidationTests {
     let defaults = try #require(UserDefaults(suiteName: suite))
     let container = try PersistenceStore.createContainer(inMemory: true)
     let radio = ConnectionTestRadioTransport(publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize))
-    let picker = MockAccessorySetupKitService()
+    let picker = MockAccessorySetupKitService(requiresActiveSession: false)
     picker.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: radio,
-      pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false)
+      pairing: picker
     )
     let appState = AppState(
       modelContainer: container, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager

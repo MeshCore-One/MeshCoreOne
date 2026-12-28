@@ -150,6 +150,20 @@ final class LinkPreviewService: LinkMetadataFetching, Sendable {
     }
   }
 
+  static let diskTTLSeconds: TimeInterval = 30 * 24 * 60 * 60
+  static let maxDiskRows = 500
+  static let pruneEveryNSaves = 20
+
+  static func pruneCache(
+    using dataStore: DataStore,
+    now: Date = Date(),
+    maxAge: TimeInterval = diskTTLSeconds,
+    maxRows: Int = maxDiskRows
+  ) async throws {
+    let cutoff = max(0, now.timeIntervalSince1970 - maxAge)
+    try await dataStore.pruneLinkPreviews(olderThan: cutoff, maxRows: maxRows)
+  }
+
   /// Maximum hero image size in bytes (500KB)
   private static let maxImageSize = 500 * 1024
   private static let maxImagePixelDimension = 2000

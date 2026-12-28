@@ -297,45 +297,4 @@ struct FailedSendConversationKeysTests {
 
     #expect(keys.roomSessionIDs == [otherID])
   }
-
-  @Test
-  func `transition to failed from sent clears failureSeen`() async throws {
-    let radioID = UUID()
-    let contactID = UUID()
-    let messageID = UUID()
-    let (runtime, store) = try TestRustSeed.open(
-      devices: [.init(radioID: radioID)],
-      contacts: [.init(id: contactID, radioID: radioID)],
-      messages: [
-        .init(id: messageID, radioID: radioID, contactID: contactID, status: .sent, failureSeen: true)
-      ]
-    )
-    defer { runtime.shutdown() }
-
-    _ = try await store.markMessageFailedUnlessDelivered(id: messageID)
-    let keys = try await store.fetchFailedSendConversationKeys(radioID: radioID)
-
-    #expect(keys.contactIDs == [contactID])
-  }
-
-  @Test
-  func `idempotent failed write does not clear failureSeen`() async throws {
-    let radioID = UUID()
-    let contactID = UUID()
-    let messageID = UUID()
-    let (runtime, store) = try TestRustSeed.open(
-      devices: [.init(radioID: radioID)],
-      contacts: [.init(id: contactID, radioID: radioID)],
-      messages: [
-        .init(id: messageID, radioID: radioID, contactID: contactID, status: .failed)
-      ]
-    )
-    defer { runtime.shutdown() }
-    try await store.markFailedSendsSeen(contactID: contactID)
-
-    _ = try await store.markMessageFailedUnlessDelivered(id: messageID)
-    let keys = try await store.fetchFailedSendConversationKeys(radioID: radioID)
-
-    #expect(keys.contactIDs.isEmpty)
-  }
 }

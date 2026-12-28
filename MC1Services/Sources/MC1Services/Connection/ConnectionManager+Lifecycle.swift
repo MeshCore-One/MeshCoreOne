@@ -78,14 +78,8 @@ public extension ConnectionManager {
     logger.info("[BLE] ConnectionManager: re-armed watchdog on foreground while disconnected")
   }
 
-  // MARK: - Sync Health
-
-  func checkSyncHealth() async {
-    guard connectionState.isOperational,
-          connectionIntent.wantsConnection,
-          let host = rustHost,
-          !host.isClosed else { return }
-    await host.appWillEnterForeground()
+  func markAppActiveForLaunch() async {
+    await stateMachine.appDidBecomeActive()
   }
 
   // MARK: - Activation
@@ -107,7 +101,7 @@ public extension ConnectionManager {
   }
 
   private func performActivate() async {
-    loadTextRules()
+    persistenceStore.loadTextRules()
     if let host = rustHost {
       await pushRuntimePreferences(to: host, force: true)
     }

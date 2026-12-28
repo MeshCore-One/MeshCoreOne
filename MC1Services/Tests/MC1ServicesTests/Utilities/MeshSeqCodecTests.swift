@@ -24,12 +24,11 @@ struct MeshSeqCodecTests {
       if let text = vector.text {
         let cleaned = MeshSeqTextCleaner.cleanText(text)
         #expect(cleaned.hasPrefix(MeshSeqCodec.textPrefix), Comment(rawValue: vector.name))
-        let body = String(cleaned.dropFirst(MeshSeqCodec.textPrefix.count))
         if vector.expect.error != nil {
-          guard let decoded = try? Base91.decode(body), Base91.encode(decoded) == body else { continue }
+          guard let decoded = try? MeshSeqCodec.rawPayload(fromText: cleaned) else { continue }
           payload = decoded
         } else {
-          payload = try Base91.decode(body)
+          payload = try MeshSeqCodec.rawPayload(fromText: cleaned)
         }
       } else if let hex = vector.hex {
         payload = try #require(Data(hexString: hex), Comment(rawValue: vector.name))
@@ -93,7 +92,7 @@ struct MeshSeqCodecTests {
 
     // Damaged / unsupported canonical tokens remain ordinary text for pasted/chat UI APIs,
     // while direct throwing codec entry points preserve .unsupported / .damaged errors.
-    let unsupported = MeshSeqCodec.textPrefix + Base91.encode(Data([0x54, 0x50, 0x01, 60, 4, 1, 0x08]))
+    let unsupported = MeshSeqCodec.text(fromPayload: Data([0x54, 0x50, 0x01, 60, 4, 1, 0x08]))
     #expect(MeshSeqCodec.isMeshSeqText(unsupported) == false)
     #expect(MeshSeqCodec.content(from: unsupported) == nil)
     #expect(MeshSeqCodec.findSequences(in: unsupported).isEmpty)
@@ -101,7 +100,7 @@ struct MeshSeqCodecTests {
       _ = try MeshSeqCodec.decodeSong(from: unsupported)
     }
 
-    let empty = MeshSeqCodec.textPrefix + Base91.encode(Data([0x44, 0x50, 0x80]))
+    let empty = MeshSeqCodec.text(fromPayload: Data([0x44, 0x50, 0x80]))
     #expect(MeshSeqCodec.isMeshSeqText(empty) == false)
     #expect(MeshSeqCodec.content(from: empty) == nil)
     #expect(MeshSeqCodec.findSequences(in: empty).isEmpty)
@@ -135,7 +134,7 @@ struct MeshSeqCodecTests {
     #expect(song.durationSeconds < MeshSeqSong.minLoopSeconds)
     let summary = try MeshSeqV4Decoder.decodeSummary(
       from: payload,
-      canonicalText: MeshSeqCodec.textPrefix + Base91.encode(payload)
+      canonicalText: MeshSeqCodec.text(fromPayload: payload)
     )
     #expect(summary.loopByDefault == false)
     #expect(summary.isPlayable == true)
@@ -148,7 +147,7 @@ struct MeshSeqCodecTests {
     #expect(oneSecondSong.loopsByDefault == true)
     let oneSecondSummary = try MeshSeqV4Decoder.decodeSummary(
       from: oneSecondPayload,
-      canonicalText: MeshSeqCodec.textPrefix + Base91.encode(oneSecondPayload)
+      canonicalText: MeshSeqCodec.text(fromPayload: oneSecondPayload)
     )
     #expect(oneSecondSummary.loopByDefault == true)
   }
@@ -167,7 +166,7 @@ struct MeshSeqCodecTests {
 
     // Rest-only voice: partMask=0x01, voice 1 lowest=60 instrument=0 eventBytes=2 events=[0x07, 0x07] (32 rest steps)
     let restOnlyPayload = Data([0x44, 0x50, 0x01, 60, 0x00, 0x02, 0x07, 0x07])
-    let restOnly = MeshSeqCodec.textPrefix + Base91.encode(restOnlyPayload)
+    let restOnly = MeshSeqCodec.text(fromPayload: restOnlyPayload)
     guard case let .sequence(restSummary) = MeshSeqCodec.content(from: restOnly) else {
       Issue.record("Expected sequence summary for rest-only voice")
       return
@@ -190,7 +189,7 @@ struct MeshSeqCodecTests {
     #expect((summary.waveformBars.min() ?? 1) < 0.4)
 
     let noteThenRestPayload = Data([0x44, 0x50, 0x01, 60, 81, 2, 0x08, 0x07])
-    guard case let .sequence(tailRest) = MeshSeqCodec.content(from: MeshSeqCodec.textPrefix + Base91.encode(noteThenRestPayload)) else {
+    guard case let .sequence(tailRest) = MeshSeqCodec.content(from: MeshSeqCodec.text(fromPayload: noteThenRestPayload)) else {
       Issue.record("Expected sequence summary for note-then-rest sequence")
       return
     }
@@ -281,7 +280,7 @@ struct MeshSeqCodecTests {
 
     let summary = try MeshSeqV4Decoder.decodeSummary(
       from: payload,
-      canonicalText: "sq1:" + Base91.encode(payload)
+      canonicalText: MeshSeqCodec.text(fromPayload: payload)
     )
     #expect(summary.message == "bomb test")
     #expect(summary.bpm == 120)
@@ -306,7 +305,7 @@ struct MeshSeqCodecTests {
 
     let summary = try MeshSeqV4Decoder.decodeSummary(
       from: payload,
-      canonicalText: MeshSeqCodec.textPrefix + Base91.encode(payload)
+      canonicalText: MeshSeqCodec.text(fromPayload: payload)
     )
     #expect(summary.waveformBars.count == MeshSeqV4Decoder.waveformBarCount)
     #expect(summary.waveformBars.first ?? 0 > 0)
@@ -504,7 +503,7 @@ struct MeshSeqCodecTests {
     titledPayload.append(7)
     titledPayload.append(UInt8(titleBytes.count))
     titledPayload.append(contentsOf: titleBytes)
-    let titledSong = MeshSeqCodec.textPrefix + Base91.encode(titledPayload)
+    let titledSong = MeshSeqCodec.text(fromPayload: titledPayload)
 
     #expect(MeshSeqCodec.displaySummaryText(for: "listen \(song1)", fallbackTitle: "Music sequence") == "listen ♪ Music sequence")
     #expect(MeshSeqCodec.displaySummaryText(for: "listen \(song1)", fallbackTitle: "♪") == "listen ♪")
@@ -524,7 +523,7 @@ struct MeshSeqCodecTests {
     #expect(MeshSeqCodec.unicastDraftCanSend("sq1:invalid!", maxBytes: 150) == nil)
     #expect(MeshSeqCodec.unicastDraftCanSend("\u{FEFF}\(ringtone)\u{200B}", maxBytes: 150) == true)
     #expect(MeshSeqCodec.unicastDraftCanSend(ringtone, maxBytes: 10) == false)
-    let giant = MeshSeqCodec.textPrefix + Base91.encode(Data(repeating: 0x11, count: 300))
+    let giant = MeshSeqCodec.text(fromPayload: Data(repeating: 0x11, count: 300))
     #expect(MeshSeqCodec.unicastDraftCanSend(giant, maxBytes: 500) == false)
 
     #expect(MeshSeqTextCleaner.cleanMessage(Data("\u{FEFF}\u{00A0}\u{3000}".utf8)) == nil)

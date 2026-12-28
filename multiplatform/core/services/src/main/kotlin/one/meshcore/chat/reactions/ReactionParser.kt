@@ -1,19 +1,12 @@
 package one.meshcore.chat.reactions
 
-import uniffi.mc1_codecs.ReactionSummaryInput
-import uniffi.mc1_ffi.computeMcoReactionHash
-import uniffi.mc1_ffi.formatReactionSummary
 import uniffi.mc1_ffi.generateReactionMessageHash
-import uniffi.mc1_ffi.generateReactionUntimedHash
 import uniffi.mc1_ffi.parseChannelReaction
 import uniffi.mc1_ffi.parseDmReaction
-import uniffi.mc1_ffi.parseMcoReaction
 
 data class ParsedReaction(val emoji: String, val targetSender: String, val messageHash: String)
 
 data class ParsedDmReaction(val emoji: String, val messageHash: String)
-
-data class ParsedMcoReaction(val emoji: String, val dartHash: String)
 
 data class ReactionRow(val emoji: String, val receivedAt: Double)
 
@@ -48,13 +41,8 @@ object ReactionParser {
     fun generateMessageHash(text: String, timestamp: Long): String =
         generateReactionMessageHash(text, (timestamp and UINT32_MASK).toUInt())
 
-    fun generateUntimedHash(data: ByteArray): String = generateReactionUntimedHash(data)
-
     fun buildSummary(counts: List<Pair<String, Int>>): String =
         counts.sortedByDescending { it.second }.joinToString(",") { "${it.first}:${it.second}" }
-
-    fun buildSummaryFromReactions(reactions: List<ReactionRow>): String =
-        formatReactionSummary(reactions.map { ReactionSummaryInput(it.emoji, it.receivedAt) }).orEmpty()
 
     fun parseSummary(summary: String?): List<Pair<String, Int>> {
         if (summary.isNullOrEmpty()) return emptyList()
@@ -68,14 +56,4 @@ object ReactionParser {
 
     private const val UINT32_MASK = 0xFFFFFFFFL
     private const val SUMMARY_PAIR_PARTS = 2
-}
-
-object MeshCoreOpenReactionParser {
-    fun parse(text: String): ParsedMcoReaction? =
-        parseMcoReaction(text)?.let { ParsedMcoReaction(it.emoji, it.dartHash) }
-
-    fun computeReactionHash(timestamp: Long, senderName: String?, text: String): String =
-        computeMcoReactionHash((timestamp and UINT32_MASK).toUInt(), senderName, text)
-
-    private const val UINT32_MASK = 0xFFFFFFFFL
 }

@@ -22,8 +22,14 @@ final class BatteryMonitor {
     self.defaults = defaults
   }
 
-  func configure(connectionManager: ConnectionManager) {
+  func configure(
+    connectionManager: ConnectionManager,
+    shouldRunRefreshLoop: (@MainActor () -> Bool)? = nil
+  ) {
     self.connectionManager = connectionManager
+    if let shouldRunRefreshLoop {
+      shouldRunRefreshLoopProvider = shouldRunRefreshLoop
+    }
   }
 
   private func context(for services: ServiceContainer) -> ConnectionCallbackContext? {
@@ -146,20 +152,12 @@ final class BatteryMonitor {
     bootstrapTask = Task { @MainActor [weak self] in
       guard let self else { return }
 
-      do {
-        let battery = try await services.settingsService.getBattery()
-        guard isCurrent(context) else { return }
-        applyFetchedBattery(battery, device: device)
-      } catch {
-        guard isCurrent(context) else { return }
-        logger.debug("Deferred battery bootstrap failed: \(error.localizedDescription, privacy: .public)")
-        let nextAllowed = Date.now.addingTimeInterval(Self.backgroundFailureBackoffSeconds)
-        backgroundFetchGate.withLock { $0.nextAllowedDate = nextAllowed }
-        if deviceBattery != nil {
-          deviceBattery = nil
-        }
-      }
-
+      _ = await fetchAndApply(
+        services: services,
+        device: device,
+        context: context,
+        clearBatteryOnFailure: true
+      )
       guard isCurrent(context) else { return }
       await evaluateBatteryThresholds(device: device, services: services)
       guard isCurrent(context) else { return }

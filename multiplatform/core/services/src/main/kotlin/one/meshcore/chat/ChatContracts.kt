@@ -349,6 +349,4 @@ interface MessageStore {
     suspend fun fetchDeviceNodeName(radioID: Uuid): String? = null
 
     suspend fun fetchDevice(radioID: Uuid): DeviceDto? = null
-
-    suspend fun updateMessageText(id: Uuid, text: String)
 }

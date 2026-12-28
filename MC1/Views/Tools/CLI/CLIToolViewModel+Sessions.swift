@@ -243,8 +243,10 @@ extension CLIToolViewModel {
         } else {
           appendOutput(response, type: .response)
         }
-      } catch RemoteNodeError.timeout {
+      } catch RemoteNodeError.timeout where session.remoteTarget != .sensor {
         appendOutput(sentLine, type: .success)
+      } catch RemoteNodeError.timeout {
+        appendOutput(L10n.Tools.Tools.Cli.commandTimeout, type: .error)
       } catch {
         appendOutput(error.localizedDescription, type: .error)
       }

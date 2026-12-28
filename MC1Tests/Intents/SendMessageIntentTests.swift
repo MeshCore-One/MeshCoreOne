@@ -85,14 +85,14 @@ struct SendMessageIntentTests {
       maxChannels: 4,
       nodeName: nodeName
     )
-    let picker = MockAccessorySetupKitService()
+    let picker = MockAccessorySetupKitService(requiresActiveSession: false)
     picker.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: radio,
-      pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false)
+      pairing: picker
     )
     let appState = AppState(
       modelContainer: container,
@@ -268,7 +268,7 @@ struct SendMessageIntentTests {
     )
 
     let largeValidPayload = Data([0x44, 0x50, 0x01, 60, 4, 118]) + Data(repeating: 0x0B, count: 118)
-    let largeValid = MeshSeqCodec.textPrefix + Base91.encode(largeValidPayload)
+    let largeValid = MeshSeqCodec.text(fromPayload: largeValidPayload)
     let legacyRejected = #expect(throws: IntentError.self) {
       try SendMessageIntent.validate(
         message: largeValid,
@@ -303,7 +303,7 @@ struct SendMessageIntentTests {
       supportsChannelData: true
     )
 
-    let damagedSong = MeshSeqCodec.textPrefix + Base91.encode(Data([0x44, 0x50, 0x80]))
+    let damagedSong = MeshSeqCodec.text(fromPayload: Data([0x44, 0x50, 0x80]))
     try SendMessageIntent.validate(
       message: damagedSong,
       for: .channel(Self.makeChannel()),
@@ -311,7 +311,7 @@ struct SendMessageIntentTests {
       supportsChannelData: true
     )
 
-    let unsupportedSong = MeshSeqCodec.textPrefix + Base91.encode(Data([0x54, 0x50, 0x01, 60, 4, 1, 0x08]))
+    let unsupportedSong = MeshSeqCodec.text(fromPayload: Data([0x54, 0x50, 0x01, 60, 4, 1, 0x08]))
     try SendMessageIntent.validate(
       message: unsupportedSong,
       for: .channel(Self.makeChannel()),
@@ -328,7 +328,7 @@ struct SendMessageIntentTests {
 
     let lengthBytes = [UInt8(128 | (139 & 0x7F)), UInt8(139 >> 7)]
     let overDatagramBody = Data([0x44, 0x50, 0x11, 60, 81, 1, 0x08, 0x07]) + lengthBytes + Data(repeating: 0x78, count: 139)
-    let overDatagram = MeshSeqCodec.textPrefix + Base91.encode(overDatagramBody)
+    let overDatagram = MeshSeqCodec.text(fromPayload: overDatagramBody)
     let overTooLong = #expect(throws: IntentError.self) {
       try SendMessageIntent.validate(
         message: overDatagram,

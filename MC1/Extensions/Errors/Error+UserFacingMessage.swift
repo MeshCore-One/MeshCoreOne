@@ -26,14 +26,12 @@ extension Error {
     case let error as MeshSeqCodecError: error.userFacingMessage
     case let error as ChannelServiceError: error.userFacingMessage
     case let error as ChatSendQueueServiceError: error.userFacingMessage
-    case let error as MessagePollingError: error.userFacingMessage
     case let error as AdvertisementError: error.userFacingMessage
     case let error as RemoteNodeError: error.userFacingMessage
     case let error as RoomServerError: error.userFacingMessage
     case let error as BinaryProtocolError: error.userFacingMessage
     case let error as PersistenceStoreError: error.userFacingMessage
     case let error as ChatPinError: error.userFacingMessage
-    case let error as SyncCoordinatorError: error.userFacingMessage
     case let error as DeviceServiceError: error.userFacingMessage
     case let error as SettingsServiceError: error.userFacingMessage
     case let error as KeychainError: error.userFacingMessage
@@ -41,7 +39,6 @@ extension Error {
     case let error as NodeConfigServiceError: error.userFacingMessage
     case let error as StoreServiceError: error.userFacingMessage
     case let error as LegacyMigrationError: error.userFacingMessage
-    case let error as SwiftDataFingerprintError: error.userFacingMessage
     default: localizedDescription
     }
   }

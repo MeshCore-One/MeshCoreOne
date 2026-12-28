@@ -281,7 +281,7 @@ struct DeviceInfoView: View {
           rootNavigationGeneration: appState.navigation.settingsRootNavigationGeneration
         )
       },
-      nodeSnapshotService: { appState.services?.nodeSnapshotService }
+      dataStore: { appState.services?.dataStore }
     )
     telemetryModel.synchronizePresentation()
   }

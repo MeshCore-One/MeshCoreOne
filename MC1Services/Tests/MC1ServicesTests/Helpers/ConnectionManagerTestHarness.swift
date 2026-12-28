@@ -28,17 +28,6 @@ final class ConnectionManagerTestHarness {
   }
 
   final class RadioResponder: Sendable {
-    static let cmdImportPrivateKey: UInt8 = 0x18
-    static let cmdGetContactByKey: UInt8 = 0x1E
-    static let cmdFactoryReset: UInt8 = 0x33
-    static let cmdRemoveContact: UInt8 = 0x0F
-    static let cmdResetPath: UInt8 = 0x0D
-    static let cmdSendMessage: UInt8 = 0x02
-    static let cmdGetDefaultFloodScope: UInt8 = 0x40
-    static let cmdRunCliCommand: UInt8 = 0x42
-    static let respContact: UInt8 = 0x03
-    static let respCliReply: UInt8 = 0x1D
-
     private struct State: Sendable {
       var publicKey: Data
       var nodeName: String
@@ -118,87 +107,96 @@ final class ConnectionManagerTestHarness {
 
     private func buildReplies(for command: UInt8, frame: Data) -> [Data] {
       let custom: [Data]? = state.withLock { current in
-        switch command {
-        case TestMeshLink.cmdAppStart:
+        switch CommandCode(rawValue: command) {
+        case .appStart:
           return [TestMeshLink.selfInfoFrame(publicKey: current.publicKey, name: current.nodeName)]
 
-        case TestMeshLink.cmdDeviceQuery:
-          return [Self.buildDeviceInfoFrame(manufacturerName: current.manufacturerName)]
+        case .deviceQuery:
+          return [
+            TestMeshLink.deviceInfoFrame(
+              firmwareVersion: 14,
+              maxContacts: 100,
+              maxChannels: TestMeshLink.defaultMaxChannels,
+              manufacturerName: current.manufacturerName,
+              firmwareVersionString: "1.15.0",
+              includeExtendedFields: true
+            )
+          ]
 
-        case Self.cmdResetPath:
+        case .resetPath:
           let key = Data(frame.dropFirst().prefix(TestMeshLink.publicKeyLength))
           if let index = current.contacts.firstIndex(where: { $0.publicKey == key }) {
-            current.contacts[index].outPathLength = 0xFF
+            current.contacts[index].outPathLength = ProtocolLimits.floodPathSentinel
             current.contacts[index].outPath = Data()
           }
-          return [Data([TestMeshLink.respOk])]
+          return [Data([ResponseCode.ok.rawValue])]
 
-        case Self.cmdGetContactByKey:
+        case .getContactByKey:
           let key = Data(frame.dropFirst().prefix(TestMeshLink.publicKeyLength))
           if let match = current.contacts.first(where: { $0.publicKey == key }) {
             return [Self.encodeContactFrame(match)]
           }
-          return [Data([TestMeshLink.respErr, TestMeshLink.errNotFound])]
+          return [Data([ResponseCode.error.rawValue, TestMeshLink.errNotFound])]
 
-        case Self.cmdGetDefaultFloodScope:
-          return [Data([TestMeshLink.respDisabled])]
+        case .getDefaultFloodScope:
+          return [Data([ResponseCode.disabled.rawValue])]
 
-        case Self.cmdImportPrivateKey:
+        case .importPrivateKey:
           switch current.importIdentityOutcome {
           case let .accept(targetKey):
             current.publicKey = targetKey
-            return [Data([TestMeshLink.respOk])]
+            return [Data([ResponseCode.ok.rawValue])]
           case .rejectError:
-            return [Data([TestMeshLink.respErr, 0x01])]
+            return [Data([ResponseCode.error.rawValue, 0x01])]
           }
 
-        case TestMeshLink.cmdGetContacts:
+        case .getContacts:
           var frames = [
-            Data([TestMeshLink.respContactsStart]) + TestMeshLink.littleEndianBytes(UInt32(current.contacts.count))
+            Data([ResponseCode.contactStart.rawValue]) + TestMeshLink.littleEndianBytes(UInt32(current.contacts.count))
           ]
           frames.append(contentsOf: current.contacts.map(Self.encodeContactFrame))
           frames.append(
-            Data([TestMeshLink.respEndOfContacts]) + TestMeshLink.littleEndianBytes(TestMeshLink.defaultUnixSeconds)
+            Data([ResponseCode.contactEnd.rawValue]) + TestMeshLink.littleEndianBytes(TestMeshLink.defaultUnixSeconds)
           )
           return frames
 
-        case Self.cmdRemoveContact:
+        case .removeContact:
           let key = Data(frame.dropFirst().prefix(TestMeshLink.publicKeyLength))
           if let index = current.contacts.firstIndex(where: { $0.publicKey == key }) {
             current.contacts.remove(at: index)
-            return [Data([TestMeshLink.respOk])]
+            return [Data([ResponseCode.ok.rawValue])]
           }
-          return [Data([TestMeshLink.respErr, TestMeshLink.errNotFound])]
+          return [Data([ResponseCode.error.rawValue, TestMeshLink.errNotFound])]
 
-        case TestMeshLink.cmdGetMessage:
+        case .getMessage:
           if !current.queuedInboundMessages.isEmpty {
             return [current.queuedInboundMessages.removeFirst()]
           }
-          return [Data([TestMeshLink.respNoMoreMessages])]
+          return [Data([ResponseCode.noMoreMessages.rawValue])]
 
-        case Self.cmdSendMessage:
+        case .sendMessage:
           current.nextTag &+= 1
           let tag = TestMeshLink.littleEndianBytes(current.nextTag)
           return [TestMeshLink.sentFrame(tag: tag, suggestedTimeoutMs: 1000)]
 
-        case Self.cmdFactoryReset:
-          return [Data([TestMeshLink.respOk])]
+        case .factoryReset:
+          return [Data([ResponseCode.ok.rawValue])]
 
-        case Self.cmdRunCliCommand:
+        case .runCliCommand:
           let text = String(decoding: frame.dropFirst(), as: UTF8.self)
           if text.hasPrefix(ProtocolLimits.powerOffCommand) {
             switch current.powerOffOutcome {
             case .silence:
               return []
             case let .cliReply(reply):
-              return [Data([Self.respCliReply]) + Data(reply.utf8)]
+              return [Data([ResponseCode.cliReply.rawValue]) + Data(reply.utf8)]
             }
           }
           let bytes = Array(text.utf8.drop(while: { $0 == 0x20 }))
           let prefix = bytes.count > 4 && bytes[2] == 0x7C
             ? String(decoding: bytes.prefix(3), as: UTF8.self)
             : ""
-          return [Data([Self.respCliReply]) + Data((prefix + "> OK").utf8)]
+          return [Data([ResponseCode.cliReply.rawValue]) + Data((prefix + "> OK").utf8)]
 
         default:
           return nil
@@ -207,31 +205,17 @@ final class ConnectionManagerTestHarness {
       return custom ?? baseLink.buildDefaultReplies(for: command, frame: frame)
     }
 
-    private static func buildDeviceInfoFrame(manufacturerName: String) -> Data {
-      var frame = Data([TestMeshLink.respDeviceInfo, 14, 50, TestMeshLink.defaultMaxChannels])
-      frame.append(TestMeshLink.littleEndianBytes(TestMeshLink.defaultBlePin))
-      frame.append(TestMeshLink.paddedUTF8("2026-01-01", length: 12))
-      frame.append(TestMeshLink.paddedUTF8(manufacturerName, length: 40))
-      frame.append(TestMeshLink.paddedUTF8("1.15.0", length: 20))
-      frame.append(contentsOf: [0, 0])
-      return frame
-    }
-
     private static func encodeContactFrame(_ entry: ContactWireEntry) -> Data {
-      var frame = Data([respContact])
-      let keyPrefix = entry.publicKey.prefix(TestMeshLink.publicKeyLength)
-      frame.append(keyPrefix + Data(repeating: 0, count: TestMeshLink.publicKeyLength - keyPrefix.count))
-      frame.append(entry.typeRawValue)
-      frame.append(entry.flags)
-      frame.append(entry.outPathLength)
-      let pathPrefix = entry.outPath.prefix(64)
-      frame.append(pathPrefix + Data(repeating: 0, count: 64 - pathPrefix.count))
-      frame.append(TestMeshLink.paddedUTF8(entry.name, length: 32))
-      frame.append(TestMeshLink.littleEndianBytes(entry.lastAdvertTimestamp))
-      frame.append(TestMeshLink.littleEndianBytes(Int32(0)))
-      frame.append(TestMeshLink.littleEndianBytes(Int32(0)))
-      frame.append(TestMeshLink.littleEndianBytes(entry.lastModified))
-      return frame
+      TestMeshLink.contactFrame(
+        publicKey: entry.publicKey,
+        name: entry.name,
+        typeRawValue: entry.typeRawValue,
+        flags: entry.flags,
+        outPathLength: entry.outPathLength,
+        outPath: entry.outPath,
+        lastAdvertTimestamp: entry.lastAdvertTimestamp,
+        lastModified: entry.lastModified
+      )
     }
   }
 
@@ -241,7 +225,6 @@ final class ConnectionManagerTestHarness {
     private(set) var connectInvocations: [UUID?] = []
     private(set) var disconnectInvocations = 0
     private var currentDeviceID: UUID?
-    private var currentBinding: SessionTransportBinding?
     private var lifecycleHandler: (@Sendable (BLELifecycleEvent) -> Void)?
     private var lifecycleGeneration: UInt64 = 0
     private var lifecycleEventTime = CFAbsoluteTimeGetCurrent()
@@ -275,6 +258,10 @@ final class ConnectionManagerTestHarness {
         generation: lifecycleGeneration,
         eventTime: lifecycleEventTime
       )
+    }
+
+    func setDeviceID(_ id: UUID) {
+      currentDeviceID = id
     }
 
     func setConnectError(_ error: (any Error)?) {
@@ -311,56 +298,13 @@ final class ConnectionManagerTestHarness {
       recovering = false
     }
 
-    func makeSessionTransport(deviceID: UUID, binding: SessionTransportBinding) -> SessionBoundTransport {
-      try? binding.performIfActive {
-        if currentBinding !== binding { currentBinding?.revoke() }
-        currentDeviceID = deviceID
-        currentBinding = binding
-      }
-      return SessionBoundTransport(transport: self, binding: binding)
-    }
-
-    func connect(sessionBinding: SessionTransportBinding?) async throws {
-      if let sessionBinding {
-        guard currentBinding === sessionBinding else { throw CancellationError() }
-        try sessionBinding.performIfActive {
-          connectInvocations.append(currentDeviceID)
-          if let connectError { throw connectError }
-          lifecycleGeneration &+= 1
-          lifecycleEventTime = CFAbsoluteTimeGetCurrent()
-          recovering = false
-          connected = true
-        }
-        return
-      }
-      connectInvocations.append(currentDeviceID)
-      if let connectError { throw connectError }
-      lifecycleGeneration &+= 1
-      lifecycleEventTime = CFAbsoluteTimeGetCurrent()
-      recovering = false
-      connected = true
-    }
-
-    func disconnect(sessionBinding: SessionTransportBinding?) async {
-      if let sessionBinding {
-        guard currentBinding === sessionBinding else { return }
-      }
-      disconnectInvocations += 1
-      connected = false
-      recovering = false
-    }
-
-    func cancelPendingEstablishment(sessionBinding: SessionTransportBinding) {}
-    func cancelUnsubmittedWrites(sessionBinding: SessionTransportBinding) {}
+    func cancelPendingEstablishment() {}
+    func cancelUnsubmittedWrites() {}
 
     func send(
       _ data: Data,
-      sessionBinding: SessionTransportBinding?,
       notifyingSubmitted: (@Sendable () -> Void)?
     ) async throws {
-      if let sessionBinding {
-        guard currentBinding === sessionBinding, sessionBinding.isActive else { throw CancellationError() }
-      }
       guard connected else { throw MeshTransportError.notConnected }
       notifyingSubmitted?()
       if dropOnFirstSendArmed {
@@ -386,19 +330,7 @@ final class ConnectionManagerTestHarness {
       }
     }
 
-    func receivedData(sessionBinding: SessionTransportBinding?) -> AsyncStream<Data> {
-      if let sessionBinding {
-        guard currentBinding === sessionBinding, sessionBinding.isActive else {
-          return AsyncStream { $0.finish() }
-        }
-      }
-      return dataStream
-    }
-
-    func refreshDataStream(sessionBinding: SessionTransportBinding?) {
-      if let sessionBinding {
-        guard currentBinding === sessionBinding, sessionBinding.isActive else { return }
-      }
+    func refreshDataStream() {
       dataContinuation.finish()
       (dataStream, dataContinuation) = AsyncStream.makeStream(of: Data.self)
     }
@@ -416,7 +348,6 @@ final class ConnectionManagerTestHarness {
     }
 
     func simulateAutoReconnecting(deviceID: UUID, errorInfo: String = "link supervision timeout") {
-      currentBinding?.revoke()
       currentDeviceID = deviceID
       lifecycleGeneration &+= 1
       lifecycleEventTime = CFAbsoluteTimeGetCurrent()
@@ -434,7 +365,7 @@ final class ConnectionManagerTestHarness {
       currentDeviceID = deviceID
       connected = true
       recovering = false
-      refreshDataStream(sessionBinding: nil)
+      refreshDataStream()
       let origin = BLELifecycleOrigin(
         deviceID: deviceID,
         generation: lifecycleGeneration,
@@ -444,7 +375,6 @@ final class ConnectionManagerTestHarness {
     }
 
     func simulateDisconnection(deviceID: UUID, error: BLEError? = nil) {
-      currentBinding?.revoke()
       connected = false
       recovering = false
       let origin = BLELifecycleOrigin(
@@ -474,9 +404,8 @@ final class ConnectionManagerTestHarness {
       dataContinuation = continuation
     }
 
-    func receivedData(sessionBinding: SessionTransportBinding?) -> AsyncStream<Data> {
-      guard sessionBinding?.isActive ?? true else { return AsyncStream { $0.finish() } }
-      return dataStream
+    var receivedData: AsyncStream<Data> {
+      dataStream
     }
 
     var isConnected: Bool { connected }
@@ -484,15 +413,14 @@ final class ConnectionManagerTestHarness {
     func setConnectionInfo(host: String, port: UInt16) { connectionInfo = (host, port) }
     func setDisconnectionHandler(_ handler: @escaping @Sendable (Error?, CFAbsoluteTime) -> Void) { disconnectionHandler = handler }
 
-    func connect(sessionBinding: SessionTransportBinding?) async throws {
-      try sessionBinding?.checkActive()
+    func connect() async throws {
       if let connectError { throw connectError }
       dataContinuation.finish()
       (dataStream, dataContinuation) = AsyncStream.makeStream(of: Data.self)
       connected = true
     }
 
-    func disconnect(sessionBinding: SessionTransportBinding?) async {
+    func disconnect() async {
       if connected { disconnectCount += 1 }
       connected = false
       dataContinuation.finish()
@@ -500,10 +428,8 @@ final class ConnectionManagerTestHarness {
 
     func send(
       _ data: Data,
-      sessionBinding: SessionTransportBinding?,
       notifyingSubmitted: (@Sendable () -> Void)?
     ) async throws {
-      try sessionBinding?.checkActive()
       guard connected else { throw WiFiTransportError.notConnected }
       notifyingSubmitted?()
       let replies = await responder.handleOutboundFrame(data)
@@ -554,7 +480,7 @@ final class ConnectionManagerTestHarness {
     defaults = try #require(UserDefaults(suiteName: suite))
     reconnectionClock = TestClock()
     stateMachine = MockBLEStateMachine()
-    accessorySetupKit = MockAccessorySetupKitService()
+    accessorySetupKit = MockAccessorySetupKitService(requiresActiveSession: requiresActivePairingSession)
     accessorySetupKit.isSessionActive = requiresActivePairingSession
     peripheralID = UUID()
 
@@ -572,9 +498,7 @@ final class ConnectionManagerTestHarness {
     bleTransport = ble
     wifiTransport = wifi
 
-    let resolvedPairing = pairingService ?? AccessorySetupPairingService(
-      accessorySetupKit: accessorySetupKit, requiresActiveSession: requiresActivePairingSession
-    )
+    let resolvedPairing = pairingService ?? accessorySetupKit
     manager = ConnectionManager(
       host: attachRuntimeImmediately ? resolvedRuntime.host : nil, defaults: defaults, stateMachine: stateMachine,
       transport: ble, pairing: resolvedPairing, reconnectionClock: reconnectionClock, makeWiFiTransport: { wifi }

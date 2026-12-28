@@ -98,7 +98,7 @@ struct RustRuntimeHostTests {
       try runtime.fetchContacts(radioId: seededRadioID.ffiBytes, filter: .all)
     }
     #expect(storedContacts.count == 1)
-    #expect(storedContacts.first?.contact.name == "RangerBob")
+    #expect(storedContacts.first?.name == "RangerBob")
 
     let liveKey = Data(repeating: 0x55, count: TestMeshLink.publicKeyLength)
     let link = TestMeshLink(publicKey: liveKey, nodeName: "LiveCompanion", batteryMillivolts: 4120)
@@ -678,83 +678,13 @@ struct RustRuntimeHostTests {
   }
 
   @Test
-  func `SessionTransportBinding revocation rejects pre-submit writes and quiescence waits for in-flight BLE and WiFi writes`() async throws {
-    let bleBinding = SessionTransportBinding()
-    let bleTransport = GatedBindingBLETransport()
-    let bleAdapter = BLEMeshLinkAdapter(
-      transport: bleTransport,
-      deviceID: UUID(),
-      sessionBinding: bleBinding
-    )
-    try await bleAdapter.connect()
-
-    let bleWriteTask = Task { await bleAdapter.writeFrame(Data([0x01, 0x02])) }
-    await bleTransport.waitForEnteredSend()
-    bleBinding.revoke()
-
-    let bleQuiesceEntered = AsyncStream<Void>.makeStream()
-    let bleQuiesced = Mutex(false)
-    let bleQuiesceTask = Task {
-      bleQuiesceEntered.continuation.yield()
-      bleQuiesceEntered.continuation.finish()
-      await bleBinding.waitForQuiescence()
-      bleQuiesced.withLock { $0 = true }
-    }
-    for await _ in bleQuiesceEntered.stream {}
-    #expect(!bleQuiesced.withLock { $0 })
-
-    #expect(await bleAdapter.writeFrame(Data([0x03])) == .linkRejectedBeforeSubmit)
-
-    await bleTransport.releaseSend()
-    #expect(await bleWriteTask.value == .acked)
-    await bleQuiesceTask.value
-    #expect(bleQuiesced.withLock { $0 })
-    await bleAdapter.disconnect()
-
-    let wifiBinding = SessionTransportBinding()
-    let wifiTransport = GatedBindingWiFiTransport()
-    let wifiAdapter = WiFiTransportLinkAdapter(
-      transport: wifiTransport,
-      host: "127.0.0.1",
-      port: 5000,
-      sessionBinding: wifiBinding
-    )
-    try await wifiAdapter.connect()
-
-    let wifiWriteTask = Task { await wifiAdapter.writeFrame(Data([0x01, 0x02])) }
-    await wifiTransport.waitForEnteredSend()
-    wifiBinding.revoke()
-
-    let wifiQuiesceEntered = AsyncStream<Void>.makeStream()
-    let wifiQuiesced = Mutex(false)
-    let wifiQuiesceTask = Task {
-      wifiQuiesceEntered.continuation.yield()
-      wifiQuiesceEntered.continuation.finish()
-      await wifiBinding.waitForQuiescence()
-      wifiQuiesced.withLock { $0 = true }
-    }
-    for await _ in wifiQuiesceEntered.stream {}
-    #expect(!wifiQuiesced.withLock { $0 })
-
-    #expect(await wifiAdapter.writeFrame(Data([0x03])) == .linkRejectedBeforeSubmit)
-
-    await wifiTransport.releaseSend()
-    #expect(await wifiWriteTask.value == .acked)
-    await wifiQuiesceTask.value
-    #expect(wifiQuiesced.withLock { $0 })
-    await wifiAdapter.disconnect()
-  }
-
-  @Test
   func `BLEMeshLinkAdapter and WiFiTransportLinkAdapter classify pre- and post-submission WriteOutcome`() async throws {
     struct SyntheticWriteError: Error {}
 
-    let bleBinding = SessionTransportBinding()
     let bleTransport = GatedBindingBLETransport()
     let bleAdapter = BLEMeshLinkAdapter(
       transport: bleTransport,
-      deviceID: UUID(),
-      sessionBinding: bleBinding
+      deviceID: UUID()
     )
     try await bleAdapter.connect()
 
@@ -785,17 +715,14 @@ struct RustRuntimeHostTests {
     await bleTransport.setSendBehavior(.throwAfterSubmit(SyntheticWriteError()))
     #expect(await bleAdapter.writeFrame(Data([0x01])) == .failedAfterPossibleSubmit)
 
-    await bleTransport.setSendBehavior(.revokeAndThrowCancellationBeforeSubmit)
-    #expect(await bleAdapter.writeFrame(Data([0x01])) == .linkRejectedBeforeSubmit)
     await bleAdapter.disconnect()
+    #expect(await bleAdapter.writeFrame(Data([0x01])) == .linkRejectedBeforeSubmit)
 
-    let wifiBinding = SessionTransportBinding()
     let wifiTransport = GatedBindingWiFiTransport()
     let wifiAdapter = WiFiTransportLinkAdapter(
       transport: wifiTransport,
       host: "127.0.0.1",
-      port: 5000,
-      sessionBinding: wifiBinding
+      port: 5000
     )
     try await wifiAdapter.connect()
 
@@ -811,9 +738,8 @@ struct RustRuntimeHostTests {
     await wifiTransport.setSendBehavior(.throwAfterSubmit(WiFiTransportError.notConnected))
     #expect(await wifiAdapter.writeFrame(Data([0x01])) == .failedAfterPossibleSubmit)
 
-    await wifiTransport.setSendBehavior(.revokeAndThrowCancellationBeforeSubmit)
-    #expect(await wifiAdapter.writeFrame(Data([0x01])) == .linkRejectedBeforeSubmit)
     await wifiAdapter.disconnect()
+    #expect(await wifiAdapter.writeFrame(Data([0x01])) == .linkRejectedBeforeSubmit)
   }
 
   @Test
@@ -912,7 +838,7 @@ struct RustRuntimeHostTests {
   }
 
   @Test
-  func `BLETransportHarness through iOSBLETransport and AppleRustEngineBridge drives real RustRuntimeHost handshake backpressure reconnect and bond loss`() async throws {
+  func `BLETransportHarness through BLEStateMachine and AppleRustEngineBridge drives real RustRuntimeHost handshake backpressure reconnect and bond loss`() async throws {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("mc1-rust-ble-int-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -936,7 +862,6 @@ struct RustRuntimeHostTests {
     let harness = env.harness
     let stateMachine = env.stateMachine
     let bleDelegate = env.bleDelegate
-    let bleTransport = env.bleTransport
     let responder = env.responder
     let host = env.host
     let bridge = env.bridge
@@ -993,7 +918,7 @@ struct RustRuntimeHostTests {
 
     let states = host.connectionStates()
     let generation1 = try await bridge.attachBLE(
-      transport: bleTransport,
+      transport: stateMachine,
       deviceID: deviceID,
       displayName: "BLEIntegratedRadio"
     )
@@ -1018,9 +943,9 @@ struct RustRuntimeHostTests {
     let storedDevices = try await host.runRead { try $0.fetchDevices() }
     #expect(storedDevices.contains { UUID(ffiBytes: $0.radioId) == radioID && $0.nodeName == "BLEIntegratedRadio" })
     let storedContacts = try await host.runRead { try $0.fetchContacts(radioId: radioID.ffiBytes, filter: .all) }
-    #expect(storedContacts.contains { $0.contact.name == "TrailScout" })
+    #expect(storedContacts.contains { $0.name == "TrailScout" })
     let storedChannels = try await host.runRead { try $0.fetchChannels(radioId: radioID.ffiBytes) }
-    #expect(storedChannels.contains { $0.channel.index == 0 && $0.channel.name == "Public" })
+    #expect(storedChannels.contains { $0.index == 0 && $0.name == "Public" })
 
     let initialBattery = try await host.runAsyncOp { runtime, opClock in
       try await runtime.getBattery(clock: opClock)
@@ -1040,7 +965,7 @@ struct RustRuntimeHostTests {
         )
       }
     }
-    #expect(await bleTransport.isConnected)
+    #expect(await stateMachine.isConnected)
     harness.maxWriteWithoutResponseLength = normalMTU
 
     let postMTUBattery = try await host.runAsyncOp { runtime, opClock in
@@ -1078,7 +1003,7 @@ struct RustRuntimeHostTests {
 
     let reconnectStates = host.connectionStates()
     let generation2 = try await bridge.attachBLE(
-      transport: bleTransport,
+      transport: stateMachine,
       deviceID: deviceID,
       displayName: "BLEIntegratedRadio"
     )
@@ -1140,7 +1065,6 @@ struct RustRuntimeHostTests {
     let harness: BLETransportHarness
     let stateMachine: BLEStateMachine
     let bleDelegate: BLEDelegateHandler
-    let bleTransport: iOSBLETransport
     let responder: BLEIntegratedRadioResponder
     let host: RustRuntimeHost
     let bridge: AppleRustEngineBridge
@@ -1160,7 +1084,6 @@ struct RustRuntimeHostTests {
 
     let stateMachine = BLEStateMachine(centralManager: harness.central)
     let bleDelegate = await stateMachine.delegateHandler
-    let bleTransport = iOSBLETransport(stateMachine: stateMachine)
 
     let responder = BLEIntegratedRadioResponder(
       publicKey: radioKey,
@@ -1192,7 +1115,6 @@ struct RustRuntimeHostTests {
       harness: harness,
       stateMachine: stateMachine,
       bleDelegate: bleDelegate,
-      bleTransport: bleTransport,
       responder: responder,
       host: host,
       bridge: bridge
@@ -1322,6 +1244,268 @@ struct RustRuntimeHostTests {
     #expect(observedDirty.withLock { $0 })
     return weakRefs
   }
+
+  @Test
+  func `Rapid connect disconnect reconnect fences stale generation reader frames and drop callbacks`() async throws {
+    let fixture = try TestRustRuntime()
+    defer { fixture.shutdown() }
+
+    let observedDrops = Mutex<[(AppleRustEngineBridge.LinkDropReason, UInt64)]>([])
+    fixture.bridge.setOnLinkDropped { reason, generation in
+      observedDrops.withLock { $0.append((reason, generation)) }
+    }
+
+    func connectRetainingLink(_ link: StaleCallbackRetainingLink) async throws -> (UInt64, UUID) {
+      let states = fixture.host.connectionStates()
+      let transportID = UUID()
+      let generation = try await fixture.bridge.attachLink(
+        link,
+        transportID: transportID,
+        endpoint: .bluetooth(peripheralUUID: transportID, displayName: link.inner.nodeName)
+      )
+      for await state in states {
+        if case let .ready(readyGen, _, radioId, _) = state,
+           readyGen == generation,
+           let radioUUID = UUID(ffiBytes: radioId) {
+          return (generation, radioUUID)
+        }
+      }
+      throw CancellationError()
+    }
+
+    let staleLink = StaleCallbackRetainingLink(
+      inner: TestMeshLink(
+        publicKey: Data(repeating: 0x61, count: TestMeshLink.publicKeyLength),
+        nodeName: "Gen1Radio",
+        batteryMillivolts: 4111
+      )
+    )
+    let (gen1, _) = try await connectRetainingLink(staleLink)
+    #expect(staleLink.startReceivingCount == 1)
+    let gen1Battery = try await fixture.host.runAsyncOp { runtime, clock in
+      try await runtime.getBattery(clock: clock)
+    }
+    #expect(gen1Battery.levelMv == 4111)
+
+    await fixture.bridge.disconnectRequested()
+
+    var currentGen = gen1
+    for cycle in 0..<3 {
+      let quickLink = TestMeshLink(
+        publicKey: Data(repeating: UInt8(0x62 + cycle), count: TestMeshLink.publicKeyLength),
+        nodeName: "CycleRadio\(cycle)",
+        batteryMillivolts: UInt16(4150 + cycle)
+      )
+      let (nextGen, _) = try await fixture.connectLink(quickLink)
+      #expect(nextGen > currentGen)
+      currentGen = nextGen
+      await fixture.bridge.disconnectRequested()
+    }
+
+    let activeLink = StaleCallbackRetainingLink(
+      inner: TestMeshLink(
+        publicKey: Data(repeating: 0x69, count: TestMeshLink.publicKeyLength),
+        nodeName: "GenActiveRadio",
+        batteryMillivolts: 4222
+      )
+    )
+    let (genActive, activeRadioID) = try await connectRetainingLink(activeLink)
+    #expect(genActive > currentGen)
+    #expect(activeLink.startReceivingCount == 1)
+
+    let rxBefore = try await fixture.host.runRead { runtime in
+      try runtime.fetchRxLogEntries(radioId: activeRadioID.ffiBytes, limit: 50, offset: 0).count
+    }
+
+    let staleRxPacket = Data([
+      Self.inboundRxLogCode,
+      Self.inboundRxLogSnrQuarterDb,
+      Self.inboundRxLogRssiByte,
+      0x11,
+      0x00
+    ]) + TestMeshLink.littleEndianBytes(UInt32(0xDEAD)) + Data(repeating: 0xAA, count: 28)
+    #expect(staleLink.emitStaleFrame(staleRxPacket))
+    #expect(staleLink.emitStaleDisconnect(.bondLost))
+
+    let liveRxPacket = Data([
+      Self.inboundRxLogCode,
+      Self.inboundRxLogSnrQuarterDb,
+      Self.inboundRxLogRssiByte,
+      0x11,
+      0x00
+    ]) + TestMeshLink.littleEndianBytes(UInt32(0xBEEF)) + Data(repeating: 0xBB, count: 28)
+    activeLink.inner.pushInboundFrame(liveRxPacket)
+
+    try await waitUntil("live generation RX log entry should be persisted") {
+      let count = try? await fixture.host.runRead { runtime in
+        try runtime.fetchRxLogEntries(radioId: activeRadioID.ffiBytes, limit: 50, offset: 0).count
+      }
+      return (count ?? 0) >= rxBefore + 1
+    }
+
+    let genActiveBattery = try await fixture.host.runAsyncOp { runtime, clock in
+      try await runtime.getBattery(clock: clock)
+    }
+    #expect(genActiveBattery.levelMv == 4222)
+
+    let rxAfter = try await fixture.host.runRead { runtime in
+      try runtime.fetchRxLogEntries(radioId: activeRadioID.ffiBytes, limit: 50, offset: 0).count
+    }
+    #expect(rxAfter == rxBefore + 1)
+    #expect(observedDrops.withLock { $0.isEmpty })
+    if case let .ready(phaseGen, _, phaseRadioID, _) = fixture.host.connectionPhase {
+      #expect(phaseGen == genActive)
+      #expect(phaseRadioID == activeRadioID)
+    } else {
+      Issue.record("Expected active generation \(genActive) to stay ready, got \(fixture.host.connectionPhase)")
+    }
+  }
+
+  @Test
+  func `attachLink awaits in-flight teardown before successor connect and detached catch skips duplicate disconnect`() async throws {
+    let fixture = try TestRustRuntime()
+    defer { fixture.shutdown() }
+
+    func attachReady(_ link: GatedLifecycleLink) async throws -> UInt64 {
+      let states = fixture.host.connectionStates()
+      let gen = try await fixture.bridge.attachLink(link, transportID: UUID(), endpoint: .bluetooth(peripheralUUID: UUID(), displayName: link.inner.nodeName))
+      for await state in states {
+        if case let .ready(readyGen, _, _, _) = state, readyGen == gen { return gen }
+      }
+      throw CancellationError()
+    }
+
+    let link1 = GatedLifecycleLink(TestMeshLink(nodeName: "Link1", batteryMillivolts: 4001), gateDisconnect: true)
+    let gen1 = try await attachReady(link1)
+    link1.inner.drop(reason: .connectionLost)
+    try await waitUntil("dropped link should enter teardown disconnect") { link1.isDisconnectBlocked }
+
+    let link2 = GatedLifecycleLink(TestMeshLink(nodeName: "Link2", batteryMillivolts: 4002))
+    let attach2Task = Task { try await fixture.bridge.attachLink(link2, transportID: UUID(), endpoint: .bluetooth(peripheralUUID: UUID(), displayName: "Link2")) }
+    for _ in 0..<25 { await Task.yield() }
+    #expect(link2.connectCount == 0)
+
+    link1.releaseDisconnect()
+    #expect(try await attach2Task.value > gen1)
+    #expect(link1.disconnectCount == 1 && link2.connectCount == 1 && link2.disconnectCount == 0)
+
+    let linkA = GatedLifecycleLink(TestMeshLink(nodeName: "LinkA"), gateConnect: true)
+    let attachATask = Task { try await fixture.bridge.attachLink(linkA, transportID: UUID(), endpoint: .bluetooth(peripheralUUID: UUID(), displayName: "LinkA")) }
+    try await waitUntil("linkA should enter connect") { linkA.connectCount == 1 }
+
+    let linkB = GatedLifecycleLink(TestMeshLink(nodeName: "LinkB", batteryMillivolts: 4003))
+    _ = try await attachReady(linkB)
+    #expect(linkA.disconnectCount == 1)
+
+    linkA.releaseConnect(.failure(CancellationError()))
+    await #expect(throws: Error.self) { _ = try await attachATask.value }
+    #expect(linkA.disconnectCount == 1 && linkB.disconnectCount == 0)
+    #expect(try await fixture.host.runAsyncOp { try await $0.getBattery(clock: $1) }.levelMv == 4003)
+  }
+}
+
+private final class GatedLifecycleLink: RustMeshLink, Sendable {
+  private struct State: Sendable {
+    var connectCount = 0
+    var disconnectCount = 0
+    var connectGate: CheckedContinuation<Void, Error>?
+    var disconnectGate: CheckedContinuation<Void, Never>?
+  }
+
+  let inner: TestMeshLink
+  private let gateConnect: Bool
+  private let gateDisconnect: Bool
+  private let state = Mutex(State())
+
+  init(_ inner: TestMeshLink, gateConnect: Bool = false, gateDisconnect: Bool = false) {
+    self.inner = inner
+    self.gateConnect = gateConnect
+    self.gateDisconnect = gateDisconnect
+  }
+
+  var isBindingActive: Bool { true }
+  var isConnected: Bool { get async { await inner.isConnected } }
+  var connectCount: Int { state.withLock(\.connectCount) }
+  var disconnectCount: Int { state.withLock(\.disconnectCount) }
+  var isDisconnectBlocked: Bool { state.withLock { $0.disconnectGate != nil } }
+  func setListener(_ listener: RustMeshLinkListener?) { inner.setListener(listener) }
+  func startReceiving() { inner.startReceiving() }
+  func writeFrame(_ bytes: Data) async -> WriteOutcome { await inner.writeFrame(bytes) }
+  func cancelUnsubmittedWrites() async { await inner.cancelUnsubmittedWrites() }
+  func releaseConnect(_ result: Result<Void, Error>) { state.withLock { let g = $0.connectGate; $0.connectGate = nil; return g }?.resume(with: result) }
+  func releaseDisconnect() { state.withLock { let g = $0.disconnectGate; $0.disconnectGate = nil; return g }?.resume() }
+
+  func connect() async throws {
+    if gateConnect {
+      try await withCheckedThrowingContinuation { c in state.withLock { $0.connectCount += 1; $0.connectGate = c } }
+    } else { state.withLock { $0.connectCount += 1 } }
+    try await inner.connect()
+  }
+
+  func disconnect() async {
+    if gateDisconnect {
+      await withCheckedContinuation { c in state.withLock { $0.disconnectCount += 1; $0.disconnectGate = c } }
+    } else { state.withLock { $0.disconnectCount += 1 } }
+    await inner.disconnect()
+  }
+}
+
+private final class StaleCallbackRetainingLink: RustMeshLink, Sendable {
+  private struct State: Sendable {
+    var retainedListener: RustMeshLinkListener?
+    var startReceivingCount = 0
+  }
+
+  let inner: TestMeshLink
+  private let state = Mutex(State())
+
+  init(inner: TestMeshLink) {
+    self.inner = inner
+  }
+
+  var isConnected: Bool {
+    get async { await inner.isConnected }
+  }
+
+  var startReceivingCount: Int {
+    state.withLock { $0.startReceivingCount }
+  }
+
+  func setListener(_ listener: RustMeshLinkListener?) {
+    if let listener {
+      state.withLock { $0.retainedListener = listener }
+    }
+    inner.setListener(listener)
+  }
+
+  func connect() async throws {
+    try await inner.connect()
+  }
+
+  func startReceiving() {
+    state.withLock { $0.startReceivingCount += 1 }
+    inner.startReceiving()
+  }
+
+  func disconnect() async {
+    await inner.disconnect()
+  }
+
+  func writeFrame(_ bytes: Data) async -> WriteOutcome {
+    await inner.writeFrame(bytes)
+  }
+
+  func emitStaleFrame(_ bytes: Data) -> Bool {
+    guard let listener = state.withLock({ $0.retainedListener }) else { return false }
+    listener.onReceived(bytes)
+    return true
+  }
+
+  func emitStaleDisconnect(_ reason: AppleRustEngineBridge.LinkDropReason) -> Bool {
+    guard let listener = state.withLock({ $0.retainedListener }) else { return false }
+    listener.onDisconnected(reason)
+    return true
+  }
 }
 
 private final class CycleWeakReferences: @unchecked Sendable {
@@ -1394,8 +1578,7 @@ private final class BLEIntegratedRadioResponder: Sendable {
     var backpressureWritesRemaining: Int
   }
 
-  private let publicKey: Data
-  private let nodeName: String
+  private let baseLink: TestMeshLink
   private let contactPublicKey: Data
   private let contactName: String
   private let state: Mutex<State>
@@ -1408,8 +1591,12 @@ private final class BLEIntegratedRadioResponder: Sendable {
     batteryMillivolts: UInt16,
     backpressureWritesRemaining: Int
   ) {
-    self.publicKey = publicKey
-    self.nodeName = nodeName
+    baseLink = TestMeshLink(
+      publicKey: publicKey,
+      nodeName: nodeName,
+      maxChannels: 2,
+      batteryMillivolts: batteryMillivolts
+    )
     self.contactPublicKey = contactPublicKey
     self.contactName = contactName
     state = Mutex(
@@ -1434,140 +1621,70 @@ private final class BLEIntegratedRadioResponder: Sendable {
 
   func replyFrames(for frame: Data) -> [Data] {
     guard let command = frame.first else { return [] }
-    switch command {
-    case TestMeshLink.cmdAppStart:
-      return [TestMeshLink.selfInfoFrame(publicKey: publicKey, name: nodeName)]
-    case TestMeshLink.cmdDeviceQuery:
-      return [TestMeshLink.deviceInfoFrame(maxChannels: 2)]
-    case TestMeshLink.cmdGetTime:
-      return [Data([TestMeshLink.respCurrTime]) + TestMeshLink.littleEndianBytes(TestMeshLink.defaultUnixSeconds)]
-    case TestMeshLink.cmdSetTime, TestMeshLink.cmdSendControlData:
-      return [Data([TestMeshLink.respOk])]
-    case TestMeshLink.cmdGetAutoAddConfig:
-      return [Data([TestMeshLink.respAutoAddConfig, 0x00, 0x00])]
-    case TestMeshLink.cmdExportPrivateKey:
-      return [Data([TestMeshLink.respDisabled])]
-    case TestMeshLink.cmdGetContacts:
-      var contactFrame = Data([ResponseCode.contact.rawValue])
-      contactFrame.append(contactPublicKey.prefix(ProtocolLimits.publicKeySize))
-      contactFrame.append(MC1Services.ContactType.chat.rawValue)
-      contactFrame.append(0)
-      contactFrame.append(ProtocolLimits.floodPathSentinel)
-      contactFrame.append(Data(repeating: 0, count: ProtocolLimits.maxPathSize))
-      contactFrame.append(TestMeshLink.paddedUTF8(contactName, length: ProtocolLimits.maxNameLength))
-      contactFrame.append(TestMeshLink.littleEndianBytes(TestMeshLink.defaultUnixSeconds))
-      contactFrame.append(TestMeshLink.littleEndianBytes(Int32(0)))
-      contactFrame.append(TestMeshLink.littleEndianBytes(Int32(0)))
-      contactFrame.append(TestMeshLink.littleEndianBytes(TestMeshLink.defaultUnixSeconds))
+    switch CommandCode(rawValue: command) {
+    case .getContacts:
       return [
-        Data([TestMeshLink.respContactsStart]) + TestMeshLink.littleEndianBytes(UInt32(1)),
-        contactFrame,
-        Data([TestMeshLink.respEndOfContacts]) + TestMeshLink.littleEndianBytes(TestMeshLink.defaultUnixSeconds)
+        Data([ResponseCode.contactStart.rawValue]) + TestMeshLink.littleEndianBytes(UInt32(1)),
+        TestMeshLink.contactFrame(publicKey: contactPublicKey, name: contactName),
+        Data([ResponseCode.contactEnd.rawValue]) + TestMeshLink.littleEndianBytes(TestMeshLink.defaultUnixSeconds)
       ]
-    case TestMeshLink.cmdGetChannel:
-      let slot = frame.count > 1 ? frame[1] : 0
-      if slot == 0 {
-        return [TestMeshLink.channelInfoFrame(index: 0, name: "Public", secret: TestMeshLink.publicChannelSecret)]
-      }
-      if slot < 2 {
-        return [TestMeshLink.channelInfoFrame(index: slot, name: "", secret: Data(repeating: 0, count: 16))]
-      }
-      return [Data([TestMeshLink.respErr, TestMeshLink.errNotFound])]
-    case TestMeshLink.cmdGetMessage:
-      return [Data([TestMeshLink.respNoMoreMessages])]
-    case TestMeshLink.cmdGetBattery:
+    case .getBattery:
       let mv = state.withLock { $0.batteryMillivolts }
-      return [Data([TestMeshLink.respBattery]) + TestMeshLink.littleEndianBytes(mv)]
+      return [Data([ResponseCode.battery.rawValue]) + TestMeshLink.littleEndianBytes(mv)]
     default:
-      return [Data([TestMeshLink.respOk])]
+      return baseLink.buildDefaultReplies(for: command, frame: frame)
     }
   }
 }
 
 private enum AdapterSendBehavior: Sendable {
-  case waitForGate
   case throwBeforeSubmit(any Error)
   case throwAfterSubmit(any Error)
-  case revokeAndThrowCancellationBeforeSubmit
 }
 
 private actor GatedBindingBLETransport: iOSMeshTransport {
   private var connected = false
-  private var entered = false
-  private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
-  private var sendGate: CheckedContinuation<Void, Never>?
-  private var sendBehavior: AdapterSendBehavior = .waitForGate
-  private var currentBinding: SessionTransportBinding?
+  private var sendBehavior: AdapterSendBehavior = .throwBeforeSubmit(CancellationError())
   private let stream = AsyncStream<Data> { $0.finish() }
 
   var isConnected: Bool { connected }
-  func receivedData(sessionBinding: SessionTransportBinding?) -> AsyncStream<Data> { stream }
+  var receivedData: AsyncStream<Data> { stream }
   var lifecycleOrigin: BLELifecycleOrigin? { nil }
 
   func setSendBehavior(_ behavior: AdapterSendBehavior) {
     sendBehavior = behavior
   }
 
-  func makeSessionTransport(deviceID: UUID, binding: SessionTransportBinding) -> SessionBoundTransport {
-    currentBinding = binding
-    return SessionBoundTransport(transport: self, binding: binding)
-  }
-
+  func setDeviceID(_: UUID) {}
   func setLifecycleHandler(_: @escaping @Sendable (BLELifecycleEvent) -> Void) {}
-  func cancelPendingEstablishment(sessionBinding _: SessionTransportBinding) {}
-  func cancelUnsubmittedWrites(sessionBinding _: SessionTransportBinding) {}
-  func refreshDataStream(sessionBinding _: SessionTransportBinding?) {}
+  func cancelPendingEstablishment() {}
+  func cancelUnsubmittedWrites() {}
+  func refreshDataStream() {}
 
-  func connect(sessionBinding: SessionTransportBinding?) async throws { connected = true }
-  func disconnect(sessionBinding: SessionTransportBinding?) async { connected = false }
+  func connect() async throws { connected = true }
+  func disconnect() async { connected = false }
 
   func send(
     _ data: Data,
-    sessionBinding: SessionTransportBinding?,
     notifyingSubmitted: (@Sendable () -> Void)?
   ) async throws {
-    if let sessionBinding {
-      guard currentBinding === sessionBinding else { throw CancellationError() }
-    }
     switch sendBehavior {
-    case .waitForGate:
-      notifyingSubmitted?()
-      entered = true
-      for waiter in enteredWaiters { waiter.resume() }
-      enteredWaiters.removeAll()
-      await withCheckedContinuation { sendGate = $0 }
     case let .throwBeforeSubmit(error):
       throw error
     case let .throwAfterSubmit(error):
       notifyingSubmitted?()
       throw error
-    case .revokeAndThrowCancellationBeforeSubmit:
-      sessionBinding?.revoke()
-      throw CancellationError()
     }
-  }
-
-  func waitForEnteredSend() async {
-    guard !entered else { return }
-    await withCheckedContinuation { enteredWaiters.append($0) }
-  }
-
-  func releaseSend() {
-    sendGate?.resume()
-    sendGate = nil
   }
 }
 
 private actor GatedBindingWiFiTransport: WiFiMeshTransport {
   private var connected = false
-  private var entered = false
-  private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
-  private var sendGate: CheckedContinuation<Void, Never>?
-  private var sendBehavior: AdapterSendBehavior = .waitForGate
+  private var sendBehavior: AdapterSendBehavior = .throwBeforeSubmit(CancellationError())
   private let stream = AsyncStream<Data> { $0.finish() }
 
   var isConnected: Bool { connected }
-  func receivedData(sessionBinding: SessionTransportBinding?) -> AsyncStream<Data> { stream }
+  var receivedData: AsyncStream<Data> { stream }
   var connectionInfo: (host: String, port: UInt16)? { nil }
 
   func setSendBehavior(_ behavior: AdapterSendBehavior) {
@@ -1576,40 +1693,20 @@ private actor GatedBindingWiFiTransport: WiFiMeshTransport {
 
   func setConnectionInfo(host _: String, port _: UInt16) {}
   func setDisconnectionHandler(_: @escaping @Sendable (Error?, CFAbsoluteTime) -> Void) {}
-  func connect(sessionBinding: SessionTransportBinding?) async throws { connected = true }
-  func disconnect(sessionBinding: SessionTransportBinding?) async { connected = false }
+  func connect() async throws { connected = true }
+  func disconnect() async { connected = false }
 
   func send(
     _ data: Data,
-    sessionBinding: SessionTransportBinding?,
     notifyingSubmitted: (@Sendable () -> Void)?
   ) async throws {
     switch sendBehavior {
-    case .waitForGate:
-      notifyingSubmitted?()
-      entered = true
-      for waiter in enteredWaiters { waiter.resume() }
-      enteredWaiters.removeAll()
-      await withCheckedContinuation { sendGate = $0 }
     case let .throwBeforeSubmit(error):
       throw error
     case let .throwAfterSubmit(error):
       notifyingSubmitted?()
       throw error
-    case .revokeAndThrowCancellationBeforeSubmit:
-      sessionBinding?.revoke()
-      throw CancellationError()
     }
-  }
-
-  func waitForEnteredSend() async {
-    guard !entered else { return }
-    await withCheckedContinuation { enteredWaiters.append($0) }
-  }
-
-  func releaseSend() {
-    sendGate?.resume()
-    sendGate = nil
   }
 }
 

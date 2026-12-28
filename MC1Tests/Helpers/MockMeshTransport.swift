@@ -12,7 +12,6 @@ public actor MockMeshTransport: iOSMeshTransport {
   public private(set) var disconnectInvocations = 0
   public private(set) var sentData: [Data] = []
   private var currentDeviceID: UUID?
-  private var currentBinding: SessionTransportBinding?
   private var lifecycleHandler: (@Sendable (BLELifecycleEvent) -> Void)?
   private var lifecycleGeneration: UInt64 = 0
   private var lifecycleEventTime = CFAbsoluteTimeGetCurrent()
@@ -35,41 +34,17 @@ public actor MockMeshTransport: iOSMeshTransport {
     connected
   }
 
-  public func makeSessionTransport(deviceID: UUID, binding: SessionTransportBinding) -> SessionBoundTransport {
-    try? binding.performIfActive {
-      if currentBinding !== binding { currentBinding?.revoke() }
-      currentDeviceID = deviceID
-      currentBinding = binding
-    }
-    return SessionBoundTransport(transport: self, binding: binding)
-  }
-
-  public func disconnect(sessionBinding: SessionTransportBinding?) async {
-    if let sessionBinding {
-      guard currentBinding === sessionBinding else { return }
-    }
+  public func disconnect() async {
     disconnectInvocations += 1
     connected = false
     recovering = false
   }
 
   // Connect completes in one actor turn, so this fixture has no pending setup to cancel.
-  public func cancelPendingEstablishment(sessionBinding: SessionTransportBinding) {}
-  public func cancelUnsubmittedWrites(sessionBinding: SessionTransportBinding) {}
+  public func cancelPendingEstablishment() {}
+  public func cancelUnsubmittedWrites() {}
 
-  public func connect(sessionBinding: SessionTransportBinding?) async throws {
-    if let sessionBinding {
-      guard currentBinding === sessionBinding else { throw CancellationError() }
-      try sessionBinding.performIfActive {
-        connectInvocations.append(ConnectInvocation(deviceID: currentDeviceID, timestamp: Date()))
-        if let connectError { throw connectError }
-        lifecycleGeneration += 1
-        lifecycleEventTime = CFAbsoluteTimeGetCurrent()
-        recovering = false
-        connected = true
-      }
-      return
-    }
+  public func connect() async throws {
     connectInvocations.append(ConnectInvocation(deviceID: currentDeviceID, timestamp: Date()))
     if let connectError { throw connectError }
     lifecycleGeneration += 1
@@ -80,32 +55,17 @@ public actor MockMeshTransport: iOSMeshTransport {
 
   public func send(
     _ data: Data,
-    sessionBinding: SessionTransportBinding?,
     notifyingSubmitted: (@Sendable () -> Void)?
   ) throws {
-    if let sessionBinding {
-      guard currentBinding === sessionBinding else { throw CancellationError() }
-      try sessionBinding.performIfActive {
-        notifyingSubmitted?()
-        sentData.append(data)
-      }
-      return
-    }
     notifyingSubmitted?()
     sentData.append(data)
   }
 
-  public func receivedData(sessionBinding: SessionTransportBinding?) -> AsyncStream<Data> {
-    if let sessionBinding {
-      guard currentBinding === sessionBinding, sessionBinding.isActive else { return AsyncStream { $0.finish() } }
-    }
-    return dataStream
+  public var receivedData: AsyncStream<Data> {
+    dataStream
   }
 
-  public func refreshDataStream(sessionBinding: SessionTransportBinding?) {
-    if let sessionBinding {
-      guard currentBinding === sessionBinding, sessionBinding.isActive else { return }
-    }
+  public func refreshDataStream() {
     dataContinuation.finish()
     (dataStream, dataContinuation) = AsyncStream.makeStream(of: Data.self)
   }
@@ -154,13 +114,12 @@ public actor MockMeshTransport: iOSMeshTransport {
     currentDeviceID = deviceID
     connected = true
     recovering = false
-    refreshDataStream(sessionBinding: nil)
-    let origin = BLELifecycleOrigin(deviceID: deviceID, generation: lifecycleGeneration, eventTime: CFAbsoluteTimeGetCurrent())
+    refreshDataStream()
+    let origin = BLELifecycleOrigin(deviceID: deviceID, generation: lifecycleGeneration, eventTime: lifecycleEventTime)
     lifecycleHandler?(.reconnected(origin))
   }
 
   public func simulateAutoReconnecting(deviceID: UUID, errorInfo: String = "none") {
-    currentBinding?.revoke()
     currentDeviceID = deviceID
     lifecycleGeneration += 1
     lifecycleEventTime = CFAbsoluteTimeGetCurrent()
@@ -171,10 +130,9 @@ public actor MockMeshTransport: iOSMeshTransport {
   }
 
   public func simulateDisconnection(deviceID: UUID, error: BLEError? = nil) {
-    currentBinding?.revoke()
     connected = false
     recovering = false
-    let origin = BLELifecycleOrigin(deviceID: deviceID, generation: lifecycleGeneration, eventTime: CFAbsoluteTimeGetCurrent())
+    let origin = BLELifecycleOrigin(deviceID: deviceID, generation: lifecycleGeneration, eventTime: lifecycleEventTime)
     lifecycleHandler?(.disconnected(origin, error: error))
   }
 }

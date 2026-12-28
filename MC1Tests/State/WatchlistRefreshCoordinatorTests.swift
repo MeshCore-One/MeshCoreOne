@@ -281,14 +281,14 @@ struct WatchlistRefreshCoordinatorTests {
         suite = suiteName
         let transport = ConnectionTestRadioTransport(publicKey: selfKey)
         radio = transport
-        let picker = MockAccessorySetupKitService()
+        let picker = MockAccessorySetupKitService(requiresActiveSession: false)
         picker.isSessionActive = false
         let mgr = ConnectionManager(
           modelContainer: container,
           defaults: defaults,
           stateMachine: MockBLEStateMachine(),
           transport: transport,
-          pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false)
+          pairing: picker
         )
         manager = mgr
         _ = try await mgr.connect(to: UUID())

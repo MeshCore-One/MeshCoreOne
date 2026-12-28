@@ -8,23 +8,18 @@ public enum SettingsServiceError: Error, LocalizedError, Sendable {
   case powerOffUnsupported
   case sessionError(MeshCoreError)
   case verificationFailed(expected: String, actual: String)
-  case deviceGPSVerificationFailed(expectedEnabled: Bool, actualEnabled: Bool)
 
   public var errorDescription: String? {
     switch self {
-    case .notConnected: return "Device not connected"
-    case .sendFailed: return "Failed to send command"
-    case .invalidResponse: return "Invalid response from device"
-    case let .radioCLIRejected(text): return "The radio returned an error: \(text)"
+    case .notConnected: "Device not connected"
+    case .sendFailed: "Failed to send command"
+    case .invalidResponse: "Invalid response from device"
+    case let .radioCLIRejected(text): "The radio returned an error: \(text)"
     case .powerOffUnsupported:
-      return "This radio can't turn itself off. It is still on and connected."
-    case let .sessionError(error): return error.localizedDescription
+      "This radio can't turn itself off. It is still on and connected."
+    case let .sessionError(error): error.localizedDescription
     case let .verificationFailed(expected, actual):
-      return "Setting was not saved. Expected '\(expected)' but device reports '\(actual)'."
-    case let .deviceGPSVerificationFailed(expectedEnabled, actualEnabled):
-      let expected = expectedEnabled ? "On" : "Off"
-      let actual = actualEnabled ? "On" : "Off"
-      return "Device GPS setting was not saved. Expected '\(expected)' but device reports '\(actual)'."
+      "Setting was not saved. Expected '\(expected)' but device reports '\(actual)'."
     }
   }
 

@@ -8,7 +8,7 @@ import Testing
 @MainActor
 struct MeshSeqPlaybackControllerTests {
   private static let ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
-  private static let zeroDuration = "sq1:" + Base91.encode(Data([0x44, 0x50, 0x80]))
+  private static let zeroDuration = MeshSeqCodec.text(fromPayload: Data([0x44, 0x50, 0x80]))
 
   private actor MockAudioBackend: MeshSeqAudioBackend {
     var startCount = 0
@@ -229,7 +229,7 @@ struct MeshSeqPlaybackControllerTests {
     let scope = MeshSeqPlaybackScope.room(UUID())
     let targetA = MeshSeqPlaybackTarget.message(id: UUID(), scope: scope)
     let targetB = MeshSeqPlaybackTarget.message(id: UUID(), scope: scope)
-    let slowerSequence = "sq1:" + Base91.encode(Data([0x44, 20, 0x01, 60, 81, 4, 0x0F, 0x0F, 0x0F, 0x0F]))
+    let slowerSequence = MeshSeqCodec.text(fromPayload: Data([0x44, 20, 0x01, 60, 81, 4, 0x0F, 0x0F, 0x0F, 0x0F]))
 
     controller.play(target: targetA, canonicalText: Self.ringtone, loop: false)
     #expect(await waitUntil { await backend.startCount == 1 && controller.durationSeconds > 0 })

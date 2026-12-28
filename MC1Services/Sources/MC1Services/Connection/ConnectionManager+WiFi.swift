@@ -20,7 +20,6 @@ extension ConnectionManager {
           let request = desiredRequest, request.id == link.requestID else { return }
     if let source, source !== link.resource.wifi { return }
     guard !radioEraseBlocksReconnect else { return }
-    if let remoteLossAt { notePowerOffRemoteLoss(deviceID: link.device.id, eventTime: remoteLossAt) }
     guard connectionIntent.wantsConnection else { return }
     let barrier = beginOwnedRetirement(previousRequest: request, phase: .connecting, closePhysical: true, retainMembership: true)
     wifiDisconnectionReceipt = barrier.receipt
@@ -34,7 +33,7 @@ extension ConnectionManager {
   }
 
   func startWiFiReconnection() {
-    guard !powerOffBlocksReconnect, !radioEraseBlocksReconnect, wifiReconnectTask == nil,
+    guard !radioEraseBlocksReconnect, wifiReconnectTask == nil,
           let request = desiredRequest, case .wifi = request.target else { return }
     let cooldown: TimeInterval
     #if DEBUG
@@ -59,29 +58,19 @@ extension ConnectionManager {
           self.wifiReconnectAttempt = 0
         }
       }
-      #if DEBUG
-        await self.testWiFiRecoveryEntryHandler?()
-      #endif
       guard self.owns(request), self.wifiRecoverySlotID == slot, !Task.isCancelled else { return }
       await predecessor?.value
       guard self.owns(request), self.wifiRecoverySlotID == slot, !Task.isCancelled else { return }
       let started = ContinuousClock.now
-      let limit: Duration
-      #if DEBUG
-        limit = self.testWiFiMaxReconnectDuration ?? Self.wifiMaxReconnectDuration
-      #else
-        limit = Self.wifiMaxReconnectDuration
-      #endif
+      let limit = Self.wifiMaxReconnectDuration
       while !Task.isCancelled, self.owns(request), self.wifiRecoverySlotID == slot,
-            self.connectionIntent.wantsConnection, !self.powerOffBlocksReconnect,
-            !self.radioEraseBlocksReconnect {
+            self.connectionIntent.wantsConnection, !self.radioEraseBlocksReconnect {
         if ContinuousClock.now - started > limit { break }
         self.wifiReconnectAttempt += 1
         let retirement = self.retirementTask
         await retirement?.value
         guard self.owns(request), self.wifiRecoverySlotID == slot, !Task.isCancelled,
-              self.connectionIntent.wantsConnection, !self.powerOffBlocksReconnect,
-              !self.radioEraseBlocksReconnect else { return }
+              self.connectionIntent.wantsConnection, !self.radioEraseBlocksReconnect else { return }
         do {
           let result = try await self.establishAttempt(request, preservePhysicalBLE: false)
           if case .operational = result { return }

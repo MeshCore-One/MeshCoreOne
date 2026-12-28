@@ -17,13 +17,12 @@ final class ChatTimelinePrimer {
 
   private let logger = Logger(subsystem: "com.mc1", category: "ChatTimelinePrimer")
 
-  /// Provider bundle for the prime path. Six providers → nested struct per
+  /// Provider bundle for the prime path. Five providers → nested struct per
   /// the view-model DI rule. App-lifetime `linkPreviewCache` is a plain
   /// init parameter, not a provider.
   struct Dependencies {
     var registry: @MainActor () -> ChatCoordinatorRegistry?
     var dataStore: @MainActor () -> DataStore?
-    var reactionService: @MainActor () -> ReactionService?
     /// Live connected device's node name — `connectedDevice?.nodeName`, never
     /// a `"Me"` fallback. Nil (disconnected) means skip indexing outgoing
     /// channel messages when building the reaction scope.
@@ -49,7 +48,7 @@ final class ChatTimelinePrimer {
   ) {
     self.dependencies = dependencies
     self.linkPreviewCache = linkPreviewCache
-    timeline.bake.bindInlineImageDimensionsStore(dependencies.inlineImageDimensionsStore)
+    timeline.bindInlineImageDimensionsStore(dependencies.inlineImageDimensionsStore)
     configurePrefetcher()
   }
 

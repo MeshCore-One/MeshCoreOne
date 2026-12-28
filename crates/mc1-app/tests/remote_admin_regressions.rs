@@ -479,15 +479,13 @@ fn sensor_160b_cli_and_flood_login_error_surfacing() {
         ],
         clk(dl.0 + 10, 25),
     );
-    let fx_done = if send_frames(&fx_err)
-        .iter()
-        .any(|(_, _, b)| b.first() == Some(&CommandCode::UpdateContact.as_byte()))
-    {
-        rx(&mut engine, g, ok_frame(), clk(dl.0 + 15, 25))
-    } else {
-        fx_err
-    };
-    assert!(fx_done.iter().any(|e| matches!(
+    assert!(
+        send_frames(&fx_err)
+            .iter()
+            .any(|(_, _, b)| b.first() == Some(&CommandCode::UpdateContact.as_byte())),
+        "witness: failed FloodAttempt enqueues fire-and-forget UpdateContact rollback"
+    );
+    assert!(fx_err.iter().any(|e| matches!(
         e,
         EngineEffect::Op(OpCompletion::RemoteCliCompleted {
             op_id: RemoteOpId(904),
@@ -495,6 +493,7 @@ fn sensor_160b_cli_and_flood_login_error_surfacing() {
             ..
         }) if *code == ErrorCode::TableFull.as_byte()
     )));
+    let _ = rx(&mut engine, g, ok_frame(), clk(dl.0 + 15, 25));
 }
 
 #[test]
@@ -685,4 +684,585 @@ fn remote_cli_rejects_region_load_upfront_and_allows_space_only_terminator_on_se
             && f[0].2[0] == CommandCode::SendMessage.as_byte()
             && f[0].2.last() == Some(&b' ')
     );
+}
+
+#[test]
+fn room_post_wire_timestamp_exceeds_companion_rtc_same_second_login_cli_and_positive_drift() {
+    let room = typed_contact(0xA2, ContactType::Room, "DriftRoom", 0xAA);
+    let room_pk = room.public_key;
+    let room_p6: [u8; 6] = room_pk[..6].try_into().unwrap();
+
+    for (case_name, rtc_drift_secs, post_id_seed, op_mono, op_unix, phase_wrap_bump, run_cli) in [
+        (
+            "same_second_login_cli_post",
+            0u32,
+            0xB1u8,
+            10_000u64,
+            10u32,
+            0u32,
+            true,
+        ),
+        (
+            "positive_300s_companion_rtc_drift",
+            300u32,
+            0xB2u8,
+            10_000u64,
+            10u32,
+            0u32,
+            true,
+        ),
+        (
+            "sub_second_phase_wrap_after_join_room",
+            300u32,
+            0xB3u8,
+            515u64,
+            0u32,
+            1u32,
+            false,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap());
+        let mut engine = AppEngine::new(Arc::clone(&store));
+
+        let fx0 = common::connect_bt(&mut engine, "Me", clk(0, 0));
+        let g = send_frames(&fx0)[0].0;
+        let _ = rx(
+            &mut engine,
+            g,
+            common::device_info_frame(14, 100, 1, "v1.19.0"),
+            clk(5, 0),
+        );
+        let _ = rx(
+            &mut engine,
+            g,
+            common::self_info_frame(pk(0xA1), "Me"),
+            clk(10, 0),
+        );
+        let _ = rx(&mut engine, g, ok_frame(), clk(12, 0));
+        let _ = rx(
+            &mut engine,
+            g,
+            common::current_time_frame(BASE_UNIX + rtc_drift_secs),
+            clk(15, 0),
+        );
+        let _ = rx(
+            &mut engine,
+            g,
+            vec![ResponseCode::AutoAddConfig.as_byte(), 0, 0],
+            clk(18, 0),
+        );
+        let _ = rx(&mut engine, g, common::disabled_frame(), clk(20, 0));
+        let _ = rx(&mut engine, g, common::contacts_start_frame(1), clk(22, 0));
+        let _ = rx(&mut engine, g, contact_frame(&room), clk(23, 0));
+        let _ = rx(
+            &mut engine,
+            g,
+            common::contacts_end_frame(Some(BASE_UNIX)),
+            clk(24, 0),
+        );
+        let _ = rx(
+            &mut engine,
+            g,
+            common::channel_info_frame(0, "Public", [0x11; 16]),
+            clk(26, 0),
+        );
+        let _ = rx(&mut engine, g, common::no_more_messages_frame(), clk(28, 0));
+
+        let rid = engine.active().unwrap().radio_id().unwrap();
+        let room_cid = contact_id_for(&store, rid, &room_pk);
+
+        let companion_rtc_at_op = BASE_UNIX + rtc_drift_secs + op_unix + phase_wrap_bump;
+        let mut companion_last_unique = 0u32;
+        let mut companion_next_unique = |rtc: u32| -> u32 {
+            if rtc <= companion_last_unique {
+                companion_last_unique += 1;
+            } else {
+                companion_last_unique = rtc;
+            }
+            companion_last_unique
+        };
+
+        let login_ts = companion_next_unique(companion_rtc_at_op);
+        let session_id = login_session(
+            &mut engine,
+            g,
+            1001,
+            EngineInput::JoinRoom {
+                op_id: RemoteOpId(1001),
+                contact_id: room_cid,
+                password: LoginPasswordSource::Explicit(SecretString::new("admin")),
+                password_persistence: LoginPasswordPersistence::PreserveStored,
+                use_flood_override: false,
+            },
+            room_p6,
+            op_mono,
+            op_unix,
+        );
+
+        let mut min_prior_ts = login_ts;
+        if run_cli {
+            let cli_ts = companion_next_unique(companion_rtc_at_op);
+            min_prior_ts = min_prior_ts.max(cli_ts);
+            let fx_cli = engine
+                .step(
+                    EngineInput::SendRemoteCliCommand {
+                        op_id: RemoteOpId(1002),
+                        session_id,
+                        command: SecretString::new("get name"),
+                        timeout_ms: Some(2_000),
+                        accepts_any_response: false,
+                    },
+                    clk(op_mono + 100, op_unix),
+                )
+                .unwrap();
+            let cli_frame = send_frames(&fx_cli).into_iter().next().unwrap().2;
+            let cli_prefix = std::str::from_utf8(&cli_frame[13..16]).unwrap().to_owned();
+            let _ = ack_all_writes(&mut engine, &fx_cli, clk(op_mono + 105, op_unix));
+            let _ = rx(
+                &mut engine,
+                g,
+                sent_frame(0, [0; 4], 500),
+                clk(op_mono + 110, op_unix),
+            );
+            let _ = rx(
+                &mut engine,
+                g,
+                contact_msg_frame_typed(
+                    room_p6,
+                    TextType::CliData,
+                    cli_ts,
+                    &format!("{cli_prefix}> DriftRoom"),
+                ),
+                clk(op_mono + 120, op_unix),
+            );
+        }
+
+        let post_mono = if run_cli { op_mono + 200 } else { op_mono + 45 };
+        let post_id = uuid(post_id_seed);
+        let fx_post = engine
+            .step(
+                EngineInput::SendRoomMessage {
+                    op_id: RemoteOpId(1003),
+                    session_id,
+                    message_id: post_id,
+                    text: "hello after login and cli".into(),
+                },
+                clk(post_mono, op_unix),
+            )
+            .unwrap();
+        let post_frame = send_frames(&fx_post).into_iter().next().unwrap().2;
+        assert_eq!(post_frame[0], CommandCode::SendMessage.as_byte());
+        assert_eq!(post_frame[1], TextType::PlainText.as_byte());
+        let wire_ts = u32::from_le_bytes(post_frame[3..7].try_into().unwrap());
+        assert!(
+            wire_ts > login_ts && wire_ts > min_prior_ts,
+            "{case_name}: wire_ts {wire_ts} must strictly exceed login_ts {login_ts} and prior {min_prior_ts}"
+        );
+
+        let _ = ack_all_writes(&mut engine, &fx_post, clk(post_mono + 5, op_unix));
+        let _ = rx(
+            &mut engine,
+            g,
+            sent_frame(0, [0xD1; 4], 500),
+            clk(post_mono + 10, op_unix),
+        );
+        let _ = rx(
+            &mut engine,
+            g,
+            send_confirmed_frame([0xD1; 4], 80),
+            clk(post_mono + 20, op_unix),
+        );
+        let persisted = store.fetch_room_message(post_id).unwrap().unwrap();
+        assert_eq!(persisted.status_raw_value, MESSAGE_STATUS_DELIVERED);
+        assert_eq!(persisted.timestamp, wire_ts);
+    }
+}
+
+#[test]
+fn flood_attempt_path_update_skips_rollback_while_no_path_update_restores_before_next_mesh() {
+    let rep_a = typed_contact(0xB1, ContactType::Repeater, "RepA", 0xAA);
+    let rep_b = typed_contact(0xB2, ContactType::Repeater, "RepB", 0xBB);
+    let (pk_a, pk_b) = (rep_a.public_key, rep_b.public_key);
+    let (_dir, _store, mut engine, g, _) = open_ready_engine(
+        14,
+        "v1.19.0",
+        pk(0xB0),
+        "Me",
+        &[rep_a.clone(), rep_b.clone()],
+    );
+
+    let drive_status_to_flood = |engine: &mut AppEngine,
+                                 op_id: u64,
+                                 contact: &meshcore::MeshContact,
+                                 priority: MeshRequestPriority,
+                                 t0: u64|
+     -> u64 {
+        let mut fx = engine
+            .step(
+                EngineInput::BinaryQuery {
+                    op_id: RemoteOpId(op_id),
+                    public_key: PublicKey(contact.public_key),
+                    request: BinaryQueryRequest::Status {
+                        contact_type: Some(ContactType::Repeater),
+                        priority,
+                    },
+                    allow_flood_fallback: true,
+                },
+                clk(t0, 10),
+            )
+            .unwrap();
+        let _ = ack_all_writes(engine, &fx, clk(t0 + 1, 10));
+        if send_frames(&fx)
+            .iter()
+            .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
+        {
+            fx = rx(engine, g, ok_frame(), clk(t0 + 2, 10));
+            let _ = ack_all_writes(engine, &fx, clk(t0 + 3, 10));
+        }
+        assert_eq!(
+            send_frames(&fx)[0].2[0],
+            CommandCode::SendStatusRequest.as_byte()
+        );
+        let _ = rx(
+            engine,
+            g,
+            sent_frame(0, [op_id as u8; 4], 500),
+            clk(t0 + 5, 10),
+        );
+        let mut t = engine.next_deadline().unwrap().0 + 1;
+        let fx_r1 = engine.step(EngineInput::Tick, clk(t, 15)).unwrap();
+        let _ = ack_all_writes(engine, &fx_r1, clk(t + 1, 15));
+        if send_frames(&fx_r1)
+            .iter()
+            .any(|(_, _, b)| b.first() == Some(&CommandCode::SendStatusRequest.as_byte()))
+        {
+            let _ = rx(
+                engine,
+                g,
+                sent_frame(0, [op_id as u8 + 1; 4], 500),
+                clk(t + 2, 15),
+            );
+            t = engine.next_deadline().unwrap().0 + 1;
+            let fx_lkp = engine.step(EngineInput::Tick, clk(t, 20)).unwrap();
+            assert_eq!(
+                send_frames(&fx_lkp)[0].2[0],
+                CommandCode::GetContactByKey.as_byte()
+            );
+            let _ = ack_all_writes(engine, &fx_lkp, clk(t + 1, 20));
+        } else {
+            assert_eq!(
+                send_frames(&fx_r1)[0].2[0],
+                CommandCode::GetContactByKey.as_byte()
+            );
+        }
+        let fx_rst = rx(engine, g, contact_frame(contact), clk(t + 2, 20));
+        assert_eq!(
+            send_frames(&fx_rst)[0].2[0],
+            CommandCode::ResetPath.as_byte()
+        );
+        let fx_fl = rx(engine, g, ok_frame(), clk(t + 4, 20));
+        assert_eq!(
+            send_frames(&fx_fl)[0].2[0],
+            CommandCode::SendStatusRequest.as_byte()
+        );
+        let _ = rx(
+            engine,
+            g,
+            sent_frame(1, [op_id as u8 + 2; 4], 500),
+            clk(t + 6, 20),
+        );
+        t + 6
+    };
+
+    let mut rep_a_learned = rep_a.clone();
+    rep_a_learned.out_path = meshcore::MeshPath::direct(1, vec![0xCC]).unwrap();
+    let t1 = drive_status_to_flood(
+        &mut engine,
+        1101,
+        &rep_a,
+        MeshRequestPriority::Interactive,
+        1_000,
+    );
+    let mut path_upd = vec![ResponseCode::PathUpdate.as_byte()];
+    path_upd.extend_from_slice(&pk_a);
+    let fx_pu1 = rx(&mut engine, g, path_upd.clone(), clk(t1 + 5, 21));
+    if send_frames(&fx_pu1)
+        .iter()
+        .any(|(_, _, b)| b.first() == Some(&CommandCode::GetContactByKey.as_byte()))
+    {
+        let _ = rx(
+            &mut engine,
+            g,
+            contact_frame(&rep_a_learned),
+            clk(t1 + 6, 21),
+        );
+    }
+    let dl1 = engine.next_deadline().unwrap().0 + 1;
+    let fx_to1 = engine.step(EngineInput::Tick, clk(dl1, 30)).unwrap();
+    assert!(
+        !send_frames(&fx_to1)
+            .iter()
+            .any(|(_, _, b)| b.first() == Some(&CommandCode::UpdateContact.as_byte())),
+        "saw_path_update during FloodAttempt must suppress UpdateContact rollback on timeout"
+    );
+    assert!(fx_to1.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::RemoteAdminCompleted {
+            op_id: RemoteOpId(1101),
+            result: Err(OpError::Timeout),
+            ..
+        })
+    )));
+
+    let t2 = drive_status_to_flood(
+        &mut engine,
+        1102,
+        &rep_a,
+        MeshRequestPriority::Background,
+        dl1 + 1_000,
+    );
+    let fx_pu2 = rx(&mut engine, g, path_upd, clk(t2 + 5, 35));
+    if send_frames(&fx_pu2)
+        .iter()
+        .any(|(_, _, b)| b.first() == Some(&CommandCode::GetContactByKey.as_byte()))
+    {
+        let _ = rx(
+            &mut engine,
+            g,
+            contact_frame(&rep_a_learned),
+            clk(t2 + 6, 35),
+        );
+    }
+    let fx_preempt = engine
+        .step(
+            EngineInput::BinaryQuery {
+                op_id: RemoteOpId(1103),
+                public_key: PublicKey(pk_b),
+                request: BinaryQueryRequest::Status {
+                    contact_type: Some(ContactType::Repeater),
+                    priority: MeshRequestPriority::Interactive,
+                },
+                allow_flood_fallback: false,
+            },
+            clk(t2 + 10, 35),
+        )
+        .unwrap();
+    assert!(
+        !send_frames(&fx_preempt)
+            .iter()
+            .any(|(_, _, b)| b.first() == Some(&CommandCode::UpdateContact.as_byte())),
+        "saw_path_update during FloodAttempt must suppress UpdateContact rollback on preemption"
+    );
+    assert_eq!(
+        send_frames(&fx_preempt)[0].2[0],
+        CommandCode::SendStatusRequest.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_preempt, clk(t2 + 11, 35));
+    let _ = rx(
+        &mut engine,
+        g,
+        sent_frame(0, [0x33; 4], 500),
+        clk(t2 + 15, 35),
+    );
+    let dl_b = engine.next_deadline().unwrap().0 + 1;
+    let fx_b_r = engine.step(EngineInput::Tick, clk(dl_b, 40)).unwrap();
+    let _ = ack_all_writes(&mut engine, &fx_b_r, clk(dl_b + 1, 40));
+    let _ = rx(
+        &mut engine,
+        g,
+        sent_frame(0, [0x34; 4], 500),
+        clk(dl_b + 2, 40),
+    );
+    let dl_b2 = engine.next_deadline().unwrap().0 + 1;
+    let _ = engine.step(EngineInput::Tick, clk(dl_b2, 45)).unwrap();
+
+    let t3 = drive_status_to_flood(
+        &mut engine,
+        1104,
+        &rep_a,
+        MeshRequestPriority::Interactive,
+        dl_b2 + 1_000,
+    );
+    let fx_q = engine
+        .step(
+            EngineInput::BinaryQuery {
+                op_id: RemoteOpId(1105),
+                public_key: PublicKey(pk_b),
+                request: BinaryQueryRequest::Status {
+                    contact_type: Some(ContactType::Repeater),
+                    priority: MeshRequestPriority::Interactive,
+                },
+                allow_flood_fallback: false,
+            },
+            clk(t3 + 5, 50),
+        )
+        .unwrap();
+    assert!(
+        send_frames(&fx_q).is_empty(),
+        "queued behind active FloodAttempt"
+    );
+
+    let dl3 = engine.next_deadline().unwrap().0 + 1;
+    let fx_to3 = engine.step(EngineInput::Tick, clk(dl3, 60)).unwrap();
+    let frames_to3 = send_frames(&fx_to3);
+    assert_eq!(
+        frames_to3.len(),
+        1,
+        "UpdateContact rollback must run before queued next Mesh request"
+    );
+    assert_eq!(
+        (frames_to3[0].2[0], frames_to3[0].2[35], frames_to3[0].2[36]),
+        (CommandCode::UpdateContact.as_byte(), 1, 0xAA)
+    );
+    assert!(fx_to3.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::RemoteAdminCompleted {
+            op_id: RemoteOpId(1104),
+            result: Err(OpError::Timeout),
+            ..
+        })
+    )));
+    let _ = ack_all_writes(&mut engine, &fx_to3, clk(dl3 + 1, 60));
+    let fx_next_mesh = rx(&mut engine, g, ok_frame(), clk(dl3 + 5, 60));
+    assert_eq!(
+        send_frames(&fx_next_mesh)[0].2[0],
+        CommandCode::SendStatusRequest.as_byte()
+    );
+}
+
+#[test]
+fn same_second_status_request_advances_room_login_and_post_wire_timestamp() {
+    let rep = typed_contact(0xC1, ContactType::Repeater, "HillRep", 0xAA);
+    let room = typed_contact(0xC2, ContactType::Room, "TownRoom", 0xBB);
+    let (rep_pk, room_pk) = (rep.public_key, room.public_key);
+    let room_p6: [u8; 6] = room_pk[..6].try_into().unwrap();
+    let (_dir, store, mut engine, g, _) =
+        open_ready_engine(14, "v1.19.0", pk(0xC0), "Me", &[rep, room]);
+    let rid = engine.active().unwrap().radio_id().unwrap();
+    let room_cid = contact_id_for(&store, rid, &room_pk);
+
+    let elapsed_secs = 10u32;
+    let t_now = BASE_UNIX + elapsed_secs;
+    let t0 = u64::from(elapsed_secs) * 1_000;
+
+    let mut fx_status = engine
+        .step(
+            EngineInput::BinaryQuery {
+                op_id: RemoteOpId(1201),
+                public_key: PublicKey(rep_pk),
+                request: BinaryQueryRequest::Status {
+                    contact_type: Some(ContactType::Repeater),
+                    priority: MeshRequestPriority::Interactive,
+                },
+                allow_flood_fallback: false,
+            },
+            clk(t0, elapsed_secs),
+        )
+        .unwrap();
+    let _ = ack_all_writes(&mut engine, &fx_status, clk(t0 + 1, elapsed_secs));
+    if send_frames(&fx_status)
+        .iter()
+        .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
+    {
+        fx_status = rx(&mut engine, g, ok_frame(), clk(t0 + 2, elapsed_secs));
+        let _ = ack_all_writes(&mut engine, &fx_status, clk(t0 + 3, elapsed_secs));
+    }
+    assert_eq!(
+        send_frames(&fx_status)[0].2[0],
+        CommandCode::SendStatusRequest.as_byte()
+    );
+
+    // Firmware getCurrentTimeUnique() returns T on RequestStatus, advancing last_unique = T.
+    let _ = rx(
+        &mut engine,
+        g,
+        sent_frame(0, t_now.to_le_bytes(), 500),
+        clk(t0 + 5, elapsed_secs),
+    );
+    let mut status_resp = vec![ResponseCode::StatusResponse.as_byte(), 0];
+    status_resp.extend_from_slice(&rep_pk[..6]);
+    status_resp.extend_from_slice(&3900u16.to_le_bytes());
+    status_resp.extend_from_slice(&0u16.to_le_bytes());
+    status_resp.extend_from_slice(&(-110i16).to_le_bytes());
+    status_resp.extend_from_slice(&(-70i16).to_le_bytes());
+    status_resp.extend_from_slice(&1u32.to_le_bytes());
+    status_resp.extend_from_slice(&1u32.to_le_bytes());
+    status_resp.extend_from_slice(&1u32.to_le_bytes());
+    status_resp.extend_from_slice(&60u32.to_le_bytes());
+    status_resp.extend_from_slice(&1u32.to_le_bytes());
+    status_resp.extend_from_slice(&1u32.to_le_bytes());
+    status_resp.extend_from_slice(&1u32.to_le_bytes());
+    status_resp.extend_from_slice(&1u32.to_le_bytes());
+    status_resp.extend_from_slice(&0u16.to_le_bytes());
+    status_resp.extend_from_slice(&20i16.to_le_bytes());
+    status_resp.extend_from_slice(&0u16.to_le_bytes());
+    status_resp.extend_from_slice(&0u16.to_le_bytes());
+    status_resp.extend_from_slice(&[0u8; 12]);
+    let fx_status_done = rx(&mut engine, g, status_resp, clk(t0 + 10, elapsed_secs));
+    assert!(fx_status_done.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::RemoteAdminCompleted {
+            op_id: RemoteOpId(1201),
+            result: Ok(_),
+            ..
+        })
+    )));
+
+    // Same-second JoinRoom calls getCurrentTimeUnique() -> T + 1 on companion firmware.
+    let login_ts = t_now + 1;
+    let session_id = login_session(
+        &mut engine,
+        g,
+        1202,
+        EngineInput::JoinRoom {
+            op_id: RemoteOpId(1202),
+            contact_id: room_cid,
+            password: LoginPasswordSource::Explicit(SecretString::new("admin")),
+            password_persistence: LoginPasswordPersistence::PreserveStored,
+            use_flood_override: false,
+        },
+        room_p6,
+        t0 + 20,
+        elapsed_secs,
+    );
+
+    let post_id = uuid(0xC3);
+    let fx_post = engine
+        .step(
+            EngineInput::SendRoomMessage {
+                op_id: RemoteOpId(1203),
+                session_id,
+                message_id: post_id,
+                text: "same second after status and login".into(),
+            },
+            clk(t0 + 50, elapsed_secs),
+        )
+        .unwrap();
+    let post_frame = send_frames(&fx_post).into_iter().next().unwrap().2;
+    assert_eq!(post_frame[0], CommandCode::SendMessage.as_byte());
+    assert_eq!(post_frame[1], TextType::PlainText.as_byte());
+    let wire_ts = u32::from_le_bytes(post_frame[3..7].try_into().unwrap());
+    assert!(
+        wire_ts > login_ts,
+        "room post wire_ts {wire_ts} must strictly exceed same-second room login_ts {login_ts} (T + 2 > T + 1)"
+    );
+    assert_eq!(wire_ts, t_now + 2);
+
+    let _ = ack_all_writes(&mut engine, &fx_post, clk(t0 + 55, elapsed_secs));
+    let _ = rx(
+        &mut engine,
+        g,
+        sent_frame(0, [0xC4; 4], 500),
+        clk(t0 + 60, elapsed_secs),
+    );
+    let _ = rx(
+        &mut engine,
+        g,
+        send_confirmed_frame([0xC4; 4], 80),
+        clk(t0 + 70, elapsed_secs),
+    );
+    let persisted = store.fetch_room_message(post_id).unwrap().unwrap();
+    assert_eq!(persisted.status_raw_value, MESSAGE_STATUS_DELIVERED);
+    assert_eq!(persisted.timestamp, wire_ts);
 }

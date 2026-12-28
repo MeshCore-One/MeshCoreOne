@@ -344,9 +344,7 @@ impl AppEngine {
             )?
         {
             if recorded {
-                fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-                    crate::types::DirtyScopes::SETTINGS,
-                )));
+                fx.push(EngineEffect::Dirty(crate::types::DirtyScopes::SETTINGS));
             }
             return Ok(());
         }

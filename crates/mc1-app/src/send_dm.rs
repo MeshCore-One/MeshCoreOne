@@ -439,7 +439,7 @@ impl AppEngine {
                 }
                 Err(
                     SessionError::Cancelled
-                    | SessionError::Preempted { .. }
+                    | SessionError::Preempted
                     | SessionError::NotConnected
                     | SessionError::ConnectionLost,
                 ) => self.fail_active_dm(dm, cx),
@@ -701,7 +701,10 @@ impl AppEngine {
         {
             let _ = self
                 .store
-                .update_message_status_unless_delivered(dm.message_id, MESSAGE_STATUS_PENDING)?;
+                .update_message_status_unless_delivered_with_reaction(
+                    dm.message_id,
+                    MESSAGE_STATUS_PENDING,
+                )?;
             if let Some(a) = self.active.as_mut() {
                 a.send_queue.dm_queue.push_front(item);
                 a.send_queue.dm_park_until = Some(Self::park_deadline_from(cx.clock));
@@ -874,9 +877,7 @@ impl AppEngine {
             )?;
         }
         if mutated {
-            fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-                DirtyScopes::MESSAGES,
-            )));
+            fx.push(EngineEffect::Dirty(DirtyScopes::MESSAGES));
         }
         Ok(())
     }

@@ -368,13 +368,12 @@ struct MapViewModelDiscoveredTests {
 
     let viewModel = Self.makeViewModel(dataStore: dataStore, radioID: radioID)
 
-    async let older: Void = viewModel.loadMapData(filter: MapFilterState(showDiscovered: true), showsLoadingChrome: true)
-    // Wait until the first load latches a generation so the second call is strictly newer.
-    while viewModel.loadGenerationForTesting == 0 {
-      await Task.yield()
+    let older = Task {
+      await viewModel.loadMapData(filter: MapFilterState(showDiscovered: true), showsLoadingChrome: true)
     }
+    try await waitUntil("older load enters fetch") { viewModel.isLoading }
     await viewModel.loadMapData(filter: MapFilterState(showDiscovered: false), showsLoadingChrome: true)
-    await older
+    await older.value
 
     #expect(viewModel.visibleDiscovered.isEmpty)
     #expect(viewModel.visibleContacts.count == 1)
@@ -543,7 +542,7 @@ struct MapViewModelDiscoveredTests {
     #expect(viewModel.mapPoints.count == 2)
     #expect(viewModel.errorMessage == nil)
 
-    viewModel.simulateLoadFailureForTesting = true
+    container.shutdown()
     await viewModel.loadMapData(filter: MapFilterState(
       showChat: false,
       showRepeater: true,

@@ -11,7 +11,7 @@ use mc1_store::backup::stage::{
 };
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
-use std::fs::{self, File};
+use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -63,7 +63,7 @@ fn collect_trace_envelopes(val: &Value, out: &mut Vec<Value>) {
 }
 
 #[test]
-fn stage_all_repo_backup_fixtures_and_owned_fd() {
+fn stage_all_repo_backup_fixtures() {
     let tmp = TempDir::new().unwrap();
     let dir = fixtures_dir();
     let cancel = AtomicBool::new(false);
@@ -74,18 +74,6 @@ fn stage_all_repo_backup_fixtures_and_owned_fd() {
     assert!(sqlite_path.exists());
     drop(staged_bin);
     assert!(!sqlite_path.exists());
-
-    #[cfg(unix)]
-    {
-        let fd = File::open(&bin_path).unwrap().into();
-        assert!(
-            stage_backup(BackupSource::OwnedFd(fd), tmp.path(), &cancel)
-                .unwrap()
-                .manifest
-                .device_count
-                > 0
-        );
-    }
 
     for name in [
         "full-envelope.json",

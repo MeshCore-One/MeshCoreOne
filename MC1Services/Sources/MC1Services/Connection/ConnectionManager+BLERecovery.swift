@@ -131,55 +131,38 @@ extension ConnectionManager {
     if let accepted = request.physicalOrigin, origin.generation < accepted.generation { return }
     switch event {
     case .remoteLinkLost:
-      notePowerOffRemoteLoss(deviceID: origin.deviceID, eventTime: origin.eventTime)
+      if installedLink?.requestID == request.id { installedLink?.resource.revoke() }
+      request.revokeAttempt()
     case let .autoReconnecting(_, errorInfo):
+      if installedLink?.requestID == request.id { installedLink?.resource.revoke() }
+      request.revokeAttempt()
       persistDisconnectDiagnostic("source=ble.autoReconnecting, device=\(origin.deviceID.uuidString.prefix(8)), error=\(errorInfo)")
-      if radioEraseBlocksReconnect {
-        deferredBLERecovery = DeferredBLERecovery(
-          requestID: request.id,
-          origin: origin,
-          reconnectedOrigin: nil
-        )
-        return
-      }
+      if radioEraseBlocksReconnect { return }
       if shouldDeferOpportunisticReconnect, request.origin != .pairing {
         await retireLostBLE(request, origin: origin, error: nil)
         return
       }
-      guard !powerOffSuppressesReconnect(for: origin.deviceID) else { return }
       await enterBLERecovery(request, origin: origin)
     case .reconnected:
-      if radioEraseBlocksReconnect {
-        if deferredBLERecovery?.requestID == request.id,
-           deferredBLERecovery?.origin.generation == origin.generation {
-          deferredBLERecovery?.reconnectedOrigin = origin
-        }
-        return
-      }
+      if radioEraseBlocksReconnect { return }
       guard let recovery = activeBLERecovery, recovery.requestID == request.id,
             request.physicalOrigin?.generation == origin.generation else { return }
       await completeBLERecovery(recovery)
     case let .disconnected(_, error):
-      if radioEraseBlocksReconnect {
-        if deferredBLERecovery?.origin.deviceID == origin.deviceID {
-          deferredBLERecovery = nil
-        }
-        return
-      }
+      if installedLink?.requestID == request.id { installedLink?.resource.revoke() }
+      request.revokeAttempt()
+      if radioEraseBlocksReconnect { return }
       await retireLostBLE(request, origin: origin, error: error)
     }
   }
 
   func enterBLERecovery(_ request: ConnectionRequest, origin: BLELifecycleOrigin) async {
     guard owns(request) else { return }
-    if deferredBLERecovery?.requestID == request.id {
-      deferredBLERecovery = nil
-    }
     if let recovery = activeBLERecovery,
        recovery.requestID == request.id, request.physicalOrigin?.generation == origin.generation { return }
     request.physicalOrigin = origin
     request.handedOff = true
-    request.binding?.revoke()
+    request.revokeAttempt()
     let recovery = beginBLERecovery(deviceID: origin.deviceID, requestID: request.id)
     let barrier = beginOwnedRetirement(previousRequest: request, phase: .connecting, closePhysical: false, retainMembership: true)
     await onAutoReconnectStarted?(barrier.receipt)
@@ -191,11 +174,11 @@ extension ConnectionManager {
   func rebuildBLEStack(_ recovery: ActiveBLERecovery) async throws {
     guard let request = desiredRequest, request.id == recovery.requestID,
           isCurrentBLERecovery(recovery), connectionIntent.wantsConnection,
-          !powerOffBlocksReconnect, !radioEraseBlocksReconnect else { throw CancellationError() }
+          !radioEraseBlocksReconnect else { throw CancellationError() }
     await retirementTask?.value
     try requireOwnership(request)
     guard isCurrentBLERecovery(recovery),
-          !powerOffBlocksReconnect, !radioEraseBlocksReconnect else { throw CancellationError() }
+          !radioEraseBlocksReconnect else { throw CancellationError() }
     _ = try await establishAttempt(request, preservePhysicalBLE: true)
     try requireOwnership(request)
   }
@@ -224,9 +207,6 @@ extension ConnectionManager {
   private func retireLostBLE(_ request: ConnectionRequest, origin: BLELifecycleOrigin, error: BLEError?) async {
     guard owns(request), !radioEraseBlocksReconnect else { return }
     if let accepted = request.physicalOrigin, accepted.generation > origin.generation { return }
-    if deferredBLERecovery?.requestID == request.id {
-      deferredBLERecovery = nil
-    }
     clearBLERecovery()
     let barrier = beginOwnedRetirement(previousRequest: request, phase: .disconnected, closePhysical: false, retainMembership: true)
     await barrier.value

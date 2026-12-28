@@ -111,14 +111,14 @@
         longitude: 0,
         lastModified: Date(timeIntervalSince1970: 0)
       ))
-      let picker = MockAccessorySetupKitService()
+      let picker = MockAccessorySetupKitService(requiresActiveSession: false)
       picker.isSessionActive = false
       let manager = ConnectionManager(
         modelContainer: container,
         defaults: defaults,
         stateMachine: MockBLEStateMachine(),
         transport: radio,
-        pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false)
+        pairing: picker
       )
       defer {
         Task { @MainActor in

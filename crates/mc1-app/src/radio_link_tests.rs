@@ -484,12 +484,16 @@ fn flood_scope_cache_transitions_and_import_private_key_disabled() {
         ResponseCode::Error.as_byte(),
         ErrorCode::UnsupportedCommand.as_byte(),
     ]);
+    assert!(h.take_sent().is_empty());
     assert_eq!(
-        h.take_sent()[0].1[0],
-        CommandCode::SendChannelMessage.as_byte()
+        h.take_finished(),
+        vec![(
+            3,
+            Err(SessionError::DeviceError {
+                code: ErrorCode::UnsupportedCommand.as_byte()
+            })
+        )]
     );
-    h.deliver(vec![ResponseCode::Ok.as_byte()]);
-    assert_eq!(h.take_finished(), vec![(3, Ok(CommandOutput::Unit))]);
 
     let _ = h.enqueue(4, ch_cmd(1, "ok-caches"), Some(scope));
     assert_eq!(h.take_sent()[0].1[0], CommandCode::SetFloodScope.as_byte());
@@ -520,10 +524,7 @@ fn flood_scope_cache_transitions_and_import_private_key_disabled() {
         Some(FloodScopeKey::Unscoped),
     );
     assert_eq!(h.take_sent()[0].1[0], CommandCode::SetFloodScope.as_byte());
-    h.deliver(vec![
-        ResponseCode::Error.as_byte(),
-        ErrorCode::UnsupportedCommand.as_byte(),
-    ]);
+    h.deliver(vec![ResponseCode::Ok.as_byte()]);
     let data_frame = h.take_sent();
     assert_eq!(
         (data_frame[0].1[0], data_frame[0].1[2]),
@@ -537,7 +538,10 @@ fn flood_scope_cache_transitions_and_import_private_key_disabled() {
         h.take_sent()[0].1,
         vec![CommandCode::SetFloodScope.as_byte(), 0]
     );
-    h.deliver(vec![ResponseCode::Ok.as_byte()]);
+    h.deliver(vec![
+        ResponseCode::Error.as_byte(),
+        ErrorCode::UnsupportedCommand.as_byte(),
+    ]);
     assert_eq!(
         h.take_sent()[0].1[0],
         CommandCode::SendChannelMessage.as_byte()
@@ -1058,7 +1062,7 @@ fn route_repair_rollback_on_timeout_cancel_and_ephemeral_flood_override() {
     assert!(h.route_changes.is_empty());
     h.advance(15_000);
 
-    assert!(h.take_finished().is_empty());
+    assert_eq!(h.take_finished(), vec![(1, Err(SessionError::Timeout))]);
     let rollback = h.ack_sent();
     assert_eq!(
         (rollback[0], rollback[35], &rollback[36..38]),
@@ -1066,7 +1070,6 @@ fn route_repair_rollback_on_timeout_cancel_and_ephemeral_flood_override() {
     );
     h.deliver(vec![ResponseCode::Ok.as_byte()]);
     assert!(h.route_changes.is_empty());
-    assert_eq!(h.take_finished(), vec![(1, Err(SessionError::Timeout))]);
 
     let h_ov = h.enqueue_mesh_with_repair(
         2,
@@ -1076,9 +1079,7 @@ fn route_repair_rollback_on_timeout_cancel_and_ephemeral_flood_override() {
         },
         MeshRequestPriority::Interactive,
         None,
-        RouteRepairPolicy::FloodOverride {
-            require_direct: true,
-        },
+        RouteRepairPolicy::FloodOverride,
     );
     let _ = h.ack_sent();
     h.deliver(contact_frame_with_path(pk, "Hilltop", 2, &saved_path));
@@ -1106,9 +1107,7 @@ fn route_repair_rollback_on_timeout_cancel_and_ephemeral_flood_override() {
         },
         MeshRequestPriority::Interactive,
         None,
-        RouteRepairPolicy::FloodOverride {
-            require_direct: false,
-        },
+        RouteRepairPolicy::FloodOverride,
     );
     let _ = h.ack_sent();
     h.deliver(contact_frame_with_path(pk, "Hilltop", 2, &saved_path));
@@ -1400,4 +1399,57 @@ fn login_fail_after_path_update_retains_route_and_local_timeout_cancels_pending_
         )]
     ));
     assert!(to.link.drain_pending_cancels().is_empty());
+}
+
+#[test]
+fn cancel_local_zeroizes_and_clears_then_send_secret_frame() {
+    let mut h = TestHarness::new();
+    let scope = FloodScopeKey::Key([0xDD; 16]);
+    let _ = h.enqueue(1, ch_cmd(0, "prime-scope"), Some(scope));
+    let _ = h.ack_sent();
+    h.deliver(vec![ResponseCode::Ok.as_byte()]);
+    let _ = h.ack_sent();
+    h.deliver(vec![ResponseCode::Ok.as_byte()]);
+    let _ = h.take_finished();
+
+    let secret_pw = "secret-admin-pw";
+    let handle = h.enqueue_mesh(
+        2,
+        Command::SendLogin {
+            destination: [0x55; 32],
+            password: meshcore::Secret::new(secret_pw.into()),
+        },
+        MeshRequestPriority::Interactive,
+        None,
+    );
+    let set_scope = h.ack_sent();
+    assert_eq!(set_scope, vec![CommandCode::SetFloodScope.as_byte(), 0]);
+
+    let has_secret_before = match &h.link.active_local.as_ref().unwrap().expect {
+        super::Expect::ThenSend { next_frame, .. } => next_frame
+            .windows(secret_pw.len())
+            .any(|w| w == secret_pw.as_bytes()),
+        _ => false,
+    };
+    assert!(
+        has_secret_before,
+        "witness: ThenSend holds secret next_frame before cancel"
+    );
+
+    let eff = h.link.cancel(handle, MonotonicMillis(h.now_ms));
+    h.record(eff);
+
+    match &h.link.active_local.as_ref().unwrap().expect {
+        super::Expect::ThenSend { next_frame, .. } => {
+            assert!(next_frame.is_empty());
+            assert!(
+                !next_frame
+                    .windows(secret_pw.len())
+                    .any(|w| w == secret_pw.as_bytes())
+            );
+        }
+        other => panic!("expected detached ThenSend, got {other:?}"),
+    }
+    h.deliver(vec![ResponseCode::Ok.as_byte()]);
+    assert!(h.take_sent().is_empty());
 }

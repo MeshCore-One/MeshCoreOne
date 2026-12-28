@@ -66,7 +66,7 @@ struct RetainedAdminPartitionTests {
         repeaterAdminService: { appState.services?.repeaterAdminService },
         roomAdminService: { appState.services?.roomAdminService },
         contactService: { appState.services?.contactService },
-        nodeSnapshotService: { appState.services?.nodeSnapshotService },
+        snapshotDataStore: { appState.services?.dataStore },
         deviceHashSize: { appState.connectedDevice?.hashSize },
         remoteNodeService: { appState.connectionSnapshot(for: harness.canonicalRadioID)?.services.remoteNodeService },
         dataStore: { appState.offlineDataStore },

@@ -1,6 +1,3 @@
-#if canImport(UIKit)
-  import AccessorySetupKit
-#endif
 import Foundation
 @testable import MC1Services
 import Synchronization
@@ -34,7 +31,7 @@ struct ConnectionManagerPairingAndEraseTests {
       let pickerGate = AsyncStream<Void>.makeStream()
       ask.pickerEnteredSignal = pickerEntered.continuation
       ask.pickerGate = pickerGate.stream
-      ask.setPairedAccessories([ASAccessory(bluetoothIdentifier: harness.peripheralID, displayName: "PairedRadio")])
+      ask.setPairedAccessories([.init(bluetoothIdentifier: harness.peripheralID, displayName: "PairedRadio")])
       ask.setPickerResult(.success(harness.peripheralID))
 
       let pairTask = Task { @MainActor in
@@ -57,17 +54,40 @@ struct ConnectionManagerPairingAndEraseTests {
 
       let orphanID = UUID()
       ask.setPairedAccessories([
-        ASAccessory(bluetoothIdentifier: harness.peripheralID, displayName: "LiveRadio"),
-        ASAccessory(bluetoothIdentifier: orphanID, displayName: "OrphanRadio")
+        .init(bluetoothIdentifier: harness.peripheralID, displayName: "LiveRadio"),
+        .init(bluetoothIdentifier: orphanID, displayName: "OrphanRadio")
       ])
       let missing = try await manager.systemAccessoriesMissingDeviceRecord()
       #expect(missing.map(\.id) == [orphanID])
 
+      let requestIDBeforeRemoval = try #require(manager.connectionRequestID)
+      manager.isPairingFlowActive = true
+      ask.emitAccessoryRemovedDuringRemoveDevice = true
       try await manager.removeSystemAccessoriesMissingDeviceRecord([harness.peripheralID, orphanID])
+      ask.simulateAccessoryRemoved(orphanID)
+      await Task.yield()
       #expect(ask.removeAccessoryCallCount == 1)
       #expect(ask.lastRemovedDeviceID == orphanID)
       #expect(ask.accessory(for: harness.peripheralID) != nil)
       #expect(ask.accessory(for: orphanID) == nil)
+      #expect(manager.connectionRequestID == requestIDBeforeRemoval)
+      #expect(manager.connectionState == .ready)
+
+      let freshID = UUID()
+      ask.setPairedAccessories([
+        .init(bluetoothIdentifier: harness.peripheralID, displayName: "LiveRadio"),
+        .init(bluetoothIdentifier: freshID, displayName: "FreshRadio")
+      ])
+      ask.setPickerResult(.success(freshID))
+      ask.pickerEnteredSignal = nil
+      ask.pickerGate = nil
+      let freshResult = try await manager.pairNewDevice()
+      manager.isPairingFlowActive = false
+      guard case let .operational(freshSnapshot) = freshResult else {
+        Issue.record("Expected fresh pairing after orphan cleanup to reach operational state")
+        return
+      }
+      #expect(freshSnapshot.device.id == freshID)
     }
   }
 
@@ -76,7 +96,7 @@ struct ConnectionManagerPairingAndEraseTests {
     try await ConnectionManagerTestHarness.withHarness(requiresActivePairingSession: true) { harness in
       let manager = harness.manager
       let ask = harness.accessorySetupKit
-      ask.setPairedAccessories([ASAccessory(bluetoothIdentifier: harness.peripheralID, displayName: "PrimaryRadio")])
+      ask.setPairedAccessories([.init(bluetoothIdentifier: harness.peripheralID, displayName: "PrimaryRadio")])
       _ = try await ask.activateSession()
 
       let otherRadioID = UUID()
@@ -146,7 +166,7 @@ struct ConnectionManagerPairingAndEraseTests {
     try await ConnectionManagerTestHarness.withHarness(requiresActivePairingSession: true) { harness in
       let manager = harness.manager
       let ask = harness.accessorySetupKit
-      ask.setPairedAccessories([ASAccessory(bluetoothIdentifier: harness.peripheralID, displayName: "DualRadio")])
+      ask.setPairedAccessories([.init(bluetoothIdentifier: harness.peripheralID, displayName: "DualRadio")])
       _ = try await ask.activateSession()
 
       _ = try await harness.connectBLE()
@@ -180,7 +200,7 @@ struct ConnectionManagerPairingAndEraseTests {
     ) { harness in
       let manager = harness.manager
       let ask = harness.accessorySetupKit
-      ask.setPairedAccessories([ASAccessory(bluetoothIdentifier: harness.peripheralID, displayName: "EraseRadio")])
+      ask.setPairedAccessories([.init(bluetoothIdentifier: harness.peripheralID, displayName: "EraseRadio")])
       _ = try await ask.activateSession()
 
       let bleResult = try await harness.connectBLE()
@@ -243,7 +263,7 @@ struct ConnectionManagerPairingAndEraseTests {
     try await ConnectionManagerTestHarness.withHarness(requiresActivePairingSession: true) { harness in
       let manager = harness.manager
       let ask = harness.accessorySetupKit
-      ask.setPairedAccessories([ASAccessory(bluetoothIdentifier: harness.peripheralID, displayName: "ResetRadio")])
+      ask.setPairedAccessories([.init(bluetoothIdentifier: harness.peripheralID, displayName: "ResetRadio")])
       _ = try await ask.activateSession()
 
       _ = try await harness.connectBLE()
@@ -257,7 +277,7 @@ struct ConnectionManagerPairingAndEraseTests {
       }
 
       let factoryResetFramesAfterAttempt1 = harness.bleResponder.sentFrames.filter {
-        $0.first == ConnectionManagerTestHarness.RadioResponder.cmdFactoryReset
+        $0.first == CommandCode.factoryReset.rawValue
       }
       #expect(factoryResetFramesAfterAttempt1.count == 1)
       #expect(manager.radioCleanup[radioID]?.state == .failed)
@@ -270,7 +290,7 @@ struct ConnectionManagerPairingAndEraseTests {
       await manager.resumePendingRadioErases(pairingReady: true)
 
       let factoryResetFramesAfterRetry = harness.bleResponder.sentFrames.filter {
-        $0.first == ConnectionManagerTestHarness.RadioResponder.cmdFactoryReset
+        $0.first == CommandCode.factoryReset.rawValue
       }
       #expect(factoryResetFramesAfterRetry.count == 1)
       #expect(manager.radioCleanup[radioID]?.state == .completed)
@@ -332,34 +352,34 @@ struct ConnectionManagerPairingAndEraseTests {
       #expect(manager.connectionIntent.wantsConnection)
 
       harness.bleResponder.setPowerOffOutcome(.silence)
-      let powerOffTokenBox = Mutex<UUID?>(nil)
+      let powerOffReceiptBox = Mutex<ConnectionLossReceipt?>(nil)
       let powerOffTask = Task { @MainActor in
-        let token = try await manager.powerOffCurrentLink()
-        powerOffTokenBox.withLock { $0 = token }
+        let receipt = try await manager.powerOffCurrentLink()
+        powerOffReceiptBox.withLock { $0 = receipt }
       }
       try await waitUntil("poweroff CLI command reaches wire") {
         harness.bleResponder.sentFrames.contains {
-          $0.first == ConnectionManagerTestHarness.RadioResponder.cmdRunCliCommand
+          $0.first == CommandCode.runCliCommand.rawValue
         }
       }
-      #expect(manager.powerOffSuppressesReconnect(for: harness.peripheralID))
+      #expect(manager.connectionIntent.isUserDisconnected)
 
       try await waitUntil("advancing TestRustClock elapses poweroff silence grace") {
-        if powerOffTokenBox.withLock({ $0 }) != nil { return true }
+        if powerOffReceiptBox.withLock({ $0 }) != nil { return true }
         if harness.runtime.clock.sleeperCount > 0 {
           harness.runtime.clock.advance(milliseconds: 5000)
         }
-        return powerOffTokenBox.withLock { $0 } != nil
+        return powerOffReceiptBox.withLock { $0 } != nil
       }
       try await powerOffTask.value
 
-      let cleanupToken = try #require(powerOffTokenBox.withLock { $0 })
-      #expect(manager.powerOffOwnsCleanup(cleanupToken))
+      let lossReceipt = try #require(powerOffReceiptBox.withLock { $0 })
+      #expect(manager.isCurrent(lossReceipt))
       #expect(manager.connectionState == .disconnected)
       #expect(manager.connectionIntent == .userDisconnected)
 
       _ = await manager.disconnect(reason: .userInitiated)
-      #expect(!manager.powerOffOwnsCleanup(cleanupToken))
+      #expect(!manager.isCurrent(lossReceipt))
     }
   }
 }

@@ -1,6 +1,6 @@
 import Foundation
+internal import MC1FFIBindings
 
-/// Dispatches the two text envelopes without conflating their Base91 input layers.
 public enum MCOImageCodec {
   public static let v3Subtype: UInt8 = 0x13
   public static let v4Subtype: UInt8 = 0x14
@@ -16,12 +16,12 @@ public enum MCOImageCodec {
   private static let asciiNine: UInt8 = 0x39
 
   public static func isMCOImageText(_ text: String) -> Bool {
-    parsePrefix(in: text) != nil
+    isMcoImageText(text: text)
   }
 
   /// `im4:` text, which a channel sends as group data. `im3:` goes out as group text.
   public static func isChannelDataText(_ text: String) -> Bool {
-    parsePrefix(in: text)?.version == v4Version
+    isMcoImageChannelDataText(text: text)
   }
 
   public static func content(from text: String) -> MCOImageContent? {
@@ -42,14 +42,14 @@ public enum MCOImageCodec {
     }
     let version = header & versionMask
     let bytes = header == v4Subtype ? Data(payload.dropFirst()) : payload
-    return "im\(version):" + MCOImageBase91.encode(bytes)
+    return "im\(version):" + encodeBase91(data: bytes)
   }
 
   public static func appPayload(fromText text: String) throws -> Data {
-    guard let parsed = parsePrefix(in: text) else {
+    guard let payload = mcoImageAppPayloadFromText(text: text) else {
       throw MCOImageCodecError.damaged
     }
-    return try appPayload(version: parsed.version, body: parsed.body)
+    return payload
   }
 
   static func parsePrefix(in text: String) -> (trimmed: Substring, version: Int, body: Substring)? {
@@ -60,13 +60,13 @@ public enum MCOImageCodec {
           digits.utf8.allSatisfy({ $0 >= asciiZero && $0 <= asciiNine }),
           let version = Int(digits), (0...Int(versionMask)).contains(version) else { return nil }
     let body = trimmed[trimmed.index(after: colon)...]
-    guard MCOImageBase91.isEncodedText(body) else { return nil }
+    guard isBase91Text(text: String(body)) else { return nil }
     return (trimmed: trimmed, version: version, body: body)
   }
 
   static func decodeForChannel(version: Int, body: Substring) throws -> (content: MCOImageContent, rawPayload: Data) {
     guard version == v3Version || version == v4Version else { throw MCOImageCodecError.unsupported }
-    let payload = try appPayload(version: version, body: body)
+    let payload = try appPayload(fromText: "im\(version):\(body)")
     let decodedBody = Data(payload.dropFirst())
     switch version {
     case v3Version:
@@ -76,16 +76,6 @@ public enum MCOImageCodec {
     default:
       throw MCOImageCodecError.unsupported
     }
-  }
-
-  private static func appPayload(version: Int, body: Substring) throws -> Data {
-    let decoded = try MCOImageBase91.decode(body)
-    guard !decoded.isEmpty else { throw MCOImageCodecError.damaged }
-    if version == v4Version { return Data([v4Subtype]) + decoded }
-    guard decoded.first == (subtype << subtypeShift | UInt8(version)) else {
-      throw MCOImageCodecError.damaged
-    }
-    return decoded
   }
 
   private static func trimmedSlice(_ text: String) -> Substring {

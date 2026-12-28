@@ -557,7 +557,8 @@ impl AppEngine {
             }
             let prefix = self.self_author_prefix();
             let prev = self.resolve_room_wire_ts_watermark(rid, &s, pk)?;
-            let ts = next_monotonic_room_wire_timestamp(clock.unix.0, prev);
+            let now_unix = self.effective_room_wire_now(clock);
+            let ts = next_monotonic_room_wire_timestamp(now_unix, prev);
             self.advance_room_wire_ts(pk, ts);
             let dto = RoomMessageDto {
                 id: mid,
@@ -618,7 +619,8 @@ impl AppEngine {
             let prev = self.resolve_room_wire_ts_watermark(rid, &s, pk)?;
             let next_retry = ex.retry_attempt.saturating_add(1);
             let (wire_ts, wire_attempt_offset) = if prev.is_some_and(|p| ex.timestamp < p) {
-                let ts = next_monotonic_room_wire_timestamp(clock.unix.0, prev);
+                let now_unix = self.effective_room_wire_now(clock);
+                let ts = next_monotonic_room_wire_timestamp(now_unix, prev);
                 let prefix = self.self_author_prefix();
                 let dedup = room_message_dedup_key(ts, &prefix, &ex.text);
                 self.store
@@ -717,9 +719,7 @@ impl AppEngine {
             ));
         }
         if adm.recorded_blocked {
-            fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-                crate::types::DirtyScopes::SETTINGS,
-            )));
+            fx.push(EngineEffect::Dirty(crate::types::DirtyScopes::SETTINGS));
         }
         if let Some(saved) = adm.saved {
             mc1_log!(Level::INFO, "received room post", pub bytes = post_len);

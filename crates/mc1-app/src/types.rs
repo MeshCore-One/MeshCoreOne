@@ -4,7 +4,6 @@ use crate::link_types::{MeshRequestPriority, WriteError, WriteId};
 use crate::node_config_planner::{
     ConfigImportPreview, ConfigImportStep, ConfigSections, NodeConfig,
 };
-use crate::radio_wifi::{RadioWiFiCredentials, RadioWiFiStatus};
 use crate::region_discovery::RegionDiscoveryOutcome;
 use crate::remote_admin::BinaryQueryRequest;
 use crate::remote_login::LoginPasswordPersistence;
@@ -390,7 +389,6 @@ pub enum EngineInput {
         transport_id: DeviceId,
         connection_method: Option<ConnectionMethodDto>,
         utc_offset_secs: Option<i32>,
-        force_full_sync: bool,
     },
     TransportDisconnected {
         generation: LinkGeneration,
@@ -766,10 +764,6 @@ pub enum PushEvent {
         radio_id: RadioId,
         generation: LinkGeneration,
     },
-    AdvertContactSyncCompleted {
-        radio_id: RadioId,
-        outcome: AdvertContactSyncOutcome,
-    },
     NewContactDiscovered {
         radio_id: RadioId,
         contact_id: UuidBytes,
@@ -863,10 +857,6 @@ pub enum PushEvent {
         radio_id: RadioId,
         reboot_pending: bool,
     },
-    ContactsChanged {
-        radio_id: RadioId,
-    },
-    DirtyScopes(DirtyScopes),
     RemoteSessionRemoved {
         session_id: UuidBytes,
     },
@@ -887,17 +877,14 @@ pub enum PushEvent {
 impl PushEvent {
     pub fn dirty_scopes(&self) -> DirtyScopes {
         match self {
-            Self::DirtyScopes(scopes) => *scopes,
             Self::SyncCompleted { .. } => {
                 DirtyScopes::MESSAGES
                     | DirtyScopes::CONTACTS
                     | DirtyScopes::CHANNELS
                     | DirtyScopes::DEVICES
             }
-            Self::AdvertContactSyncCompleted { .. }
-            | Self::NewContactDiscovered { .. }
+            Self::NewContactDiscovered { .. }
             | Self::RoutingChanged { .. }
-            | Self::ContactsChanged { .. }
             | Self::ContactAdvertisementApplied { .. } => DirtyScopes::CONTACTS,
             Self::IdentityImportSucceeded { .. } | Self::RadioWiFiChanged { .. } => {
                 DirtyScopes::DEVICES | DirtyScopes::SETTINGS
@@ -1010,18 +997,6 @@ pub enum OpCompletion {
         session_id: UuidBytes,
         result: Result<(), OpError>,
     },
-    RadioWiFiStatusRead {
-        op_id: RemoteOpId,
-        result: Result<RadioWiFiStatus, OpError>,
-    },
-    RadioWiFiCredentialsRead {
-        op_id: RemoteOpId,
-        result: Result<RadioWiFiCredentials, OpError>,
-    },
-    RadioCliCompleted {
-        op_id: RemoteOpId,
-        result: Result<String, OpError>,
-    },
     SettingsOpCompleted {
         op_id: RemoteOpId,
         result: Result<SettingsOutput, OpError>,
@@ -1066,9 +1041,6 @@ impl OpCompletion {
             | Self::RoomSendRejected { op_id, .. }
             | Self::RoomRefreshCompleted { op_id, .. }
             | Self::RoomLeft { op_id, .. }
-            | Self::RadioWiFiStatusRead { op_id, .. }
-            | Self::RadioWiFiCredentialsRead { op_id, .. }
-            | Self::RadioCliCompleted { op_id, .. }
             | Self::SettingsOpCompleted { op_id, .. }
             | Self::RadioCommandCompleted { op_id, .. }
             | Self::NodeConfigExported { op_id, .. }
@@ -1107,10 +1079,6 @@ impl OpCompletion {
                     DirtyScopes::NONE
                 }
             }
-            Self::RadioCommandCompleted { result, .. } => match result {
-                Ok(RadioCommandOutput::Unit) => DirtyScopes::DEVICES | DirtyScopes::SETTINGS,
-                Ok(_) | Err(_) => DirtyScopes::NONE,
-            },
             Self::NodeConfigImported { .. } => {
                 DirtyScopes::CONTACTS
                     | DirtyScopes::CHANNELS
@@ -1128,6 +1096,7 @@ pub enum EngineEffect {
     Transport(TransportDirective),
     Push(PushEvent),
     Op(OpCompletion),
+    Dirty(DirtyScopes),
 }
 
 impl From<TransportDirective> for EngineEffect {
@@ -1152,7 +1121,7 @@ impl EngineEffect {
     pub fn completion_op_id(&self) -> Option<RemoteOpId> {
         match self {
             Self::Op(op) => op.completion_op_id(),
-            Self::Transport(_) | Self::Push(_) => None,
+            Self::Transport(_) | Self::Push(_) | Self::Dirty(_) => None,
         }
     }
 
@@ -1161,6 +1130,7 @@ impl EngineEffect {
             Self::Transport(d) => d.dirty_scopes(),
             Self::Push(e) => e.dirty_scopes(),
             Self::Op(o) => o.dirty_scopes(),
+            Self::Dirty(scopes) => *scopes,
         }
     }
 }

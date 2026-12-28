@@ -75,12 +75,6 @@ final class MapViewModel {
   private var currentFilter = MapFilterState()
   /// After the first successful (or empty) load, type toggles re-filter without a full fetch.
   private(set) var hasCompletedInitialLoad = false
-  /// Unit-test seam: next `loadMapData` throws after filter latches so the error path is covered.
-  var simulateLoadFailureForTesting = false
-  /// Unit-test seam: read `loadGeneration` so concurrent-load tests can wait until a load has entered.
-  var loadGenerationForTesting: Int {
-    loadGeneration
-  }
 
   // MARK: - Initialization
 
@@ -135,10 +129,6 @@ final class MapViewModel {
     isLoading = showsLoadingChrome
     errorMessage = nil
     do {
-      if simulateLoadFailureForTesting {
-        simulateLoadFailureForTesting = false
-        throw MapLoadSimulationError()
-      }
       let allContacts = try await dataStore.fetchContacts(radioID: radioID)
       guard generation == loadGeneration else { return }
 
@@ -398,12 +388,5 @@ final class MapViewModel {
     } else {
       centerOnAllContacts()
     }
-  }
-}
-
-/// Thrown only when `simulateLoadFailureForTesting` is set (unit tests).
-private struct MapLoadSimulationError: Error, LocalizedError {
-  var errorDescription: String? {
-    "Simulated map load failure"
   }
 }

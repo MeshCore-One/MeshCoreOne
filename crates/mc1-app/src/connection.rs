@@ -254,10 +254,13 @@ impl AppEngine {
                 self.store.delete_pending_send(row.id)?;
                 if msg.status != MESSAGE_STATUS_SENT
                     && !self.store.has_pending_send(row.message_id)?
-                    && self.store.update_message_status_unless_delivered(
-                        row.message_id,
-                        MESSAGE_STATUS_FAILED,
-                    )?
+                    && self
+                        .store
+                        .update_message_status_unless_delivered_with_reaction(
+                            row.message_id,
+                            MESSAGE_STATUS_FAILED,
+                        )?
+                        .updated
                 {
                     mutated = true;
                     fx.push(EngineEffect::Push(
@@ -281,9 +284,7 @@ impl AppEngine {
             queued_rows.push(row);
         }
         if mutated {
-            fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-                DirtyScopes::MESSAGES,
-            )));
+            fx.push(EngineEffect::Dirty(DirtyScopes::MESSAGES));
         }
 
         if let Some(active) = self.active.as_mut() {
@@ -299,7 +300,7 @@ impl AppEngine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::send_channel::{ActiveChannelSend, ChannelPayload};
     use crate::send_queue::QueuedChannelItem;
@@ -315,7 +316,7 @@ mod tests {
     };
     use std::sync::Arc;
 
-    fn clk(ms: u64) -> EngineClock {
+    pub(crate) fn clk(ms: u64) -> EngineClock {
         EngineClock {
             monotonic: MonotonicMillis(ms),
             unix: UnixSeconds(1_700_000_000 + (ms / 1_000) as u32),
@@ -333,7 +334,9 @@ mod tests {
         [seed; 16]
     }
 
-    fn send_frames(fx: &[EngineEffect]) -> Vec<(LinkGeneration, crate::WriteId, Vec<u8>)> {
+    pub(crate) fn send_frames(
+        fx: &[EngineEffect],
+    ) -> Vec<(LinkGeneration, crate::WriteId, Vec<u8>)> {
         fx.iter()
             .filter_map(|e| match e {
                 EngineEffect::Transport(TransportDirective::SendFrame {
@@ -347,9 +350,18 @@ mod tests {
     }
 
     fn self_info_frame(public_key: [u8; 32], name: &str) -> Vec<u8> {
+        self_info_frame_with_other_params(public_key, name, [0u8; 4])
+    }
+
+    fn self_info_frame_with_other_params(
+        public_key: [u8; 32],
+        name: &str,
+        other_params: [u8; 4],
+    ) -> Vec<u8> {
         let mut f = vec![ResponseCode::SelfInfo.as_byte(), 1, 20, 22];
         f.extend_from_slice(&public_key);
-        f.extend_from_slice(&[0u8; 12]);
+        f.extend_from_slice(&[0u8; 8]);
+        f.extend_from_slice(&other_params);
         f.extend_from_slice(&910_525u32.to_le_bytes());
         f.extend_from_slice(&62_500u32.to_le_bytes());
         f.extend_from_slice(&[11, 5]);
@@ -391,7 +403,7 @@ mod tests {
         f
     }
 
-    fn ack_writes(e: &mut AppEngine, fx: &[EngineEffect], ms: u64) {
+    pub(crate) fn ack_writes(e: &mut AppEngine, fx: &[EngineEffect], ms: u64) {
         for (generation, write_id, _) in send_frames(fx) {
             let _ = e.step(
                 EngineInput::WriteCompleted {
@@ -404,7 +416,12 @@ mod tests {
         }
     }
 
-    fn rx(e: &mut AppEngine, g: LinkGeneration, bytes: Vec<u8>, ms: u64) -> Vec<EngineEffect> {
+    pub(crate) fn rx(
+        e: &mut AppEngine,
+        g: LinkGeneration,
+        bytes: Vec<u8>,
+        ms: u64,
+    ) -> Vec<EngineEffect> {
         e.step(
             EngineInput::InboundFrame {
                 generation: g,
@@ -474,6 +491,20 @@ mod tests {
         LinkGeneration,
         RadioId,
     ) {
+        ready_engine_with_other_params(self_pk, [0u8; 4], flood_scope_disabled)
+    }
+
+    pub(crate) fn ready_engine_with_other_params(
+        self_pk: [u8; 32],
+        other_params: [u8; 4],
+        flood_scope_disabled: bool,
+    ) -> (
+        tempfile::TempDir,
+        Arc<SqliteStore>,
+        AppEngine,
+        LinkGeneration,
+        RadioId,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap());
         let mut e = AppEngine::new(Arc::clone(&store));
@@ -486,7 +517,6 @@ mod tests {
                         peripheral_uuid: [1; 16],
                     }),
                     utc_offset_secs: None,
-                    force_full_sync: false,
                 },
                 clk(0),
             )
@@ -495,7 +525,12 @@ mod tests {
         ack_writes(&mut e, &fx0, 1);
         let fx_dev = rx(&mut e, g, device_info_frame(14, 1), 10);
         ack_writes(&mut e, &fx_dev, 11);
-        let fx_si = rx(&mut e, g, self_info_frame(self_pk, "Radio"), 20);
+        let fx_si = rx(
+            &mut e,
+            g,
+            self_info_frame_with_other_params(self_pk, "Radio", other_params),
+            20,
+        );
         ack_writes(&mut e, &fx_si, 21);
         let _ = drive_until_ready(&mut e, g, fx_si, flood_scope_disabled, 30);
         let rid = e.active().unwrap().radio_id().unwrap();

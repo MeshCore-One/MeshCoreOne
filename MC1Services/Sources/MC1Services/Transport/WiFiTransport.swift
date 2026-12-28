@@ -65,9 +65,8 @@
 
     // MARK: - MeshTransport Protocol
 
-    public func receivedData(sessionBinding: SessionTransportBinding?) async -> AsyncStream<Data> {
-      guard sessionBinding?.isActive ?? true else { return AsyncStream { $0.finish() } }
-      return dataStream
+    public var receivedData: AsyncStream<Data> {
+      dataStream
     }
 
     public var isConnected: Bool {
@@ -108,8 +107,7 @@
       return (host, port)
     }
 
-    public func connect(sessionBinding: SessionTransportBinding?) async throws {
-      try sessionBinding?.checkActive()
+    public func connect() async throws {
       // Idempotent: skip if already connected. Without this guard,
       // session.start() orphans the TCP connection the caller already established.
       if _isConnected {
@@ -150,7 +148,7 @@
       let connectionTimeout = configuredConnectionTimeout
       try await withThrowingTaskGroup(of: Void.self) { group in
         group.addTask {
-          try await self.performConnection(newConnection, sessionBinding: sessionBinding)
+          try await self.performConnection(newConnection)
         }
 
         group.addTask {
@@ -187,7 +185,7 @@
     }
 
     /// Performs the actual connection wait via continuation.
-    private func performConnection(_ newConnection: NWConnection, sessionBinding: SessionTransportBinding?) async throws {
+    private func performConnection(_ newConnection: NWConnection) async throws {
       try Task.checkCancellation()
       guard connection === newConnection else {
         throw WiFiTransportError.connectionFailed("Connection cancelled")
@@ -203,18 +201,7 @@
           }
         }
 
-        do {
-          if let sessionBinding {
-            try sessionBinding.performIfActive {
-              newConnection.start(queue: nwQueue)
-            }
-          } else {
-            newConnection.start(queue: nwQueue)
-          }
-        } catch {
-          connectContinuation = nil
-          continuation.resume(throwing: error)
-        }
+        newConnection.start(queue: nwQueue)
       }
     }
 
@@ -232,7 +219,7 @@
       }
     }
 
-    public func disconnect(sessionBinding: SessionTransportBinding?) async {
+    public func disconnect() async {
       logger.info("Disconnecting")
       disconnectionHandler = nil // Clear before cancel to prevent a spurious callback
       connection?.stateUpdateHandler = nil
@@ -258,10 +245,8 @@
 
     public func send(
       _ data: Data,
-      sessionBinding: SessionTransportBinding?,
       notifyingSubmitted: (@Sendable () -> Void)?
     ) async throws {
-      try sessionBinding?.checkActive()
       guard let connection, _isConnected else {
         throw WiFiTransportError.notConnected
       }
@@ -295,43 +280,26 @@
                 return
               }
 
-              let submit: () throws -> Void = {
-                let canSubmit = state.withLock { !$0.isCancelled }
-                guard canSubmit else {
-                  throw CancellationError()
-                }
-                notifyingSubmitted?()
-                connection.send(content: frame, completion: .contentProcessed { error in
-                  sessionBinding?.endOperation()
-                  if let cont = state.withLock({ let cont = $0.continuation; $0.continuation = nil; return cont }) {
-                    if let error {
-                      cont.resume(throwing: WiFiTransportError.sendFailed(error.localizedDescription))
-                    } else {
-                      cont.resume()
-                    }
-                  }
-                })
-              }
-              do {
-                if let sessionBinding {
-                  try sessionBinding.beginOperation()
-                  do {
-                    try sessionBinding.performIfActive(submit)
-                  } catch {
-                    sessionBinding.endOperation()
-                    throw error
-                  }
-                } else {
-                  try submit()
-                }
-              } catch {
+              let canSubmit = state.withLock { !$0.isCancelled }
+              guard canSubmit else {
                 let waiting = state.withLock { stored -> CheckedContinuation<Void, Error>? in
                   let waiting = stored.continuation
                   stored.continuation = nil
                   return waiting
                 }
-                waiting?.resume(throwing: error)
+                waiting?.resume(throwing: CancellationError())
+                return
               }
+              notifyingSubmitted?()
+              connection.send(content: frame, completion: .contentProcessed { error in
+                if let cont = state.withLock({ let cont = $0.continuation; $0.continuation = nil; return cont }) {
+                  if let error {
+                    cont.resume(throwing: WiFiTransportError.sendFailed(error.localizedDescription))
+                  } else {
+                    cont.resume()
+                  }
+                }
+              })
             }
           } onCancel: {
             if let cont = state.withLock({

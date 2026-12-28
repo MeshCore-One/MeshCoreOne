@@ -324,11 +324,12 @@ extension MC1Services.StatusResponse {
 }
 
 extension MC1Services.TelemetryResponse {
-  init(ffi: MC1FFIBindings.TelemetryResponse) {
+  init(ffi: MC1FFIBindings.DecodedTelemetry) {
     self.init(
-      publicKeyPrefix: ffi.publicKeyPrefix,
-      tag: ffi.tag,
-      rawData: ffi.rawData
+      publicKeyPrefix: ffi.raw.publicKeyPrefix,
+      tag: ffi.raw.tag,
+      rawData: ffi.raw.rawData,
+      dataPoints: ffi.points.compactMap(MC1Services.LPPDataPoint.init(ffi:))
     )
   }
 }

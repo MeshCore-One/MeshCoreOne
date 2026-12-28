@@ -64,87 +64,6 @@ struct ContactsViewModelTests {
     #expect(filtered(.contacts, search: "Sensor") == [sensor.id])
   }
 
-  // MARK: - Initial State
-
-  @Test
-  func `hasLoadedOnce starts false`() {
-    let viewModel = ContactsViewModel()
-    #expect(viewModel.hasLoadedOnce == false)
-  }
-
-  @Test
-  func `isLoading starts false`() {
-    let viewModel = ContactsViewModel()
-    #expect(viewModel.isLoading == false)
-  }
-
-  @Test
-  func `contacts starts empty`() {
-    let viewModel = ContactsViewModel()
-    #expect(viewModel.contacts.isEmpty)
-  }
-
-  // MARK: - Guard Behavior
-
-  @Test
-  func `loadContacts with nil dataStore returns early without setting hasLoadedOnce`() async {
-    let viewModel = ContactsViewModel()
-    await viewModel.loadContacts(radioID: UUID())
-
-    #expect(viewModel.contacts.isEmpty)
-    #expect(viewModel.hasLoadedOnce == false)
-    #expect(viewModel.isLoading == false)
-  }
-
-  @Test
-  func `syncContacts with nil contactService returns early`() async {
-    let viewModel = ContactsViewModel()
-    await viewModel.syncContacts(radioID: UUID())
-
-    #expect(viewModel.isSyncing == false)
-    #expect(viewModel.syncProgress == nil)
-  }
-
-  @Test
-  func `toggleFavorite with nil contactService returns early`() async {
-    let viewModel = ContactsViewModel()
-    let contact = createContact(name: "Test")
-    await viewModel.toggleFavorite(contact: contact)
-
-    #expect(viewModel.togglingFavoriteID == nil)
-    #expect(viewModel.errorMessage == nil)
-  }
-
-  // MARK: - hasFavorites
-
-  @Test
-  func `hasFavorites is false with no favorites`() {
-    let viewModel = ContactsViewModel()
-    let deviceID = UUID()
-    viewModel.contacts = [
-      createContact(radioID: deviceID, name: "Alice", isFavorite: false),
-      createContact(radioID: deviceID, name: "Bob", isFavorite: false)
-    ]
-    #expect(viewModel.hasFavorites == false)
-  }
-
-  @Test
-  func `hasFavorites is false when contacts empty`() {
-    let viewModel = ContactsViewModel()
-    #expect(viewModel.hasFavorites == false)
-  }
-
-  @Test
-  func `hasFavorites is true when a favorite exists`() {
-    let viewModel = ContactsViewModel()
-    let deviceID = UUID()
-    viewModel.contacts = [
-      createContact(radioID: deviceID, name: "Alice", isFavorite: false),
-      createContact(radioID: deviceID, name: "Bob", isFavorite: true)
-    ]
-    #expect(viewModel.hasFavorites == true)
-  }
-
   // MARK: - Filtering by Segment
 
   @Test
@@ -847,14 +766,14 @@ struct ContactsViewModelTests {
       longitude: 0,
       lastModified: Date(timeIntervalSince1970: 0)
     ))
-    let pairing = MockAccessorySetupKitService()
+    let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: transport,
-      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+      pairing: pairing
     )
     do {
       _ = try await manager.connect(to: UUID())

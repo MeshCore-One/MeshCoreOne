@@ -58,7 +58,7 @@ enum WatchlistReading {
       : L10n.Contacts.Contacts.Detail.routePrefix(contact.pathString)
   }
 
-  static func phaseText(_ phase: WatchlistRefreshCoordinator.RefreshPhase) -> String {
+  static func phaseText(_ phase: RustRuntimeHost.WatchlistPhase) -> String {
     switch phase {
     case .checkingStatus: L10n.Contacts.Contacts.Watchlist.phaseCheckingStatus
     case .loggingInDirect: L10n.Contacts.Contacts.Watchlist.phaseLoggingInDirect

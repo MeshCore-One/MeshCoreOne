@@ -56,14 +56,14 @@ suspend fun SettingsService.setLatitudeVerified(
     latitude: Double,
     @Suppress("UNUSED_PARAMETER") verifyLogger: PersistentLogger? = logger,
 ) {
-    host.execRadioWrite(FfiRadioWrite.SetLatitude(latitude))
+    host.execRadioWrite(FfiRadioWrite.SetLocation(latitude = latitude, longitude = null, manual = true))
 }
 
 suspend fun SettingsService.setLongitudeVerified(
     longitude: Double,
     @Suppress("UNUSED_PARAMETER") verifyLogger: PersistentLogger? = logger,
 ) {
-    host.execRadioWrite(FfiRadioWrite.SetLongitude(longitude))
+    host.execRadioWrite(FfiRadioWrite.SetLocation(latitude = null, longitude = longitude, manual = true))
 }
 
 internal suspend fun SettingsService.writeImportedCoordinates(latitude: Double, longitude: Double) {

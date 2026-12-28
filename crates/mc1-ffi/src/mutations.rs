@@ -9,10 +9,8 @@ use mc1_store::backup::dto::{
 use mc1_store::db::SqliteStore;
 use mc1_store::store::contacts::ContactLocalFieldsPatch;
 use mc1_store::store::message_search::SearchConversationKind;
-use mc1_store::store::messages::MESSAGE_STATUS_FAILED;
 use mc1_store::store::{
-    BlockTransition, ChannelFloodScope, ContactNicknameUpdate, DebugLogEntryDto,
-    LinkPreviewDataDto, RecentlyBlockedMessageDto, TextRulesKey, TextRulesKind, TextRulesOverride,
+    BlockTransition, ChannelFloodScope, ContactNicknameUpdate, DebugLogEntryDto, LinkPreviewDataDto,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -103,10 +101,6 @@ pub enum FfiStoreMutation {
     MarkMessageAsRead {
         message_id: UuidBytes,
     },
-    UpdateMessageText {
-        message_id: UuidBytes,
-        text: String,
-    },
     DeleteMessage {
         message_id: UuidBytes,
     },
@@ -136,13 +130,6 @@ pub enum FfiStoreMutation {
     RemoveKnownRegion {
         radio_id: UuidBytes,
         region: String,
-    },
-
-    MarkSessionDisconnected {
-        session_id: UuidBytes,
-    },
-    DisconnectRadioSessions {
-        radio_id: UuidBytes,
     },
 
     CreateSavedTracePath {
@@ -212,15 +199,6 @@ pub enum FfiStoreMutation {
     ClearDebugLogEntries,
     PruneNodeStatusSnapshots {
         older_than: f64,
-    },
-    SetTextRulesOverride {
-        radio_id: UuidBytes,
-        conversation_id: UuidBytes,
-        kind: TextRulesKind,
-        override_value: TextRulesOverride,
-    },
-    RecordRecentlyBlockedMessage {
-        entry: RecentlyBlockedMessageDto,
     },
     RecordSelfTelemetrySnapshot {
         device_id: UuidBytes,
@@ -464,10 +442,6 @@ pub(crate) fn try_execute_pure_store_mutation(
             store.mark_message_as_read(message_id)?;
             MSG
         }
-        M::UpdateMessageText { message_id, text } => {
-            store.update_message_text(message_id, &text)?;
-            MSG
-        }
         M::DeleteMessage { message_id } => {
             let (_, tc, tch) = store.delete_message_with_parent_recompute(message_id)?;
             MSG | flag(tc, CONTACT) | flag(tch, CHAN)
@@ -600,25 +574,6 @@ pub(crate) fn try_execute_pure_store_mutation(
             store.delete_old_node_status_snapshots(older_than)? > 0,
             WATCH,
         ),
-        M::SetTextRulesOverride {
-            radio_id,
-            conversation_id,
-            kind,
-            override_value,
-        } => {
-            store.set_text_rules_override(
-                override_value,
-                kind,
-                TextRulesKey {
-                    radio_id,
-                    conversation_id,
-                },
-            )?;
-            SET
-        }
-        M::RecordRecentlyBlockedMessage { entry } => {
-            flag(store.record_recently_blocked_message_checked(&entry)?, SET)
-        }
         M::RecordSelfTelemetrySnapshot {
             device_id,
             radio_id,
@@ -653,8 +608,6 @@ pub(crate) fn try_execute_pure_store_mutation(
         | M::DeleteBlockedChannelSender { .. }
         | M::AddKnownRegion { .. }
         | M::RemoveKnownRegion { .. }
-        | M::MarkSessionDisconnected { .. }
-        | M::DisconnectRadioSessions { .. }
         | M::DemoteDeviceToGhost { .. }
         | M::DeleteDevice { .. }) => {
             return Ok(Err(m));
@@ -762,14 +715,6 @@ pub(crate) fn execute_engine_store_mutation(
             apply_known_region(store, engine, radio_id, &region, false, clock, &mut effects)?;
             DEV | RX
         }
-        M::MarkSessionDisconnected { session_id } => {
-            engine.mark_session_disconnected(session_id);
-            ROOM
-        }
-        M::DisconnectRadioSessions { radio_id } => {
-            engine.disconnect_all_sessions_for_radio(RadioId(radio_id))?;
-            ROOM
-        }
         M::DemoteDeviceToGhost { device_id } => {
             ensure_not_active_device(engine, device_id, "demote")?;
             flag(
@@ -812,17 +757,6 @@ impl Mc1Runtime {
                     detail: "MarkMentionsSeen does not support Room targets".into(),
                 }),
             },
-        )
-    }
-
-    pub fn mark_message_failed_unless_delivered(
-        &self,
-        message_id: UuidBytes,
-    ) -> Result<bool, FfiError> {
-        self.store_write(
-            MSG,
-            |u| *u,
-            |s| Ok(s.update_message_status_unless_delivered(message_id, MESSAGE_STATUS_FAILED)?),
         )
     }
 

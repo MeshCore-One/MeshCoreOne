@@ -125,7 +125,6 @@ struct LegacySwiftDataMigratorTests {
     #expect(Schema.entityName(for: MC1LegacyMigration.PendingSend.self) == "PendingSend")
     #expect(Schema.entityName(for: MC1LegacyMigration.RecentlyBlockedMessage.self) == "RecentlyBlockedMessage")
     #expect(LegacySchema.modelTypes.count == 20)
-    #expect(LegacySchema.coreDataTableNames.count == 20)
   }
 
   // MARK: - Full Historical Corpus + Dirty WAL + External Storage + Backup Round-Trip
@@ -173,7 +172,6 @@ struct LegacySwiftDataMigratorTests {
     )
 
     #expect(result.fingerprint == expectedFingerprint)
-    #expect(result.archivedPriorDatabaseName == nil)
     #expect(result.migratedTextRulesCount == 1)
     #expect(progressRecorder.phases.contains(.preflight))
     #expect(progressRecorder.phases.contains(.cloningStore))
@@ -260,7 +258,6 @@ struct LegacySwiftDataMigratorTests {
       defaultsSuiteName: workspace.defaultsSuiteName,
       now: Date(timeIntervalSince1970: 1_750_000_000)
     )
-    #expect(firstResult.archivedPriorDatabaseName == nil)
 
     let upToDateStatus = try SwiftDataFingerprint.check(
       legacyStoreURL: workspace.paths.legacyStoreURL,
@@ -667,14 +664,14 @@ struct LegacySwiftDataMigratorTests {
 
     let contacts = try runtime.fetchContacts(radioId: activeRadioID.ffiBytes, filter: .all)
     #expect(contacts.count == 1)
-    let migratedContact = try #require(contacts.first?.contact)
+    let migratedContact = try #require(contacts.first)
     #expect(migratedContact.id == contactID.ffiBytes)
     #expect(migratedContact.isFavorite == true)
     #expect(migratedContact.isPinned == false)
 
     let migratedMessage = try #require(try runtime.fetchMessageById(id: messageID.ffiBytes))
-    #expect(migratedMessage.message.radioId == activeRadioID.ffiBytes)
-    #expect(abs(migratedMessage.message.sortDate - customSortDate.timeIntervalSince1970) < 0.001)
+    #expect(migratedMessage.radioId == activeRadioID.ffiBytes)
+    #expect(abs(migratedMessage.sortDate - customSortDate.timeIntervalSince1970) < 0.001)
   }
 
   @Test
@@ -1003,12 +1000,12 @@ struct LegacySwiftDataMigratorTests {
     #expect(survivor.isActive == true)
 
     let contacts = try runtime.fetchContacts(radioId: d1RadioID.ffiBytes, filter: .all)
-    #expect(Set(contacts.map(\.contact.id)) == Set([contact1ID.ffiBytes, contact2ID.ffiBytes]))
+    #expect(Set(contacts.map(\.id)) == Set([contact1ID.ffiBytes, contact2ID.ffiBytes]))
 
     let fetchedMsg1 = try #require(try runtime.fetchMessageById(id: msg1ID.ffiBytes))
     let fetchedMsg2 = try #require(try runtime.fetchMessageById(id: msg2ID.ffiBytes))
-    #expect(fetchedMsg1.message.radioId == d1RadioID.ffiBytes)
-    #expect(fetchedMsg2.message.radioId == d1RadioID.ffiBytes)
+    #expect(fetchedMsg1.radioId == d1RadioID.ffiBytes)
+    #expect(fetchedMsg2.radioId == d1RadioID.ffiBytes)
 
     #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedDeviceID) == d1DeviceID.uuidString)
     #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == d1RadioID.uuidString)
@@ -1168,11 +1165,11 @@ struct LegacySwiftDataMigratorTests {
     defer { runtime.shutdown() }
 
     let contacts = try runtime.fetchContacts(radioId: radioID.ffiBytes, filter: .all)
-    let fallbackMeta = try #require(contacts.first(where: { $0.contact.id == fallbackContactID.ffiBytes }))
+    let fallbackMeta = try #require(contacts.first(where: { $0.id == fallbackContactID.ffiBytes }))
     #expect(fallbackMeta.hasAvatar == true)
-    let sentinelOnlyMeta = try #require(contacts.first(where: { $0.contact.id == sentinelOnlyContactID.ffiBytes }))
+    let sentinelOnlyMeta = try #require(contacts.first(where: { $0.id == sentinelOnlyContactID.ffiBytes }))
     #expect(sentinelOnlyMeta.hasAvatar == false)
-    let inlineSentinelMeta = try #require(contacts.first(where: { $0.contact.id == inlineSentinelContactID.ffiBytes }))
+    let inlineSentinelMeta = try #require(contacts.first(where: { $0.id == inlineSentinelContactID.ffiBytes }))
     #expect(inlineSentinelMeta.hasAvatar == false)
 
     let avatars = try runtime.fetchContactAvatars(
@@ -1183,10 +1180,12 @@ struct LegacySwiftDataMigratorTests {
     #expect(avatars.first?.imageData == fallbackInlineAvatar)
 
     let fetchedSentinelMsg = try #require(try runtime.fetchMessageById(id: sentinelMessageID.ffiBytes))
-    #expect(fetchedSentinelMsg.hasLegacyPreviewBlobs == false)
+    #expect(fetchedSentinelMsg.linkPreviewImageData == nil)
+    #expect(fetchedSentinelMsg.linkPreviewIconData == nil)
 
     let fetchedValidMsg = try #require(try runtime.fetchMessageById(id: validPreviewMessageID.ffiBytes))
-    #expect(fetchedValidMsg.hasLegacyPreviewBlobs == false)
+    #expect(fetchedValidMsg.linkPreviewImageData == nil)
+    #expect(fetchedValidMsg.linkPreviewIconData == nil)
     let migratedValidPreview = try #require(try runtime.fetchLinkPreview(url: "https://meshcore.example/valid"))
     #expect(migratedValidPreview.imageData == validImageBytes)
     #expect(migratedValidPreview.iconData == validIconBytes)
@@ -1283,15 +1282,15 @@ struct LegacySwiftDataMigratorTests {
     defer { runtime.shutdown() }
 
     let contacts = try runtime.fetchContacts(radioId: radioID.ffiBytes, filter: .all)
-    let unfavorited = try #require(contacts.first(where: { $0.contact.id == unfavoritedContactID.ffiBytes }))
-    #expect(unfavorited.contact.isFavorite == false)
-    #expect((unfavorited.contact.flags & 0x01) == 0)
-    #expect(unfavorited.contact.flags == 0x10)
+    let unfavorited = try #require(contacts.first(where: { $0.id == unfavoritedContactID.ffiBytes }))
+    #expect(unfavorited.isFavorite == false)
+    #expect((unfavorited.flags & 0x01) == 0)
+    #expect(unfavorited.flags == 0x10)
 
-    let favorited = try #require(contacts.first(where: { $0.contact.id == favoritedContactID.ffiBytes }))
-    #expect(favorited.contact.isFavorite == true)
-    #expect((favorited.contact.flags & 0x01) == 0x01)
-    #expect(favorited.contact.flags == 0x11)
+    let favorited = try #require(contacts.first(where: { $0.id == favoritedContactID.ffiBytes }))
+    #expect(favorited.isFavorite == true)
+    #expect((favorited.flags & 0x01) == 0x01)
+    #expect(favorited.flags == 0x11)
   }
 
   @Test
@@ -1825,22 +1824,22 @@ struct LegacySwiftDataMigratorTests {
 
     let contacts = try runtime.fetchContacts(radioId: fixture.radioID.ffiBytes, filter: .all)
     #expect(contacts.count == 1)
-    #expect(contacts.first?.contact.id == fixture.contactID.ffiBytes)
-    #expect(contacts.first?.contact.name == "Alice")
+    #expect(contacts.first?.id == fixture.contactID.ffiBytes)
+    #expect(contacts.first?.name == "Alice")
 
     let channels = try runtime.fetchChannels(radioId: fixture.radioID.ffiBytes)
     #expect(channels.count == 1)
-    #expect(channels.first?.channel.id == fixture.channelID.ffiBytes)
-    #expect(channels.first?.channel.name == "#mesh")
+    #expect(channels.first?.id == fixture.channelID.ffiBytes)
+    #expect(channels.first?.name == "#mesh")
 
     let dmRow = try #require(try runtime.fetchMessageById(id: fixture.dmMessageID.ffiBytes))
-    #expect(dmRow.message.radioId == fixture.radioID.ffiBytes)
-    #expect(dmRow.message.contactId == fixture.contactID.ffiBytes)
-    #expect(dmRow.message.text == "hello v1.9.0")
+    #expect(dmRow.radioId == fixture.radioID.ffiBytes)
+    #expect(dmRow.contactId == fixture.contactID.ffiBytes)
+    #expect(dmRow.text == "hello v1.9.0")
 
     let chRow = try #require(try runtime.fetchMessageById(id: fixture.channelMessageID.ffiBytes))
-    #expect(chRow.message.radioId == fixture.radioID.ffiBytes)
-    #expect(chRow.message.text == "channel broadcast")
+    #expect(chRow.radioId == fixture.radioID.ffiBytes)
+    #expect(chRow.text == "channel broadcast")
 
     let reactions = try runtime.fetchReactions(messageId: fixture.dmMessageID.ffiBytes, limit: 50)
     #expect(reactions.count == 1)
@@ -1850,8 +1849,8 @@ struct LegacySwiftDataMigratorTests {
 
     let sessions = try runtime.fetchRemoteNodeSessions(query: .byRadio(radioId: fixture.radioID.ffiBytes, connectedOnly: false))
     #expect(sessions.count == 1)
-    #expect(sessions.first?.meta.session.id == fixture.sessionID.ffiBytes)
-    #expect(sessions.first?.meta.session.name == "Room One")
+    #expect(sessions.first?.id == fixture.sessionID.ffiBytes)
+    #expect(sessions.first?.name == "Room One")
 
     let roomMessages = try runtime.fetchRoomMessages(
       radioId: fixture.radioID.ffiBytes,
@@ -1989,7 +1988,7 @@ struct LegacySwiftDataMigratorTests {
 
     let contacts = try runtime.fetchContacts(radioId: v190RadioID.ffiBytes, filter: .all)
     #expect(contacts.count == 1)
-    #expect(contacts.first?.contact.id == v190ContactID.ffiBytes)
+    #expect(contacts.first?.id == v190ContactID.ffiBytes)
 
     #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == v190RadioID.uuidString)
     #expect(workspace.defaults.string(forKey: "device.\(expectedNullDerivedRadioID.uuidString).gpsSource") == "radio")
@@ -2579,7 +2578,11 @@ struct LegacySwiftDataMigratorTests {
     rulesPref.setSelection(.fixed([TextRulesPreference.Key(radioID: fixture.oldDeviceID, conversationID: fixture.duplicateContactTextRulesID)]), for: .directMessage)
     rulesPref.setSelection(.fixed([TextRulesPreference.Key(radioID: fixture.oldDeviceID, conversationID: fixture.sessionTextRulesID)]), for: .room)
     let blockedBody = "🚨 spam alert"
-    let ruleMatch = try #require(rulesPref.firstMatch(body: blockedBody, sender: "Spammer"))
+    let ruleMatch = TextRulesPreference.RuleMatch(
+      rule: rule,
+      bodyHighlights: [.init((blockedBody as NSString).range(of: "spam"))],
+      senderHighlights: []
+    )
     let recentlyBlockedDTO = RecentlyBlockedMessageDTO(
       id: fixture.recentlyBlockedID,
       identity: RecentlyBlockedMessageDTO.Identity(
@@ -2647,21 +2650,21 @@ struct LegacySwiftDataMigratorTests {
     // 2. Contacts (deduplicated survivor, -1 -> 255 outPathLength, isPinned promoted from isFavorite, repeater unread zeroed).
     let contacts = try runtime.fetchContacts(radioId: radioBytes, filter: .all)
     #expect(contacts.count == 2)
-    let aliceMeta = try #require(contacts.first(where: { $0.contact.id == fixture.canonicalContactID.ffiBytes }))
-    #expect(aliceMeta.hasAvatar == true)
-    #expect(aliceMeta.textRulesOverride == .on)
-    #expect(aliceMeta.contact.outPathLength == 255)
-    #expect(aliceMeta.contact.isFavorite == true)
-    #expect(aliceMeta.contact.isPinned == true)
-    #expect(aliceMeta.contact.nickname == "Ally")
-    #expect(aliceMeta.contact.isMuted == true)
-    #expect(aliceMeta.contact.isMyNode == true)
-    #expect(aliceMeta.contact.myNodeFirmwareVersion == "v1.12.0")
-    #expect(aliceMeta.contact.unreadCount == 5)
+    let alice = try #require(contacts.first(where: { $0.id == fixture.canonicalContactID.ffiBytes }))
+    #expect(alice.hasAvatar == true)
+    #expect(alice.textRulesOverride == .on)
+    #expect(alice.outPathLength == 255)
+    #expect(alice.isFavorite == true)
+    #expect(alice.isPinned == true)
+    #expect(alice.nickname == "Ally")
+    #expect(alice.isMuted == true)
+    #expect(alice.isMyNode == true)
+    #expect(alice.myNodeFirmwareVersion == "v1.12.0")
+    #expect(alice.unreadCount == 5)
 
-    let repeaterMeta = try #require(contacts.first(where: { $0.contact.id == fixture.repeaterContactID.ffiBytes }))
-    #expect(repeaterMeta.contact.unreadCount == 0)
-    #expect(repeaterMeta.contact.unreadMentionCount == 0)
+    let repeater = try #require(contacts.first(where: { $0.id == fixture.repeaterContactID.ffiBytes }))
+    #expect(repeater.unreadCount == 0)
+    #expect(repeater.unreadMentionCount == 0)
 
     // 3. ContactAvatarRecord external-storage blob wins over legacy Contact.avatarImageData.
     let avatars = try runtime.fetchContactAvatars(publicKeys: [fixture.contactPublicKey])
@@ -2672,24 +2675,26 @@ struct LegacySwiftDataMigratorTests {
     let channels = try runtime.fetchChannels(radioId: radioBytes)
     #expect(channels.count == 1)
     let ch = try #require(channels.first)
-    #expect(ch.channel.id == fixture.channelID.ffiBytes)
-    #expect(ch.channel.notificationLevel == 0)
-    #expect(ch.channel.floodScopeModeRawValue == "specific")
-    #expect(ch.channel.regionScope == "BayArea")
-    #expect(ch.channel.isPinned == true)
+    #expect(ch.id == fixture.channelID.ffiBytes)
+    #expect(ch.notificationLevel == 0)
+    #expect(ch.floodScopeModeRawValue == "specific")
+    #expect(ch.regionScope == "BayArea")
+    #expect(ch.isPinned == true)
     #expect(ch.textRulesOverride == .off)
 
-    // 5. Messages (contact_id remapped to canonical survivor, sortDate reset to createdAt, nil dedup key backfilled).
+    // 5. Messages (contact_id remapped to canonical survivor, sortDate reset to createdAt, incoming nil dedup key backfilled while outgoing stays nil).
     let dmRow = try #require(try runtime.fetchMessageById(id: fixture.dmMessageID.ffiBytes))
-    #expect(dmRow.message.radioId == radioBytes)
-    #expect(dmRow.message.contactId == fixture.canonicalContactID.ffiBytes)
-    #expect(abs(dmRow.message.sortDate - fixture.dmCreatedAt.timeIntervalSince1970) < 0.001)
-    #expect(dmRow.message.deduplicationKey != nil)
-    #expect(dmRow.message.deduplicationKey?.isEmpty == false)
-    #expect(dmRow.hasLegacyPreviewBlobs == false)
+    #expect(dmRow.radioId == radioBytes)
+    #expect(dmRow.contactId == fixture.canonicalContactID.ffiBytes)
+    #expect(abs(dmRow.sortDate - fixture.dmCreatedAt.timeIntervalSince1970) < 0.001)
+    #expect(dmRow.deduplicationKey == nil)
+    #expect(dmRow.linkPreviewImageData == nil)
+    #expect(dmRow.linkPreviewIconData == nil)
 
     let chMsgRow = try #require(try runtime.fetchMessageById(id: fixture.channelMessageID.ffiBytes))
-    #expect(abs(chMsgRow.message.sortDate - chMsgRow.message.createdAt) < 0.001)
+    #expect(abs(chMsgRow.sortDate - chMsgRow.createdAt) < 0.001)
+    #expect(chMsgRow.deduplicationKey != nil)
+    #expect(chMsgRow.deduplicationKey?.isEmpty == false)
 
     // 6. MessageRepeats (valid kept, orphan pruned).
     let repeats = try runtime.fetchMessageRepeats(messageId: fixture.dmMessageID.ffiBytes)
@@ -2707,12 +2712,12 @@ struct LegacySwiftDataMigratorTests {
     // 8. RemoteNodeSessions (deduplicated survivor, repeater unread zeroed) + RoomMessages (session remapped, orphan pruned).
     let sessions = try runtime.fetchRemoteNodeSessions(query: .byRadio(radioId: radioBytes, connectedOnly: false))
     #expect(sessions.count == 2)
-    let lobby = try #require(sessions.first(where: { $0.meta.session.id == fixture.canonicalSessionID.ffiBytes }))
-    #expect(lobby.meta.session.isPinned == true)
-    #expect(lobby.meta.session.unreadCount == 4)
-    #expect(lobby.meta.session.lastBatteryMillivolts == 4120)
-    let repSession = try #require(sessions.first(where: { $0.meta.session.id == fixture.repeaterSessionID.ffiBytes }))
-    #expect(repSession.meta.session.unreadCount == 0)
+    let lobby = try #require(sessions.first(where: { $0.id == fixture.canonicalSessionID.ffiBytes }))
+    #expect(lobby.isPinned == true)
+    #expect(lobby.unreadCount == 4)
+    #expect(lobby.lastBatteryMillivolts == 4120)
+    let repSession = try #require(sessions.first(where: { $0.id == fixture.repeaterSessionID.ffiBytes }))
+    #expect(repSession.unreadCount == 0)
 
     let roomMessages = try runtime.fetchRoomMessages(
       radioId: radioBytes,
@@ -2833,8 +2838,13 @@ struct LegacySwiftDataMigratorTests {
     let restoredAvatars = try restoredRuntime.fetchContactAvatars(publicKeys: [fixture.contactPublicKey])
     #expect(restoredAvatars.first?.imageData == fixture.avatarBlob)
     let restoredDM = try #require(try restoredRuntime.fetchMessageById(id: fixture.dmMessageID.ffiBytes))
-    #expect(restoredDM.message.text == "Hello Alice!")
+    #expect(restoredDM.text == "Hello Alice!")
     _ = migratedRadioID
+  }
+
+  private enum TestSQLiteError: Error {
+    case openFailed(code: Int32, message: String)
+    case queryFailed(code: Int32, message: String)
   }
 
   private func assertPendingSendReadback(
@@ -2846,7 +2856,7 @@ struct LegacySwiftDataMigratorTests {
     let rc = sqlite3_open_v2(sqliteURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil)
     guard rc == SQLITE_OK, let handle = db else {
       if let handle = db { sqlite3_close_v2(handle) }
-      throw SwiftDataFingerprintError.sqliteOpenFailed(code: rc, message: "pending_sends readback open failed")
+      throw TestSQLiteError.openFailed(code: rc, message: "pending_sends readback open failed")
     }
     defer { sqlite3_close_v2(handle) }
     sqlite3_busy_timeout(handle, 5000)
@@ -2854,7 +2864,7 @@ struct LegacySwiftDataMigratorTests {
     var stmt: OpaquePointer?
     let sql = "SELECT id, radio_id, contact_id, attempt_count, next_wire_attempt, ack_codes FROM pending_sends;"
     guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let statement = stmt else {
-      throw SwiftDataFingerprintError.sqliteQueryFailed(code: -1, message: "pending_sends prepare failed")
+      throw TestSQLiteError.queryFailed(code: -1, message: "pending_sends prepare failed")
     }
     defer { sqlite3_finalize(statement) }
 
@@ -2907,21 +2917,21 @@ struct LegacySwiftDataMigratorTests {
     let roRC = sqlite3_open_v2(url.path, &reader, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil)
     guard roRC == SQLITE_OK, let readerHandle = reader else {
       if let readerHandle = reader { sqlite3_close_v2(readerHandle) }
-      throw SwiftDataFingerprintError.sqliteOpenFailed(code: roRC, message: "test readonly sqlite open failed")
+      throw TestSQLiteError.openFailed(code: roRC, message: "test readonly sqlite open failed")
     }
     defer { sqlite3_close_v2(readerHandle) }
     sqlite3_busy_timeout(readerHandle, 5000)
 
     var readerStmt: OpaquePointer?
     guard sqlite3_prepare_v2(readerHandle, "BEGIN DEFERRED;", -1, &readerStmt, nil) == SQLITE_OK else {
-      throw SwiftDataFingerprintError.sqliteQueryFailed(code: -1, message: "begin failed")
+      throw TestSQLiteError.queryFailed(code: -1, message: "begin failed")
     }
     sqlite3_step(readerStmt)
     sqlite3_finalize(readerStmt)
 
     var selectStmt: OpaquePointer?
     guard sqlite3_prepare_v2(readerHandle, "SELECT COUNT(*) FROM ZDEVICE;", -1, &selectStmt, nil) == SQLITE_OK else {
-      throw SwiftDataFingerprintError.sqliteQueryFailed(code: -1, message: "select failed")
+      throw TestSQLiteError.queryFailed(code: -1, message: "select failed")
     }
     sqlite3_step(selectStmt)
     sqlite3_finalize(selectStmt)
@@ -2934,7 +2944,7 @@ struct LegacySwiftDataMigratorTests {
     let openRC = sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil)
     guard openRC == SQLITE_OK, let handle = db else {
       if let handle = db { sqlite3_close_v2(handle) }
-      throw SwiftDataFingerprintError.sqliteOpenFailed(code: openRC, message: "test sqlite open failed")
+      throw TestSQLiteError.openFailed(code: openRC, message: "test sqlite open failed")
     }
     defer { sqlite3_close_v2(handle) }
     sqlite3_busy_timeout(handle, 5000)
@@ -2943,7 +2953,7 @@ struct LegacySwiftDataMigratorTests {
     if execRC != SQLITE_OK {
       let msg = errMsg.map { String(cString: $0) } ?? "test sqlite exec failed"
       sqlite3_free(errMsg)
-      throw SwiftDataFingerprintError.sqliteQueryFailed(code: execRC, message: msg)
+      throw TestSQLiteError.queryFailed(code: execRC, message: msg)
     }
   }
 

@@ -66,6 +66,17 @@ extension AppState {
     enqueueBLELifecycleTransition(.enterBackground)
   }
 
+  /// Activates foreground-only services on cold active launch without running
+  /// return-to-foreground transport reconciliation alongside `initialize()`.
+  func prepareForegroundLaunch() async {
+    updateScenePhase(.active)
+    locationService.activateIfNeeded()
+    offlineMapService.startNetworkMonitoringIfNeeded()
+    activateStoreIfNeeded()
+    offlineMapService.resumePendingPacksIfNeeded()
+    await connectionManager.markAppActiveForLaunch()
+  }
+
   /// Called when app returns to foreground
   func handleReturnToForeground() async {
     updateScenePhase(.active)
@@ -104,18 +115,12 @@ extension AppState {
 
     resumeFreshPairingIfNeeded()
 
-    if let advertisementService = services?.advertisementService {
-      await advertisementService.handleReturnToForeground()
-    }
     tracePathViewModel?.expireWaitingRunIfDeadlinePassed()
     nodeDiscoveryViewModel?.expireScanIfDeadlinePassed()
 
     liveActivityManager.handleReturnToForeground()
     await liveActivityManager.validateActivityState()
     await restartLiveActivityIfMissing()
-
-    // Trigger resync if sync failed while connected
-    await connectionManager.checkSyncHealth()
 
     // Check for missed battery thresholds and restart polling if connected
     if let services {

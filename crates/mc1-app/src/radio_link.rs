@@ -9,20 +9,18 @@ use mc1_codecs::MonotonicMillis;
 use meshcore::{
     Command, ContactType, ErrorCode, ExpectedReply, FLOOD_PATH_LEN_SENTINEL, FloodScopeKey,
     InboundPacket, LocalReplyMatch, LoginInfo, MeshContact, NeighboursResponse, OwnerInfoResponse,
-    ResponseCode, SelfInfo, StatusResponse, TelemetryResponse, cli_wire_prefix, encode_command,
-    match_local_reply, parse_neighbours, parse_owner_info, parse_packet, parse_regions,
-    parse_status_body,
+    ResponseCode, SelfInfo, StatusResponse, TelemetryResponse, TextType, cli_wire_prefix,
+    encode_command, match_local_reply, parse_neighbours, parse_owner_info, parse_packet,
+    parse_regions, parse_status_body,
 };
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RouteRepairPolicy {
     #[default]
     None,
     FallbackOnTimeout,
-    FloodOverride {
-        require_direct: bool,
-    },
+    FloodOverride,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -145,8 +143,14 @@ impl Expect {
 enum SlotOwner<T> {
     Caller(T),
     Internal,
-    Rollback,
     Detached,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalRtcEffect {
+    None,
+    SetTime(u32),
+    UniqueStamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +160,7 @@ struct LocalEntry<T> {
     frame: Zeroizing<Vec<u8>>,
     expect: Expect,
     scope: ScopeRequirement,
+    rtc_effect: LocalRtcEffect,
     timeout_ms: u64,
     pending_write: Option<WriteId>,
     deadline: Option<MonotonicMillis>,
@@ -169,6 +174,7 @@ impl<T> LocalEntry<T> {
         expect: Expect,
         frame: Zeroizing<Vec<u8>>,
         scope: ScopeRequirement,
+        rtc_effect: LocalRtcEffect,
         timeout_ms: u64,
     ) -> Self {
         Self {
@@ -177,6 +183,7 @@ impl<T> LocalEntry<T> {
             frame,
             expect,
             scope,
+            rtc_effect,
             timeout_ms,
             pending_write: None,
             deadline: None,
@@ -190,7 +197,6 @@ enum MeshRepairPhase {
     Initial,
     Lookup {
         after_direct_timeout: bool,
-        require_direct: bool,
     },
     Resetting {
         saved: Box<MeshContact>,
@@ -199,9 +205,6 @@ enum MeshRepairPhase {
     FloodAttempt {
         saved: Box<MeshContact>,
         saw_path_update: bool,
-    },
-    RollingBack {
-        outcome: Result<CommandOutput, SessionError>,
     },
 }
 
@@ -423,6 +426,13 @@ fn is_non_channel_rf_send(cmd: &Command) -> bool {
         )
 }
 
+pub(crate) fn is_reboot_cli_verb(trimmed: &str) -> bool {
+    matches!(
+        meshcore::split_cli_wire_prefix(trimmed).1,
+        "poweroff" | "shutdown" | "reboot"
+    )
+}
+
 fn get_message_frame() -> Zeroizing<Vec<u8>> {
     Zeroizing::new(vec![meshcore::CommandCode::GetMessage.as_byte()])
 }
@@ -454,6 +464,9 @@ pub(crate) struct RadioLink<T: Copy> {
     mesh_queue: VecDeque<MeshEntry<T>>,
     in_flight_writes: BTreeSet<WriteId>,
     pending_cancel_writes: Vec<WriteId>,
+    pending_rtc_observed: Option<u32>,
+    pending_rtc_unique_observed: Option<u32>,
+    pending_rtc_unique_bumps: u32,
     next_handle: u64,
     next_write_id: u64,
 }
@@ -480,15 +493,44 @@ impl<T: Copy> RadioLink<T> {
             mesh_queue: VecDeque::new(),
             in_flight_writes: BTreeSet::new(),
             pending_cancel_writes: Vec::new(),
+            pending_rtc_observed: None,
+            pending_rtc_unique_observed: None,
+            pending_rtc_unique_bumps: 0,
             next_handle: 0,
             next_write_id: 0,
         }
+    }
+
+    fn note_rtc_observed(&mut self, secs: u32) {
+        self.pending_rtc_observed = Some(
+            self.pending_rtc_observed
+                .map_or(secs, |prev| prev.max(secs)),
+        );
+    }
+
+    fn note_rtc_unique_observed(&mut self, secs: u32) {
+        self.note_rtc_observed(secs);
+        self.pending_rtc_unique_observed = Some(
+            self.pending_rtc_unique_observed
+                .map_or(secs, |prev| prev.max(secs)),
+        );
+    }
+
+    pub(crate) fn take_rtc_updates(&mut self) -> (Option<u32>, Option<u32>, u32) {
+        (
+            self.pending_rtc_observed.take(),
+            self.pending_rtc_unique_observed.take(),
+            std::mem::take(&mut self.pending_rtc_unique_bumps),
+        )
     }
 
     pub fn on_transport_connected(&mut self) {
         self.connected = true;
         self.active_flood_scope = None;
         self.pending_messages_waiting = false;
+        self.pending_rtc_observed = None;
+        self.pending_rtc_unique_observed = None;
+        self.pending_rtc_unique_bumps = 0;
         self.cli_tag = 0;
     }
 
@@ -517,6 +559,9 @@ impl<T: Copy> RadioLink<T> {
     pub fn on_transport_disconnected(&mut self) -> Vec<WriteId> {
         self.connected = false;
         self.active_flood_scope = None;
+        self.pending_rtc_observed = None;
+        self.pending_rtc_unique_observed = None;
+        self.pending_rtc_unique_bumps = 0;
         self.clear_session_queues();
         let mut cancels = std::mem::take(&mut self.pending_cancel_writes);
         for wid in std::mem::take(&mut self.in_flight_writes) {
@@ -582,25 +627,14 @@ impl<T: Copy> RadioLink<T> {
             .is_some_and(|s| s.handle == target)
     }
 
-    fn is_mesh_slot_active_local(&self, job: &MeshEntry<T>) -> bool {
-        matches!(
-            job.repair,
-            MeshRepairPhase::Initial | MeshRepairPhase::FloodAttempt { .. }
-        ) && job
-            .slot_handle
-            .is_some_and(|sh| self.active_local.as_ref().is_some_and(|s| s.handle == sh))
-    }
-
-    fn is_mesh_handed_off(&self, job: &MeshEntry<T>) -> bool {
+    fn is_mesh_in_flight(&self, job: &MeshEntry<T>) -> bool {
         matches!(
             job.repair,
             MeshRepairPhase::Initial | MeshRepairPhase::FloodAttempt { .. }
         ) && (!job.sent_tags.is_empty()
-            || job.slot_handle.is_some_and(|sh| {
-                self.active_local
-                    .as_ref()
-                    .is_some_and(|s| s.handle == sh && s.pending_write.is_none())
-            }))
+            || job
+                .slot_handle
+                .is_some_and(|sh| self.active_local.as_ref().is_some_and(|s| s.handle == sh)))
     }
 
     pub fn handles_matching(&self, pred: impl Fn(T) -> bool) -> Vec<CommandHandle> {
@@ -724,29 +758,16 @@ impl<T: Copy> RadioLink<T> {
                 .as_ref()
                 .is_some_and(|a| a.priority == MeshRequestPriority::Background)
         {
-            let decision = self.active_mesh.as_ref().map(|active| {
-                let after_hand_off = self.is_mesh_handed_off(active);
-                let may_be_in_flight = after_hand_off || self.is_mesh_slot_active_local(active);
-                let defer = has_same_peer_prefix_hazard(active, &entry.cmd, may_be_in_flight)
-                    || matches!(active.repair, MeshRepairPhase::RollingBack { .. });
-                (after_hand_off, defer)
+            let defer = self.active_mesh.as_ref().is_some_and(|active| {
+                has_same_peer_prefix_hazard(active, &entry.cmd, self.is_mesh_in_flight(active))
             });
-            if let Some((after_hand_off, defer)) = decision {
-                if defer {
-                    if let Some(active) = self.active_mesh.as_mut() {
-                        active.sends = MESH_MAX_SENDS;
-                    }
-                    self.queue_mesh_entry(entry);
-                } else if let Some(preempted) = self.active_mesh.take() {
-                    let preempted_owner = preempted.owner;
-                    self.cleanup_aborted_mesh(preempted, now, &mut effects);
-                    let _ = self.start_mesh(entry, Some(frame), now, &mut effects);
-                    push_fin(
-                        &mut effects,
-                        preempted_owner,
-                        Err(SessionError::Preempted { after_hand_off }),
-                    );
-                }
+            if defer {
+                self.queue_mesh_entry(entry);
+            } else if let Some(preempted) = self.active_mesh.take() {
+                let preempted_owner = preempted.owner;
+                self.cleanup_aborted_mesh(preempted, now, &mut effects);
+                let _ = self.start_mesh(entry, Some(frame), now, &mut effects);
+                push_fin(&mut effects, preempted_owner, Err(SessionError::Preempted));
             }
         } else {
             self.queue_mesh_entry(entry);
@@ -935,7 +956,7 @@ impl<T: Copy> RadioLink<T> {
                 if s.len() < 2 {
                     return Err(SessionError::InvalidParameter);
                 }
-                *command = if s == "poweroff" || cli_wire_prefix(s).is_some() {
+                *command = if is_reboot_cli_verb(s) || cli_wire_prefix(s).is_some() {
                     meshcore::Secret::new(s.to_owned())
                 } else {
                     meshcore::Secret::new(format!("{}{s}", self.next_cli_wire_prefix()))
@@ -943,6 +964,14 @@ impl<T: Copy> RadioLink<T> {
             }
             _ => {}
         }
+        let rtc_effect = match &cmd {
+            Command::SetTime { timestamp_secs } => LocalRtcEffect::SetTime(*timestamp_secs),
+            Command::SendText {
+                text_type: TextType::CliData | TextType::CliCommand,
+                ..
+            } => LocalRtcEffect::UniqueStamp,
+            _ => LocalRtcEffect::None,
+        };
         let timeout = if matches!(cmd, Command::GetContacts { .. }) {
             self.config.contact_stream_inactivity_timeout_ms
         } else {
@@ -965,7 +994,9 @@ impl<T: Copy> RadioLink<T> {
             _ => SessionError::Wire(e),
         })?;
         let reply = match &cmd {
-            Command::RunCli { command } if command.as_str() == "poweroff" => ExpectedReply::Reboot,
+            Command::RunCli { command } if is_reboot_cli_verb(command.as_str()) => {
+                ExpectedReply::Reboot
+            }
             _ => reply,
         };
         let expect = Expect::from_command_reply(&cmd, reply);
@@ -975,6 +1006,7 @@ impl<T: Copy> RadioLink<T> {
             expect,
             Zeroizing::new(frame),
             scope,
+            rtc_effect,
             timeout,
         ))
     }
@@ -997,8 +1029,8 @@ impl<T: Copy> RadioLink<T> {
             (E::ThenSend { scope, .. }, P::Disabled) if scope.is_some() => {
                 Err(SessionError::FeatureDisabled)
             }
-            (E::ThenSend { .. }, P::Error(code))
-                if *code != Some(ErrorCode::UnsupportedCommand) =>
+            (E::ThenSend { scope, .. }, P::Error(code))
+                if scope.is_some() || *code != Some(ErrorCode::UnsupportedCommand) =>
             {
                 Err(SessionError::DeviceError {
                     code: code.map_or(0, ErrorCode::as_byte),
@@ -1122,13 +1154,13 @@ impl<T: Copy> RadioLink<T> {
                     && !job.last_send_was_flood
                     && pk.is_some();
                 if can_repair && let Some(pk) = pk {
-                    self.start_mesh_lookup(pk, true, true, now, effects);
+                    self.start_mesh_lookup(pk, true, now, effects);
                     return;
                 }
                 self.finish_mesh(Err(SessionError::Timeout), now, effects);
             }
             MeshRepairPhase::FloodAttempt { .. } => {
-                self.start_mesh_rollback(Err(SessionError::Timeout), now, effects);
+                self.finish_flood_attempt(Err(SessionError::Timeout), now, effects);
             }
             _ => self.finish_mesh(Err(SessionError::Timeout), now, effects),
         }
@@ -1146,13 +1178,8 @@ impl<T: Copy> RadioLink<T> {
                 saw_path_update,
             } = &job.repair
         {
-            let should_rollback = match &outcome {
-                Ok(CommandOutput::Login(None)) => !*saw_path_update,
-                Err(_) => true,
-                Ok(_) => false,
-            };
-            if should_rollback {
-                self.start_mesh_rollback(outcome, now, effects);
+            if matches!(&outcome, Ok(CommandOutput::Login(None)) | Err(_)) {
+                self.finish_flood_attempt(outcome, now, effects);
                 return;
             }
             if !*saw_path_update {
@@ -1187,7 +1214,6 @@ impl<T: Copy> RadioLink<T> {
         &mut self,
         public_key: [u8; 32],
         after_direct_timeout: bool,
-        require_direct: bool,
         now: MonotonicMillis,
         effects: &mut Vec<LinkEffect<T>>,
     ) {
@@ -1203,74 +1229,46 @@ impl<T: Copy> RadioLink<T> {
         if let Some(job) = self.active_mesh.as_mut() {
             job.repair = MeshRepairPhase::Lookup {
                 after_direct_timeout,
-                require_direct,
             };
             job.slot_handle = Some(sh);
             job.deadline = None;
         }
     }
 
-    fn start_mesh_rollback(
-        &mut self,
-        outcome: Result<CommandOutput, SessionError>,
-        now: MonotonicMillis,
-        effects: &mut Vec<LinkEffect<T>>,
-    ) {
-        let Some(job) = self.active_mesh.as_mut() else {
-            return;
-        };
-        let MeshRepairPhase::FloodAttempt { saved, .. } =
-            std::mem::replace(&mut job.repair, MeshRepairPhase::Initial)
-        else {
-            self.finish_mesh(outcome, now, effects);
-            return;
-        };
-        let Ok(sh) = self.push_internal_cmd(
-            &Command::UpdateContact(*saved),
-            ScopeRequirement::Unchanged,
-            now,
-            effects,
-        ) else {
-            self.finish_mesh(outcome, now, effects);
-            return;
-        };
-        if let Some(job) = self.active_mesh.as_mut() {
-            job.repair = MeshRepairPhase::RollingBack { outcome };
-            job.slot_handle = Some(sh);
-            job.deadline = None;
-        }
-    }
-
-    fn push_rollback(
+    fn enqueue_contact_rollback(
         &mut self,
         saved: MeshContact,
         now: MonotonicMillis,
         effects: &mut Vec<LinkEffect<T>>,
     ) {
-        let Ok((frame, reply)) = encode_command(&Command::UpdateContact(saved)) else {
-            return;
-        };
-        let h = CommandHandle(next_id(&mut self.next_handle));
-        self.push_local(
-            LocalEntry::new(
-                h,
-                SlotOwner::Rollback,
-                Expect::Simple(reply),
-                Zeroizing::new(frame),
-                ScopeRequirement::Unchanged,
-                self.config.default_timeout_ms,
-            ),
+        let _ = self.push_internal_cmd(
+            &Command::UpdateContact(saved),
+            ScopeRequirement::Unchanged,
             now,
             effects,
         );
     }
 
-    fn reown_slot_as_rollback(&mut self, handle: CommandHandle) {
-        if let Some(s) = self.active_local.as_mut().filter(|s| s.handle == handle) {
-            s.owner = SlotOwner::Rollback;
-        } else if let Some(s) = self.local_queue.iter_mut().find(|s| s.handle == handle) {
-            s.owner = SlotOwner::Rollback;
+    fn finish_flood_attempt(
+        &mut self,
+        outcome: Result<CommandOutput, SessionError>,
+        now: MonotonicMillis,
+        effects: &mut Vec<LinkEffect<T>>,
+    ) {
+        if let Some(job) = self.active_mesh.as_mut()
+            && let MeshRepairPhase::FloodAttempt {
+                saved,
+                saw_path_update,
+            } = std::mem::replace(&mut job.repair, MeshRepairPhase::Initial)
+        {
+            if let Some(sh) = job.slot_handle.take() {
+                self.cancel_local(sh);
+            }
+            if !saw_path_update {
+                self.enqueue_contact_rollback(*saved, now, effects);
+            }
         }
+        self.finish_mesh(outcome, now, effects);
     }
 
     fn cleanup_aborted_mesh(
@@ -1296,20 +1294,28 @@ impl<T: Copy> RadioLink<T> {
                     }
                 }
                 if reset_was_dispatched {
-                    self.push_rollback(*saved, now, effects);
+                    self.enqueue_contact_rollback(*saved, now, effects);
                 }
             }
-            MeshRepairPhase::FloodAttempt { saved, .. } => {
+            MeshRepairPhase::FloodAttempt {
+                saved,
+                saw_path_update,
+            } => {
                 if let Some(sh) = job.slot_handle {
                     self.cancel_local(sh);
                 }
-                self.push_rollback(*saved, now, effects);
-            }
-            MeshRepairPhase::RollingBack { .. } => {
-                if let Some(sh) = job.slot_handle {
-                    self.reown_slot_as_rollback(sh);
+                if !saw_path_update {
+                    self.enqueue_contact_rollback(*saved, now, effects);
                 }
             }
+        }
+    }
+
+    fn record_mesh_sent_rtc(&mut self, is_login: bool, expected_ack: [u8; 4]) {
+        if is_login {
+            self.pending_rtc_unique_bumps = self.pending_rtc_unique_bumps.saturating_add(1);
+        } else {
+            self.note_rtc_unique_observed(u32::from_le_bytes(expected_ack));
         }
     }
 
@@ -1332,14 +1338,15 @@ impl<T: Copy> RadioLink<T> {
         match phase {
             MeshRepairPhase::Initial => match outcome {
                 Ok(CommandOutput::Packet(InboundPacket::MessageSent(info))) => {
+                    let is_login = matches!(job.cmd, Command::SendLogin { .. });
                     job.record_sent(info, false, self.config.mesh_retransmit_min_ms, now);
+                    self.record_mesh_sent_rtc(is_login, info.expected_ack);
                 }
                 Err(err) => self.finish_mesh(Err(err), now, effects),
                 Ok(_) => {}
             },
             MeshRepairPhase::Lookup {
                 after_direct_timeout,
-                require_direct,
             } => {
                 let saved = match outcome {
                     Ok(CommandOutput::Contact(Some(c)))
@@ -1367,7 +1374,7 @@ impl<T: Copy> RadioLink<T> {
                         };
                         job.slot_handle = Some(sh);
                     }
-                } else if require_direct {
+                } else if after_direct_timeout {
                     self.finish_mesh(Err(SessionError::Timeout), now, effects);
                 } else if let Some(cmd) = self.active_mesh.as_ref().map(|j| j.cmd.clone()) {
                     match self.push_internal_cmd(
@@ -1423,7 +1430,7 @@ impl<T: Copy> RadioLink<T> {
                             if let Some(job) = self.active_mesh.as_mut() {
                                 job.repair = flood_phase;
                             }
-                            self.start_mesh_rollback(Err(err), now, effects);
+                            self.finish_flood_attempt(Err(err), now, effects);
                         }
                     }
                 }
@@ -1450,16 +1457,13 @@ impl<T: Copy> RadioLink<T> {
                 };
                 match outcome {
                     Ok(CommandOutput::Packet(InboundPacket::MessageSent(info))) => {
+                        let is_login = matches!(job.cmd, Command::SendLogin { .. });
                         job.record_sent(info, true, self.config.mesh_retransmit_min_ms, now);
+                        self.record_mesh_sent_rtc(is_login, info.expected_ack);
                     }
-                    Err(err) => self.start_mesh_rollback(Err(err), now, effects),
+                    Err(err) => self.finish_flood_attempt(Err(err), now, effects),
                     Ok(_) => {}
                 }
-            }
-            MeshRepairPhase::RollingBack {
-                outcome: final_outcome,
-            } => {
-                self.finish_mesh(final_outcome, now, effects);
             }
         }
     }
@@ -1487,6 +1491,7 @@ impl<T: Copy> RadioLink<T> {
                 expect,
                 frame,
                 scope,
+                LocalRtcEffect::None,
                 self.config.default_timeout_ms,
             ),
             now,
@@ -1575,11 +1580,26 @@ impl<T: Copy> RadioLink<T> {
         if matches!(outcome, Err(SessionError::Timeout)) {
             self.queue_cancel_write(s.pending_write);
         }
+        match (&outcome, s.rtc_effect) {
+            (Ok(CommandOutput::Packet(InboundPacket::CurrentTime(secs))), _) => {
+                self.note_rtc_observed(*secs);
+            }
+            (Ok(CommandOutput::Unit), LocalRtcEffect::SetTime(secs)) => {
+                self.note_rtc_observed(secs);
+            }
+            (
+                Ok(CommandOutput::Packet(InboundPacket::MessageSent(_))),
+                LocalRtcEffect::UniqueStamp,
+            ) => {
+                self.pending_rtc_unique_bumps = self.pending_rtc_unique_bumps.saturating_add(1);
+            }
+            _ => {}
+        }
         let was_get_message = matches!(s.expect, Expect::Simple(ExpectedReply::GetMessage));
         let is_internal = matches!(s.owner, SlotOwner::Internal);
         match s.owner {
             SlotOwner::Caller(owner) => push_fin(effects, owner, outcome.clone()),
-            SlotOwner::Internal | SlotOwner::Rollback | SlotOwner::Detached => {}
+            SlotOwner::Internal | SlotOwner::Detached => {}
         }
         self.promote_local(now, effects);
         if self.auto_fetch
@@ -1608,6 +1628,10 @@ impl<T: Copy> RadioLink<T> {
             if matches!(s.owner, SlotOwner::Detached) {
                 return;
             }
+            if let Expect::ThenSend { next_frame, .. } = &mut s.expect {
+                next_frame.zeroize();
+                next_frame.clear();
+            }
             s.owner = SlotOwner::Detached;
             let pending = s.pending_write;
             self.queue_cancel_write(pending);
@@ -1621,11 +1645,11 @@ impl<T: Copy> RadioLink<T> {
         now: MonotonicMillis,
         effects: &mut Vec<LinkEffect<T>>,
     ) -> Result<(), SessionError> {
-        if let RouteRepairPolicy::FloodOverride { require_direct } = entry.route_repair
+        if entry.route_repair == RouteRepairPolicy::FloodOverride
             && let Some(pk) = command_public_key(&entry.cmd)
         {
             self.active_mesh = Some(entry);
-            self.start_mesh_lookup(pk, false, require_direct, now, effects);
+            self.start_mesh_lookup(pk, false, now, effects);
             return Ok(());
         }
         let frame = match frame {

@@ -7,7 +7,7 @@ extension ChatMessageBakeState {
   // MARK: - Display Flags
 
   /// Time gap (in seconds) that breaks message grouping for timestamps and sender names.
-  static let messageGroupingGapSeconds = 300
+  nonisolated static let messageGroupingGapSeconds = 300
 
   /// Unread count above which the "New Messages" divider is shown (strictly greater).
   /// Zero shows the divider for any unread backlog; when the unreads fit on one
@@ -15,7 +15,7 @@ extension ChatMessageBakeState {
   private static let newMessagesDividerThreshold = 0
 
   /// Pre-computed display flags for a single message.
-  struct DisplayFlags {
+  struct DisplayFlags: Sendable {
     let showTimestamp: Bool
     let showDirectionGap: Bool
     let showSenderName: Bool
@@ -24,7 +24,7 @@ extension ChatMessageBakeState {
   }
 
   /// Channel-incoming only. Nil names break; empty string vs empty string continues.
-  static func incomingClusterContinues(from earlier: MessageDTO, to later: MessageDTO) -> Bool {
+  nonisolated static func incomingClusterContinues(from earlier: MessageDTO, to later: MessageDTO) -> Bool {
     guard earlier.isChannelMessage, later.isChannelMessage,
           !earlier.isOutgoing, !later.isOutgoing else { return false }
     let timeGap = abs(Int(later.senderDate.timeIntervalSince(earlier.senderDate)))
@@ -35,8 +35,7 @@ extension ChatMessageBakeState {
   }
 
   /// Computes all display flags in a single pass to avoid redundant message lookups.
-  /// Used by `bakeAll` for O(n) performance instead of O(3n).
-  static func computeDisplayFlags(
+  nonisolated static func computeDisplayFlags(
     for message: MessageDTO,
     previous: MessageDTO?,
     next: MessageDTO?
@@ -97,134 +96,316 @@ extension ChatMessageBakeState {
 
   // MARK: - Item Build
 
-  private struct OffMainJob: Sendable {
-    let id: UUID
-    let text: String
-    let isOutgoing: Bool
-    let needsFormatting: Bool
-    let needsLanguage: Bool
-    let needsMeshSeqParse: Bool
-    let cachedParsedMeshSeq: ParsedMeshSeqMessage?
+  struct FormattedTextEntry: Sendable {
+    let text: AttributedString
+    let latitude: Double?
+    let longitude: Double?
+    let firstURL: URL?
+
+    init(text: AttributedString, mapCoordinate: CLLocationCoordinate2D?, firstURL: URL?) {
+      self.text = text
+      latitude = mapCoordinate?.latitude
+      longitude = mapCoordinate?.longitude
+      self.firstURL = firstURL
+    }
+
+    var mapCoordinate: CLLocationCoordinate2D? {
+      guard let latitude, let longitude else { return nil }
+      return CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
+    var tuple: (text: AttributedString, mapCoordinate: CLLocationCoordinate2D?, firstURL: URL?) {
+      (text: text, mapCoordinate: mapCoordinate, firstURL: firstURL)
+    }
   }
 
-  /// Assemble `MessageBuildInputs` from current bake state. Reads
-  /// `previewStates`, `cachedURLs`, `decodedImages`, etc. plus `envInputs`
-  /// (`@MainActor` state). The returned snapshot is deterministic w.r.t. the
-  /// inputs and `Sendable`, so it is safe to feed to the off-main builder. Has
-  /// one `@MainActor` side effect: it records the map-preview snapshot request
-  /// in `mapPreviewRequestIndex` so a late resolution can rebuild only the
-  /// affected rows — hence it must be called on the main actor (the batch
-  /// `bakeAll` path already does).
-  func makeBuildInputs(
+  struct MeshSeqEntry: Sendable {
+    let text: String
+    let parsed: ParsedMeshSeqMessage?
+  }
+
+  struct BakeSnapshot: Sendable {
+    let messages: [MessageDTO]
+    let envInputs: EnvInputs
+    let formattingStyle: MessageFormattingStyle
+    let senderTables: ChatSenderTables
+    let dividerMessageID: UUID?
+    let resolvedMapRequests: Set<MapSnapshotRequest>
+    let dimensionsStore: InlineImageDimensionsStore?
+    let imageURLsServingPages: Set<String>
+    let formattedTextCache: [UUID: FormattedTextEntry]
+    let meshSeqParseCache: [UUID: MeshSeqEntry]
+    let cachedURLs: [UUID: URL?]
+    let detectedLanguages: [UUID: DetectedLanguage]
+    let translationPhases: [UUID: MessageTranslationChrome.Phase]
+    let previewStates: [UUID: PreviewLoadState]
+    let loadedPreviews: [UUID: LinkPreviewDataDTO]
+    let hasInlineImageRef: Set<UUID>
+    let hasPreviewImageRef: Set<UUID>
+    let hasPreviewIconRef: Set<UUID>
+    let imageIsGIF: [UUID: Bool]
+  }
+
+  struct BakeOutput: Sendable {
+    let items: [MessageItem]
+    let itemIndexByID: [UUID: Int]
+    let dividerMessageID: UUID?
+    let newFormattedTexts: [(UUID, FormattedTextEntry)]
+    let newMeshSeqParses: [(UUID, MeshSeqEntry)]
+    let newCachedURLs: [(UUID, URL?)]
+    let newDetectedLanguages: [(UUID, DetectedLanguage)]
+    let rehydratedImages: [(UUID, CachedDecodedImage)]
+    let rehydratedPreviews: [(UUID, CachedDecodedPreview)]
+    let mapPreviewRequestIndex: [MapSnapshotRequest: Set<UUID>]
+  }
+
+  private struct RowCacheInputs {
+    let meshSeq: MeshSeqEntry?
+    let formattedText: FormattedTextEntry?
+    let cachedURL: URL??
+    let detectedLanguage: DetectedLanguage?
+    let previewState: PreviewLoadState?
+    let loadedPreview: LinkPreviewDataDTO?
+    let hasInlineImageRef: Bool
+    let hasPreviewImageRef: Bool
+    let hasPreviewIconRef: Bool
+    let imageIsGIF: Bool
+  }
+
+  private struct PreparedRow {
+    let seqParse: ParsedMeshSeqMessage?
+    let newMeshSeqParse: MeshSeqEntry?
+    let effectiveProse: String
+    let formatted: FormattedTextEntry
+    let newFormattedText: FormattedTextEntry?
+    let cachedURL: URL?
+    let didComputeCachedURL: Bool
+    let rehydratedImage: CachedDecodedImage?
+    let rehydratedPreview: CachedDecodedPreview?
+    let previewState: PreviewLoadState
+    let loadedPreview: LinkPreviewDataDTO?
+    let hasInlineImageRef: Bool
+    let hasPreviewImageRef: Bool
+    let hasPreviewIconRef: Bool
+    let imageIsGIF: Bool
+    let detectedLanguage: DetectedLanguage?
+    let newDetectedLanguage: DetectedLanguage?
+  }
+
+  private struct RowBakeContext {
+    let message: MessageDTO
+    let previous: MessageDTO?
+    let next: MessageDTO?
+    let envInputs: EnvInputs
+    let senderTables: ChatSenderTables
+    let dividerMessageID: UUID?
+    let dimensionsStore: InlineImageDimensionsStore?
+    let imageURLsServingPages: Set<String>
+    let prepared: PreparedRow
+    let translationPhase: MessageTranslationChrome.Phase?
+    let isMapRequestResolved: (MapSnapshotRequest) -> Bool
+  }
+
+  private nonisolated static func prepareRow(
     for message: MessageDTO,
-    previous: MessageDTO?,
-    next: MessageDTO?,
     envInputs: EnvInputs,
-    senderTables: ChatSenderTables,
-    formattingStyle: MessageFormattingStyle? = nil
-  ) -> MessageBuildInputs {
-    let seqParse = cachedOrParseMeshSeq(for: message)
+    formattingStyle: @autoclosure () -> MessageFormattingStyle,
+    cached: RowCacheInputs
+  ) -> PreparedRow {
+    let seqParse: ParsedMeshSeqMessage?
+    let newMeshSeqParse: MeshSeqEntry?
+    if let existingMeshSeq = cached.meshSeq, existingMeshSeq.text == message.text {
+      seqParse = existingMeshSeq.parsed
+      newMeshSeqParse = nil
+    } else if message.text.contains(MeshSeqCodec.textPrefix) {
+      let parsed = MeshSeqCodec.parsedSequenceMessage(from: message.text)
+      seqParse = parsed
+      newMeshSeqParse = MeshSeqEntry(text: message.text, parsed: parsed)
+    } else {
+      seqParse = nil
+      newMeshSeqParse = nil
+    }
+
     let isMCOImage = MCOImageCodec.isMCOImageText(message.text)
     let isPureMeshSeq = seqParse?.isPureSequenceMessage ?? false
     let isRichStructuredPayload = isMCOImage || isPureMeshSeq
     let effectiveProse = seqParse?.proseText ?? message.text
 
-    let formatted: (text: AttributedString, mapCoordinate: CLLocationCoordinate2D?, firstURL: URL?)
+    let formatted: FormattedTextEntry
+    let newFormattedText: FormattedTextEntry?
     if isPureMeshSeq {
-      formatted = (text: AttributedString(), mapCoordinate: nil, firstURL: nil)
-    } else if let cached = formattedTextCache[message.id] {
-      formatted = cached
+      let empty = FormattedTextEntry(text: AttributedString(), mapCoordinate: nil, firstURL: nil)
+      formatted = empty
+      newFormattedText = cached.formattedText == nil ? empty : nil
+    } else if let existingFormattedText = cached.formattedText {
+      formatted = existingFormattedText
+      newFormattedText = nil
     } else {
-      let style = formattingStyle ?? MessageFormattingStyle(envInputs: envInputs)
-      formatted = MessageText.buildFormattedText(
+      let built = MessageText.buildFormattedText(
         text: effectiveProse,
         isOutgoing: message.isOutgoing,
-        style: style,
+        style: formattingStyle(),
         stripMeshSeqTokens: false
       )
-      formattedTextCache[message.id] = formatted
+      let entry = FormattedTextEntry(
+        text: built.text,
+        mapCoordinate: built.mapCoordinate,
+        firstURL: built.firstURL
+      )
+      formatted = entry
+      newFormattedText = entry
     }
 
-    if !isRichStructuredPayload {
-      let detectedURL = LinkPreviewService.extractGiphyGIFURL(from: effectiveProse) ?? formatted.firstURL
-      seedPreviewStateIfNeeded(for: message, detectedURL: detectedURL, envInputs: envInputs)
+    let cachedURL: URL?
+    let didComputeCachedURL: Bool
+    if let existingCachedURL = cached.cachedURL {
+      cachedURL = existingCachedURL
+      didComputeCachedURL = false
+    } else if !isRichStructuredPayload {
+      cachedURL = LinkPreviewService.extractGiphyGIFURL(from: effectiveProse) ?? formatted.firstURL
+      didComputeCachedURL = true
+    } else {
+      cachedURL = nil
+      didComputeCachedURL = false
     }
-    if envInputs.translationOffersEnabled, !isRichStructuredPayload {
-      seedDetectedLanguageIfNeeded(for: message, proseText: effectiveProse)
-    }
-    let flags = Self.computeDisplayFlags(for: message, previous: previous, next: next)
-    let cachedURL = cachedURLs[message.id].flatMap(\.self)
-    // Extension-based image classification, minus URLs the fetch path has
-    // since discovered serve an HTML page. Computed once and reused for the
-    // aspect-ratio gate so a rerouted URL neither fetches nor reserves a frame.
-    let isInlineImageURL = cachedURL.map { routesToInlineImage($0) } ?? false
-    let inlineImageAspect: Double? = {
-      guard isInlineImageURL, let cachedURL,
-            let store = inlineImageDimensionsStore else { return nil }
-      let directURL = ImageURLClassifier.directImageURL(for: cachedURL)
-      return store.aspect(for: directURL) ?? store.aspect(for: cachedURL)
-    }()
-    // Remembered hero size for the link-preview card, keyed by the page URL
-    // (fetch paths persist it on every resolved preview). Distinct namespace
-    // from the inline-image lookup above, which keys by the direct image URL.
-    let previewHeroAspect: Double? = {
-      guard !isInlineImageURL, let cachedURL,
-            let store = inlineImageDimensionsStore else { return nil }
-      return store.aspect(for: cachedURL)
-    }()
 
+    var previewState = cached.previewState
+    var loadedPreview = cached.loadedPreview
+    var hasInlineImageRef = cached.hasInlineImageRef
+    var hasPreviewImageRef = cached.hasPreviewImageRef
+    var hasPreviewIconRef = cached.hasPreviewIconRef
+    var isGIF = cached.imageIsGIF
+    var rehydratedImage: CachedDecodedImage?
+    var rehydratedPreview: CachedDecodedPreview?
+
+    if !isRichStructuredPayload, let detectedURL = cachedURL {
+      if envInputs.previewsEnabled,
+         ImageURLClassifier.isImageURL(detectedURL),
+         previewState == nil || previewState == .idle || previewState == .disabled {
+        let directURL = ImageURLClassifier.directImageURL(for: detectedURL)
+        if let cachedImage = InlineImageCache.shared.decoded(for: directURL) {
+          rehydratedImage = cachedImage
+          previewState = .loaded
+          hasInlineImageRef = true
+          isGIF = cachedImage.isGIF
+        }
+      }
+      if previewState == nil || previewState == .idle,
+         let cachedPreview = DecodedPreviewCache.shared.decoded(for: detectedURL) {
+        rehydratedPreview = cachedPreview
+        previewState = .loaded
+        loadedPreview = cachedPreview.dto
+        hasPreviewImageRef = cachedPreview.hero != nil
+        hasPreviewIconRef = cachedPreview.icon != nil
+      }
+    }
+
+    let detectedLanguage: DetectedLanguage?
+    let newDetectedLanguage: DetectedLanguage?
+    if let existingDetectedLanguage = cached.detectedLanguage {
+      detectedLanguage = existingDetectedLanguage
+      newDetectedLanguage = nil
+    } else if envInputs.translationOffersEnabled, !isRichStructuredPayload, !message.isOutgoing {
+      let detected = MessageLanguageDetector.dominantLanguage(for: effectiveProse)
+      detectedLanguage = detected
+      newDetectedLanguage = detected
+    } else {
+      detectedLanguage = nil
+      newDetectedLanguage = nil
+    }
+
+    return PreparedRow(
+      seqParse: seqParse,
+      newMeshSeqParse: newMeshSeqParse,
+      effectiveProse: effectiveProse,
+      formatted: formatted,
+      newFormattedText: newFormattedText,
+      cachedURL: cachedURL,
+      didComputeCachedURL: didComputeCachedURL,
+      rehydratedImage: rehydratedImage,
+      rehydratedPreview: rehydratedPreview,
+      previewState: previewState ?? .idle,
+      loadedPreview: loadedPreview,
+      hasInlineImageRef: hasInlineImageRef,
+      hasPreviewImageRef: hasPreviewImageRef,
+      hasPreviewIconRef: hasPreviewIconRef,
+      imageIsGIF: isGIF,
+      detectedLanguage: detectedLanguage,
+      newDetectedLanguage: newDetectedLanguage
+    )
+  }
+
+  private nonisolated static func assembleBuildInputs(
+    _ context: RowBakeContext
+  ) -> (inputs: MessageBuildInputs, mapRequest: MapSnapshotRequest?) {
+    let message = context.message
+    let envInputs = context.envInputs
+    let prepared = context.prepared
+    let flags = computeDisplayFlags(for: message, previous: context.previous, next: context.next)
+    let isInlineImageURL = prepared.cachedURL.map {
+      routesToInlineImage($0, servingPages: context.imageURLsServingPages)
+    } ?? false
+    let inlineImageAspect: Double? = if isInlineImageURL, let url = prepared.cachedURL, let store = context.dimensionsStore {
+      store.aspect(for: ImageURLClassifier.directImageURL(for: url)) ?? store.aspect(for: url)
+    } else {
+      nil
+    }
+    let previewHeroAspect: Double? = if !isInlineImageURL, let url = prepared.cachedURL, let store = context.dimensionsStore {
+      store.aspect(for: url)
+    } else {
+      nil
+    }
+
+    var mapRequest: MapSnapshotRequest?
     var isMapPreviewReady = false
-    // Gate the snapshot index on the privacy toggle so the index stays empty for
-    // users who turned thumbnails off — `MessageFragmentBuilder` makes the same
-    // check before appending the fragment, so the render request never fires.
-    if envInputs.showMapPreviews, let coordinate = formatted.mapCoordinate {
+    if envInputs.showMapPreviews, let latitude = prepared.formatted.latitude, let longitude = prepared.formatted.longitude {
       let request = MapSnapshotRequest(
-        latitude: coordinate.latitude,
-        longitude: coordinate.longitude,
+        latitude: latitude,
+        longitude: longitude,
         isDark: envInputs.mapBasemapIsDark,
         isOffline: envInputs.isOffline
       )
-      mapPreviewRequestIndex[request, default: []].insert(message.id)
-      isMapPreviewReady = MapSnapshotStore.shared.isResolved(request)
+      mapRequest = request
+      isMapPreviewReady = context.isMapRequestResolved(request)
     }
 
     let translation: MessageTranslationChrome? = if message.isOutgoing || !envInputs.translationOffersEnabled {
       nil
     } else {
       MessageTranslationChrome.resolved(
-        detected: detectedLanguages[message.id],
-        phase: translationPhases[message.id],
+        detected: prepared.detectedLanguage,
+        phase: context.translationPhase,
         preferredLanguageCode: envInputs.preferredLanguageCode,
-        text: effectiveProse
+        text: prepared.effectiveProse
       )
     }
-    let senderResolution = senderResolutionFor(message, senderTables: senderTables)
+    let senderResolution = senderResolutionFor(message, senderTables: context.senderTables)
     let incomingAvatar: IncomingAvatarIdentity? = if flags.isClusterEnd {
       IncomingAvatarIdentity.resolve(
         senderNodeName: message.senderNodeName,
         displayName: senderResolution.displayName,
-        table: senderTables.incomingAvatars
+        table: context.senderTables.incomingAvatars
       )
     } else {
       nil
     }
 
-    return MessageBuildInputs(
+    let inputs = MessageBuildInputs(
       messageID: message.id,
-      previewState: previewStates[message.id] ?? .idle,
-      loadedPreview: loadedPreviews[message.id],
-      cachedURL: cachedURL,
+      previewState: prepared.previewState,
+      loadedPreview: prepared.loadedPreview,
+      cachedURL: prepared.cachedURL,
       isInlineImageURL: isInlineImageURL,
-      hasInlineImageRef: decodedImages[message.id] != nil,
-      hasPreviewImageRef: decodedPreviewAssets[message.id]?.image != nil,
-      hasPreviewIconRef: decodedPreviewAssets[message.id]?.icon != nil,
-      imageIsGIF: imageIsGIF[message.id] ?? false,
+      hasInlineImageRef: prepared.hasInlineImageRef,
+      hasPreviewImageRef: prepared.hasPreviewImageRef,
+      hasPreviewIconRef: prepared.hasPreviewIconRef,
+      imageIsGIF: prepared.imageIsGIF,
       inlineImageAspect: inlineImageAspect,
       previewHeroAspect: previewHeroAspect,
-      mapPreviewLatitude: formatted.mapCoordinate?.latitude,
-      mapPreviewLongitude: formatted.mapCoordinate?.longitude,
+      mapPreviewLatitude: prepared.formatted.latitude,
+      mapPreviewLongitude: prepared.formatted.longitude,
       isMapPreviewReady: isMapPreviewReady,
-      formattedText: formatted.text,
+      formattedText: prepared.formatted.text,
       baseColor: message.isOutgoing ? .outgoing : .incoming,
       formattedPath: (envInputs.showIncomingPath && !message.isOutgoing)
         ? MessagePathFormatter.format(message)
@@ -233,53 +414,117 @@ extension ChatMessageBakeState {
       showTimestamp: flags.showTimestamp,
       showDirectionGap: flags.showDirectionGap,
       showSenderName: flags.showSenderName,
-      showNewMessagesDivider: message.id == newMessagesDividerMessageID,
+      showNewMessagesDivider: message.id == context.dividerMessageID,
       showDayDivider: flags.showDayDivider,
       incomingAvatar: incomingAvatar,
       translation: translation,
-      parsedMeshSeq: seqParse
+      parsedMeshSeq: prepared.seqParse
     )
+    return (inputs, mapRequest)
   }
 
-  private func cachedOrParseMeshSeq(for message: MessageDTO) -> ParsedMeshSeqMessage? {
-    if let cached = meshSeqParseCache[message.id], cached.text == message.text {
-      return cached.parsed
+  func makeBuildInputs(
+    for message: MessageDTO,
+    previous: MessageDTO?,
+    next: MessageDTO?,
+    envInputs: EnvInputs,
+    senderTables: ChatSenderTables,
+    formattingStyle: MessageFormattingStyle? = nil
+  ) -> MessageBuildInputs {
+    let id = message.id
+    let prepared = Self.prepareRow(
+      for: message,
+      envInputs: envInputs,
+      formattingStyle: formattingStyle ?? MessageFormattingStyle(envInputs: envInputs),
+      cached: RowCacheInputs(
+        meshSeq: meshSeqParseCache[id].map { MeshSeqEntry(text: $0.text, parsed: $0.parsed) },
+        formattedText: formattedTextCache[id].map {
+          FormattedTextEntry(text: $0.text, mapCoordinate: $0.mapCoordinate, firstURL: $0.firstURL)
+        },
+        cachedURL: cachedURLs[id],
+        detectedLanguage: detectedLanguages[id],
+        previewState: previewStates[id],
+        loadedPreview: loadedPreviews[id],
+        hasInlineImageRef: decodedImages[id] != nil,
+        hasPreviewImageRef: decodedPreviewAssets[id]?.image != nil,
+        hasPreviewIconRef: decodedPreviewAssets[id]?.icon != nil,
+        imageIsGIF: imageIsGIF[id] ?? false
+      )
+    )
+
+    if let entry = prepared.newMeshSeqParse {
+      meshSeqParseCache[id] = (text: entry.text, parsed: entry.parsed)
     }
-    guard message.text.contains(MeshSeqCodec.textPrefix) else { return nil }
-    let parsed = MeshSeqCodec.parsedSequenceMessage(from: message.text)
-    meshSeqParseCache[message.id] = (text: message.text, parsed: parsed)
-    return parsed
+    if let entry = prepared.newFormattedText {
+      formattedTextCache[id] = entry.tuple
+    }
+    if prepared.didComputeCachedURL {
+      cachedURLs[id] = prepared.cachedURL
+    }
+    if let rehydratedImage = prepared.rehydratedImage {
+      applyDecodedImage(rehydratedImage, for: id)
+    }
+    if let rehydratedPreview = prepared.rehydratedPreview {
+      applyDecodedPreview(rehydratedPreview, for: id)
+    }
+    if let language = prepared.newDetectedLanguage {
+      detectedLanguages[id] = language
+    }
+
+    let assembled = Self.assembleBuildInputs(RowBakeContext(
+      message: message,
+      previous: previous,
+      next: next,
+      envInputs: envInputs,
+      senderTables: senderTables,
+      dividerMessageID: newMessagesDividerMessageID,
+      dimensionsStore: inlineImageDimensionsStore,
+      imageURLsServingPages: imageURLsServingPages,
+      prepared: prepared,
+      translationPhase: translationPhases[id],
+      isMapRequestResolved: { MapSnapshotStore.shared.isResolved($0) }
+    ))
+    if let request = assembled.mapRequest {
+      mapPreviewRequestIndex[request, default: []].insert(id)
+    }
+    return assembled.inputs
   }
 
-  /// Writes a missing detection key. Stores `.undetermined` so a locale
-  /// change does not re-run the recognizer.
-  func seedDetectedLanguageIfNeeded(for message: MessageDTO, proseText: String? = nil) {
-    guard !message.isOutgoing else { return }
-    guard detectedLanguages[message.id] == nil else { return }
-    detectedLanguages[message.id] = MessageLanguageDetector.dominantLanguage(for: proseText ?? message.text)
+  func applyDecodedPreview(_ cached: CachedDecodedPreview, for messageID: UUID) {
+    loadedPreviews[messageID] = cached.dto
+    decodedPreviewAssets[messageID] = DecodedPreviewAssets(image: cached.hero, icon: cached.icon)
+    previewStates[messageID] = .loaded
   }
 
-  /// Whether `url` routes to the inline-image fragment and fetch path: an
-  /// image-extension or resolvable URL the fetch path has not since found to
-  /// serve an HTML page. `imageURLsServingPages` covers reroutes discovered
-  /// this session; `InlineImageCache.shared.servesHTMLPage` carries the verdict across
-  /// chat re-entry so a reloaded card is not re-classified as a stranded
-  /// inline-image shimmer.
+  func applyDecodedImage(_ cached: CachedDecodedImage, for messageID: UUID) {
+    decodedImages[messageID] = cached.image
+    imageIsGIF[messageID] = cached.isGIF
+    if let data = cached.data {
+      loadedImageData.setObject(data as NSData, forKey: messageID as NSUUID, cost: data.count)
+    }
+    previewStates[messageID] = .loaded
+  }
+
   func routesToInlineImage(_ url: URL) -> Bool {
+    Self.routesToInlineImage(url, servingPages: imageURLsServingPages)
+  }
+
+  nonisolated static func routesToInlineImage(_ url: URL, servingPages: Set<String>) -> Bool {
     guard ImageURLClassifier.isImageURL(url),
-          !imageURLsServingPages.contains(url.absoluteString) else { return false }
+          !servingPages.contains(url.absoluteString) else { return false }
     return !InlineImageCache.shared.servesHTMLPage(ImageURLClassifier.directImageURL(for: url))
   }
 
-  /// Resolve a sender display name for a message. Channels run the
-  /// contact-aware resolver; DMs fall back to the unknown sentinel
-  /// because DM bubbles never display the sender row.
-  ///
-  /// Dispatch is keyed on `message.channelIndex` rather than a conversation
-  /// context flag: a nil channel context during early rebuilds would
-  /// mis-route channel rows to the DM path and bake the unknown sentinel
-  /// into cached items.
   func senderResolutionFor(
+    _ message: MessageDTO,
+    senderTables: ChatSenderTables
+  ) -> NodeNameResolution {
+    Self.senderResolutionFor(message, senderTables: senderTables)
+  }
+
+  /// Dispatch is keyed on `message.channelIndex` rather than a conversation
+  /// context flag so early rebuilds never mis-route channel rows to DMs.
+  nonisolated static func senderResolutionFor(
     _ message: MessageDTO,
     senderTables: ChatSenderTables
   ) -> NodeNameResolution {
@@ -340,155 +585,208 @@ extension ChatMessageBakeState {
     message.isHiddenOutgoingReaction(isDM: isDM)
   }
 
-  // MARK: - Batch Bake
+  // MARK: - Unified Off-Main Bake
 
-  /// Precomputes missing formatted-text strings, MeshSeq parses, and language
-  /// detections off the main actor so `bakeAll` reads cached entries in O(1) per row.
-  func precomputeOffMain(
-    for messages: [MessageDTO],
+  func makeBakeSnapshot(
+    messages: [MessageDTO],
     envInputs: EnvInputs,
-    priority: TaskPriority
-  ) async {
-    var jobs: [OffMainJob] = []
-    let detectLanguages = envInputs.translationOffersEnabled
+    senderTables: ChatSenderTables
+  ) -> BakeSnapshot {
+    let formattedSnapshot = formattedTextCache.mapValues {
+      FormattedTextEntry(text: $0.text, mapCoordinate: $0.mapCoordinate, firstURL: $0.firstURL)
+    }
+    let meshSeqSnapshot = meshSeqParseCache.mapValues {
+      MeshSeqEntry(text: $0.text, parsed: $0.parsed)
+    }
+    var previewImageRefs = Set<UUID>()
+    var previewIconRefs = Set<UUID>()
+    for (id, assets) in decodedPreviewAssets {
+      if assets.image != nil { previewImageRefs.insert(id) }
+      if assets.icon != nil { previewIconRefs.insert(id) }
+    }
+    return BakeSnapshot(
+      messages: messages,
+      envInputs: envInputs,
+      formattingStyle: MessageFormattingStyle(envInputs: envInputs),
+      senderTables: senderTables,
+      dividerMessageID: newMessagesDividerMessageID,
+      resolvedMapRequests: envInputs.showMapPreviews ? MapSnapshotStore.shared.resolvedKeys : [],
+      dimensionsStore: inlineImageDimensionsStore,
+      imageURLsServingPages: imageURLsServingPages,
+      formattedTextCache: formattedSnapshot,
+      meshSeqParseCache: meshSeqSnapshot,
+      cachedURLs: cachedURLs,
+      detectedLanguages: detectedLanguages,
+      translationPhases: translationPhases,
+      previewStates: previewStates,
+      loadedPreviews: loadedPreviews,
+      hasInlineImageRef: Set(decodedImages.keys),
+      hasPreviewImageRef: previewImageRefs,
+      hasPreviewIconRef: previewIconRefs,
+      imageIsGIF: imageIsGIF
+    )
+  }
 
-    for message in messages {
+  /// Single cancellable off-main Bake pass combining MeshSeq parsing, text
+  /// formatting, URL extraction, wait-free decoded-cache rehydration, language
+  /// detection, and `MessageItem` construction with Anchor metadata.
+  @concurrent
+  nonisolated static func performBakeOffMain(_ snapshot: BakeSnapshot) async -> BakeOutput? {
+    let messages = snapshot.messages
+    let envInputs = snapshot.envInputs
+    let style = snapshot.formattingStyle
+
+    var items: [MessageItem] = []
+    items.reserveCapacity(messages.count)
+    var newFormattedTexts: [(UUID, FormattedTextEntry)] = []
+    var newMeshSeqParses: [(UUID, MeshSeqEntry)] = []
+    var newCachedURLs: [(UUID, URL?)] = []
+    var newDetectedLanguages: [(UUID, DetectedLanguage)] = []
+    var rehydratedImages: [(UUID, CachedDecodedImage)] = []
+    var rehydratedPreviews: [(UUID, CachedDecodedPreview)] = []
+    var mapPreviewRequestIndex: [MapSnapshotRequest: Set<UUID>] = [:]
+
+    for (index, message) in messages.enumerated() {
+      if Task.isCancelled { return nil }
+
       let id = message.id
-      let isMCOImage = MCOImageCodec.isMCOImageText(message.text)
-      let cachedParse = meshSeqParseCache[id]
-      let hasValidParse = cachedParse?.text == message.text
-      let needsMeshSeqParse = !hasValidParse && message.text.contains(MeshSeqCodec.textPrefix)
-      let needsFormatting = formattedTextCache[id] == nil
-      let needsLanguage = detectLanguages
-        && !message.isOutgoing
-        && detectedLanguages[id] == nil
-        && !isMCOImage
-      if needsMeshSeqParse || needsFormatting || needsLanguage {
-        jobs.append(OffMainJob(
-          id: id,
-          text: message.text,
-          isOutgoing: message.isOutgoing,
-          needsFormatting: needsFormatting,
-          needsLanguage: needsLanguage,
-          needsMeshSeqParse: needsMeshSeqParse,
-          cachedParsedMeshSeq: hasValidParse ? cachedParse?.parsed : nil
-        ))
+      let prepared = Self.prepareRow(
+        for: message,
+        envInputs: envInputs,
+        formattingStyle: style,
+        cached: RowCacheInputs(
+          meshSeq: snapshot.meshSeqParseCache[id],
+          formattedText: snapshot.formattedTextCache[id],
+          cachedURL: snapshot.cachedURLs[id],
+          detectedLanguage: snapshot.detectedLanguages[id],
+          previewState: snapshot.previewStates[id],
+          loadedPreview: snapshot.loadedPreviews[id],
+          hasInlineImageRef: snapshot.hasInlineImageRef.contains(id),
+          hasPreviewImageRef: snapshot.hasPreviewImageRef.contains(id),
+          hasPreviewIconRef: snapshot.hasPreviewIconRef.contains(id),
+          imageIsGIF: snapshot.imageIsGIF[id] ?? false
+        )
+      )
+
+      if let entry = prepared.newMeshSeqParse {
+        newMeshSeqParses.append((id, entry))
       }
-    }
-
-    guard !jobs.isEmpty else { return }
-
-    let capturedGeneration = bakeGeneration
-    let style = MessageFormattingStyle(envInputs: envInputs)
-    let jobSlice = jobs
-
-    let worker = Task(priority: priority) { @concurrent in
-      var computedParses: [(UUID, String, ParsedMeshSeqMessage?)] = []
-      var computedText: [(UUID, (text: AttributedString, mapCoordinate: CLLocationCoordinate2D?, firstURL: URL?))] = []
-      var computedLanguages: [(UUID, DetectedLanguage)] = []
-
-      for job in jobSlice {
-        if Task.isCancelled { break }
-        let parsed: ParsedMeshSeqMessage?
-        if job.needsMeshSeqParse {
-          parsed = MeshSeqCodec.parsedSequenceMessage(from: job.text)
-          computedParses.append((job.id, job.text, parsed))
-        } else {
-          parsed = job.cachedParsedMeshSeq
-        }
-
-        let isPureMeshSeq = parsed?.isPureSequenceMessage ?? false
-        let prose = parsed?.proseText ?? job.text
-
-        if job.needsFormatting {
-          if isPureMeshSeq {
-            computedText.append((job.id, (text: AttributedString(), mapCoordinate: nil, firstURL: nil)))
-          } else {
-            let formatted = MessageText.buildFormattedText(
-              text: prose,
-              isOutgoing: job.isOutgoing,
-              style: style,
-              stripMeshSeqTokens: false
-            )
-            computedText.append((job.id, formatted))
-          }
-        }
-
-        if job.needsLanguage, !isPureMeshSeq {
-          computedLanguages.append((job.id, MessageLanguageDetector.dominantLanguage(for: prose)))
-        }
+      if let entry = prepared.newFormattedText {
+        newFormattedTexts.append((id, entry))
+      }
+      if prepared.didComputeCachedURL {
+        newCachedURLs.append((id, prepared.cachedURL))
+      }
+      if let cachedImage = prepared.rehydratedImage {
+        rehydratedImages.append((id, cachedImage))
+      }
+      if let cachedPreview = prepared.rehydratedPreview {
+        rehydratedPreviews.append((id, cachedPreview))
+      }
+      if let detected = prepared.newDetectedLanguage {
+        newDetectedLanguages.append((id, detected))
       }
 
-      return (computedParses, computedText, computedLanguages)
+      let previous: MessageDTO? = index > 0 ? messages[index - 1] : nil
+      let next: MessageDTO? = index + 1 < messages.count ? messages[index + 1] : nil
+      let assembled = Self.assembleBuildInputs(RowBakeContext(
+        message: message,
+        previous: previous,
+        next: next,
+        envInputs: envInputs,
+        senderTables: snapshot.senderTables,
+        dividerMessageID: snapshot.dividerMessageID,
+        dimensionsStore: snapshot.dimensionsStore,
+        imageURLsServingPages: snapshot.imageURLsServingPages,
+        prepared: prepared,
+        translationPhase: snapshot.translationPhases[id],
+        isMapRequestResolved: { snapshot.resolvedMapRequests.contains($0) }
+      ))
+      if let request = assembled.mapRequest {
+        mapPreviewRequestIndex[request, default: []].insert(id)
+      }
+      items.append(MessageFragmentBuilder.makeItem(for: message, inputs: assembled.inputs, envInputs: envInputs))
     }
 
-    let (parsedResults, formattedResults, languageResults) = await withTaskCancellationHandler {
-      await worker.value
-    } onCancel: {
-      worker.cancel()
-    }
+    if Task.isCancelled { return nil }
+    return BakeOutput(
+      items: items,
+      itemIndexByID: items.indexByID(),
+      dividerMessageID: snapshot.dividerMessageID,
+      newFormattedTexts: newFormattedTexts,
+      newMeshSeqParses: newMeshSeqParses,
+      newCachedURLs: newCachedURLs,
+      newDetectedLanguages: newDetectedLanguages,
+      rehydratedImages: rehydratedImages,
+      rehydratedPreviews: rehydratedPreviews,
+      mapPreviewRequestIndex: mapPreviewRequestIndex
+    )
+  }
 
-    guard !Task.isCancelled, bakeGeneration == capturedGeneration else { return }
-    for (id, text, parsed) in parsedResults {
-      meshSeqParseCache[id] = (text: text, parsed: parsed)
+  /// Commits off-main bake deltas into the shared cache and prunes stale entries.
+  func applyBakeOutput(_ output: BakeOutput, liveMessages: [MessageDTO]) {
+    for (id, entry) in output.newMeshSeqParses {
+      meshSeqParseCache[id] = (text: entry.text, parsed: entry.parsed)
     }
-    for (id, formatted) in formattedResults where formattedTextCache[id] == nil {
-      formattedTextCache[id] = formatted
+    for (id, entry) in output.newFormattedTexts where formattedTextCache[id] == nil {
+      formattedTextCache[id] = entry.tuple
     }
-    for (id, language) in languageResults where detectedLanguages[id] == nil {
+    for (id, url) in output.newCachedURLs where cachedURLs[id] == nil {
+      cachedURLs[id] = url
+    }
+    for (id, language) in output.newDetectedLanguages where detectedLanguages[id] == nil {
       detectedLanguages[id] = language
+    }
+    for (id, cachedImage) in output.rehydratedImages {
+      let existingState = previewStates[id]
+      if existingState == nil || existingState == .idle || existingState == .disabled {
+        applyDecodedImage(cachedImage, for: id)
+      }
+    }
+    for (id, cachedPreview) in output.rehydratedPreviews {
+      let existingState = previewStates[id]
+      if existingState == nil || existingState == .idle {
+        applyDecodedPreview(cachedPreview, for: id)
+      }
+    }
+    mapPreviewRequestIndex = output.mapPreviewRequestIndex
+
+    if formattedTextCache.count > liveMessages.count || meshSeqParseCache.count > liveMessages.count {
+      let liveIDs = Set(liveMessages.map(\.id))
+      formattedTextCache = formattedTextCache.filter { liveIDs.contains($0.key) }
+      meshSeqParseCache = meshSeqParseCache.filter { liveIDs.contains($0.key) }
     }
   }
 
-  /// Build `MessageItem`s for `messages` with pre-computed properties.
-  /// Clears the map-preview request index and prunes `formattedTextCache`
-  /// against live IDs so populate-driven reloads get the same hygiene as
-  /// view-driven rebuilds. Snapshots bake state on the main actor and
-  /// delegates the per-message builder loop to `writer.rebuildItems`.
-  func bakeAll(
+  /// Schedules a single `@concurrent` Bake pass on `coordinator`, fenced by
+  /// `coordinator.renderStateID` and owner identity.
+  func scheduleBake(
     messages: [MessageDTO],
-    writer: ChatTimelineWriter,
+    on coordinator: ChatCoordinator,
+    owner: AnyObject,
+    priority: TaskPriority,
     envInputs: EnvInputs,
     senderTables: ChatSenderTables,
     postApply: (@MainActor () -> Void)?
   ) {
-    // Drop stale entries from the previous build before `makeBuildInputs`
-    // re-inserts. Theme toggle and offline-state flip both rebuild items
-    // under a new request key for the same message; without this, the old
-    // key's bucket lingers and a late resolution could rebuild a row whose
-    // current request key has changed.
-    mapPreviewRequestIndex.removeAll()
-
-    // Drop formatted-text entries for messages no longer in the timeline
-    // (conversation switch, deletion). Guarded so it is a no-op during normal
-    // pagination, where the cache only ever grows toward the message count.
-    if formattedTextCache.count > messages.count || meshSeqParseCache.count > messages.count {
-      let liveIDs = Set(messages.map(\.id))
-      formattedTextCache = formattedTextCache.filter { liveIDs.contains($0.key) }
-      meshSeqParseCache = meshSeqParseCache.filter { liveIDs.contains($0.key) }
-    }
-
-    let style = MessageFormattingStyle(envInputs: envInputs)
-
-    // URL detection and decoded-cache rehydration run synchronously inside
-    // `makeBuildInputs` (see `seedPreviewStateIfNeeded`), so every row leaves
-    // this loop already carrying its preview fragment at a stable height.
-    let inputs: [(MessageDTO, MessageBuildInputs)] = messages.enumerated().map { index, message in
-      let previous: MessageDTO? = index > 0 ? messages[index - 1] : nil
-      let next: MessageDTO? = index + 1 < messages.count ? messages[index + 1] : nil
-      return (
-        message,
-        makeBuildInputs(
-          for: message,
-          previous: previous,
-          next: next,
-          envInputs: envInputs,
-          senderTables: senderTables,
-          formattingStyle: style
+    let snapshot = makeBakeSnapshot(
+      messages: messages,
+      envInputs: envInputs,
+      senderTables: senderTables
+    )
+    coordinator.scheduleBake(
+      owner: owner,
+      priority: priority,
+      work: { await Self.performBakeOffMain(snapshot) },
+      apply: { [weak self, weak coordinator] output in
+        guard let self, let coordinator else { return .empty }
+        self.applyBakeOutput(output, liveMessages: coordinator.messages)
+        return coordinator.renderState.with(
+          items: output.items,
+          itemIndexByID: output.itemIndexByID
         )
-      )
-    }
-
-    writer.rebuildItems(inputs: inputs, envInputs: envInputs, postApply: postApply)
+      },
+      postApply: postApply
+    )
   }
 }

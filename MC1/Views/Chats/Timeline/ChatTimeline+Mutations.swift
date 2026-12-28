@@ -29,7 +29,7 @@ extension ChatTimeline {
   /// and `.detachedArrival` when viewing a historical slice detached from the live tail.
   @discardableResult
   func admit(_ message: MessageDTO) -> Admission {
-    guard coordinator != nil, let writer else { return .ignored }
+    guard let coordinator, coordinator.isCurrentOwner(self) else { return .ignored }
     if isBufferingTailArrivals {
       pendingTailArrivals.append(message)
     }
@@ -37,13 +37,13 @@ extension ChatTimeline {
       return .detachedArrival
     }
     let previous = messages.last
-    guard writer.append(message) else { return .ignored }
+    guard coordinator.append(message, owner: self) else { return .ignored }
     let newItem = makeItem(for: message, previous: previous, next: nil)
     let shouldHandoff = previous.map {
       ChatMessageBakeState.incomingClusterContinues(from: $0, to: message)
     } ?? false
     let incomingCursor = MessagePageCursor(from: message)
-    writer.updateRenderState { state in
+    coordinator.updateRenderState(owner: self) { state in
       var next = state
       if shouldHandoff, let previous {
         next = next.updatingItem(id: previous.id) { item in
@@ -83,34 +83,43 @@ extension ChatTimeline {
     roundTripTime: UInt32? = nil,
     userInitiated: Bool = false
   ) {
-    writer?.applyStatusUpdate(
+    coordinator?.applyStatusUpdate(
       messageID: messageID,
       status: status,
       roundTripTime: roundTripTime,
-      userInitiated: userInitiated
+      userInitiated: userInitiated,
+      owner: self
     )
   }
 
   /// Queues a message for the coalesced DB-refresh reload cycle.
   func enqueueReload(messageID: UUID) {
-    writer?.enqueueReload(messageID: messageID)
+    coordinator?.enqueueReload(messageID: messageID, owner: self)
   }
 
   func enqueueReload(updatedMessageIDs: Set<UUID>) {
-    writer?.enqueueReload(updatedMessageIDs: updatedMessageIDs)
+    coordinator?.enqueueReload(updatedMessageIDs: updatedMessageIDs, owner: self)
+  }
+
+  func updateRenderState(_ transform: (ChatRenderState) -> ChatRenderState) {
+    coordinator?.updateRenderState(owner: self, transform)
+  }
+
+  func updateRenderItem(id: UUID, _ transform: (MessageItem) -> MessageItem) {
+    coordinator?.updateRenderItem(id: id, owner: self, transform)
   }
 
   /// Removes a message and rebakes remaining channel neighbors in one items update.
   func removeMessage(_ messageID: UUID) {
-    guard let writer, let coordinator else { return }
+    guard let coordinator, coordinator.isCurrentOwner(self) else { return }
     let messages = coordinator.messages
     guard let index = messages.firstIndex(where: { $0.id == messageID }) else { return }
     let previous = index > 0 ? messages[index - 1] : nil
     let nextDTO = index + 1 < messages.count ? messages[index + 1] : nil
     let prevPrev = index > 1 ? messages[index - 2] : nil
     let nextNext = index + 2 < messages.count ? messages[index + 2] : nil
-    writer.remove(messageID: messageID)
-    writer.updateRenderState { state in
+    coordinator.remove(messageID: messageID, owner: self)
+    coordinator.updateRenderState(owner: self) { state in
       var next = state.removingItem(id: messageID).with(
         totalFetchedCount: max(0, state.totalFetchedCount - 1)
       )
@@ -131,8 +140,8 @@ extension ChatTimeline {
   /// Updates a loaded message in place and rebakes its row. No-ops when
   /// the message is not loaded.
   func updateMessage(id: UUID, _ mutation: (inout MessageDTO) -> Void) {
-    guard let writer, messagesByID[id] != nil else { return }
-    writer.update(messageID: id, mutation)
+    guard let coordinator, coordinator.isCurrentOwner(self), messagesByID[id] != nil else { return }
+    coordinator.update(messageID: id, owner: self, mutation)
     rebakeRow(id)
   }
 }

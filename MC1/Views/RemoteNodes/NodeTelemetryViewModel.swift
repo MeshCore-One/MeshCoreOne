@@ -26,14 +26,14 @@ final class NodeTelemetryViewModel {
   func configure(
     binaryProtocolService: @escaping @MainActor () -> BinaryProtocolService?,
     contactService: @escaping @MainActor () -> ContactService?,
-    nodeSnapshotService: @escaping @MainActor () -> NodeSnapshotService?,
+    dataStore: @escaping @MainActor () -> PersistenceStore?,
     contact: ContactDTO
   ) {
     binaryProtocolServiceProvider = binaryProtocolService
     publicKey = contact.publicKey
     helper.configure(
       contactService: contactService,
-      nodeSnapshotService: nodeSnapshotService
+      dataStore: dataStore
     )
     helper.configureForDirectTelemetry(publicKey: contact.publicKey)
   }

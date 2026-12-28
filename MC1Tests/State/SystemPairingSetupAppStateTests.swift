@@ -59,6 +59,35 @@ struct SystemPairingSetupAppStateTests {
   }
 
   @Test
+  func `confirming orphan removal with system accessoryRemoved callback preserves request ID and presents picker`() async throws {
+    let harness = try makeHarness()
+    defer { harness.cleanup() }
+    let existingDeviceID = UUID()
+    let orphanID = UUID()
+    harness.appState.connectionManager.setTestState(connectingDeviceID: existingDeviceID)
+    let requestIDBeforeConfirm = try #require(harness.appState.connectionManager.connectionRequestID)
+
+    harness.mockASK.setPairedAccessories([
+      ASAccessory(bluetoothIdentifier: orphanID, displayName: "Orphan")
+    ])
+    harness.mockASK.emitAccessoryRemovedDuringRemoveDevice = true
+    harness.mockASK.setPickerResult(.failure(AccessorySetupKitError.pickerDismissed))
+    harness.appState.connectionUI.pendingSystemPairingSetup = SystemPairingSetupPrompt(
+      accessories: [SystemPairedAccessory(id: orphanID, name: "Orphan")]
+    )
+
+    harness.appState.confirmSystemPairingSetup()
+    try await waitUntil(timeout: .seconds(2), "confirm should present picker after orphan removal") {
+      !harness.appState.connectionUI.isBusy
+    }
+
+    #expect(harness.mockASK.removeAccessoryCallCount == 1)
+    #expect(harness.mockASK.lastRemovedDeviceID == orphanID)
+    #expect(harness.appState.connectionManager.connectionRequestID == requestIDBeforeConfirm)
+    #expect(harness.mockASK.showPickerCallCount == 1)
+  }
+
+  @Test
   func `declining iOS Remove Accessory does not fail connection or open the picker`() async throws {
     let harness = try makeHarness()
     defer { harness.cleanup() }
@@ -506,7 +535,7 @@ struct SystemPairingSetupAppStateTests {
     let suite = "test.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defaults.set(false, forKey: AppStorageKey.hasCompletedOnboarding.rawValue)
-    let mockASK = MockAccessorySetupKitService()
+    let mockASK = MockAccessorySetupKitService(requiresActiveSession: false)
     let deviceID = UUID()
     mockASK.isSessionActive = false
     mockASK.setPickerResult(.success(deviceID))
@@ -517,7 +546,7 @@ struct SystemPairingSetupAppStateTests {
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: ble,
-      pairing: AccessorySetupPairingService(accessorySetupKit: mockASK, requiresActiveSession: false)
+      pairing: mockASK
     )
     let appState = AppState(
       modelContainer: container,
@@ -619,13 +648,13 @@ struct SystemPairingSetupAppStateTests {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let suite = "test.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
-    let mockASK = MockAccessorySetupKitService()
+    let mockASK = MockAccessorySetupKitService(requiresActiveSession: false)
     let transport = injectTransport ? MockMeshTransport() : nil
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       transport: transport,
-      pairing: AccessorySetupPairingService(accessorySetupKit: mockASK, requiresActiveSession: false)
+      pairing: mockASK
     )
     let appState = AppState(
       modelContainer: container,

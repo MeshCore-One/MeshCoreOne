@@ -33,7 +33,6 @@ class FakeChatThreadStore(var rows: List<MessageDto> = emptyList()) : ChatThread
     var deleteFailure: Throwable? = null
 
     var fetchFailure: Throwable? = null
-    val failedIds = mutableListOf<Uuid>()
     val retriedPendingSends = mutableListOf<PendingSendDto>()
 
     val fetchLimits = mutableListOf<Int>()
@@ -249,7 +248,6 @@ class FakeChatThreadStore(var rows: List<MessageDto> = emptyList()) : ChatThread
 
     val markedMentionIds = mutableListOf<Uuid>()
     var markMentionSeenFailure: Throwable? = null
-    var markMessageFailedFailure: Throwable? = null
 
     override suspend fun markMentionSeen(id: Uuid) {
         markMentionSeenFailure?.let { throw it }
@@ -261,11 +259,5 @@ class FakeChatThreadStore(var rows: List<MessageDto> = emptyList()) : ChatThread
         val unseen = rows.filter { it.containsSelfMention && !it.mentionSeen }.map { it.id }
         unseen.forEach { markMentionSeen(it) }
         return unseen
-    }
-
-    override suspend fun markMessageFailedUnlessDelivered(id: Uuid): Boolean {
-        markMessageFailedFailure?.let { throw it }
-        failedIds += id
-        return true
     }
 }

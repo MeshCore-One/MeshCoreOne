@@ -4,18 +4,10 @@ import MC1LegacyMigration
 enum AppBootstrapState: Equatable, Sendable {
   case unitTestHost
   case awaitingProtectedData
-  case verifyingMigration(LegacyMigrationPaths)
   case needsMigration(LegacyMigrationPaths)
   case migrationFailed(paths: LegacyMigrationPaths, message: String)
   case storageInaccessible
   case ready
-}
-
-enum SlowVerificationOutcome: Equatable, Sendable {
-  case readyForRuntime(isProtectedDataAvailable: Bool)
-  case needsMigration
-  case deferredUntilUnlock
-  case failed(message: String)
 }
 
 enum AppBootstrapAction: Equatable, Sendable {
@@ -23,7 +15,6 @@ enum AppBootstrapAction: Equatable, Sendable {
   case removeProtectedDataObserver
   case openRuntimeSynchronously(isProtectedDataAvailable: Bool)
   case openRuntimeOffMain(isProtectedDataAvailable: Bool)
-  case runSlowVerification(LegacyMigrationPaths)
   case runDeferredUnlockBootstrap
   case runBluetoothRestoration
 }
@@ -113,42 +104,6 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
       }
       state = .awaitingProtectedData
       return [.installProtectedDataObserver]
-
-    case .requiresSlowVerification:
-      guard let paths else {
-        return [openAction]
-      }
-      if clearDeferredFlag { isDeferredUnlockBootstrapInFlight = false }
-      state = .verifyingMigration(paths)
-      return [.removeProtectedDataObserver, .runSlowVerification(paths)]
-    }
-  }
-
-  mutating func applySlowVerificationOutcome(
-    _ outcome: SlowVerificationOutcome,
-    paths: LegacyMigrationPaths
-  ) -> [AppBootstrapAction] {
-    guard state != .unitTestHost else { return [] }
-    switch outcome {
-    case let .readyForRuntime(isProtected):
-      return [.openRuntimeOffMain(isProtectedDataAvailable: isProtected)]
-
-    case .needsMigration:
-      isDeferredUnlockBootstrapInFlight = false
-      state = .needsMigration(paths)
-      pendingBluetoothRestoration = false
-      return [.removeProtectedDataObserver]
-
-    case .deferredUntilUnlock:
-      isDeferredUnlockBootstrapInFlight = false
-      state = .awaitingProtectedData
-      return [.installProtectedDataObserver]
-
-    case let .failed(message):
-      isDeferredUnlockBootstrapInFlight = false
-      state = .migrationFailed(paths: paths, message: message)
-      pendingBluetoothRestoration = false
-      return [.removeProtectedDataObserver]
     }
   }
 
@@ -185,7 +140,7 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
     switch state {
     case .ready:
       return [.runBluetoothRestoration]
-    case .awaitingProtectedData, .verifyingMigration:
+    case .awaitingProtectedData:
       pendingBluetoothRestoration = true
       return []
     case .needsMigration, .migrationFailed, .storageInaccessible, .unitTestHost:

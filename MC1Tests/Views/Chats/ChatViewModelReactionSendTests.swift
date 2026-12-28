@@ -29,7 +29,6 @@ struct ChatViewModelReactionSendTests {
       connectionState: { .ready },
       connectedDevice: { device },
       currentRadioID: { channel.radioID },
-      reactionService: { services.reactionService },
       chatSendQueueService: { services.chatSendQueueService }
     ))
 
@@ -54,7 +53,7 @@ struct ChatViewModelReactionSendTests {
       #expect(viewModel.errorMessage == nil)
       #expect(viewModel.sendErrorMessage == nil)
 
-      viewModel.releaseTimelineWriter()
+      viewModel.timeline.releaseOwnership()
       await services.chatSendQueueService.shutdown()
       await radio.releaseAllGates()
     } catch {
@@ -199,7 +198,7 @@ struct ChatViewModelReactionSendTests {
     let reaction = makeReaction(to: environment.target)
     try await environment.store.saveMessage(reaction)
     try await environment.store.updateMessageStatus(id: reaction.id, status: .failed)
-    environment.viewModel.releaseTimelineWriter()
+    environment.viewModel.timeline.releaseOwnership()
 
     await environment.viewModel.handle(.messageFailed(messageID: reaction.id))
 
@@ -270,11 +269,10 @@ struct ChatViewModelReactionSendTests {
   }
 
   private func makeReaction(to target: MessageDTO) -> MessageDTO {
-    let service = ReactionService()
     let text = if target.contactID != nil {
-      service.buildDMReactionText(emoji: "👀", targetText: target.text, targetTimestamp: target.reactionTimestamp)
+      ReactionParser.buildDMReactionText(emoji: "👀", targetText: target.text, targetTimestamp: target.reactionTimestamp)
     } else {
-      service.buildReactionText(
+      ReactionParser.buildReactionText(
         emoji: "👀", targetSender: "Melody", targetText: target.text, targetTimestamp: target.reactionTimestamp
       )
     }

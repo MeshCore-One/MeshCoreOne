@@ -17,7 +17,6 @@ use crate::runtime::FfiCancelToken;
 use mc1_app::radio_presets::{self as presets, RadioRegionFilter};
 use mc1_app::{NoReplyCommandKind, RadioPresetCatalog, RadioRegion, SensorSettingsPage};
 use mc1_codecs::{ContactId, dedup, media, reactions};
-use mc1_store::store::{TextRuleMatch, TextRulesPreference};
 use meshcore::{CliResponse, generate_identity_seeded};
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -85,38 +84,9 @@ impl FfiStreamFramer {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiSplitCliPrefix {
-    pub prefix: String,
-    pub body: String,
-}
-
 #[uniffi::export]
 pub fn parse_cli_response(text: String, query: Option<String>) -> CliResponse {
     CliResponse::parse(&text, query.as_deref())
-}
-
-#[uniffi::export]
-pub fn is_cli_read_only_query(command: String) -> bool {
-    meshcore::is_read_only_query(&command)
-}
-
-#[uniffi::export]
-pub fn is_cli_plausible_response(response: String, query: String) -> bool {
-    meshcore::is_plausible_response(&response, &query)
-}
-
-#[uniffi::export]
-pub fn split_cli_echoed_prefix(text: String) -> Option<FfiSplitCliPrefix> {
-    meshcore::split_echoed_prefix(&text).map(|(prefix, body)| FfiSplitCliPrefix {
-        prefix: prefix.to_owned(),
-        body: body.to_owned(),
-    })
-}
-
-#[uniffi::export]
-pub fn rewrite_remote_cli_command(command: String, unix_secs: i64) -> String {
-    mc1_app::rewrite_remote_cli_command(&command, unix_secs)
 }
 
 #[uniffi::export]
@@ -319,11 +289,6 @@ pub fn parse_dm_reaction(text: String) -> Option<reactions::ParsedDmReaction> {
 }
 
 #[uniffi::export]
-pub fn parse_mco_reaction(text: String) -> Option<reactions::ParsedMcoReaction> {
-    reactions::parse_mco_reaction(&text)
-}
-
-#[uniffi::export]
 pub fn is_reaction_text(text: String, is_dm: bool) -> bool {
     reactions::is_reaction_text(&text, is_dm)
 }
@@ -331,25 +296,6 @@ pub fn is_reaction_text(text: String, is_dm: bool) -> bool {
 #[uniffi::export]
 pub fn generate_reaction_message_hash(text: String, timestamp: u32) -> String {
     reactions::generate_message_hash(&text, timestamp)
-}
-
-#[uniffi::export]
-pub fn generate_reaction_untimed_hash(data: Vec<u8>) -> String {
-    reactions::generate_untimed_hash(&data)
-}
-
-#[uniffi::export]
-pub fn compute_mco_reaction_hash(
-    timestamp: u32,
-    sender_name: Option<String>,
-    text: String,
-) -> String {
-    reactions::compute_mco_reaction_hash(timestamp, sender_name.as_deref(), &text)
-}
-
-#[uniffi::export]
-pub fn format_reaction_summary(entries: Vec<reactions::ReactionSummaryInput>) -> Option<String> {
-    reactions::format_reaction_summary(entries.iter().map(|e| (e.emoji.as_str(), e.received_at)))
 }
 
 #[uniffi::export]
@@ -449,17 +395,6 @@ pub fn channel_reaction_target_for_transport(
         sender_node_name.as_deref(),
         local_node_name.as_deref(),
     )
-}
-
-#[uniffi::export]
-pub fn match_text_rules(
-    preference: TextRulesPreference,
-    body: Option<String>,
-    sender: Option<String>,
-) -> Option<TextRuleMatch> {
-    preference
-        .normalized()
-        .first_match(body.as_deref(), sender.as_deref())
 }
 
 #[uniffi::export]

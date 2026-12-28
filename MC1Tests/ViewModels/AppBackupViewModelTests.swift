@@ -167,10 +167,12 @@ struct AppBackupViewModelTests {
     }
 
     let pending = try #require(viewModel.pendingExport)
-    let envelope = try parseBackup(data: pending.data)
+    let decompressed = try (pending.data as NSData).decompressed(using: .zlib) as Data
+    let root = try #require(JSONSerialization.jsonObject(with: decompressed) as? [String: Any])
+    let contacts = try #require(root["contacts"] as? [[String: Any]])
     #expect(viewModel.errorMessage == nil)
-    #expect(envelope.contacts.count == 1)
-    #expect(envelope.contacts.first?.name == "Backed Up Contact")
+    #expect(contacts.count == 1)
+    #expect(contacts.first?["name"] as? String == "Backed Up Contact")
   }
 
   @Test
@@ -378,7 +380,10 @@ struct AppBackupViewModelTests {
       savedTracePaths: [tracePath]
     )
 
-    let encodedEnvelope = try makeBackupJSONEncoder().encode(baseEnvelope)
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .secondsSince1970
+    encoder.outputFormatting = .sortedKeys
+    let encodedEnvelope = try encoder.encode(baseEnvelope)
     var rootJSON = try #require(
       JSONSerialization.jsonObject(with: encodedEnvelope) as? [String: Any]
     )
@@ -410,7 +415,8 @@ struct AppBackupViewModelTests {
     tracesJSON[0]["runs"] = runsJSON
     rootJSON["savedTracePaths"] = tracesJSON
 
-    let rawCompressed = try JSONSerialization.data(withJSONObject: rootJSON).zlibCompressed()
+    let rawJSON = try JSONSerialization.data(withJSONObject: rootJSON)
+    let rawCompressed = try (rawJSON as NSData).compressed(using: .zlib) as Data
     let backupURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("cross-platform-\(UUID().uuidString).mc1backup")
     try rawCompressed.write(to: backupURL, options: .atomic)
@@ -443,9 +449,7 @@ struct AppBackupViewModelTests {
     }
 
     let exported = try await manager.persistenceStore.backupService().export()
-    let exportedDecompressed = try exported.data.zlibDecompressed(
-      maxUncompressedBytes: maxBackupUncompressedBytes
-    )
+    let exportedDecompressed = try (exported.data as NSData).decompressed(using: .zlib) as Data
     let exportedRoot = try #require(
       JSONSerialization.jsonObject(with: exportedDecompressed) as? [String: Any]
     )
@@ -650,19 +654,6 @@ struct AppBackupViewModelTests {
     #expect(endedIDs == [UIBackgroundTaskIdentifier(rawValue: 11)])
   }
 
-  @Test(arguments: [
-    (RustBackupFailureReason.radioConnected, L10n.Settings.Settings.Backup.Import.disabledWhenConnected),
-    (RustBackupFailureReason.diskFull, L10n.Settings.Settings.Backup.Error.diskFull),
-    (RustBackupFailureReason.deviceLocked, L10n.Settings.Settings.Backup.Error.deviceLocked),
-    (RustBackupFailureReason.radioErasePending, L10n.Settings.Settings.Backup.Error.radioErasePending)
-  ])
-  func `RustBackupFailureReason maps to localized Settings strings`(
-    reason: RustBackupFailureReason,
-    expected: String
-  ) {
-    #expect(reason.userFacingMessage == expected)
-  }
-
   private func makeViewModel() throws -> AppBackupViewModel {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let manager = ConnectionManager(modelContainer: container)
@@ -706,8 +697,11 @@ struct AppBackupViewModelTests {
       manifest: BackupManifest()
     )
   ) throws -> URL {
-    let jsonData = try makeBackupJSONEncoder().encode(envelope)
-    let compressed = try jsonData.zlibCompressed()
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .secondsSince1970
+    encoder.outputFormatting = .sortedKeys
+    let jsonData = try encoder.encode(envelope)
+    let compressed = try (jsonData as NSData).compressed(using: .zlib) as Data
     let url = FileManager.default.temporaryDirectory
       .appendingPathComponent("test-backup-\(UUID().uuidString).mc1backup")
     try compressed.write(to: url, options: .atomic)

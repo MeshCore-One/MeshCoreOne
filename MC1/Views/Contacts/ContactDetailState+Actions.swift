@@ -58,19 +58,16 @@ extension ContactDetailState {
     guard currentContact.supportsWatchlist, currentContact.isMyNode != isMember, !(isMember && isVContact) else { return }
     guard appState?.connectionState == .ready,
           let radioID = connectedDevice?.radioID,
-          radioID == currentContact.radioID,
-          contactService != nil || hasCommandOverrideForTesting else { return }
+          radioID == currentContact.radioID else { return }
+    guard canExecuteWrite() else { return }
     guard operationContext.radioID == radioID else { return }
     isSettingWatchlistMembership = true
     perform(.watchlistMembership(isMember))
   }
 
   func setWatchlistMembership(_ isMember: Bool) async {
+    guard requireWriteBackend() else { return }
     let service = contactService
-    guard service != nil || hasCommandOverrideForTesting else {
-      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
-      return
-    }
     let context = operationContext
     errorMessage = nil
     do {
@@ -95,11 +92,8 @@ extension ContactDetailState {
   }
 
   func setFavorite(_ favorite: Bool) async {
+    guard requireWriteBackend() else { return }
     let service = contactService
-    guard service != nil || hasCommandOverrideForTesting else {
-      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
-      return
-    }
     let context = operationContext
     errorMessage = nil
     do {
@@ -172,12 +166,9 @@ extension ContactDetailState {
   }
 
   func clearMessages() async {
+    guard requireWriteBackend(allowOfflineStore: true) else { return }
     let service = contactService
     let store = dataStore
-    guard service != nil || store != nil || hasCommandOverrideForTesting else {
-      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
-      return
-    }
     let context = operationContext
     let contactID = currentContact.id
     let notifications = notificationService
@@ -267,12 +258,9 @@ extension ContactDetailState {
 
   func saveNickname() async {
     guard !isSaving else { return }
+    guard requireWriteBackend(allowOfflineStore: true) else { return }
     let service = contactService
     let store = dataStore
-    guard service != nil || store != nil || hasCommandOverrideForTesting else {
-      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
-      return
-    }
     let context = operationContext
     let draft = nickname
     isSaving = true

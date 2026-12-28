@@ -1,8 +1,9 @@
 mod common;
 
 use common::{
-    BASE_UNIX, ack_all_writes, clk, contact_id_for, device_info_frame, enqueue_dm, ok_frame,
-    open_ready_engine, pk, rx, self_info_frame, send_frames, typed_contact, uuid,
+    BASE_UNIX, ack_all_writes, clk, contact_frame, contact_id_for, contacts_end_frame,
+    contacts_start_frame, device_info_frame, enqueue_dm, ok_frame, open_ready_engine, pk, rx,
+    self_info_frame, send_frames, typed_contact, uuid,
 };
 use mc1_app::{
     AppEngine, AppEngineError, ConfigSections, ContactMutationAction, DirtyScopes, EngineEffect,
@@ -422,9 +423,9 @@ fn radio_wifi_fixes_invalid_input_unavailable_and_reconnect_clears_reboot_pendin
         let fx_done = rx(&mut engine, g1, reply, clk(t + 10, 4));
         assert!(fx_done.iter().any(|e| matches!(
             e,
-            EngineEffect::Op(OpCompletion::RadioWiFiStatusRead {
+            EngineEffect::Op(OpCompletion::SettingsOpCompleted {
                 op_id: id,
-                result: Ok(RadioWiFiStatus::Unavailable),
+                result: Ok(SettingsOutput::WiFiStatus(RadioWiFiStatus::Unavailable)),
             }) if *id == RemoteOpId(op_id)
         )));
     }
@@ -455,14 +456,14 @@ fn radio_wifi_fixes_invalid_input_unavailable_and_reconnect_clears_reboot_pendin
     }
     assert!(last_fx.iter().any(|e| matches!(
         e,
-        EngineEffect::Op(OpCompletion::RadioWiFiStatusRead {
+        EngineEffect::Op(OpCompletion::SettingsOpCompleted {
             op_id: RemoteOpId(9012),
-            result: Ok(RadioWiFiStatus::Supported {
+            result: Ok(SettingsOutput::WiFiStatus(RadioWiFiStatus::Supported {
                 enabled: true,
                 network_name: Some(ssid),
                 associated: true,
                 ip_address: Some(ip),
-            }),
+            })),
         }) if ssid == "MeshNet" && ip == "192.168.1.42"
     )));
 
@@ -601,7 +602,7 @@ fn settings_and_other_params_serialize_without_mid_session_app_start() {
     let fx_ref_done = rx(&mut engine, g, updated_si, clk(4_045, 4));
     assert!(fx_ref_done.iter().any(|e| matches!(
         e,
-        EngineEffect::Push(PushEvent::DirtyScopes(s))
+        EngineEffect::Dirty(s)
             if s.contains(DirtyScopes::DEVICES | DirtyScopes::SETTINGS)
     )));
     assert!(fx_ref_done.iter().any(|e| matches!(
@@ -637,11 +638,7 @@ fn settings_and_other_params_serialize_without_mid_session_app_start() {
         )
         .unwrap();
     assert!(send_frames(&fx_noop).is_empty());
-    assert!(
-        !fx_noop
-            .iter()
-            .any(|e| matches!(e, EngineEffect::Push(PushEvent::DirtyScopes(_))))
-    );
+    assert!(!fx_noop.iter().any(|e| matches!(e, EngineEffect::Dirty(_))));
     assert!(fx_noop.iter().any(|e| matches!(
         e,
         EngineEffect::Op(OpCompletion::SettingsOpCompleted {
@@ -724,7 +721,7 @@ fn local_ops_cancel_emits_typed_completions_and_poweroff_handles_cli_reply_and_s
         .iter()
         .any(|e| matches!(
             e,
-            EngineEffect::Op(OpCompletion::RadioCliCompleted {
+            EngineEffect::Op(OpCompletion::SettingsOpCompleted {
                 op_id: RemoteOpId(1002),
                 result: Err(OpError::Cancelled),
             })
@@ -788,7 +785,7 @@ fn local_ops_cancel_emits_typed_completions_and_poweroff_handles_cli_reply_and_s
         .unwrap();
     assert!(fx_lock.iter().any(|e| matches!(
         e,
-        EngineEffect::Op(OpCompletion::RadioCliCompleted {
+        EngineEffect::Op(OpCompletion::SettingsOpCompleted {
             op_id: RemoteOpId(1005),
             result: Err(OpError::DeviceLocked),
         })
@@ -932,4 +929,157 @@ fn single_shot_settings_commands_serialize_strictly_behind_multi_step_preset() {
             result: Ok(SettingsOutput::Unit)
         })
     )));
+}
+
+#[test]
+fn watchlist_removal_and_unfavorite_succeed_after_contact_role_changes_to_sensor() {
+    let mut rep = typed_contact(0x77, ContactType::Repeater, "ReflashedNode", 0);
+    let (_dir, store, mut engine, g, rid) =
+        open_ready_engine(14, "v1.19.0", pk(0x11), "Me", std::slice::from_ref(&rep));
+    let cid = contact_id_for(&store, rid, &pk(0x77));
+
+    let fx_add = engine
+        .step(
+            EngineInput::ContactMutation {
+                op_id: RemoteOpId(1201),
+                contact_id: cid,
+                action: ContactMutationAction::SetWatchlistWrite { is_member: true },
+            },
+            clk(1_000, 10),
+        )
+        .unwrap();
+    assert_eq!(
+        send_frames(&fx_add)[0].2[0],
+        CommandCode::GetContactByKey.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_add, clk(1_005, 10));
+    let fx_upd = rx(&mut engine, g, contact_frame(&rep), clk(1_010, 10));
+    assert_eq!(
+        send_frames(&fx_upd)[0].2[0],
+        CommandCode::UpdateContact.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_upd, clk(1_015, 10));
+    let fx_added = rx(&mut engine, g, ok_frame(), clk(1_020, 10));
+    assert!(fx_added.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::ContactMutationCompleted {
+            op_id: RemoteOpId(1201),
+            contact_id,
+            result: Ok(()),
+        }) if *contact_id == cid
+    )));
+
+    rep.contact_type = ContactType::Sensor;
+    rep.flags = ContactFlags::FAVORITE;
+    rep.last_modified_secs = BASE_UNIX + 100;
+    let fx_adv = engine
+        .step(
+            EngineInput::TriggerAdvertContactSync {
+                full_refetch: false,
+            },
+            clk(2_000, 20),
+        )
+        .unwrap();
+    assert_eq!(
+        send_frames(&fx_adv)[0].2[0],
+        CommandCode::GetContacts.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_adv, clk(2_005, 20));
+    let _ = rx(&mut engine, g, contacts_start_frame(1), clk(2_010, 20));
+    let _ = rx(&mut engine, g, contact_frame(&rep), clk(2_015, 20));
+    let _ = rx(
+        &mut engine,
+        g,
+        contacts_end_frame(Some(BASE_UNIX + 100)),
+        clk(2_020, 20),
+    );
+    let updated = store
+        .fetch_contact_without_avatar_by_id(cid)
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.type_raw_value, ContactType::Sensor.as_byte());
+    assert!(updated.is_my_node && updated.is_favorite);
+
+    let fx_blocked_unfav = engine
+        .step(
+            EngineInput::ContactMutation {
+                op_id: RemoteOpId(1202),
+                contact_id: cid,
+                action: ContactMutationAction::SetFavorite { is_favorite: false },
+            },
+            clk(2_100, 21),
+        )
+        .unwrap();
+    assert!(fx_blocked_unfav.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::ContactMutationCompleted {
+            op_id: RemoteOpId(1202),
+            contact_id,
+            result: Err(OpError::RemoveFromWatchlistBeforeUnfavorite),
+        }) if *contact_id == cid
+    )));
+
+    let fx_rm = engine
+        .step(
+            EngineInput::ContactMutation {
+                op_id: RemoteOpId(1203),
+                contact_id: cid,
+                action: ContactMutationAction::SetWatchlistWrite { is_member: false },
+            },
+            clk(2_200, 22),
+        )
+        .unwrap();
+    assert!(fx_rm.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::ContactMutationCompleted {
+            op_id: RemoteOpId(1203),
+            contact_id,
+            result: Ok(()),
+        }) if *contact_id == cid
+    )));
+    assert!(
+        !store
+            .fetch_contact_without_avatar_by_id(cid)
+            .unwrap()
+            .unwrap()
+            .is_my_node
+    );
+
+    let fx_unfav = engine
+        .step(
+            EngineInput::ContactMutation {
+                op_id: RemoteOpId(1204),
+                contact_id: cid,
+                action: ContactMutationAction::SetFavorite { is_favorite: false },
+            },
+            clk(2_300, 23),
+        )
+        .unwrap();
+    assert_eq!(
+        send_frames(&fx_unfav)[0].2[0],
+        CommandCode::GetContactByKey.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_unfav, clk(2_305, 23));
+    let fx_unfav_w = rx(&mut engine, g, contact_frame(&rep), clk(2_310, 23));
+    assert_eq!(
+        send_frames(&fx_unfav_w)[0].2[0],
+        CommandCode::UpdateContact.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_unfav_w, clk(2_315, 23));
+    let fx_unfav_done = rx(&mut engine, g, ok_frame(), clk(2_320, 23));
+    assert!(fx_unfav_done.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::ContactMutationCompleted {
+            op_id: RemoteOpId(1204),
+            contact_id,
+            result: Ok(()),
+        }) if *contact_id == cid
+    )));
+    assert!(
+        !store
+            .fetch_contact_without_avatar_by_id(cid)
+            .unwrap()
+            .unwrap()
+            .is_favorite
+    );
 }

@@ -212,14 +212,14 @@ private final class DiscoveryFixture {
     defaults.removePersistentDomain(forName: suiteName)
 
     container = try TestRustContainer(clock: clock)
-    let pairing = MockAccessorySetupKitService()
+    let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false
     manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: transport,
-      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+      pairing: pairing
     )
     do {
       _ = try await manager.connect(to: UUID())

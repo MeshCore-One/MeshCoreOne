@@ -59,12 +59,12 @@ final class ConnectionLinkSwitchHarness {
     let wifi = ConnectionTestRadioTransport(
       publicKey: foreignWiFiRadio ? Data(repeating: 0xB2, count: ProtocolLimits.publicKeySize) : publicKey
     )
-    let pairing = MockAccessorySetupKitService()
+    let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container, defaults: defaults, stateMachine: MockBLEStateMachine(),
       transport: bluetooth,
-      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false),
+      pairing: pairing,
       makeWiFiTransport: { wifi }
     )
     var methods: [ConnectionMethod] = []

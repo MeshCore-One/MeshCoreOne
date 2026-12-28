@@ -159,7 +159,6 @@ final class NodeSettingsViewModel {
     self.session = session
     sendCommandClosure = sendCommand
     sendRawCommandClosure = sendRawCommand
-    registerSharedLateRecovery()
   }
 
   /// Set name and owner info from an external source (e.g., binary protocol pre-fetch)
@@ -207,9 +206,6 @@ final class NodeSettingsViewModel {
     sendCommandClosure = nil
     sendRawCommandClosure = nil
     onPreFetchNodeInfo = nil
-    unansweredQueries.removeAll()
-    recentResponses.removeAll()
-    lateRecoveryAppliers.removeAll()
   }
 
   // MARK: - CLI Transport
@@ -223,23 +219,52 @@ final class NodeSettingsViewModel {
       throw NodeSettingsError.noService
     }
 
+    let response = try await sendCmd(session.id, command, timeout)
+    logger.debug("Command '\(LogRedaction.cliCommand(command))' response length: \(response.count)")
+    return response
+  }
+
+  // MARK: - Shared Behavior Helpers
+
+  func fetchBehaviorFieldTimedOut<T>(
+    _ command: String,
+    parse: (CLIResponse) -> T?,
+    isCurrent: () -> Bool,
+    apply: (T) -> Void
+  ) async -> Bool {
     do {
-      let response = try await sendCmd(session.id, command, timeout)
-      logger.debug("Command '\(LogRedaction.cliCommand(command))' response length: \(response.count)")
-      rememberSeenResponse(response)
-      unansweredQueries.remove(command)
-      return response
+      let response = try await sendAndWait(command)
+      guard isCurrent() else { return false }
+      if let value = parse(CLIResponse.parse(response, forQuery: command)) {
+        apply(value)
+      }
+      return false
     } catch is CancellationError {
-      if CLIResponse.isStructuredQuery(command) {
-        unansweredQueries.insert(command)
-      }
-      throw CancellationError()
-    } catch RemoteNodeError.timeout {
-      if CLIResponse.isStructuredQuery(command) {
-        unansweredQueries.insert(command)
-      }
-      throw RemoteNodeError.timeout
+      return false
+    } catch {
+      guard isCurrent() else { return false }
+      logger.warning("Failed to run '\(LogRedaction.cliCommand(command))': \(error)")
+      if case RemoteNodeError.timeout = error { return true }
+      return false
     }
+  }
+
+  func applyBehaviorField<T: Equatable>(
+    command: String,
+    value: T?,
+    original: T?,
+    format: (T) -> String,
+    isCurrent: () -> Bool,
+    onApplied: (T) -> Void
+  ) async throws -> Bool {
+    guard let value, value != original else { return true }
+    let response = try await sendAndWait("\(command) \(format(value))")
+    guard isCurrent() else { throw CancellationError() }
+    if case .ok = CLIResponse.parse(response) {
+      onApplied(value)
+      return true
+    }
+    return false
   }
 
   // MARK: - Fetch Methods
@@ -600,9 +625,7 @@ final class NodeSettingsViewModel {
     errorMessage = nil
 
     do {
-      let response = try await sendAndWait(
-        RemoteCLICommandRewriter.rewrite(RemoteCLICommandRewriter.clockSyncCommand)
-      )
+      let response = try await sendAndWait("clock sync")
       switch NodeSettingsResponseParser.classifyClockSyncResponse(response) {
       case .synced:
         if NodeSettingsResponseParser.clockResponseText(in: response) != nil {
@@ -689,79 +712,5 @@ final class NodeSettingsViewModel {
       errors.longitude = L10n.RemoteNodes.RemoteNodes.Settings.longitudeValidation
     }
     return errors
-  }
-
-  // MARK: - Late Reply Recovery
-
-  /// Structured queries this screen sent that timed out unanswered.
-  private var unansweredQueries: Set<String> = []
-
-  /// Recently observed reply texts; a mesh duplicate of an already-answered
-  /// command must not be recovered for a different query.
-  private var recentResponses: [String] = []
-  private static let recentResponsesLimit = 16
-
-  /// Appliers for recovered late replies, keyed by query.
-  private var lateRecoveryAppliers: [String: (CLIResponse) -> Void] = [:]
-
-  /// Registers a field applier for a recoverable query. Repeater and room
-  /// view models add their own section fields on top of the shared ones.
-  func registerLateRecovery(query: String, apply: @escaping (CLIResponse) -> Void) {
-    lateRecoveryAppliers[query] = apply
-  }
-
-  private func rememberSeenResponse(_ response: String) {
-    recentResponses.append(response)
-    if recentResponses.count > Self.recentResponsesLimit {
-      recentResponses.removeFirst()
-    }
-  }
-
-  /// Adopt an out-of-band CLI reply for the one unanswered query it can only
-  /// belong to. The reply already spent its airtime, so recovering it beats
-  /// refetching; ambiguous or duplicate replies are ignored.
-  func handleCommonLateResponse(_ response: String) {
-    guard !recentResponses.contains(response) else { return }
-    guard let recovered = NodeSettingsResponseParser.recoveredResponse(
-      response,
-      unansweredQueries: unansweredQueries
-    ), let apply = lateRecoveryAppliers[recovered.query] else { return }
-
-    unansweredQueries.remove(recovered.query)
-    rememberSeenResponse(response)
-    apply(recovered.value)
-    logger.info("Recovered late response for '\(recovered.query)'")
-  }
-
-  private var identitySectionComplete: Bool {
-    originalName != nil && originalLatitude != nil && originalLongitude != nil
-  }
-
-  private func registerSharedLateRecovery() {
-    registerLateRecovery(query: "get radio") { [weak self] value in
-      guard let self, case let .radio(frequency, bandwidth, spreadingFactor, codingRate) = value else { return }
-      self.frequency = frequency
-      self.bandwidth = bandwidth
-      self.spreadingFactor = spreadingFactor
-      self.codingRate = codingRate
-      radioError = false
-    }
-    registerLateRecovery(query: "get lat") { [weak self] value in
-      guard let self, case let .latitude(latitude) = value else { return }
-      self.latitude = latitude
-      originalLatitude = latitude
-      identityError = !identitySectionComplete
-    }
-    registerLateRecovery(query: "get lon") { [weak self] value in
-      guard let self, case let .longitude(longitude) = value else { return }
-      self.longitude = longitude
-      originalLongitude = longitude
-      identityError = !identitySectionComplete
-    }
-    registerLateRecovery(query: "clock") { [weak self] value in
-      guard let self, case let .deviceTime(time) = value else { return }
-      applyDeviceTime(time)
-      deviceInfoError = firmwareVersion == nil
-    }
   }
 }

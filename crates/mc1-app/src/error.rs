@@ -123,7 +123,9 @@ impl OpError {
             SessionError::NotConnected => Self::NotConnected,
             SessionError::ConnectionLost => Self::ConnectionLost,
             SessionError::Cancelled => Self::Cancelled,
-            SessionError::Preempted { after_hand_off } => Self::Preempted { after_hand_off },
+            SessionError::Preempted => Self::Preempted {
+                after_hand_off: false,
+            },
             SessionError::Timeout => Self::Timeout,
             SessionError::DeviceError { code } => Self::DeviceError { code },
             SessionError::FeatureDisabled => Self::FeatureDisabled,

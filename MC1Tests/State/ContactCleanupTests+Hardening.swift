@@ -338,14 +338,14 @@ private extension ContactCleanupTests {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let selfKey = Data(repeating: 1, count: ProtocolLimits.publicKeySize)
     let radio = ConnectionTestRadioTransport(publicKey: selfKey)
-    let picker = MockAccessorySetupKitService()
+    let picker = MockAccessorySetupKitService(requiresActiveSession: false)
     picker.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: radio,
-      pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false)
+      pairing: picker
     )
     _ = try await manager.connect(to: UUID())
     let services = try #require(manager.services)

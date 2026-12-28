@@ -72,7 +72,6 @@ struct ChatViewModelConversationTests {
       connectionState: { .disconnected },
       connectedDevice: { nil },
       currentRadioID: { nil },
-      reactionService: { nil },
       chatSendQueueService: { nil },
       inlineImageDimensionsStore: { nil },
       prefetchDataStore: { nil }
@@ -439,7 +438,7 @@ struct ChatViewModelConversationTests {
     titledPayload.append(7)
     titledPayload.append(UInt8(titleBytes.count))
     titledPayload.append(contentsOf: titleBytes)
-    let titled = MeshSeqCodec.textPrefix + Base91.encode(titledPayload)
+    let titled = MeshSeqCodec.text(fromPayload: titledPayload)
 
     let makeMessage: (String) -> MessageDTO = { text in
       MessageDTO(

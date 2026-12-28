@@ -680,7 +680,7 @@ class RustHostServices(
             is PushEvent.InboundCliResponse -> {
                 val pk = host.runBlockingIo {
                     it.fetchContact(FfiContactQuery.ByPublicKeyPrefix(event.radioId, event.senderPrefix))
-                        ?.contact?.publicKey
+                        ?.publicKey
                 }
                 if (pk == null) {
                     syncLogger.warning("Dropping CLI response: no contact found for sender")
@@ -769,15 +769,12 @@ class RustHostServices(
             PushEvent.SyncActivityStarted,
             PushEvent.SyncActivityEnded,
             is PushEvent.SyncExhausted,
-            is PushEvent.AdvertContactSyncCompleted,
             is PushEvent.WatchlistRefreshStarted,
             is PushEvent.WatchlistPhaseChanged,
             is PushEvent.WatchlistTargetCompleted,
             is PushEvent.WatchlistFailuresUpdated,
             is PushEvent.WatchlistRefreshFinished,
             is PushEvent.RadioWiFiChanged,
-            is PushEvent.ContactsChanged,
-            is PushEvent.DirtyScopes,
             is PushEvent.TraceSnrObserved,
             is PushEvent.RxLogEntryRecorded,
             is PushEvent.MeshBattery,

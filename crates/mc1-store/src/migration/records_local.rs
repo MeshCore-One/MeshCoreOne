@@ -29,6 +29,7 @@ crate::migration::records::migration_row_structs! {
         #[serde(default, with = "opt_uuid_str_or_bytes")] saved_path_id: Option<UuidBytes>,
         date: f64, success: bool,
         round_trip_ms: i64, hops_snr: Vec<f64>,
+        #[serde(default)] end_snr: Option<f64>,
     }
     pub struct BlockedChannelSenderMigrationRow {
         #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,

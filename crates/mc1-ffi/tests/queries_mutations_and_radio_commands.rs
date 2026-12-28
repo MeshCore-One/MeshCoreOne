@@ -268,17 +268,17 @@ fn prepare_channel_message_ffi_enforces_fw_capability_and_byte_limits() {
     );
 
     assert!(matches!(
-        rt.prepare_channel_message(ra, "im4:AB".into(), false),
+        rt.prepare_channel_message(ra, "im4:AB".into(), false, None),
         Err(FfiError::ChannelDataUnsupported)
     ));
     let exact_old = rt
-        .prepare_channel_message(ra, "x".repeat(150), false)
+        .prepare_channel_message(ra, "x".repeat(150), false, None)
         .unwrap();
     assert_eq!(exact_old.wire_byte_count, 150);
     assert_eq!(exact_old.max_wire_bytes, 150);
     assert!(exact_old.force_group_text);
     assert!(matches!(
-        rt.prepare_channel_message(ra, "x".repeat(151), false),
+        rt.prepare_channel_message(ra, "x".repeat(151), false, None),
         Err(FfiError::MessageTooLong {
             max: 150,
             actual: 151
@@ -290,15 +290,30 @@ fn prepare_channel_message_ffi_enforces_fw_capability_and_byte_limits() {
             rb,
             format!("im4:{}", mc1_codecs::media::encode_base91(&[1u8; 8])),
             false,
+            None,
         )
         .unwrap();
     assert!(!ok_new.force_group_text);
     assert_eq!(ok_new.sender_node_name.as_deref(), Some("NewRadio"));
     assert_eq!(ok_new.max_wire_bytes, 165);
 
+    let ok_override = rt
+        .prepare_channel_message(
+            rb,
+            format!("im4:{}", mc1_codecs::media::encode_base91(&[1u8; 8])),
+            false,
+            Some("OldStoredName".into()),
+        )
+        .unwrap();
+    assert!(!ok_override.force_group_text);
+    assert_eq!(
+        ok_override.sender_node_name.as_deref(),
+        Some("OldStoredName")
+    );
+
     let big_new = format!("im4:{}", mc1_codecs::media::encode_base91(&[2u8; 160]));
     assert!(matches!(
-        rt.prepare_channel_message(rb, big_new, false),
+        rt.prepare_channel_message(rb, big_new, false, None),
         Err(FfiError::MessageTooLong { max: 165, actual }) if actual > 165
     ));
     rt.shutdown();

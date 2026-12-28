@@ -54,8 +54,7 @@ final class BLEDelegateHandler: NSObject, CBCentralManagerDelegate, CBPeripheral
     characteristic: CBCharacteristic,
     instanceID: String,
     generation: UInt64,
-    streamSequence: UInt64,
-    binding: String?
+    streamSequence: UInt64
   ) {
     let ingress = Ingress(
       continuation: continuation,
@@ -63,7 +62,7 @@ final class BLEDelegateHandler: NSObject, CBCentralManagerDelegate, CBPeripheral
       characteristic: ObjectIdentifier(characteristic),
       diagnostics: BLEIngressDiagnostics(
         deviceID: peripheral.identifier, instanceID: instanceID, connectionGeneration: generation,
-        streamSequence: streamSequence, binding: binding
+        streamSequence: streamSequence
       )
     )
     let previous = dataContinuationLock.withLock { current in
@@ -233,15 +232,9 @@ final class BLEDelegateHandler: NSObject, CBCentralManagerDelegate, CBPeripheral
   }
 
   func readyForWrite(from peripheral: CBPeripheral) -> Task<Void, Never>? {
-    guard let sm = stateMachine else { return nil }
-    let generation = generation(for: peripheral)
+    guard let sm = stateMachine, let generation = generation(for: peripheral) else { return nil }
     return Task {
-      if let generation {
-        await sm.handlePeripheralReadyForWriteWithoutResponse(peripheral, generation: generation)
-      }
-      #if DEBUG
-        await sm.noteWriteReadinessHandled(peripheral.identifier)
-      #endif
+      await sm.handlePeripheralReadyForWriteWithoutResponse(peripheral, generation: generation)
     }
   }
 }

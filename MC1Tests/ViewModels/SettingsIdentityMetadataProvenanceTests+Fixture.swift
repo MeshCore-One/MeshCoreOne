@@ -13,7 +13,10 @@ extension SettingsIdentityMetadataProvenanceTests {
   ])
   static let expandedKeyHex = "7065e18fd9fabb70c1ed90dca19907de698c88b709ea146eafd93d9b830c7b60"
     + "c4681193c79bbc39945ba8064104bb618f8fd7a84a0af6f57033d6e8ddcd6471"
-  static let config = MeshCoreNodeConfig(privateKey: expandedKeyHex, otherSettings: .init(multiAcks: 1))
+  static let config = MeshCoreNodeConfig(
+    privateKey: expandedKeyHex,
+    otherSettings: .init(telemetryModeBase: authenticatedTelemetryBase, multiAcks: 1)
+  )
   static let selectedTailPacket = PacketBuilder.setOtherParams(
     manualAddContacts: false, telemetryModeEnvironment: 0, telemetryModeLocation: 0,
     telemetryModeBase: authenticatedTelemetryBase, advertisementLocationPolicy: 0, multiAcks: 1

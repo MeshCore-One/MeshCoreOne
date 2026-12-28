@@ -132,8 +132,6 @@ struct RemoteAdminLifetimeTests {
       },
       sendRawCommand: { _, _, _ in throw CancellationError() }
     )
-    viewModel.helper.registerLateRecovery(query: "get repeat") { _ in }
-
     let fetch = Task { await viewModel.fetchBehaviorSettings() }
     try await waitUntil(timeout: .seconds(1), "behavior fetch should send") { gate.started }
     gate.succeed("on")
@@ -238,57 +236,6 @@ struct RemoteAdminLifetimeTests {
   }
 
   @Test
-  func `a mismatched prefix does not write and the caller still applies`() async throws {
-    let radioID = UUID()
-    let services = try ServiceContainer.forTesting(radioID: radioID)
-    let key = Data(repeating: 0x77, count: 32)
-    let node = session(radioID: radioID, publicKey: key, name: "North")
-    try await services.dataStore.saveRemoteNodeSessionDTO(node)
-    let viewModel = RepeaterSettingsViewModel()
-    let gate = ReplyGate()
-    await viewModel.configure(
-      repeaterAdminService: { services.repeaterAdminService },
-      session: node
-    )
-    viewModel.helper.configure(
-      session: node,
-      sendCommand: { _, command, _ in
-        if command == "get repeat" { return try await gate.wait() }
-        throw CancellationError()
-      },
-      sendRawCommand: { _, _, _ in throw CancellationError() }
-    )
-
-    let other = RepeaterSettingsViewModel()
-    let otherNode = session(radioID: node.radioID, publicKey: Data(repeating: 0x88, count: 32), name: "South")
-    await other.configure(
-      repeaterAdminService: { services.repeaterAdminService },
-      session: otherNode
-    )
-
-    let fetch = Task { await viewModel.fetchBehaviorSettings() }
-    try await waitUntil(timeout: .seconds(1), "fetch should be waiting") { gate.started }
-    let message = ContactMessage(
-      senderPublicKeyPrefix: key.prefix(6),
-      pathLength: 0,
-      textType: 0,
-      senderTimestamp: Date(),
-      signature: nil,
-      text: "on",
-      snr: nil
-    )
-    await services.repeaterAdminService.invokeCLIHandler(message, fromContact: contact(publicKey: key, name: "North"))
-    try await Task.sleep(for: .milliseconds(40))
-    #expect(other.repeaterEnabled == nil)
-
-    gate.succeed("on")
-    await fetch.value
-    #expect(viewModel.repeaterEnabled == true)
-    #expect(viewModel.behaviorError == false)
-    #expect(!viewModel.isLoadingBehavior)
-  }
-
-  @Test
   func `dismissed neighbor discovery keeps its countdown and does not poll`() async throws {
     let services = try ServiceContainer.forTesting(radioID: UUID())
     let node = session(radioID: UUID(), publicKey: Data(repeating: 0x99, count: 32), name: "North")
@@ -298,13 +245,13 @@ struct RemoteAdminLifetimeTests {
     first.configure(
       repeaterAdminService: { services.repeaterAdminService },
       contactService: { nil },
-      nodeSnapshotService: { nil },
+      dataStore: { nil },
       deviceHashSize: { nil }
     )
     second.configure(
       repeaterAdminService: { services.repeaterAdminService },
       contactService: { nil },
-      nodeSnapshotService: { nil },
+      dataStore: { nil },
       deviceHashSize: { nil }
     )
     first.discoveryTickForTesting = .milliseconds(15)
@@ -358,14 +305,14 @@ struct RemoteAdminLifetimeTests {
       longitude: 0,
       lastModified: Date(timeIntervalSince1970: 0)
     ))
-    let pairing = MockAccessorySetupKitService()
+    let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: transport,
-      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+      pairing: pairing
     )
     do {
       _ = try await manager.connect(to: UUID())
@@ -383,7 +330,7 @@ struct RemoteAdminLifetimeTests {
       status.configure(
         repeaterAdminService: { services.repeaterAdminService },
         contactService: { nil },
-        nodeSnapshotService: { nil },
+        dataStore: { nil },
         deviceHashSize: { nil }
       )
       status.helper.session = node
@@ -418,24 +365,10 @@ struct RemoteAdminLifetimeTests {
       status.configure(
         repeaterAdminService: { replacement.repeaterAdminService },
         contactService: { nil },
-        nodeSnapshotService: { nil },
+        dataStore: { nil },
         deviceHashSize: { nil }
       )
       await status.registerHandlers()
-      let message = ContactMessage(
-        senderPublicKeyPrefix: key.prefix(6),
-        pathLength: 0,
-        textType: 0,
-        senderTimestamp: Date(),
-        signature: nil,
-        text: "on",
-        snr: nil
-      )
-      await replacement.repeaterAdminService.invokeCLIHandler(
-        message,
-        fromContact: contact(publicKey: key, name: "North")
-      )
-      #expect(settings.repeaterEnabled == true)
 
       let statusReply = StatusResponse(
         publicKeyPrefix: key.prefix(6),

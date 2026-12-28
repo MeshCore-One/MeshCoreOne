@@ -142,12 +142,12 @@ struct AppConnectionOwnershipTests {
       container = try PersistenceStore.createContainer(inMemory: true)
       bluetooth = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize))
       wifi = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize))
-      let pairing = MockAccessorySetupKitService()
+      let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
       pairing.isSessionActive = false
       let wifiRef = wifi
       let manager = ConnectionManager(
         modelContainer: container, defaults: defaults, stateMachine: MockBLEStateMachine(), transport: bluetooth,
-        pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false),
+        pairing: pairing,
         makeWiFiTransport: { wifiRef }
       )
       radios = [bluetooth, wifi]

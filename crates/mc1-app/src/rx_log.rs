@@ -469,9 +469,7 @@ impl AppEngine {
         }
         if !updates.is_empty() {
             self.store.batch_update_rx_log_decryption(&updates)?;
-            fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-                crate::types::DirtyScopes::RX_LOG,
-            )));
+            fx.push(EngineEffect::Dirty(crate::types::DirtyScopes::RX_LOG));
             for (meta, ch_idx, decoded) in reprocessed {
                 self.process_rx_entry_for_repeats(radio_id, &meta, ch_idx, &decoded, fx)?;
             }
@@ -548,9 +546,7 @@ impl AppEngine {
             .unwrap_or_default();
         if !updates.is_empty() {
             self.store.batch_update_rx_log_decryption(&updates)?;
-            fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-                crate::types::DirtyScopes::RX_LOG,
-            )));
+            fx.push(EngineEffect::Dirty(crate::types::DirtyScopes::RX_LOG));
         }
         Ok(())
     }
@@ -1306,7 +1302,6 @@ mod tests {
                     transport_id: mc1_codecs::DeviceId(dev_id),
                     connection_method: None,
                     utc_offset_secs: None,
-                    force_full_sync: false,
                 },
                 EngineClock {
                     monotonic: mc1_codecs::MonotonicMillis(0),

@@ -223,7 +223,7 @@ struct MessageTextTests {
     extPayload.append(7)
     extPayload.append(UInt8(rawTitle.count))
     extPayload.append(contentsOf: rawTitle)
-    let songWithTokens = MeshSeqCodec.textPrefix + Base91.encode(extPayload)
+    let songWithTokens = MeshSeqCodec.text(fromPayload: extPayload)
 
     let formatted = MessageTextTestSupport.formattedText("check \(songWithTokens) at https://docs.example.com #real")
     let plain = String(formatted.characters)

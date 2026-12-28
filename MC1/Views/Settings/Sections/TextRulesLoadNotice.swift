@@ -11,7 +11,7 @@ struct TextRulesLoadNotice: View {
         Text(L10n.Settings.TextRules.loadFailed)
           .foregroundStyle(.secondary)
         Button(L10n.Localizable.Common.tryAgain) {
-          Task { await appState.connectionManager.retryTextRulesLoad() }
+          Task { await appState.retryTextRulesLoad() }
         }
         .accessibilityLabel(L10n.Settings.TextRules.retryAccessibility)
       }

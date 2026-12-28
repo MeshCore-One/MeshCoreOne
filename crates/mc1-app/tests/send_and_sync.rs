@@ -233,7 +233,7 @@ fn initial_connect_always_syncs_full_contacts_reconciling_reset_path_and_rtc_reg
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap());
     let mut engine = AppEngine::new(Arc::clone(&store));
-    let connect = |e: &mut AppEngine, force: bool, t0: u64, u0: u32| {
+    let connect = |e: &mut AppEngine, t0: u64, u0: u32| {
         drive_to_get_contacts(
             e,
             DeviceId(uuid(2)),
@@ -243,13 +243,12 @@ fn initial_connect_always_syncs_full_contacts_reconciling_reset_path_and_rtc_reg
             "v1.19.0",
             pk(0x31),
             "FullRadio",
-            force,
             t0,
             u0,
         )
     };
 
-    let (g1, gc1) = connect(&mut engine, false, 0, 0);
+    let (g1, gc1) = connect(&mut engine, 0, 0);
     assert_eq!(gc1, vec![CommandCode::GetContacts.as_byte()]);
     let _ = rx(&mut engine, g1, contacts_start_frame(2), clk(25, 0));
     let _ = rx(&mut engine, g1, contact_frame(&peer_reset), clk(26, 0));
@@ -308,7 +307,7 @@ fn initial_connect_always_syncs_full_contacts_reconciling_reset_path_and_rtc_reg
         .unwrap();
 
     peer_reset.out_path = meshcore::MeshPath::flood();
-    let (g2, gc2) = connect(&mut engine, false, 200, 2);
+    let (g2, gc2) = connect(&mut engine, 200, 2);
     assert_eq!(
         gc2,
         vec![CommandCode::GetContacts.as_byte()],
@@ -1175,4 +1174,109 @@ fn channel_datagram_resend_admits_against_stored_sender_node_name_after_rename()
         plain_resend_err.error,
         AppEngineError::InvalidState("channel message exceeds maximum length")
     ));
+}
+
+#[test]
+fn sync_retry_drain_pops_all_queued_messages_until_no_more_messages() {
+    let alice = chat_contact(0x55, "Alice", 0, vec![]);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap());
+    let mut engine = AppEngine::new(Arc::clone(&store));
+
+    let (g, gc) = drive_to_get_contacts(
+        &mut engine,
+        DeviceId(uuid(3)),
+        14,
+        10,
+        1,
+        "v1.19.0",
+        pk(0x33),
+        "RetryDrainRadio",
+        0,
+        0,
+    );
+    assert_eq!(gc, vec![CommandCode::GetContacts.as_byte()]);
+    let _ = rx(&mut engine, g, contacts_start_frame(1), clk(25, 0));
+    let _ = rx(&mut engine, g, contact_frame(&alice), clk(26, 0));
+    let _ = rx(
+        &mut engine,
+        g,
+        contacts_end_frame(Some(BASE_UNIX)),
+        clk(30, 0),
+    );
+    let fx_ch = rx(
+        &mut engine,
+        g,
+        channel_info_frame(0, "Public", [0x11; 16]),
+        clk(35, 0),
+    );
+    assert_eq!(
+        send_frames(&fx_ch)[0].2[0],
+        CommandCode::GetMessage.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_ch, clk(36, 0));
+
+    let poll_dl = engine
+        .next_deadline()
+        .expect("initial GetMessage poll must arm timeout");
+    let fx_to = engine.step(EngineInput::Tick, clk(poll_dl.0, 10)).unwrap();
+    assert!(fx_to.iter().any(|e| matches!(
+        e,
+        EngineEffect::Push(PushEvent::SyncCompleted { result, .. })
+            if result.messages == mc1_app::SyncPhaseStatus::Failed
+    )));
+    assert_eq!(
+        engine.active().unwrap().phase(),
+        mc1_app::ConnectionPhase::Ready
+    );
+
+    let retry_dl = engine
+        .next_deadline()
+        .expect("failed message poll must schedule SyncRetryDrainMessage");
+    let fx_retry = engine.step(EngineInput::Tick, clk(retry_dl.0, 20)).unwrap();
+    assert_eq!(
+        send_frames(&fx_retry)
+            .iter()
+            .filter(|(_, _, b)| b.first() == Some(&CommandCode::GetMessage.as_byte()))
+            .count(),
+        1
+    );
+    let _ = ack_all_writes(&mut engine, &fx_retry, clk(retry_dl.0 + 1, 20));
+
+    let prefix: [u8; 6] = pk(0x55)[..6].try_into().unwrap();
+    let mut queued: std::collections::VecDeque<Vec<u8>> = (1..=4u32)
+        .map(|i| {
+            contact_msg_frame_typed(
+                prefix,
+                TextType::PlainText,
+                BASE_UNIX + 100 + i,
+                &format!("queued-{i}"),
+            )
+        })
+        .collect();
+    let mut t = retry_dl.0 + 10;
+    let mut pending_gets = 1usize;
+    while pending_gets > 0 {
+        pending_gets -= 1;
+        let reply = queued.pop_front().unwrap_or_else(no_more_messages_frame);
+        let fx = rx(&mut engine, g, reply, clk(t, 21));
+        let _ = ack_all_writes(&mut engine, &fx, clk(t + 1, 21));
+        pending_gets += send_frames(&fx)
+            .iter()
+            .filter(|(_, _, b)| b.first() == Some(&CommandCode::GetMessage.as_byte()))
+            .count();
+        t += 10;
+    }
+    assert!(queued.is_empty(), "all 4 queued frames must be drained");
+
+    let rid = engine.active().unwrap().radio_id().unwrap();
+    let alice_id = contact_id_for(&store, rid, &pk(0x55));
+    let mut texts: Vec<String> = store
+        .fetch_messages_for_contact(alice_id, 10, 0)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    texts.sort();
+    assert_eq!(texts, vec!["queued-1", "queued-2", "queued-3", "queued-4"]);
 }

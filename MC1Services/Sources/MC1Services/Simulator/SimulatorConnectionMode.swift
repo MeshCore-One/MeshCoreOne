@@ -43,8 +43,11 @@ final class SimulatorConnectionMode {
     ) == nil
 
     let envelope = buildDemoBackupEnvelope(exportDate: now, includeSnapshots: includeSnapshots)
-    let jsonData = try makeBackupJSONEncoder().encode(envelope)
-    let compressed = try jsonData.zlibCompressed()
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .secondsSince1970
+    encoder.outputFormatting = .sortedKeys
+    let jsonData = try encoder.encode(envelope)
+    let compressed = try (jsonData as NSData).compressed(using: .zlib) as Data
     let staged = try await backupService.stageImport(data: compressed)
     let (result, _) = try await backupService.commitImport(staged)
 

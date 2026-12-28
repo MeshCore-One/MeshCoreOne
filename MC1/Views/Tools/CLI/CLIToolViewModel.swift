@@ -18,8 +18,6 @@ final class CLIToolViewModel {
   var activeSession: CLISession?
   var remoteSessions: [CLISession] = []
   var isWaitingForResponse = false
-  /// True only while the local power-off command is in flight, so cancel can
-  /// hide once the frame can no longer be stopped.
   var powerOffCommandActive = false
   private var hasShownWelcome = false
 
@@ -64,7 +62,6 @@ final class CLIToolViewModel {
     let radioID: @MainActor () -> UUID?
     let connectedDevice: @MainActor () -> DeviceDTO?
     let powerOffRadio: @MainActor () async throws -> Void
-    let powerOffCancelAvailable: @MainActor () -> Bool
   }
 
   private var repeaterAdminServiceProvider: @MainActor () -> RepeaterAdminService? = { nil }
@@ -75,7 +72,6 @@ final class CLIToolViewModel {
   private var connectedDeviceProvider: @MainActor () -> DeviceDTO? = { nil }
   private var sendSelfAdvertAction: @MainActor (_ flood: Bool) async throws -> Void = { _ in }
   private var powerOffRadioAction: @MainActor () async throws -> Void = {}
-  private var powerOffCancelAvailableProvider: @MainActor () -> Bool = { true }
 
   /// Both old and new providers read the same live state, so change detection
   /// needs the instance seen at the previous configure. Weak, so a torn-down
@@ -157,7 +153,6 @@ final class CLIToolViewModel {
     connectedDeviceProvider = dependencies.connectedDevice
     sendSelfAdvertAction = sendSelfAdvert
     powerOffRadioAction = dependencies.powerOffRadio
-    powerOffCancelAvailableProvider = dependencies.powerOffCancelAvailable
 
     let incomingService = dependencies.repeaterAdminService()
     repeaterAdminServiceProvider = dependencies.repeaterAdminService
@@ -314,7 +309,7 @@ final class CLIToolViewModel {
   }
 
   func cancelCurrentCommand() {
-    if powerOffCommandActive, !powerOffCancelAvailableProvider() {
+    if powerOffCommandActive {
       return
     }
     currentCommandTask?.cancel()
@@ -486,39 +481,7 @@ final class CLIToolViewModel {
   /// Returns the full response block containing the given line.
   /// A response block is all consecutive non-command lines.
   func getResponseBlock(containing line: CLIOutputLine) -> String {
-    guard let index = outputLines.firstIndex(where: { $0.id == line.id }) else {
-      return line.text
-    }
-
-    // Command lines: strip prompt prefix (e.g., "local > " or "@node > ")
-    if line.type == .command {
-      if let range = line.text.range(of: "> ") {
-        return String(line.text[range.upperBound...])
-      }
-      return line.text
-    }
-
-    // Find start of block (walk back until we hit a .command or start)
-    var startIndex = index
-    while startIndex > 0, outputLines[startIndex - 1].type != .command {
-      startIndex -= 1
-    }
-
-    // Find end of block (walk forward until we hit a .command or end)
-    var endIndex = index
-    while endIndex < outputLines.count - 1, outputLines[endIndex + 1].type != .command {
-      endIndex += 1
-    }
-
-    return outputLines[startIndex...endIndex]
-      .map { line in
-        // Strip "> " prefix from MeshCore CLI responses
-        if line.text.hasPrefix("> ") {
-          return String(line.text.dropFirst(2))
-        }
-        return line.text
-      }
-      .joined(separator: "\n")
+    CLIOutputLine.responseBlock(containing: line, in: outputLines)
   }
 
   /// Inserts clipboard text at the given cursor position.

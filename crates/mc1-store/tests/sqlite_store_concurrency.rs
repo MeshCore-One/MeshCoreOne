@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
 
-use mc1_store::db::{
-    RO_POOL_SLOTS, SqliteStore, StoragePaths, WalCheckpointMode, pool::checkpoint_wal,
-};
+use mc1_store::db::{SqliteStore, StoragePaths, WalCheckpointMode, pool::checkpoint_wal};
 use mc1_store::error::StorageError;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,7 +72,6 @@ fn with_read_does_not_pin_wal_after_return_and_isolates_snapshots() {
 
 #[test]
 fn prepare_for_background_times_out_then_succeeds_after_reader_exits() {
-    assert_eq!(RO_POOL_SLOTS, 4);
     let dir = tempdir().expect("tempdir");
     let store =
         Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).expect("open store"));
@@ -157,7 +154,6 @@ fn multi_workload_ro_pool_saturation_stress() {
     use std::io;
     use std::sync::atomic::AtomicUsize;
 
-    assert_eq!(RO_POOL_SLOTS, 4);
     let dir = tempdir().expect("tempdir");
     let store =
         Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).expect("open store"));
@@ -298,7 +294,7 @@ fn multi_workload_ro_pool_saturation_stress() {
                     }
                     _ => {
                         let _ = r_store
-                            .fetch_dm_message_window_no_preview(rid, dm_cid, None, 50)
+                            .fetch_dm_message_window(rid, dm_cid, None, 50)
                             .expect("dm window read");
                     }
                 }

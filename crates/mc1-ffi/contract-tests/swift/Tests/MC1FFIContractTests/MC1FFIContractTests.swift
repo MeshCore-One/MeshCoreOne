@@ -328,7 +328,7 @@ struct MC1FFIContractTests {
 
       let contacts = try runtime.fetchContacts(radioId: radioId, filter: .all)
       #expect(contacts.count == 1 && contacts[0].hasAvatar)
-      #expect(try runtime.fetchContactAvatars(publicKeys: [contacts[0].contact.publicKey]).first?.imageData.count == 128)
+      #expect(try runtime.fetchContactAvatars(publicKeys: [contacts[0].publicKey]).first?.imageData.count == 128)
       let dmKey = FfiConversationKey.direct(radioId: radioId, contactId: contactId)
       #expect(try runtime.fetchMessageWindow(target: dmKey, anchorSortDate: nil, limit: 50).messages.count == 1)
       #expect(try runtime.fetchRoomMessages(radioId: radioId, sessionId: roomId, limit: nil, offset: nil).count == 1)

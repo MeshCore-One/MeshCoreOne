@@ -7,33 +7,12 @@ public enum SwiftDataBootstrapProbe: Sendable, Equatable {
   case upToDateFastPath(fingerprint: String)
   case needsMigrationNoRustStore
   case protectedDataInaccessible
-  case requiresSlowVerification
 }
 
 public enum SwiftDataFingerprintStatus: Sendable, Equatable {
   case noLegacyStore
   case upToDate(fingerprint: String, usedFastPath: Bool)
   case needsMigration(fingerprint: String, priorFingerprint: String?)
-}
-
-public enum SwiftDataFingerprintError: Error, Sendable, Equatable, LocalizedError {
-  case storeNotFound(URL)
-  case sqliteOpenFailed(code: Int32, message: String)
-  case sqliteQueryFailed(code: Int32, message: String)
-  case rustFingerprintReadFailed(String)
-
-  public var errorDescription: String? {
-    switch self {
-    case let .storeNotFound(url):
-      "Legacy store not found at \(url.path)."
-    case let .sqliteOpenFailed(code, message):
-      "Failed to open legacy SQLite store (code \(code)): \(message)"
-    case let .sqliteQueryFailed(code, message):
-      "Failed to query legacy SQLite store (code \(code)): \(message)"
-    case let .rustFingerprintReadFailed(message):
-      "Failed to read Rust migration fingerprint: \(message)"
-    }
-  }
 }
 
 func describeFfiError(_ error: FfiError) -> String {

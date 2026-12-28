@@ -53,8 +53,6 @@ interface ChatThreadStore :
 
     suspend fun deleteMessage(id: Uuid)
 
-    suspend fun markMessageFailedUnlessDelivered(id: Uuid): Boolean
-
     suspend fun hasPendingSend(messageID: Uuid): Boolean = false
 
     suspend fun markMentionSeen(id: Uuid) {}

@@ -247,16 +247,21 @@ impl AppEngine {
         dto.sender_node_name = contact.as_ref().map(|c| c.name.clone());
         dto.deduplication_key = Some(dedup_key);
         dto.contains_self_mention = contains_self_mention(&msg.text, &self_name);
+        let is_viewing = self.is_in_foreground
+            && contact_id.is_some()
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|a| a.sync.active_conversation_contact == contact_id);
         let (admission, recorded_blocked) = self.store.admit_direct_message_with_rules(
             &dto,
             msg.text_type.as_byte(),
             contact.as_ref(),
             self.text_rules_preference.as_ref(),
+            is_viewing,
         )?;
         if recorded_blocked {
-            fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-                crate::types::DirtyScopes::SETTINGS,
-            )));
+            fx.push(EngineEffect::Dirty(crate::types::DirtyScopes::SETTINGS));
         }
         match admission {
             DirectMessageAdmission::Discarded | DirectMessageAdmission::Replay(_) => Ok(()),
@@ -266,13 +271,6 @@ impl AppEngine {
             DirectMessageAdmission::Saved(current_contact) => {
                 let is_blocked = current_contact.as_ref().is_some_and(|c| c.is_blocked);
                 if let Some(current) = current_contact {
-                    let is_viewing = self.is_in_foreground
-                        && self.active.as_ref().is_some_and(|a| {
-                            a.sync.active_conversation_contact == Some(current.id)
-                        });
-                    let _ = self
-                        .store
-                        .update_contact_after_direct_message(&dto, &current, is_viewing)?;
                     let hash = generate_message_hash(
                         &dto.text,
                         dto.sender_timestamp.unwrap_or(dto.timestamp),
@@ -369,9 +367,7 @@ impl AppEngine {
             )?
         {
             if recorded {
-                fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-                    crate::types::DirtyScopes::SETTINGS,
-                )));
+                fx.push(EngineEffect::Dirty(crate::types::DirtyScopes::SETTINGS));
             }
             return Ok(());
         }

@@ -344,7 +344,7 @@ private struct WatchlistRow: View {
   let contact: ContactDTO
   let reading: WatchlistRefreshCoordinator.BatteryReading?
   let isActive: Bool
-  let activePhase: WatchlistRefreshCoordinator.RefreshPhase?
+  let activePhase: RustRuntimeHost.WatchlistPhase?
 
   var body: some View {
     VStack(alignment: .leading, spacing: WatchlistRowLayout.rowSpacing) {

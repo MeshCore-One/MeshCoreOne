@@ -146,22 +146,6 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
     assert_ne!(id_old, id_nb);
     assert_eq!(
         store
-            .fetch_previous_status_snapshot(&node_pk, now - 30.0)
-            .unwrap()
-            .unwrap()
-            .id,
-        id_rec
-    );
-    assert_eq!(
-        store
-            .fetch_previous_status_snapshot(&node_pk, now - 60.0)
-            .unwrap()
-            .unwrap()
-            .uptime_seconds,
-        Some(2200)
-    );
-    assert_eq!(
-        store
             .fetch_status_baseline(&node_pk, now)
             .unwrap()
             .unwrap()
@@ -596,5 +580,223 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
                 },
             )
             .is_err()
+    );
+}
+
+#[test]
+fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untouched() {
+    let (_dir, store) = open_temp_store();
+    let node_pk = seed_pubkey(0xE7, 0);
+
+    let prior_id = store
+        .record_node_status_snapshot(
+            &node_pk,
+            Some(&NodeStatusMetrics {
+                battery_millivolts: Some(3_700),
+                uptime_seconds: Some(10),
+                ..Default::default()
+            }),
+            None,
+            None,
+            None,
+            0.0,
+        )
+        .unwrap();
+
+    let poll_id = store
+        .record_node_status_snapshot(
+            &node_pk,
+            Some(&NodeStatusMetrics {
+                battery_millivolts: Some(3_800),
+                uptime_seconds: Some(60),
+                ..Default::default()
+            }),
+            None,
+            None,
+            None,
+            1_000.0,
+        )
+        .unwrap();
+    assert_ne!(prior_id, poll_id);
+
+    let interactive_id = store
+        .record_node_status_snapshot(
+            &node_pk,
+            Some(&NodeStatusMetrics {
+                battery_millivolts: Some(4_050),
+                uptime_seconds: Some(180),
+                ..Default::default()
+            }),
+            None,
+            None,
+            None,
+            1_120.0,
+        )
+        .unwrap();
+    assert_eq!(interactive_id, poll_id);
+
+    let latest = store
+        .fetch_latest_node_status_snapshot(&node_pk)
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.id, poll_id);
+    assert_eq!(latest.timestamp, 1_000.0);
+    assert_eq!(latest.battery_millivolts, Some(4_050));
+    assert_eq!(latest.uptime_seconds, Some(180));
+
+    let baseline = store
+        .fetch_status_baseline(&node_pk, 1_120.0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(baseline.id, prior_id);
+    assert_eq!(baseline.battery_millivolts, Some(3_700));
+    assert_eq!(baseline.uptime_seconds, Some(10));
+
+    let partial_id = store
+        .record_node_status_snapshot(
+            &node_pk,
+            Some(&NodeStatusMetrics {
+                battery_millivolts: Some(4_100),
+                uptime_seconds: None,
+                ..Default::default()
+            }),
+            None,
+            None,
+            None,
+            1_180.0,
+        )
+        .unwrap();
+    assert_eq!(partial_id, poll_id);
+    let after_partial = store
+        .fetch_latest_node_status_snapshot(&node_pk)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_partial.battery_millivolts, Some(4_100));
+    assert_eq!(after_partial.uptime_seconds, Some(180));
+    assert_eq!(after_partial.timestamp, 1_000.0);
+
+    let rec = |pk: &[u8; 32], mv: u16, up: Option<u32>, loc, ts: f64| {
+        store
+            .record_node_status_snapshot(
+                pk,
+                Some(&NodeStatusMetrics {
+                    battery_millivolts: Some(mv),
+                    uptime_seconds: up,
+                    ..Default::default()
+                }),
+                None,
+                None,
+                loc,
+                ts,
+            )
+            .unwrap()
+    };
+
+    let keepalive_pk = seed_pubkey(0xE8, 0);
+    let ka_prior = rec(&keepalive_pk, 3_600, Some(10), None, 0.0);
+    let ka_anchor = rec(&keepalive_pk, 3_700, Some(100), None, 1_000.0);
+    for step in 1u8..=9 {
+        let ts = 1_000.0 + f64::from(step) * 90.0;
+        assert_eq!(
+            rec(
+                &keepalive_pk,
+                3_700 + u16::from(step) * 10,
+                Some(100 + u32::from(step) * 90),
+                None,
+                ts,
+            ),
+            ka_anchor
+        );
+        assert_eq!(
+            store
+                .fetch_latest_node_status_snapshot(&keepalive_pk)
+                .unwrap()
+                .unwrap()
+                .timestamp,
+            1_000.0
+        );
+        assert_eq!(
+            store
+                .fetch_status_baseline(&keepalive_pk, ts)
+                .unwrap()
+                .unwrap()
+                .id,
+            ka_prior
+        );
+    }
+    let ka_rolled = rec(&keepalive_pk, 3_900, Some(1_000), None, 1_900.0);
+    assert_ne!(ka_rolled, ka_anchor);
+    let ka_latest = store
+        .fetch_latest_node_status_snapshot(&keepalive_pk)
+        .unwrap()
+        .unwrap();
+    assert_eq!((ka_latest.id, ka_latest.timestamp), (ka_rolled, 1_900.0));
+    let ka_baseline = store
+        .fetch_status_baseline(&keepalive_pk, 1_900.0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (ka_baseline.id, ka_baseline.timestamp),
+        (ka_anchor, 1_000.0)
+    );
+
+    let gps_pk = seed_pubkey(0xE9, 0);
+    let gps1 = rec(
+        &gps_pk,
+        3_800,
+        None,
+        Some((37.7749, -122.4194, Some(15.0))),
+        2_000.0,
+    );
+    let gps2 = rec(
+        &gps_pk,
+        3_850,
+        None,
+        Some((37.7800, -122.4100, Some(22.5))),
+        2_120.0,
+    );
+    assert_ne!(gps2, gps1);
+    let gps_rows = store.fetch_node_status_snapshots(&gps_pk, None).unwrap();
+    assert_eq!(gps_rows.len(), 2);
+    assert_eq!(
+        (
+            gps_rows[0].id,
+            gps_rows[0].timestamp,
+            gps_rows[0].latitude,
+            gps_rows[0].longitude,
+            gps_rows[0].altitude
+        ),
+        (gps1, 2_000.0, Some(37.7749), Some(-122.4194), Some(15.0))
+    );
+    assert_eq!(
+        (
+            gps_rows[1].id,
+            gps_rows[1].timestamp,
+            gps_rows[1].latitude,
+            gps_rows[1].longitude,
+            gps_rows[1].altitude
+        ),
+        (gps2, 2_120.0, Some(37.7800), Some(-122.4100), Some(22.5))
+    );
+    assert_eq!(rec(&gps_pk, 3_900, None, None, 2_200.0), gps2);
+    let gps_latest = store
+        .fetch_latest_node_status_snapshot(&gps_pk)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            gps_latest.timestamp,
+            gps_latest.battery_millivolts,
+            gps_latest.latitude,
+            gps_latest.longitude,
+            gps_latest.altitude
+        ),
+        (
+            2_120.0,
+            Some(3_900),
+            Some(37.7800),
+            Some(-122.4100),
+            Some(22.5)
+        )
     );
 }

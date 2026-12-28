@@ -316,34 +316,34 @@ struct ConnectionManagerIdentityTests {
         )
       ]
     )
-    try await ConnectionManagerTestHarness.withHarness(runtime: seededRuntime) { harness in
+    try await ConnectionManagerTestHarness.withHarness(
+      runtime: seededRuntime,
+      requiresActivePairingSession: true
+    ) { harness in
       let manager = harness.manager
+      let ask = harness.accessorySetupKit
+      ask.setPairedAccessories([.init(bluetoothIdentifier: harness.peripheralID, displayName: "EraseRadio")])
+      _ = try await ask.activateSession()
+
       _ = try await harness.connectBLE()
       let link = try #require(manager.installedLink)
-      let radioID = link.device.radioID
       let generation = link.rustGeneration
+      let eraseContext = try #require(manager.captureCurrentRemoval())
 
       var lostReceipts: [ConnectionLossReceipt] = []
       manager.onConnectionLost = { lostReceipts.append($0) }
 
       let (gateStream, gateContinuation) = AsyncStream<Void>.makeStream()
-      let heldErase = Task<ConnectionRemovalResult, Error> {
-        for await _ in gateStream { break }
-        return .superseded
+      ask.removeAccessoryGate = gateStream
+      defer { gateContinuation.finish() }
+
+      let eraseTask = Task { @MainActor in
+        try await manager.forgetDevice(eraseContext, deleteData: true)
       }
-      manager.radioEraseTasks[radioID] = heldErase
-      manager.radioEraseTargets[radioID] = ConnectionManager.ActiveRadioEraseTarget(
-        radioID: radioID,
-        deviceID: link.device.id,
-        pairingID: link.device.id,
-        wifiMethod: nil,
-        generation: link.generation
-      )
-      defer {
-        gateContinuation.finish()
-        manager.radioEraseTasks[radioID] = nil
-        manager.radioEraseTargets[radioID] = nil
+      try await waitUntil("public forgetDevice erase should park at pairing removal") {
+        ask.removeAccessoryCallCount == 1
       }
+      #expect(manager.radioEraseBlocksReconnect)
 
       let pushEvents = harness.runtime.host.pushEvents()
       let clock = harness.runtime.host.currentClock()
@@ -377,6 +377,13 @@ struct ConnectionManagerIdentityTests {
       #expect(manager.installedLink === link)
       #expect(manager.connectionState == .ready)
       #expect(manager.reconnectionWatchdogTask == nil)
+
+      gateContinuation.finish()
+      let eraseResult = try await eraseTask.value
+      guard case .removed = eraseResult else {
+        Issue.record("Expected .removed when pairing removal completes, got \(eraseResult)")
+        return
+      }
     }
   }
 
@@ -437,7 +444,7 @@ struct ConnectionManagerIdentityTests {
 
       let factoryResetDispatched = Mutex(false)
       harness.wifiResponder.setCommandInterceptor { command, _ in
-        guard command == ConnectionManagerTestHarness.RadioResponder.cmdFactoryReset else { return nil }
+        guard command == CommandCode.factoryReset.rawValue else { return nil }
         factoryResetDispatched.withLock { $0 = true }
         Task {
           await harness.wifiTransport.simulateSocketDrop()
@@ -494,7 +501,7 @@ struct ConnectionManagerIdentityTests {
       }
       #expect(
         !harness.bleResponder.sentFrames.contains {
-          $0.first == ConnectionManagerTestHarness.RadioResponder.cmdFactoryReset
+          $0.first == CommandCode.factoryReset.rawValue
         }
       )
 
@@ -510,7 +517,6 @@ struct ConnectionManagerIdentityTests {
       await batteryRead.value
 
       #expect(manager.radioCleanup[radioID] == nil)
-      #expect(manager.deferredBLERecovery == nil)
       #expect(manager.activeBLERecovery?.requestID == source.requestID)
       #expect(manager.installedLink == nil)
       #expect(manager.connectionState == .connecting)
@@ -542,7 +548,7 @@ struct ConnectionManagerIdentityTests {
 
       let factoryResetDispatched = Mutex(false)
       harness.bleResponder.setCommandInterceptor { command, _ in
-        guard command == ConnectionManagerTestHarness.RadioResponder.cmdFactoryReset else { return nil }
+        guard command == CommandCode.factoryReset.rawValue else { return nil }
         factoryResetDispatched.withLock { $0 = true }
         Task {
           await harness.bleTransport.simulateAutoReconnecting(deviceID: harness.peripheralID)
@@ -559,7 +565,6 @@ struct ConnectionManagerIdentityTests {
       }
       #expect(autoReconnectCount == 0)
       #expect(manager.activeBLERecovery == nil)
-      #expect(manager.deferredBLERecovery == nil)
       #expect(manager.installedLink == nil)
       #expect(manager.connectionState == .disconnected)
       #expect(lostReceipts.map(\.id) == [receipt.id])
@@ -634,7 +639,7 @@ struct ConnectionManagerIdentityTests {
       await Task { @MainActor in }.value
       #expect(
         harness.bleResponder.sentFrames.filter {
-          $0.first == ConnectionManagerTestHarness.RadioResponder.cmdImportPrivateKey
+          $0.first == CommandCode.importPrivateKey.rawValue
         }.isEmpty
       )
 
@@ -648,7 +653,7 @@ struct ConnectionManagerIdentityTests {
       #expect(manager.inFlightSwitchover == nil)
       #expect(
         harness.bleResponder.sentFrames.filter {
-          $0.first == ConnectionManagerTestHarness.RadioResponder.cmdImportPrivateKey
+          $0.first == CommandCode.importPrivateKey.rawValue
         }.isEmpty
       )
     }
@@ -672,7 +677,7 @@ struct ConnectionManagerIdentityTests {
       let failChannelsAfterImport = Mutex(false)
 
       harness.bleResponder.setCommandInterceptor { command, _ in
-        if command == ConnectionManagerTestHarness.RadioResponder.cmdImportPrivateKey {
+        if command == CommandCode.importPrivateKey.rawValue {
           failChannelsAfterImport.withLock { $0 = true }
           return nil
         }

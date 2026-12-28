@@ -35,18 +35,16 @@ public extension ConnectionManager {
         targets: [.bluetooth(deviceID)], origin: .pairing, forceFullSync: true, forceReconnect: true
       )
       switch result {
-      case .operational: return result
+      case .operational, .superseded:
+        return result
       case let .handoff(requestID):
         handoffRequestID = requestID
-        try await waitForPairingAdoptionToSettle(expectedRequestID: requestID)
-        guard let snapshot = currentConnection, snapshot.requestID == requestID else { return .superseded }
-        return .operational(snapshot)
+        return try await settleOwnedPairingHandoff(requestID: requestID, deviceID: deviceID)
       case .cancelled:
         if let request = desiredRequest, request.target == .bluetooth(deviceID), installedLink == nil {
           await cleanupPartialPairing(deviceID: deviceID, requestID: request.id)
         }
         return .cancelled
-      case .superseded: return .superseded
       }
     } catch let failure as ConnectionRequestFailure {
       guard isCurrent(failure) else { return .superseded }
@@ -57,15 +55,44 @@ public extension ConnectionManager {
       }
       throw ConnectionRequestFailure(requestID: failure.requestID, underlying: pairingError)
     } catch is CancellationError {
-      let ownerID = handoffRequestID ?? observedRequestID
-      await cleanupPartialPairing(deviceID: deviceID, requestID: ownerID)
+      await cleanupPartialPairing(deviceID: deviceID, requestID: handoffRequestID ?? observedRequestID)
       return .cancelled
-    } catch {
-      guard let requestID = handoffRequestID, desiredRequest?.id == requestID else { throw error }
+    }
+  }
+
+  private func settleOwnedPairingHandoff(requestID: UUID, deviceID: UUID) async throws -> ConnectionResult {
+    let states = subscribeToConnectionState()
+    if let settled = try evaluateOwnedPairingHandoff(requestID: requestID) {
+      return settled
+    }
+    for await _ in states {
+      if let settled = try evaluateOwnedPairingHandoff(requestID: requestID) {
+        return settled
+      }
+    }
+    try Task.checkCancellation()
+    if let settled = try evaluateOwnedPairingHandoff(requestID: requestID) {
+      return settled
+    }
+    throw ConnectionRequestFailure(
+      requestID: requestID,
+      underlying: BLEError.connectionFailed("Bluetooth recovery did not complete for \(deviceID.uuidString.prefix(8))")
+    )
+  }
+
+  private func evaluateOwnedPairingHandoff(requestID: UUID) throws -> ConnectionResult? {
+    try Task.checkCancellation()
+    guard desiredRequest?.id == requestID else { return .superseded }
+    if connectionState.isOperational, let link = installedLink, link.requestID == requestID {
+      return .operational(link.snapshot)
+    }
+    if connectionState == .disconnected {
       throw ConnectionRequestFailure(
-        requestID: requestID, underlying: PairingError.connectionFailed(deviceID: deviceID, underlying: error)
+        requestID: requestID,
+        underlying: BLEError.connectionFailed("Bluetooth recovery did not complete")
       )
     }
+    return nil
   }
 
   private func cleanupPartialPairing(deviceID: UUID, requestID: UUID?) async {
@@ -80,43 +107,6 @@ public extension ConnectionManager {
       )
     }
     await cleanup.value
-  }
-
-  /// Pairing waits for the admitted request's operational stack; physical
-  /// `.connected` alone does not authorize completion.
-  func waitForPairingAdoptionToSettle(expectedRequestID: UUID) async throws {
-    #if DEBUG
-      if let strategy = pairingAdoptionSettleStrategyOverride {
-        try await strategy()
-        return
-      }
-    #endif
-
-    let timeout: Duration
-    #if DEBUG
-      timeout = testPairingAdoptionSettleTimeout ?? Self.pairingAdoptionSettleTimeout
-    #else
-      timeout = Self.pairingAdoptionSettleTimeout
-    #endif
-    let deadline = ContinuousClock.now + timeout
-
-    while true {
-      try Task.checkCancellation()
-      guard desiredRequest?.id == expectedRequestID else { throw CancellationError() }
-      if connectionState.isOperational {
-        guard services != nil else {
-          throw BLEError.connectionFailed(Self.pairingAdoptionMissingSessionDetail)
-        }
-        return
-      }
-      if connectionState == .disconnected {
-        throw BLEError.connectionFailed(Self.pairingAdoptionFailedDetail)
-      }
-      guard ContinuousClock.now < deadline else {
-        throw BLEError.connectionFailed(Self.pairingAdoptionTimedOutDetail)
-      }
-      try await Task.sleep(for: Self.pairingAdoptionSettlePollInterval)
-    }
   }
 
   /// ASK accessories with no `Device` row. Activates the pairing session first.
@@ -149,6 +139,13 @@ public extension ConnectionManager {
     guard pairing.hasSystemPairingRegistry else { return }
     let allowed = try await Set(systemAccessoriesMissingDeviceRecord().map(\.id))
     for id in ids where allowed.contains(id) {
+      let previousRemovalDeviceID = removalDeviceID
+      removalDeviceID = id
+      defer {
+        if removalDeviceID == id {
+          removalDeviceID = previousRemovalDeviceID
+        }
+      }
       try await pairing.removeDevice(id)
     }
   }
@@ -308,6 +305,7 @@ extension ConnectionManager: DevicePairingDelegate {
   }
 
   private func handleRegistryRemoval(_ id: UUID, pairingFailed: Bool) {
+    guard !isPairingFlowActive || pairingFailed else { return }
     let identity: ConnectionDeviceIdentity = if let device = connectedDevice, device.id == id {
       ConnectionDeviceIdentity(device)
     } else if let attempt = desiredRequest?.attempt, attempt.identity.deviceID == id {

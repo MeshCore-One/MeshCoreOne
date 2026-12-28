@@ -27,6 +27,7 @@ actor LinkPreviewCache: LinkPreviewCaching {
 
   /// URLs that have been fetched but have no preview available
   private var noPreviewAvailable: Set<String> = []
+  private var savesSincePrune = 0
 
   /// Semaphore to limit concurrent preview fetches and subresource downloads.
   private let fetchSemaphore = AsyncSemaphore(value: CacheConfig.maxConcurrentFetches)
@@ -168,6 +169,11 @@ actor LinkPreviewCache: LinkPreviewCaching {
     // Persist to database
     do {
       try await dataStore.saveLinkPreview(dto)
+      savesSincePrune += 1
+      if savesSincePrune >= LinkPreviewService.pruneEveryNSaves {
+        savesSincePrune = 0
+        try? await LinkPreviewService.pruneCache(using: dataStore)
+      }
     } catch {
       logger.error("Failed to save link preview to database: \(error.localizedDescription)")
     }

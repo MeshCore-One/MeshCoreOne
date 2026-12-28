@@ -109,7 +109,7 @@ struct RetirementContractCallerTests {
       pairing.isSessionActive = false
       manager = ConnectionManager(
         modelContainer: container, defaults: defaults, stateMachine: MockBLEStateMachine(),
-        transport: first, pairing: AccessorySetupPairingService(accessorySetupKit: pairing),
+        transport: first, pairing: pairing,
         makeWiFiTransport: { sockets.take() }
       )
       manager.testNotificationSystemOperations = firstNotifications.operations

@@ -71,17 +71,4 @@ public enum CLIResponse: Sendable, Equatable {
   public static func isStructuredQuery(_ query: String) -> Bool {
     structuredQueries.contains(query)
   }
-
-  public static func isReadOnlyQuery(_ command: String) -> Bool {
-    isCliReadOnlyQuery(command: command)
-  }
-
-  public static func isPlausibleResponse(_ response: String, forQuery query: String) -> Bool {
-    isCliPlausibleResponse(response: response, query: query)
-  }
-
-  public static func splitEchoedPrefix(_ text: String) -> (prefix: String, body: String)? {
-    guard let split = splitCliEchoedPrefix(text: text) else { return nil }
-    return (split.prefix, split.body)
-  }
 }

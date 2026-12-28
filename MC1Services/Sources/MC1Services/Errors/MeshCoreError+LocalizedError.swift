@@ -14,11 +14,9 @@ public enum MeshCoreError: Error, Sendable {
   case deviceError(code: UInt8)
   case parseError(String)
   case notConnected
-  case commandFailed(UInt8, reason: String)
   case invalidResponse(expected: String, got: String)
   case contactNotFound(publicKeyPrefix: Data)
   case dataTooLarge(maxSize: Int, actualSize: Int)
-  case signingFailed(reason: String)
   case invalidInput(String)
   case unknown(String)
   case bluetoothUnavailable
@@ -46,16 +44,12 @@ extension MeshCoreError: LocalizedError {
       "Failed to parse device response: \(detail)"
     case .notConnected:
       "Not connected to device."
-    case let .commandFailed(_, reason):
-      "Command failed: \(reason)"
     case let .invalidResponse(expected, got):
       "Unexpected response from device (expected \(expected), got \(got))."
     case .contactNotFound:
       "Contact not found on device."
     case let .dataTooLarge(maxSize, actualSize):
       "Data too large (\(actualSize) bytes, maximum is \(maxSize))."
-    case let .signingFailed(reason):
-      "Signing failed: \(reason)"
     case let .invalidInput(detail):
       "Invalid input: \(detail)"
     case let .unknown(detail):

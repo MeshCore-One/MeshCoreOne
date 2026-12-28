@@ -13,20 +13,27 @@ final class LiveActivityManager {
 
   private let logger = Logger(subsystem: "com.mc1", category: "LiveActivityManager")
 
-  /// Returns whether BLE is currently connected at the radio layer. Defaults
-  /// to `false` so a missing wiring fails closed.
-  var connectionStateProvider: (@MainActor () -> Bool)?
-
-  /// Returns the radioID of the currently connected radio, or `nil` when
-  /// disconnected. Lets the stale observer restore a connected activity only
-  /// when the live radio still matches the one the activity represents, so a
-  /// connection to a different radio can't relabel a stale activity.
-  var connectedRadioIDProvider: (@MainActor () -> UUID?)?
+  private weak var connectionManager: ConnectionManager?
 
   /// Current scene phase; non-background gates the decay timer, active gates `Activity.request`.
   var scenePhaseProvider: (@MainActor () -> ScenePhase)?
 
-  var onActivityStateChanged: (@MainActor (_ isActive: Bool) -> Void)?
+  func configure(
+    connectionManager: ConnectionManager,
+    scenePhaseProvider: @escaping @MainActor () -> ScenePhase
+  ) {
+    self.connectionManager = connectionManager
+    self.scenePhaseProvider = scenePhaseProvider
+  }
+
+  private var isRadioConnected: Bool {
+    connectionManager?.connectionState.isConnected ?? false
+  }
+
+  private var connectedRadioID: UUID? {
+    guard let connectionManager, connectionManager.connectionState.isConnected else { return nil }
+    return connectionManager.connectedDevice?.radioID
+  }
 
   private struct RateTrackerState: Sendable {
     var timestamps: [Date] = []
@@ -45,10 +52,6 @@ final class LiveActivityManager {
   private var decayTimer: Task<Void, Never>?
   private var disconnectTimer: Task<Void, Never>?
   private var enablementTask: Task<Void, Never>?
-  private var lockObservationTask: Task<Void, Never>?
-  private var lockStreamContinuation: AsyncStream<Bool>.Continuation?
-  private var lockObserverTokens: [NSObjectProtocol] = []
-  private weak var lockNotificationCenter: NotificationCenter?
   private var stateObservationTask: Task<Void, Never>?
   private var throttleTask: Task<Void, Never>?
   private var ocvArray: [Int] = []
@@ -170,59 +173,9 @@ final class LiveActivityManager {
     }
   }
 
-  func startObservingDeviceLockState(
-    notificationCenter: NotificationCenter = .default,
-    initiallyLocked: Bool? = nil
-  ) {
-    stopObservingDeviceLockState()
-    let locked = initiallyLocked ?? !UIApplication.shared.isProtectedDataAvailable
+  func syncInitialDeviceLockState(_ locked: Bool) {
     isDeviceLocked = locked
     syncRateTracker(isDeviceLocked: locked)
-
-    let (stream, continuation) = AsyncStream<Bool>.makeStream()
-    lockStreamContinuation = continuation
-    lockNotificationCenter = notificationCenter
-    lockObserverTokens = [
-      notificationCenter.addObserver(
-        forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
-        object: nil,
-        queue: nil
-      ) { _ in
-        continuation.yield(true)
-      },
-      notificationCenter.addObserver(
-        forName: UIApplication.protectedDataDidBecomeAvailableNotification,
-        object: nil,
-        queue: nil
-      ) { _ in
-        continuation.yield(false)
-      }
-    ]
-
-    lockObservationTask = Task { [weak self] in
-      for await locked in stream {
-        guard let self, !Task.isCancelled else { break }
-        if locked {
-          await self.handleDeviceDidLock()
-        } else {
-          await self.handleDeviceDidUnlock()
-        }
-      }
-    }
-  }
-
-  func stopObservingDeviceLockState() {
-    if let lockNotificationCenter {
-      for token in lockObserverTokens {
-        lockNotificationCenter.removeObserver(token)
-      }
-    }
-    lockObserverTokens.removeAll()
-    lockNotificationCenter = nil
-    lockStreamContinuation?.finish()
-    lockStreamContinuation = nil
-    lockObservationTask?.cancel()
-    lockObservationTask = nil
   }
 
   func handleDeviceDidLock() async {
@@ -508,8 +461,6 @@ final class LiveActivityManager {
     currentActivity = activeOrStale.first
     guard let activity = currentActivity else { return }
     syncRateTracker(isActive: true, isInForeground: isInForeground, resetForwardDate: true)
-
-    onActivityStateChanged?(true)
     startObservingActivityState()
 
     // If the LA is cached as connected, force re-validation. The radio may
@@ -583,24 +534,14 @@ final class LiveActivityManager {
   }
 
   private func clearActivityReference() {
-    let wasActive = currentActivity != nil
     currentActivity = nil
     stateObservationTask?.cancel()
     stateObservationTask = nil
-    // Everything else here is bound to the activity's lifetime: timers
-    // that would mutate it, throttled updates queued for it, packet
-    // timestamps used to compute its rate. If any of these survive the
-    // reference being cleared, they can leak onto the next activity (a
-    // stale disconnect timer ending a fresh LA, a queued flush applying
-    // old battery/rate, packet-rate carry-over).
     disconnectTimer?.cancel()
     disconnectTimer = nil
     stopDecayTimer()
     clearPendingUpdate()
     syncRateTracker(isActive: false, resetTimestamps: true, resetForwardDate: true)
-    if wasActive {
-      onActivityStateChanged?(false)
-    }
   }
 
   private func startActivity(
@@ -661,7 +602,6 @@ final class LiveActivityManager {
         pushType: nil
       )
       syncRateTracker(isActive: true, isInForeground: isInForeground, resetTimestamps: true, resetForwardDate: true)
-      onActivityStateChanged?(true)
       LiveActivityTip.radioConnected.sendDonation()
       startObservingActivityState()
       logger.info("Started Live Activity for \(deviceName, privacy: .public)")
@@ -681,40 +621,7 @@ final class LiveActivityManager {
         let generation = lifecycleGeneration
         switch state {
         case .ended:
-          let lastState = activity.content.state
-          let deviceName = activity.attributes.deviceName
-          let radioID = activity.attributes.radioID
-
-          // Clear the field synchronously before any await so a
-          // re-entrant @MainActor caller (e.g. handleConnectionReady)
-          // can't reassign currentActivity to a replacement and have
-          // it nulled out when we return.
-          clearActivityReference()
-
-          // Dismiss the captured (now-detached) activity immediately
-          // so it doesn't linger on screen alongside any replacement
-          // (system-ended activities default to ~4h visible dismissal).
-          await activity.end(nil, dismissalPolicy: .immediate)
-
-          // Don't resurrect a "connected" LA from cached state —
-          // only restart when the radio is actually connected.
-          guard lifecycleGeneration == generation, currentActivity == nil else { return }
-          let isCurrentlyConnected = connectionStateProvider?() ?? false
-          if isCurrentlyConnected, connectedRadioIDProvider?() == radioID {
-            logger.info("System ended Live Activity, restarting (radio still connected)")
-            await startActivity(
-              deviceName: deviceName,
-              radioID: radioID,
-              unreadCount: { lastState.unreadCount },
-              generation: generation,
-              isCurrent: { [weak self] in
-                self?.connectedRadioIDProvider?() == radioID && (self?.connectionStateProvider?() ?? false)
-              }
-            )
-            startDecayTimer()
-          } else {
-            logger.info("System ended Live Activity, not restarting (radio disconnected)")
-          }
+          await handleEndedActivity(activity, generation: generation, source: "System ended Live Activity")
           return
 
         case .dismissed:
@@ -724,19 +631,16 @@ final class LiveActivityManager {
 
         case .stale:
           let currentState = activity.content.state
-          let isCurrentlyConnected = connectionStateProvider?() ?? false
+          let isCurrentlyConnected = isRadioConnected
 
           if currentState.isConnected, !isCurrentlyConnected {
-            // LA cached as connected, but the radio is actually
-            // disconnected (we missed a notification somewhere).
-            // Force the disconnect path instead of refreshing.
             logger.warning("Stale Live Activity cached connected but radio disconnected — forcing handleConnectionLost")
             await handleConnectionLost { [weak self] in
-              self?.currentActivity?.id == activity.id && !(self?.connectionStateProvider?() ?? false)
+              self?.currentActivity?.id == activity.id && !(self?.isRadioConnected ?? false)
             }
           } else if !currentState.isConnected,
                     let activityRadioID = activity.attributes.radioID,
-                    let connectedRadioID = connectedRadioIDProvider?(),
+                    let connectedRadioID,
                     activityRadioID == connectedRadioID {
             // LA cached as disconnected, but the same radio is actually
             // connected. A background reconnect restored the link with no
@@ -939,33 +843,7 @@ final class LiveActivityManager {
     let generation = lifecycleGeneration
     switch activity.activityState {
     case .ended:
-      let lastState = activity.content.state
-      let deviceName = activity.attributes.deviceName
-      let radioID = activity.attributes.radioID
-
-      // Clear the field synchronously before the await so a re-entrant
-      // main-actor caller can't have its replacement currentActivity
-      // nulled out when we resume.
-      clearActivityReference()
-      await activity.end(nil, dismissalPolicy: .immediate)
-
-      guard lifecycleGeneration == generation, currentActivity == nil else { return }
-      let isCurrentlyConnected = connectionStateProvider?() ?? false
-      if isCurrentlyConnected, connectedRadioIDProvider?() == radioID {
-        logger.info("Detected ended Live Activity on foreground, restarting (radio still connected)")
-        await startActivity(
-          deviceName: deviceName,
-          radioID: radioID,
-          unreadCount: { lastState.unreadCount },
-          generation: generation,
-          isCurrent: { [weak self] in
-            self?.connectedRadioIDProvider?() == radioID && (self?.connectionStateProvider?() ?? false)
-          }
-        )
-        startDecayTimer()
-      } else {
-        logger.info("Detected ended Live Activity on foreground, not restarting (radio disconnected)")
-      }
+      await handleEndedActivity(activity, generation: generation, source: "Detected ended Live Activity on foreground")
     case .dismissed:
       clearActivityReference()
     case .active, .stale:
@@ -974,6 +852,36 @@ final class LiveActivityManager {
       break
     @unknown default:
       break
+    }
+  }
+
+  private func handleEndedActivity(
+    _ activity: Activity<MeshStatusAttributes>,
+    generation: UUID,
+    source: String
+  ) async {
+    let lastState = activity.content.state
+    let deviceName = activity.attributes.deviceName
+    let radioID = activity.attributes.radioID
+
+    clearActivityReference()
+    await activity.end(nil, dismissalPolicy: .immediate)
+
+    guard lifecycleGeneration == generation, currentActivity == nil else { return }
+    if isRadioConnected, connectedRadioID == radioID {
+      logger.info("\(source, privacy: .public), restarting (radio still connected)")
+      await startActivity(
+        deviceName: deviceName,
+        radioID: radioID,
+        unreadCount: { lastState.unreadCount },
+        generation: generation,
+        isCurrent: { [weak self] in
+          self?.connectedRadioID == radioID && (self?.isRadioConnected ?? false)
+        }
+      )
+      startDecayTimer()
+    } else {
+      logger.info("\(source, privacy: .public), not restarting (radio disconnected)")
     }
   }
 

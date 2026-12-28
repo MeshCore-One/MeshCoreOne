@@ -44,12 +44,12 @@ final class ConnectionRequest {
   let forceReconnect: Bool
   var targetIndex = 0
   var attempt: ConnectionAttempt?
-  var binding: SessionTransportBinding? {
-    attempt?.binding
-  }
+  var admissionAttempt: ConnectionAttempt?
 
-  /// Binding the admission worker installed. Caller cancellation revokes this binding.
-  var admissionBinding: SessionTransportBinding?
+  func revokeAttempt() {
+    attempt?.revoke()
+    admissionAttempt?.revoke()
+  }
 
   var worker: Task<ConnectionResult, Error>?
   var committedGeneration: UUID?

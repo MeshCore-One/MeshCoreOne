@@ -62,7 +62,7 @@ struct ChatReconnectPopulateTests {
   @Test
   func `refreshWindow clears a stuck isLoadingOlder`() async throws {
     let env = try await makeLoadedEnvironment()
-    env.viewModel.timeline.writer?.updateRenderState { $0.with(isLoadingOlder: true) }
+    env.viewModel.timeline.updateRenderState { $0.with(isLoadingOlder: true) }
     #expect(env.viewModel.isLoadingOlder)
 
     let loaded = await env.viewModel.primeInitialMessages(

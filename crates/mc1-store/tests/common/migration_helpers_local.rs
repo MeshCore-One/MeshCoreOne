@@ -28,6 +28,7 @@ pub fn trace_run_row(id: UuidBytes, saved_path_id: Option<UuidBytes>) -> TracePa
         success: true,
         round_trip_ms: 88,
         hops_snr: vec![1.5, -2.5],
+        end_snr: None,
     }
 }
 

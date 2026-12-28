@@ -182,8 +182,6 @@ extension AppState {
     guard !Task.isCancelled, context.isCurrent(connectionManager) else { return }
   }
 
-  func reconcileLiveActivityMonitoring() {}
-
   /// Consumes `RxLogService.entryStream()` off the main actor to avoid per-packet `@MainActor` hops.
   func wireRxLogMonitor(snapshot: ConnectionSnapshot) {
     let context = ConnectionCallbackContext(snapshot)

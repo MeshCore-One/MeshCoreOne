@@ -13,7 +13,7 @@ final class RadioWiFiViewModel {
   private static let minSSIDBytes = 1
   private static let maxSSIDBytes = 32
   private static let maxPasswordBytes = 63
-  private static let nullByte: UInt8 = 0
+  private static let unrepresentableBytes: Set<UInt8> = [0, 0x0A, 0x0D]
 
   private var settingsServiceProvider: @MainActor () -> SettingsService? = { nil }
   private var connectionStateProvider: @MainActor () -> DeviceConnectionState = { .disconnected }
@@ -21,7 +21,10 @@ final class RadioWiFiViewModel {
   private var currentTransportTypeProvider: @MainActor () -> TransportType? = { nil }
 
   private var activeRadioID: UUID?
-  private var rebootPendingByRadio: [UUID: Bool] = [:]
+  private var rebootPendingState = false
+  private var observedSettingsServiceID: ObjectIdentifier?
+  @ObservationIgnored
+  private var rebootObservationTask: Task<Void, Never>?
   private var hasLoadedStatus = false
   private var editorLoaded = false
   private var baselineSSID = ""
@@ -58,8 +61,8 @@ final class RadioWiFiViewModel {
   var needsEditorRead: Bool { editorOpen && !editorLoaded }
 
   var rebootPending: Bool {
-    guard showsSection, let radioID = connectedDevice?.radioID else { return false }
-    return rebootPendingByRadio[radioID] == true
+    guard showsSection, connectedDevice?.radioID != nil else { return false }
+    return rebootPendingState
   }
 
   var networkValue: String {
@@ -79,10 +82,14 @@ final class RadioWiFiViewModel {
     guard canEditNetwork, editorLoaded else { return false }
     let changed = !ssidField.utf8.elementsEqual(baselineSSID.utf8)
       || !passwordField.utf8.elementsEqual(baselinePassword.utf8)
-    return changed && Self.validCredentials(ssid: ssidField, password: passwordField)
+    return changed && editorValidationError == nil
   }
 
   var editorFooter: String {
+    editorValidationError ?? L10n.Settings.RadioWiFi.Editor.footer
+  }
+
+  private var editorValidationError: String? {
     let bytes = ssidField.utf8.count
     if bytes < Self.minSSIDBytes { return L10n.Settings.RadioWiFi.Editor.emptyName }
     if bytes > Self.maxSSIDBytes { return L10n.Settings.RadioWiFi.Editor.nameLength }
@@ -92,7 +99,7 @@ final class RadioWiFiViewModel {
     if !Self.isRepresentable(ssidField) || !Self.isRepresentable(passwordField) {
       return L10n.Settings.RadioWiFi.Editor.unsupportedCharacter
     }
-    return L10n.Settings.RadioWiFi.Editor.footer
+    return nil
   }
 
   var clearMessage: String {
@@ -144,6 +151,10 @@ final class RadioWiFiViewModel {
     }
   }
 
+  isolated deinit {
+    rebootObservationTask?.cancel()
+  }
+
   func configure(
     settingsService: @escaping @MainActor () -> SettingsService?,
     connectionState: @escaping @MainActor () -> DeviceConnectionState,
@@ -154,6 +165,7 @@ final class RadioWiFiViewModel {
     connectionStateProvider = connectionState
     connectedDeviceProvider = connectedDevice
     currentTransportTypeProvider = currentTransportType
+    syncRebootObserver()
   }
 
   func recoverySurface(wifiPageVisible: Bool) -> RecoverySurface? {
@@ -162,6 +174,7 @@ final class RadioWiFiViewModel {
   }
 
   func load() async {
+    syncRebootObserver()
     let currentRadioID = connectedDevice?.radioID
     if currentRadioID != activeRadioID {
       activeRadioID = currentRadioID
@@ -170,15 +183,44 @@ final class RadioWiFiViewModel {
     guard connectionState == .ready, let settings = settingsService, let device = connectedDevice else {
       statusConnected = false
       ipAddress = nil
+      rebootPendingState = false
       if settingsService == nil { closeEditor() }
       return
     }
+    rebootPendingState = settings.isRadioWiFiRebootPending
     guard !isBusy else { return }
     guard device.supportsRadioCLI else {
       wifiSettingsSupport = .unknown
       return
     }
     await fetchStatus(using: settings, radioID: device.radioID)
+  }
+
+  private func syncRebootObserver() {
+    guard let settings = settingsService else {
+      rebootObservationTask?.cancel()
+      rebootObservationTask = nil
+      observedSettingsServiceID = nil
+      rebootPendingState = false
+      return
+    }
+    let serviceID = ObjectIdentifier(settings)
+    guard observedSettingsServiceID != serviceID || rebootObservationTask == nil else {
+      rebootPendingState = settings.isRadioWiFiRebootPending
+      return
+    }
+    rebootObservationTask?.cancel()
+    observedSettingsServiceID = serviceID
+    let (initial, updates) = settings.radioWiFiRebootPendingUpdates()
+    rebootPendingState = initial
+    rebootObservationTask = Task { [weak self] in
+      for await pending in updates {
+        guard let self, !Task.isCancelled else { return }
+        if self.observedSettingsServiceID == serviceID {
+          self.rebootPendingState = pending
+        }
+      }
+    }
   }
 
   func refresh() async {
@@ -335,7 +377,7 @@ final class RadioWiFiViewModel {
       try await settings.setRadioWiFiEnabled(enabled)
       guard connectedDevice?.radioID == radioID else { return }
       wifiEnabled = enabled
-      rebootPendingByRadio[radioID] = true
+      rebootPendingState = settings.isRadioWiFiRebootPending
       errorMessage = nil
     } catch is CancellationError {
       return
@@ -360,7 +402,7 @@ final class RadioWiFiViewModel {
       )
       guard connectedDevice?.radioID == radioID else { return }
       networkName = ssid
-      rebootPendingByRadio[radioID] = true
+      rebootPendingState = settings.isRadioWiFiRebootPending
       errorMessage = nil
       closeEditor()
     } catch is CancellationError {
@@ -378,7 +420,7 @@ final class RadioWiFiViewModel {
     do {
       try await settings.clearRadioWiFi()
       guard connectedDevice?.radioID == radioID else { return }
-      rebootPendingByRadio[radioID] = true
+      rebootPendingState = settings.isRadioWiFiRebootPending
       networkName = nil
       statusConnected = false
       ipAddress = nil
@@ -402,7 +444,8 @@ final class RadioWiFiViewModel {
     defer { isWriting = false }
     do {
       try await settings.reboot()
-      rebootPendingByRadio[radioID] = false
+      guard connectedDevice?.radioID == radioID else { return }
+      rebootPendingState = settings.isRadioWiFiRebootPending
       errorMessage = nil
     } catch is CancellationError {
       return
@@ -423,13 +466,6 @@ final class RadioWiFiViewModel {
   }
 
   private static func isRepresentable(_ text: String) -> Bool {
-    !text.utf8.contains(nullByte)
-  }
-
-  private static func validCredentials(ssid: String, password: String) -> Bool {
-    (minSSIDBytes...maxSSIDBytes).contains(ssid.utf8.count)
-      && password.utf8.count <= maxPasswordBytes
-      && isRepresentable(ssid)
-      && isRepresentable(password)
+    !text.utf8.contains { unrepresentableBytes.contains($0) }
   }
 }

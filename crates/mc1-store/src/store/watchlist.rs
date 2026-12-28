@@ -3,13 +3,11 @@ use crate::codec::uuid_v4::UuidBytes;
 use crate::db::{SqliteStore, query_all, query_exists, query_opt};
 use crate::error::StorageError;
 use crate::store::{
-    NodeStatusMetrics, WatchlistFailureEntry, WatchlistFailureKind, blob_uuid, check_finite,
+    WatchlistFailureEntry, WatchlistFailureKind, blob_uuid,
     contacts::query_contact_opt,
     diagnostics::{
         SNAPSHOT_BY_ID_SQL, SNAPSHOT_LATEST_BATTERY_SQL, SNAPSHOT_LATEST_TELEMETRY_CANDIDATES_SQL,
-        SNAPSHOT_MIN_INTERVAL_SECS, SnapshotInsertParams, TELEMETRY_BATTERY_SCAN_LIMIT,
-        insert_or_enrich_snapshot_tx, latest_snapshot_conn, map_snapshot_row,
-        telemetry_battery_millivolts,
+        TELEMETRY_BATTERY_SCAN_LIMIT, map_snapshot_row, telemetry_battery_millivolts,
     },
 };
 use meshcore::ContactType;
@@ -42,10 +40,12 @@ impl SqliteStore {
             if contact.radio_id != radio_id {
                 return Err(StorageError::ContactNotFound);
             }
-            if !matches!(
-                ContactType::from_byte(contact.type_raw_value),
-                ContactType::Chat | ContactType::Repeater
-            ) {
+            if is_member
+                && !matches!(
+                    ContactType::from_byte(contact.type_raw_value),
+                    ContactType::Chat | ContactType::Repeater
+                )
+            {
                 return Err(StorageError::InvalidData(
                     "contact type does not support watchlist",
                 ));
@@ -98,71 +98,6 @@ impl SqliteStore {
                 params![&contact_id[..], version],
             )?;
             query_contact_opt(tx, "id = ?1", &&contact_id[..])?.ok_or(StorageError::ContactNotFound)
-        })
-    }
-
-    pub fn record_watchlist_status(
-        &self,
-        node_public_key: &[u8],
-        status: &NodeStatusMetrics,
-        captured_at: f64,
-    ) -> Result<NodeStatusSnapshotDto, StorageError> {
-        check_finite(captured_at, "captured_at")?;
-        self.with_write_tx(|tx| {
-            let latest = latest_snapshot_conn(
-                tx,
-                node_public_key,
-                None,
-                Some(captured_at - SNAPSHOT_MIN_INTERVAL_SECS),
-            )?;
-            insert_or_enrich_snapshot_tx(
-                tx,
-                latest,
-                SnapshotInsertParams {
-                    captured_at,
-                    node_public_key,
-                    self_radio_id: None,
-                    status: Some(status),
-                    telemetry: None,
-                    neighbors: None,
-                    location: None,
-                    replaces_status: true,
-                    replaces_telemetry: false,
-                },
-            )
-        })
-    }
-
-    pub fn record_watchlist_telemetry(
-        &self,
-        node_public_key: &[u8],
-        telemetry: Option<&[TelemetrySnapshotEntryDto]>,
-        location: Option<(f64, f64, Option<f64>)>,
-        captured_at: f64,
-    ) -> Result<NodeStatusSnapshotDto, StorageError> {
-        check_finite(captured_at, "captured_at")?;
-        self.with_write_tx(|tx| {
-            let latest = latest_snapshot_conn(
-                tx,
-                node_public_key,
-                None,
-                Some(captured_at - SNAPSHOT_MIN_INTERVAL_SECS),
-            )?;
-            insert_or_enrich_snapshot_tx(
-                tx,
-                latest,
-                SnapshotInsertParams {
-                    captured_at,
-                    node_public_key,
-                    self_radio_id: None,
-                    status: None,
-                    telemetry,
-                    neighbors: None,
-                    location,
-                    replaces_status: false,
-                    replaces_telemetry: true,
-                },
-            )
         })
     }
 

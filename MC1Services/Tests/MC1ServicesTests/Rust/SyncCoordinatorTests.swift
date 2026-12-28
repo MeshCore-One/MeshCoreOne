@@ -655,8 +655,8 @@ struct SyncCoordinatorTests {
     let store = RustDataStore(host: fixture.host)
     let aliceContact = try #require(try await store.fetchContact(radioID: radioID, publicKey: aliceKey))
 
-    let liveLifetime = ReceiveScope.Lifetime()
-    let partitionLifetime = ReceiveScope.Lifetime()
+    let liveLifetime = CancellationToken()
+    let partitionLifetime = CancellationToken()
     let scope = ReceiveScope(radioID: radioID, link: liveLifetime, partition: partitionLifetime)
     let coordinator = SyncCoordinator(
       host: fixture.host,
@@ -707,7 +707,7 @@ struct SyncCoordinatorTests {
       }
     }
 
-    liveLifetime.retire()
+    liveLifetime.cancel()
     coordinator.notifyConversationsChanged(scope: scope)
     await Task { @MainActor in }.value
     let conversationsAfterRetiredNotify = recordedEvents.withLock { events in
@@ -753,7 +753,7 @@ struct SyncCoordinatorTests {
 
     let freshScope = ReceiveScope(
       radioID: radioID,
-      link: ReceiveScope.Lifetime(),
+      link: CancellationToken(),
       partition: partitionLifetime
     )
     await coordinator.setReceiveScope(freshScope)
@@ -819,8 +819,8 @@ struct SyncCoordinatorTests {
     let roomService = RoomServerService(host: fixture.host, dataStore: store, radioID: radioID)
     let joinedRoom = try await roomService.joinRoom(radioID: radioID, contact: roomContact, password: "roompw")
 
-    let linkLifetime = ReceiveScope.Lifetime()
-    let scope = ReceiveScope(radioID: radioID, link: linkLifetime, partition: ReceiveScope.Lifetime())
+    let linkLifetime = CancellationToken()
+    let scope = ReceiveScope(radioID: radioID, link: linkLifetime, partition: CancellationToken())
     let coordinator = SyncCoordinator(
       host: fixture.host,
       dataStore: store,
@@ -960,5 +960,108 @@ struct SyncCoordinatorTests {
     #expect(aliceAfterLeaving.unreadCount == 1)
 
     await services.tearDown()
+  }
+
+  @Test
+  @MainActor
+  func `ServiceContainer cancellation token tears down mid-sync stage callbacks notifications and sibling services`() async throws {
+    let fixture = try TestRustRuntime()
+    defer { fixture.shutdown() }
+    let notifications = try NotificationRecorder()
+    defer { notifications.cleanup() }
+
+    let contactsArrived = TestAsyncGate()
+    let contactsRelease = TestAsyncGate()
+    let messagesArrived = TestAsyncGate()
+    let messagesRelease = TestAsyncGate()
+
+    let link = TestMeshLink(nodeName: "ContainerCancelRadio")
+    link.setCommandInterceptor { command, _ in
+      switch command {
+      case TestMeshLink.cmdGetContacts:
+        await contactsArrived.open()
+        await contactsRelease.wait()
+        return nil
+      case TestMeshLink.cmdGetMessage:
+        await messagesArrived.open()
+        await messagesRelease.wait()
+        return nil
+      default:
+        return nil
+      }
+    }
+
+    let connectTask = Task {
+      try await fixture.connectLink(link)
+    }
+
+    await contactsArrived.wait()
+    try await waitUntil { fixture.host.connectionState.radioIDOrNil != nil }
+    let activeRadioID = try #require(fixture.host.connectionState.radioIDOrNil)
+
+    let container = ServiceContainer.forTesting(
+      host: fixture.host,
+      radioID: activeRadioID,
+      notificationService: notifications.service
+    )
+    #expect(container.syncCoordinator.initialSyncStage == .contactsAndChannels)
+    #expect(notifications.service.isSuppressingNotifications)
+
+    let containerRecorder = CallbackRecorder()
+    await container.syncCoordinator.setSyncActivityCallbacks(
+      onStarted: { containerRecorder.recordStarted() },
+      onEnded: { containerRecorder.recordEnded($0) },
+      onPhaseChanged: { containerRecorder.recordPhase($0) }
+    )
+    #expect(containerRecorder.startedCount == 1)
+
+    let dataStreamFinished = Mutex(false)
+    let containerEvents = container.syncCoordinator.dataEvents()
+    let eventCollector = Task {
+      for await _ in containerEvents {}
+      dataStreamFinished.withLock { $0 = true }
+    }
+    defer { eventCollector.cancel() }
+
+    await contactsRelease.open()
+    await messagesArrived.wait()
+    try await waitUntil {
+      containerRecorder.endedResults == [true] && containerRecorder.phases == [.messages]
+    }
+
+    let lateCoordinator = SyncCoordinator(host: fixture.host, radioID: activeRadioID)
+    #expect(lateCoordinator.initialSyncStage == .pollingMessages)
+    let lateRecorder = CallbackRecorder()
+    await lateCoordinator.setSyncActivityCallbacks(
+      onStarted: { lateRecorder.recordStarted() },
+      onEnded: { lateRecorder.recordEnded($0) },
+      onPhaseChanged: { lateRecorder.recordPhase($0) }
+    )
+    #expect(lateRecorder.phases == [.messages])
+
+    await container.tearDown()
+    #expect(container.cancellationToken.isCancelled)
+    #expect(!container.isAcceptingRuntimeWork)
+    #expect(!notifications.service.isSuppressingNotifications)
+    try await waitUntil("torn-down container should close SyncCoordinator dataEvents") {
+      dataStreamFinished.withLock { $0 }
+    }
+
+    await #expect(throws: CancellationError.self) {
+      _ = try await container.nodeConfigService.exportConfig(sections: ConfigSections(nodeIdentity: true))
+    }
+    await #expect(throws: SettingsServiceError.self) {
+      _ = try await container.settingsService.getBattery()
+    }
+
+    let phasesAtTearDown = containerRecorder.phases
+    await messagesRelease.open()
+    _ = try await connectTask.value
+
+    try await waitUntil("surviving coordinator should observe idle stage after sync finishes") {
+      lateRecorder.phases.last == .some(nil)
+    }
+    #expect(containerRecorder.phases == phasesAtTearDown)
+    await lateCoordinator.retire()
   }
 }

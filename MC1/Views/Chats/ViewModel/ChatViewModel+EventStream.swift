@@ -77,7 +77,6 @@ extension ChatViewModel {
   }
 
   private func handleMessageFailure(messageID: UUID) async {
-    let writer = timelineWriter
     let coordinator = self.coordinator
     guard let dataStore, let message = try? await dataStore.fetchMessage(id: messageID) else {
       return
@@ -92,20 +91,21 @@ extension ChatViewModel {
       } == true || currentChannel.map {
         message.radioID == $0.radioID && message.channelIndex == $0.index
       } == true
-      guard !Task.isCancelled, let writer, writer === timelineWriter, writer.isCurrent,
+      guard !Task.isCancelled, let coordinator, self.coordinator === coordinator,
+            timeline.isOwner,
             message.status == .failed, isCurrentConversation else { return }
       if messagesByID[messageID] == nil {
         guard let conversation = timeline.conversation else { return }
         let outcome = await timeline.open(
           conversation, populateMode: .refreshWindow, includingSortDate: message.sortDate
         )
-        guard !Task.isCancelled, writer === timelineWriter, writer.isCurrent else { return }
+        guard !Task.isCancelled, self.coordinator === coordinator, timeline.isOwner else { return }
         guard case .loaded = outcome else {
           sendErrorMessage = L10n.Chats.Chats.Alert.UnableToSend.message
           return
         }
-        await coordinator?.buildItemsTask?.value
-        guard !Task.isCancelled, writer === timelineWriter, writer.isCurrent else { return }
+        await coordinator.buildItemsTask?.value
+        guard !Task.isCancelled, self.coordinator === coordinator, timeline.isOwner else { return }
       }
       guard messagesByID[messageID]?.status == .failed else { return }
       sendErrorMessage = L10n.Chats.Chats.Alert.UnableToSend.message
@@ -114,9 +114,16 @@ extension ChatViewModel {
     await markFailedSendSeenIfCurrent(message: message)
   }
 
-  /// Persists retry enqueue failures before presentation because the queue emits no failure event.
-  func recordLocalEnqueueFailure(messageID: UUID, error: Error) async {
-    _ = try? await dataStore?.markMessageFailedUnlessDelivered(id: messageID)
+  func recordLocalEnqueueFailure(
+    messageID: UUID,
+    error: Error,
+    preserveSentStatus: Bool = false
+  ) async {
+    if preserveSentStatus {
+      logger.error("enqueue failed for messageID=\(messageID, privacy: .public): \(String(describing: error))")
+      sendErrorMessage = Self.copyForEnqueueFailure(error)
+      return
+    }
     await presentLocalEnqueueFailure(messageID: messageID, error: error)
   }
 

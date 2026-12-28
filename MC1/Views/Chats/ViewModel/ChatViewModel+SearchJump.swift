@@ -36,7 +36,7 @@ extension ChatViewModel {
   func openTimelineWithCenteredFallback(
     _ conversation: ChatConversationType,
     populateMode: ChatPopulateMode
-  ) async -> ChatTimelinePopulator.Outcome {
+  ) async -> ChatTimeline.Outcome {
     var outcome = await timeline.open(
       conversation,
       populateMode: populateMode
@@ -77,7 +77,7 @@ extension ChatViewModel {
         channelRadioID: channel.radioID
       )
     }
-    timeline.writer?.updateRenderState {
+    timeline.updateRenderState {
       $0.with(isLoadingOlder: false, isLoadingNewer: false)
     }
   }

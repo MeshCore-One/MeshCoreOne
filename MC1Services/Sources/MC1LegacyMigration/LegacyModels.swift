@@ -848,27 +848,4 @@ enum LegacySchema {
   ]
 
   static let schema = Schema(modelTypes)
-
-  static let coreDataTableNames: [String] = [
-    "ZBLOCKEDCHANNELSENDER",
-    "ZCHANNEL",
-    "ZCONTACT",
-    "ZCONTACTAVATARRECORD",
-    "ZDEBUGLOGENTRY",
-    "ZDEVICE",
-    "ZDISCOVEREDNODE",
-    "ZLINKPREVIEWDATA",
-    "ZMESSAGE",
-    "ZMESSAGEREPEAT",
-    "ZNODESTATUSSNAPSHOT",
-    "ZPENDINGRADIOERASE",
-    "ZPENDINGSEND",
-    "ZREACTION",
-    "ZRECENTLYBLOCKEDMESSAGE",
-    "ZREMOTENODESESSION",
-    "ZROOMMESSAGE",
-    "ZRXLOGENTRY",
-    "ZSAVEDTRACEPATH",
-    "ZTRACEPATHRUN"
-  ]
 }

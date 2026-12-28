@@ -20,10 +20,10 @@ struct ConnectionManagerLifecycleTests {
     try await ConnectionManagerTestHarness.withHarness(attachRuntimeImmediately: false) { harness in
       let manager = harness.manager
       #expect(manager.rustHost == nil)
-      #expect(manager.isTextRulesLoading)
+      #expect(manager.persistenceStore.isTextRulesLoading)
 
       await manager.activate()
-      #expect(!manager.isTextRulesLoading)
+      #expect(!manager.persistenceStore.isTextRulesLoading)
       #expect(manager.connectionState == .disconnected)
 
       var bleFailure: ConnectionRequestFailure?
@@ -322,88 +322,76 @@ struct ConnectionManagerLifecycleTests {
   }
 
   @Test
-  func `retired generation syncCompleted does not poison successor generation establishment`() async throws {
-    try await ConnectionManagerTestHarness.withHarness { harness in
-      let manager = harness.manager
-      let radioID = UUID()
-      let deferredSummary = SyncResult(
-        contacts: .skipped,
-        channels: .clean,
-        messages: .clean,
-        failedChannelIndices: Data()
-      )
-
-      manager.handleSyncingPush(generation: 1, rawRadioID: radioID.ffiBytes)
-      await manager.handleDisconnectedPush(generation: 1)
-      #expect(manager.earlyGenerationSignals[1]?.didObserveDisconnected == true)
-
-      manager.handleSyncCompletedPush(rawRadioID: radioID.ffiBytes, summary: deferredSummary)
-      #expect(manager.earlyGenerationSignals[1]?.lastSyncSummary == nil)
-
-      let gen2 = manager.registerPendingEstablishment(for: 2)
-      #expect(manager.earlyGenerationSignals[1] == nil)
-      #expect(gen2.lastSyncSummary == nil)
-      #expect(!gen2.syncDeferredInBackground)
-
-      manager.handleSyncingPush(generation: 2, rawRadioID: radioID.ffiBytes)
-      #expect(gen2.resolvedRadioID == radioID)
-      #expect(gen2.lastSyncSummary == nil)
-      #expect(!gen2.syncDeferredInBackground)
-
-      manager.handleSyncCompletedPush(rawRadioID: radioID.ffiBytes, summary: deferredSummary)
-      #expect(gen2.lastSyncSummary?.radioID == radioID)
-      #expect(gen2.syncDeferredInBackground)
-      manager.pendingEstablishment = nil
-
-      manager.handleSyncingPush(generation: 3, rawRadioID: radioID.ffiBytes)
-      manager.handleSyncCompletedPush(rawRadioID: radioID.ffiBytes, summary: deferredSummary)
-      #expect(manager.earlyGenerationSignals[3]?.lastSyncSummary?.radioID == radioID)
-
-      let gen4 = manager.registerPendingEstablishment(for: 4)
-      #expect(manager.earlyGenerationSignals[3] == nil)
-      #expect(gen4.lastSyncSummary == nil)
-      #expect(!gen4.syncDeferredInBackground)
+  func `superseded BLE attempt unwinding after successor begins connecting preserves successor establishment and writes`() async throws {
+    let runtime = try TestRustRuntime()
+    runtime.bridge.close()
+    let suiteName = "test.cm.supersede.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    let transport = GatedBLETransport(inner: ConnectionManagerTestHarness.BLERadioTransport(responder: ConnectionManagerTestHarness.RadioResponder()))
+    let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
+    pairing.isSessionActive = false
+    let manager = ConnectionManager(
+      host: runtime.host, defaults: defaults, stateMachine: MockBLEStateMachine(), transport: transport, pairing: pairing,
+      reconnectionClock: TestClock(), makeWiFiTransport: { ConnectionManagerTestHarness.WiFiRadioTransport(responder: ConnectionManagerTestHarness.RadioResponder()) }
+    )
+    defer {
+      manager.defaultsObserverTask?.cancel()
+      manager.runtimePushMonitorTask?.cancel()
+      manager.inFlightSwitchoverTask?.cancel()
+      runtime.shutdown()
+      UserDefaults().removePersistentDomain(forName: suiteName)
     }
+    await manager.wireTransportHandlers()
+
+    let (device1, device2) = (UUID(), UUID())
+    let firstTask = Task { @MainActor in try? await manager.connect(to: device1, forceReconnect: true) }
+    try await waitUntil("first BLE attempt should enter transport.connect") { await transport.connectCount == 1 }
+
+    let secondTask = Task { @MainActor in try await manager.connect(to: device2, forceReconnect: true) }
+    try await waitUntil("successor BLE attempt should enter pending establishment") { await transport.connectCount == 2 }
+    #expect(await transport.preCancel >= 1)
+
+    await transport.resume(attempt: 1, result: .failure(BLEError.notConnected))
+    _ = await firstTask.value
+    #expect(await (transport.postCancel, transport.postWriteCancel, transport.postDisconnect) == (0, 0, 0))
+
+    await transport.resume(attempt: 2, result: .success(()))
+    guard case let .operational(snapshot) = try await secondTask.value else {
+      Issue.record("Expected operational successor connection")
+      return
+    }
+    #expect(snapshot.device.id == device2 && manager.connectionState == .ready)
+    _ = await manager.disconnect(reason: .userInitiated)
+    await manager.engineBridge?.closeAndWait()
   }
+}
 
-  @Test
-  func `early syncCompleted for mismatched radioID does not defer or poison target radio establishment`() async throws {
-    try await ConnectionManagerTestHarness.withHarness { harness in
-      let manager = harness.manager
-      let radioA = UUID()
-      let radioB = UUID()
-      let deferredSummary = SyncResult(
-        contacts: .skipped,
-        channels: .clean,
-        messages: .clean,
-        failedChannelIndices: Data()
-      )
+private actor GatedBLETransport: iOSMeshTransport {
+  let inner: ConnectionManagerTestHarness.BLERadioTransport
+  private var gates: [Int: CheckedContinuation<Void, Error>] = [:]
+  private(set) var connectCount = 0
+  private(set) var preCancel = 0
+  private(set) var postCancel = 0
+  private(set) var postWriteCancel = 0
+  private(set) var postDisconnect = 0
 
-      manager.handleSyncingPush(generation: 5, rawRadioID: radioA.ffiBytes)
-      manager.handleSyncCompletedPush(rawRadioID: radioB.ffiBytes, summary: deferredSummary)
-      #expect(manager.earlyGenerationSignals[5]?.radioID == radioA)
-      #expect(manager.earlyGenerationSignals[5]?.lastSyncSummary == nil)
+  init(inner: ConnectionManagerTestHarness.BLERadioTransport) { self.inner = inner }
+  var receivedData: AsyncStream<Data> { get async { await inner.receivedData } }
+  var isConnected: Bool { get async { await inner.isConnected } }
+  var lifecycleOrigin: BLELifecycleOrigin? { get async { await inner.lifecycleOrigin } }
+  func setDeviceID(_ id: UUID) async { await inner.setDeviceID(id) }
+  func setLifecycleHandler(_ handler: @escaping @Sendable (BLELifecycleEvent) -> Void) async { await inner.setLifecycleHandler(handler) }
+  func refreshDataStream() async { await inner.refreshDataStream() }
+  func send(_ data: Data, notifyingSubmitted: (@Sendable () -> Void)?) async throws { try await inner.send(data, notifyingSubmitted: notifyingSubmitted) }
+  func resume(attempt: Int, result: Result<Void, Error>) { gates.removeValue(forKey: attempt)?.resume(with: result) }
+  func cancelPendingEstablishment() async { if connectCount >= 2 { postCancel += 1 } else { preCancel += 1 } }
+  func cancelUnsubmittedWrites() async { if connectCount >= 2 { postWriteCancel += 1 } }
+  func disconnect() async { if connectCount >= 2 { postDisconnect += 1 }; await inner.disconnect() }
 
-      let pending = manager.registerPendingEstablishment(for: 5)
-      #expect(pending.resolvedRadioID == radioA)
-      #expect(pending.lastSyncSummary == nil)
-      #expect(!pending.syncDeferredInBackground)
-
-      manager.handleSyncCompletedPush(rawRadioID: radioB.ffiBytes, summary: deferredSummary)
-      #expect(pending.lastSyncSummary == nil)
-      #expect(!pending.syncDeferredInBackground)
-
-      manager.handleSyncCompletedPush(rawRadioID: radioA.ffiBytes, summary: deferredSummary)
-      #expect(pending.lastSyncSummary?.radioID == radioA)
-      #expect(pending.syncDeferredInBackground)
-
-      let pendingLateID = manager.registerPendingEstablishment(for: 6)
-      manager.handleSyncCompletedPush(rawRadioID: radioB.ffiBytes, summary: deferredSummary)
-      #expect(pendingLateID.lastSyncSummary?.radioID == radioB)
-      manager.handleSyncingPush(generation: 6, rawRadioID: radioA.ffiBytes)
-      #expect(pendingLateID.resolvedRadioID == radioA)
-      #expect(pendingLateID.lastSyncSummary == nil)
-      #expect(!pendingLateID.syncDeferredInBackground)
-    }
+  func connect() async throws {
+    connectCount += 1
+    let attempt = connectCount
+    try await withCheckedThrowingContinuation { gates[attempt] = $0 }
+    try await inner.connect()
   }
 }

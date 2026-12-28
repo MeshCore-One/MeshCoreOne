@@ -27,7 +27,21 @@ public enum ReactionParser {
     return ParsedDMReaction(emoji: parsed.emoji, messageHash: parsed.messageHash)
   }
 
-  static func buildDMReactionText(
+  public static func buildReactionText(
+    emoji: String,
+    targetSender: String,
+    targetText: String,
+    targetTimestamp: UInt32
+  ) -> String {
+    let target = ChannelReactionTarget(
+      senderName: targetSender,
+      text: targetText,
+      timestamp: targetTimestamp
+    )
+    return "@[\(target.senderName)]\(emoji)\n\(target.messageHash)"
+  }
+
+  public static func buildDMReactionText(
     emoji: String,
     targetText: String,
     targetTimestamp: UInt32
@@ -40,25 +54,7 @@ public enum ReactionParser {
     generateReactionMessageHash(text: text, timestamp: timestamp)
   }
 
-  public static func generateUntimedHash(_ data: Data) -> String {
-    generateReactionUntimedHash(data: data)
-  }
-
   static let summaryRowLimit = 100
-
-  static func buildSummary(from reactions: [(emoji: String, count: Int)]) -> String {
-    reactions
-      .sorted { $0.count > $1.count }
-      .map { "\($0.emoji):\($0.count)" }
-      .joined(separator: ",")
-  }
-
-  static func buildSummary(from reactions: [ReactionDTO]) -> String {
-    let entries = reactions.map {
-      ReactionSummaryInput(emoji: $0.emoji, receivedAt: $0.receivedAt.timeIntervalSince1970)
-    }
-    return formatReactionSummary(entries: entries) ?? ""
-  }
 
   public static func parseSummary(_ summary: String?) -> [(emoji: String, count: Int)] {
     guard let summary, !summary.isEmpty else { return [] }

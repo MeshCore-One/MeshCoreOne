@@ -149,12 +149,16 @@ fn is_secret_result_input(input: &EngineInput) -> bool {
 
 pub(crate) fn zeroize_secret_completion(op: &mut OpCompletion) {
     match op {
-        OpCompletion::RadioCliCompleted { result: Ok(s), .. }
+        OpCompletion::SettingsOpCompleted {
+            result: Ok(mc1_app::SettingsOutput::CliReply(s)),
+            ..
+        }
         | OpCompletion::RemoteCliCompleted { result: Ok(s), .. } => {
             s.zeroize();
         }
-        OpCompletion::RadioWiFiCredentialsRead {
-            result: Ok(creds), ..
+        OpCompletion::SettingsOpCompleted {
+            result: Ok(mc1_app::SettingsOutput::WiFiCredentials(creds)),
+            ..
         } => {
             creds.ssid.zeroize();
             creds.password.zeroize();
@@ -233,8 +237,6 @@ struct PendingOp {
     complete: Box<dyn FnOnce(Result<OpCompletion, FfiError>) + Send>,
 }
 
-const DEVICE_LOCK_BACKUP_WAIT: Duration = Duration::from_secs(2);
-
 #[derive(uniffi::Object)]
 pub struct FfiCancelToken {
     flag: Arc<AtomicBool>,
@@ -293,22 +295,12 @@ type WorkerCall = Box<dyn FnOnce(Result<(&SqliteStore, &mut WorkerState), FfiErr
 struct WorkerFlags(u8);
 
 impl WorkerFlags {
-    #[cfg(test)]
     const NONE: Self = Self(0);
     const PRIORITY: Self = Self(1 << 0);
-    const REJECT_BACKUP: Self = Self(1 << 1);
-    const START_BACKUP: Self = Self(1 << 2);
-    const LOCK_GATED: Self = Self(1 << 3);
+    const LOCK_GATED: Self = Self(1 << 1);
 
     const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
-    }
-}
-
-impl std::ops::BitOr for WorkerFlags {
-    type Output = Self;
-    fn bitor(self, rhs: Self) -> Self {
-        Self(self.0 | rhs.0)
     }
 }
 
@@ -328,20 +320,19 @@ enum EngineCommand {
     },
 }
 
+const BG_PENDING: u8 = 0;
+const BG_CLAIMED: u8 = 1;
+const BG_TIMED_OUT: u8 = 2;
+
 struct RuntimeState {
     priority: VecDeque<EngineCommand>,
     normal: VecDeque<EngineCommand>,
-    deferred_cancels: VecDeque<(u64, EngineClock)>,
     closed: bool,
-    backup_starting: bool,
-    backup_committing: bool,
-    active_store_writes: usize,
     device_locked: bool,
-    pending_device_lock: Option<(u64, EngineClock)>,
+    active_backup_commit_cancel: Option<Weak<AtomicBool>>,
+    pending_bg_states: Vec<Weak<AtomicU8>>,
     pending_ops: BTreeMap<u64, PendingOp>,
     last_clock: EngineClock,
-    next_backup_cancel_id: u64,
-    backup_commit_cancels: Vec<(u64, Weak<AtomicBool>)>,
 }
 
 impl Default for RuntimeState {
@@ -349,17 +340,12 @@ impl Default for RuntimeState {
         Self {
             priority: VecDeque::new(),
             normal: VecDeque::new(),
-            deferred_cancels: VecDeque::new(),
             closed: false,
-            backup_starting: false,
-            backup_committing: false,
-            active_store_writes: 0,
             device_locked: false,
-            pending_device_lock: None,
+            active_backup_commit_cancel: None,
+            pending_bg_states: Vec::new(),
             pending_ops: BTreeMap::new(),
             last_clock: make_clock(1, 0),
-            next_backup_cancel_id: 0,
-            backup_commit_cancels: Vec::new(),
         }
     }
 }
@@ -370,52 +356,38 @@ impl RuntimeState {
             .pop_front()
             .or_else(|| self.normal.pop_front())
     }
+
+    fn has_pending_bg_prepare(&mut self) -> bool {
+        self.pending_bg_states.retain(|weak| {
+            weak.upgrade()
+                .is_some_and(|state| state.load(Ordering::Acquire) == BG_PENDING)
+        });
+        !self.pending_bg_states.is_empty()
+    }
+}
+
+struct ActiveBackupCommitGuard {
+    control: Arc<RuntimeControl>,
+}
+
+impl Drop for ActiveBackupCommitGuard {
+    fn drop(&mut self) {
+        lock_unpoisoned(&self.control.state).active_backup_commit_cancel = None;
+    }
 }
 
 #[derive(Default)]
 struct RuntimeControl {
     state: Mutex<RuntimeState>,
     worker_cv: Condvar,
-    backup_cv: Condvar,
     lock_epoch: Arc<AtomicU64>,
 }
 
-fn signal_backup_commit_cancels_locked(g: &mut RuntimeState) {
-    g.backup_commit_cancels.retain(|(_, weak)| {
-        if let Some(flag) = weak.upgrade() {
-            flag.store(true, Ordering::Release);
-            true
-        } else {
-            false
-        }
-    });
-}
-
 impl RuntimeControl {
-    fn register_backup_commit_cancel(&self, flag: &Arc<AtomicBool>) -> BackupCancelGuard<'_> {
-        let mut g = lock_unpoisoned(&self.state);
-        g.next_backup_cancel_id = g.next_backup_cancel_id.wrapping_add(1);
-        let id = g.next_backup_cancel_id;
-        g.backup_commit_cancels
-            .retain(|(_, weak)| weak.strong_count() > 0);
-        g.backup_commit_cancels.push((id, Arc::downgrade(flag)));
-        BackupCancelGuard { control: self, id }
-    }
-
-    fn signal_backup_commit_cancels(&self) {
-        let mut g = lock_unpoisoned(&self.state);
-        signal_backup_commit_cancels_locked(&mut g);
-    }
-
     fn close_and_drain(&self) {
         let (closed_calls, closed_ops): (Vec<WorkerCall>, Vec<CompletedOp>) = {
             let mut g = lock_unpoisoned(&self.state);
             g.closed = true;
-            signal_backup_commit_cancels_locked(&mut g);
-            g.backup_starting = false;
-            g.backup_committing = false;
-            g.pending_device_lock = None;
-            g.deferred_cancels.clear();
             let mut calls = Vec::new();
             while let Some(cmd) = g.pop_next() {
                 if let EngineCommand::Call { run, .. } = cmd {
@@ -427,7 +399,6 @@ impl RuntimeControl {
                 .map(|p| (p, Err(FfiError::Closed)))
                 .collect();
             self.worker_cv.notify_all();
-            self.backup_cv.notify_all();
             (calls, ops)
         };
         for run in closed_calls {
@@ -447,32 +418,15 @@ impl RuntimeControl {
                     g.normal.remove(pos);
                 } else if !g.closed {
                     let clock = g.last_clock;
-                    if g.backup_committing {
-                        g.deferred_cancels.push_back((op_id, clock));
-                    } else {
-                        g.normal
-                            .push_back(EngineCommand::CancelPendingOp { op_id, clock });
-                        self.worker_cv.notify_one();
-                    }
+                    g.normal
+                        .push_back(EngineCommand::CancelPendingOp { op_id, clock });
+                    self.worker_cv.notify_one();
                 }
                 removed
             };
         if let Some(p) = removed {
             (p.complete)(Err(FfiError::Cancelled));
         }
-    }
-}
-
-struct BackupCancelGuard<'a> {
-    control: &'a RuntimeControl,
-    id: u64,
-}
-
-impl Drop for BackupCancelGuard<'_> {
-    fn drop(&mut self) {
-        let mut g = lock_unpoisoned(&self.control.state);
-        g.backup_commit_cancels
-            .retain(|(id, weak)| *id != self.id && weak.strong_count() > 0);
     }
 }
 
@@ -483,17 +437,6 @@ struct WorkerExitGuard {
 impl Drop for WorkerExitGuard {
     fn drop(&mut self) {
         self.control.close_and_drain();
-    }
-}
-
-struct StoreWriteGuard<'a>(&'a RuntimeControl);
-impl Drop for StoreWriteGuard<'_> {
-    fn drop(&mut self) {
-        let mut g = lock_unpoisoned(&self.0.state);
-        g.active_store_writes = g.active_store_writes.saturating_sub(1);
-        if g.active_store_writes == 0 {
-            self.0.backup_cv.notify_all();
-        }
     }
 }
 
@@ -508,11 +451,6 @@ pub struct Mc1Runtime {
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
-fn backup_busy_err() -> FfiError {
-    FfiError::InvalidState {
-        detail: "backup commit in progress".into(),
-    }
-}
 fn background_timeout_err() -> FfiError {
     FfiError::Storage {
         detail: "background preparation timed out waiting for engine worker".into(),
@@ -548,6 +486,7 @@ fn partition_effects(
         match eff {
             EngineEffect::Transport(dir) => transport.push(dir),
             EngineEffect::Push(ev) => push.push(ev),
+            EngineEffect::Dirty(scopes) => dirty |= scopes,
             EngineEffect::Op(mut op) => match op {
                 OpCompletion::RemoteOpRetryingViaFlood { op_id } => {
                     if let Some(cb) = pending_ops
@@ -684,29 +623,17 @@ fn run_engine_worker(store: Arc<SqliteStore>, mut state: WorkerState) {
         control: Arc::clone(&control),
     };
     loop {
-        let (cmd, busy, locked) = {
+        let (cmd, locked) = {
             let mut g = lock_unpoisoned(&control.state);
             while g.priority.is_empty() && g.normal.is_empty() && !g.closed {
                 g = control.worker_cv.wait(g).unwrap_or_else(|p| p.into_inner());
             }
             let Some(c) = g.pop_next() else { break };
-            let (busy, locked) = (g.backup_committing, g.device_locked);
-            if matches!(
-                c,
-                C::Call { flags, .. }
-                    if flags.contains(WorkerFlags::START_BACKUP)
-                        && !(flags.contains(WorkerFlags::LOCK_GATED) && locked)
-            ) && !busy
-            {
-                g.backup_starting = true;
-            }
-            (c, busy, locked)
+            (c, g.device_locked)
         };
         match cmd {
             C::Call { flags, run } => {
-                if flags.contains(WorkerFlags::REJECT_BACKUP) && busy {
-                    run(Err(backup_busy_err()));
-                } else if flags.contains(WorkerFlags::LOCK_GATED) && locked {
+                if flags.contains(WorkerFlags::LOCK_GATED) && locked {
                     run(Err(FfiError::DeviceLocked));
                 } else {
                     run(Ok((&store, &mut state)));
@@ -717,9 +644,7 @@ fn run_engine_worker(store: Arc<SqliteStore>, mut state: WorkerState) {
                 input,
                 clock,
             } => {
-                let err = if busy {
-                    Some(backup_busy_err())
-                } else if is_lock_gated_input(&input) && locked {
+                let err = if is_lock_gated_input(&input) && locked {
                     Some(FfiError::DeviceLocked)
                 } else {
                     state.run_step(input, clock).err()
@@ -736,24 +661,13 @@ fn run_engine_worker(store: Arc<SqliteStore>, mut state: WorkerState) {
                     }]);
                 }
             }
-            C::CancelPendingOp { op_id, clock } if !busy => {
+            C::CancelPendingOp { op_id, clock } => {
                 let _ = state.run_step(
                     EngineInput::CancelEngineOp {
                         op_id: RemoteOpId(op_id),
                     },
                     clock,
                 );
-            }
-            C::CancelPendingOp { op_id, clock } => {
-                let mut g = lock_unpoisoned(&control.state);
-                if !g.closed {
-                    if g.backup_committing {
-                        g.deferred_cancels.push_back((op_id, clock));
-                    } else {
-                        g.normal.push_back(C::CancelPendingOp { op_id, clock });
-                        control.worker_cv.notify_one();
-                    }
-                }
             }
         }
     }
@@ -765,20 +679,6 @@ impl Mc1Runtime {
             return Err(FfiError::Closed);
         }
         Ok(())
-    }
-    fn with_backup_gate<T>(&self, f: impl FnOnce() -> Result<T, FfiError>) -> Result<T, FfiError> {
-        let _guard = {
-            let mut g = lock_unpoisoned(&self.control.state);
-            if g.closed {
-                return Err(FfiError::Closed);
-            }
-            if g.backup_starting || g.backup_committing {
-                return Err(backup_busy_err());
-            }
-            g.active_store_writes += 1;
-            StoreWriteGuard(&self.control)
-        };
-        f()
     }
     pub(crate) fn with_store<T>(
         &self,
@@ -795,14 +695,12 @@ impl Mc1Runtime {
         changed: impl FnOnce(&T) -> bool,
         f: impl FnOnce(&SqliteStore) -> Result<T, FfiError>,
     ) -> Result<T, FfiError> {
-        self.with_backup_gate(|| {
-            let out = self.with_store(f)?;
-            if changed(&out) {
-                self.dispatcher
-                    .push_dirty_scopes(DirtyScopes::from_bits(dirty_bits));
-            }
-            Ok(out)
-        })
+        let out = self.with_store(f)?;
+        if changed(&out) {
+            self.dispatcher
+                .push_dirty_scopes(DirtyScopes::from_bits(dirty_bits));
+        }
+        Ok(out)
     }
     fn call_worker<T: Send + 'static>(
         &self,
@@ -838,232 +736,84 @@ impl Mc1Runtime {
         rx.recv().map_err(|_| FfiError::Closed)?
     }
 
-    pub(crate) fn with_backup_commit_cancel<R>(
+    pub(crate) fn run_backup_commit_on_worker<T: Send + 'static>(
         &self,
+        now_unix: u32,
         cancel: &Arc<FfiCancelToken>,
-        f: impl FnOnce() -> Result<R, FfiError>,
-    ) -> Result<R, FfiError> {
-        if cancel.is_cancelled() {
-            return Err(FfiError::Cancelled);
-        }
-        let _guard = self.control.register_backup_commit_cancel(cancel.flag());
-        self.ensure_open()?;
-        f()
-    }
-
-    fn enqueue_device_lock(
-        &self,
-        g: &mut RuntimeState,
-        clock: EngineClock,
-        tx: mpsc::SyncSender<Result<(), FfiError>>,
-    ) {
-        g.priority.push_back(EngineCommand::Call {
-            flags: WorkerFlags::PRIORITY,
-            run: Box::new(move |r| {
-                let _ = tx.send(r.and_then(|(_, w)| {
-                    lock_unpoisoned(&w.control.state).device_locked = true;
-                    w.run_device_locked(clock)
-                }));
-            }),
-        });
-        self.control.worker_cv.notify_one();
-    }
-
-    pub(crate) fn handle_device_locked_with_wait(
-        &self,
-        monotonic_ms: u64,
-        unix_secs: u32,
-        backup_wait: Duration,
-    ) -> Result<(), FfiError> {
-        let clock = make_clock(monotonic_ms, unix_secs);
-        let (tx, rx) = mpsc::sync_channel(1);
-        let (my_epoch, enqueued, rejected_calls, rejected_ops, closed) = {
-            let mut g = lock_unpoisoned(&self.control.state);
-            g.last_clock = clock;
-            g.device_locked = true;
-            let my_epoch = self.control.lock_epoch.fetch_add(1, Ordering::AcqRel) + 1;
-            signal_backup_commit_cancels_locked(&mut g);
-            if g.closed {
-                (my_epoch, false, Vec::new(), Vec::new(), true)
-            } else {
-                let (mut kept, mut rej_calls, mut rej_ops) = (
-                    VecDeque::with_capacity(g.normal.len()),
-                    Vec::new(),
-                    Vec::new(),
-                );
-                while let Some(cmd) = g.normal.pop_front() {
-                    match cmd {
-                        EngineCommand::Call { flags, run }
-                            if flags.contains(WorkerFlags::LOCK_GATED) =>
-                        {
-                            rej_calls.push(run);
-                        }
-                        EngineCommand::StartOp { op_id, input, .. }
-                            if is_lock_gated_input(&input) =>
-                        {
-                            if let Some(p) = g.pending_ops.remove(&op_id) {
-                                rej_ops.push((p, Err(FfiError::DeviceLocked)));
-                            }
-                        }
-                        other => kept.push_back(other),
-                    }
-                }
-                g.normal = kept;
-                let enqueued = if !g.backup_committing && !g.backup_starting {
-                    self.enqueue_device_lock(&mut g, clock, tx.clone());
-                    true
-                } else {
-                    false
-                };
-                (my_epoch, enqueued, rej_calls, rej_ops, false)
-            }
-        };
-        if let Some(s) = self
-            .store
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
+        f: impl FnOnce(&SqliteStore) -> Result<T, FfiError> + Send + 'static,
+    ) -> Result<T, FfiError> {
         {
-            let _ = s.signal_cancel_tokens();
-        }
-        self.dispatcher.scrub_secret_completions_on_lock();
-        for run in rejected_calls {
-            run(Err(FfiError::DeviceLocked));
-        }
-        deliver_completed(rejected_ops);
-        if closed {
-            return Err(FfiError::Closed);
-        }
-        if enqueued {
-            return rx.recv().map_err(|_| FfiError::Closed)?;
-        }
-        let deadline = Instant::now() + backup_wait;
-        {
-            let mut g = lock_unpoisoned(&self.control.state);
-            while (g.backup_committing || g.backup_starting) && !g.closed {
-                signal_backup_commit_cancels_locked(&mut g);
-                let rem = deadline.saturating_duration_since(Instant::now());
-                if rem.is_zero() {
-                    break;
-                }
-                let (ng, res) = self
-                    .control
-                    .backup_cv
-                    .wait_timeout(g, rem)
-                    .unwrap_or_else(|p| p.into_inner());
-                g = ng;
-                if res.timed_out() {
-                    break;
-                }
-            }
+            let g = lock_unpoisoned(&self.control.state);
             if g.closed {
                 return Err(FfiError::Closed);
             }
-            if g.backup_committing || g.backup_starting {
-                if g.device_locked && self.control.lock_epoch.load(Ordering::Acquire) == my_epoch {
-                    g.pending_device_lock = Some((my_epoch, clock));
-                }
-                return Ok(());
+            if g.device_locked {
+                return Err(FfiError::DeviceLocked);
             }
-            if !g.device_locked || self.control.lock_epoch.load(Ordering::Acquire) != my_epoch {
-                return Ok(());
-            }
-            self.enqueue_device_lock(&mut g, clock, tx);
         }
-        rx.recv().map_err(|_| FfiError::Closed)?
+        if cancel.is_cancelled() {
+            return Err(FfiError::Cancelled);
+        }
+        let cancel = Arc::clone(cancel);
+        self.call_worker(WorkerFlags::LOCK_GATED, None, move |store, state| {
+            // Register before re-checking closed/device_locked so concurrent lock or shutdown always cancels or is observed here.
+            let _cancel_guard = store.register_cancel_token(cancel.flag())?;
+            let _active_backup_guard = {
+                let mut g = lock_unpoisoned(&state.control.state);
+                if g.closed {
+                    return Err(FfiError::Closed);
+                }
+                if g.device_locked {
+                    return Err(FfiError::DeviceLocked);
+                }
+                if g.has_pending_bg_prepare() {
+                    cancel.flag().store(true, Ordering::Release);
+                    return Err(FfiError::Cancelled);
+                }
+                g.active_backup_commit_cancel = Some(Arc::downgrade(cancel.flag()));
+                ActiveBackupCommitGuard {
+                    control: Arc::clone(&state.control),
+                }
+            };
+            if cancel.is_cancelled() {
+                return Err(FfiError::Cancelled);
+            }
+            if state.engine.active().is_some() {
+                return Err(FfiError::RadioConnected);
+            }
+            let out = match f(store) {
+                Ok(out) => out,
+                Err(FfiError::Cancelled) => {
+                    let g = lock_unpoisoned(&state.control.state);
+                    if g.closed {
+                        return Err(FfiError::Closed);
+                    }
+                    if g.device_locked {
+                        return Err(FfiError::DeviceLocked);
+                    }
+                    return Err(FfiError::Cancelled);
+                }
+                Err(err) => return Err(err),
+            };
+            let clock = make_clock(
+                lock_unpoisoned(&state.control.state).last_clock.monotonic.0,
+                now_unix,
+            );
+            state.run_step(EngineInput::BackupImportCommitted, clock)?;
+            state.dispatcher.push_dirty_scopes(DirtyScopes::ALL);
+            Ok(out)
+        })
     }
+
     pub(crate) fn alloc_op_id(&self) -> RemoteOpId {
         RemoteOpId(self.next_op_id.fetch_add(1, Ordering::Relaxed))
     }
-    pub(crate) fn begin_backup_commit(&self) -> Result<(), FfiError> {
-        self.call_worker(
-            WorkerFlags::REJECT_BACKUP | WorkerFlags::START_BACKUP | WorkerFlags::LOCK_GATED,
-            None,
-            |_store, state| {
-                let set_done = |committing: bool| {
-                    let mut g = lock_unpoisoned(&state.control.state);
-                    g.backup_starting = false;
-                    if committing {
-                        g.backup_committing = true;
-                    } else {
-                        state.control.backup_cv.notify_all();
-                    }
-                };
-                if state.engine.active().is_some() {
-                    set_done(false);
-                    return Err(FfiError::RadioConnected);
-                }
-                let closed = {
-                    let mut g = lock_unpoisoned(&state.control.state);
-                    while g.active_store_writes > 0 && !g.closed {
-                        g = state
-                            .control
-                            .backup_cv
-                            .wait(g)
-                            .unwrap_or_else(|p| p.into_inner());
-                    }
-                    g.closed
-                };
-                if closed {
-                    set_done(false);
-                    return Err(FfiError::Closed);
-                }
-                set_done(true);
-                Ok(())
-            },
-        )
-    }
-    pub(crate) fn finish_backup_commit(
-        &self,
-        committed: bool,
-        now_unix: u32,
-    ) -> Result<(), FfiError> {
-        let clock = make_clock(
-            lock_unpoisoned(&self.control.state).last_clock.monotonic.0,
-            now_unix,
-        );
-        self.call_worker(WorkerFlags::PRIORITY, None, move |_, state| {
-            let res = if committed {
-                state.run_step(EngineInput::BackupImportCommitted, clock)
-            } else {
-                Ok(())
-            };
-            let pending_lock = {
-                let mut g = lock_unpoisoned(&state.control.state);
-                let cur_epoch = state.control.lock_epoch.load(Ordering::Acquire);
-                g.pending_device_lock
-                    .take()
-                    .filter(|(ep, _)| g.device_locked && cur_epoch == *ep)
-            };
-            if let Some((_, lock_clock)) = pending_lock {
-                let _ = state.run_device_locked(lock_clock);
-            }
-            {
-                let mut g = lock_unpoisoned(&state.control.state);
-                g.backup_committing = false;
-                g.backup_starting = false;
-                while let Some((op_id, cancel_clock)) = g.deferred_cancels.pop_front() {
-                    g.normal.push_back(EngineCommand::CancelPendingOp {
-                        op_id,
-                        clock: cancel_clock,
-                    });
-                }
-                if !g.normal.is_empty() {
-                    state.control.worker_cv.notify_one();
-                }
-                state.control.backup_cv.notify_all();
-            }
-            if committed {
-                state.dispatcher.push_dirty_scopes(DirtyScopes::ALL);
-            }
-            res
-        })
-    }
     pub(crate) fn step_sync(&self, input: EngineInput, clock: EngineClock) -> Result<(), FfiError> {
-        let mut flags = WorkerFlags::REJECT_BACKUP;
-        if is_lock_gated_input(&input) {
-            flags = flags | WorkerFlags::LOCK_GATED;
-        }
+        let flags = if is_lock_gated_input(&input) {
+            WorkerFlags::LOCK_GATED
+        } else {
+            WorkerFlags::NONE
+        };
         self.call_worker(flags, Some(clock), move |_, s| s.run_step(input, clock))
     }
     #[allow(clippy::too_many_arguments)]
@@ -1219,7 +969,7 @@ impl Mc1Runtime {
         transport_id: UuidBytes,
         connection_method: Option<ConnectionMethodDto>,
         utc_offset_secs: Option<i32>,
-        force_full_sync: bool,
+        _force_full_sync: bool,
         monotonic_ms: u64,
         unix_secs: u32,
     ) -> Result<u64, FfiError> {
@@ -1227,10 +977,9 @@ impl Mc1Runtime {
             transport_id: DeviceId(transport_id),
             connection_method,
             utc_offset_secs,
-            force_full_sync,
         };
         let clock = make_clock(monotonic_ms, unix_secs);
-        self.call_worker(WorkerFlags::REJECT_BACKUP, Some(clock), move |_, s| {
+        self.call_worker(WorkerFlags::NONE, Some(clock), move |_, s| {
             s.run_step(input, clock)?;
             s.engine
                 .active()
@@ -1246,38 +995,28 @@ impl Mc1Runtime {
         monotonic_ms: u64,
         unix_secs: u32,
     ) -> Result<(), FfiError> {
-        let remaining = self.with_backup_gate(|| {
-            match self.with_store(|s| try_execute_pure_store_mutation(s, mutation))? {
-                Ok(dirty) => {
-                    self.dispatcher.push_dirty_scopes(dirty);
-                    Ok(None)
-                }
-                Err(engine_mutation) => Ok(Some(engine_mutation)),
+        let remaining = match self.with_store(|s| try_execute_pure_store_mutation(s, mutation))? {
+            Ok(dirty) => {
+                self.dispatcher.push_dirty_scopes(dirty);
+                return Ok(());
             }
-        })?;
-        let Some(mutation) = remaining else {
-            return Ok(());
+            Err(engine_mutation) => engine_mutation,
         };
         let clock = make_clock(monotonic_ms, unix_secs);
-        self.call_worker(
-            WorkerFlags::REJECT_BACKUP,
-            Some(clock),
-            move |store, state| {
-                let (dirty, mut effects) =
-                    execute_engine_store_mutation(store, &mut state.engine, mutation, clock)?;
-                if !dirty.is_empty() {
-                    effects.push(EngineEffect::Push(PushEvent::DirtyScopes(dirty)));
-                }
-                state.finish(effects);
-                Ok(())
-            },
-        )
+        self.call_worker(WorkerFlags::NONE, Some(clock), move |store, state| {
+            let (dirty, mut effects) =
+                execute_engine_store_mutation(store, &mut state.engine, remaining, clock)?;
+            if !dirty.is_empty() {
+                effects.push(EngineEffect::Dirty(dirty));
+            }
+            state.finish(effects);
+            Ok(())
+        })
     }
     pub fn clear_diagnostics_log_ring(&self) {
         crate::logging::clear_diagnostics_log_ring_lines();
     }
     pub fn cancel_background_work(&self) -> Result<(), FfiError> {
-        self.control.signal_backup_commit_cancels();
         let guard = match self.store.try_read() {
             Ok(guard) => guard,
             Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
@@ -1292,10 +1031,6 @@ impl Mc1Runtime {
         monotonic_ms: u64,
         unix_secs: u32,
     ) -> Result<CheckpointReport, FfiError> {
-        const BG_PENDING: u8 = 0;
-        const BG_CLAIMED: u8 = 1;
-        const BG_TIMED_OUT: u8 = 2;
-
         let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
         let clock = make_clock(monotonic_ms, unix_secs);
         let bg_state = Arc::new(AtomicU8::new(BG_PENDING));
@@ -1304,30 +1039,24 @@ impl Mc1Runtime {
         {
             let mut g = lock_unpoisoned(&self.control.state);
             g.last_clock = clock;
-            while (g.backup_committing || g.backup_starting) && !g.closed {
-                let rem = deadline.saturating_duration_since(Instant::now());
-                if rem.is_zero() {
-                    return Err(backup_busy_err());
-                }
-                let (ng, res) = self
-                    .control
-                    .backup_cv
-                    .wait_timeout(g, rem)
-                    .unwrap_or_else(|p| p.into_inner());
-                g = ng;
-                if res.timed_out() && (g.backup_committing || g.backup_starting) && !g.closed {
-                    return Err(backup_busy_err());
-                }
-            }
             if g.closed {
                 return Err(FfiError::Closed);
             }
             if Instant::now() >= deadline {
                 return Err(background_timeout_err());
             }
-            // Enqueue under the same lock that observed !backup_committing so no backup commit can interleave.
+            // Interrupt an active worker-thread backup commit so this priority call does not stall until timeout.
+            if let Some(flag) = g
+                .active_backup_commit_cancel
+                .as_ref()
+                .and_then(Weak::upgrade)
+            {
+                flag.store(true, Ordering::Release);
+            }
+            let _ = g.has_pending_bg_prepare();
+            g.pending_bg_states.push(Arc::downgrade(&bg_state));
             g.priority.push_back(EngineCommand::Call {
-                flags: WorkerFlags::PRIORITY | WorkerFlags::REJECT_BACKUP,
+                flags: WorkerFlags::PRIORITY,
                 run: Box::new(move |r| {
                     let res = r.and_then(|(store, s)| {
                         if Instant::now() >= deadline {
@@ -1381,13 +1110,75 @@ impl Mc1Runtime {
         }
     }
     pub fn handle_device_locked(&self, monotonic_ms: u64, unix_secs: u32) -> Result<(), FfiError> {
-        self.handle_device_locked_with_wait(monotonic_ms, unix_secs, DEVICE_LOCK_BACKUP_WAIT)
+        let clock = make_clock(monotonic_ms, unix_secs);
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (rejected_calls, rejected_ops, closed) = {
+            let mut g = lock_unpoisoned(&self.control.state);
+            g.last_clock = clock;
+            g.device_locked = true;
+            self.control.lock_epoch.fetch_add(1, Ordering::AcqRel);
+            if g.closed {
+                (Vec::new(), Vec::new(), true)
+            } else {
+                let (mut kept, mut rej_calls, mut rej_ops) = (
+                    VecDeque::with_capacity(g.normal.len()),
+                    Vec::new(),
+                    Vec::new(),
+                );
+                while let Some(cmd) = g.normal.pop_front() {
+                    match cmd {
+                        EngineCommand::Call { flags, run }
+                            if flags.contains(WorkerFlags::LOCK_GATED) =>
+                        {
+                            rej_calls.push(run);
+                        }
+                        EngineCommand::StartOp { op_id, input, .. }
+                            if is_lock_gated_input(&input) =>
+                        {
+                            if let Some(p) = g.pending_ops.remove(&op_id) {
+                                rej_ops.push((p, Err(FfiError::DeviceLocked)));
+                            }
+                        }
+                        other => kept.push_back(other),
+                    }
+                }
+                g.normal = kept;
+                g.priority.push_back(EngineCommand::Call {
+                    flags: WorkerFlags::PRIORITY,
+                    run: Box::new(move |r| {
+                        let _ = tx.send(r.and_then(|(_, w)| {
+                            lock_unpoisoned(&w.control.state).device_locked = true;
+                            w.run_device_locked(clock)
+                        }));
+                    }),
+                });
+                self.control.worker_cv.notify_one();
+                (rej_calls, rej_ops, false)
+            }
+        };
+        // Signal cancel tokens before waiting on the worker so an active backup commit aborts instead of deadlocking.
+        if let Some(s) = self
+            .store
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            let _ = s.signal_cancel_tokens();
+        }
+        self.dispatcher.scrub_secret_completions_on_lock();
+        for run in rejected_calls {
+            run(Err(FfiError::DeviceLocked));
+        }
+        deliver_completed(rejected_ops);
+        if closed {
+            return Err(FfiError::Closed);
+        }
+        rx.recv().map_err(|_| FfiError::Closed)?
     }
     pub fn notify_protected_data_available(&self) {
         let _ = self.call_worker(WorkerFlags::PRIORITY, None, |_, state| {
             let mut g = lock_unpoisoned(&state.control.state);
             g.device_locked = false;
-            g.pending_device_lock = None;
             state.control.lock_epoch.fetch_add(1, Ordering::AcqRel);
             Ok(())
         });
@@ -1428,18 +1219,22 @@ mod tests {
     use super::*;
     #[test]
     fn zeroize_secret_completion_scrubs_wifi_credentials() {
-        let mut wifi_op = OpCompletion::RadioWiFiCredentialsRead {
+        let mut wifi_op = OpCompletion::SettingsOpCompleted {
             op_id: RemoteOpId(1),
-            result: Ok(mc1_app::RadioWiFiCredentials {
-                ssid: "MyHomeNet".into(),
-                password: SecretString::new("s3cr3t"),
-            }),
+            result: Ok(mc1_app::SettingsOutput::WiFiCredentials(
+                mc1_app::RadioWiFiCredentials {
+                    ssid: "MyHomeNet".into(),
+                    password: SecretString::new("s3cr3t"),
+                },
+            )),
         };
         zeroize_secret_completion(&mut wifi_op);
         assert!(matches!(
             wifi_op,
-            OpCompletion::RadioWiFiCredentialsRead { result: Ok(ref c), .. }
-                if c.ssid.is_empty() && c.password.is_empty()
+            OpCompletion::SettingsOpCompleted {
+                result: Ok(mc1_app::SettingsOutput::WiFiCredentials(ref c)),
+                ..
+            } if c.ssid.is_empty() && c.password.is_empty()
         ));
     }
 
@@ -1605,16 +1400,19 @@ mod tests {
             |_| Ok(()),
         );
 
-        lock_unpoisoned(&rt.control.state).backup_committing = true;
         let rt_bg = Arc::clone(&rt);
         let bg_thread =
             thread::spawn(move || rt_bg.prepare_for_background(5_000, 30, 1_700_000_000));
 
         let dl = Instant::now() + Duration::from_secs(2);
-        while lock_unpoisoned(&rt.control.state).normal.len() < 2 && Instant::now() < dl {
+        while (lock_unpoisoned(&rt.control.state).normal.len() < 2
+            || lock_unpoisoned(&rt.control.state).priority.is_empty())
+            && Instant::now() < dl
+        {
             thread::yield_now();
         }
         assert!(lock_unpoisoned(&rt.control.state).normal.len() >= 2);
+        assert!(!lock_unpoisoned(&rt.control.state).priority.is_empty());
 
         release.wait();
 
@@ -1636,12 +1434,11 @@ mod tests {
             ),
             Err(FfiError::Closed)
         ));
-        assert!(!lock_unpoisoned(&rt.control.state).backup_committing);
         rt.shutdown();
     }
 
     #[test]
-    fn prepare_for_background_bounds_worker_wait_without_cancelling_backup_commit() {
+    fn prepare_for_background_bounds_worker_wait() {
         let (_tmp, rt) = open_test_runtime();
 
         let entered = Arc::new(std::sync::Barrier::new(2));
@@ -1673,86 +1470,6 @@ mod tests {
         *lock_unpoisoned(&release.0) = true;
         release.1.notify_all();
         assert!(blocker.join().unwrap().is_ok());
-
-        let commit_cancel = FfiCancelToken::new();
-        let commit_entered = Arc::new(std::sync::Barrier::new(2));
-        let ce2 = Arc::clone(&commit_entered);
-        let rt_commit = Arc::clone(&rt);
-        let cc2 = Arc::clone(&commit_cancel);
-        let commit_thread = thread::spawn(move || {
-            rt_commit.with_backup_commit_cancel(&cc2, || {
-                rt_commit.begin_backup_commit()?;
-                ce2.wait();
-                thread::sleep(Duration::from_millis(60));
-                assert!(!cc2.is_cancelled());
-                rt_commit.finish_backup_commit(false, 1_700_000_005)?;
-                Ok(())
-            })
-        });
-        commit_entered.wait();
-
-        let report = rt
-            .prepare_for_background(500, 30, 1_700_000_006)
-            .expect("prepare_for_background succeeds after backup commit finishes");
-        assert_eq!(report.busy, 0);
-        assert!(commit_thread.join().unwrap().is_ok());
-        assert!(!commit_cancel.is_cancelled());
-
-        let commit_cancel2 = FfiCancelToken::new();
-        let entered2 = Arc::new(std::sync::Barrier::new(2));
-        let release2 = Arc::new((Mutex::new(false), Condvar::new()));
-        let (e3, r3) = (Arc::clone(&entered2), Arc::clone(&release2));
-        let rt_commit2 = Arc::clone(&rt);
-        let cc3 = Arc::clone(&commit_cancel2);
-        let commit_thread2 = thread::spawn(move || {
-            rt_commit2.with_backup_commit_cancel(&cc3, || {
-                rt_commit2.begin_backup_commit()?;
-                e3.wait();
-                let mut done = lock_unpoisoned(&r3.0);
-                while !*done {
-                    done = r3.1.wait(done).unwrap_or_else(|p| p.into_inner());
-                }
-                assert!(!cc3.is_cancelled());
-                rt_commit2.finish_backup_commit(false, 1_700_000_007)?;
-                Ok(())
-            })
-        });
-        entered2.wait();
-
-        let busy_err = rt.prepare_for_background(40, 40, 1_700_000_008);
-        assert!(matches!(busy_err, Err(FfiError::InvalidState { .. })));
-        assert!(!commit_cancel2.is_cancelled());
-
-        *lock_unpoisoned(&release2.0) = true;
-        release2.1.notify_all();
-        assert!(commit_thread2.join().unwrap().is_ok());
-        rt.shutdown();
-    }
-
-    #[test]
-    fn cancel_pending_op_uses_last_clock_and_defers_during_backup_commit() {
-        let (_tmp, rt) = open_test_runtime();
-        {
-            let mut g = lock_unpoisoned(&rt.control.state);
-            g.last_clock = make_clock(5_000, 1_700_000_123);
-            g.backup_committing = true;
-        }
-        rt.control.cancel_pending_op(42);
-        {
-            let g = lock_unpoisoned(&rt.control.state);
-            assert_eq!(g.deferred_cancels.len(), 1);
-            let (op_id, clock) = g.deferred_cancels[0];
-            assert_eq!(op_id, 42);
-            assert_eq!(clock, make_clock(5_000, 1_700_000_123));
-        }
-        rt.finish_backup_commit(false, 1_700_000_125).unwrap();
-        rt.call_worker(WorkerFlags::NONE, None, |_, _| Ok(()))
-            .unwrap();
-        assert!(
-            lock_unpoisoned(&rt.control.state)
-                .deferred_cancels
-                .is_empty()
-        );
         rt.shutdown();
     }
 
@@ -1965,60 +1682,6 @@ mod tests {
     }
 
     #[test]
-    fn handle_device_locked_cancels_and_waits_for_active_backup_commit() {
-        let (_tmp, rt) = open_test_runtime();
-        let commit_cancel = FfiCancelToken::new();
-        let commit_entered = Arc::new(std::sync::Barrier::new(2));
-        let commit_finished = Arc::new(AtomicBool::new(false));
-        let lock_ran_during_commit = Arc::new(AtomicBool::new(false));
-
-        let ce = Arc::clone(&commit_entered);
-        let cf = Arc::clone(&commit_finished);
-        let rt_commit = Arc::clone(&rt);
-        let cc = Arc::clone(&commit_cancel);
-        let commit_thread = thread::spawn(move || {
-            rt_commit.with_backup_commit_cancel(&cc, || {
-                rt_commit.begin_backup_commit()?;
-                ce.wait();
-                let dl = Instant::now() + Duration::from_secs(2);
-                while !cc.is_cancelled() && Instant::now() < dl {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                assert!(
-                    cc.is_cancelled(),
-                    "positive witness: handle_device_locked must signal backup commit cancel token"
-                );
-                thread::sleep(Duration::from_millis(40));
-                cf.store(true, Ordering::Release);
-                rt_commit.finish_backup_commit(false, 1_700_000_010)?;
-                Ok(())
-            })
-        });
-        commit_entered.wait();
-        assert!(lock_unpoisoned(&rt.control.state).backup_committing);
-
-        let rt_lock = Arc::clone(&rt);
-        let cf_check = Arc::clone(&commit_finished);
-        let lrdc = Arc::clone(&lock_ran_during_commit);
-        let lock_thread = thread::spawn(move || {
-            let res = rt_lock.handle_device_locked(100, 1_700_000_011);
-            if !cf_check.load(Ordering::Acquire) {
-                lrdc.store(true, Ordering::Release);
-            }
-            res
-        });
-
-        assert!(lock_thread.join().unwrap().is_ok());
-        assert!(commit_thread.join().unwrap().is_ok());
-        assert!(commit_finished.load(Ordering::Acquire));
-        assert!(
-            !lock_ran_during_commit.load(Ordering::Acquire),
-            "handle_device_locked must not complete while backup_committing is active"
-        );
-        rt.shutdown();
-    }
-
-    #[test]
     fn prepare_for_background_timeout_neither_cancels_tokens_nor_mutates_post_timeout() {
         let (_tmp, rt) = open_test_runtime();
 
@@ -2072,114 +1735,8 @@ mod tests {
     }
 
     #[test]
-    fn pending_device_lock_bounds_backup_wait_and_respects_unlock_epoch() {
-        use crate::events::FfiDeadlineUpdate;
-
-        struct DeadlineObserver {
-            updates: Mutex<Vec<FfiDeadlineUpdate>>,
-            cv: Condvar,
-        }
-        impl Mc1EventObserver for DeadlineObserver {
-            fn on_events(&self, batch: crate::observer::FfiEventBatch) {
-                if batch.deadline_update != FfiDeadlineUpdate::Unchanged {
-                    lock_unpoisoned(&self.updates).push(batch.deadline_update);
-                    self.cv.notify_all();
-                }
-            }
-        }
-
-        let obs = Arc::new(DeadlineObserver {
-            updates: Mutex::new(Vec::new()),
-            cv: Condvar::new(),
-        });
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let db = tmp.path().join("db").to_string_lossy().into_owned();
-        let st = tmp.path().join("staging").to_string_lossy().into_owned();
-        let rt = Mc1Runtime::open(
-            db,
-            st,
-            Arc::clone(&obs) as Arc<dyn Mc1EventObserver>,
-            StubSecretStore::ok(),
-            false,
-        )
-        .expect("open runtime");
-
-        rt.begin_backup_commit().unwrap();
-
-        rt.handle_device_locked_with_wait(200, 1_700_000_020, Duration::from_millis(20))
-            .unwrap();
-        assert!(
-            lock_unpoisoned(&rt.control.state)
-                .pending_device_lock
-                .is_some()
-        );
-        assert!(
-            !lock_unpoisoned(&obs.updates).contains(&FfiDeadlineUpdate::Cleared),
-            "deferred device lock must not emit Cleared before backup commit drains"
-        );
-
-        rt.finish_backup_commit(false, 1_700_000_025).unwrap();
-        {
-            let g = lock_unpoisoned(&rt.control.state);
-            assert!(g.pending_device_lock.is_none());
-            assert!(g.device_locked);
-        }
-        {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            let mut updates = lock_unpoisoned(&obs.updates);
-            while !updates.contains(&FfiDeadlineUpdate::Cleared) {
-                let rem = deadline.saturating_duration_since(Instant::now());
-                assert!(
-                    !rem.is_zero(),
-                    "timed out waiting for deferred FfiDeadlineUpdate::Cleared"
-                );
-                let (ng, _) = obs
-                    .cv
-                    .wait_timeout(updates, rem)
-                    .unwrap_or_else(|e| e.into_inner());
-                updates = ng;
-            }
-            assert_eq!(
-                updates
-                    .iter()
-                    .filter(|u| **u == FfiDeadlineUpdate::Cleared)
-                    .count(),
-                1
-            );
-        }
-
-        rt.notify_protected_data_available();
-        assert!(!lock_unpoisoned(&rt.control.state).device_locked);
-
-        rt.begin_backup_commit().unwrap();
-        {
-            let mut g = lock_unpoisoned(&rt.control.state);
-            let stale_ep = rt.control.lock_epoch.fetch_add(1, Ordering::AcqRel);
-            g.device_locked = true;
-            g.pending_device_lock = Some((stale_ep, make_clock(300, 1_700_000_030)));
-        }
-        rt.finish_backup_commit(false, 1_700_000_035).unwrap();
-        assert!(
-            lock_unpoisoned(&rt.control.state)
-                .pending_device_lock
-                .is_none()
-        );
-
-        rt.notify_protected_data_available();
-        rt.begin_backup_commit().unwrap();
-        {
-            let mut g = lock_unpoisoned(&rt.control.state);
-            let ep = rt.control.lock_epoch.fetch_add(1, Ordering::AcqRel) + 1;
-            g.device_locked = true;
-            g.pending_device_lock = Some((ep, make_clock(310, 1_700_000_036)));
-        }
-        rt.notify_protected_data_available();
-        rt.finish_backup_commit(false, 1_700_000_037).unwrap();
-        {
-            let g = lock_unpoisoned(&rt.control.state);
-            assert!(!g.device_locked);
-            assert!(g.pending_device_lock.is_none());
-        }
+    fn shutdown_dekker_linearizability_closes_before_store_cancel_recheck() {
+        let (_tmp, rt) = open_test_runtime();
 
         let pre = FfiCancelToken::new();
         pre.cancel();
@@ -2187,37 +1744,6 @@ mod tests {
         let f2 = Arc::clone(&fired);
         pre.register_on_cancel(move || f2.store(true, Ordering::Release));
         assert!(fired.load(Ordering::Acquire));
-
-        let backup_cancel = FfiCancelToken::new();
-        let _backup_guard = rt
-            .control
-            .register_backup_commit_cancel(backup_cancel.flag());
-        {
-            let _write_lock = rt.store.write().unwrap_or_else(|e| e.into_inner());
-            rt.cancel_background_work()
-                .expect("cancel_background_work must not block on store write lock");
-            assert!(backup_cancel.is_cancelled());
-        }
-
-        rt.shutdown();
-        assert_eq!(
-            lock_unpoisoned(&obs.updates)
-                .iter()
-                .filter(|u| **u == FfiDeadlineUpdate::Cleared)
-                .count(),
-            1,
-            "stale lock_epoch and unlocked pending_device_lock must not emit extra Cleared updates"
-        );
-        assert!(matches!(rt.cancel_background_work(), Err(FfiError::Closed)));
-    }
-
-    #[test]
-    fn shutdown_dekker_linearizability_closes_before_store_cancel_recheck() {
-        let (_tmp, rt) = open_test_runtime();
-
-        let pre_cancel = FfiCancelToken::new();
-        let _pre_guard = rt.control.register_backup_commit_cancel(pre_cancel.flag());
-        assert!(!pre_cancel.is_cancelled());
 
         let entered_reader = Arc::new(std::sync::Barrier::new(2));
         let entered_reader_bg = Arc::clone(&entered_reader);
@@ -2233,10 +1759,6 @@ mod tests {
         while !lock_unpoisoned(&rt.control.state).closed {
             thread::yield_now();
         }
-        assert!(
-            pre_cancel.is_cancelled(),
-            "positive witness: close_and_drain signals registered backup commit cancel under closed lock"
-        );
 
         let late_cancel = FfiCancelToken::new();
         let store = reader_guard.as_ref().expect("store still held by reader");
@@ -2249,16 +1771,7 @@ mod tests {
         drop(reader_guard);
         shutdown_thread.join().unwrap();
 
-        let post_cancel = FfiCancelToken::new();
-        let body_ran = Arc::new(AtomicBool::new(false));
-        let body_ran_ref = Arc::clone(&body_ran);
-        let res = rt.with_backup_commit_cancel(&post_cancel, move || {
-            body_ran_ref.store(true, Ordering::Release);
-            Ok(())
-        });
-        assert!(matches!(res, Err(FfiError::Closed)));
-        assert!(!body_ran.load(Ordering::Acquire));
-
+        assert!(matches!(rt.cancel_background_work(), Err(FfiError::Closed)));
         let search_res = rt.search_global_messages(
             [1u8; 16],
             "probe".to_owned(),

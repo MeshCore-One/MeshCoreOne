@@ -103,10 +103,6 @@ impl DispatcherQueue {
 
     fn enqueue_push(&mut self, ev: PushEvent) {
         match ev {
-            PushEvent::DirtyScopes(s) => self.dirty_scopes |= s,
-            PushEvent::ContactsChanged { .. } | PushEvent::AdvertContactSyncCompleted { .. } => {
-                self.dirty_scopes |= ev.dirty_scopes();
-            }
             PushEvent::RxLogEntryRecorded { .. } => {
                 if self.rx_log.len() >= OBSERVER_LANE_CAPACITY
                     && let Some(dropped) = self.rx_log.pop_front()
@@ -466,7 +462,7 @@ mod tests {
         ] {
             let mut q = DispatcherQueue::default();
             if explicit {
-                q.enqueue_push(PushEvent::DirtyScopes(DirtyScopes::RX_LOG));
+                q.dirty_scopes |= DirtyScopes::RX_LOG;
             }
             push_rx(&mut q, 0..n);
             let (batch, _, _) = q.drain_batch();
@@ -549,9 +545,9 @@ mod tests {
                     complete: Box::new(move |res| {
                         let _ = secret_tx.send(res);
                     }),
-                    result: Ok(OpCompletion::RadioCliCompleted {
+                    result: Ok(OpCompletion::SettingsOpCompleted {
                         op_id: RemoteOpId(1),
-                        result: Ok("top-secret-pwd".into()),
+                        result: Ok(mc1_app::SettingsOutput::CliReply("top-secret-pwd".into())),
                     }),
                     secret_sensitive: true,
                     lock_epoch: 0,
@@ -560,9 +556,9 @@ mod tests {
                     complete: Box::new(move |res| {
                         let _ = public_tx.send(res);
                     }),
-                    result: Ok(OpCompletion::RadioCliCompleted {
+                    result: Ok(OpCompletion::SettingsOpCompleted {
                         op_id: RemoteOpId(2),
-                        result: Ok("NodeName".into()),
+                        result: Ok(mc1_app::SettingsOutput::CliReply("NodeName".into())),
                     }),
                     secret_sensitive: false,
                     lock_epoch: 0,
@@ -583,8 +579,8 @@ mod tests {
         ));
         assert!(matches!(
             public_rx.recv().unwrap(),
-            Ok(OpCompletion::RadioCliCompleted {
-                result: Ok(ref s),
+            Ok(OpCompletion::SettingsOpCompleted {
+                result: Ok(mc1_app::SettingsOutput::CliReply(ref s)),
                 ..
             }) if s == "NodeName"
         ));

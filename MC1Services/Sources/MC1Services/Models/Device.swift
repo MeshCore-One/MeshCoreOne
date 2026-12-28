@@ -235,7 +235,7 @@ public struct DeviceDTO: Sendable, Equatable, Identifiable, Codable {
 
   public init(
     id: UUID,
-    radioID: UUID = UUID(),
+    radioID: UUID,
     publicKey: Data,
     nodeName: String,
     firmwareVersion: UInt8,
@@ -319,66 +319,6 @@ public struct DeviceDTO: Sendable, Equatable, Identifiable, Codable {
     self.connectionMethods = connectionMethods
     self.knownRegions = knownRegions
     self.appliedRadioPresetID = appliedRadioPresetID
-  }
-
-  private enum CodingKeys: String, CodingKey {
-    case id, radioID, publicKey, nodeName
-    case firmwareVersion, firmwareVersionString, manufacturerName, buildDate
-    case maxContacts, maxChannels, frequency, bandwidth, spreadingFactor, codingRate
-    case txPower, maxTxPower, latitude, longitude, blePin
-    case clientRepeat, pathHashMode, defaultFloodScopeName
-    case preRepeatFrequency, preRepeatBandwidth, preRepeatSpreadingFactor, preRepeatCodingRate
-    case manualAddContacts, autoAddConfig, autoAddMaxHops
-    case multiAcks, telemetryModeBase, telemetryModeLoc, telemetryModeEnv, advertLocationPolicy
-    case lastConnected, lastContactSync, isActive
-    case ocvPreset, appliedRadioPresetID, customOCVArrayString
-    case connectionMethods, knownRegions
-  }
-
-  public init(from decoder: Decoder) throws {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    id = try container.decode(UUID.self, forKey: .id)
-    radioID = try container.decode(UUID.self, forKey: .radioID)
-    publicKey = try container.decode(Data.self, forKey: .publicKey)
-    nodeName = try container.decode(String.self, forKey: .nodeName)
-    firmwareVersion = try container.decode(UInt8.self, forKey: .firmwareVersion)
-    firmwareVersionString = try container.decode(String.self, forKey: .firmwareVersionString)
-    manufacturerName = try container.decode(String.self, forKey: .manufacturerName)
-    buildDate = try container.decode(String.self, forKey: .buildDate)
-    maxContacts = try container.decode(UInt16.self, forKey: .maxContacts)
-    maxChannels = try container.decode(UInt8.self, forKey: .maxChannels)
-    frequency = try container.decode(UInt32.self, forKey: .frequency)
-    bandwidth = try container.decode(UInt32.self, forKey: .bandwidth)
-    spreadingFactor = try container.decode(UInt8.self, forKey: .spreadingFactor)
-    codingRate = try container.decode(UInt8.self, forKey: .codingRate)
-    txPower = try container.decode(Int8.self, forKey: .txPower)
-    maxTxPower = try container.decode(Int8.self, forKey: .maxTxPower)
-    latitude = try container.decode(Double.self, forKey: .latitude)
-    longitude = try container.decode(Double.self, forKey: .longitude)
-    blePin = try container.decode(UInt32.self, forKey: .blePin)
-    clientRepeat = try container.decodeIfPresent(Bool.self, forKey: .clientRepeat) ?? Defaults.clientRepeat
-    pathHashMode = try container.decodeIfPresent(UInt8.self, forKey: .pathHashMode) ?? Defaults.pathHashMode
-    defaultFloodScopeName = try container.decodeIfPresent(String.self, forKey: .defaultFloodScopeName)
-    preRepeatFrequency = try container.decodeIfPresent(UInt32.self, forKey: .preRepeatFrequency)
-    preRepeatBandwidth = try container.decodeIfPresent(UInt32.self, forKey: .preRepeatBandwidth)
-    preRepeatSpreadingFactor = try container.decodeIfPresent(UInt8.self, forKey: .preRepeatSpreadingFactor)
-    preRepeatCodingRate = try container.decodeIfPresent(UInt8.self, forKey: .preRepeatCodingRate)
-    manualAddContacts = try container.decode(Bool.self, forKey: .manualAddContacts)
-    autoAddConfig = try container.decodeIfPresent(UInt8.self, forKey: .autoAddConfig) ?? Defaults.autoAddConfig
-    autoAddMaxHops = try container.decodeIfPresent(UInt8.self, forKey: .autoAddMaxHops) ?? Defaults.autoAddMaxHops
-    multiAcks = try container.decode(UInt8.self, forKey: .multiAcks)
-    telemetryModeBase = try container.decode(UInt8.self, forKey: .telemetryModeBase)
-    telemetryModeLoc = try container.decode(UInt8.self, forKey: .telemetryModeLoc)
-    telemetryModeEnv = try container.decode(UInt8.self, forKey: .telemetryModeEnv)
-    advertLocationPolicy = try container.decode(UInt8.self, forKey: .advertLocationPolicy)
-    lastConnected = try container.decode(Date.self, forKey: .lastConnected)
-    lastContactSync = try container.decode(UInt32.self, forKey: .lastContactSync)
-    isActive = try container.decode(Bool.self, forKey: .isActive)
-    ocvPreset = try container.decodeIfPresent(String.self, forKey: .ocvPreset)
-    appliedRadioPresetID = try container.decodeIfPresent(String.self, forKey: .appliedRadioPresetID)
-    customOCVArrayString = try container.decodeIfPresent(String.self, forKey: .customOCVArrayString)
-    connectionMethods = try container.decodeIfPresent([ConnectionMethod].self, forKey: .connectionMethods) ?? []
-    knownRegions = try container.decodeIfPresent([String].self, forKey: .knownRegions) ?? []
   }
 
   /// The 6-byte public key prefix used for identifying messages

@@ -39,14 +39,13 @@ enum ChatScrollRequestDelivery {
           let request = navigation.pendingScrollTarget,
           request.matches(kind: kind, conversationID: conversationID),
           let coordinator = timeline.coordinator,
-          let writer = timeline.writer else { return nil }
+          timeline.isOwner else { return nil }
 
     func isCurrent() -> Bool {
       !Task.isCancelled
         && navigation.pendingScrollTarget?.requestID == request.requestID
         && timeline.coordinator === coordinator
-        && timeline.writer === writer
-        && writer.isCurrent
+        && coordinator.isCurrentOwner(timeline)
     }
 
     var attemptedCenteredLoad = false
@@ -63,7 +62,6 @@ enum ChatScrollRequestDelivery {
         let baked = await timeline.awaitBakedItem(
           id: request.messageID,
           coordinator: coordinator,
-          writer: writer,
           canContinue: isCurrent
         )
         guard isCurrent() else { return nil }

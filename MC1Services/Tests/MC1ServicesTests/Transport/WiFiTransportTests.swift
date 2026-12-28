@@ -211,17 +211,6 @@
       try await transport.connect()
       defer { Task { await transport.disconnect() } }
 
-      let revokedBinding = SessionTransportBinding()
-      revokedBinding.revoke()
-      let bound = SessionBoundTransport(transport: transport, binding: revokedBinding)
-      let revokedNotified = CallTracker()
-      await #expect(throws: CancellationError.self) {
-        try await bound.send(Data([0x02])) {
-          revokedNotified.markCalled()
-        }
-      }
-      #expect(!revokedNotified.wasCalled)
-
       let preCancelledNotified = CallTracker()
       let preCancelledTask = Task {
         withUnsafeCurrentTask { $0?.cancel() }
@@ -234,9 +223,8 @@
       }
       #expect(!preCancelledNotified.wasCalled)
 
-      let activeBound = SessionBoundTransport(transport: transport, binding: SessionTransportBinding())
       let activeNotified = CallTracker()
-      try await activeBound.send(Data([0x04])) {
+      try await transport.send(Data([0x04])) {
         activeNotified.markCalled()
       }
       #expect(activeNotified.callCount == 1)

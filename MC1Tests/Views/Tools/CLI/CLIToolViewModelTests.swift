@@ -17,8 +17,7 @@ struct CLIToolViewModelTests {
     dataStore: @escaping @MainActor () -> DataStore? = { nil },
     radioID: @escaping @MainActor () -> UUID? = { nil },
     connectedDevice: @escaping @MainActor () -> DeviceDTO? = { nil },
-    powerOffRadio: @escaping @MainActor () async throws -> Void = {},
-    powerOffCancelAvailable: @escaping @MainActor () -> Bool = { true }
+    powerOffRadio: @escaping @MainActor () async throws -> Void = {}
   ) -> CLIToolViewModel.Dependencies {
     CLIToolViewModel.Dependencies(
       repeaterAdminService: repeaterAdminService,
@@ -27,8 +26,7 @@ struct CLIToolViewModelTests {
       dataStore: dataStore,
       radioID: radioID,
       connectedDevice: connectedDevice,
-      powerOffRadio: powerOffRadio,
-      powerOffCancelAvailable: powerOffCancelAvailable
+      powerOffRadio: powerOffRadio
     )
   }
 
@@ -509,5 +507,94 @@ struct CLIToolViewModelTests {
 
     await viewModel.handleLogin("WeatherSensor")
     #expect(viewModel.pendingLoginContact?.id == sensor.id)
+  }
+
+  @Test(arguments: [
+    (ContactType.repeater, CLIRemoteTarget.repeater, true),
+    (ContactType.sensor, CLIRemoteTarget.sensor, false)
+  ])
+  func `remote reboot timeout reports sent for repeater and timeout error for sensor`(
+    contactType: ContactType,
+    target: CLIRemoteTarget,
+    expectSent: Bool
+  ) async throws {
+    let clock = TestRustClock()
+    let container = try TestRustContainer(clock: clock)
+    defer { container.shutdown() }
+    let radio = ConnectionTestRadioTransport()
+    let peerKey = Data(repeating: 0x5A, count: ProtocolLimits.publicKeySize)
+    await radio.setContact(MeshContact(
+      id: UUID().uuidString,
+      publicKey: peerKey,
+      type: contactType,
+      flags: [],
+      outPathLength: 0,
+      outPath: Data(),
+      advertisedName: "Peer",
+      lastAdvertisement: Date(timeIntervalSince1970: 0),
+      latitude: 0,
+      longitude: 0,
+      lastModified: Date(timeIntervalSince1970: 0)
+    ))
+    let (bridge, radioID) = try await container.connectTestRadio(radio)
+    defer { bridge.close() }
+    let store = PersistenceStore(modelContainer: container)
+    let services = ServiceContainer.forTesting(host: container.host, radioID: radioID, dataStore: store)
+    defer { Task { await services.tearDown() } }
+
+    let role: RemoteNodeRole = contactType == .sensor ? .sensor : .repeater
+    let session = RemoteNodeSessionDTO(
+      radioID: radioID,
+      publicKey: peerKey,
+      name: "Peer",
+      role: role,
+      isConnected: true,
+      permissionLevel: .admin
+    )
+    try await store.saveRemoteNodeSessionDTO(session)
+
+    let viewModel = CLIToolViewModel()
+    viewModel.configure(
+      dependencies: makeDependencies(
+        repeaterAdminService: { services.repeaterAdminService },
+        remoteNodeService: { services.remoteNodeService },
+        dataStore: { store },
+        radioID: { radioID }
+      ),
+      localDeviceName: "TestDevice",
+      sendSelfAdvert: { _ in }
+    )
+    viewModel.activeSession = .remote(
+      id: session.id,
+      name: "Peer",
+      pathLength: 0,
+      remoteTarget: target
+    )
+    defer { viewModel.cleanup() }
+
+    await radio.holdReplies(for: .sendMessage)
+    let sentBefore = await radio.sentData.count
+    let commandTask = Task { await viewModel.sendRemoteCommand("reboot") }
+    try await waitUntil(timeout: .seconds(2), "reboot command should transmit") {
+      let sentCount = await radio.sentData.count
+      let heldCount = await radio.heldReplyCount(for: .sendMessage)
+      return sentCount > sentBefore && heldCount == 1
+    }
+    let commandTimeoutMs: UInt64 = 8000
+    try await waitUntil(timeout: .seconds(2), "reboot send-ack timeout timer should arm") {
+      (clock.maxSleepRemainingMs ?? 0) >= commandTimeoutMs
+    }
+    clock.advance(milliseconds: commandTimeoutMs)
+    await commandTask.value
+    await radio.discardHeldReplies(for: .sendMessage)
+
+    let lastLine = try #require(viewModel.outputLines.last)
+    if expectSent {
+      #expect(lastLine.type == .success)
+      #expect(lastLine.text == L10n.Tools.Tools.Cli.rebootSent)
+    } else {
+      #expect(lastLine.type == .error)
+      #expect(lastLine.text == L10n.Tools.Tools.Cli.commandTimeout)
+    }
   }
 }

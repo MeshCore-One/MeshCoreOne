@@ -66,13 +66,24 @@ public final class AppleRustEngineBridge: Sendable {
   }
 
   private enum InboundSignal: Sendable {
-    case frame(ActiveLink, Data)
-    case dropped(ActiveLink, LinkDropReason)
+    case frame(ActiveLink, UInt64, Data)
+    case dropped(ActiveLink, UInt64, LinkDropReason)
+  }
+
+  private struct DirectiveDispatchState: Sendable {
+    var registeringGeneration = false
+    var deferred: [TransportDirective] = []
   }
 
   private struct InFlightWrite: Sendable {
     let key: WriteKey
     let task: Task<WriteOutcome, Never>
+  }
+
+  private struct LinkLifecycleState: Sendable {
+    var activeLink: ActiveLink?
+    var teardownTasks: [UUID: Task<Void, Never>] = [:]
+    var pairingRemovalTasks: [UUID: Task<Void, Never>] = [:]
   }
 
   private let host: RustRuntimeHost
@@ -83,11 +94,11 @@ public final class AppleRustEngineBridge: Sendable {
   private let logger = PersistentLogger(subsystem: "com.mc1", category: "AppleRustEngineBridge")
 
   private let closedFlag = Mutex(false)
-  private let activeLink = Mutex<ActiveLink?>(nil)
+  private let linkLifecycle = Mutex(LinkLifecycleState())
+  private let directiveDispatchState = Mutex(DirectiveDispatchState())
   private let cancelledWrites = Mutex<Set<WriteKey>>([])
   private let inFlightWrite = Mutex<InFlightWrite?>(nil)
   private let timerTask = Mutex<Task<Void, Never>?>(nil)
-  private let teardownTasks = Mutex<[UUID: Task<Void, Never>]>([:])
   private let dropObserverBox = Mutex<(@Sendable (LinkDropReason, UInt64) throws -> Void)?>(nil)
   private let bleReconnectedBox = Mutex<(@Sendable (BLELifecycleOrigin) -> Void)?>(nil)
   private let bleLifecycleBox = Mutex<(@Sendable (BLELifecycleEvent) -> Void)?>(nil)
@@ -198,7 +209,7 @@ public final class AppleRustEngineBridge: Sendable {
   }
 
   public func dispatchBLELifecycleEvent(_ event: BLELifecycleEvent) {
-    guard let bleAdapter = activeLink.withLock({ $0?.link as? BLEMeshLinkAdapter }) else { return }
+    guard let bleAdapter = linkLifecycle.withLock({ $0.activeLink?.link as? BLEMeshLinkAdapter }) else { return }
     bleAdapter.handleLifecycleEvent(event)
   }
 
@@ -209,7 +220,6 @@ public final class AppleRustEngineBridge: Sendable {
   public func attachBLE(
     transport: any iOSMeshTransport,
     deviceID: UUID,
-    sessionBinding: SessionTransportBinding = SessionTransportBinding(),
     preservePhysicalOnFailure: Bool = false,
     installLifecycleHandler: Bool = true,
     displayName: String? = nil,
@@ -221,7 +231,6 @@ public final class AppleRustEngineBridge: Sendable {
     let adapter = BLEMeshLinkAdapter(
       transport: transport,
       deviceID: deviceID,
-      sessionBinding: sessionBinding,
       preservePhysicalOnFailure: preservePhysicalOnFailure,
       installLifecycleHandler: installLifecycleHandler,
       onReconnected: reconnectedHandler,
@@ -241,7 +250,6 @@ public final class AppleRustEngineBridge: Sendable {
     transportID: UUID,
     host: String,
     port: UInt16,
-    sessionBinding: SessionTransportBinding = SessionTransportBinding(),
     displayName: String? = nil,
     utcOffsetSeconds: Int32? = nil,
     forceFullSync: Bool = false,
@@ -251,7 +259,6 @@ public final class AppleRustEngineBridge: Sendable {
       transport: transport,
       host: host,
       port: port,
-      sessionBinding: sessionBinding,
       onSocketDisconnected: onSocketDisconnected
     )
     return try await attachLink(
@@ -274,23 +281,33 @@ public final class AppleRustEngineBridge: Sendable {
       await link.disconnect()
       throw ConnectError.closed
     }
-    await detachActiveLink(notifyEngine: true)
 
     let holder = ActiveLink(link: link)
-    activeLink.withLock { $0 = holder }
+    while true {
+      await detachActiveLink(notifyEngine: true)
+      await awaitPendingTeardowns()
+      if isClosed {
+        await link.disconnect()
+        throw ConnectError.closed
+      }
+      try Task.checkCancellation()
+      let installed = linkLifecycle.withLock { state -> Bool in
+        guard state.activeLink == nil, state.teardownTasks.isEmpty else { return false }
+        state.activeLink = holder
+        return true
+      }
+      if installed { break }
+    }
+
+    let onDisconnected: @Sendable (LinkDropReason) -> Void = { [inboundContinuation] reason in
+      if let generation = holder.handleDisconnect(reason: reason) {
+        inboundContinuation.yield(.dropped(holder, generation, reason))
+      }
+    }
     link.setListener(
       RustMeshLinkListener(
-        onReceived: { [inboundContinuation] bytes in
-          inboundContinuation.yield(.frame(holder, bytes))
-        },
-        onDisconnected: { [inboundContinuation] reason in
-          if holder.abortIfAttaching(reason: reason) {
-            return
-          }
-          if holder.isAttached {
-            inboundContinuation.yield(.dropped(holder, reason))
-          }
-        }
+        onReceived: { _ in },
+        onDisconnected: onDisconnected
       )
     )
 
@@ -298,6 +315,7 @@ public final class AppleRustEngineBridge: Sendable {
       try await link.connect()
       let generation = try await connectTransportGeneration(
         holder: holder,
+        onDisconnected: onDisconnected,
         transportID: transportID,
         endpoint: endpoint,
         utcOffsetSeconds: utcOffsetSeconds,
@@ -311,118 +329,79 @@ public final class AppleRustEngineBridge: Sendable {
     } catch {
       _ = holder.abortIfAttaching(reason: nil)
       let generation = holder.generationOrNil
-      holder.generationLatch.cancel()
-      _ = clearLinkHolder(holder)
-      await runUncancelled { [self] in
-        if let generation {
-          await reportDisconnectedOnce(holder: holder, generation: generation)
-        }
+      if let detached = detachLink(where: { $0 === holder }, teardown: { [self] holder, _ in
+        if let generation { await reportDisconnectedOnce(holder: holder, generation: generation) }
         await link.disconnect()
+      }) {
+        await detached.task.value
+      } else if let generation {
+        await runUncancelled { [self] in await reportDisconnectedOnce(holder: holder, generation: generation) }
       }
       throw error
     }
   }
 
   public func notifyExternalLinkDrop(reason: LinkDropReason) {
-    guard let holder = activeLink.withLock({ $0 }) else { return }
-    if holder.abortIfAttaching(reason: reason) {
-      return
-    }
-    if holder.isAttached {
-      inboundContinuation.yield(.dropped(holder, reason))
+    guard let holder = linkLifecycle.withLock({ $0.activeLink }) else { return }
+    if let generation = holder.handleDisconnect(reason: reason) {
+      inboundContinuation.yield(.dropped(holder, generation, reason))
     }
   }
 
   public func disconnectRequested(failPendingAcks: Bool = false, closePhysical: Bool = true) async {
-    let holder = activeLink.withLock { current -> ActiveLink? in
-      let old = current
-      current = nil
-      return old
-    }
-    if let bleAdapter = holder?.link as? BLEMeshLinkAdapter {
-      bleAdapter.setPreservePhysicalLinkOnDisconnect(!closePhysical)
-    }
-    holder?.markAborted()
-    holder?.link.setListener(nil)
-    let generation = holder?.generationOrNil
-    holder?.generationLatch.cancel()
-    if let holder, let generation {
-      _ = holder.markDisconnectedReported()
-      clearCancelledWrites(upTo: generation)
+    let detached = detachLink { [self] holder, generation in
+      (holder.link as? BLEMeshLinkAdapter)?.setPreservePhysicalLinkOnDisconnect(!closePhysical)
+      if generation != nil { _ = holder.markDisconnectedReported() }
+      await invokeRuntimeWriteIgnoringClosed { [self] runtime in
+        try runtime.dispatchSessionAction(action: .requestDisconnect(failPendingAcks: failPendingAcks), clock: currentClock())
+      }
+      await holder.link.disconnect()
     }
     cancelCurrentInFlightWrite()
-
-    await runUncancelled { [self] in
-      await invokeRuntimeWriteIgnoringClosed { [self] runtime in
-        try runtime.dispatchSessionAction(
-          action: .requestDisconnect(failPendingAcks: failPendingAcks),
-          clock: currentClock()
-        )
-      }
-      if let holder {
-        await holder.link.disconnect()
+    if let detached {
+      if let generation = detached.generation { clearCancelledWrites(upTo: generation) }
+      await detached.task.value
+    } else {
+      await runUncancelled { [self] in
+        await invokeRuntimeWriteIgnoringClosed { [self] runtime in
+          try runtime.dispatchSessionAction(action: .requestDisconnect(failPendingAcks: failPendingAcks), clock: currentClock())
+        }
       }
     }
   }
 
   public func disconnectGeneration(_ generation: UInt64, closePhysical: Bool = true) async {
-    let matchedHolder = activeLink.withLock { current -> ActiveLink? in
-      guard let holder = current, holder.generationOrNil == generation else { return nil }
-      current = nil
-      return holder
-    }
-    if let matchedHolder {
-      if let bleAdapter = matchedHolder.link as? BLEMeshLinkAdapter {
-        bleAdapter.setPreservePhysicalLinkOnDisconnect(!closePhysical)
+    if let detached = detachLink(where: { $0.generationOrNil == generation }, teardown: { [self] holder, _ in
+      (holder.link as? BLEMeshLinkAdapter)?.setPreservePhysicalLinkOnDisconnect(!closePhysical)
+      let pendingWrite = inFlightWrite.withLock { $0?.key.generation == generation ? $0 : nil }
+      if let pendingWrite, !cancelledWrites.withLock({ $0.contains(pendingWrite.key) }) {
+        _ = await pendingWrite.task.value
       }
-      matchedHolder.markAborted()
-      matchedHolder.link.setListener(nil)
-      matchedHolder.generationLatch.cancel()
-      await runUncancelled { [self] in
-        let pendingWrite = inFlightWrite.withLock { current -> InFlightWrite? in
-          guard let active = current, active.key.generation == generation else { return nil }
-          return active
-        }
-        if let pendingWrite, !cancelledWrites.withLock({ $0.contains(pendingWrite.key) }) {
-          _ = await pendingWrite.task.value
-        }
-        await reportDisconnectedOnce(holder: matchedHolder, generation: generation)
-        await matchedHolder.link.disconnect()
-      }
+      await reportDisconnectedOnce(holder: holder, generation: generation)
+      await holder.link.disconnect()
+    }) {
+      await detached.task.value
     } else {
-      await runUncancelled { [self] in
-        await reportTransportDisconnected(generation: generation)
-      }
+      await runUncancelled { [self] in await reportTransportDisconnected(generation: generation) }
     }
   }
 
   public func close() {
-    guard let holder = beginClose() else { return }
-    enqueueTeardown {
-      await holder.link.disconnect()
-    }
+    beginClose()
   }
 
   public func closeAndWait() async {
-    let holder = beginClose()
-    if let holder {
-      await runUncancelled {
-        await holder.link.disconnect()
-      }
-    }
-    let pendingTeardowns = teardownTasks.withLock { Array($0.values) }
-    for task in pendingTeardowns {
-      await task.value
-    }
+    beginClose()
+    await awaitPendingTeardowns(includePairingRemovals: true)
   }
 
-  private func beginClose() -> ActiveLink? {
+  private func beginClose() {
     let wasOpen = closedFlag.withLock { closed -> Bool in
       guard !closed else { return false }
       closed = true
       return true
     }
-    guard wasOpen else { return nil }
+    guard wasOpen else { return }
 
     if let token = sinkToken.withLock({ let t = $0; $0 = nil; return t }) {
       host.detachTransportSink(token)
@@ -444,19 +423,16 @@ public final class AppleRustEngineBridge: Sendable {
     cancelledWrites.withLock { $0.removeAll() }
     pairingSettledHub.close()
 
-    let holder = activeLink.withLock { current -> ActiveLink? in
-      let old = current
-      current = nil
-      return old
+    detachLink { holder, _ in await holder.link.disconnect() }
+    directiveDispatchState.withLock { state in
+      state.registeringGeneration = false
+      state.deferred.removeAll()
     }
-    holder?.markAborted()
-    holder?.generationLatch.cancel()
-    holder?.link.setListener(nil)
-    return holder
   }
 
   private func connectTransportGeneration(
     holder: ActiveLink,
+    onDisconnected: @escaping @Sendable (LinkDropReason) -> Void,
     transportID: UUID,
     endpoint: ConnectionEndpoint,
     utcOffsetSeconds: Int32?,
@@ -464,30 +440,63 @@ public final class AppleRustEngineBridge: Sendable {
   ) async throws -> UInt64 {
     do {
       return try await host.runWrite { [self] runtime in
-        guard activeLink.withLock({ $0 === holder }),
+        guard linkLifecycle.withLock({ $0.activeLink === holder }),
               !isClosed,
               holder.isAttaching,
               holder.link.isBindingActive else {
           throw attachAbortedError(for: holder)
         }
-        let generation = try runtime.transportConnected(
-          transportId: transportID.ffiBytes,
-          connectionMethod: endpoint.ffiConnectionMethod,
-          utcOffsetSecs: utcOffsetSeconds,
-          forceFullSync: forceFullSync,
-          monotonicMs: clock.monotonicMilliseconds(),
-          unixSecs: clock.unixSeconds()
-        )
-        if activeLink.withLock({ $0 === holder }),
+        directiveDispatchState.withLock { state in
+          state.registeringGeneration = true
+          state.deferred.removeAll()
+        }
+        let generation: UInt64
+        do {
+          generation = try runtime.transportConnected(
+            transportId: transportID.ffiBytes,
+            connectionMethod: endpoint.ffiConnectionMethod,
+            utcOffsetSecs: utcOffsetSeconds,
+            forceFullSync: forceFullSync,
+            monotonicMs: clock.monotonicMilliseconds(),
+            unixSecs: clock.unixSeconds()
+          )
+        } catch {
+          directiveDispatchState.withLock { state in
+            state.registeringGeneration = false
+            state.deferred.removeAll()
+          }
+          throw error
+        }
+
+        if linkLifecycle.withLock({ $0.activeLink === holder }),
            !isClosed,
            holder.link.isBindingActive,
-           holder.transitionAttachingToAttached() {
-          holder.generationLatch.complete(generation)
+           holder.transitionAttachingToAttached(generation: generation) {
+          holder.link.setListener(
+            RustMeshLinkListener(
+              onReceived: { [inboundContinuation] bytes in
+                inboundContinuation.yield(.frame(holder, generation, bytes))
+              },
+              onDisconnected: onDisconnected
+            )
+          )
+          holder.link.startReceiving()
+          directiveDispatchState.withLock { state in
+            let deferred = state.deferred
+            state.deferred.removeAll()
+            state.registeringGeneration = false
+            for directive in deferred {
+              handleControlDirective(directive)
+            }
+          }
           return generation
         }
 
+        directiveDispatchState.withLock { state in
+          state.registeringGeneration = false
+          state.deferred.removeAll()
+        }
         holder.markAborted()
-        holder.generationLatch.cancel()
         if holder.markDisconnectedReported() {
           clearCancelledWrites(upTo: generation)
           invokeIgnoringClosed(runtime) {
@@ -509,7 +518,7 @@ public final class AppleRustEngineBridge: Sendable {
   }
 
   private func attachAbortedError(for holder: ActiveLink) -> any Error {
-    let stillActive = activeLink.withLock { $0 === holder } && !isClosed
+    let stillActive = linkLifecycle.withLock { $0.activeLink === holder } && !isClosed
     guard stillActive, let dropReason = holder.abortedDropReason else {
       return CancellationError()
     }
@@ -528,8 +537,14 @@ public final class AppleRustEngineBridge: Sendable {
     deadlineUpdate: FfiDeadlineUpdate
   ) {
     guard !isClosed else { return }
-    for directive in directives {
-      handleControlDirective(directive)
+    directiveDispatchState.withLock { state in
+      if state.registeringGeneration {
+        state.deferred.append(contentsOf: directives)
+      } else {
+        for directive in directives {
+          handleControlDirective(directive)
+        }
+      }
     }
     switch deadlineUpdate {
     case .unchanged:
@@ -553,7 +568,7 @@ public final class AppleRustEngineBridge: Sendable {
       _ = cancelledWrites.withLock { $0.insert(key) }
       if let activeWrite = inFlightWrite.withLock({ $0?.key == key ? $0 : nil }) {
         activeWrite.task.cancel()
-        if let holder = activeLink.withLock({ $0 }) {
+        if let holder = linkLifecycle.withLock({ $0.activeLink }) {
           enqueueTeardown {
             await holder.link.cancelUnsubmittedWrites()
           }
@@ -577,7 +592,7 @@ public final class AppleRustEngineBridge: Sendable {
 
   private func handleRemovePairingDirective(radioIDBytes: Data, pairingIDBytes: Data) {
     guard let handler = pairingRemovalHandler else { return }
-    enqueueTeardown { [self] in
+    enqueuePairingRemoval { [self] in
       guard let radioID = UUID(ffiBytes: radioIDBytes) else { return }
       let outcome: PairingOutcome = if let targetPeripheralID = await resolveBluetoothPeripheralID(
         radioIDBytes: radioIDBytes,
@@ -647,9 +662,8 @@ public final class AppleRustEngineBridge: Sendable {
       }
     }
 
-    guard let holder = activeLink.withLock({ $0 }),
-          let holderGeneration = await holder.generationLatch.awaitValue(),
-          holderGeneration == frame.generation,
+    guard let holder = linkLifecycle.withLock({ $0.activeLink }),
+          holder.generationOrNil == frame.generation,
           await holder.link.isConnected else {
       await reportWriteCompleted(
         generation: frame.generation,
@@ -677,27 +691,22 @@ public final class AppleRustEngineBridge: Sendable {
 
   private func dispatchInboundSignal(_ signal: InboundSignal) async {
     switch signal {
-    case let .frame(holder, bytes):
-      guard let generation = await holder.generationLatch.awaitValue() else { return }
-      guard activeLink.withLock({ $0 === holder }) else { return }
+    case let .frame(holder, generation, bytes):
+      guard linkLifecycle.withLock({ $0.activeLink === holder }) else { return }
       await invokeRuntimeWriteIgnoringClosed { [self] runtime in
         try runtime.inboundFrame(generation: generation, bytes: bytes, clock: currentClock())
       }
 
-    case let .dropped(holder, reason):
-      let generation = await holder.generationLatch.awaitValue()
-      guard clearLinkHolder(holder), let generation else { return }
+    case let .dropped(holder, generation, reason):
       let observer = dropObserverBox.withLock { $0 }
-      await runUncancelled { [self] in
+      guard let detached = detachLink(where: { $0 === holder }, teardown: { [self] holder, _ in
         do {
           try await host.runWrite { [self] runtime in
             // Deliver the typed drop reason before notifying Rust so generic Disconnected never clobbers it.
             defer {
               if holder.markDisconnectedReported() {
                 clearCancelledWrites(upTo: generation)
-                invokeIgnoringClosed(runtime) {
-                  try $0.transportDisconnected(generation: generation, clock: currentClock())
-                }
+                invokeIgnoringClosed(runtime) { try $0.transportDisconnected(generation: generation, clock: currentClock()) }
               }
             }
             try observer?(reason, generation)
@@ -706,7 +715,8 @@ public final class AppleRustEngineBridge: Sendable {
           logWarning("Link drop observer failed: \(RustErrorBridge.describeError(error))")
         }
         await holder.link.disconnect()
-      }
+      }) else { return }
+      await detached.task.value
     }
   }
 
@@ -740,74 +750,38 @@ public final class AppleRustEngineBridge: Sendable {
     }
   }
 
+  @discardableResult
+  private func detachLink(
+    where predicate: (ActiveLink) -> Bool = { _ in true },
+    teardown: @escaping @Sendable (ActiveLink, UInt64?) async -> Void
+  ) -> (holder: ActiveLink, generation: UInt64?, task: Task<Void, Never>)? {
+    let detached = linkLifecycle.withLock { state -> (ActiveLink, UInt64?, Task<Void, Never>)? in
+      guard let holder = state.activeLink, predicate(holder) else { return nil }
+      state.activeLink = nil
+      let generation = holder.generationOrNil
+      holder.markAborted()
+      let task = registerTeardownTask(in: &state) { await teardown(holder, generation) }
+      return (holder, generation, task)
+    }
+    detached?.0.link.setListener(nil)
+    return detached
+  }
+
   private func detachActiveLink(notifyEngine: Bool) async {
-    guard let holder = activeLink.withLock({ current -> ActiveLink? in
-      let old = current
-      current = nil
-      return old
-    }) else {
-      return
-    }
-    holder.markAborted()
-    holder.link.setListener(nil)
-    let generation = holder.generationOrNil
-    holder.generationLatch.cancel()
-    if let generation {
-      clearCancelledWrites(upTo: generation)
-    }
-    cancelCurrentInFlightWrite()
-    await runUncancelled { [self] in
+    guard let detached = detachLink(teardown: { [self] holder, generation in
       await holder.link.disconnect()
-      if notifyEngine, let generation {
-        await reportDisconnectedOnce(holder: holder, generation: generation)
-      }
-    }
+      if notifyEngine, let generation { await reportDisconnectedOnce(holder: holder, generation: generation) }
+    }) else { return }
+    if let generation = detached.generation { clearCancelledWrites(upTo: generation) }
+    cancelCurrentInFlightWrite()
+    await detached.task.value
   }
 
   private func closeMatchingGenerationAsync(_ generation: UInt64) {
-    guard let holder = activeLink.withLock({ $0 }) else { return }
-    if let currentGen = holder.generationOrNil {
-      let matched = activeLink.withLock { active -> Bool in
-        guard active === holder, currentGen == generation else { return false }
-        active = nil
-        return true
-      }
-      if matched {
-        holder.markAborted()
-        holder.link.setListener(nil)
-        clearCancelledWrites(upTo: generation)
-        enqueueTeardown {
-          await holder.link.disconnect()
-        }
-      }
-    } else {
-      enqueueTeardown { [self] in
-        guard await holder.generationLatch.awaitValue() == generation else { return }
-        let matched = activeLink.withLock { active -> Bool in
-          guard active === holder else { return false }
-          active = nil
-          return true
-        }
-        if matched {
-          holder.markAborted()
-          holder.link.setListener(nil)
-          clearCancelledWrites(upTo: generation)
-          await holder.link.disconnect()
-        }
-      }
-    }
-  }
-
-  private func clearLinkHolder(_ holder: ActiveLink) -> Bool {
-    let cleared = activeLink.withLock { current -> Bool in
-      guard current === holder else { return false }
-      current = nil
-      return true
-    }
-    if cleared {
-      holder.link.setListener(nil)
-    }
-    return cleared
+    guard detachLink(where: { $0.generationOrNil == generation }, teardown: { holder, _ in
+      await holder.link.disconnect()
+    }) != nil else { return }
+    clearCancelledWrites(upTo: generation)
   }
 
   private func cancelCurrentInFlightWrite() {
@@ -891,13 +865,50 @@ public final class AppleRustEngineBridge: Sendable {
     }
   }
 
-  private func enqueueTeardown(_ operation: @escaping @Sendable () async -> Void) {
+  @discardableResult
+  private func registerTeardownTask(
+    in state: inout LinkLifecycleState,
+    _ operation: @escaping @Sendable () async -> Void
+  ) -> Task<Void, Never> {
     let id = UUID()
     let task = Task { [weak self] in
       await operation()
-      _ = self?.teardownTasks.withLock { $0.removeValue(forKey: id) }
+      _ = self?.linkLifecycle.withLock { $0.teardownTasks.removeValue(forKey: id) }
     }
-    teardownTasks.withLock { $0[id] = task }
+    state.teardownTasks[id] = task
+    return task
+  }
+
+  private func enqueueTeardown(_ operation: @escaping @Sendable () async -> Void) {
+    linkLifecycle.withLock { state in
+      _ = registerTeardownTask(in: &state, operation)
+    }
+  }
+
+  private func enqueuePairingRemoval(_ operation: @escaping @Sendable () async -> Void) {
+    let id = UUID()
+    linkLifecycle.withLock { state in
+      state.pairingRemovalTasks[id] = Task { [weak self] in
+        await operation()
+        _ = self?.linkLifecycle.withLock { $0.pairingRemovalTasks.removeValue(forKey: id) }
+      }
+    }
+  }
+
+  private func awaitPendingTeardowns(includePairingRemovals: Bool = false) async {
+    while true {
+      let pending = linkLifecycle.withLock { state in
+        if includePairingRemovals {
+          Array(state.teardownTasks.values) + Array(state.pairingRemovalTasks.values)
+        } else {
+          Array(state.teardownTasks.values)
+        }
+      }
+      guard !pending.isEmpty else { return }
+      for task in pending {
+        await task.value
+      }
+    }
   }
 
   private func runUncancelled(_ operation: @escaping @Sendable () async -> Void) async {
@@ -925,6 +936,7 @@ protocol RustMeshLink: AnyObject, Sendable {
   var isConnected: Bool { get async }
   func setListener(_ listener: RustMeshLinkListener?)
   func connect() async throws
+  func startReceiving()
   func disconnect() async
   func writeFrame(_ bytes: Data) async -> WriteOutcome
   func cancelUnsubmittedWrites() async
@@ -932,6 +944,7 @@ protocol RustMeshLink: AnyObject, Sendable {
 
 extension RustMeshLink {
   var isBindingActive: Bool { true }
+  func startReceiving() {}
   func cancelUnsubmittedWrites() async {}
 }
 
@@ -939,6 +952,8 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
   private struct PreservationState: Sendable {
     var attachFailurePreserve: Bool
     var explicitPreserve = false
+    var didAttemptConnect = false
+    var disconnected = false
 
     var shouldPreservePhysical: Bool {
       attachFailurePreserve || explicitPreserve
@@ -947,8 +962,9 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
 
   private let transport: any iOSMeshTransport
   private let deviceID: UUID
-  let sessionBinding: SessionTransportBinding
+  private let active = Mutex(true)
   private let listenerBox = Mutex<RustMeshLinkListener?>(nil)
+  private let pendingStream = Mutex<AsyncStream<Data>?>(nil)
   private let receiveTask = Mutex<Task<Void, Never>?>(nil)
   private let disconnectedFired = Mutex(false)
   private let preservation: Mutex<PreservationState>
@@ -960,7 +976,6 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
   init(
     transport: any iOSMeshTransport,
     deviceID: UUID,
-    sessionBinding: SessionTransportBinding = SessionTransportBinding(),
     preservePhysicalOnFailure: Bool = false,
     installLifecycleHandler: Bool = true,
     onReconnected: (@Sendable (BLELifecycleOrigin) -> Void)? = nil,
@@ -968,7 +983,6 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
   ) {
     self.transport = transport
     self.deviceID = deviceID
-    self.sessionBinding = sessionBinding
     defaultPreservePhysicalOnFailure = preservePhysicalOnFailure
     self.installLifecycleHandler = installLifecycleHandler
     preservation = Mutex(PreservationState(attachFailurePreserve: preservePhysicalOnFailure))
@@ -977,7 +991,7 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
   }
 
   var isBindingActive: Bool {
-    sessionBinding.isActive
+    active.withLock { $0 }
   }
 
   func setPreservePhysicalLinkOnDisconnect(_ preserve: Bool) {
@@ -987,7 +1001,7 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
 
   func clearAttachFailurePreservation() {
     preservation.withLock { state in
-      if sessionBinding.isActive {
+      if isBindingActive {
         state.attachFailurePreserve = false
       }
     }
@@ -995,7 +1009,7 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
 
   var isConnected: Bool {
     get async {
-      guard sessionBinding.isActive else { return false }
+      guard isBindingActive else { return false }
       return await transport.isConnected
     }
   }
@@ -1006,7 +1020,13 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
 
   func connect() async throws {
     disconnectedFired.withLock { $0 = false }
-    preservation.withLock { $0.attachFailurePreserve = defaultPreservePhysicalOnFailure }
+    let canConnect = preservation.withLock { state -> Bool in
+      guard !state.disconnected else { return false }
+      state.attachFailurePreserve = defaultPreservePhysicalOnFailure
+      state.didAttemptConnect = true
+      return true
+    }
+    guard canConnect, isBindingActive else { throw CancellationError() }
     if installLifecycleHandler {
       let expectedDeviceID = deviceID
       let forwardedReconnected = onReconnected
@@ -1020,13 +1040,21 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
         forwardedLifecycle?(event)
       }
     }
-    _ = await transport.makeSessionTransport(deviceID: deviceID, binding: sessionBinding)
-    try sessionBinding.beginOperation()
-    defer { sessionBinding.endOperation() }
-    try await transport.connect(sessionBinding: sessionBinding)
-    try sessionBinding.checkActive()
-    await transport.refreshDataStream(sessionBinding: sessionBinding)
-    let stream = await transport.receivedData(sessionBinding: sessionBinding)
+    guard isBindingActive else { throw CancellationError() }
+    await transport.setDeviceID(deviceID)
+    try await transport.connect()
+    guard isBindingActive else { throw CancellationError() }
+    await transport.refreshDataStream()
+    guard isBindingActive else { throw CancellationError() }
+    let stream = await transport.receivedData
+    pendingStream.withLock { $0 = stream }
+  }
+
+  func startReceiving() {
+    guard isBindingActive,
+          let stream = pendingStream.withLock({ let current = $0; $0 = nil; return current }) else {
+      return
+    }
     let reader = Task { [weak self] in
       for await data in stream {
         guard !Task.isCancelled else { break }
@@ -1040,49 +1068,50 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
   }
 
   func disconnect() async {
-    sessionBinding.revoke()
+    active.withLock { $0 = false }
+    pendingStream.withLock { $0 = nil }
     receiveTask.withLock { old in
       old?.cancel()
       old = nil
     }
-    let preservePhysical = preservation.withLock { $0.shouldPreservePhysical }
-    if !preservePhysical {
-      await transport.cancelPendingEstablishment(sessionBinding: sessionBinding)
+    let action = preservation.withLock { state -> (shouldDisconnect: Bool, preservePhysical: Bool) in
+      guard !state.disconnected else { return (false, true) }
+      state.disconnected = true
+      guard state.didAttemptConnect else { return (false, true) }
+      return (true, state.shouldPreservePhysical)
     }
-    await transport.cancelUnsubmittedWrites(sessionBinding: sessionBinding)
-    if !preservePhysical {
-      await transport.disconnect(sessionBinding: sessionBinding)
+    guard action.shouldDisconnect else { return }
+    if !action.preservePhysical {
+      await transport.cancelPendingEstablishment()
+    }
+    await transport.cancelUnsubmittedWrites()
+    if !action.preservePhysical {
+      await transport.disconnect()
     }
   }
 
   func cancelUnsubmittedWrites() async {
-    await transport.cancelUnsubmittedWrites(sessionBinding: sessionBinding)
+    await transport.cancelUnsubmittedWrites()
   }
 
   func writeFrame(_ bytes: Data) async -> WriteOutcome {
-    guard sessionBinding.isActive else {
+    guard isBindingActive else {
       return .linkRejectedBeforeSubmit
     }
 
     let submitted = Mutex(false)
     do {
-      try sessionBinding.beginOperation()
-    } catch {
-      return .linkRejectedBeforeSubmit
-    }
-    defer { sessionBinding.endOperation() }
-    do {
-      if !(transport is iOSBLETransport) {
+      if !(transport is BLEStateMachine) {
         guard await transport.isConnected else {
           return .linkRejectedBeforeSubmit
         }
       }
       if await transport.supportsWriteWithoutResponse {
-        try await transport.sendWithoutResponse(bytes, sessionBinding: sessionBinding) {
+        try await transport.sendWithoutResponse(bytes) {
           submitted.withLock { $0 = true }
         }
       } else {
-        try await transport.send(bytes, sessionBinding: sessionBinding) {
+        try await transport.send(bytes) {
           submitted.withLock { $0 = true }
         }
       }
@@ -1093,7 +1122,7 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
       if submitted.withLock({ $0 }) {
         return .failedAfterPossibleSubmit
       }
-      return sessionBinding.isActive ? .cancelledBeforeSubmit : .linkRejectedBeforeSubmit
+      return isBindingActive ? .cancelledBeforeSubmit : .linkRejectedBeforeSubmit
     } catch let bleError as BLEError {
       if submitted.withLock({ $0 }) {
         return .failedAfterPossibleSubmit
@@ -1114,7 +1143,7 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
     guard event.origin.deviceID == deviceID else { return }
     switch event {
     case let .disconnected(_, error):
-      sessionBinding.revoke()
+      active.withLock { $0 = false }
       let reason: AppleRustEngineBridge.LinkDropReason = switch error {
       case .authenticationFailed?, .pairingFailed?:
         .bondLost
@@ -1124,11 +1153,10 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
       notifyDropOnce(reason)
 
     case .remoteLinkLost:
-      // Pre-transition timestamp notice; the terminal .autoReconnecting or .disconnected follows immediately.
-      sessionBinding.revoke()
+      active.withLock { $0 = false }
 
     case .autoReconnecting:
-      sessionBinding.revoke()
+      active.withLock { $0 = false }
       preservation.withLock { $0.explicitPreserve = true }
       notifyDropOnce(.autoReconnecting)
 
@@ -1153,9 +1181,10 @@ final class WiFiTransportLinkAdapter: RustMeshLink, Sendable {
   private let transport: any WiFiMeshTransport
   private let host: String
   private let port: UInt16
-  let sessionBinding: SessionTransportBinding
+  private let active = Mutex(true)
   private let onSocketDisconnected: (@Sendable (Error?, CFAbsoluteTime) -> Void)?
   private let listenerBox = Mutex<RustMeshLinkListener?>(nil)
+  private let pendingStream = Mutex<AsyncStream<Data>?>(nil)
   private let receiveTask = Mutex<Task<Void, Never>?>(nil)
   private let disconnectedFired = Mutex(false)
 
@@ -1163,23 +1192,21 @@ final class WiFiTransportLinkAdapter: RustMeshLink, Sendable {
     transport: any WiFiMeshTransport,
     host: String,
     port: UInt16,
-    sessionBinding: SessionTransportBinding = SessionTransportBinding(),
     onSocketDisconnected: (@Sendable (Error?, CFAbsoluteTime) -> Void)? = nil
   ) {
     self.transport = transport
     self.host = host
     self.port = port
-    self.sessionBinding = sessionBinding
     self.onSocketDisconnected = onSocketDisconnected
   }
 
   var isBindingActive: Bool {
-    sessionBinding.isActive
+    active.withLock { $0 }
   }
 
   var isConnected: Bool {
     get async {
-      guard sessionBinding.isActive else { return false }
+      guard isBindingActive else { return false }
       return await transport.isConnected
     }
   }
@@ -1190,18 +1217,25 @@ final class WiFiTransportLinkAdapter: RustMeshLink, Sendable {
 
   func connect() async throws {
     disconnectedFired.withLock { $0 = false }
-    try sessionBinding.beginOperation()
-    defer { sessionBinding.endOperation() }
+    guard isBindingActive else { throw CancellationError() }
     await transport.setConnectionInfo(host: host, port: port)
     let forwardedDisconnect = onSocketDisconnected
     await transport.setDisconnectionHandler { [weak self] error, eventTime in
-      self?.sessionBinding.revoke()
+      self?.active.withLock { $0 = false }
       self?.notifyDropOnce()
       forwardedDisconnect?(error, eventTime)
     }
-    try await transport.connect(sessionBinding: sessionBinding)
-    try sessionBinding.checkActive()
-    let stream = await transport.receivedData(sessionBinding: sessionBinding)
+    try await transport.connect()
+    guard isBindingActive else { throw CancellationError() }
+    let stream = await transport.receivedData
+    pendingStream.withLock { $0 = stream }
+  }
+
+  func startReceiving() {
+    guard isBindingActive,
+          let stream = pendingStream.withLock({ let current = $0; $0 = nil; return current }) else {
+      return
+    }
     let reader = Task { [weak self] in
       for await frame in stream {
         guard !Task.isCancelled else { break }
@@ -1215,7 +1249,8 @@ final class WiFiTransportLinkAdapter: RustMeshLink, Sendable {
   }
 
   func disconnect() async {
-    sessionBinding.revoke()
+    active.withLock { $0 = false }
+    pendingStream.withLock { $0 = nil }
     receiveTask.withLock { old in
       old?.cancel()
       old = nil
@@ -1223,30 +1258,24 @@ final class WiFiTransportLinkAdapter: RustMeshLink, Sendable {
     if let concrete = transport as? WiFiTransport {
       await concrete.clearDisconnectionHandler()
     }
-    await transport.disconnect(sessionBinding: sessionBinding)
+    await transport.disconnect()
   }
 
   func writeFrame(_ bytes: Data) async -> WriteOutcome {
-    guard (try? encodeOutboundFrame(payload: bytes)) != nil else {
+    guard isBindingActive, (try? encodeOutboundFrame(payload: bytes)) != nil else {
       return .linkRejectedBeforeSubmit
     }
-    do {
-      try sessionBinding.beginOperation()
-    } catch {
-      return .linkRejectedBeforeSubmit
-    }
-    defer { sessionBinding.endOperation() }
     let submitted = Mutex(false)
     do {
       if let concrete = transport as? WiFiTransport {
-        try await concrete.send(bytes, sessionBinding: sessionBinding) {
+        try await concrete.send(bytes) {
           submitted.withLock { $0 = true }
         }
       } else {
         guard await transport.isConnected else {
           return .linkRejectedBeforeSubmit
         }
-        try await transport.send(bytes, sessionBinding: sessionBinding) {
+        try await transport.send(bytes) {
           submitted.withLock { $0 = true }
         }
       }
@@ -1255,7 +1284,7 @@ final class WiFiTransportLinkAdapter: RustMeshLink, Sendable {
       if submitted.withLock({ $0 }) {
         return .failedAfterPossibleSubmit
       }
-      return sessionBinding.isActive ? .cancelledBeforeSubmit : .linkRejectedBeforeSubmit
+      return isBindingActive ? .cancelledBeforeSubmit : .linkRejectedBeforeSubmit
     } catch {
       return submitted.withLock { $0 } ? .failedAfterPossibleSubmit : .linkRejectedBeforeSubmit
     }
@@ -1273,71 +1302,10 @@ final class WiFiTransportLinkAdapter: RustMeshLink, Sendable {
   }
 }
 
-private final class GenerationLatch: Sendable {
-  private enum State {
-    case pending([CheckedContinuation<UInt64?, Never>])
-    case completed(UInt64)
-    case cancelled
-  }
-
-  private let state = Mutex<State>(.pending([]))
-
-  var valueOrNil: UInt64? {
-    state.withLock { current in
-      if case let .completed(generation) = current {
-        return generation
-      }
-      return nil
-    }
-  }
-
-  func complete(_ generation: UInt64) {
-    let waiters = state.withLock { current -> [CheckedContinuation<UInt64?, Never>] in
-      guard case let .pending(waiters) = current else { return [] }
-      current = .completed(generation)
-      return waiters
-    }
-    for waiter in waiters {
-      waiter.resume(returning: generation)
-    }
-  }
-
-  func cancel() {
-    let waiters = state.withLock { current -> [CheckedContinuation<UInt64?, Never>] in
-      guard case let .pending(waiters) = current else { return [] }
-      current = .cancelled
-      return waiters
-    }
-    for waiter in waiters {
-      waiter.resume(returning: nil)
-    }
-  }
-
-  func awaitValue() async -> UInt64? {
-    await withCheckedContinuation { continuation in
-      let immediate = state.withLock { current -> (resolved: Bool, value: UInt64?) in
-        switch current {
-        case var .pending(waiters):
-          waiters.append(continuation)
-          current = .pending(waiters)
-          return (false, nil)
-        case let .completed(generation):
-          return (true, generation)
-        case .cancelled:
-          return (true, nil)
-        }
-      }
-      if immediate.resolved {
-        continuation.resume(returning: immediate.value)
-      }
-    }
-  }
-}
-
 private final class ActiveLink: Sendable {
   private enum Phase: Sendable {
     case attaching
-    case attached
+    case attached(UInt64)
     case aborted
   }
 
@@ -1348,7 +1316,6 @@ private final class ActiveLink: Sendable {
   }
 
   let link: any RustMeshLink
-  let generationLatch = GenerationLatch()
   private let state = Mutex(State())
 
   init(link: any RustMeshLink) {
@@ -1356,24 +1323,47 @@ private final class ActiveLink: Sendable {
   }
 
   var generationOrNil: UInt64? {
-    generationLatch.valueOrNil
+    state.withLock { current in
+      if case let .attached(generation) = current.phase {
+        return generation
+      }
+      return nil
+    }
   }
 
   var isAttaching: Bool {
-    state.withLock { $0.phase == .attaching }
-  }
-
-  var isAttached: Bool {
-    state.withLock { $0.phase == .attached }
+    state.withLock { current in
+      if case .attaching = current.phase {
+        return true
+      }
+      return false
+    }
   }
 
   var abortedDropReason: AppleRustEngineBridge.LinkDropReason? {
     state.withLock { $0.abortedDropReason }
   }
 
+  func handleDisconnect(reason: AppleRustEngineBridge.LinkDropReason) -> UInt64? {
+    state.withLock { current in
+      switch current.phase {
+      case .attaching:
+        if current.abortedDropReason == nil {
+          current.abortedDropReason = reason
+        }
+        current.phase = .aborted
+        return nil
+      case let .attached(generation):
+        return generation
+      case .aborted:
+        return nil
+      }
+    }
+  }
+
   func abortIfAttaching(reason: AppleRustEngineBridge.LinkDropReason?) -> Bool {
     state.withLock { current in
-      guard current.phase == .attaching else { return false }
+      guard case .attaching = current.phase else { return false }
       if current.abortedDropReason == nil {
         current.abortedDropReason = reason
       }
@@ -1382,10 +1372,10 @@ private final class ActiveLink: Sendable {
     }
   }
 
-  func transitionAttachingToAttached() -> Bool {
+  func transitionAttachingToAttached(generation: UInt64) -> Bool {
     state.withLock { current in
-      guard current.phase == .attaching else { return false }
-      current.phase = .attached
+      guard case .attaching = current.phase else { return false }
+      current.phase = .attached(generation)
       return true
     }
   }

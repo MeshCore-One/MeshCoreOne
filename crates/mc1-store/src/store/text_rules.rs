@@ -9,7 +9,7 @@ use crate::store::{
 };
 use meshcore::ContactType;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 pub(crate) const BLOCKED_SENDER_SELECT_COLS: &str = "id, radio_id, name, date_blocked";
 
@@ -194,48 +194,34 @@ impl SqliteStore {
                 return Ok(ChannelTextRulesDecision::Suppressed { recorded: false });
             }
 
-            let Some(pref) = preference else {
-                return Ok(ChannelTextRulesDecision::Allowed);
-            };
-            if pref.rules().is_empty() {
-                return Ok(ChannelTextRulesDecision::Allowed);
-            }
             let kind =
                 TextRulesKind::for_channel(channel_index, channel_name.as_deref().unwrap_or(""));
-            let key = conv_id.map(|conversation_id| TextRulesKey {
-                radio_id,
-                conversation_id,
-            });
-            if !pref.effective(kind, key, raw_override) {
-                return Ok(ChannelTextRulesDecision::Allowed);
-            }
-
-            let body_for_match = (!is_reaction).then_some(field_body);
-            let Some(rule_match) = pref.first_match(body_for_match, field_sender) else {
-                return Ok(ChannelTextRulesDecision::Allowed);
-            };
-            let recorded = if !is_reaction {
-                let entry = RecentlyBlockedMessageDto {
-                    id: new_uuid_v4()?,
+            if let Some(recorded) = evaluate_and_record_text_rule_tx(
+                tx,
+                preference,
+                TextRuleEvaluation {
                     radio_id,
+                    kind,
                     conversation_id: conv_id,
+                    recorded_conversation_id: conv_id,
+                    text_rules_override: raw_override,
                     sender_prefix: None,
                     sender_timestamp,
-                    text_type_raw_value: Some(wire_text_type),
-                    wire_text: wire_text.to_vec(),
+                    wire_text_type,
+                    wire_text,
                     arrived_at,
-                    body: field_body.to_owned(),
-                    sender: field_sender.map(str::to_owned),
+                    body: field_body,
                     conversation_name: channel_name,
-                    radio_name: fetch_device_node_name_tx(tx, &radio_id)?,
-                    rule_match: Some(rule_match),
-                    contact_id: None,
-                };
-                record_recently_blocked_message_tx(tx, &entry)?
-            } else {
-                false
-            };
-            Ok(ChannelTextRulesDecision::Suppressed { recorded })
+                    is_reaction,
+                },
+                |_| {
+                    let s = field_sender.map(str::to_owned);
+                    Ok((s.clone(), s, None))
+                },
+            )? {
+                return Ok(ChannelTextRulesDecision::Suppressed { recorded });
+            }
+            Ok(ChannelTextRulesDecision::Allowed)
         })
     }
 }
@@ -395,7 +381,6 @@ pub(crate) fn decode_rule_match_blob(raw: &[u8]) -> Option<TextRuleMatch> {
 }
 
 pub const RECENTLY_BLOCKED_RETENTION_LIMIT: usize = 100;
-const RECENTLY_BLOCKED_PREFIX_LEN: usize = 6;
 
 fn map_recently_blocked_row(row: &Row<'_>) -> Result<RecentlyBlockedMessageDto, StorageError> {
     let raw_match: Vec<u8> = row.get(12)?;
@@ -520,63 +505,12 @@ impl SqliteStore {
         })
     }
 
-    pub fn has_recently_blocked_identity(
-        &self,
-        radio_id: UuidBytes,
-        conversation_id: Option<UuidBytes>,
-        sender_prefix: Option<&[u8]>,
-        sender_timestamp: u32,
-        text_type_raw_value: Option<u8>,
-        wire_text: &[u8],
-    ) -> Result<bool, StorageError> {
-        self.with_read(|conn| {
-            has_recently_blocked_tx(
-                conn,
-                radio_id,
-                conversation_id,
-                sender_prefix,
-                sender_timestamp,
-                text_type_raw_value,
-                wire_text,
-            )
-        })
-    }
-
     pub fn record_recently_blocked_message(
         &self,
         entry: &RecentlyBlockedMessageDto,
     ) -> Result<bool, StorageError> {
         check_finite(entry.arrived_at, "arrived_at")?;
         self.with_write_tx(|tx| record_recently_blocked_message_tx(tx, entry))
-    }
-
-    pub fn record_recently_blocked_message_checked(
-        &self,
-        entry: &RecentlyBlockedMessageDto,
-    ) -> Result<bool, StorageError> {
-        check_finite(entry.arrived_at, "arrived_at")?;
-        self.with_write_tx(|tx| {
-            if query_device_opt(tx, "radio_id = ?1", &&entry.radio_id[..])?.is_none() {
-                return Ok(false);
-            }
-            if let Some(conv_id) = entry.conversation_id {
-                let exists = query_exists(
-                    tx,
-                    "SELECT EXISTS(
-                        SELECT 1 FROM contacts WHERE radio_id = ?1 AND id = ?2
-                        UNION ALL
-                        SELECT 1 FROM channels WHERE radio_id = ?1 AND id = ?2
-                        UNION ALL
-                        SELECT 1 FROM remote_node_sessions WHERE radio_id = ?1 AND id = ?2
-                    );",
-                    params![&entry.radio_id[..], &conv_id[..]],
-                )?;
-                if !exists {
-                    return Ok(false);
-                }
-            }
-            record_recently_blocked_message_tx(tx, entry)
-        })
     }
 }
 
@@ -663,47 +597,68 @@ pub(crate) fn record_recently_blocked_message_tx(
     Ok(true)
 }
 
-pub(crate) fn bind_recently_blocked_contacts_tx(
+pub(crate) struct TextRuleEvaluation<'a> {
+    pub radio_id: UuidBytes,
+    pub kind: TextRulesKind,
+    pub conversation_id: Option<UuidBytes>,
+    pub recorded_conversation_id: Option<UuidBytes>,
+    pub text_rules_override: TextRulesOverride,
+    pub sender_prefix: Option<&'a [u8]>,
+    pub sender_timestamp: u32,
+    pub wire_text_type: u8,
+    pub wire_text: &'a [u8],
+    pub arrived_at: f64,
+    pub body: &'a str,
+    pub conversation_name: Option<String>,
+    pub is_reaction: bool,
+}
+
+pub(crate) fn evaluate_and_record_text_rule_tx(
     tx: &Transaction<'_>,
-    radios: &HashSet<UuidBytes>,
-) -> Result<(), StorageError> {
-    let mut q_unbound = tx.prepare("SELECT id, sender_prefix FROM main.recently_blocked_messages WHERE radio_id = ?1 AND conversation_id IS NULL AND contact_id IS NULL AND sender_prefix IS NOT NULL;")?;
-    let mut q_contacts =
-        tx.prepare("SELECT id, public_key FROM main.contacts WHERE radio_id = ?1;")?;
-    let mut upd =
-        tx.prepare("UPDATE main.recently_blocked_messages SET contact_id = ?2 WHERE id = ?1;")?;
-    for rid in radios {
-        let mut unbound = Vec::new();
-        {
-            let mut rows = q_unbound.query([&rid[..]])?;
-            while let Some(r) = rows.next()? {
-                unbound.push((blob_uuid(r, 0)?, r.get::<_, Vec<u8>>(1)?));
-            }
-        }
-        if unbound.is_empty() {
-            continue;
-        }
-        let mut by_prefix: HashMap<Vec<u8>, Option<UuidBytes>> = HashMap::new();
-        {
-            let mut rows = q_contacts.query([&rid[..]])?;
-            while let Some(r) = rows.next()? {
-                let cid = blob_uuid(r, 0)?;
-                let pk: Vec<u8> = r.get(1)?;
-                let prefix = pk
-                    .get(..RECENTLY_BLOCKED_PREFIX_LEN.min(pk.len()))
-                    .unwrap_or(&[])
-                    .to_vec();
-                by_prefix
-                    .entry(prefix)
-                    .and_modify(|s| *s = None)
-                    .or_insert(Some(cid));
-            }
-        }
-        for (row_id, prefix) in unbound {
-            if let Some(Some(cid)) = by_prefix.get(&prefix) {
-                upd.execute(params![&row_id[..], &cid[..]])?;
-            }
-        }
+    preference: Option<&TextRulesPreference>,
+    eval: TextRuleEvaluation<'_>,
+    resolve_sender: impl FnOnce(
+        &Transaction<'_>,
+    ) -> Result<
+        (Option<String>, Option<String>, Option<UuidBytes>),
+        StorageError,
+    >,
+) -> Result<Option<bool>, StorageError> {
+    let Some(pref) = preference.filter(|p| !p.rules().is_empty()) else {
+        return Ok(None);
+    };
+    let key = eval.conversation_id.map(|conversation_id| TextRulesKey {
+        radio_id: eval.radio_id,
+        conversation_id,
+    });
+    if !pref.effective(eval.kind, key, eval.text_rules_override) {
+        return Ok(None);
     }
-    Ok(())
+    let (match_sender, display_sender, contact_id) = resolve_sender(tx)?;
+    let body_for_match = (!eval.is_reaction).then_some(eval.body);
+    let Some(rule_match) = pref.first_match(body_for_match, match_sender.as_deref()) else {
+        return Ok(None);
+    };
+    let recorded = if !eval.is_reaction {
+        let entry = RecentlyBlockedMessageDto {
+            id: new_uuid_v4()?,
+            radio_id: eval.radio_id,
+            conversation_id: eval.recorded_conversation_id,
+            sender_prefix: eval.sender_prefix.map(ToOwned::to_owned),
+            sender_timestamp: eval.sender_timestamp,
+            text_type_raw_value: Some(eval.wire_text_type),
+            wire_text: eval.wire_text.to_vec(),
+            arrived_at: eval.arrived_at,
+            body: eval.body.to_owned(),
+            sender: display_sender,
+            conversation_name: eval.conversation_name,
+            radio_name: fetch_device_node_name_tx(tx, &eval.radio_id)?,
+            rule_match: Some(rule_match),
+            contact_id,
+        };
+        record_recently_blocked_message_tx(tx, &entry)?
+    } else {
+        false
+    };
+    Ok(Some(recorded))
 }

@@ -151,7 +151,7 @@ import Testing
         defaults: defaults,
         stateMachine: MockBLEStateMachine(),
         transport: transport,
-        pairing: AccessorySetupPairingService(accessorySetupKit: pairing)
+        pairing: pairing
       )
       try await manager.persistenceStore.saveDevice(device)
       pairing.setPairedAccessories([ASAccessory(bluetoothIdentifier: device.id, displayName: device.nodeName)])

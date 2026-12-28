@@ -59,7 +59,6 @@ struct ChatsListModifiers: ViewModifier {
             connectionState: { appState.connectionState },
             connectedDevice: { appState.connectedDevice },
             currentRadioID: { appState.currentRadioID },
-            reactionService: { appState.services?.reactionService },
             chatSendQueueService: { appState.services?.chatSendQueueService },
             inlineImageDimensionsStore: { nil },
             prefetchDataStore: { nil }

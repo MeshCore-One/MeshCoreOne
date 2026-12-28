@@ -35,9 +35,7 @@ fn emit_msg_enqueued(fx: &mut Fx, has_contact: bool, has_channel: bool) {
     if has_channel {
         scopes |= crate::types::DirtyScopes::CHANNELS;
     }
-    fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-        scopes,
-    )));
+    fx.push(EngineEffect::Dirty(scopes));
 }
 
 pub(crate) fn enqueue_err_to_session(err: AppEngineError) -> SessionError {
@@ -767,7 +765,11 @@ impl AppEngine {
         }
         let updated = self
             .store
-            .update_message_status_unless_delivered(message_id, MESSAGE_STATUS_FAILED)?;
+            .update_message_status_unless_delivered_with_reaction(
+                message_id,
+                MESSAGE_STATUS_FAILED,
+            )?
+            .updated;
         if updated {
             fx.push(EngineEffect::Push(
                 crate::types::PushEvent::MessageStatusResolved {

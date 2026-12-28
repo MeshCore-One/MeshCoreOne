@@ -559,6 +559,8 @@ fn framer_path_len_lpp_and_wire_validation_invariants() {
         (2, LppSensorType::Polyline, &LppValue::Float(25.5))
     );
     assert_eq!(decode_lpp(b"\x01\x67\x00\xff\x09").len(), 1);
+    assert!(decode_lpp(b"\x01\xf0\x07\x01\x00\x00\x01\x00\x00\x02").is_empty());
+    assert!(decode_lpp(b"\x01\xf0\x08\x01\x00\x00\x01\x00\x00").is_empty());
 
     let hdr = |c: u8| vec![c, 0, 1, 2, 3, 4, 5, 6];
     let st = |tail: &[u8]| [hdr(0x87), vec![0; 48], tail.to_vec()].concat();

@@ -73,7 +73,7 @@ struct NewTextRuleSheet: View {
     let rule = TextRulesPreference.Rule(phrase: trimmedPhrase, lookIn: lookIn, match: match)
     guard rule.isValid else { return }
     do {
-      try appState.connectionManager.updateTextRules { $0.append(rule) }
+      try appState.updateTextRules { $0.append(rule) }
       dismiss()
     } catch {
       errorMessage = L10n.Settings.TextRules.saveFailed

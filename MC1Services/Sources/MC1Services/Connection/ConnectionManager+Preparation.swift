@@ -22,7 +22,6 @@ extension ConnectionManager {
     bridge: AppleRustEngineBridge,
     preservePhysicalBLE: Bool
   ) async throws -> ConnectionResource {
-    let binding = attempt.binding
     await pushRuntimePreferences(to: host, force: true)
     try requireAttemptOwnership(request, attempt)
 
@@ -32,11 +31,7 @@ extension ConnectionManager {
       if pairing.isSessionActive, !pairing.isDeviceConnectable(deviceID) {
         throw ConnectionError.deviceNotFound
       }
-      guard shouldAllowConnection(force: request.forceReconnect) else {
-        throw BLEError.connectionFailed("Connection blocked by circuit breaker (cooling down)")
-      }
       let resource = ConnectionResource(
-        binding: binding,
         rustGeneration: 0,
         bridge: bridge,
         wifi: nil,
@@ -51,7 +46,6 @@ extension ConnectionManager {
         rustGeneration = try await bridge.attachBLE(
           transport: transport,
           deviceID: deviceID,
-          sessionBinding: binding,
           preservePhysicalOnFailure: preservePhysicalBLE,
           installLifecycleHandler: false,
           utcOffsetSeconds: utcOffsetSeconds,
@@ -74,7 +68,6 @@ extension ConnectionManager {
     case let .wifi(hostName, port):
       let socket = makeWiFiTransport()
       let resource = ConnectionResource(
-        binding: binding,
         rustGeneration: 0,
         bridge: bridge,
         wifi: socket,
@@ -89,14 +82,13 @@ extension ConnectionManager {
           transportID: UUID(),
           host: hostName,
           port: port,
-          sessionBinding: binding,
           utcOffsetSeconds: utcOffsetSeconds,
           forceFullSync: request.forceFullSync,
           onSocketDisconnected: { [weak self, weak resource, weak socket] error, eventTime in
-            binding.revoke()
             Task { @MainActor in
               guard let self, let resource, let socket,
                     self.installedLink?.resource === resource else { return }
+              resource.revoke()
               await self.handleWiFiDisconnection(error: error, remoteLossAt: eventTime, source: socket)
             }
           }
@@ -164,11 +156,6 @@ extension ConnectionManager {
       device: device
     )
     try requireAttemptOwnership(request, attempt)
-
-    #if DEBUG
-      try await testConnectionSelectionHandler?(request.id)
-      try requireAttemptOwnership(request, attempt)
-    #endif
 
     if membershipBatch?.radioID != device.radioID {
       membershipBatch = nil
@@ -258,13 +245,10 @@ extension ConnectionManager {
       await promoteLinkToReady(link, hasCleanRecipientData: hasCleanRecipientData)
     }
 
-    #if DEBUG
-      await testPostSetupResultHandler?(link.generation)
-    #endif
     guard owns(link) else {
       return resultForRetiredLink(request)
     }
-    recordConnectionSuccess()
+    consecutiveRebuildFailures = 0
     stopReconnectionWatchdog()
     return .operational(link.snapshot)
   }

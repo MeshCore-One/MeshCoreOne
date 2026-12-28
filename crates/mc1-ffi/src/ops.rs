@@ -152,31 +152,21 @@ pub enum FfiRadioWrite {
         public_key: PublicKey32,
     },
     SetLocation {
-        latitude: f64,
-        longitude: f64,
+        latitude: Option<f64>,
+        longitude: Option<f64>,
         manual: bool,
-    },
-    SetLatitude {
-        latitude: f64,
-    },
-    SetLongitude {
-        longitude: f64,
     },
     ApplyRadioPreset {
         preset_id: String,
     },
     SetRadioParams {
         frequency_khz: u32,
-        bandwidth_hz: u32,
-        spreading_factor: u8,
-        coding_rate: u8,
+        bandwidth_hz: Option<u32>,
+        spreading_factor: Option<u8>,
+        coding_rate: Option<u8>,
         client_repeat: Option<bool>,
         applied_radio_preset_id: Option<String>,
         preserve_live_repeat: bool,
-    },
-    SetRadioFrequency {
-        frequency_khz: u32,
-        client_repeat: Option<bool>,
     },
     ApplyOtherParams {
         intent: OtherParamsIntent,
@@ -287,7 +277,12 @@ fn out_unit(e: Ef) -> Result<(), FfiError> {
 
 fn out_cli(e: Ef) -> Result<String, FfiError> {
     match e {
-        Ef::RadioCliCompleted { result, .. } | Ef::RemoteCliCompleted { result, .. } => Ok(result?),
+        Ef::SettingsOpCompleted {
+            result: Ok(So::CliReply(s)),
+            ..
+        } => Ok(s),
+        Ef::SettingsOpCompleted { result: Err(e), .. } => Err(e.into()),
+        Ef::RemoteCliCompleted { result, .. } => Ok(result?),
         _ => Err(bad_resp()),
     }
 }
@@ -419,16 +414,6 @@ impl FfiRadioWrite {
             Self::Reboot => Sc::RebootRadio,
             Self::SetTxPower { power } => Sc::SetTxPower { power },
             Self::SetNodeName { name } => Sc::SetNodeName { name },
-            Self::SetLatitude { latitude } => Sc::SetLocation {
-                latitude: Some(latitude),
-                longitude: None,
-                disable_gps: true,
-            },
-            Self::SetLongitude { longitude } => Sc::SetLocation {
-                latitude: None,
-                longitude: Some(longitude),
-                disable_gps: true,
-            },
             Self::ApplyRadioPreset { preset_id } => Sc::ApplyRadioPreset { preset_id },
             Self::SetRadioParams {
                 frequency_khz,
@@ -440,24 +425,12 @@ impl FfiRadioWrite {
                 preserve_live_repeat,
             } => Sc::SetRadioParams {
                 frequency_khz,
-                bandwidth_hz: Some(bandwidth_hz),
-                spreading_factor: Some(spreading_factor),
-                coding_rate: Some(coding_rate),
+                bandwidth_hz,
+                spreading_factor,
+                coding_rate,
                 client_repeat,
                 applied_radio_preset_id,
                 preserve_live_repeat,
-            },
-            Self::SetRadioFrequency {
-                frequency_khz,
-                client_repeat,
-            } => Sc::SetRadioParams {
-                frequency_khz,
-                bandwidth_hz: None,
-                spreading_factor: None,
-                coding_rate: None,
-                client_repeat,
-                applied_radio_preset_id: None,
-                preserve_live_repeat: false,
             },
             Self::ApplyOtherParams { intent } => Sc::ApplyOtherParams { intent },
             Self::SetWiFiEnabled { enabled } => Sc::SetWiFiEnabled { enabled },
@@ -467,8 +440,8 @@ impl FfiRadioWrite {
                 longitude,
                 manual,
             } => Sc::SetLocation {
-                latitude: Some(latitude),
-                longitude: Some(longitude),
+                latitude,
+                longitude,
                 disable_gps: manual,
             },
             Self::SaveWiFiCredentials { ssid, password } => {
@@ -1009,18 +982,10 @@ impl Mc1Runtime {
         clock: EngineClock,
         cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<RadioWiFiStatus, FfiError> {
-        self.run_op(
-            clock,
-            cancel,
-            |op_id| Ei::Settings {
-                op_id,
-                command: Sc::ReadWiFiStatus,
-            },
-            |e| match e {
-                Ef::RadioWiFiStatusRead { result, .. } => Ok(result?),
-                _ => Err(bad_resp()),
-            },
-        )
+        self.run_settings(clock, cancel, Sc::ReadWiFiStatus, |o| match o {
+            So::WiFiStatus(status) => Ok(status),
+            _ => Err(bad_resp()),
+        })
         .await
     }
 
@@ -1028,18 +993,10 @@ impl Mc1Runtime {
         &self,
         clock: EngineClock,
     ) -> Result<RadioWiFiCredentials, FfiError> {
-        self.run_op(
-            clock,
-            None,
-            |op_id| Ei::Settings {
-                op_id,
-                command: Sc::ReadWiFiCredentials,
-            },
-            |e| match e {
-                Ef::RadioWiFiCredentialsRead { result, .. } => Ok(result?),
-                _ => Err(bad_resp()),
-            },
-        )
+        self.run_settings(clock, None, Sc::ReadWiFiCredentials, |o| match o {
+            So::WiFiCredentials(creds) => Ok(creds),
+            _ => Err(bad_resp()),
+        })
         .await
     }
 

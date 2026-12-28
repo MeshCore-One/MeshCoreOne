@@ -101,7 +101,7 @@ struct ChatViewModelReactionFailureOrderTests {
     #expect(snapshot == .withhold)
     #expect(dividerComputed == false)
 
-    viewModel.releaseTimelineWriter()
+    viewModel.timeline.releaseOwnership()
     resumeFetch.continuation.finish()
     await failureTask.value
     await coordinator.coalescedReloadTask?.value
@@ -180,12 +180,11 @@ struct ChatViewModelReactionFailureOrderTests {
       radioID: radioID, contactID: contactID, channelIndex: channelIndex,
       text: "Reaction target", timestamp: Self.baseTimestamp + UInt32(olderCount)
     )
-    let service = ReactionService()
     let text = isChannel
-      ? service.buildReactionText(
+      ? ReactionParser.buildReactionText(
         emoji: Self.emoji, targetSender: Self.senderName, targetText: target.text, targetTimestamp: target.reactionTimestamp
       )
-      : service.buildDMReactionText(emoji: Self.emoji, targetText: target.text, targetTimestamp: target.reactionTimestamp)
+      : ReactionParser.buildDMReactionText(emoji: Self.emoji, targetText: target.text, targetTimestamp: target.reactionTimestamp)
     let reactionTimestamp = target.timestamp + 1
     let reaction = MessageDTO.testFixture(
       radioID: radioID, contactID: contactID, channelIndex: channelIndex,

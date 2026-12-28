@@ -67,7 +67,7 @@ struct AppStatePowerOffTests {
     await harness.radio.setSendError(MeshTransportError.notConnected, for: .runCliCommand)
     await harness.radio.releaseSubmissions(for: .runCliCommand)
 
-    await #expect(throws: PowerOffSuperseded.self) { try await task.value }
+    await #expect(throws: CancellationError.self) { try await task.value }
     #expect(harness.appState.connectionManager.services === replacementServices)
     #expect(harness.appState.connectionManager.connectionIntent.wantsConnection)
     #expect(harness.appState.connectionState == .ready)
@@ -111,76 +111,6 @@ struct AppStatePowerOffTests {
     #expect(harness.appState.settingsEventsTask != nil)
     #expect(harness.appState.remoteAdminWorkspaces.repeater(for: replacement.node).settings === replacement.settings)
     #expect(harness.appState.connectionManager.services === replacement.services)
-  }
-
-  @Test
-  func `a same-radio installation during teardown revokes cleanup before the guard`() async throws {
-    let clock = TestRustClock()
-    let harness = try await makeHarness(clock: clock)
-    let teardownGate = Gate()
-    defer {
-      Task { await teardownGate.open() }
-      harness.cleanup()
-    }
-    let device = try #require(harness.appState.connectedDevice)
-
-    let probe = CleanupProbe()
-    var teardownStarted = false
-    harness.appState.connectionManager.testConnectionTeardownHandler = {
-      teardownStarted = true
-      await teardownGate.wait()
-    }
-    harness.appState.powerOffEndActivityOverride = {
-      probe.endActivityStarted = true
-      await probe.gate.wait()
-    }
-    let task = Task {
-      do {
-        try await harness.appState.powerOffRadio()
-        probe.outcome = .success(())
-      } catch {
-        probe.outcome = .failure(error)
-      }
-    }
-
-    try await waitUntil("owned disconnect should park") {
-      advancePowerOffClockIfParked(clock)
-      return teardownStarted
-    }
-    let services = ServiceContainer(
-      host: harness.container.host,
-      dataStore: harness.appState.connectionManager.persistenceStore,
-      radioID: device.radioID
-    )
-    let eventTask = makeOpenEventTask()
-    let node = makeRemoteSession(radioID: device.radioID)
-    let settings = harness.appState.remoteAdminWorkspaces.repeater(for: node).settings
-    harness.appState.settingsEventsTask = eventTask
-    harness.appState.connectionManager.setTestState(
-      connectionState: .ready,
-      services: services,
-      connectedDevice: device,
-      connectionIntent: .wantsConnection()
-    )
-    defer {
-      eventTask.cancel()
-      Task { await services.tearDown() }
-    }
-
-    await teardownGate.open()
-    try await waitUntil("cleanup should pass the guard or reach activity teardown") {
-      probe.endActivityStarted || probe.outcome != nil
-    }
-    if probe.endActivityStarted, probe.outcome == nil {
-      await probe.gate.open()
-    }
-    await task.value
-
-    #expect(probe.endActivityStarted == false)
-    #expect(isPowerOffSuperseded(probe.outcome))
-    #expect(eventTask.isCancelled == false)
-    #expect(harness.appState.settingsEventsTask != nil)
-    #expect(harness.appState.remoteAdminWorkspaces.repeater(for: node).settings === settings)
   }
 
   @Test
@@ -232,14 +162,14 @@ struct AppStatePowerOffTests {
     defaults.removePersistentDomain(forName: suite)
     let container = try PersistenceStore.createContainer(inMemory: true, clock: clock)
     let radio = ConnectionTestRadioTransport(firmwareVersion: 14)
-    let picker = MockAccessorySetupKitService()
+    let picker = MockAccessorySetupKitService(requiresActiveSession: false)
     picker.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: radio,
-      pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false)
+      pairing: picker
     )
     let appState = AppState(
       modelContainer: container,
@@ -314,7 +244,7 @@ private func makeOpenEventTask() -> Task<Void, Never> {
 
 private func isPowerOffSuperseded(_ result: Result<Void, Error>?) -> Bool {
   guard case let .failure(error) = result else { return false }
-  return error is PowerOffSuperseded
+  return error is CancellationError
 }
 
 private actor Gate {

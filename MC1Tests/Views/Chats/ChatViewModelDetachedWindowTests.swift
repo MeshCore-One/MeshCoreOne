@@ -229,7 +229,6 @@ struct ChatViewModelDetachedWindowTests {
     let channel = makeChannel(radioID: radioID)
     try await store.saveChannel(channel)
 
-    let reactionService = ReactionService()
     var ids: [UUID] = []
     for index in 1...260 {
       let id = UUID()
@@ -258,8 +257,7 @@ struct ChatViewModelDetachedWindowTests {
     viewModel.configure(
       dependencies: .testDefaults(
         dataStore: { store },
-        currentRadioID: { radioID },
-        reactionService: { reactionService }
+        currentRadioID: { radioID }
       ),
       onNavigateToMap: nil,
       linkPreviewCache: nil,

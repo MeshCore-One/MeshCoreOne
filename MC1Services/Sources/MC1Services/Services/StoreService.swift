@@ -38,16 +38,15 @@ public final class StoreService {
   /// trace the purchase and entitlement flow.
   private let logger = PersistentLogger(subsystem: "com.mc1", category: "Store")
 
-  /// Test seam: when non-nil, `restorePurchases()` invokes this closure instead of
-  /// `AppStore.sync()`. Exists because SKTestSession exposes no way to drive
-  /// `AppStore.sync()` into either of `restorePurchases()`'s two cancel paths
-  /// (`CancellationError` or `StoreKitError.userCancelled`), and without this the
-  /// `.cancelled` arm of `RestoreOutcome` is unreachable from tests. Nil in production.
-  var appStoreSyncForTesting: (@Sendable () async throws -> Void)?
+  @ObservationIgnored private let syncAppStore: @Sendable () async throws -> Void
 
   /// `startObservingTransactions: false` defers the `Transaction.updates` listener until
   /// `startObservingTransactionsIfNeeded()`, so a background launch never starts StoreKit.
-  public init(startObservingTransactions: Bool = true) {
+  public init(
+    startObservingTransactions: Bool = true,
+    syncAppStore: @escaping @Sendable () async throws -> Void = { try await AppStore.sync() }
+  ) {
+    self.syncAppStore = syncAppStore
     if startObservingTransactions {
       startObservingTransactionsIfNeeded()
     }
@@ -161,11 +160,7 @@ public final class StoreService {
   @discardableResult
   public func restorePurchases() async throws -> RestoreOutcome {
     do {
-      if let appStoreSyncForTesting {
-        try await appStoreSyncForTesting()
-      } else {
-        try await AppStore.sync()
-      }
+      try await syncAppStore()
     } catch is CancellationError {
       return .cancelled // view dismissal mid-sync is not an error; surface as cancel.
     } catch let error as StoreKitError {

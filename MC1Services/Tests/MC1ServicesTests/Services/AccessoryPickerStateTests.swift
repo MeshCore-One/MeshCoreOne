@@ -82,7 +82,6 @@ struct AccessoryPickerStateTests {
     let newID = UUID()
     let newTask = await harness.begin(id: newID)
     harness.state.cancel(attemptID: oldID)
-    harness.state.userCancelled(attemptID: oldID)
     harness.state.fail(
       AccessorySetupKitError.pickerRestricted,
       attemptID: oldID
@@ -153,22 +152,6 @@ struct AccessoryPickerStateTests {
     }
     #expect(harness.state.accessoryAdded(bluetoothID: UUID()) == .removeAccessory)
     #expect(harness.state.dismiss()?.outcome == .orphanedAfterCancellation)
-  }
-
-  @Test
-  func `user cancellation callback waits for dismissal`() async {
-    let harness = Harness()
-    let attemptID = UUID()
-    let task = await harness.begin(id: attemptID)
-
-    harness.state.userCancelled(attemptID: attemptID)
-    #expect(harness.state.isActive)
-    harness.state.dismiss()
-
-    await #expect { try await task.value } throws: { error in
-      if case AccessorySetupKitError.pickerDismissed = error { return true }
-      return false
-    }
   }
 
   @Test

@@ -1035,12 +1035,10 @@ pub(crate) struct SnapshotInsertParams<'a> {
     pub telemetry: Option<&'a [TelemetrySnapshotEntryDto]>,
     pub neighbors: Option<&'a [NeighborSnapshotEntryDto]>,
     pub location: Option<(f64, f64, Option<f64>)>,
-    pub replaces_status: bool,
-    pub replaces_telemetry: bool,
 }
 
 fn apply_status_metrics(dto: &mut NodeStatusSnapshotDto, status: &NodeStatusMetrics) {
-    macro_rules! cp { ($($f:ident),+) => { $(dto.$f = status.$f;)+ }; }
+    macro_rules! cp { ($($f:ident),+) => { $(if let Some(v) = status.$f { dto.$f = Some(v); })+ }; }
     cp!(
         battery_millivolts,
         last_snr,
@@ -1116,30 +1114,20 @@ pub(crate) fn insert_or_enrich_snapshot_tx(
         check_finite(lon, "longitude")?;
         check_opt_finite(alt, "altitude")?;
     }
-    let split_for_existing_location =
-        input.replaces_telemetry && latest.as_ref().is_some_and(|l| l.latitude.is_some());
-    let dto = if let Some(mut cur) = latest
-        && !split_for_existing_location
+    let split_for_location =
+        input.location.is_some() && latest.as_ref().is_some_and(|l| l.latitude.is_some());
+    let dto = if !split_for_location
+        && let Some(mut cur) = latest
         && (input.captured_at - cur.timestamp) < SNAPSHOT_MIN_INTERVAL_SECS
     {
         if let Some(status) = input.status {
-            if input.replaces_status {
-                apply_status_metrics(&mut cur, status);
-                cur.timestamp = input.captured_at;
-            } else if cur.uptime_seconds.is_none() {
-                apply_status_metrics(&mut cur, status);
-            }
+            apply_status_metrics(&mut cur, status);
         }
         if let Some(tel) = input.telemetry {
             let keeps_existing_battery = telemetry_battery_millivolts(Some(tel)).is_none()
                 && telemetry_battery_millivolts(cur.telemetry_entries.as_deref()).is_some();
             if !keeps_existing_battery {
                 cur.telemetry_entries = Some(tel.to_vec());
-                if input.replaces_telemetry
-                    || (cur.uptime_seconds.is_none() && cur.latitude.is_none())
-                {
-                    cur.timestamp = input.captured_at;
-                }
             }
         }
         if let Some(neighbors) = input.neighbors {
@@ -1218,22 +1206,6 @@ impl SqliteStore {
         node_public_key: &[u8],
     ) -> Result<Option<NodeStatusSnapshotDto>, StorageError> {
         self.with_read(|conn| latest_snapshot_conn(conn, node_public_key, None, None))
-    }
-
-    pub fn fetch_previous_status_snapshot(
-        &self,
-        node_public_key: &[u8],
-        before_secs: f64,
-    ) -> Result<Option<NodeStatusSnapshotDto>, StorageError> {
-        check_finite(before_secs, "before_secs")?;
-        self.with_read(|conn| {
-            query_opt(
-                conn,
-                SNAPSHOT_PREV_STATUS_SQL,
-                params![node_public_key, before_secs],
-                map_snapshot_row,
-            )
-        })
     }
 
     pub fn fetch_status_baseline(
@@ -1361,8 +1333,6 @@ impl SqliteStore {
                     telemetry,
                     neighbors,
                     location,
-                    replaces_status: false,
-                    replaces_telemetry: false,
                 },
             )?;
             Ok(dto.id)
@@ -1401,11 +1371,9 @@ impl SqliteStore {
                 Some(&radio_id),
                 Some(captured_at - SNAPSHOT_MIN_INTERVAL_SECS),
             )?;
-            let adds_first_fix =
-                location.is_some() && latest.as_ref().is_none_or(|l| l.latitude.is_none());
             let dto = insert_or_enrich_snapshot_tx(
                 tx,
-                if adds_first_fix { None } else { latest },
+                if location.is_some() { None } else { latest },
                 SnapshotInsertParams {
                     captured_at,
                     node_public_key,
@@ -1414,8 +1382,6 @@ impl SqliteStore {
                     telemetry,
                     neighbors: None,
                     location,
-                    replaces_status: false,
-                    replaces_telemetry: false,
                 },
             )?;
             Ok(Some(dto.id))

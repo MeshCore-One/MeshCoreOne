@@ -116,12 +116,12 @@ struct CommittedChannelSlotCleanupTests {
     init() throws {
       defaults = try #require(UserDefaults(suiteName: suiteName))
       container = try PersistenceStore.createContainer(inMemory: true)
-      let pairing = MockAccessorySetupKitService()
+      let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
       pairing.isSessionActive = false
       let otherRadio = otherRadio
       let manager = ConnectionManager(
         modelContainer: container, defaults: defaults, stateMachine: MockBLEStateMachine(), transport: radio,
-        pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false),
+        pairing: pairing,
         makeWiFiTransport: { otherRadio }
       )
       app = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager)

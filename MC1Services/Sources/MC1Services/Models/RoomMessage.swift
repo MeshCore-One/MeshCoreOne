@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+internal import MC1FFIBindings
 
 // MARK: - Deduplication
 
@@ -11,10 +11,7 @@ public extension RoomMessageDTO {
     authorKeyPrefix: Data,
     text: String
   ) -> String {
-    let authorHex = authorKeyPrefix.map { String(format: "%02X", $0) }.joined()
-    let contentHash = SHA256.hash(data: Data(text.utf8))
-    let hashPrefix = contentHash.prefix(4).map { String(format: "%02X", $0) }.joined()
-    return "\(timestamp)-\(authorHex)-\(hashPrefix)"
+    roomMessageDedupKey(timestamp: timestamp, authorKeyPrefix: authorKeyPrefix, text: text)
   }
 }
 
@@ -107,31 +104,6 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable, Codab
     self.retryAttempt = retryAttempt
     self.maxRetryAttempts = maxRetryAttempts
     self.failureSeen = failureSeen
-  }
-
-  private enum CodingKeys: String, CodingKey {
-    case id, sessionID, authorKeyPrefix, authorName, text, timestamp, createdAt,
-         isFromSelf, deduplicationKey, statusRawValue, ackCode, roundTripTime,
-         retryAttempt, maxRetryAttempts, failureSeen
-  }
-
-  public init(from decoder: Decoder) throws {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    id = try container.decode(UUID.self, forKey: .id)
-    sessionID = try container.decode(UUID.self, forKey: .sessionID)
-    authorKeyPrefix = try container.decode(Data.self, forKey: .authorKeyPrefix)
-    authorName = try container.decodeIfPresent(String.self, forKey: .authorName)
-    text = try container.decode(String.self, forKey: .text)
-    timestamp = try container.decode(UInt32.self, forKey: .timestamp)
-    createdAt = try container.decode(Date.self, forKey: .createdAt)
-    isFromSelf = try container.decode(Bool.self, forKey: .isFromSelf)
-    deduplicationKey = try container.decode(String.self, forKey: .deduplicationKey)
-    statusRawValue = try container.decode(Int.self, forKey: .statusRawValue)
-    ackCode = try container.decodeIfPresent(UInt32.self, forKey: .ackCode)
-    roundTripTime = try container.decodeIfPresent(UInt32.self, forKey: .roundTripTime)
-    retryAttempt = try container.decode(Int.self, forKey: .retryAttempt)
-    maxRetryAttempts = try container.decode(Int.self, forKey: .maxRetryAttempts)
-    failureSeen = try container.decodeIfPresent(Bool.self, forKey: .failureSeen) ?? false
   }
 
   public var authorDisplayName: String {

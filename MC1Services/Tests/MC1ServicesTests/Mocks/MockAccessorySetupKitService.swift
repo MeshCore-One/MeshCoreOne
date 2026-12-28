@@ -1,24 +1,30 @@
-#if canImport(UIKit)
-  import AccessorySetupKit
-#endif
 import Foundation
 @testable import MC1Services
 
-/// In-memory ASK picker used by pairing tests. `showPicker` returns the configured
-/// `pickerResult` either immediately or after the test releases a continuation,
-/// letting tests pin pairing in specific suspension points.
+/// In-memory `DevicePairingService` mimicking AccessorySetupKit for package tests.
 @MainActor
-public final class MockAccessorySetupKitService: AccessorySetupKitServicing {
-  private var storedPairedAccessories: [ASAccessory] = []
-  private var hasActivatedSession = false
+public final class MockAccessorySetupKitService: DevicePairingService {
+  public struct PairedAccessory: Sendable, Equatable {
+    public let bluetoothIdentifier: UUID
+    public let displayName: String
 
-  /// Empty until `activateSession`. Lookup uses the backing store so `removeDevice` works without activate.
-  public var pairedAccessories: [ASAccessory] {
+    public init(bluetoothIdentifier: UUID, displayName: String) {
+      self.bluetoothIdentifier = bluetoothIdentifier
+      self.displayName = displayName
+    }
+  }
+
+  private var storedPairedAccessories: [PairedAccessory] = []
+  private var hasActivatedSession = false
+  public var requiresActiveSession: Bool
+
+  /// Empty until `activate`. Lookup uses the backing store so `removeDevice` works without activate.
+  public var pairedAccessories: [PairedAccessory] {
     hasActivatedSession ? storedPairedAccessories : []
   }
 
   public var isSessionActive: Bool = true
-  public weak var delegate: AccessorySetupKitServiceDelegate?
+  public weak var delegate: (any DevicePairingDelegate)?
 
   public private(set) var removeAccessoryCallCount = 0
   public private(set) var lastRemovedDeviceID: UUID?
@@ -27,41 +33,47 @@ public final class MockAccessorySetupKitService: AccessorySetupKitServicing {
   public private(set) var showPickerCallCount = 0
   public private(set) var invalidateSessionCallCount = 0
 
-  /// Result for the next `showPicker()` call. Tests configure this before invoking
-  /// pairing flows.
   public var pickerResult: Result<UUID, Error> = .failure(AccessorySetupKitError.sessionNotActive)
-
-  /// Optional gate: when non-nil, `showPicker` awaits this stream's first element
-  /// before returning `pickerResult`. Used to pin the awaiting Task in suspension.
   public var pickerGate: AsyncStream<Void>?
-
-  /// Optional signal: when non-nil, `showPicker` yields to this continuation as
-  /// soon as it enters, before awaiting `pickerGate`. Tests await this signal to
-  /// know deterministically that the pair task has reached the picker await.
   public var pickerEnteredSignal: AsyncStream<Void>.Continuation?
-
-  /// When non-nil, `removeAccessory` records the attempt and then throws this,
-  /// modelling the user declining the system removal confirmation so the
-  /// accessory stays registered.
   public var removeAccessoryError: Error?
   public var removeAccessoryGate: AsyncStream<Void>?
   public var beforeRemovalResult: (@MainActor () async -> Void)?
   public var activateSessionError: Error?
   public var activatesSession = false
+  public var emitAccessoryRemovedDuringRemoveDevice = false
 
-  public init() {}
+  public init(requiresActiveSession: Bool = true) {
+    self.requiresActiveSession = requiresActiveSession
+  }
+
+  public var registeredDeviceCount: Int {
+    pairedAccessories.count
+  }
+
+  public var hasSystemPairingRegistry: Bool {
+    true
+  }
+
+  public var supportsSystemRename: Bool {
+    true
+  }
 
   public func setPickerResult(_ result: Result<UUID, Error>) {
     pickerResult = result
   }
 
-  public func setPairedAccessories(_ accessories: [ASAccessory]) {
+  public func setPairedAccessories(_ accessories: [PairedAccessory]) {
     storedPairedAccessories = accessories
   }
 
   public func simulateAccessoryRemoved(_ bluetoothID: UUID) {
     storedPairedAccessories.removeAll { $0.bluetoothIdentifier == bluetoothID }
-    delegate?.accessorySetupKitService(AccessorySetupKitService(), didRemoveAccessoryWithID: bluetoothID)
+    delegate?.devicePairing(self, didRemoveDeviceWithID: bluetoothID)
+  }
+
+  public func activate() async throws {
+    try await activateSession()
   }
 
   public func activateSession() async throws {
@@ -72,6 +84,18 @@ public final class MockAccessorySetupKitService: AccessorySetupKitServicing {
     hasActivatedSession = true
     if activatesSession {
       isSessionActive = true
+    }
+  }
+
+  public func discoverDevice() async throws -> UUID {
+    do {
+      return try await showPicker()
+    } catch AccessorySetupKitError.pickerDismissed {
+      throw DevicePairingError.cancelled
+    } catch AccessorySetupKitError.pickerAlreadyActive {
+      throw DevicePairingError.alreadyInProgress
+    } catch AccessorySetupKitError.pickerRestricted, AccessorySetupKitError.sessionNotActive {
+      throw DevicePairingError.pickerUnavailable
     }
   }
 
@@ -91,7 +115,22 @@ public final class MockAccessorySetupKitService: AccessorySetupKitServicing {
     }
   }
 
-  public func removeAccessory(_ accessory: ASAccessory) async throws {
+  public func isDeviceConnectable(_ id: UUID) -> Bool {
+    accessory(for: id) != nil
+  }
+
+  public func registeredDeviceInfos() -> [(id: UUID, name: String)] {
+    pairedAccessories.map { (id: $0.bluetoothIdentifier, name: $0.displayName) }
+  }
+
+  public func removeDevice(_ id: UUID) async throws {
+    if requiresActiveSession, !isSessionActive {
+      try await activateSession()
+      guard isSessionActive else {
+        throw AccessorySetupKitError.sessionNotActive
+      }
+    }
+    guard let accessory = accessory(for: id) else { return }
     removeAccessoryCallCount += 1
     lastRemovedDeviceID = accessory.bluetoothIdentifier
     if let gate = removeAccessoryGate {
@@ -104,13 +143,23 @@ public final class MockAccessorySetupKitService: AccessorySetupKitServicing {
       throw removeAccessoryError
     }
     storedPairedAccessories.removeAll { $0.bluetoothIdentifier == accessory.bluetoothIdentifier }
+    if emitAccessoryRemovedDuringRemoveDevice {
+      delegate?.devicePairing(self, didRemoveDeviceWithID: id)
+    }
   }
 
-  public func renameAccessory(_ accessory: ASAccessory) async throws {
+  public func renameDevice(_ id: UUID) async throws {
+    guard accessory(for: id) != nil else { return }
     renameAccessoryCallCount += 1
   }
 
-  public func accessory(for bluetoothID: UUID) -> ASAccessory? {
+  public func clearStaleRegistrations() async {
+    for accessory in pairedAccessories {
+      try? await removeDevice(accessory.bluetoothIdentifier)
+    }
+  }
+
+  public func accessory(for bluetoothID: UUID) -> PairedAccessory? {
     storedPairedAccessories.first { $0.bluetoothIdentifier == bluetoothID }
   }
 

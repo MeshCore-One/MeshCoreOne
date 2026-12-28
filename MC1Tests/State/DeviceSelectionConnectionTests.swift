@@ -86,7 +86,7 @@ struct DeviceSelectionConnectionTests {
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: MockMeshTransport(),
-      pairing: AccessorySetupPairingService(accessorySetupKit: mockASK),
+      pairing: mockASK,
       makeWiFiTransport: { wifi }
     )
     let appState = AppState(

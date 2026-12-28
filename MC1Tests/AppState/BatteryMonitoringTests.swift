@@ -360,7 +360,7 @@ struct BatteryMonitoringTests {
     defaults.removePersistentDomain(forName: suiteName)
     let container = try PersistenceStore.createContainer(inMemory: true)
     let radio = ConnectionTestRadioTransport(publicKey: Data(repeating: 0x21, count: 32))
-    let picker = MockAccessorySetupKitService()
+    let picker = MockAccessorySetupKitService(requiresActiveSession: false)
     picker.isSessionActive = false
     let recorder = LowBatteryNotificationRecorder()
     let manager = ConnectionManager(
@@ -368,7 +368,7 @@ struct BatteryMonitoringTests {
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: radio,
-      pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false)
+      pairing: picker
     )
     manager.testNotificationSystemOperations = recorder.operations
     let appState = AppState(

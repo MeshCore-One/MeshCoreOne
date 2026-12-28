@@ -35,11 +35,6 @@ macro_rules! session_select_cols {
 }
 pub(crate) const SESSION_SELECT_COLS: &str = session_select_cols!();
 
-const SESSION_BY_ID_SQL: &str = concat!(
-    "SELECT ",
-    session_select_cols!(),
-    " FROM remote_node_sessions WHERE id = ?1 LIMIT 1;"
-);
 const SESSION_BY_RADIO_ORDERED_LOCAL_SQL: &str = concat!(
     "SELECT ",
     session_select_cols!(),
@@ -66,22 +61,11 @@ const SESSION_BY_ID_LOCAL_SQL: &str = concat!(
     ", text_rules_override FROM remote_node_sessions WHERE id = ?1 LIMIT 1;"
 );
 
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct RemoteNodeSessionWithLocalMeta {
-    pub session: RemoteNodeSessionDto,
-    pub text_rules_override: TextRulesOverride,
-}
-
-fn map_session_with_local_row(
-    row: &Row<'_>,
-) -> Result<RemoteNodeSessionWithLocalMeta, StorageError> {
-    let session = map_session_row(row)?;
+fn map_session_with_local_row(row: &Row<'_>) -> Result<RemoteNodeSessionDto, StorageError> {
+    let mut session = map_session_row(row)?;
     let ovr: Option<String> = row.get(19)?;
-    Ok(RemoteNodeSessionWithLocalMeta {
-        session,
-        text_rules_override: parse_opt_override(ovr),
-    })
+    session.text_rules_override = parse_opt_override(ovr);
+    Ok(session)
 }
 
 macro_rules! session_params {
@@ -119,6 +103,7 @@ pub(crate) fn map_session_row(row: &Row<'_>) -> Result<RemoteNodeSessionDto, Sto
         unread_count: g 12, notification_level: g 13, is_pinned: g 14,
         last_rx_airtime_seconds: g 15, neighbor_count: g 16,
         last_sync_timestamp: g 17, last_message_date: g 18,
+        is_connected = false, text_rules_override = TextRulesOverride::Inherit,
     })
 }
 
@@ -126,7 +111,12 @@ fn fetch_session_by_id_conn(
     conn: &Connection,
     id: &UuidBytes,
 ) -> Result<Option<RemoteNodeSessionDto>, StorageError> {
-    query_opt(conn, SESSION_BY_ID_SQL, [&id[..]], map_session_row)
+    query_opt(
+        conn,
+        SESSION_BY_ID_LOCAL_SQL,
+        [&id[..]],
+        map_session_with_local_row,
+    )
 }
 
 impl SqliteStore {
@@ -137,24 +127,10 @@ impl SqliteStore {
         self.with_read(|conn| fetch_session_by_id_conn(conn, &id))
     }
 
-    pub fn fetch_remote_node_session_with_local_meta_by_id(
-        &self,
-        id: UuidBytes,
-    ) -> Result<Option<RemoteNodeSessionWithLocalMeta>, StorageError> {
-        self.with_read(|conn| {
-            query_opt(
-                conn,
-                SESSION_BY_ID_LOCAL_SQL,
-                [&id[..]],
-                map_session_with_local_row,
-            )
-        })
-    }
-
-    pub fn fetch_remote_node_sessions_with_local_meta(
+    pub fn fetch_remote_node_sessions(
         &self,
         radio_id: UuidBytes,
-    ) -> Result<Vec<RemoteNodeSessionWithLocalMeta>, StorageError> {
+    ) -> Result<Vec<RemoteNodeSessionDto>, StorageError> {
         self.with_read(|conn| {
             query_all(
                 conn,
@@ -165,11 +141,11 @@ impl SqliteStore {
         })
     }
 
-    pub fn fetch_remote_node_session_with_local_meta_by_public_key(
+    pub fn fetch_remote_node_session_by_public_key(
         &self,
         radio_id: UuidBytes,
         public_key: &[u8],
-    ) -> Result<Option<RemoteNodeSessionWithLocalMeta>, StorageError> {
+    ) -> Result<Option<RemoteNodeSessionDto>, StorageError> {
         self.with_read(|conn| {
             query_opt(
                 conn,
@@ -180,11 +156,11 @@ impl SqliteStore {
         })
     }
 
-    pub fn fetch_remote_node_session_with_local_meta_by_prefix(
+    pub fn fetch_remote_node_session_by_prefix(
         &self,
         radio_id: UuidBytes,
         prefix: &[u8],
-    ) -> Result<Option<RemoteNodeSessionWithLocalMeta>, StorageError> {
+    ) -> Result<Option<RemoteNodeSessionDto>, StorageError> {
         if prefix.is_empty() {
             return Ok(None);
         }
@@ -206,15 +182,15 @@ impl SqliteStore {
             };
             Ok(candidates
                 .into_iter()
-                .find(|m| m.session.public_key.starts_with(prefix)))
+                .find(|s| s.public_key.starts_with(prefix)))
         })
     }
 
-    pub fn fetch_remote_node_sessions_with_local_meta_by_ids(
+    pub fn fetch_remote_node_sessions_by_ids(
         &self,
         radio_id: UuidBytes,
         ids: &[UuidBytes],
-    ) -> Result<Vec<RemoteNodeSessionWithLocalMeta>, StorageError> {
+    ) -> Result<Vec<RemoteNodeSessionDto>, StorageError> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -240,7 +216,7 @@ impl SqliteStore {
                     map_session_with_local_row,
                 )?);
             }
-            out.sort_by(|a, b| a.session.name.cmp(&b.session.name));
+            out.sort_by(|a, b| a.name.cmp(&b.name));
             Ok(out)
         })
     }
@@ -284,17 +260,6 @@ impl SqliteStore {
                 .into_iter()
                 .find(|dto| dto.public_key.starts_with(prefix)))
         })
-    }
-
-    pub fn fetch_remote_node_sessions(
-        &self,
-        radio_id: UuidBytes,
-    ) -> Result<Vec<RemoteNodeSessionDto>, StorageError> {
-        Ok(self
-            .fetch_remote_node_sessions_with_local_meta(radio_id)?
-            .into_iter()
-            .map(|s| s.session)
-            .collect())
     }
 
     pub fn save_remote_node_session_dto(
@@ -947,38 +912,37 @@ impl SqliteStore {
 
             let display_name = find_room_author_name_conn(tx, radio_id, &post.author_key_prefix)?;
             if !post.is_from_self
-                && let Some(pref) = preference
-                && !pref.rules().is_empty()
-                && pref.effective(
-                    crate::store::TextRulesKind::Room,
-                    Some(crate::store::TextRulesKey {
-                        radio_id,
-                        conversation_id: post.session_id,
-                    }),
-                    parse_opt_override(meta.text_rules_override),
-                )
+                && let Some(recorded_blocked) =
+                    crate::store::text_rules::evaluate_and_record_text_rule_tx(
+                        tx,
+                        preference,
+                        crate::store::text_rules::TextRuleEvaluation {
+                            radio_id,
+                            kind: crate::store::TextRulesKind::Room,
+                            conversation_id: Some(post.session_id),
+                            recorded_conversation_id: Some(post.session_id),
+                            text_rules_override: parse_opt_override(meta.text_rules_override),
+                            sender_prefix: Some(&post.author_key_prefix),
+                            sender_timestamp: post.timestamp,
+                            wire_text_type: 2,
+                            wire_text: post.text.as_bytes(),
+                            arrived_at: post.created_at,
+                            body: &post.text,
+                            conversation_name: Some(meta.name),
+                            is_reaction: false,
+                        },
+                        |tx| {
+                            let matching_name =
+                                unique_room_author_name_tx(tx, radio_id, &post.author_key_prefix)?;
+                            let display_sender = matching_name.clone().or(display_name.clone());
+                            Ok((matching_name, display_sender, None))
+                        },
+                    )?
             {
-                let matching_name = unique_room_author_name_tx(tx, radio_id, &post.author_key_prefix)?;
-                if let Some(rule_match) = pref.first_match(Some(&post.text), matching_name.as_deref()) {
-                    let entry = crate::store::RecentlyBlockedMessageDto {
-                        id: new_uuid_v4()?,
-                        radio_id,
-                        conversation_id: Some(post.session_id),
-                        sender_prefix: Some(post.author_key_prefix.clone()),
-                        sender_timestamp: post.timestamp,
-                        text_type_raw_value: Some(2),
-                        wire_text: post.text.as_bytes().to_vec(),
-                        arrived_at: post.created_at,
-                        body: post.text.clone(),
-                        sender: matching_name.or(display_name),
-                        conversation_name: Some(meta.name),
-                        radio_name: crate::store::text_rules::fetch_device_node_name_tx(tx, &radio_id)?,
-                        rule_match: Some(rule_match),
-                        contact_id: None,
-                    };
-                    let recorded_blocked = crate::store::text_rules::record_recently_blocked_message_tx(tx, &entry)?;
-                    return Ok(RoomPostAdmission { saved: None, recorded_blocked });
-                }
+                return Ok(RoomPostAdmission {
+                    saved: None,
+                    recorded_blocked,
+                });
             }
 
             let mut saved = post.clone();

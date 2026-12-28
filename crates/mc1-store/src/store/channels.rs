@@ -18,20 +18,11 @@ const CHANNEL_SELECT_COLS_WITH_LOCAL: &str = "id, radio_id, channel_index, name,
 
 const INSERT_CHANNEL_DEFAULT_SQL: &str = "INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, region_scope, flood_scope_mode_raw_value, text_rules_override) VALUES (?1,?2,?3,?4,?5,1,NULL,0,0,?6,0,NULL,'inherit',NULL);";
 
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ChannelWithLocalMeta {
-    pub channel: ChannelDto,
-    pub text_rules_override: TextRulesOverride,
-}
-
-fn map_channel_with_local_row(row: &Row<'_>) -> Result<ChannelWithLocalMeta, StorageError> {
-    let channel = map_channel_row(row)?;
+fn map_channel_with_local_row(row: &Row<'_>) -> Result<ChannelDto, StorageError> {
+    let mut channel = map_channel_row(row)?;
     let ovr: Option<String> = row.get(13)?;
-    Ok(ChannelWithLocalMeta {
-        channel,
-        text_rules_override: parse_opt_override(ovr),
-    })
+    channel.text_rules_override = parse_opt_override(ovr);
+    Ok(channel)
 }
 
 pub(crate) fn map_channel_row(row: &Row<'_>) -> Result<ChannelDto, StorageError> {
@@ -39,7 +30,7 @@ pub(crate) fn map_channel_row(row: &Row<'_>) -> Result<ChannelDto, StorageError>
         id: u 0, radio_id: u 1, index: g 2, name: g 3, secret: g 4, is_enabled: g 5,
         last_message_date: g 6, unread_count: g 7, unread_mention_count: g 8,
         notification_level: g 9, is_pinned: g 10, region_scope: g 11,
-        flood_scope_mode_raw_value: g 12,
+        flood_scope_mode_raw_value: g 12, text_rules_override = TextRulesOverride::Inherit,
     })
 }
 
@@ -67,11 +58,11 @@ pub(crate) fn delete_channel_recently_blocked_tx(
     Ok(())
 }
 
-fn fetch_channel_meta_opt(
+fn fetch_channel_opt(
     store: &SqliteStore,
     where_clause: &str,
     params: impl rusqlite::Params,
-) -> Result<Option<ChannelWithLocalMeta>, StorageError> {
+) -> Result<Option<ChannelDto>, StorageError> {
     let sql = format!(
         "SELECT {CHANNEL_SELECT_COLS_WITH_LOCAL} FROM channels WHERE {where_clause} LIMIT 1;"
     );
@@ -80,11 +71,10 @@ fn fetch_channel_meta_opt(
 
 impl SqliteStore {
     pub fn fetch_channels(&self, radio_id: UuidBytes) -> Result<Vec<ChannelDto>, StorageError> {
-        Ok(self
-            .fetch_channels_with_local_meta(radio_id)?
-            .into_iter()
-            .map(|c| c.channel)
-            .collect())
+        let sql = format!(
+            "SELECT {CHANNEL_SELECT_COLS_WITH_LOCAL} FROM channels WHERE radio_id = ?1 ORDER BY channel_index ASC;"
+        );
+        self.with_read(|conn| query_all(conn, &sql, [&radio_id[..]], map_channel_with_local_row))
     }
 
     pub fn fetch_channel_by_index(
@@ -92,44 +82,15 @@ impl SqliteStore {
         radio_id: UuidBytes,
         index: u8,
     ) -> Result<Option<ChannelDto>, StorageError> {
-        Ok(self
-            .fetch_channel_with_local_meta_by_index(radio_id, index)?
-            .map(|c| c.channel))
-    }
-
-    pub fn fetch_channel_by_id(&self, id: UuidBytes) -> Result<Option<ChannelDto>, StorageError> {
-        Ok(self
-            .fetch_channel_with_local_meta_by_id(id)?
-            .map(|c| c.channel))
-    }
-
-    pub fn fetch_channels_with_local_meta(
-        &self,
-        radio_id: UuidBytes,
-    ) -> Result<Vec<ChannelWithLocalMeta>, StorageError> {
-        let sql = format!(
-            "SELECT {CHANNEL_SELECT_COLS_WITH_LOCAL} FROM channels WHERE radio_id = ?1 ORDER BY channel_index ASC;"
-        );
-        self.with_read(|conn| query_all(conn, &sql, [&radio_id[..]], map_channel_with_local_row))
-    }
-
-    pub fn fetch_channel_with_local_meta_by_index(
-        &self,
-        radio_id: UuidBytes,
-        index: u8,
-    ) -> Result<Option<ChannelWithLocalMeta>, StorageError> {
-        fetch_channel_meta_opt(
+        fetch_channel_opt(
             self,
             "radio_id = ?1 AND channel_index = ?2",
             params![&radio_id[..], index],
         )
     }
 
-    pub fn fetch_channel_with_local_meta_by_id(
-        &self,
-        id: UuidBytes,
-    ) -> Result<Option<ChannelWithLocalMeta>, StorageError> {
-        fetch_channel_meta_opt(self, "id = ?1", [&id[..]])
+    pub fn fetch_channel_by_id(&self, id: UuidBytes) -> Result<Option<ChannelDto>, StorageError> {
+        fetch_channel_opt(self, "id = ?1", [&id[..]])
     }
 }
 

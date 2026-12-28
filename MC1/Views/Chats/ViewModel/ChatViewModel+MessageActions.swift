@@ -62,11 +62,18 @@ extension ChatViewModel {
         messageTimestamp: message.timestamp,
         localNodeName: connectedDeviceProvider()?.nodeName
       )
+      let preserveSentStatus = message.status == .sent
       do {
-        timeline.applyStatusUpdate(messageID: message.id, status: .pending, userInitiated: true)
+        if !preserveSentStatus {
+          timeline.applyStatusUpdate(messageID: message.id, status: .pending, userInitiated: true)
+        }
         try await enqueueChannel(envelope)
       } catch {
-        await recordLocalEnqueueFailure(messageID: message.id, error: error)
+        await recordLocalEnqueueFailure(
+          messageID: message.id,
+          error: error,
+          preserveSentStatus: preserveSentStatus
+        )
       }
     } else {
       guard let contact = currentContact,

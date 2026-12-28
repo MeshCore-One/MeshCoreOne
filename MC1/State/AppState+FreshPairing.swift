@@ -137,8 +137,6 @@ extension AppState {
     guard ownsFreshPairingOperation(actionID), !Task.isCancelled,
           case let .operational(snapshot) = result, connectionManager.isCurrent(snapshot) else { return }
     freshPairingOperation?.requestID = snapshot.requestID
-    await wireServices(for: snapshot)
-    guard ownsFreshPairingOperation(actionID), connectionManager.isCurrent(snapshot) else { return }
     if !onboarding.hasCompletedOnboarding {
       onboarding.onboardingPath.append(.region)
     }

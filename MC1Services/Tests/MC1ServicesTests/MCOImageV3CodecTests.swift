@@ -41,7 +41,7 @@ struct MCOImageV3CodecTests {
       let body = try #require(Data(base64Encoded: fixture.bodyBase64))
       #expect(try MCOImageV3Codec.decodeBody(body) == fixture.image, "\(fixture.name)")
       #expect(try MCOImageV3Codec.decodeBodyWithoutPacketNonce(Data(body.dropFirst())) == fixture.image, "\(fixture.name)")
-      #expect(try MCOImageBase91.decode(String(fixture.text.dropFirst(4))) == Data([0x13]) + body, "\(fixture.name)")
+      #expect(try MCOImageCodec.appPayload(fromText: fixture.text) == Data([0x13]) + body, "\(fixture.name)")
     }
   }
 
@@ -95,7 +95,7 @@ struct MCOImageV3CodecTests {
     ] {
       #expect(throws: MCOImageCodecError.damaged) { try MCOImageV3Codec.encode(image, nonce: 0) }
     }
-    #expect(throws: MCOImageCodecError.damaged) { try MCOImageBase91.decode("A\\") }
+    #expect(throws: MCOImageCodecError.damaged) { try MCOImageCodec.appPayload(fromText: "im3:A\\") }
   }
 
   @Test func `dynamic profiles use global 512 references and exact palette colors`() throws {

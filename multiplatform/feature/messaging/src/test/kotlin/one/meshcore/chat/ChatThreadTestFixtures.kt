@@ -74,8 +74,4 @@ fun TestScope.makeThreadViewModel(
 
 fun FakeChatThreadStore.asMessageStore(): MessageStore = object : MessageStore {
     override suspend fun fetchMessage(id: Uuid): MessageDto? = this@asMessageStore.fetchMessage(id)
-
-    override suspend fun updateMessageText(id: Uuid, text: String) {
-        rows = rows.map { if (it.id == id) it.copy(text = text) else it }
-    }
 }

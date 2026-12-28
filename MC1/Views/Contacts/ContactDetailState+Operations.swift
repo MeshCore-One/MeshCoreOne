@@ -107,6 +107,25 @@ extension ContactDetailState {
     avatarPickerItem = nil
   }
 
+  func canExecuteWrite(allowOfflineStore: Bool = false) -> Bool {
+    if contactService != nil || (allowOfflineStore && dataStore != nil) {
+      return true
+    }
+    #if DEBUG
+      return beforeCommandForTesting != nil
+    #else
+      return false
+    #endif
+  }
+
+  func requireWriteBackend(allowOfflineStore: Bool = false) -> Bool {
+    guard canExecuteWrite(allowOfflineStore: allowOfflineStore) else {
+      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
+      return false
+    }
+    return true
+  }
+
   func runWriteCommand(_ operation: BusyOperation, write: () async throws -> Void) async throws {
     #if DEBUG
       if let beforeCommandForTesting {
@@ -115,14 +134,6 @@ extension ContactDetailState {
       }
     #endif
     try await write()
-  }
-
-  var hasCommandOverrideForTesting: Bool {
-    #if DEBUG
-      beforeCommandForTesting != nil
-    #else
-      false
-    #endif
   }
 
   #if DEBUG

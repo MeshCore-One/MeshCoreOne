@@ -30,6 +30,9 @@ actor ConnectionTestRadioTransport: iOSMeshTransport, WiFiMeshTransport {
   private var capFirmwareBuild = "testbuild"
   private var capModel = "TestBoard"
   private var capPathHashMode: UInt8 = 0
+  private var capBlePin: UInt32 = 0
+  private var capClientRepeat = false
+  private var capLastContactSync: UInt32 = 1
   private var batteryMillivolts = 3700
   private var customVars: [String: String] = [:]
   private var preservesRawCLICommands = false
@@ -52,7 +55,6 @@ actor ConnectionTestRadioTransport: iOSMeshTransport, WiFiMeshTransport {
   private var deviceID: UUID?
   private var generation: UInt64 = 0
   private var originTime = CFAbsoluteTimeGetCurrent()
-  private var binding: SessionTransportBinding?
   private var lifecycleHandler: (@Sendable (BLELifecycleEvent) -> Void)?
   private var socketDisconnectionHandler: (@Sendable (Error?, CFAbsoluteTime) -> Void)?
   private var connectError: (any Error)?
@@ -144,6 +146,108 @@ actor ConnectionTestRadioTransport: iOSMeshTransport, WiFiMeshTransport {
   deinit {
     settingsBridge?.close()
     settingsContainer?.shutdown()
+  }
+
+  struct SelfInfoSnapshot: Sendable {
+    let publicKey: Data
+    let nodeName: String
+    let latitude: Double
+    let longitude: Double
+    let frequencyKHz: UInt32
+    let bandwidthHz: UInt32
+    let spreadingFactor: UInt8
+    let codingRate: UInt8
+    let txPower: Int8
+    let multiAcks: UInt8
+    let advertLocationPolicy: UInt8
+    let telemetryModeBase: UInt8
+    let telemetryModeLocation: UInt8
+    let telemetryModeEnvironment: UInt8
+    let manualAddContacts: Bool
+  }
+
+  func configureSelfInfo(
+    publicKey: Data? = nil,
+    nodeName: String? = nil,
+    latitude: Double? = nil,
+    longitude: Double? = nil,
+    frequencyKHz: UInt32? = nil,
+    bandwidthHz: UInt32? = nil,
+    spreadingFactor: UInt8? = nil,
+    codingRate: UInt8? = nil,
+    txPower: Int8? = nil,
+    multiAcks: UInt8? = nil,
+    advertLocationPolicy: UInt8? = nil,
+    telemetryModeBase: UInt8? = nil,
+    telemetryModeLocation: UInt8? = nil,
+    telemetryModeEnvironment: UInt8? = nil,
+    manualAddContacts: Bool? = nil,
+    blePin: UInt32? = nil,
+    clientRepeat: Bool? = nil,
+    pathHashMode: UInt8? = nil,
+    lastContactSync: UInt32? = nil
+  ) {
+    if let publicKey, let deviceID {
+      devicePublicKeys[deviceID] = publicKey
+    } else if let publicKey {
+      importedPublicKey = publicKey
+    }
+    if let nodeName { selfInfoName = nodeName }
+    if let latitude, let longitude {
+      let latBytes = withUnsafeBytes(of: Int32((latitude * 1_000_000).rounded()).littleEndian) { Data($0) }
+      let lonBytes = withUnsafeBytes(of: Int32((longitude * 1_000_000).rounded()).littleEndian) { Data($0) }
+      selfInfoCoordinates = latBytes + lonBytes
+    }
+    if frequencyKHz != nil || bandwidthHz != nil || spreadingFactor != nil || codingRate != nil {
+      let currentFreq = Self.readUInt32LE(selfInfoRadio, at: 0)
+      let currentBW = Self.readUInt32LE(selfInfoRadio, at: 4)
+      let freq = frequencyKHz ?? currentFreq
+      let bw = bandwidthHz ?? currentBW
+      let sf = spreadingFactor ?? selfInfoRadio[8]
+      let cr = codingRate ?? selfInfoRadio[9]
+      var radio = Data()
+      radio.append(withUnsafeBytes(of: freq.littleEndian) { Data($0) })
+      radio.append(withUnsafeBytes(of: bw.littleEndian) { Data($0) })
+      radio.append(sf)
+      radio.append(cr)
+      selfInfoRadio = radio
+    }
+    if let txPower { selfInfoTxPower = UInt8(bitPattern: txPower) }
+    if let multiAcks { selfInfoOtherParams[0] = multiAcks }
+    if let advertLocationPolicy { selfInfoOtherParams[1] = advertLocationPolicy }
+    if telemetryModeBase != nil || telemetryModeLocation != nil || telemetryModeEnvironment != nil {
+      let base = (telemetryModeBase ?? (selfInfoOtherParams[2] & 0b11)) & 0b11
+      let loc = (telemetryModeLocation ?? ((selfInfoOtherParams[2] >> 2) & 0b11)) & 0b11
+      let env = (telemetryModeEnvironment ?? ((selfInfoOtherParams[2] >> 4) & 0b11)) & 0b11
+      selfInfoOtherParams[2] = base | (loc << 2) | (env << 4)
+    }
+    if let manualAddContacts { selfInfoOtherParams[3] = manualAddContacts ? 1 : 0 }
+    if let blePin { capBlePin = blePin }
+    if let clientRepeat { capClientRepeat = clientRepeat }
+    if let pathHashMode { capPathHashMode = pathHashMode }
+    if let lastContactSync { capLastContactSync = max(1, lastContactSync) }
+  }
+
+  func selfInfoSnapshot() -> SelfInfoSnapshot {
+    let lat = Double(Int32(bitPattern: Self.readUInt32LE(selfInfoCoordinates, at: 0))) / 1_000_000.0
+    let lon = Double(Int32(bitPattern: Self.readUInt32LE(selfInfoCoordinates, at: 4))) / 1_000_000.0
+    return SelfInfoSnapshot(
+      publicKey: deviceID.flatMap { devicePublicKeys[$0] } ?? importedPublicKey ?? publicKey,
+      nodeName: selfInfoName,
+      latitude: lat,
+      longitude: lon,
+      frequencyKHz: Self.readUInt32LE(selfInfoRadio, at: 0),
+      bandwidthHz: Self.readUInt32LE(selfInfoRadio, at: 4),
+      spreadingFactor: selfInfoRadio[8],
+      codingRate: selfInfoRadio[9],
+      txPower: Int8(bitPattern: selfInfoTxPower),
+      multiAcks: selfInfoOtherParams[0],
+      advertLocationPolicy: selfInfoOtherParams[1],
+      telemetryModeBase: selfInfoOtherParams[2] & 0b11,
+      telemetryModeLocation: (selfInfoOtherParams[2] >> 2) & 0b11,
+      telemetryModeEnvironment: (selfInfoOtherParams[2] >> 4) & 0b11,
+      manualAddContacts: selfInfoOtherParams[3] != 0
+    )
   }
 
   func setSuppressWrites(_ suppress: Bool) {
@@ -297,6 +401,7 @@ actor ConnectionTestRadioTransport: iOSMeshTransport, WiFiMeshTransport {
 
   func setDeviceID(_ id: UUID) {
     deviceID = id
+    sessionDeviceIDs.append(id)
   }
 
   func setPublicKey(_ key: Data, for deviceID: UUID) {
@@ -498,46 +603,19 @@ actor ConnectionTestRadioTransport: iOSMeshTransport, WiFiMeshTransport {
     sentData.count { $0.first == command.rawValue }
   }
 
-  func makeSessionTransport(deviceID: UUID, binding: SessionTransportBinding) -> SessionBoundTransport {
-    try? binding.performIfActive {
-      if self.binding !== binding { self.binding?.revoke() }
-      self.deviceID = deviceID
-      self.sessionDeviceIDs.append(deviceID)
-      self.binding = binding
-    }
-    return SessionBoundTransport(transport: self, binding: binding)
-  }
-
-  func connect(sessionBinding: SessionTransportBinding?) async throws {
-    if let sessionBinding {
-      try sessionBinding.performIfActive {
-        if binding !== sessionBinding { binding?.revoke(); binding = sessionBinding }
-      }
-    }
-    try await performConnect(binding: sessionBinding)
-  }
-
-  private func performConnect(binding: SessionTransportBinding?) async throws {
-    try binding?.checkActive()
+  func connect() async throws {
     if isConnected { return }
     connectCount += 1
     await wait(.connect)
-    try binding?.checkActive()
     if let connectError { throw connectError }
-    if streamNeedsRenewal { refreshDataStream(sessionBinding: nil) }
-    let submit = {
-      self.isConnected = true
-      self.recovering = false
-      self.generation += 1
-      self.originTime = CFAbsoluteTimeGetCurrent()
-    }
-    if let binding { try binding.performIfActive(submit) } else { submit() }
+    if streamNeedsRenewal { refreshDataStream() }
+    isConnected = true
+    recovering = false
+    generation += 1
+    originTime = CFAbsoluteTimeGetCurrent()
   }
 
-  func disconnect(sessionBinding: SessionTransportBinding?) async {
-    if let sessionBinding {
-      guard binding === sessionBinding else { return }
-    }
+  func disconnect() async {
     disconnectCount += 1
     await wait(.disconnect)
     isConnected = false
@@ -546,53 +624,39 @@ actor ConnectionTestRadioTransport: iOSMeshTransport, WiFiMeshTransport {
     streamNeedsRenewal = true
   }
 
-  func cancelPendingEstablishment(sessionBinding: SessionTransportBinding) {
-    guard binding === sessionBinding, !isConnected else { return }
+  func cancelPendingEstablishment() {
+    guard !isConnected else { return }
     release(.connect)
   }
 
-  func cancelUnsubmittedWrites(sessionBinding _: SessionTransportBinding) {}
+  func cancelUnsubmittedWrites() {}
 
-  func refreshDataStream(sessionBinding: SessionTransportBinding?) {
-    if let sessionBinding {
-      guard binding === sessionBinding, sessionBinding.isActive else { return }
-    }
+  func refreshDataStream() {
     continuation.finish()
     (stream, continuation) = AsyncStream.makeStream(of: Data.self)
     streamNeedsRenewal = false
   }
 
-  func receivedData(sessionBinding: SessionTransportBinding?) -> AsyncStream<Data> {
-    if let sessionBinding {
-      guard binding === sessionBinding, sessionBinding.isActive else { return AsyncStream { $0.finish() } }
-    }
-    return stream
-  }
-
   func send(
     _ data: Data,
-    sessionBinding: SessionTransportBinding?,
     notifyingSubmitted: (@Sendable () -> Void)?
   ) async throws {
-    try await performSend(data, binding: sessionBinding, notifyingSubmitted: notifyingSubmitted)
+    try await performSend(data, notifyingSubmitted: notifyingSubmitted)
   }
 
   func sendWithoutResponse(
     _ data: Data,
-    sessionBinding: SessionTransportBinding?,
     notifyingSubmitted: (@Sendable () -> Void)?
   ) async throws {
-    try await performSend(data, binding: sessionBinding, notifyingSubmitted: notifyingSubmitted)
+    try await performSend(data, notifyingSubmitted: notifyingSubmitted)
   }
 
   private func performSend(
     _ data: Data,
-    binding: SessionTransportBinding?,
     notifyingSubmitted: (@Sendable () -> Void)? = nil
   ) async throws {
     if let code = data.first { await wait(.commandSubmission(code)) }
     await wait(.submission)
-    try binding?.checkActive()
     guard isConnected else { throw MeshTransportError.notConnected }
     notifyingSubmitted?()
     if let error = data.first.flatMap({ commandSendErrors[$0] }) {
@@ -603,34 +667,32 @@ actor ConnectionTestRadioTransport: iOSMeshTransport, WiFiMeshTransport {
       failedSendCount += 1
       throw sendError
     }
-    let submit = {
-      let responses = self.receiveFramedCommand(data)
-      guard let code = data.first else { return }
+    let responses = receiveFramedCommand(data)
+    if let code = data.first {
       var delivered: Data?
       for response in responses {
-        if self.holdsLoginResults, response.first == ResponseCode.loginSuccess.rawValue {
-          self.heldLoginResults.append(response)
+        if holdsLoginResults, response.first == ResponseCode.loginSuccess.rawValue {
+          heldLoginResults.append(response)
         } else if code == CommandCode.runCliCommand.rawValue,
-                  self.heldCLICommands.contains(Self.splitCLICommand(String(decoding: data.dropFirst(), as: UTF8.self)).command) {
+                  heldCLICommands.contains(Self.splitCLICommand(String(decoding: data.dropFirst(), as: UTF8.self)).command) {
           let command = Self.splitCLICommand(String(decoding: data.dropFirst(), as: UTF8.self)).command
-          self.heldCLIReplies[command, default: []].append(response)
-        } else if self.heldReplyCodes.contains(code) {
-          self.heldReplies[code, default: []].append(response)
+          heldCLIReplies[command, default: []].append(response)
+        } else if heldReplyCodes.contains(code) {
+          heldReplies[code, default: []].append(response)
         } else {
           delivered = response
           if code == CommandCode.getChannel.rawValue, response.first == ResponseCode.channelInfo.rawValue {
-            self.yieldedChannelInfoCount += 1
+            yieldedChannelInfoCount += 1
           }
-          self.continuation.yield(response)
+          continuation.yield(response)
         }
       }
       if let delivered {
-        self.lastYieldedByCommand[code] = delivered
+        lastYieldedByCommand[code] = delivered
       } else {
-        self.lastYieldedByCommand.removeValue(forKey: code)
+        lastYieldedByCommand.removeValue(forKey: code)
       }
     }
-    if let binding { try binding.performIfActive(submit) } else { submit() }
     let postSubmissionError = data.first.flatMap { postSubmissionSendErrors.removeValue(forKey: $0) }
     await wait(.completion)
     if let postSubmissionError {
@@ -649,7 +711,6 @@ actor ConnectionTestRadioTransport: iOSMeshTransport, WiFiMeshTransport {
 
   func simulateAutoReconnecting(deviceID: UUID) {
     self.deviceID = deviceID
-    binding?.revoke()
     isConnected = false
     recovering = true
     generation += 1
@@ -662,14 +723,13 @@ actor ConnectionTestRadioTransport: iOSMeshTransport, WiFiMeshTransport {
     guard let deviceID else { return }
     isConnected = true
     recovering = false
-    refreshDataStream(sessionBinding: nil)
+    refreshDataStream()
     let origin = BLELifecycleOrigin(deviceID: deviceID, generation: generation, eventTime: CFAbsoluteTimeGetCurrent())
     lifecycleHandler?(.reconnected(origin))
   }
 
   func simulateRemoteLoss(error: BLEError? = nil) {
     let timestamp = CFAbsoluteTimeGetCurrent()
-    binding?.revoke()
     if let deviceID {
       let origin = BLELifecycleOrigin(deviceID: deviceID, generation: generation, eventTime: timestamp)
       lifecycleHandler?(.remoteLinkLost(origin))
@@ -732,7 +792,9 @@ actor ConnectionTestRadioTransport: iOSMeshTransport, WiFiMeshTransport {
       let rows = contacts.sorted { $0.key.lexicographicallyPrecedes($1.key) }.map {
         Data([ResponseCode.contact.rawValue]) + $0.value
       }
-      return [start] + rows + [Data([ResponseCode.contactEnd.rawValue, 1, 0, 0, 0])]
+      let end = Data([ResponseCode.contactEnd.rawValue])
+        + withUnsafeBytes(of: capLastContactSync.littleEndian) { Data($0) }
+      return [start] + rows + [end]
     case .getContactByKey:
       let key = Data(data.dropFirst().prefix(ProtocolLimits.publicKeySize))
       guard let contact = contacts[key] else {
@@ -977,11 +1039,11 @@ actor ConnectionTestRadioTransport: iOSMeshTransport, WiFiMeshTransport {
 
   private func deviceInfoPacket() -> Data {
     var payload = Data([ResponseCode.deviceInfo.rawValue, firmwareVersion, 50, maxChannels])
-    payload.append(contentsOf: [0, 0, 0, 0])
+    payload.append(withUnsafeBytes(of: capBlePin.littleEndian) { Data($0) })
     payload.append(Self.paddedCString(capFirmwareBuild, length: 12))
     payload.append(Self.paddedCString(capModel, length: 40))
     payload.append(Self.paddedCString(capVersion, length: 20))
-    payload.append(0)
+    payload.append(capClientRepeat ? 1 : 0)
     payload.append(capPathHashMode)
     return payload
   }
@@ -1025,51 +1087,44 @@ private final class WeakConnectionTestRadioProxy: iOSMeshTransport, @unchecked S
     await target?.setLifecycleHandler(handler)
   }
 
-  func makeSessionTransport(deviceID: UUID, binding: SessionTransportBinding) async -> SessionBoundTransport {
-    await target?.makeSessionTransport(deviceID: deviceID, binding: binding) ?? SessionBoundTransport(transport: self, binding: binding)
+  func setDeviceID(_ id: UUID) async {
+    await target?.setDeviceID(id)
   }
 
-  func connect(sessionBinding: SessionTransportBinding?) async throws {
+  func connect() async throws {
     guard let target else { throw MeshTransportError.notConnected }
-    try await target.connect(sessionBinding: sessionBinding)
+    try await target.connect()
   }
 
-  func disconnect(sessionBinding: SessionTransportBinding?) async {
-    await target?.disconnect(sessionBinding: sessionBinding)
+  func disconnect() async {
+    await target?.disconnect()
   }
 
-  func cancelPendingEstablishment(sessionBinding: SessionTransportBinding) async {
-    await target?.cancelPendingEstablishment(sessionBinding: sessionBinding)
+  func cancelPendingEstablishment() async {
+    await target?.cancelPendingEstablishment()
   }
 
-  func cancelUnsubmittedWrites(sessionBinding: SessionTransportBinding) async {
-    await target?.cancelUnsubmittedWrites(sessionBinding: sessionBinding)
+  func cancelUnsubmittedWrites() async {
+    await target?.cancelUnsubmittedWrites()
   }
 
-  func refreshDataStream(sessionBinding: SessionTransportBinding?) async {
-    await target?.refreshDataStream(sessionBinding: sessionBinding)
-  }
-
-  func receivedData(sessionBinding: SessionTransportBinding?) async -> AsyncStream<Data> {
-    guard let target else { return AsyncStream { $0.finish() } }
-    return await target.receivedData(sessionBinding: sessionBinding)
+  func refreshDataStream() async {
+    await target?.refreshDataStream()
   }
 
   func send(
     _ data: Data,
-    sessionBinding: SessionTransportBinding?,
     notifyingSubmitted: (@Sendable () -> Void)?
   ) async throws {
     guard let target else { throw MeshTransportError.notConnected }
-    try await target.send(data, sessionBinding: sessionBinding, notifyingSubmitted: notifyingSubmitted)
+    try await target.send(data, notifyingSubmitted: notifyingSubmitted)
   }
 
   func sendWithoutResponse(
     _ data: Data,
-    sessionBinding: SessionTransportBinding?,
     notifyingSubmitted: (@Sendable () -> Void)?
   ) async throws {
     guard let target else { throw MeshTransportError.notConnected }
-    try await target.sendWithoutResponse(data, sessionBinding: sessionBinding, notifyingSubmitted: notifyingSubmitted)
+    try await target.sendWithoutResponse(data, notifyingSubmitted: notifyingSubmitted)
   }
 }

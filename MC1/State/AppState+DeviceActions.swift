@@ -28,8 +28,7 @@ extension AppState {
     do {
       let result = try await connectionManager.connect(to: deviceID, forceReconnect: true)
       guard case let .operational(snapshot) = result, connectionManager.isCurrent(snapshot) else { return }
-      await wireServices(for: snapshot)
-      guard connectionManager.isCurrent(snapshot), connectionUI.pairingFailureEpisodeID == episodeID else { return }
+      guard connectionUI.pairingFailureEpisodeID == episodeID else { return }
       connectionUI.failedPairingDeviceID = nil
     } catch {
       guard connectionUI.pairingFailureEpisodeID == episodeID,
@@ -64,12 +63,13 @@ extension AppState {
   /// Asks the paired radio to cut power. The manager disconnects that link only
   /// when the attempt still owns it. A throw leaves a newer connection alone.
   func powerOffRadio() async throws {
-    guard services?.settingsService != nil else {
+    guard let originalServices = services else {
       throw SettingsServiceError.notConnected
     }
-    let token = try await connectionManager.powerOffCurrentLink()
-    guard connectionManager.powerOffOwnsCleanup(token) else {
-      throw PowerOffSuperseded()
+    let receipt = try await connectionManager.powerOffCurrentLink()
+    guard connectionManager.isCurrent(receipt),
+          connectionManager.services == nil || connectionManager.services === originalServices else {
+      throw CancellationError()
     }
     connectionLinkSwitch = nil
     #if DEBUG
@@ -81,8 +81,9 @@ extension AppState {
     #else
       await liveActivityManager.endActivity()
     #endif
-    guard connectionManager.powerOffOwnsCleanup(token) else {
-      throw PowerOffSuperseded()
+    guard connectionManager.isCurrent(receipt),
+          connectionManager.services == nil || connectionManager.services === originalServices else {
+      throw CancellationError()
     }
     tearDownAppStateSessionState()
   }
@@ -91,21 +92,13 @@ extension AppState {
   @discardableResult
   func connectViaWiFi(host: String, port: UInt16, forceFullSync: Bool = false) async throws -> ConnectionResult {
     connectionUI.hideDisconnectedPill()
-    let result = try await connectionManager.connectViaWiFi(host: host, port: port, forceFullSync: forceFullSync)
-    if case let .operational(snapshot) = result {
-      await wireServices(for: snapshot)
-    }
-    return result
+    return try await connectionManager.connectViaWiFi(host: host, port: port, forceFullSync: forceFullSync)
   }
 
   @discardableResult
   func connectViaBluetooth(peripheralID: UUID, forceFullSync: Bool = false) async throws -> ConnectionResult {
     connectionUI.hideDisconnectedPill()
-    let result = try await connectionManager.connectViaBluetooth(peripheralID: peripheralID, forceFullSync: forceFullSync)
-    if case let .operational(snapshot) = result {
-      await wireServices(for: snapshot)
-    }
-    return result
+    return try await connectionManager.connectViaBluetooth(peripheralID: peripheralID, forceFullSync: forceFullSync)
   }
 
   /// Starts one link switch. A declined start does not connect and does not change the token.

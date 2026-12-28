@@ -1,7 +1,7 @@
 use crate::engine::AppEngine;
 use crate::error::{AppRes, CmdOut, Cx, Fx, OpError, push_ok};
 use crate::link_dispatch::{CommandTag, RemoteCliStep};
-use crate::link_types::MeshRequestPriority;
+use crate::link_types::{MeshRequestPriority, SessionError};
 use crate::radio_cli::is_secret_cli_command;
 use crate::radio_link::{CommandHandle, CommandOutput, RouteRepairPolicy};
 use crate::remote_parsers::{
@@ -86,6 +86,7 @@ pub(crate) enum CliExchangeStage {
     WaitingReply {
         deadline: MonotonicMillis,
         attempted_flood_recovery: bool,
+        was_flood: bool,
     },
     FireAndForgetWait(MonotonicMillis),
     FloodRecovery(CommandHandle),
@@ -363,7 +364,8 @@ impl AppEngine {
         match self.enqueue_command_into(tag, cmd, cx.clock, cx.sq) {
             Ok(handle) => {
                 if !op.is_chat_contact {
-                    self.advance_room_wire_ts(op.public_key, cx.clock.unix.0);
+                    let ts = self.effective_room_wire_now(cx.clock).saturating_add(1);
+                    self.advance_room_wire_ts(op.public_key, ts);
                 }
                 self.reinsert_cli(ActiveCliExchange {
                     op,
@@ -407,6 +409,10 @@ impl AppEngine {
                         return self.fail_cli(&ex.op, OpError::from_session_error(err), cx);
                     }
                 };
+                if !ex.op.is_chat_contact {
+                    let ts = self.effective_room_wire_now(cx.clock);
+                    self.advance_room_wire_ts(ex.op.public_key, ts);
+                }
                 let deadline =
                     MonotonicMillis(cx.clock.monotonic.0.saturating_add(cli_timeout_ms(
                         sent_info.suggested_timeout_ms,
@@ -419,6 +425,7 @@ impl AppEngine {
                     CliExchangeStage::WaitingReply {
                         deadline,
                         attempted_flood_recovery,
+                        was_flood: sent_info.is_flood_route(),
                     }
                 };
                 self.reinsert_cli(ex);
@@ -525,9 +532,7 @@ impl AppEngine {
                 cmd,
                 MeshRequestPriority::Interactive,
                 None,
-                RouteRepairPolicy::FloodOverride {
-                    require_direct: true,
-                },
+                RouteRepairPolicy::FloodOverride,
                 cx.clock,
                 cx.sq,
             ) {
@@ -571,9 +576,10 @@ impl AppEngine {
                 }
                 CliExchangeStage::WaitingReply {
                     attempted_flood_recovery,
+                    was_flood,
                     ..
                 } => {
-                    if attempted_flood_recovery {
+                    if attempted_flood_recovery || was_flood {
                         self.fail_cli(&ex.op, OpError::Timeout, cx)?;
                     } else {
                         let allow_flood = is_read_only_query(ex.op.command.as_str());
@@ -606,6 +612,10 @@ impl AppEngine {
         };
         match out {
             Ok(CommandOutput::Login(Some(info))) => {
+                if !ex.op.is_chat_contact {
+                    let ts = self.effective_room_wire_now(cx.clock);
+                    self.advance_room_wire_ts(ex.op.public_key, ts);
+                }
                 if !info.is_admin() {
                     return self.fail_cli(&ex.op, OpError::PermissionDenied, cx);
                 }
@@ -622,7 +632,13 @@ impl AppEngine {
             }
             Ok(CommandOutput::Login(None)) => self.fail_cli(&ex.op, OpError::PermissionDenied, cx),
             Ok(_) => self.fail_cli(&ex.op, OpError::InvalidResponse, cx),
-            Err(err) => self.fail_cli(&ex.op, OpError::from_session_error(err), cx),
+            Err(err) => {
+                if !ex.op.is_chat_contact && matches!(err, SessionError::Timeout) {
+                    let ts = self.effective_room_wire_now(cx.clock);
+                    self.advance_room_wire_ts(ex.op.public_key, ts);
+                }
+                self.fail_cli(&ex.op, OpError::from_session_error(err), cx)
+            }
         }
     }
 

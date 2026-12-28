@@ -84,12 +84,9 @@ extension ContactDetailState {
   }
 
   private func saveAvatar(image: UIImage) async {
+    guard requireWriteBackend(allowOfflineStore: true) else { return }
     let service = contactService
     let store = dataStore
-    guard service != nil || store != nil || hasCommandOverrideForTesting else {
-      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
-      return
-    }
     let context = operationContext
     isSavingAvatar = true
     let processed = await Task.detached(priority: .userInitiated) {
@@ -125,12 +122,9 @@ extension ContactDetailState {
   }
 
   private func removeAvatar() async {
+    guard requireWriteBackend(allowOfflineStore: true) else { return }
     let service = contactService
     let store = dataStore
-    guard service != nil || store != nil || hasCommandOverrideForTesting else {
-      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
-      return
-    }
     let context = operationContext
     isSavingAvatar = true
     do {

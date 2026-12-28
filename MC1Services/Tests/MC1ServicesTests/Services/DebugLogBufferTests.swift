@@ -1,5 +1,6 @@
 import Foundation
 @testable import MC1Services
+import os
 import Testing
 
 enum DebugLogGlobalTestLock {
@@ -41,6 +42,13 @@ enum DebugLogGlobalTestLock {
       await gate.release()
       throw error
     }
+  }
+
+  static func clearSharedPending() async {
+    let sink = DebugLogBuffer(dataStore: nil)
+    DebugLogBuffer.shared = sink
+    DebugLogBuffer.shared = nil
+    await sink.discardPendingEntries()
   }
 }
 
@@ -152,8 +160,7 @@ struct DebugLogBufferTests {
       for _ in 0..<Self.maxReadBackAttempts {
         let category = UUID().uuidString
         let logger = PersistentLogger(subsystem: "test.pending", category: category)
-        DebugLogBuffer.shared = nil
-        DebugLogBuffer.resetPendingStateForTesting()
+        await DebugLogGlobalTestLock.clearSharedPending()
         logger.info("first")
         logger.info("second")
 
@@ -180,8 +187,7 @@ struct DebugLogBufferTests {
       var entries: [DebugLogEntryDTO] = []
       for _ in 0..<Self.maxReadBackAttempts {
         let category = UUID().uuidString
-        DebugLogBuffer.shared = nil
-        DebugLogBuffer.resetPendingStateForTesting()
+        await DebugLogGlobalTestLock.clearSharedPending()
         for index in 0..<total {
           DebugLogBuffer.record(
             DebugLogEntryDTO(level: .info, subsystem: "test", category: category, message: "\(index)")
@@ -279,15 +285,10 @@ struct DebugLogBufferTests {
     }
   }
 
-  private static let pruneCutoffSlack: TimeInterval = 2
-
-  private func expectWindowBackedPrune(_ store: SpyDebugLogPersister) async {
+  private func expectWindowBackedPrune(_ store: SpyDebugLogPersister, at now: Date) async {
     #expect(await store.lastPruneKeepCount == DebugLogRetention.maxEntries)
     let cutoff = await store.lastPruneCutoff
-    #expect(cutoff != nil)
-    guard let cutoff else { return }
-    let expected = Date().addingTimeInterval(-DebugLogRetention.window)
-    #expect(abs(cutoff.timeIntervalSince(expected)) < Self.pruneCutoffSlack)
+    #expect(cutoff == now.addingTimeInterval(-DebugLogRetention.window))
   }
 
   @Test
@@ -296,8 +297,8 @@ struct DebugLogBufferTests {
       let captured = enableCollectionForTesting()
       defer { restoreCollection(captured) }
       let store = SpyDebugLogPersister()
-      let buffer = DebugLogBuffer(dataStore: store)
-      await buffer.setLastPruneForTesting(Date())
+      let fixedNow = Date(timeIntervalSince1970: 1_750_000_000)
+      let buffer = DebugLogBuffer(dataStore: store, now: { fixedNow })
       await buffer.append(
         DebugLogEntryDTO(level: .info, subsystem: "test", category: "prune", message: "recent")
       )
@@ -314,14 +315,17 @@ struct DebugLogBufferTests {
       let captured = enableCollectionForTesting()
       defer { restoreCollection(captured) }
       let store = SpyDebugLogPersister()
-      let buffer = DebugLogBuffer(dataStore: store)
-      await buffer.setLastPruneForTesting(Date().addingTimeInterval(-DebugLogRetention.pruneInterval))
+      let start = Date(timeIntervalSince1970: 1_750_000_000)
+      let clock = OSAllocatedUnfairLock(initialState: start)
+      let buffer = DebugLogBuffer(dataStore: store, now: { clock.withLock { $0 } })
+      let advanced = start.addingTimeInterval(DebugLogRetention.pruneInterval)
+      clock.withLock { $0 = advanced }
       await buffer.append(
         DebugLogEntryDTO(level: .info, subsystem: "test", category: "prune", message: "stale")
       )
       await buffer.flush()
       #expect(await store.pruneCallCount == 1)
-      await expectWindowBackedPrune(store)
+      await expectWindowBackedPrune(store, at: advanced)
     }
   }
 
@@ -332,21 +336,24 @@ struct DebugLogBufferTests {
       defer { restoreCollection(captured) }
       let store = SpyDebugLogPersister()
       await store.setPruneShouldFail(true)
-      let buffer = DebugLogBuffer(dataStore: store)
-      await buffer.setLastPruneForTesting(Date().addingTimeInterval(-DebugLogRetention.pruneInterval))
+      let start = Date(timeIntervalSince1970: 1_750_000_000)
+      let clock = OSAllocatedUnfairLock(initialState: start)
+      let buffer = DebugLogBuffer(dataStore: store, now: { clock.withLock { $0 } })
+      let advanced = start.addingTimeInterval(DebugLogRetention.pruneInterval)
+      clock.withLock { $0 = advanced }
       await buffer.append(
         DebugLogEntryDTO(level: .info, subsystem: "test", category: "prune", message: "first")
       )
       await buffer.flush()
       #expect(await store.pruneCallCount == 1)
-      await expectWindowBackedPrune(store)
+      await expectWindowBackedPrune(store, at: advanced)
 
       await buffer.append(
         DebugLogEntryDTO(level: .info, subsystem: "test", category: "prune", message: "second")
       )
       await buffer.flush()
       #expect(await store.pruneCallCount == 2)
-      await expectWindowBackedPrune(store)
+      await expectWindowBackedPrune(store, at: advanced)
     }
   }
 }

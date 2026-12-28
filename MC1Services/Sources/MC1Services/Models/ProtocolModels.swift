@@ -452,37 +452,22 @@ public struct ContactMessage: Sendable, Equatable {
   }
 }
 
-public struct ChannelDatagram: Sendable, Equatable {
-  public let channelIndex: UInt8
-  public let pathLength: UInt8
-  public let dataType: UInt16
-  public let data: Data
-  public let snr: Double
-
-  public init(
-    channelIndex: UInt8,
-    pathLength: UInt8,
-    dataType: UInt16,
-    data: Data,
-    snr: Double
-  ) {
-    self.channelIndex = channelIndex
-    self.pathLength = pathLength
-    self.dataType = dataType
-    self.data = data
-    self.snr = snr
-  }
-}
-
 public struct TelemetryResponse: Sendable, Equatable {
   public let publicKeyPrefix: Data
   public let tag: Data?
   public let rawData: Data
+  public let dataPoints: [LPPDataPoint]
 
-  public init(publicKeyPrefix: Data, tag: Data?, rawData: Data) {
+  public init(
+    publicKeyPrefix: Data,
+    tag: Data?,
+    rawData: Data,
+    dataPoints: [LPPDataPoint] = []
+  ) {
     self.publicKeyPrefix = publicKeyPrefix
     self.tag = tag
     self.rawData = rawData
+    self.dataPoints = dataPoints
   }
 }
 
@@ -581,82 +566,4 @@ public struct OtherParamsIntent: Sendable, Equatable {
 public enum MeshRequestPriority: Sendable {
   case interactive
   case background
-}
-
-public actor RequestResponseSerializer {
-  private var isRequestInFlight = false
-  private var waiters: [CheckedContinuation<Void, Never>] = []
-
-  public init() {}
-
-  public func acquire() async {
-    if !isRequestInFlight {
-      isRequestInFlight = true
-      return
-    }
-    await withCheckedContinuation { continuation in
-      waiters.append(continuation)
-    }
-  }
-
-  public func release() {
-    if let next = waiters.first {
-      waiters.removeFirst()
-      next.resume()
-    } else {
-      isRequestInFlight = false
-    }
-  }
-
-  /// Holds the slot until `operation` resolves even if the awaiting caller is cancelled early.
-  public func withSerialization<T: Sendable>(
-    resumeCallerOnCancel: Bool = true,
-    _ operation: @escaping @Sendable () async throws -> T
-  ) async throws -> T {
-    await acquire()
-
-    let pending = OSAllocatedUnfairLock<CheckedContinuation<T, Error>?>(initialState: nil)
-
-    return try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
-        let cancelledBeforeStart = pending.withLock { stored -> Bool in
-          if Task.isCancelled {
-            return true
-          }
-          stored = continuation
-          return false
-        }
-
-        if cancelledBeforeStart {
-          release()
-          continuation.resume(throwing: CancellationError())
-          return
-        }
-
-        Task {
-          let outcome: Result<T, Error>
-          do {
-            outcome = try await .success(operation())
-          } catch {
-            outcome = .failure(error)
-          }
-          release()
-          let waiting = pending.withLock { stored -> CheckedContinuation<T, Error>? in
-            let continuation = stored
-            stored = nil
-            return continuation
-          }
-          waiting?.resume(with: outcome)
-        }
-      }
-    } onCancel: {
-      guard resumeCallerOnCancel else { return }
-      let waiting = pending.withLock { stored -> CheckedContinuation<T, Error>? in
-        let continuation = stored
-        stored = nil
-        return continuation
-      }
-      waiting?.resume(throwing: CancellationError())
-    }
-  }
 }

@@ -206,13 +206,7 @@ fn deferred_normalizations_on_one_way_migration() {
             [&uid(3, 1)[..]],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        assert_eq!(
-            dk_out.as_deref(),
-            Some(
-                mc1_codecs::content_based_dedup_key(None, None, Some("Alice"), 100, "OnlyInV1")
-                    .as_str()
-            )
-        );
+        assert_eq!(dk_out, None);
         assert_eq!(sort, 1_700_000_123.0);
         let dk_in: Option<String> = conn.query_row(
             "SELECT deduplication_key FROM messages WHERE id = ?1;",
@@ -981,11 +975,9 @@ fn local_migration_field_level_readbacks_and_sentinels() {
     w.finalize("fp-sentinels", &cancel).unwrap();
 
     let store = SqliteStore::open(paths).unwrap();
-    let msg_with_blobs = store
-        .fetch_message_summary_by_id(uid(3, 1))
-        .unwrap()
-        .unwrap();
-    assert!(!msg_with_blobs.has_legacy_preview_blobs);
+    let msg_with_blobs = store.fetch_message(uid(3, 1)).unwrap().unwrap();
+    assert!(msg_with_blobs.link_preview_image_data.is_none());
+    assert!(msg_with_blobs.link_preview_icon_data.is_none());
     let migrated_lp = store
         .fetch_link_preview("https://example.com")
         .unwrap()
@@ -993,11 +985,9 @@ fn local_migration_field_level_readbacks_and_sentinels() {
     assert_eq!(migrated_lp.image_data.as_deref(), Some(&b"HERO_IMG"[..]));
     assert_eq!(migrated_lp.icon_data.as_deref(), Some(&b"FAV_ICO"[..]));
 
-    let msg_without_blobs = store
-        .fetch_message_summary_by_id(uid(3, 2))
-        .unwrap()
-        .unwrap();
-    assert!(!msg_without_blobs.has_legacy_preview_blobs);
+    let msg_without_blobs = store.fetch_message(uid(3, 2)).unwrap().unwrap();
+    assert!(msg_without_blobs.link_preview_image_data.is_none());
+    assert!(msg_without_blobs.link_preview_icon_data.is_none());
     store
         .with_read(|conn| {
             for (idx, expected) in [None, Some(0i64), Some(1), Some(2), Some(3), None]
@@ -1587,7 +1577,7 @@ fn swift_json_base64_uuid_strings_omitted_optionals_and_legacy_byte_arrays_round
         (-3, &[0x11u8; 32][..])
     );
     let got_msg = store.fetch_message(mid).unwrap().unwrap();
-    assert!(got_msg.deduplication_key.is_some());
+    assert_eq!(got_msg.deduplication_key, None);
     let migrated_lp = store
         .fetch_link_preview("https://example.com")
         .unwrap()
@@ -1676,4 +1666,149 @@ fn migration_clears_stale_favorite_flag_and_filters_malformed_pending_send_ack_c
     assert_eq!(sends[0].ack_codes, Some(vec![vec![0xAA, 0xBB, 0xCC, 0xDD]]));
     assert_eq!(sends[1].id, ps_all_bad_id);
     assert_eq!(sends[1].ack_codes, None);
+}
+
+#[test]
+fn migration_preserves_end_snr_and_leaves_outgoing_dedup_key_null() {
+    use mc1_store::backup::dto::MessageDto;
+    use mc1_store::migration::TracePathRunMigrationRow;
+    use mc1_store::store::messages::{
+        ChannelMessageSaveOutcome, MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING,
+        MESSAGE_STATUS_DELIVERED, MESSAGE_STATUS_SENT,
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let paths = StoragePaths::with_single_dir(tmp.path());
+    let cancel = AtomicBool::new(false);
+
+    let (dev_id, rid, cid, tpid) = (uid(1, 70), uid(1, 71), uid(2, 70), uid(9, 70));
+    let (run_some_id, run_none_id, run_legacy_id) = (uid(9, 71), uid(9, 72), uid(9, 73));
+    let (dm_out_id, ch_out_id, ch_in_id, ch_in_next_id) =
+        (uid(3, 70), uid(3, 71), uid(3, 72), uid(3, 73));
+
+    let mut run_some = trace_run_row(run_some_id, Some(tpid));
+    run_some.date = 410.0;
+    run_some.end_snr = Some(-4.25);
+
+    let mut run_none = trace_run_row(run_none_id, Some(tpid));
+    run_none.date = 411.0;
+    run_none.end_snr = None;
+
+    let legacy_json = serde_json::json!({
+        "id": encode_hex_upper(&run_legacy_id),
+        "saved_path_id": encode_hex_upper(&tpid),
+        "date": 412.0,
+        "success": true,
+        "round_trip_ms": 90,
+        "hops_snr": [2.0]
+    });
+    let mut legacy_obj = legacy_json.as_object().unwrap().clone();
+    legacy_obj.insert(
+        "id".into(),
+        Value::Array(run_legacy_id.map(Value::from).to_vec()),
+    );
+    legacy_obj.insert(
+        "saved_path_id".into(),
+        Value::Array(tpid.map(Value::from).to_vec()),
+    );
+    let run_legacy: TracePathRunMigrationRow =
+        serde_json::from_value(Value::Object(legacy_obj)).unwrap();
+    assert_eq!(run_legacy.end_snr, None);
+
+    let mut dm_out = message_row(dm_out_id, rid, Some(cid));
+    dm_out.channel_index = None;
+    dm_out.direction_raw_value = MESSAGE_DIRECTION_OUTGOING;
+    dm_out.status_raw_value = MESSAGE_STATUS_SENT;
+    dm_out.deduplication_key = None;
+
+    let mut ch_out = message_row(ch_out_id, rid, None);
+    ch_out.channel_index = Some(0);
+    ch_out.direction_raw_value = MESSAGE_DIRECTION_OUTGOING;
+    ch_out.status_raw_value = MESSAGE_STATUS_SENT;
+    ch_out.deduplication_key = None;
+
+    let mut ch_in = message_row(ch_in_id, rid, None);
+    ch_in.channel_index = Some(0);
+    ch_in.direction_raw_value = MESSAGE_DIRECTION_INCOMING;
+    ch_in.status_raw_value = MESSAGE_STATUS_DELIVERED;
+    ch_in.deduplication_key = None;
+    ch_in.text = "alpha".to_owned();
+    ch_in.timestamp = 500;
+
+    let mut bad_run = trace_run_row(uid(9, 74), Some(tpid));
+    bad_run.end_snr = Some(f64::NAN);
+
+    let mut w = LocalMigrationWriter::create(&paths, 1_700_000_400.0).unwrap();
+    w.ingest_devices_batch(&[device_row(dev_id, rid, vec![0x71; 32])], &cancel)
+        .unwrap();
+    w.ingest_contacts_batch(&[contact_row(cid, rid, vec![0x72; 32])], &cancel)
+        .unwrap();
+    w.ingest_channels_batch(&[channel_row(uid(6, 70), rid, 0)], &cancel)
+        .unwrap();
+    w.ingest_saved_trace_paths_batch(&[trace_path_row(tpid, rid)], &cancel)
+        .unwrap();
+    assert!(matches!(
+        w.ingest_trace_path_runs_batch(&[bad_run], &cancel),
+        Err(StorageError::NonFiniteFloat { field: "end_snr" })
+    ));
+    w.ingest_trace_path_runs_batch(&[run_some, run_none, run_legacy], &cancel)
+        .unwrap();
+    w.ingest_messages_batch(&[dm_out, ch_out, ch_in], &cancel)
+        .unwrap();
+    w.finalize("fp-b8-end-snr-and-dedup", &cancel).unwrap();
+
+    let store = SqliteStore::open(paths).unwrap();
+    let path = store.fetch_saved_trace_path(tpid).unwrap().unwrap();
+    assert_eq!(path.runs.len(), 3);
+    assert_eq!(path.runs[0].id, run_some_id);
+    assert_eq!(path.runs[0].end_snr, Some(-4.25));
+    assert_eq!(path.runs[1].id, run_none_id);
+    assert_eq!(path.runs[1].end_snr, None);
+    assert_eq!(path.runs[2].id, run_legacy_id);
+    assert_eq!(path.runs[2].end_snr, None);
+
+    assert_eq!(
+        store
+            .fetch_message(dm_out_id)
+            .unwrap()
+            .unwrap()
+            .deduplication_key,
+        None
+    );
+    assert_eq!(
+        store
+            .fetch_message(ch_out_id)
+            .unwrap()
+            .unwrap()
+            .deduplication_key,
+        None
+    );
+
+    let migrated_in = store.fetch_message(ch_in_id).unwrap().unwrap();
+    let synthesized_key = migrated_in
+        .deduplication_key
+        .clone()
+        .expect("incoming message without dedup key must synthesize one");
+    let next_in = MessageDto {
+        id: ch_in_next_id,
+        deduplication_key: Some("ch-0-next-key".to_owned()),
+        text: "beta".to_owned(),
+        timestamp: 501,
+        created_at: 501.0,
+        sort_date: 501.0,
+        ..migrated_in
+    };
+    assert_eq!(
+        store.save_received_channel_message(&next_in).unwrap(),
+        ChannelMessageSaveOutcome::Saved
+    );
+    let replay_in = MessageDto {
+        id: uid(3, 74),
+        deduplication_key: Some(synthesized_key),
+        ..next_in
+    };
+    assert_eq!(
+        store.save_received_channel_message(&replay_in).unwrap(),
+        ChannelMessageSaveOutcome::Duplicate(ch_in_id)
+    );
 }

@@ -314,3 +314,224 @@ fn vanity_keygen_prefix_validation_and_cancellation() {
         KeygenError::Cancelled
     );
 }
+
+fn build_large_backup_file(
+    dir: &Path,
+    radio_id: [u8; 16],
+    node_name: &str,
+    count: usize,
+) -> String {
+    use mc1_store::backup::dto::{DeviceDto, MessageDto};
+    use mc1_store::backup::export::{ExportMetadata, export_backup_to_path};
+    use mc1_store::db::{SqliteStore, StoragePaths};
+    use std::sync::atomic::AtomicBool;
+
+    let src_db = dir.join("seed-db");
+    let src_st = dir.join("seed-staging");
+    let store = SqliteStore::open(StoragePaths::new(src_db, src_st)).expect("open seed store");
+    store
+        .save_device(&DeviceDto {
+            id: [0xA1; 16],
+            radio_id,
+            public_key: vec![0xA2; 32],
+            node_name: node_name.to_owned(),
+            firmware_version: 10,
+            firmware_version_string: "1.11.0".into(),
+            manufacturer_name: "MC".into(),
+            build_date: "2026-01-01".into(),
+            max_contacts: 100,
+            max_channels: 8,
+            frequency: 915_000,
+            bandwidth: 250_000,
+            spreading_factor: 10,
+            coding_rate: 5,
+            tx_power: 20,
+            max_tx_power: 22,
+            latitude: 0.0,
+            longitude: 0.0,
+            ble_pin: 123_456,
+            client_repeat: false,
+            path_hash_mode: 0,
+            default_flood_scope_name: None,
+            pre_repeat_frequency: None,
+            pre_repeat_bandwidth: None,
+            pre_repeat_spreading_factor: None,
+            pre_repeat_coding_rate: None,
+            manual_add_contacts: false,
+            auto_add_config: 0,
+            auto_add_max_hops: 0,
+            multi_acks: 0,
+            telemetry_mode_base: 0,
+            telemetry_mode_loc: 0,
+            telemetry_mode_env: 0,
+            advert_location_policy: 0,
+            last_connected: f64::from(UNIX),
+            last_contact_sync: 0,
+            is_active: false,
+            ocv_preset: None,
+            applied_radio_preset_id: None,
+            custom_ocv_array_string: None,
+            connection_methods: vec![],
+            known_regions: vec![],
+        })
+        .expect("save seed device");
+    let contact_id = store
+        .save_contact_from_frame(
+            radio_id,
+            &meshcore::MeshContact {
+                public_key: [0xA3; 32],
+                contact_type: meshcore::ContactType::Chat,
+                flags: meshcore::ContactFlags(0),
+                out_path: meshcore::MeshPath::flood(),
+                advertised_name: "Peer".into(),
+                last_advertisement_secs: UNIX,
+                latitude_e6: 0,
+                longitude_e6: 0,
+                last_modified_secs: UNIX,
+            },
+        )
+        .expect("save seed contact")
+        .0;
+    let pad = "x".repeat(4096);
+    for i in 0..count {
+        let mut mid = [0u8; 16];
+        mid[..8].copy_from_slice(&(i as u64 + 1).to_le_bytes());
+        mid[8..].copy_from_slice(&[0xB4; 8]);
+        let ts = UNIX + i as u32;
+        store
+            .save_message(&MessageDto {
+                ack_code: None,
+                channel_index: None,
+                contact_id: Some(contact_id),
+                contains_self_mention: false,
+                created_at: f64::from(ts),
+                deduplication_key: Some(format!("seed-dm-{i}")),
+                direction: 0,
+                failure_seen: false,
+                heard_repeats: 0,
+                id: mid,
+                is_read: true,
+                link_preview_fetched: false,
+                link_preview_icon_data: None,
+                link_preview_image_data: None,
+                link_preview_title: None,
+                link_preview_url: None,
+                max_retry_attempts: 0,
+                mention_seen: false,
+                path_length: 0,
+                path_nodes: None,
+                radio_id,
+                reaction_sender_name: None,
+                reaction_summary: None,
+                reaction_target_message_id: None,
+                region_scope: None,
+                region_scope_matches: vec![],
+                reply_to_id: None,
+                retry_attempt: 0,
+                round_trip_time: None,
+                route_type: None,
+                rssi: None,
+                send_count: 0,
+                sender_key_prefix: None,
+                sender_node_name: Some("Peer".into()),
+                sender_timestamp: Some(ts),
+                snr: None,
+                sort_date: f64::from(ts),
+                status: 0,
+                text: format!("msg-{i:05}-{pad}"),
+                text_type: 0,
+                timestamp: ts,
+                timestamp_corrected: false,
+                transport_raw_value: Some(0),
+            })
+            .expect("save seed message");
+    }
+    let bp = dir.join("large-commit.mc1backup");
+    let cancel = AtomicBool::new(false);
+    export_backup_to_path(
+        &store,
+        &bp,
+        &ExportMetadata {
+            export_date: f64::from(UNIX + 100),
+            app_version: "2.0.0".into(),
+            app_build: "200".into(),
+            user_defaults: None,
+        },
+        &cancel,
+    )
+    .expect("export large backup");
+    bp.to_string_lossy().into_owned()
+}
+
+#[test]
+fn commit_staged_backup_rejects_while_connected_and_aborts_inflight_on_cancel() {
+    use std::time::{Duration, Instant};
+
+    let env = TestEnv::open();
+    let pre = env.connect([0x51; 16], [0x52; 32], "PreExisting", 4);
+    let large_path = build_large_backup_file(env.tmp.path(), [0x53; 16], "ImportedRadio", 3_000);
+
+    let staged_conn = env
+        .rt
+        .stage_backup_from_path(large_path.clone(), FfiCancelToken::new())
+        .unwrap();
+    assert!(matches!(
+        env.rt.commit_staged_backup(
+            Arc::clone(&staged_conn),
+            UNIX + 3000,
+            None,
+            FfiCancelToken::new(),
+        ),
+        Err(FfiError::RadioConnected)
+    ));
+    staged_conn.cancel();
+
+    env.rt
+        .transport_disconnected(pre.generation, clk(5_000, UNIX + 3010))
+        .unwrap();
+    env.rt
+        .prepare_for_background(2_000, 5_010, UNIX + 3011)
+        .unwrap();
+
+    let wal_path = Path::new(&env.db).join("mc1.sqlite-wal");
+    let wal_before = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+
+    let staged = env
+        .rt
+        .stage_backup_from_path(large_path, FfiCancelToken::new())
+        .unwrap();
+    let cancel = FfiCancelToken::new();
+    let rt_commit = Arc::clone(&env.rt);
+    let cancel_commit = Arc::clone(&cancel);
+    let commit_handle = std::thread::spawn(move || {
+        rt_commit.commit_staged_backup(staged, UNIX + 3020, None, cancel_commit)
+    });
+
+    let mut wal_grew = false;
+    let dl = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < dl {
+        let wal_now = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        if wal_now > wal_before.saturating_add(256 * 1024) {
+            wal_grew = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    cancel.cancel();
+
+    let commit_res = commit_handle.join().unwrap();
+    assert!(
+        wal_grew,
+        "positive witness: SQLite WAL must grow during commit before cancel fires"
+    );
+    assert!(
+        matches!(commit_res, Err(FfiError::Cancelled)),
+        "expected Cancelled after mid-transaction abort, got {commit_res:?}"
+    );
+
+    let devices = env.rt.fetch_devices().unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].radio_id, pre.radio_id);
+    assert_eq!(devices[0].node_name, "PreExisting");
+    env.rt.shutdown();
+}

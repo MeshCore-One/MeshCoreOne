@@ -249,7 +249,7 @@ struct RadioWiFiViewModelTests {
   }
 
   @Test
-  func `reboot pending is isolated per radio ID and cleared after reboot`() async {
+  func `reboot pending is isolated per radio ID and cleared after reboot`() async throws {
     let radioA = UUID()
     let radioB = UUID()
     let harness = await Harness.make(radioID: radioA)
@@ -282,9 +282,14 @@ struct RadioWiFiViewModelTests {
     #expect(harness.viewModel.showingRebootConfirm)
     await harness.viewModel.confirmFromAlert(.reboot).value
 
-    #expect(!harness.viewModel.rebootPending)
     #expect(await harness.mock.rebootCalled)
     #expect(harness.viewModel.errorMessage == nil)
+    #expect(harness.viewModel.rebootPending)
+
+    serviceA.publishRadioWiFiChanged(radioID: radioA, rebootPending: false)
+    try await waitUntil("push event should clear reboot pending") {
+      !harness.viewModel.rebootPending
+    }
   }
 
   @Test

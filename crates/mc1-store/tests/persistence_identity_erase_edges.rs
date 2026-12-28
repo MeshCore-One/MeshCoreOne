@@ -174,17 +174,14 @@ fn pending_radio_erase_blocks_backup_export_and_commit_and_keeps_reads_consisten
             .map(|c| c.id)
     );
     assert_eq!(
-        store
-            .fetch_message_summary_by_id(erase_msg_id)
-            .unwrap()
-            .map(|m| m.message.text),
+        store.fetch_message(erase_msg_id).unwrap().map(|m| m.text),
         Some("pending-erase-msg".to_owned())
     );
     assert_eq!(
         store
-            .fetch_remote_node_session_with_local_meta_by_id(erase_sess.id)
+            .fetch_remote_node_session_by_id(erase_sess.id)
             .unwrap()
-            .map(|s| s.session.id),
+            .map(|s| s.id),
         Some(erase_sess.id)
     );
     assert_eq!(
@@ -603,8 +600,10 @@ fn channel_and_room_text_rules_evaluate_current_db_state_regardless_of_expected_
             last_sync_timestamp: 0,
             last_message_date: None,
             unread_count: 0,
+            is_connected: false,
             is_pinned: false,
             notification_level: 2,
+            text_rules_override: Default::default(),
         })
         .unwrap();
     let author_pk = seed_pubkey(0x73, 3);

@@ -217,9 +217,8 @@ impl AppEngine {
                 {
                     self.refresh_rx_log_contacts_and_reprocess(rid, cx.fx)?;
                 }
-                cx.fx.push(EngineEffect::Push(
-                    crate::types::PushEvent::ContactsChanged { radio_id: rid },
-                ));
+                cx.fx
+                    .push(EngineEffect::Dirty(crate::types::DirtyScopes::CONTACTS));
             }
             Ok(CommandOutput::Contact(None)) => {}
             Ok(_) | Err(_) => {
@@ -322,7 +321,7 @@ impl AppEngine {
     }
 
     pub(crate) fn on_app_foregrounded_live_discovery(&mut self, cx: &mut Cx) -> AppRes {
-        let Some((rid, _)) = self.discovery_scope() else {
+        let Some((_rid, _)) = self.discovery_scope() else {
             return Ok(());
         };
         let upd = self
@@ -330,9 +329,8 @@ impl AppEngine {
             .as_mut()
             .is_some_and(|a| std::mem::take(&mut a.live_discovery.has_pending_fg_update));
         if upd {
-            cx.fx.push(EngineEffect::Push(
-                crate::types::PushEvent::ContactsChanged { radio_id: rid },
-            ));
+            cx.fx
+                .push(EngineEffect::Dirty(crate::types::DirtyScopes::CONTACTS));
         }
         self.maybe_rearm_or_fire_live_delta_sync(cx)
     }
@@ -460,9 +458,7 @@ impl AppEngine {
             }
         }
         if !emitted {
-            fx.push(EngineEffect::Push(
-                crate::types::PushEvent::ContactsChanged { radio_id: rid },
-            ));
+            fx.push(EngineEffect::Dirty(crate::types::DirtyScopes::CONTACTS));
         }
         Ok(())
     }

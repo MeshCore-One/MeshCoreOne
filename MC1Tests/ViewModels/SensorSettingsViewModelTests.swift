@@ -45,14 +45,14 @@ struct SensorSettingsViewModelTests {
       ))
 
       container = try TestRustContainer(clock: clock)
-      let pairing = MockAccessorySetupKitService()
+      let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
       pairing.isSessionActive = false
       manager = ConnectionManager(
         modelContainer: container,
         defaults: defaults,
         stateMachine: MockBLEStateMachine(),
         transport: transport,
-        pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+        pairing: pairing
       )
       do {
         _ = try await manager.connect(to: UUID())
@@ -133,7 +133,8 @@ struct SensorSettingsViewModelTests {
       let frame = await commands[index]
       let headerSize = 13
       let command = String(decoding: frame.dropFirst(headerSize), as: UTF8.self)
-      let prefix = try #require(CLIResponse.splitEchoedPrefix(command)?.prefix)
+      let prefixIndex = try #require(command.firstIndex(of: "|"))
+      let prefix = String(command[...prefixIndex])
       var contactMsg = Data([ResponseCode.contactMessageReceived.rawValue])
       contactMsg.append(descriptor.publicKey.prefix(6))
       contactMsg.append(0)
@@ -298,7 +299,7 @@ struct SensorSettingsViewModelTests {
         repeaterAdminService: { nil },
         roomAdminService: { nil },
         contactService: { nil },
-        nodeSnapshotService: { nil },
+        snapshotDataStore: { nil },
         deviceHashSize: { nil },
         remoteNodeService: { replacement },
         dataStore: { h.store },

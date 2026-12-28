@@ -5,143 +5,6 @@ import Testing
 
 @MainActor
 struct RxLogViewModelTests {
-  // MARK: - RxLogEntryDTO Computed Properties
-
-  @Test
-  func `traceTargetHashes extracts 1-byte hashes when path_sz=0`() {
-    // flags byte: path_sz=0 → hashSize = 1<<0 = 1
-    var payload = Data(repeating: 0, count: 9) // [tag:4][auth:4][flags:1]
-    payload[8] = 0x00 // path_sz = 0
-    payload.append(contentsOf: [0xAA, 0xBB, 0xCC])
-    let dto = makeDTO(payloadType: .trace, packetPayload: payload)
-
-    let hashes = dto.traceTargetHashes
-    #expect(hashes?.count == 3)
-    #expect(hashes?[0] == Data([0xAA]))
-    #expect(hashes?[1] == Data([0xBB]))
-    #expect(hashes?[2] == Data([0xCC]))
-  }
-
-  @Test
-  func `traceTargetHashes extracts 2-byte hashes when path_sz=1`() {
-    // flags byte: path_sz=1 → hashSize = 1<<1 = 2
-    var payload = Data(repeating: 0, count: 9)
-    payload[8] = 0x01
-    payload.append(contentsOf: [0xAA, 0xBB, 0xCC, 0xDD])
-    let dto = makeDTO(payloadType: .trace, packetPayload: payload)
-
-    let hashes = dto.traceTargetHashes
-    #expect(hashes?.count == 2)
-    #expect(hashes?[0] == Data([0xAA, 0xBB]))
-    #expect(hashes?[1] == Data([0xCC, 0xDD]))
-  }
-
-  @Test
-  func `traceTargetHashes returns nil for non-TRACE payload type`() {
-    var payload = Data(repeating: 0, count: 12)
-    payload[8] = 0x00
-    let dto = makeDTO(payloadType: .textMessage, packetPayload: payload)
-    #expect(dto.traceTargetHashes == nil)
-  }
-
-  @Test
-  func `traceTargetHashes returns nil when payload is too short`() {
-    let payload = Data(repeating: 0, count: 8) // needs > 9
-    let dto = makeDTO(payloadType: .trace, packetPayload: payload)
-    #expect(dto.traceTargetHashes == nil)
-  }
-
-  @Test
-  func `traceTargetHashes returns nil when hash bytes don't divide evenly`() {
-    // path_sz=1 → hashSize=2, but 3 remaining bytes don't divide evenly
-    var payload = Data(repeating: 0, count: 9)
-    payload[8] = 0x01
-    payload.append(contentsOf: [0xAA, 0xBB, 0xCC])
-    let dto = makeDTO(payloadType: .trace, packetPayload: payload)
-    #expect(dto.traceTargetHashes == nil)
-  }
-
-  @Test
-  func `senderPrefix extracts correct bytes for hashSize=1`() {
-    // pathLength encodes hashSize=1: mode=0, hops=1 → 0x01
-    let payload = Data([0xDD, 0xAA, 0xFF, 0xFF]) // [dest:1][src:1][rest]
-    let dto = makeDTO(routeType: .direct, payloadType: .textMessage, pathLength: 0x01, packetPayload: payload)
-
-    #expect(dto.senderPrefix == Data([0xAA]))
-    #expect(dto.recipientPrefix == Data([0xDD]))
-  }
-
-  @Test
-  func `senderPrefix uses fixed 1-byte payload hashes when path hashSize=2`() {
-    // pathLength encodes hashSize=2: mode=1 → (1<<6)|hops = 0x41
-    // DM payload hashes remain 1 byte even when routed path hashes are 2 bytes.
-    let payload = Data([0xDD, 0xAA, 0xFF, 0xFF])
-    let dto = makeDTO(routeType: .direct, payloadType: .textMessage, pathLength: 0x41, packetPayload: payload)
-
-    #expect(dto.senderPrefix == Data([0xAA]))
-    #expect(dto.recipientPrefix == Data([0xDD]))
-  }
-
-  @Test
-  func `senderPrefix uses fixed 1-byte payload hashes when path hashSize=3`() {
-    // pathLength encodes hashSize=3: mode=2 → (2<<6)|hops = 0x81
-    // DM payload hashes remain 1 byte even when routed path hashes are 3 bytes.
-    let payload = Data([0xDD, 0xAA, 0xFF, 0xFF])
-    let dto = makeDTO(routeType: .direct, payloadType: .textMessage, pathLength: 0x81, packetPayload: payload)
-
-    #expect(dto.senderPrefix == Data([0xAA]))
-    #expect(dto.recipientPrefix == Data([0xDD]))
-  }
-
-  @Test
-  func `senderPrefix extracts the same offsets on a flood route`() {
-    let payload = Data([0xDD, 0xAA, 0xFF, 0xFF])
-    let dto = makeDTO(routeType: .flood, payloadType: .textMessage, pathLength: 0x01, packetPayload: payload)
-    #expect(dto.senderPrefix == Data([0xAA]))
-    #expect(dto.recipientPrefix == Data([0xDD]))
-  }
-
-  @Test
-  func `senderPrefix returns nil for non-text payload`() {
-    let payload = Data([0xDD, 0xAA, 0xFF, 0xFF])
-    let dto = makeDTO(routeType: .direct, payloadType: .trace, pathLength: 0x01, packetPayload: payload)
-    #expect(dto.senderPrefix == nil)
-  }
-
-  @Test
-  func `pathHashSize decodes TRACE using standard pathLength encoding`() {
-    // pathLength=0x41 → mode=1, hashSize=2
-    let dto = makeDTO(payloadType: .trace, pathLength: 0x41)
-    #expect(dto.pathHashSize == 2)
-  }
-
-  @Test
-  func `hopCount decodes TRACE using standard pathLength encoding`() {
-    // pathLength=0x43 → mode=1, hashSize=2, hopCount=3
-    let dto = makeDTO(payloadType: .trace, pathLength: 0x43)
-    #expect(dto.hopCount == 3)
-  }
-
-  @Test
-  func `hopCount uses decodePathLen for non-TRACE`() {
-    // pathLength=0x43 → mode=1, hashSize=2, hopCount=3
-    let dto = makeDTO(payloadType: .textMessage, pathLength: 0x43)
-    #expect(dto.hopCount == 3)
-    #expect(dto.pathHashSize == 2)
-  }
-
-  @Test
-  func `pathHopHashes chunks path nodes by hash size`() {
-    let oneByte = makeDTO(pathLength: 0x02, pathNodes: [0xAA, 0xBB])
-    #expect(oneByte.pathHopHashes == [Data([0xAA]), Data([0xBB])])
-
-    let twoByte = makeDTO(pathLength: 0x42, pathNodes: [0xAA, 0x11, 0xBB, 0x22])
-    #expect(twoByte.pathHopHashes == [Data([0xAA, 0x11]), Data([0xBB, 0x22])])
-
-    let threeByte = makeDTO(pathLength: 0x81, pathNodes: [0xAA, 0x11, 0x22])
-    #expect(threeByte.pathHopHashes == [Data([0xAA, 0x11, 0x22])])
-  }
-
   // MARK: - buildNodeNameMap
 
   @Test
@@ -766,14 +629,14 @@ struct RxLogViewModelTests {
     let (defaults, suiteName) = isolatedDefaults()
     let container = try TestRustContainer()
     let radio = ConnectionTestRadioTransport()
-    let pairing = MockAccessorySetupKitService()
+    let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: radio,
-      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+      pairing: pairing
     )
     do {
       _ = try await manager.connect(to: UUID())

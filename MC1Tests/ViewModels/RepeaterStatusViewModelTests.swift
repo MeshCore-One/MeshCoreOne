@@ -85,7 +85,7 @@ struct RepeaterStatusViewModelTests {
       viewModel.configure(
         repeaterAdminService: { services.repeaterAdminService },
         contactService: { services.contactService },
-        nodeSnapshotService: { services.nodeSnapshotService },
+        dataStore: { services.dataStore },
         deviceHashSize: { nil }
       )
       viewModel.helper.session = session
@@ -334,7 +334,7 @@ struct RepeaterStatusViewModelTests {
     viewModel.configure(
       repeaterAdminService: { nil },
       contactService: { nil },
-      nodeSnapshotService: { nil },
+      dataStore: { nil },
       deviceHashSize: { 3 }
     )
 
@@ -353,7 +353,7 @@ struct RepeaterStatusViewModelTests {
     viewModel.configure(
       repeaterAdminService: { nil },
       contactService: { nil },
-      nodeSnapshotService: { nil },
+      dataStore: { nil },
       deviceHashSize: { device.value }
     )
 

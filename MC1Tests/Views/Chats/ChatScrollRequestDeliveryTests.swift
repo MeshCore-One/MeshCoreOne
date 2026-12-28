@@ -187,9 +187,8 @@ struct ChatScrollRequestDeliveryTests {
   func `a replacement bake that indexes the target delivers the original request`() async throws {
     let fixture = try await makeFixture(isChannel: false)
     let coordinator = try #require(fixture.timeline.coordinator)
-    let writer = try #require(fixture.timeline.writer)
     let target = try #require(fixture.timeline.items.last)
-    writer.updateRenderState { $0.removingItem(id: target.id) }
+    fixture.timeline.updateRenderState { $0.removingItem(id: target.id) }
     #expect(fixture.timeline.messagesByID[target.id] != nil)
     #expect(fixture.timeline.itemIndexByID[target.id] == nil)
 
@@ -208,7 +207,7 @@ struct ChatScrollRequestDeliveryTests {
     coordinator.renderStateID &+= 1
     let indexed = Signal()
     coordinator.buildItemsTask = Task {
-      writer.updateRenderState { $0.appendingItem(target) }
+      fixture.timeline.updateRenderState { $0.appendingItem(target) }
       indexed.open()
     }
     await indexed.wait()
@@ -222,9 +221,8 @@ struct ChatScrollRequestDeliveryTests {
   func `a bake that misses the target without a generation change leaves the request pending`() async throws {
     let fixture = try await makeFixture(isChannel: false)
     let coordinator = try #require(fixture.timeline.coordinator)
-    let writer = try #require(fixture.timeline.writer)
     let target = try #require(fixture.timeline.items.last)
-    writer.updateRenderState { $0.removingItem(id: target.id) }
+    fixture.timeline.updateRenderState { $0.removingItem(id: target.id) }
     let generation = coordinator.renderStateID
 
     let started = Gate()

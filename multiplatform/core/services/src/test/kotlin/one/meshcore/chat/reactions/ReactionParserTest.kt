@@ -195,23 +195,6 @@ class ReactionParserTest {
     }
 
     @Test
-    fun buildsSummaryFromRowsWithEarliestReceivedAtAndLexicographicTieBreak() {
-        val rows = listOf(
-            ReactionRow("❤️", receivedAt = 30.0),
-            ReactionRow("❤️", receivedAt = 40.0),
-            ReactionRow("👍", receivedAt = 10.0),
-            ReactionRow("👍", receivedAt = 50.0),
-        )
-        assertEquals("👍:2,❤️:2", ReactionParser.buildSummaryFromReactions(rows))
-
-        val equalTie = listOf(
-            ReactionRow("👍", receivedAt = 10.0),
-            ReactionRow("❤️", receivedAt = 10.0),
-        )
-        assertEquals("❤️:1,👍:1", ReactionParser.buildSummaryFromReactions(equalTie))
-    }
-
-    @Test
     fun rejectsTextPresentationVariationSelectorAndAcceptsKeycapEmoji() {
         assertNull(ReactionParser.parse("⌚\uFE0E@[Node]\na1b2c3d4"))
         assertNull(ReactionParser.parse("❤\uFE0E@[Node]\na1b2c3d4"))

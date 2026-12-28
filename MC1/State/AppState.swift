@@ -2,6 +2,7 @@ import CoreLocation
 import MapKit
 import MC1Services
 import MessagingUI
+import os
 import OSLog
 import SwiftUI
 import TipKit
@@ -243,12 +244,15 @@ final class AppState {
     return connectionManager.persistenceStore
   }
 
-  var textRulesPreference: TextRulesPreference? {
-    connectionManager.textRulesPreference
+  private(set) var textRulesPreference: TextRulesPreference?
+  private(set) var isTextRulesLoading = true
+
+  func updateTextRules(_ update: (inout TextRulesPreference) -> Void) throws {
+    try connectionManager.persistenceStore.updateTextRules(update)
   }
 
-  var isTextRulesLoading: Bool {
-    connectionManager.isTextRulesLoading
+  func retryTextRulesLoad() async {
+    await connectionManager.persistenceStore.retryTextRulesLoad()
   }
 
   /// Sole lazy factory for the process-lifetime registry. Bound to the
@@ -539,7 +543,11 @@ final class AppState {
   @ObservationIgnored private let isPlaceholder: Bool
   @ObservationIgnored private var hasRequestedStoreLoad = false
   @ObservationIgnored let conversationUnreadOperations: ConversationUnreadOperations
+  @ObservationIgnored private let protectedDataHostBox = OSAllocatedUnfairLock<RustRuntimeHost?>(initialState: nil)
   @ObservationIgnored private var protectedDataObservers: [any NSObjectProtocol] = []
+  @ObservationIgnored private weak var protectedDataNotificationCenter: NotificationCenter?
+  @ObservationIgnored private var deviceLockStreamContinuation: AsyncStream<Bool>.Continuation?
+  @ObservationIgnored private var deviceLockObservationTask: Task<Void, Never>?
   @ObservationIgnored private var liveActivityBootstrapTask: Task<Void, Never>?
   @ObservationIgnored private var runtimeActivationTask: Task<Void, Never>?
   @ObservationIgnored private var hasActivatedForBluetoothRestoration = false
@@ -578,7 +586,9 @@ final class AppState {
     connectionUI = injectedConnectionUI ?? ConnectionUIState()
     connectionUI.hasSystemPairingRegistry = connectionManager.hasSystemPairingRegistry
     batteryMonitor = BatteryMonitor(defaults: defaults)
-    batteryMonitor.configure(connectionManager: connectionManager)
+
+    textRulesPreference = connectionManager.persistenceStore.textRulesPreference
+    isTextRulesLoading = connectionManager.persistenceStore.isTextRulesLoading
 
     let bootstrapBuffer = DebugLogBuffer(dataStore: connectionManager.persistenceStore)
     bootstrapDebugLogBuffer = bootstrapBuffer
@@ -592,33 +602,33 @@ final class AppState {
       }
     }
 
-    // Provide LiveActivityManager with current radio connection state so
-    // its restart/recovery/stale paths consult ground truth instead of
-    // the LA's last cached `isConnected`. Read from connectionState (a
-    // transport-link predicate) rather than connectedDevice: during iOS
-    // auto-reconnect connectedDevice is intentionally retained while the
-    // transport link is down, and using identity as a liveness signal
-    // would resurrect a "Connected" LA mid-reconnect.
-    liveActivityManager.connectionStateProvider = { [weak self] in
-      self?.connectionState.isConnected ?? false
+    connectionManager.persistenceStore.setTextRulesObserver { [weak self] in
+      let applyCurrentState: @MainActor @Sendable () -> Void = { [weak self] in
+        guard let self else { return }
+        textRulesPreference = connectionManager.persistenceStore.textRulesPreference
+        isTextRulesLoading = connectionManager.persistenceStore.isTextRulesLoading
+      }
+      if Thread.isMainThread {
+        MainActor.assumeIsolated(applyCurrentState)
+      } else {
+        Task { @MainActor in
+          applyCurrentState()
+        }
+      }
     }
 
-    // Live radioID for the stale-activity self-heal. Gated on the same
-    // transport-link predicate as `connectionStateProvider`, so it returns a
-    // radioID only while genuinely connected, never mid-reconnect.
-    liveActivityManager.connectedRadioIDProvider = { [weak self] in
-      guard let self, self.connectionState.isConnected else { return nil }
-      return self.connectedDevice?.radioID
-    }
-    liveActivityManager.scenePhaseProvider = { [weak self] in
-      self?.effectiveScenePhase ?? .background
-    }
-    liveActivityManager.onActivityStateChanged = { [weak self] _ in
-      self?.reconcileLiveActivityMonitoring()
-    }
-    batteryMonitor.shouldRunRefreshLoopProvider = { [weak self] in
-      self?.isInForeground ?? false
-    }
+    batteryMonitor.configure(
+      connectionManager: connectionManager,
+      shouldRunRefreshLoop: { [weak self] in
+        self?.isInForeground ?? false
+      }
+    )
+    liveActivityManager.configure(
+      connectionManager: connectionManager,
+      scenePhaseProvider: { [weak self] in
+        self?.effectiveScenePhase ?? .background
+      }
+    )
 
     // Wire connection ready callback - automatically updates UI when connection completes
     connectionManager.onConnectionReady = { [weak self] snapshot in
@@ -699,8 +709,10 @@ final class AppState {
       )
     )
 
-    if !isPlaceholder, let attachedHost = connectionManager.rustHost {
-      installProtectedDataObservers(for: attachedHost)
+    if !isPlaceholder {
+      let attachedHost = connectionManager.rustHost
+      protectedDataHostBox.withLock { $0 = attachedHost }
+      installProtectedDataObservers()
     }
 
     // The placeholder has no scene to navigate and completed onboarding never resumes,
@@ -736,38 +748,67 @@ final class AppState {
   func attachRuntime(_ host: RustRuntimeHost) {
     connectionManager.attachRuntime(host)
     if !isPlaceholder {
-      installProtectedDataObservers(for: host)
+      protectedDataHostBox.withLock { $0 = host }
+      if protectedDataObservers.isEmpty {
+        installProtectedDataObservers()
+      }
     }
     watchlistRefreshCoordinator.noteRuntimeAttached(host)
   }
 
-  private func installProtectedDataObservers(for host: RustRuntimeHost) {
+  func installProtectedDataObservers(
+    notificationCenter: NotificationCenter = .default,
+    initiallyLocked: Bool? = nil
+  ) {
     removeProtectedDataObservers()
-    let center = NotificationCenter.default
-    let willLock = center.addObserver(
+    let locked = initiallyLocked ?? !UIApplication.shared.isProtectedDataAvailable
+    liveActivityManager.syncInitialDeviceLockState(locked)
+
+    let (stream, continuation) = AsyncStream<Bool>.makeStream()
+    deviceLockStreamContinuation = continuation
+    protectedDataNotificationCenter = notificationCenter
+    let hostBox = protectedDataHostBox
+    let willLock = notificationCenter.addObserver(
       forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
       object: nil,
       queue: nil
-    ) { [weak host] _ in
-      host?.enqueueDeviceLockedNotification()
+    ) { _ in
+      hostBox.withLock { $0 }?.enqueueDeviceLockedNotification()
+      continuation.yield(true)
     }
-    let didUnlock = center.addObserver(
+    let didUnlock = notificationCenter.addObserver(
       forName: UIApplication.protectedDataDidBecomeAvailableNotification,
       object: nil,
       queue: nil
-    ) { [weak host] _ in
-      host?.enqueueProtectedDataAvailableNotification()
+    ) { _ in
+      hostBox.withLock { $0 }?.enqueueProtectedDataAvailableNotification()
+      continuation.yield(false)
     }
     protectedDataObservers = [willLock, didUnlock]
+    deviceLockObservationTask = Task { [weak self] in
+      for await locked in stream {
+        guard let self, !Task.isCancelled else { break }
+        if locked {
+          await self.liveActivityManager.handleDeviceDidLock()
+        } else {
+          await self.liveActivityManager.handleDeviceDidUnlock()
+        }
+      }
+    }
   }
 
   private func removeProtectedDataObservers() {
-    guard !protectedDataObservers.isEmpty else { return }
-    let center = NotificationCenter.default
-    for token in protectedDataObservers {
-      center.removeObserver(token)
+    if let center = protectedDataNotificationCenter {
+      for token in protectedDataObservers {
+        center.removeObserver(token)
+      }
     }
     protectedDataObservers.removeAll()
+    protectedDataNotificationCenter = nil
+    deviceLockStreamContinuation?.finish()
+    deviceLockStreamContinuation = nil
+    deviceLockObservationTask?.cancel()
+    deviceLockObservationTask = nil
   }
 
   /// Flushes and retires chat drafts, then cancels `StoreService`'s `Transaction.updates`
@@ -780,7 +821,6 @@ final class AppState {
     liveActivityBootstrapTask = nil
     hasActivatedForBluetoothRestoration = false
     removeProtectedDataObservers()
-    liveActivityManager.stopObservingDeviceLockState()
     watchlistRefreshCoordinator.shutdown()
     chatPrewarmRefresher?.cancelAll()
     cancelFreshPairingOperation()
@@ -804,7 +844,6 @@ final class AppState {
     let task = Task { @MainActor in
       await liveActivityManager.recoverExistingActivity()
       liveActivityManager.startObservingEnablement()
-      liveActivityManager.startObservingDeviceLockState()
     }
     liveActivityBootstrapTask = task
     await task.value
@@ -1007,8 +1046,6 @@ final class AppState {
       navigation.clearPerRadioSelection(preservingConnection: connectionLinkSwitch?.target != nil)
     }
     lastWiredDevice = (snapshot.device.id, snapshot.device.radioID)
-    tracePathViewModel?.reattachIfWaiting()
-    nodeDiscoveryViewModel?.reattachIfWaiting()
     let radioID = snapshot.device.radioID
     await remoteAdminWorkspaces.rebind(
       radioID: radioID,
@@ -1024,9 +1061,9 @@ final class AppState {
         guard let self, context.isCurrent(self.connectionManager) else { return nil }
         return self.connectionSnapshot(for: radioID)?.services.contactService
       },
-      nodeSnapshotService: { [weak self] in
+      snapshotDataStore: { [weak self] in
         guard let self, context.isCurrent(self.connectionManager) else { return nil }
-        return self.connectionSnapshot(for: radioID)?.services.nodeSnapshotService
+        return self.connectionSnapshot(for: radioID)?.services.dataStore
       },
       deviceHashSize: { [weak self] in
         guard let self, context.isCurrent(self.connectionManager) else { return nil }

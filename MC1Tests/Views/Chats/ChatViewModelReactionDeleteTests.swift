@@ -101,12 +101,11 @@ struct ChatViewModelReactionDeleteTests {
       senderNodeName: isChannel ? Self.senderName : nil
     )
     try await store.saveMessage(target)
-    let service = ReactionService()
     let text = isChannel
-      ? service.buildReactionText(
+      ? ReactionParser.buildReactionText(
         emoji: Self.emoji, targetSender: Self.senderName, targetText: target.text, targetTimestamp: target.reactionTimestamp
       )
-      : service.buildDMReactionText(emoji: Self.emoji, targetText: target.text, targetTimestamp: target.reactionTimestamp)
+      : ReactionParser.buildDMReactionText(emoji: Self.emoji, targetText: target.text, targetTimestamp: target.reactionTimestamp)
     let child = MessageDTO.testFixture(
       radioID: radioID, contactID: contactID, channelIndex: channelIndex,
       text: text, timestamp: timestamp + 1,

@@ -23,40 +23,8 @@ final class WatchlistRefreshCoordinator {
     let savedAt: Date
   }
 
-  enum RefreshPhase: Equatable {
-    case checkingStatus
-    case loggingInDirect
-    case fetchingStatus
-    case fetchingFirmware
-    case fetchingTelemetry
-
-    init(rustPhase: RustRuntimeHost.WatchlistPhase) {
-      switch rustPhase {
-      case .checkingStatus: self = .checkingStatus
-      case .loggingInDirect: self = .loggingInDirect
-      case .fetchingStatus: self = .fetchingStatus
-      case .fetchingFirmware: self = .fetchingFirmware
-      case .fetchingTelemetry: self = .fetchingTelemetry
-      }
-    }
-  }
-
   struct FailureRecord: Equatable, Sendable {
-    enum Kind: Equatable, Sendable {
-      case noReply
-      case deviceLocked
-      case other
-
-      init(rustKind: RustWatchlistFailure.Kind) {
-        switch rustKind {
-        case .noReply: self = .noReply
-        case .deviceLocked: self = .deviceLocked
-        case .other: self = .other
-        }
-      }
-    }
-
-    let kind: Kind
+    let kind: RustWatchlistFailure.Kind
     let failedAt: Date
   }
 
@@ -77,7 +45,7 @@ final class WatchlistRefreshCoordinator {
   }
 
   private(set) var activeContactID: UUID?
-  private(set) var activePhase: RefreshPhase?
+  private(set) var activePhase: RustRuntimeHost.WatchlistPhase?
   private(set) var progress: Progress?
   private(set) var failures: [UUID: FailureRecord] = [:]
   private(set) var partialWarnings: [UUID: PartialWarning] = [:]
@@ -102,7 +70,6 @@ final class WatchlistRefreshCoordinator {
   @ObservationIgnored private var connectionObservation: Task<Void, Never>?
   @ObservationIgnored private var watchlistObservation: Task<Void, Never>?
   @ObservationIgnored private var observedHostID: ObjectIdentifier?
-  @ObservationIgnored private var commandTask: Task<Void, Never>?
 
   func configure(
     store: DataStore,
@@ -128,8 +95,6 @@ final class WatchlistRefreshCoordinator {
     watchlistObservation?.cancel()
     watchlistObservation = nil
     observedHostID = nil
-    commandTask?.cancel()
-    commandTask = nil
     loadedRadioID = nil
     loadGeneration &+= 1
     trackedContacts = []
@@ -153,13 +118,13 @@ final class WatchlistRefreshCoordinator {
     }
     guard !eligible.isEmpty else { return }
     ensureObservingHost()
-    if trackedContacts.isEmpty || loadedRadioID != radioID {
+    switchRadioIfNeeded(to: radioID)
+    if trackedContacts.isEmpty {
       trackedContacts = eligible
     }
     let ids = eligible.map(\.id)
-    enqueueCommand { [weak self] in
-      guard let self, let service = self.dependencies?.contactService() else { return }
-      await self.syncFailures(for: radioID)
+    Task { @MainActor [weak self] in
+      guard let service = self?.dependencies?.contactService() else { return }
       try? await service.startWatchlistRefresh(contactIDs: ids)
     }
   }
@@ -170,12 +135,12 @@ final class WatchlistRefreshCoordinator {
           dependencies.connectionState() == .ready,
           let radioID = dependencies.radioID() else { return }
     ensureObservingHost()
-    if !contacts.isEmpty, trackedContacts.isEmpty || loadedRadioID != radioID {
+    switchRadioIfNeeded(to: radioID)
+    if !contacts.isEmpty, trackedContacts.isEmpty {
       trackedContacts = contacts
     }
-    enqueueCommand { [weak self] in
-      guard let self, let service = self.dependencies?.contactService() else { return }
-      await self.syncFailures(for: radioID)
+    Task { @MainActor [weak self] in
+      guard let service = self?.dependencies?.contactService() else { return }
       switch scope {
       case .all:
         try? await service.startWatchlistRefreshAll()
@@ -188,7 +153,7 @@ final class WatchlistRefreshCoordinator {
   }
 
   func cancelRefresh() {
-    enqueueCommand { [weak self] in
+    Task { @MainActor [weak self] in
       try? await self?.dependencies?.contactService()?.cancelWatchlistRefresh()
     }
   }
@@ -197,7 +162,7 @@ final class WatchlistRefreshCoordinator {
     if loadedRadioID == contact.radioID, failures[contact.id] != nil {
       failures.removeValue(forKey: contact.id)
     }
-    enqueueCommand { [weak self] in
+    Task { @MainActor [weak self] in
       guard let self else { return }
       if let service = dependencies?.contactService() {
         try? await service.clearWatchlistFailure(radioID: contact.radioID, contactID: contact.id)
@@ -242,12 +207,14 @@ final class WatchlistRefreshCoordinator {
     }
   }
 
-  private func enqueueCommand(_ work: @escaping @MainActor () async -> Void) {
-    let previous = commandTask
-    commandTask = Task { @MainActor in
-      await previous?.value
-      await work()
-    }
+  private func switchRadioIfNeeded(to radioID: UUID) {
+    guard loadedRadioID != radioID else { return }
+    loadGeneration &+= 1
+    loadedRadioID = radioID
+    trackedContacts = []
+    if !partialWarnings.isEmpty { partialWarnings.removeAll() }
+    if !batteryReadings.isEmpty { batteryReadings.removeAll() }
+    if !failures.isEmpty { failures.removeAll() }
   }
 
   private func startObservingConnectionState() {
@@ -255,7 +222,7 @@ final class WatchlistRefreshCoordinator {
     guard let stream = dependencies?.connectionStates() else { return }
     connectionObservation = Task { [weak self] in
       for await state in stream {
-        await self?.handleConnectionState(state)
+        self?.handleConnectionState(state)
       }
     }
   }
@@ -280,10 +247,10 @@ final class WatchlistRefreshCoordinator {
     }
   }
 
-  private func handleConnectionState(_ state: DeviceConnectionState) async {
+  private func handleConnectionState(_ state: DeviceConnectionState) {
     ensureObservingHost()
-    if let radioID = dependencies?.radioID(), radioID != loadedRadioID {
-      await syncFailures(for: radioID)
+    if let radioID = dependencies?.radioID() {
+      switchRadioIfNeeded(to: radioID)
     }
     if !state.isConnected, isRefreshing {
       isRefreshing = false
@@ -308,27 +275,35 @@ final class WatchlistRefreshCoordinator {
       loadedRadioID = eventRadioID
       isRefreshing = true
       activeContactID = contactID
-      activePhase = RefreshPhase(rustPhase: phase)
+      activePhase = phase
 
     case let .targetCompleted(eventRadioID, contactID, outcome, completed, total):
       guard loadedRadioID == nil || loadedRadioID == eventRadioID else { return }
       loadedRadioID = eventRadioID
       let timestamp = now?() ?? .now
+      let shouldReloadBattery: Bool
       switch outcome {
       case let .partial(missing):
         let warningMissing: PartialWarning.Missing = missing == .battery ? .battery : .firmware
         partialWarnings[contactID] = PartialWarning(missing: warningMissing, failedAt: timestamp)
-      case .succeeded, .failed:
+        shouldReloadBattery = missing != .battery
+      case .succeeded:
         partialWarnings.removeValue(forKey: contactID)
+        shouldReloadBattery = true
+      case .failed:
+        partialWarnings.removeValue(forKey: contactID)
+        shouldReloadBattery = false
       case .cancelled:
-        break
+        shouldReloadBattery = false
       }
       if activeContactID == contactID {
         activeContactID = nil
         activePhase = nil
       }
       progress = Progress(completed: completed, total: total)
-      await reloadTrackedBattery(radioID: eventRadioID, contactID: contactID)
+      if shouldReloadBattery {
+        await reloadTrackedBattery(radioID: eventRadioID, contactID: contactID)
+      }
       onContactsChanged?()
 
     case let .failuresUpdated(eventRadioID, entries):
@@ -337,7 +312,7 @@ final class WatchlistRefreshCoordinator {
       var mapped: [UUID: FailureRecord] = [:]
       mapped.reserveCapacity(entries.count)
       for entry in entries {
-        mapped[entry.contactID] = FailureRecord(kind: .init(rustKind: entry.kind), failedAt: entry.failedAt)
+        mapped[entry.contactID] = FailureRecord(kind: entry.kind, failedAt: entry.failedAt)
       }
       if failures != mapped {
         failures = mapped
@@ -353,35 +328,27 @@ final class WatchlistRefreshCoordinator {
   }
 
   private func reloadTrackedBattery(radioID: UUID, contactID: UUID) async {
-    guard loadedRadioID == radioID, let store else { return }
-    let matching = trackedContacts.filter { $0.radioID == radioID && $0.id == contactID }
-    guard !matching.isEmpty else { return }
-    let (repeaterSnapshots, companionSnapshots) = await fetchSnapshots(for: matching, store: store)
+    guard loadedRadioID == radioID, let store,
+          let contact = trackedContacts.first(where: { $0.radioID == radioID && $0.id == contactID }) else { return }
+    let repeaterSnapshots: [Data: NodeStatusSnapshotDTO]
+    let companionSnapshots: [Data: NodeStatusSnapshotDTO]
+    switch contact.typeRawValue {
+    case ContactType.repeater.rawValue:
+      repeaterSnapshots = await (try? store.fetchLatestBatterySnapshots(nodePublicKeys: [contact.publicKey])) ?? [:]
+      companionSnapshots = [:]
+    case ContactType.chat.rawValue:
+      repeaterSnapshots = [:]
+      companionSnapshots = await (try? store.fetchLatestTelemetryBatterySnapshots(nodePublicKeys: [contact.publicKey])) ?? [:]
+    default:
+      return
+    }
     guard loadedRadioID == radioID else { return }
     applyReadings(
-      for: matching,
+      for: [contact],
       repeaterSnapshots: repeaterSnapshots,
       companionSnapshots: companionSnapshots,
       resetExisting: false
     )
-  }
-
-  private func syncFailures(for radioID: UUID) async {
-    let radioChanged = loadedRadioID != radioID
-    if radioChanged {
-      loadGeneration &+= 1
-      if !partialWarnings.isEmpty { partialWarnings.removeAll() }
-      if !batteryReadings.isEmpty { batteryReadings.removeAll() }
-      if !failures.isEmpty { failures.removeAll() }
-    }
-    let generation = loadGeneration
-    loadedRadioID = radioID
-    guard let store else { return }
-    guard let persisted = await fetchFailures(for: radioID, store: store) else { return }
-    guard !Task.isCancelled, loadGeneration == generation, loadedRadioID == radioID else { return }
-    if failures != persisted {
-      failures = persisted
-    }
   }
 
   private func fetchFailures(for radioID: UUID, store: DataStore) async -> [UUID: FailureRecord]? {
@@ -389,7 +356,7 @@ final class WatchlistRefreshCoordinator {
     var mapped: [UUID: FailureRecord] = [:]
     mapped.reserveCapacity(entries.count)
     for entry in entries {
-      mapped[entry.contactID] = FailureRecord(kind: .init(rustKind: entry.kind), failedAt: entry.failedAt)
+      mapped[entry.contactID] = FailureRecord(kind: entry.kind, failedAt: entry.failedAt)
     }
     return mapped
   }

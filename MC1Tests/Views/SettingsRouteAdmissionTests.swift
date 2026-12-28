@@ -122,6 +122,7 @@ struct SettingsRouteAdmissionTests {
 private func makeDevice(firmware: UInt8, clientRepeat: Bool) -> DeviceDTO {
   DeviceDTO(
     id: UUID(),
+    radioID: UUID(),
     publicKey: Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize),
     nodeName: "Relay",
     firmwareVersion: firmware,

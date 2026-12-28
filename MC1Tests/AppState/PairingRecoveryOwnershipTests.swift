@@ -232,7 +232,7 @@ struct PairingRecoveryOwnershipTests {
   private final class Harness {
     let app: AppState
     let manager: ConnectionManager
-    let picker = MockAccessorySetupKitService()
+    let picker = MockAccessorySetupKitService(requiresActiveSession: false)
     let ble = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize))
     let wifi = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xB2, count: ProtocolLimits.publicKeySize))
     let device: DeviceDTO
@@ -256,7 +256,7 @@ struct PairingRecoveryOwnershipTests {
       let wifi = wifi
       manager = ConnectionManager(
         modelContainer: container, defaults: defaults, stateMachine: MockBLEStateMachine(), transport: ble,
-        pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false),
+        pairing: picker,
         makeWiFiTransport: { wifi }
       )
       app = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager)

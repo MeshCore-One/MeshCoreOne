@@ -328,6 +328,8 @@ public final class RustRuntimeHost: Sendable {
 
   private let transportRelay: TransportRelay
   private let pushEventHub: PushEventBroadcastHub
+  private let syncStageHub: ReplayStreamHub<SyncStageState>
+  private let radioWiFiRebootPendingHub: ReplayStreamHub<Set<UUID>>
   private let rxLogHub: StreamBroadcastHub<RxLogEntryDto>
   private let connectionStateHub: ReplayStreamHub<EngineConnectionState>
   private let dirtyEpochHub: ReplayStreamHub<DirtyScopeEpochs>
@@ -342,6 +344,8 @@ public final class RustRuntimeHost: Sendable {
     clock: any RustBridgeClock,
     transportRelay: TransportRelay,
     pushEventHub: PushEventBroadcastHub,
+    syncStageHub: ReplayStreamHub<SyncStageState>,
+    radioWiFiRebootPendingHub: ReplayStreamHub<Set<UUID>>,
     rxLogHub: StreamBroadcastHub<RxLogEntryDto>,
     connectionStateHub: ReplayStreamHub<EngineConnectionState>,
     dirtyEpochHub: ReplayStreamHub<DirtyScopeEpochs>
@@ -352,6 +356,8 @@ public final class RustRuntimeHost: Sendable {
     self.clock = clock
     self.transportRelay = transportRelay
     self.pushEventHub = pushEventHub
+    self.syncStageHub = syncStageHub
+    self.radioWiFiRebootPendingHub = radioWiFiRebootPendingHub
     self.rxLogHub = rxLogHub
     self.connectionStateHub = connectionStateHub
     self.dirtyEpochHub = dirtyEpochHub
@@ -458,6 +464,14 @@ public final class RustRuntimeHost: Sendable {
     let paths = try configureStorageDirectories(rootDirectory: rootDirectory, fileManager: fileManager)
     let transportRelay = TransportRelay()
     let pushEventHub = PushEventBroadcastHub()
+    let syncStageHub = ReplayStreamHub<SyncStageState>(
+      initial: SyncStageState(),
+      bufferingPolicy: .unbounded
+    )
+    let radioWiFiRebootPendingHub = ReplayStreamHub<Set<UUID>>(
+      initial: [],
+      bufferingPolicy: .unbounded
+    )
     let rxLogHub = StreamBroadcastHub<RxLogEntryDto>(
       bufferingPolicy: .bufferingNewest(rxLogBufferCapacity)
     )
@@ -472,6 +486,8 @@ public final class RustRuntimeHost: Sendable {
     let observer = EventObserver(
       transportRelay: transportRelay,
       pushEventHub: pushEventHub,
+      syncStageHub: syncStageHub,
+      radioWiFiRebootPendingHub: radioWiFiRebootPendingHub,
       rxLogHub: rxLogHub,
       connectionStateHub: connectionStateHub,
       dirtyEpochHub: dirtyEpochHub
@@ -497,6 +513,8 @@ public final class RustRuntimeHost: Sendable {
       clock: clock,
       transportRelay: transportRelay,
       pushEventHub: pushEventHub,
+      syncStageHub: syncStageHub,
+      radioWiFiRebootPendingHub: radioWiFiRebootPendingHub,
       rxLogHub: rxLogHub,
       connectionStateHub: connectionStateHub,
       dirtyEpochHub: dirtyEpochHub
@@ -550,12 +568,39 @@ public final class RustRuntimeHost: Sendable {
     pushEventHub.makeStream()
   }
 
-  func pushEventsWithSyncStage(for radioID: UUID? = nil) -> (ActiveSyncStage, AsyncStream<PushEvent>) {
-    pushEventHub.makeStreamWithSyncStage(for: radioID)
+  func syncStageUpdates() -> (SyncStageState, AsyncStream<SyncStageState>) {
+    syncStageHub.makeStreamWithCurrent()
   }
 
-  func resetSyncStageAfterCancelledErase(for radioID: UUID) {
-    pushEventHub.resetSyncStageIfPolling(for: radioID)
+  func applyRadioWiFiChanged(radioID: UUID, rebootPending: Bool) {
+    radioWiFiRebootPendingHub.mutate { current in
+      var next = current
+      let changed = rebootPending ? next.insert(radioID).inserted : (next.remove(radioID) != nil)
+      return changed ? next : nil
+    }
+  }
+
+  func isRadioWiFiRebootPending(radioID: UUID) -> Bool {
+    radioWiFiRebootPendingHub.current.contains(radioID)
+  }
+
+  func radioWiFiRebootPendingUpdates() -> (Set<UUID>, AsyncStream<Set<UUID>>) {
+    radioWiFiRebootPendingHub.makeStreamWithCurrent()
+  }
+
+  @discardableResult
+  func resetSyncStageAfterCancelledErase(for radioID: UUID) -> Bool {
+    let isSyncing = if case .syncing = connectionState { true } else { false }
+    var didReset = false
+    syncStageHub.mutate { current in
+      var next = current
+      guard next.resetIfCancelledErase(for: radioID, isConnectionSyncing: isSyncing) else {
+        return nil
+      }
+      didReset = true
+      return next
+    }
+    return didReset
   }
 
   public func watchlistEvents() -> AsyncStream<WatchlistEvent> {
@@ -916,6 +961,8 @@ public final class RustRuntimeHost: Sendable {
     guard wasOpen else { return }
     backgroundRegistry.cancelAll()
     connectionStateHub.close(finalValue: .disconnected(generation: nil))
+    syncStageHub.close(finalValue: SyncStageState())
+    radioWiFiRebootPendingHub.close(finalValue: [])
     transportRelay.close()
     pushEventHub.close()
     rxLogHub.close()
@@ -1179,8 +1226,6 @@ private final class PushEventBroadcastHub: Sendable {
   private struct State: Sendable {
     var nextID: UInt64 = 1
     var continuations: [UInt64: AsyncStream<PushEvent>.Continuation] = [:]
-    var activeSyncStage: RustRuntimeHost.ActiveSyncStage = .idle
-    var activeSyncRadioID: UUID?
     var closed = false
   }
 
@@ -1191,75 +1236,28 @@ private final class PushEventBroadcastHub: Sendable {
   }
 
   func makeStream() -> AsyncStream<PushEvent> {
-    makeStreamWithSyncStage().1
-  }
-
-  func makeStreamWithSyncStage(for radioID: UUID? = nil) -> (RustRuntimeHost.ActiveSyncStage, AsyncStream<PushEvent>) {
     let (stream, continuation) = AsyncStream.makeStream(of: PushEvent.self, bufferingPolicy: .unbounded)
-    let (initialStage, registeredID) = state.withLock { current -> (RustRuntimeHost.ActiveSyncStage, UInt64?) in
-      guard !current.closed else { return (.idle, nil) }
-      let stage: RustRuntimeHost.ActiveSyncStage = if let radioID,
-                                                      let syncRadioID = current.activeSyncRadioID,
-                                                      syncRadioID != radioID {
-        .idle
-      } else {
-        current.activeSyncStage
-      }
+    let registeredID = state.withLock { current -> UInt64? in
+      guard !current.closed else { return nil }
       let id = current.nextID
       current.nextID &+= 1
       current.continuations[id] = continuation
-      return (stage, id)
+      return id
     }
     guard let registeredID else {
       continuation.finish()
-      return (initialStage, stream)
+      return stream
     }
     continuation.onTermination = { [weak self] _ in
       _ = self?.state.withLock { $0.continuations.removeValue(forKey: registeredID) }
     }
-    return (initialStage, stream)
+    return stream
   }
 
-  func snapshotTargets(advancingSyncEvents events: [PushEvent], initialRadioID: UUID?) -> [UInt64] {
+  func snapshotTargets() -> [UInt64] {
     state.withLock { current in
-      guard !current.closed else { return [] }
-      var activeRadioID = initialRadioID
-      for event in events {
-        switch event {
-        case let .connectionStateChanged(connectionState):
-          activeRadioID = connectionState.radioIDOrNil
-          switch connectionState {
-          case .ready, .disconnected, .handshaking:
-            current.activeSyncStage = .idle
-            current.activeSyncRadioID = nil
-          case .syncing:
-            break
-          }
-        case .syncActivityStarted:
-          current.activeSyncStage = .contactsAndChannels
-          current.activeSyncRadioID = activeRadioID
-        case .syncActivityEnded:
-          if current.activeSyncStage == .contactsAndChannels {
-            current.activeSyncStage = .pollingMessages
-          }
-        case .syncCompleted, .syncExhausted, .radioEraseDeferred:
-          current.activeSyncStage = .idle
-          current.activeSyncRadioID = nil
-        default:
-          break
-        }
-      }
-      return current.continuations.isEmpty ? [] : Array(current.continuations.keys)
-    }
-  }
-
-  func resetSyncStageIfPolling(for radioID: UUID) {
-    state.withLock { current in
-      guard !current.closed,
-            current.activeSyncStage == .pollingMessages,
-            current.activeSyncRadioID == nil || current.activeSyncRadioID == radioID else { return }
-      current.activeSyncStage = .idle
-      current.activeSyncRadioID = nil
+      guard !current.closed, !current.continuations.isEmpty else { return [] }
+      return Array(current.continuations.keys)
     }
   }
 
@@ -1280,8 +1278,6 @@ private final class PushEventBroadcastHub: Sendable {
     let active = state.withLock { current -> [AsyncStream<PushEvent>.Continuation] in
       guard !current.closed else { return [] }
       current.closed = true
-      current.activeSyncStage = .idle
-      current.activeSyncRadioID = nil
       let all = Array(current.continuations.values)
       current.continuations.removeAll()
       return all
@@ -1341,6 +1337,25 @@ final class ReplayStreamHub<Element: Sendable>: Sendable {
     }
   }
 
+  func makeStreamWithCurrent() -> (Element, AsyncStream<Element>) {
+    let (stream, continuation) = AsyncStream.makeStream(of: Element.self, bufferingPolicy: bufferingPolicy)
+    let (snapshot, registeredID) = state.withLock { current -> (Element, UInt64?) in
+      guard !current.closed else { return (current.current, nil) }
+      let id = current.nextID
+      current.nextID &+= 1
+      current.continuations[id] = continuation
+      return (current.current, id)
+    }
+    guard let registeredID else {
+      continuation.finish()
+      return (snapshot, stream)
+    }
+    continuation.onTermination = { [weak self] _ in
+      _ = self?.state.withLock { $0.continuations.removeValue(forKey: registeredID) }
+    }
+    return (snapshot, stream)
+  }
+
   func update(_ newValue: Element) {
     let (continuations, observer) = state.withLock { current -> ([AsyncStream<Element>.Continuation], (@Sendable (Element) -> Void)?) in
       guard !current.closed else { return ([], nil) }
@@ -1389,6 +1404,8 @@ final class ReplayStreamHub<Element: Sendable>: Sendable {
 private final class EventObserver: Mc1EventObserver, Sendable {
   private let transportRelay: TransportRelay
   private let pushEventHub: PushEventBroadcastHub
+  private let syncStageHub: ReplayStreamHub<SyncStageState>
+  private let radioWiFiRebootPendingHub: ReplayStreamHub<Set<UUID>>
   private let rxLogHub: StreamBroadcastHub<RxLogEntryDto>
   private let connectionStateHub: ReplayStreamHub<EngineConnectionState>
   private let dirtyEpochHub: ReplayStreamHub<RustRuntimeHost.DirtyScopeEpochs>
@@ -1396,12 +1413,16 @@ private final class EventObserver: Mc1EventObserver, Sendable {
   init(
     transportRelay: TransportRelay,
     pushEventHub: PushEventBroadcastHub,
+    syncStageHub: ReplayStreamHub<SyncStageState>,
+    radioWiFiRebootPendingHub: ReplayStreamHub<Set<UUID>>,
     rxLogHub: StreamBroadcastHub<RxLogEntryDto>,
     connectionStateHub: ReplayStreamHub<EngineConnectionState>,
     dirtyEpochHub: ReplayStreamHub<RustRuntimeHost.DirtyScopeEpochs>
   ) {
     self.transportRelay = transportRelay
     self.pushEventHub = pushEventHub
+    self.syncStageHub = syncStageHub
+    self.radioWiFiRebootPendingHub = radioWiFiRebootPendingHub
     self.rxLogHub = rxLogHub
     self.connectionStateHub = connectionStateHub
     self.dirtyEpochHub = dirtyEpochHub
@@ -1411,10 +1432,8 @@ private final class EventObserver: Mc1EventObserver, Sendable {
     transportRelay.dispatch(directives: batch.transportControl, deadlineUpdate: batch.deadlineUpdate)
     // Snapshot PushEvent subscribers before publishing connection-state or dirty-epoch transitions
     // so waiters woken by a transition never receive events from that same FfiEventBatch.
-    let pushTargets = pushEventHub.snapshotTargets(
-      advancingSyncEvents: batch.events,
-      initialRadioID: connectionStateHub.current.radioIDOrNil
-    )
+    let pushTargets = pushEventHub.snapshotTargets()
+    var activeRadioID = connectionStateHub.current.radioIDOrNil
     var dirtyBits = batch.dirtyScopesBits
     var nonRxEvents: [PushEvent] = []
     nonRxEvents.reserveCapacity(batch.events.count)
@@ -1422,7 +1441,20 @@ private final class EventObserver: Mc1EventObserver, Sendable {
 
     for event in batch.events {
       if case let .connectionStateChanged(state) = event {
+        activeRadioID = state.radioIDOrNil
         stateTransitions.append(state)
+      }
+      if case let .radioWiFiChanged(rawRadioID, rebootPending) = event,
+         let radioID = UUID(ffiBytes: rawRadioID) {
+        radioWiFiRebootPendingHub.mutate { current in
+          var next = current
+          let changed = rebootPending ? next.insert(radioID).inserted : (next.remove(radioID) != nil)
+          return changed ? next : nil
+        }
+      }
+      syncStageHub.mutate { current in
+        var next = current
+        return next.apply(event, activeRadioID: activeRadioID) ? next : nil
       }
       if case let .rxLogEntryRecorded(entry) = event {
         if rxLogHub.publish(entry) {

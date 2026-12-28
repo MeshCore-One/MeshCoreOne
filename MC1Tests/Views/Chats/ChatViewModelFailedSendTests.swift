@@ -482,12 +482,12 @@ struct ChatViewModelFailedSendTests {
   }
 
   @Test
-  func `recordLocalEnqueueFailure marks the current contact seen`() async throws {
+  func `recordLocalEnqueueFailure surfaces send error without mutating stored status`() async throws {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let store = PersistenceStore(modelContainer: container)
     let radioID = UUID()
     let contact = makeContact(radioID: radioID)
-    let message = makeMessage(radioID: radioID, contactID: contact.id, status: .pending)
+    let message = makeMessage(radioID: radioID, contactID: contact.id, status: .sent)
     try await store.saveContact(contact)
     try await store.saveMessage(message)
 
@@ -503,15 +503,13 @@ struct ChatViewModelFailedSendTests {
 
     await viewModel.recordLocalEnqueueFailure(
       messageID: message.id,
-      error: ChatSendQueueServiceError.notConnected
+      error: ChatSendQueueServiceError.notConnected,
+      preserveSentStatus: true
     )
-    await viewModel.refreshFailedSendIndicators()
 
-    #expect(!viewModel.conversationHasFailedSend(contact.id))
     #expect(viewModel.sendErrorMessage == L10n.Chats.Chats.Alert.UnableToSend.message)
     let stored = try await store.fetchMessage(id: message.id)
-    #expect(stored?.status == .failed)
-    #expect(stored?.failureSeen == true)
+    #expect(stored?.status == .sent)
   }
 }
 

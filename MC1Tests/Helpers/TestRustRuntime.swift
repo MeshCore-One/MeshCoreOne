@@ -164,8 +164,7 @@ extension ConnectionManager {
     transport: (any iOSMeshTransport)? = nil,
     pairing: (any DevicePairingService)? = nil,
     reconnectionClock: (any Clock<Duration>)? = nil,
-    makeWiFiTransport: @escaping @Sendable () -> any WiFiMeshTransport = { WiFiTransport() },
-    textRulesURL: URL? = nil
+    makeWiFiTransport: @escaping @Sendable () -> any WiFiMeshTransport = { WiFiTransport() }
   ) {
     self.init(
       host: modelContainer.host,
@@ -174,8 +173,7 @@ extension ConnectionManager {
       transport: transport,
       pairing: pairing,
       reconnectionClock: reconnectionClock,
-      makeWiFiTransport: makeWiFiTransport,
-      textRulesURL: textRulesURL
+      makeWiFiTransport: makeWiFiTransport
     )
     let cleanup = TestHostShutdownGuard(host: modelContainer.host)
     objc_setAssociatedObject(self, &hostShutdownGuardKey, cleanup, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)

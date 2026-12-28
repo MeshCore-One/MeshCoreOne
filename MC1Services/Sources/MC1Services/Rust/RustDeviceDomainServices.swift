@@ -16,7 +16,7 @@ public actor SettingsService {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   public nonisolated let radioID: UUID
-  private let lifetime: ServiceLifetime
+  private let cancellationToken: CancellationToken
 
   private let eventHub = StreamBroadcastHub<SettingsEvent>(bufferingPolicy: .unbounded)
 
@@ -24,12 +24,12 @@ public actor SettingsService {
     host: RustRuntimeHost,
     radioID: UUID,
     dataStore: RustDataStore? = nil,
-    lifetime: ServiceLifetime = ServiceLifetime()
+    cancellationToken: CancellationToken = CancellationToken()
   ) {
     self.host = host
     self.radioID = radioID
     self.dataStore = dataStore ?? RustDataStore(host: host)
-    self.lifetime = lifetime
+    self.cancellationToken = cancellationToken
   }
 
   deinit {
@@ -261,7 +261,15 @@ public actor SettingsService {
     clientRepeat: Bool? = nil
   ) async throws -> MC1Services.SelfInfo {
     try await applyRadioWrite(
-      .setRadioFrequency(frequencyKhz: frequencyKHz, clientRepeat: clientRepeat)
+      .setRadioParams(
+        frequencyKhz: frequencyKHz,
+        bandwidthHz: nil,
+        spreadingFactor: nil,
+        codingRate: nil,
+        clientRepeat: clientRepeat,
+        appliedRadioPresetId: nil,
+        preserveLiveRepeat: false
+      )
     )
     let device = try await requireCurrentDevice()
     eventHub.publish(
@@ -312,12 +320,12 @@ public actor SettingsService {
 
   @discardableResult
   public func setLatitudeVerified(_ latitude: Double) async throws -> MC1Services.SelfInfo {
-    try await applyLocationWrite(.setLatitude(latitude: latitude))
+    try await applyLocationWrite(.setLocation(latitude: latitude, longitude: nil, manual: true))
   }
 
   @discardableResult
   public func setLongitudeVerified(_ longitude: Double) async throws -> MC1Services.SelfInfo {
-    try await applyLocationWrite(.setLongitude(longitude: longitude))
+    try await applyLocationWrite(.setLocation(latitude: nil, longitude: longitude, manual: true))
   }
 
   private func applyLocationWrite(_ write: FfiRadioWrite) async throws -> MC1Services.SelfInfo {
@@ -441,12 +449,41 @@ public actor SettingsService {
     try await applyRadioWrite(.saveWiFiCredentials(ssid: ssid, password: encodedPassword))
   }
 
+  public nonisolated var isRadioWiFiRebootPending: Bool {
+    host.isRadioWiFiRebootPending(radioID: radioID)
+  }
+
+  public nonisolated func radioWiFiRebootPendingUpdates() -> (Bool, AsyncStream<Bool>) {
+    let (snapshot, stream) = host.radioWiFiRebootPendingUpdates()
+    let targetRadioID = radioID
+    let initial = snapshot.contains(targetRadioID)
+    let filtered = AsyncStream<Bool> { continuation in
+      let task = Task {
+        var last = initial
+        for await pending in stream {
+          let next = pending.contains(targetRadioID)
+          if next != last {
+            last = next
+            continuation.yield(next)
+          }
+        }
+        continuation.finish()
+      }
+      continuation.onTermination = { _ in task.cancel() }
+    }
+    return (initial, filtered)
+  }
+
+  nonisolated func publishRadioWiFiChanged(radioID eventRadioID: UUID, rebootPending: Bool) {
+    host.applyRadioWiFiChanged(radioID: eventRadioID, rebootPending: rebootPending)
+  }
+
   public func clearRadioWiFi() async throws {
     try await applyRadioWrite(.clearWiFi)
   }
 
   public func importIdentityKey(_ privateKey64: Data) async throws {
-    guard lifetime.isActive, host.connectionState.radioIDOrNil == radioID else {
+    guard cancellationToken.isActive, host.connectionState.radioIDOrNil == radioID else {
       throw SettingsServiceError.notConnected
     }
     do {
@@ -461,7 +498,7 @@ public actor SettingsService {
   private func runSettingsOp<T: Sendable>(
     _ body: @Sendable (Mc1Runtime, EngineClock) async throws -> T
   ) async throws -> T {
-    guard lifetime.isActive, host.connectionState.radioIDOrNil == radioID else {
+    guard cancellationToken.isActive, host.connectionState.radioIDOrNil == radioID else {
       throw SettingsServiceError.notConnected
     }
     do {
@@ -474,7 +511,7 @@ public actor SettingsService {
   private func runCancellableSettingsOp<T: Sendable>(
     _ body: @Sendable (Mc1Runtime, EngineClock, FfiCancelToken) async throws -> T
   ) async throws -> T {
-    guard lifetime.isActive, host.connectionState.radioIDOrNil == radioID else {
+    guard cancellationToken.isActive, host.connectionState.radioIDOrNil == radioID else {
       throw SettingsServiceError.notConnected
     }
     do {
@@ -491,7 +528,7 @@ public actor SettingsService {
   }
 
   private func requireCurrentDevice() async throws -> DeviceDTO {
-    guard lifetime.isActive, let device = try await dataStore.fetchDevice(radioID: radioID) else {
+    guard cancellationToken.isActive, let device = try await dataStore.fetchDevice(radioID: radioID) else {
       throw SettingsServiceError.notConnected
     }
     return device
@@ -542,15 +579,15 @@ public actor NodeConfigService {
   private static let kHzPerMHz = 1000.0
 
   public let host: RustRuntimeHost
-  private let lifetime: ServiceLifetime
+  private let cancellationToken: CancellationToken
 
-  public init(host: RustRuntimeHost, lifetime: ServiceLifetime = ServiceLifetime()) {
+  public init(host: RustRuntimeHost, cancellationToken: CancellationToken = CancellationToken()) {
     self.host = host
-    self.lifetime = lifetime
+    self.cancellationToken = cancellationToken
   }
 
   public func exportConfig(sections: ConfigSections) async throws -> MeshCoreNodeConfig {
-    try lifetime.checkActive()
+    try cancellationToken.checkActive()
     let ffiSections = sections.ffiValue
     let json: String
     do {
@@ -571,7 +608,7 @@ public actor NodeConfigService {
     _ config: MeshCoreNodeConfig,
     sections: ConfigSections
   ) async throws -> ImportPreview {
-    try lifetime.checkActive()
+    try cancellationToken.checkActive()
     let json = try Self.encodeNodeConfig(config)
     let ffiSections = sections.ffiValue
     do {
@@ -595,7 +632,7 @@ public actor NodeConfigService {
     radioID: UUID,
     onProgress: (@Sendable (ImportProgress) -> Void)? = nil
   ) async throws {
-    try lifetime.checkActive()
+    try cancellationToken.checkActive()
     guard host.connectionState.radioIDOrNil == radioID else {
       throw SettingsServiceError.notConnected
     }
@@ -668,10 +705,6 @@ public actor AdvertisementService {
 
   public func stopEventMonitoring() async {
     eventHub.close()
-  }
-
-  public func handleReturnToForeground() async {
-    await host.appWillEnterForeground()
   }
 
   public func sendSelfAdvertisement(flood: Bool) async throws {
@@ -871,6 +904,93 @@ public actor HeardRepeatsService {
   }
 }
 
+struct SyncStageState: Sendable, Equatable {
+  var stage: RustRuntimeHost.ActiveSyncStage = .idle
+  var radioID: UUID?
+  var lastSyncSucceeded = true
+
+  func stage(for targetRadioID: UUID?) -> RustRuntimeHost.ActiveSyncStage {
+    if let targetRadioID, let radioID, radioID != targetRadioID {
+      return .idle
+    }
+    return stage
+  }
+
+  mutating func apply(_ event: PushEvent, activeRadioID: UUID?) -> Bool {
+    let previousStage = stage
+    let previousRadioID = radioID
+    switch event {
+    case let .connectionStateChanged(connectionState):
+      switch connectionState {
+      case let .ready(_, _, rawRadioID, _):
+        let eventRadioID = UUID(ffiBytes: rawRadioID)
+        if radioID == nil || eventRadioID == nil || radioID == eventRadioID {
+          stage = .idle
+          radioID = nil
+        }
+      case .disconnected:
+        lastSyncSucceeded = false
+        stage = .idle
+        radioID = nil
+      case .handshaking:
+        stage = .idle
+        radioID = nil
+      case .syncing:
+        break
+      }
+
+    case .syncActivityStarted:
+      lastSyncSucceeded = true
+      stage = .contactsAndChannels
+      radioID = activeRadioID
+
+    case .syncActivityEnded:
+      if stage == .contactsAndChannels {
+        stage = .pollingMessages
+      }
+
+    case let .syncCompleted(rawRadioID, result):
+      let eventRadioID = UUID(ffiBytes: rawRadioID)
+      if radioID == nil || eventRadioID == nil || radioID == eventRadioID {
+        lastSyncSucceeded = result.contacts != .failed
+          && result.channels != .failed
+          && result.messages != .failed
+        stage = .idle
+        radioID = nil
+      }
+
+    case let .syncExhausted(rawRadioID, _), let .radioEraseDeferred(rawRadioID):
+      let eventRadioID = UUID(ffiBytes: rawRadioID)
+      if radioID == nil || eventRadioID == nil || radioID == eventRadioID {
+        lastSyncSucceeded = false
+        stage = .idle
+        radioID = nil
+      }
+
+    default:
+      break
+    }
+    return stage != previousStage || radioID != previousRadioID
+  }
+
+  mutating func resetIfCancelledErase(for targetRadioID: UUID, isConnectionSyncing: Bool) -> Bool {
+    guard radioID == nil || radioID == targetRadioID else { return false }
+    let shouldReset = switch stage {
+    case .idle:
+      false
+    case .pollingMessages:
+      true
+    case .contactsAndChannels:
+      !isConnectionSyncing
+    }
+    guard shouldReset else { return false }
+    lastSyncSucceeded = false
+    stage = .idle
+    radioID = nil
+    return true
+  }
+}
+
 public actor SyncCoordinator {
   private struct NotifiedEpochs {
     var contacts: UInt64
@@ -883,26 +1003,25 @@ public actor SyncCoordinator {
   public let dataStore: RustDataStore
   public let radioID: UUID?
   private let notificationService: NotificationService?
-  private let containerLifetime: ReceiveScope.Lifetime?
+  private let cancellationToken: CancellationToken
 
   public nonisolated let initialSyncStage: RustRuntimeHost.ActiveSyncStage
 
   private let dataEventHub = StreamBroadcastHub<SyncDataEvent>(bufferingPolicy: .unbounded)
   private let scopeBox: Mutex<ReceiveScope>
   private let lastNotifiedEpochs: Mutex<NotifiedEpochs>
-  private let isRetired = Mutex(false)
   private let pushEventsTask = Mutex<Task<Void, Never>?>(nil)
+  private let syncStageTask = Mutex<Task<Void, Never>?>(nil)
   private let dirtyEpochsTask = Mutex<Task<Void, Never>?>(nil)
 
   private var onSyncStarted: (@Sendable () async -> Void)?
   private var onSyncEnded: (@Sendable (_ succeeded: Bool) async -> Void)?
   private var onSyncPhaseChanged: (@Sendable @MainActor (_ phase: SyncPhase?) -> Void)?
-  private var activeSyncStage: RustRuntimeHost.ActiveSyncStage
+  private var reportedStage: RustRuntimeHost.ActiveSyncStage
   private var reportedActivityStarted = false
-  private var lastSyncSucceeded = true
 
   private nonisolated var isActive: Bool {
-    !isRetired.withLock { $0 } && (containerLifetime?.isCurrent ?? true)
+    cancellationToken.isActive
   }
 
   init(
@@ -911,27 +1030,19 @@ public actor SyncCoordinator {
     radioID: UUID? = nil,
     notificationService: NotificationService? = nil,
     receiveScope: ReceiveScope? = nil,
-    containerLifetime: ReceiveScope.Lifetime?,
-    initialSyncStage suppliedStage: RustRuntimeHost.ActiveSyncStage? = nil,
+    cancellationToken: CancellationToken = CancellationToken(),
     autoMonitorPushEvents: Bool = true
   ) {
     let resolvedStore = dataStore ?? RustDataStore(host: host)
     let fallbackRadioID = radioID ?? UUID()
     let resolvedScope = receiveScope ?? ReceiveScope(
       radioID: fallbackRadioID,
-      link: ReceiveScope.Lifetime(),
-      partition: containerLifetime ?? ReceiveScope.Lifetime()
+      link: CancellationToken(),
+      partition: cancellationToken
     )
-    let resolvedStage: RustRuntimeHost.ActiveSyncStage
-    let pushStream: AsyncStream<PushEvent>?
-    if autoMonitorPushEvents {
-      let pair = host.pushEventsWithSyncStage(for: radioID)
-      resolvedStage = pair.0
-      pushStream = pair.1
-    } else {
-      resolvedStage = suppliedStage ?? .idle
-      pushStream = nil
-    }
+    let (initialState, stageStream) = host.syncStageUpdates()
+    let resolvedStage = initialState.stage(for: radioID)
+    let pushStream = autoMonitorPushEvents ? host.pushEvents() : nil
     let epochStream = host.dirtyEpochUpdates()
     let initialEpochs = host.dirtyEpochs
     lastNotifiedEpochs = Mutex(
@@ -946,10 +1057,21 @@ public actor SyncCoordinator {
     self.dataStore = resolvedStore
     self.radioID = radioID
     self.notificationService = notificationService
-    self.containerLifetime = containerLifetime
+    self.cancellationToken = cancellationToken
     initialSyncStage = resolvedStage
-    activeSyncStage = resolvedStage
+    reportedStage = resolvedStage
     scopeBox = Mutex(resolvedScope)
+
+    let stageTask = Task { [weak self] in
+      for await state in stageStream {
+        guard let self, !Task.isCancelled, self.isActive else { return }
+        await self.applyStageTransition(
+          to: state.stage(for: self.radioID),
+          succeeded: state.lastSyncSucceeded
+        )
+      }
+    }
+    syncStageTask.withLock { $0 = stageTask }
 
     if let pushStream {
       let pushTask = Task { [weak self] in
@@ -999,13 +1121,14 @@ public actor SyncCoordinator {
       radioID: radioID,
       notificationService: notificationService,
       receiveScope: receiveScope,
-      containerLifetime: nil
+      cancellationToken: CancellationToken()
     )
   }
 
   deinit {
-    isRetired.withLock { $0 = true }
+    cancellationToken.cancel()
     pushEventsTask.withLock { $0?.cancel() }
+    syncStageTask.withLock { $0?.cancel() }
     dirtyEpochsTask.withLock { $0?.cancel() }
     scopeBox.withLock { $0.retireLink() }
     dataEventHub.close()
@@ -1046,8 +1169,14 @@ public actor SyncCoordinator {
   }
 
   public func retire() async {
-    isRetired.withLock { $0 = true }
+    cancellationToken.cancel()
     let pushTask = pushEventsTask.withLock { task -> Task<Void, Never>? in
+      let current = task
+      current?.cancel()
+      task = nil
+      return current
+    }
+    let stageTask = syncStageTask.withLock { task -> Task<Void, Never>? in
       let current = task
       current?.cancel()
       task = nil
@@ -1062,8 +1191,9 @@ public actor SyncCoordinator {
     scopeBox.withLock { $0.retireLink() }
     dataEventHub.close()
     await pushTask?.value
+    await stageTask?.value
     await epochTask?.value
-    activeSyncStage = .idle
+    reportedStage = .idle
     reportedActivityStarted = false
     if let notificationService {
       await MainActor.run {
@@ -1073,22 +1203,9 @@ public actor SyncCoordinator {
   }
 
   func resetAfterCancelledErase() async {
-    guard isActive else { return }
-    let shouldReset = switch activeSyncStage {
-    case .idle:
-      false
-    case .pollingMessages:
-      true
-    case .contactsAndChannels:
-      if case .syncing = host.connectionState {
-        false
-      } else {
-        true
-      }
-    }
-    guard shouldReset else { return }
-    lastSyncSucceeded = false
-    await finishSyncRun()
+    guard isActive, let radioID else { return }
+    guard host.resetSyncStageAfterCancelledErase(for: radioID) else { return }
+    await applyStageTransition(to: .idle, succeeded: false)
   }
 
   public func setSyncActivityCallbacks(
@@ -1100,7 +1217,7 @@ public actor SyncCoordinator {
     onSyncStarted = onStarted
     onSyncEnded = onEnded
     onSyncPhaseChanged = onPhaseChanged
-    switch activeSyncStage {
+    switch reportedStage {
     case .idle:
       break
     case .contactsAndChannels:
@@ -1120,8 +1237,8 @@ public actor SyncCoordinator {
     }
     return ReceiveScope(
       radioID: eventRadioID,
-      link: ReceiveScope.Lifetime(),
-      partition: containerLifetime ?? ReceiveScope.Lifetime()
+      link: CancellationToken(),
+      partition: cancellationToken
     )
   }
 
@@ -1136,18 +1253,8 @@ public actor SyncCoordinator {
   func handlePushEvent(_ event: PushEvent) async {
     guard isActive else { return }
     switch event {
-    case .syncActivityStarted:
-      if let radioID, let hostRadioID = host.connectionState.radioIDOrNil, hostRadioID != radioID {
-        return
-      }
-      await handleSyncActivityStarted()
-
     case let .syncCompleted(rawRadioID, result):
       guard let eventRadioID = matchesRadio(rawRadioID) else { return }
-      lastSyncSucceeded = result.contacts != .failed
-        && result.channels != .failed
-        && result.messages != .failed
-      await finishSyncRun()
       if result.contacts != .failed {
         notifyContactsChanged()
       }
@@ -1155,13 +1262,7 @@ public actor SyncCoordinator {
         notifyConversationsChanged(scope: currentScope(for: eventRadioID))
       }
 
-    case let .syncExhausted(rawRadioID, _), let .radioEraseDeferred(rawRadioID):
-      guard matchesRadio(rawRadioID) != nil else { return }
-      lastSyncSucceeded = false
-      await finishSyncRun()
-
     case .syncActivityEnded:
-      await handleSyncActivityEnded()
       notifyContactsChanged()
       notifyConversationsChanged()
 
@@ -1177,18 +1278,6 @@ public actor SyncCoordinator {
 
     case .remoteSessionUpdated, .remoteSessionRemoved:
       notifyConversationsChanged()
-
-    case let .connectionStateChanged(state):
-      switch state {
-      case .disconnected:
-        lastSyncSucceeded = false
-        await finishSyncRun()
-      case let .ready(_, _, rawRadioID, _):
-        guard matchesRadio(rawRadioID) != nil else { return }
-        await finishSyncRun()
-      case .handshaking, .syncing:
-        break
-      }
 
     case let .inboundMessageCommitted(rawRadioID, rawMessageID, rawContactID, channelIndex, suppressNotification):
       await handleInboundMessageCommitted(
@@ -1237,54 +1326,60 @@ public actor SyncCoordinator {
     }
   }
 
-  private func handleSyncActivityStarted() async {
-    lastSyncSucceeded = true
-    guard activeSyncStage != .contactsAndChannels else { return }
-    let wasPollingMessages = activeSyncStage == .pollingMessages
-    activeSyncStage = .contactsAndChannels
-    if let notificationService {
-      await MainActor.run {
-        notificationService.isSuppressingNotifications = true
-      }
-    }
-    if wasPollingMessages {
-      await onSyncPhaseChanged?(nil)
-    }
-    if let onSyncStarted {
-      reportedActivityStarted = true
-      await onSyncStarted()
-    } else {
-      reportedActivityStarted = false
-    }
-  }
+  private func applyStageTransition(
+    to nextStage: RustRuntimeHost.ActiveSyncStage,
+    succeeded: Bool
+  ) async {
+    guard isActive else { return }
+    let previousStage = reportedStage
+    guard nextStage != previousStage else { return }
+    reportedStage = nextStage
 
-  private func handleSyncActivityEnded() async {
-    guard activeSyncStage == .contactsAndChannels else { return }
-    activeSyncStage = .pollingMessages
-    reportedActivityStarted = false
-    await onSyncEnded?(lastSyncSucceeded)
-    await onSyncPhaseChanged?(.messages)
-  }
-
-  private func finishSyncRun() async {
-    let previousStage = activeSyncStage
-    guard previousStage != .idle else { return }
-    activeSyncStage = .idle
-    reportedActivityStarted = false
-    let succeeded = lastSyncSucceeded
-    if let notificationService {
-      await MainActor.run {
-        notificationService.isSuppressingNotifications = false
-        notificationService.scheduleBadgeUpdate()
-      }
-    }
-    switch previousStage {
-    case .idle:
-      break
+    switch nextStage {
     case .contactsAndChannels:
-      await onSyncEnded?(succeeded)
+      if let notificationService {
+        await MainActor.run {
+          notificationService.isSuppressingNotifications = true
+        }
+      }
+      if previousStage == .pollingMessages {
+        await onSyncPhaseChanged?(nil)
+      }
+      if let onSyncStarted {
+        reportedActivityStarted = true
+        await onSyncStarted()
+      } else {
+        reportedActivityStarted = false
+      }
+
     case .pollingMessages:
-      await onSyncPhaseChanged?(nil)
+      reportedActivityStarted = false
+      if previousStage == .idle, let notificationService {
+        await MainActor.run {
+          notificationService.isSuppressingNotifications = true
+        }
+      }
+      if previousStage == .contactsAndChannels {
+        await onSyncEnded?(succeeded)
+      }
+      await onSyncPhaseChanged?(.messages)
+
+    case .idle:
+      reportedActivityStarted = false
+      if let notificationService {
+        await MainActor.run {
+          notificationService.isSuppressingNotifications = false
+          notificationService.scheduleBadgeUpdate()
+        }
+      }
+      switch previousStage {
+      case .idle:
+        break
+      case .contactsAndChannels:
+        await onSyncEnded?(succeeded)
+      case .pollingMessages:
+        await onSyncPhaseChanged?(nil)
+      }
     }
   }
 

@@ -170,7 +170,6 @@ final class TracePathViewModel {
   private var traceEventsTask: Task<Void, Never>?
   private var listeningService: AdvertisementService?
   private var listenerAttached = false
-  private var listenGeneration: UInt = 0
 
   /// Start listening for trace responses on the current connection's
   /// `AdvertisementService`. A second call for that same live subscription
@@ -183,8 +182,6 @@ final class TracePathViewModel {
        !traceEventsTask.isCancelled {
       return
     }
-    listenGeneration &+= 1
-    let generation = listenGeneration
     let service = advertisementService
     listeningService = service
     listenerAttached = true
@@ -192,19 +189,22 @@ final class TracePathViewModel {
     let events = service.events()
     traceEventsTask = Task { [weak self] in
       for await event in events {
-        guard let self, generation == self.listenGeneration else { return }
+        guard let self, !Task.isCancelled, self.listeningService === service else { return }
         guard case let .traceResponse(traceInfo, radioID) = event else { continue }
         self.handleTraceResponse(traceInfo, radioID: radioID)
       }
-      guard let self, generation == self.listenGeneration else { return }
+      guard let self, !Task.isCancelled, self.listeningService === service else { return }
       self.listenerAttached = false
-      self.handleTraceStreamEnded(finished: service)
+      self.listeningService = nil
+      if self.traceRequest.submission != nil || self.isRunning {
+        self.cancelExecution()
+        self.setError(MeshCoreError.notConnected.userFacingMessage)
+      }
     }
   }
 
   /// Stop listening for trace responses
   func stopListening() {
-    listenGeneration &+= 1
     listenerAttached = false
     listeningService = nil
     traceEventsTask?.cancel()
@@ -223,13 +223,6 @@ final class TracePathViewModel {
     if traceRequest.submission == nil, executionTask == nil {
       stopListening()
     }
-  }
-
-  /// Same-device ready. Attaches a waiting run to the service the provider
-  /// returns now and does not bump the epoch.
-  func reattachIfWaiting() {
-    guard traceRequest.submission != nil else { return }
-    startListening()
   }
 
   /// Foreground return. A deadline that passed while `Task.sleep` was
@@ -1073,12 +1066,6 @@ final class TracePathViewModel {
           submission.input.ticket.isCurrent(in: executionEpoch) else { return nil }
     traceRequest.finish()
     return submission
-  }
-
-  private func handleTraceStreamEnded(finished: AdvertisementService) {
-    guard let submission = traceRequest.submission, submission.input.ticket.isCurrent(in: executionEpoch),
-          let next = advertisementService, next !== finished else { return }
-    startListening()
   }
 
   /// Record a failed run for saved paths

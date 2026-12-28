@@ -99,12 +99,8 @@ public actor DebugLogBuffer {
     }
   }
 
-  /// Empties `pending` so a test starts from the no-buffer window.
-  static func resetPendingStateForTesting() {
-    sharedState.withLock { $0.pending = [] }
-  }
-
   private let dataStore: (any DebugLogPersisting)?
+  private let now: @Sendable () -> Date
   private var buffer: [DebugLogEntryDTO] = []
   private var flushTask: Task<Void, Never>?
   private var isFlushScheduled = false
@@ -113,7 +109,7 @@ public actor DebugLogBuffer {
   static let maxBufferSize = 50
   /// Seeded to now so the first successful flush after connect does not
   /// repeat the connect-time `pruneDebugLogEntries` on this store.
-  private var lastPrune = Date()
+  private var lastPrune: Date
 
   /// Entries lost since the last successful save. The next successful save reports them, because that window is otherwise invisible.
   private(set) var droppedEntryCount = 0
@@ -130,8 +126,13 @@ public actor DebugLogBuffer {
   private static let logCategory = "DebugLogBuffer"
   private static let logger = Logger(subsystem: logSubsystem, category: logCategory)
 
-  public init(dataStore: (any DebugLogPersisting)?) {
+  public init(
+    dataStore: (any DebugLogPersisting)?,
+    now: @escaping @Sendable () -> Date = Date.init
+  ) {
     self.dataStore = dataStore
+    self.now = now
+    lastPrune = now()
   }
 
   public func append(_ entry: DebugLogEntryDTO) {
@@ -259,18 +260,15 @@ public actor DebugLogBuffer {
     }
   }
 
-  func setLastPruneForTesting(_ date: Date) {
-    lastPrune = date
-  }
-
   private func pruneIfDue() async {
-    guard let dataStore, Date().timeIntervalSince(lastPrune) >= DebugLogRetention.pruneInterval else { return }
+    let currentTime = now()
+    guard let dataStore, currentTime.timeIntervalSince(lastPrune) >= DebugLogRetention.pruneInterval else { return }
     do {
       try await dataStore.pruneDebugLogEntries(
-        olderThan: Date().addingTimeInterval(-DebugLogRetention.window),
+        olderThan: currentTime.addingTimeInterval(-DebugLogRetention.window),
         keepCount: DebugLogRetention.maxEntries
       )
-      lastPrune = Date()
+      lastPrune = now()
     } catch {
       Self.logger.error("Failed to prune debug logs: \(error.localizedDescription)")
     }

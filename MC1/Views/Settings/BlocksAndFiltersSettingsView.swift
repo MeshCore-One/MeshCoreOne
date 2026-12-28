@@ -116,7 +116,7 @@ struct BlocksAndFiltersSettingsView: View {
 
   private func updatePreference(_ update: (inout TextRulesPreference) -> Void) {
     do {
-      try appState.connectionManager.updateTextRules(update)
+      try appState.updateTextRules(update)
     } catch {
       errorMessage = L10n.Settings.TextRules.saveFailed
     }

@@ -10,7 +10,9 @@ use crate::radio_presets::{
     RADIO_PRESETS, REPEAT_RADIO_PRESETS, is_valid_repeat_frequency, reconcile_catalog_preset_id,
 };
 use crate::radio_timezone::tz_cmd;
-use crate::radio_wifi::{WIFI_DISABLED_VALUE, WIFI_ENABLED_VALUE, WifiOp};
+use crate::radio_wifi::{
+    RadioWiFiCredentials, RadioWiFiStatus, WIFI_DISABLED_VALUE, WIFI_ENABLED_VALUE, WifiOp,
+};
 use crate::region_discovery::{RegionDiscoveryOutcome, RegionDiscoveryState};
 use crate::secret_store::RemoteOpId;
 use crate::types::{DirtyScopes, EngineClock, EngineEffect, OtherParamsIntent, SecretString};
@@ -144,33 +146,6 @@ impl SettingsCommand {
             _ => false,
         }
     }
-
-    pub(crate) fn emit_error(&self, op_id: RemoteOpId, err: OpError, fx: &mut Fx) {
-        fx.push(match self {
-            Self::ReadWiFiStatus => {
-                EngineEffect::Op(crate::types::OpCompletion::RadioWiFiStatusRead {
-                    op_id,
-                    result: Err(err),
-                })
-            }
-            Self::ReadWiFiCredentials => {
-                EngineEffect::Op(crate::types::OpCompletion::RadioWiFiCredentialsRead {
-                    op_id,
-                    result: Err(err),
-                })
-            }
-            Self::RunRadioCli { .. } => {
-                EngineEffect::Op(crate::types::OpCompletion::RadioCliCompleted {
-                    op_id,
-                    result: Err(err),
-                })
-            }
-            _ => EngineEffect::Op(crate::types::OpCompletion::SettingsOpCompleted {
-                op_id,
-                result: Err(err),
-            }),
-        });
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -181,6 +156,9 @@ pub enum SettingsOutput {
     AutoAddConfig(AutoAddConfig),
     PathHashMode(u8),
     DefaultFloodScope(Option<String>),
+    WiFiStatus(RadioWiFiStatus),
+    WiFiCredentials(RadioWiFiCredentials),
+    CliReply(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -297,12 +275,6 @@ impl LaneTask {
     pub(crate) fn is_secret(&self) -> bool {
         matches!(self, Self::Settings(cmd) if cmd.is_secret())
     }
-
-    pub(crate) fn emit_error(&self, op_id: Option<RemoteOpId>, err: OpError, fx: &mut Fx) {
-        if let (Some(id), Self::Settings(cmd)) = (op_id, self) {
-            cmd.emit_error(id, err, fx);
-        }
-    }
 }
 
 pub(crate) enum LaneState {
@@ -333,6 +305,7 @@ pub(crate) enum LaneState {
     Single(Box<Command>),
     RunCli {
         is_secret: bool,
+        is_reboot: bool,
     },
     PowerOff,
 }
@@ -340,22 +313,13 @@ pub(crate) enum LaneState {
 impl LaneState {
     pub(crate) fn is_secret(&self) -> bool {
         matches!(self, Self::Wifi(w) if w.is_secret())
-            || matches!(self, Self::RunCli { is_secret: true })
-    }
-
-    pub(crate) fn emit_error(&self, op_id: Option<RemoteOpId>, err: OpError, fx: &mut Fx) {
-        let Some(op_id) = op_id else { return };
-        match self {
-            Self::Wifi(w) => w.emit_error(op_id, err, fx),
-            Self::RunCli { .. } => fx.push(EngineEffect::Op(
-                crate::types::OpCompletion::RadioCliCompleted {
-                    op_id,
-                    result: Err(err),
-                },
-            )),
-            Self::Timezone { .. } => {}
-            _ => emit_settings_done(fx, op_id, Err(err)),
-        }
+            || matches!(
+                self,
+                Self::RunCli {
+                    is_secret: true,
+                    ..
+                }
+            )
     }
 }
 
@@ -441,7 +405,11 @@ fn set_radio_cmd(plan: &RadioWritePlan) -> Command {
     }
 }
 
-fn emit_settings_done(fx: &mut Fx, op_id: RemoteOpId, result: Result<SettingsOutput, OpError>) {
+pub(crate) fn emit_settings_done(
+    fx: &mut Fx,
+    op_id: RemoteOpId,
+    result: Result<SettingsOutput, OpError>,
+) {
     fx.push(EngineEffect::Op(
         crate::types::OpCompletion::SettingsOpCompleted { op_id, result },
     ));
@@ -568,9 +536,9 @@ impl AppEngine {
             d
         })?;
         if self.active.as_ref().and_then(|a| a.radio_id).is_some() {
-            fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
+            fx.push(EngineEffect::Dirty(
                 DirtyScopes::DEVICES | DirtyScopes::SETTINGS,
-            )));
+            ));
         }
         Ok(())
     }
@@ -948,6 +916,9 @@ impl AppEngine {
             (L::NodeDiscover(tag), O::Unit) => Ok(R::NodeDiscoverTag(tag)),
             (L::SetDevicePin { radio_id, pin }, O::Unit) => {
                 self.store.update_device_ble_pin(radio_id.0, pin)?;
+                cx.fx.push(EngineEffect::Dirty(
+                    DirtyScopes::DEVICES | DirtyScopes::SETTINGS,
+                ));
                 Ok(R::Unit)
             }
             (
@@ -985,9 +956,7 @@ impl AppEngine {
                     a.rx_log
                         .set_contact_keys_from_raw(keys, a.radio_private_key.as_ref());
                 }
-                cx.fx.push(EngineEffect::Push(
-                    crate::types::PushEvent::ContactsChanged { radio_id },
-                ));
+                cx.fx.push(EngineEffect::Dirty(DirtyScopes::CONTACTS));
                 Ok(R::Unit)
             }
             _ => Err(OpError::InvalidResponse),
@@ -1019,9 +988,7 @@ impl AppEngine {
                 },
             ));
         } else if !batch.deletions.is_empty() || !batch.upserts.is_empty() {
-            fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-                DirtyScopes::CHANNELS,
-            )));
+            fx.push(EngineEffect::Dirty(DirtyScopes::CHANNELS));
         }
         Ok(())
     }
@@ -1143,11 +1110,11 @@ impl AppEngine {
         fx: &mut Fx,
     ) -> AppRes {
         if !self.is_settings_lane_ready() {
-            command.emit_error(op_id, OpError::NotConnected, fx);
+            emit_settings_done(fx, op_id, Err(OpError::NotConnected));
             return Ok(());
         }
         if self.has_active_op(op_id) {
-            command.emit_error(op_id, OpError::Cancelled, fx);
+            emit_settings_done(fx, op_id, Err(OpError::Cancelled));
             return Ok(());
         }
         if let Some(a) = self.active.as_mut() {
@@ -1175,12 +1142,16 @@ impl AppEngine {
                     });
                     true
                 } else {
-                    state.emit_error(op_id, OpError::NotConnected, fx);
+                    if let Some(id) = op_id {
+                        emit_settings_done(fx, id, Err(OpError::NotConnected));
+                    }
                     false
                 }
             }
             Err(err) => {
-                state.emit_error(op_id, map_enqueue_err(err), fx);
+                if let Some(id) = op_id {
+                    emit_settings_done(fx, id, Err(map_enqueue_err(err)));
+                }
                 false
             }
         }
@@ -1368,9 +1339,14 @@ impl AppEngine {
             }
             C::RunRadioCli { command } => {
                 let is_secret = is_secret_cli_command(command.as_str());
+                let is_reboot =
+                    crate::radio_link::is_reboot_cli_verb(command.as_str().trim_start_matches(' '));
                 mc1_log!(Level::DEBUG, "enqueue radio CLI command", pub cmd = %LogRedaction::cli_command(command.as_str()));
                 Ok(Some((
-                    LaneState::RunCli { is_secret },
+                    LaneState::RunCli {
+                        is_secret,
+                        is_reboot,
+                    },
                     Command::RunCli {
                         command: Secret::new(command.as_str().to_owned()),
                     },
@@ -1444,7 +1420,7 @@ impl AppEngine {
             }
             Err(err) => {
                 if let Some(id) = op_id {
-                    wifi.emit_error(id, err, cx.fx);
+                    emit_settings_done(cx.fx, id, Err(err));
                 }
                 false
             }
@@ -1663,20 +1639,12 @@ impl AppEngine {
             LaneState::Single(cmd) => self
                 .finish_single_settings_command(*cmd, out, cx.fx)?
                 .map(Some),
-            LaneState::RunCli { .. } => {
-                if let Some(id) = op_id {
-                    let result = match out {
-                        Ok(CommandOutput::CliReply(r)) => Ok(r),
-                        Ok(CommandOutput::Unit) => Ok(String::new()),
-                        Ok(_) => Err(OpError::InvalidResponse),
-                        Err(e) => Err(OpError::from_session_error(e)),
-                    };
-                    cx.fx.push(EngineEffect::Op(
-                        crate::types::OpCompletion::RadioCliCompleted { op_id: id, result },
-                    ));
-                }
-                Ok(None)
-            }
+            LaneState::RunCli { .. } => match out {
+                Ok(CommandOutput::CliReply(r)) => Ok(Some(SettingsOutput::CliReply(r))),
+                Ok(CommandOutput::Unit) => Ok(Some(SettingsOutput::CliReply(String::new()))),
+                Ok(_) => Err(OpError::InvalidResponse),
+                Err(e) => Err(OpError::from_session_error(e)),
+            },
             LaneState::PowerOff => match out {
                 Ok(CommandOutput::Unit) => Ok(Some(SettingsOutput::Unit)),
                 Ok(CommandOutput::CliReply(_)) => Err(OpError::PowerOffUnsupported),
@@ -1717,11 +1685,15 @@ impl AppEngine {
             self.cancel_session_handle_into(h, cx.clock, cx.sq);
         }
         if let Some(op) = active_purged {
-            op.state.emit_error(op.op_id, OpError::DeviceLocked, cx.fx);
+            if let Some(id) = op.op_id {
+                emit_settings_done(cx.fx, id, Err(OpError::DeviceLocked));
+            }
             let _ = self.pump_radio_lane(cx);
         }
-        for (op_id, task) in queued_purged {
-            task.emit_error(op_id, OpError::DeviceLocked, cx.fx);
+        for (op_id, _) in queued_purged {
+            if let Some(id) = op_id {
+                emit_settings_done(cx.fx, id, Err(OpError::DeviceLocked));
+            }
         }
     }
 
@@ -1760,33 +1732,36 @@ impl AppEngine {
         };
         let is_disconnect = live_cancel.is_none();
         let active_op = a.settings.active.take().map(|op| {
-            let disconnect_ok = is_disconnect
-                && match &op.state {
-                    LaneState::PowerOff => true,
-                    LaneState::Single(cmd) => matches!(cmd.as_ref(), Command::Reboot),
-                    _ => false,
-                }
-                && a.link.is_handle_dispatched(op.handle);
-            (op, disconnect_ok)
+            let disconnect_out = (is_disconnect && a.link.is_handle_dispatched(op.handle))
+                .then(|| match &op.state {
+                    LaneState::PowerOff => Some(SettingsOutput::Unit),
+                    LaneState::Single(cmd) if matches!(cmd.as_ref(), Command::Reboot) => {
+                        Some(SettingsOutput::Unit)
+                    }
+                    LaneState::RunCli {
+                        is_reboot: true, ..
+                    } => Some(SettingsOutput::CliReply(String::new())),
+                    _ => None,
+                })
+                .flatten();
+            (op, disconnect_out)
         });
         let queued = std::mem::take(&mut a.settings.queue);
         let local_ops: Vec<_> = std::mem::take(&mut a.settings.local_ops)
             .into_iter()
             .collect();
-        if let Some((op, disconnect_ok)) = active_op {
+        if let Some((op, disconnect_out)) = active_op {
             if let Some((clock, queue)) = live_cancel.as_mut() {
                 self.cancel_session_handle_into(op.handle, *clock, queue);
             }
-            if disconnect_ok {
-                if let Some(op_id) = op.op_id {
-                    emit_settings_done(fx, op_id, Ok(SettingsOutput::Unit));
-                }
-            } else {
-                op.state.emit_error(op.op_id, err.clone(), fx);
+            if let Some(op_id) = op.op_id {
+                emit_settings_done(fx, op_id, disconnect_out.ok_or_else(|| err.clone()));
             }
         }
-        for (op_id, task) in queued {
-            task.emit_error(op_id, err.clone(), fx);
+        for (op_id, _) in queued {
+            if let Some(id) = op_id {
+                emit_settings_done(fx, id, Err(err.clone()));
+            }
         }
         for (op_id, (handle, op)) in local_ops {
             if let Some((clock, queue)) = live_cancel.as_mut() {
@@ -1800,13 +1775,11 @@ impl AppEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{ConnectionPhase, EngineInput, TransportDirective, WriteOutcome};
-    use mc1_codecs::{DeviceId, LinkGeneration, MonotonicMillis, UnixSeconds};
-    use mc1_store::backup::dto::ConnectionMethodDto;
-    use mc1_store::db::{SqliteStore, StoragePaths};
+    use crate::connection::tests::{
+        ack_writes, clk, ready_engine_with_other_params, rx, send_frames,
+    };
+    use crate::types::EngineInput;
     use meshcore::{CommandCode, ResponseCode};
-    use std::collections::VecDeque;
-    use std::sync::Arc;
 
     #[test]
     fn truncate_node_name_respects_utf8_boundaries_and_31_byte_limit() {
@@ -1820,118 +1793,9 @@ mod tests {
 
     #[test]
     fn apply_other_params_masks_two_bit_telemetry_modes_across_wire_and_storage() {
-        let clk = |ms: u64| EngineClock {
-            monotonic: MonotonicMillis(ms),
-            unix: UnixSeconds(1_700_000_000 + (ms / 1_000) as u32),
-        };
-        let frames = |fx: &[EngineEffect]| -> Vec<(LinkGeneration, crate::WriteId, Vec<u8>)> {
-            fx.iter()
-                .filter_map(|e| match e {
-                    EngineEffect::Transport(TransportDirective::SendFrame {
-                        generation,
-                        write_id,
-                        bytes,
-                    }) => Some((*generation, *write_id, bytes.as_slice().to_vec())),
-                    _ => None,
-                })
-                .collect()
-        };
-        let ack = |e: &mut AppEngine, fx: &[EngineEffect], ms: u64| {
-            for (generation, write_id, _) in frames(fx) {
-                let _ = e.step(
-                    EngineInput::WriteCompleted {
-                        generation,
-                        write_id,
-                        outcome: WriteOutcome::Acked,
-                    },
-                    clk(ms),
-                );
-            }
-        };
-        let rx = |e: &mut AppEngine, generation: LinkGeneration, bytes: Vec<u8>, ms: u64| {
-            e.step(EngineInput::InboundFrame { generation, bytes }, clk(ms))
-                .unwrap()
-        };
-
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap());
-        let mut engine = AppEngine::new(Arc::clone(&store));
-        let fx0 = engine
-            .step(
-                EngineInput::TransportConnected {
-                    transport_id: DeviceId([7; 16]),
-                    connection_method: Some(ConnectionMethodDto::Bluetooth {
-                        display_name: None,
-                        peripheral_uuid: [7; 16],
-                    }),
-                    utc_offset_secs: None,
-                    force_full_sync: false,
-                },
-                clk(0),
-            )
-            .unwrap();
-        let g = frames(&fx0)[0].0;
-        ack(&mut engine, &fx0, 1);
-
-        let mut dev_info = vec![ResponseCode::DeviceInfo.as_byte(), 14, 50, 1, 0, 0, 0, 0];
-        dev_info.extend_from_slice(b"2026        ");
-        dev_info.extend_from_slice(b"Test                                    ");
-        dev_info.extend_from_slice(b"v1.19.0             ");
-        let fx_dev = rx(&mut engine, g, dev_info, 10);
-        ack(&mut engine, &fx_dev, 11);
-
-        let mut si = vec![ResponseCode::SelfInfo.as_byte(), 1, 20, 22];
-        si.extend_from_slice(&[0x42; 32]);
-        si.extend_from_slice(&[0u8; 8]);
-        si.extend_from_slice(&[0, 0, 0b01_01_10, 0]);
-        si.extend_from_slice(&910_525u32.to_le_bytes());
-        si.extend_from_slice(&62_500u32.to_le_bytes());
-        si.extend_from_slice(&[11, 5]);
-        si.extend_from_slice(b"Radio");
-        let fx_si = rx(&mut engine, g, si, 20);
-        ack(&mut engine, &fx_si, 21);
-
-        let mut pending: VecDeque<_> = frames(&fx_si).into();
-        let mut ms = 30u64;
-        while engine
-            .active()
-            .is_some_and(|a| a.phase() != ConnectionPhase::Ready)
-        {
-            let (_, _, bytes) = pending.pop_front().expect("sync stalled");
-            let replies = match CommandCode::from_byte(bytes[0]).unwrap() {
-                CommandCode::GetTime => {
-                    let mut f = vec![ResponseCode::CurrentTime.as_byte()];
-                    f.extend_from_slice(&1_700_000_000u32.to_le_bytes());
-                    vec![f]
-                }
-                CommandCode::GetAutoAddConfig => {
-                    vec![vec![ResponseCode::AutoAddConfig.as_byte(), 0, 0]]
-                }
-                CommandCode::GetContacts => {
-                    let mut end = vec![ResponseCode::ContactEnd.as_byte()];
-                    end.extend_from_slice(&1_700_000_000u32.to_le_bytes());
-                    vec![vec![ResponseCode::ContactStart.as_byte(), 0, 0, 0, 0], end]
-                }
-                CommandCode::GetChannel => {
-                    let mut f = vec![ResponseCode::ChannelInfo.as_byte(), 0];
-                    let mut name = [0u8; 32];
-                    name[..6].copy_from_slice(b"Public");
-                    f.extend_from_slice(&name);
-                    f.extend_from_slice(&[0x11; 16]);
-                    vec![f]
-                }
-                CommandCode::ExportPrivateKey => vec![vec![ResponseCode::Disabled.as_byte()]],
-                CommandCode::GetMessage => vec![vec![ResponseCode::NoMoreMessages.as_byte()]],
-                _ => vec![vec![ResponseCode::Ok.as_byte()]],
-            };
-            for reply in replies {
-                ms += 10;
-                let fx = rx(&mut engine, g, reply, ms);
-                ack(&mut engine, &fx, ms + 1);
-                pending.extend(frames(&fx));
-            }
-        }
-        let rid = engine.active().unwrap().radio_id().unwrap();
+        let (_dir, store, mut engine, g, rid) =
+            ready_engine_with_other_params([0x42; 32], [0, 0, 0b01_01_10, 0], false);
+        let mut ms = 500u64;
 
         for (op_base, raw, expected) in [(100u64, 4u8, 0u8), (200u64, 255u8, 3u8)] {
             let intent = OtherParamsIntent {
@@ -1950,12 +1814,12 @@ mod tests {
                     clk(ms),
                 )
                 .unwrap();
-            let sent = frames(&fx_write);
+            let sent = send_frames(&fx_write);
             assert_eq!(sent.len(), 1);
             assert_eq!(sent[0].2[0], CommandCode::SetOtherParams.as_byte());
             let packed = (expected << 4) | (expected << 2) | expected;
             assert_eq!(sent[0].2[2], packed);
-            ack(&mut engine, &fx_write, ms + 1);
+            ack_writes(&mut engine, &fx_write, ms + 1);
             let _ = rx(&mut engine, g, vec![ResponseCode::Ok.as_byte()], ms + 2);
 
             let live = engine
@@ -1984,7 +1848,7 @@ mod tests {
                     clk(ms),
                 )
                 .unwrap();
-            assert!(frames(&fx_noop).is_empty());
+            assert!(send_frames(&fx_noop).is_empty());
         }
     }
 }

@@ -88,7 +88,7 @@ struct DeviceActionsSection: View {
       defer { isPoweringOff = false }
       do {
         try await appState.powerOffRadio()
-      } catch is PowerOffSuperseded {
+      } catch is CancellationError {
         return
       } catch {
         errorMessage = error.userFacingMessage

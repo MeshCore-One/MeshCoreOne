@@ -29,7 +29,6 @@ extension AppState {
       connectionState: { self.connectionState },
       connectedDevice: { self.connectionSnapshot(for: radioID)?.device },
       currentRadioID: { self.currentRadioID },
-      reactionService: { self.connectionSnapshot(for: radioID)?.services.reactionService },
       chatSendQueueService: { self.connectionSnapshot(for: radioID)?.services.chatSendQueueService },
       inlineImageDimensionsStore: { self.connectionSnapshot(for: radioID)?.services.inlineImageDimensionsStore },
       prefetchDataStore: { self.connectionSnapshot(for: radioID)?.services.dataStore }
@@ -44,7 +43,6 @@ extension AppState {
     ChatTimelinePrimer.Dependencies(
       registry: { self.ensureChatCoordinatorRegistry() },
       dataStore: { self.offlineDataStore },
-      reactionService: { self.services?.reactionService },
       connectedDeviceNodeName: { self.connectedDevice?.nodeName },
       inlineImageDimensionsStore: { self.services?.inlineImageDimensionsStore },
       prefetchDataStore: { self.services?.dataStore }

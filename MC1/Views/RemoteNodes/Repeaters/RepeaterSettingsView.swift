@@ -94,7 +94,7 @@ struct RepeaterSettingsView: View {
       statusViewModel.configure(
         repeaterAdminService: { appState.connectionSnapshot(for: session.radioID)?.services.repeaterAdminService },
         contactService: { appState.connectionSnapshot(for: session.radioID)?.services.contactService },
-        nodeSnapshotService: { appState.connectionSnapshot(for: session.radioID)?.services.nodeSnapshotService },
+        dataStore: { appState.connectionSnapshot(for: session.radioID)?.services.dataStore },
         deviceHashSize: { appState.connectionSnapshot(for: session.radioID)?.device.hashSize }
       )
       Task {

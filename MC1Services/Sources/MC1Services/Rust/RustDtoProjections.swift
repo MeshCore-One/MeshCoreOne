@@ -451,8 +451,7 @@ extension RecentlyBlockedMessageDTO {
 }
 
 extension ContactDTO {
-  init(ffi meta: MC1FFIBindings.ContactWithAvatarMeta) {
-    let c = meta.contact
+  init(ffi c: MC1FFIBindings.ContactDto) {
     let id = decodeRequiredUUID(c.id)
     var dto = ContactDTO(
       id: id,
@@ -481,11 +480,11 @@ extension ContactDTO {
       avatarImageData: c.avatarImageData,
       isMyNode: c.isMyNode,
       myNodeFirmwareVersion: c.myNodeFirmwareVersion,
-      hasAvatar: meta.hasAvatar || c.avatarImageData != nil,
-      avatarUpdatedAt: meta.avatarUpdatedAt.map(Date.init(timeIntervalSince1970:))
+      hasAvatar: c.hasAvatar || c.avatarImageData != nil,
+      avatarUpdatedAt: c.avatarUpdatedAt.map(Date.init(timeIntervalSince1970:))
     )
     dto.textRulesID = id
-    dto.textRulesOverride = TextRulesPreference.Override(ffi: meta.textRulesOverride)
+    dto.textRulesOverride = TextRulesPreference.Override(ffi: c.textRulesOverride)
     self = dto
   }
 }
@@ -501,8 +500,7 @@ extension ChannelFloodScope {
 }
 
 extension ChannelDTO {
-  init(ffi meta: MC1FFIBindings.ChannelWithLocalMeta) {
-    let c = meta.channel
+  init(ffi c: MC1FFIBindings.ChannelDto) {
     let id = decodeRequiredUUID(c.id)
     var dto = ChannelDTO(
       id: id,
@@ -520,14 +518,13 @@ extension ChannelDTO {
       regionScope: c.regionScope
     )
     dto.textRulesID = id
-    dto.textRulesOverride = TextRulesPreference.Override(ffi: meta.textRulesOverride)
+    dto.textRulesOverride = TextRulesPreference.Override(ffi: c.textRulesOverride)
     self = dto
   }
 }
 
 extension MessageDTO {
-  init(ffi row: MC1FFIBindings.MessageSummaryRow) {
-    let m = row.message
+  init(ffi m: MC1FFIBindings.MessageDto) {
     self.init(
       id: decodeRequiredUUID(m.id),
       radioID: decodeRequiredUUID(m.radioId),
@@ -571,8 +568,7 @@ extension MessageDTO {
       routeType: m.routeType.flatMap(RouteType.init(rawValue:)),
       regionScope: m.regionScope,
       regionScopeMatches: m.regionScopeMatches,
-      transportRawValue: m.transportRawValue,
-      hasLegacyPreviewBlobs: row.hasLegacyPreviewBlobs
+      transportRawValue: m.transportRawValue
     )
   }
 }
@@ -598,7 +594,7 @@ extension MessagePageCursor {
 }
 
 extension MessageCursorPage {
-  init(ffi: MC1FFIBindings.MessageSummaryCursorPage) {
+  init(ffi: MC1FFIBindings.MessageCursorPage) {
     self.init(
       messages: ffi.messages.map(MessageDTO.init(ffi:)),
       hasMore: ffi.hasMore,
@@ -608,7 +604,7 @@ extension MessageCursorPage {
 }
 
 extension CenteredMessageWindow {
-  init(ffi: MC1FFIBindings.CenteredMessageSummaryWindow) {
+  init(ffi: MC1FFIBindings.CenteredMessageWindow) {
     self.init(
       messages: ffi.messages.map(MessageDTO.init(ffi:)),
       hasMoreOlder: ffi.hasMoreOlder,
@@ -652,8 +648,7 @@ extension ReactionDTO {
 }
 
 extension RemoteNodeSessionDTO {
-  init(ffi row: MC1FFIBindings.FfiRemoteSessionRow) {
-    let s = row.meta.session
+  init(ffi s: MC1FFIBindings.RemoteNodeSessionDto) {
     let id = decodeRequiredUUID(s.id)
     let fallbackLastMessageDate: Date? = s.lastSyncTimestamp > 0
       ? Date(timeIntervalSince1970: TimeInterval(s.lastSyncTimestamp))
@@ -666,7 +661,7 @@ extension RemoteNodeSessionDTO {
       role: RemoteNodeRole(rawValue: s.role) ?? .repeater,
       latitude: s.latitude,
       longitude: s.longitude,
-      isConnected: row.isConnected,
+      isConnected: s.isConnected,
       permissionLevel: RoomPermissionLevel(rawValue: s.permissionLevel) ?? .guest,
       lastConnectedDate: s.lastConnectedDate.map(Date.init(timeIntervalSince1970:)),
       lastBatteryMillivolts: s.lastBatteryMillivolts,
@@ -681,7 +676,7 @@ extension RemoteNodeSessionDTO {
       lastMessageDate: s.lastMessageDate.map(Date.init(timeIntervalSince1970:)) ?? fallbackLastMessageDate
     )
     dto.textRulesID = id
-    dto.textRulesOverride = TextRulesPreference.Override(ffi: row.meta.textRulesOverride)
+    dto.textRulesOverride = TextRulesPreference.Override(ffi: s.textRulesOverride)
     self = dto
   }
 }

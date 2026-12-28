@@ -526,8 +526,7 @@ struct CLIToolViewModelLocalCommandsTests {
         dataStore: { nil },
         radioID: { UUID() },
         connectedDevice: { nil },
-        powerOffRadio: {},
-        powerOffCancelAvailable: { true }
+        powerOffRadio: {}
       ),
       localDeviceName: "TestDevice",
       sendSelfAdvert: { _ in }
@@ -545,8 +544,7 @@ struct CLIToolViewModelLocalCommandsTests {
         dataStore: { nil },
         radioID: { nil },
         connectedDevice: { nil },
-        powerOffRadio: {},
-        powerOffCancelAvailable: { true }
+        powerOffRadio: {}
       ),
       localDeviceName: "TestDevice",
       sendSelfAdvert: { _ in }
@@ -582,8 +580,7 @@ struct CLIToolViewModelLocalCommandsTests {
         dataStore: { nil },
         radioID: { nil },
         connectedDevice: { nil },
-        powerOffRadio: {},
-        powerOffCancelAvailable: { true }
+        powerOffRadio: {}
       ),
       localDeviceName: "TestDevice",
       sendSelfAdvert: { _ in }
@@ -737,67 +734,26 @@ struct CLIToolViewModelLocalCommandsTests {
   }
 
   @Test
-  func `cancel before power-off submission prints cancelled once`() async throws {
+  func `cancel while power-off is active is ignored`() async throws {
     let hold = PowerOffHold()
     let viewModel = await makeViewModel(
       mock: ConnectionTestRadioTransport(),
       device: makeDevice(firmwareVersion: 14),
-      powerOff: { try await hold.park() },
-      powerOffCancelAvailable: { true }
+      powerOff: { try await hold.park() }
     )
 
     await run(viewModel, "poweroff")
     viewModel.executeCommand("yes")
-    try await waitUntil("power-off should be waiting") { hold.started }
-    viewModel.cancelCurrentCommand()
-    hold.resume(throwing: CancellationError())
-    try await waitUntil("power-off should finish") { !viewModel.isWaitingForResponse }
-
-    let texts = viewModel.outputLines.map(\.text)
-    #expect(texts.filter { $0 == L10n.Tools.Tools.Cli.cancelled }.count == 1)
-    #expect(!texts.contains(LocalCommandOutput.okPoweringOff))
-  }
-
-  @Test
-  func `cancel after power-off submission does not claim the command was cancelled`() async throws {
-    let hold = PowerOffHold()
-    let canCancel = CancelAvailability()
-    let viewModel = await makeViewModel(
-      mock: ConnectionTestRadioTransport(),
-      device: makeDevice(firmwareVersion: 14),
-      powerOff: {
-        canCancel.value = false
-        try await hold.park()
-      },
-      powerOffCancelAvailable: { canCancel.value }
-    )
-
-    await run(viewModel, "poweroff")
-    viewModel.executeCommand("yes")
-    try await waitUntil("submission should block cancel") { hold.started && !canCancel.value }
-    #expect(
-      CLICommandCancel.allows(
-        isWaiting: viewModel.isWaitingForResponse,
-        powerOffActive: viewModel.powerOffCommandActive,
-        powerOffCanStillPreventSend: canCancel.value
-      ) == false
-    )
+    try await waitUntil("power-off should be active") { hold.started && viewModel.powerOffCommandActive }
     viewModel.cancelCurrentCommand()
     #expect(viewModel.isWaitingForResponse)
+    #expect(viewModel.powerOffCommandActive)
     hold.resume()
     try await waitUntil("power-off should finish") { !viewModel.isWaitingForResponse }
 
     let texts = viewModel.outputLines.map(\.text)
     #expect(texts.filter { $0 == LocalCommandOutput.okPoweringOff }.count == 1)
     #expect(!texts.contains(L10n.Tools.Tools.Cli.cancelled))
-  }
-
-  @Test
-  func `ordinary command cancellation stays available`() {
-    #expect(CLICommandCancel.allows(isWaiting: true, powerOffActive: false, powerOffCanStillPreventSend: false))
-    #expect(CLICommandCancel.allows(isWaiting: true, powerOffActive: true, powerOffCanStillPreventSend: true))
-    #expect(!CLICommandCancel.allows(isWaiting: true, powerOffActive: true, powerOffCanStillPreventSend: false))
-    #expect(!CLICommandCancel.allows(isWaiting: false, powerOffActive: false, powerOffCanStillPreventSend: true))
   }
 
   @Test
@@ -979,7 +935,6 @@ struct CLIToolViewModelLocalCommandsTests {
     device: DeviceDTO? = nil,
     floods: FloodRecorder? = nil,
     powerOff: @escaping @MainActor () async throws -> Void = {},
-    powerOffCancelAvailable: @escaping @MainActor () -> Bool = { true },
     settings: SettingsService? = nil
   ) async -> CLIToolViewModel {
     let radioID = settings?.radioID ?? device?.radioID ?? UUID()
@@ -998,8 +953,7 @@ struct CLIToolViewModelLocalCommandsTests {
         dataStore: { nil },
         radioID: { currentDevice?.radioID },
         connectedDevice: { currentDevice },
-        powerOffRadio: powerOff,
-        powerOffCancelAvailable: powerOffCancelAvailable
+        powerOffRadio: powerOff
       ),
       localDeviceName: "TestDevice",
       sendSelfAdvert: { [mock] flood in
@@ -1107,11 +1061,6 @@ final class PowerOffHold {
       continuation?.resume()
     }
   }
-}
-
-@MainActor
-final class CancelAvailability {
-  var value = true
 }
 
 // MARK: - Flood Recorder

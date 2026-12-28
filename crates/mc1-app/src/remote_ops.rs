@@ -147,7 +147,6 @@ impl AppEngine {
             .as_ref()
             .is_some_and(|a| matches!(a.lifecycle, ConnectionLifecycle::Switchover(_)));
         let had_node_config_import = self.is_node_config_import_running();
-        let mut cancelled_quiet = false;
         self.with_sq(clock, fx, |this, cx| {
             let logins = this.drain_logins(|_| true);
             this.abort_login_list(logins, OpError::DeviceLocked, true, cx)?;
@@ -173,16 +172,12 @@ impl AppEngine {
             }
             this.purge_radio_lane_secrets_on_lock(cx);
             this.purge_node_config_secrets_on_lock(cx);
-            if in_switchover {
-                if had_node_config_import {
-                    this.abort_node_config_ops(OpError::DeviceLocked, cx.fx);
-                }
-                cancelled_quiet =
-                    this.cancel_waiting_quiet_switchover(had_node_config_import, true, cx)?;
+            if in_switchover && had_node_config_import {
+                this.abort_node_config_ops(OpError::DeviceLocked, cx.fx);
             }
             Ok(())
         })?;
-        if in_switchover && !cancelled_quiet {
+        if in_switchover {
             if !had_node_config_import {
                 fx.push(EngineEffect::Push(
                     crate::types::PushEvent::IdentityImportFailed(

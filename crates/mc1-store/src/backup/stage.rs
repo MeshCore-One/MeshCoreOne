@@ -43,8 +43,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub enum BackupSource {
     Path(PathBuf),
-    #[cfg(unix)]
-    OwnedFd(std::os::fd::OwnedFd),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -631,20 +629,6 @@ pub fn stage_backup_with_limits(
                 });
             }
             File::open(path)?
-        }
-        #[cfg(unix)]
-        BackupSource::OwnedFd(fd) => {
-            let file = File::from(fd);
-            if let Ok(meta) = file.metadata()
-                && meta.is_file()
-                && meta.len() > limits.max_compressed_bytes
-            {
-                return Err(BackupError::CompressedTooLarge {
-                    actual_bytes: meta.len(),
-                    max_bytes: limits.max_compressed_bytes,
-                });
-            }
-            file
         }
     };
     stage_backup_reader_with_limits(file, staging_dir, cancel, limits)

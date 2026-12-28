@@ -615,7 +615,7 @@ struct ChatConversationView: View {
 
     // Vacate the coordinator's writer slot so arrival-time prime refreshes can
     // service this closed conversation; the load task rebinds on reappearance.
-    chatViewModel.releaseTimelineWriter()
+    chatViewModel.timeline.releaseOwnership()
   }
 
   private func handleIncomingMentionIfNeeded(_ messageID: UUID) {

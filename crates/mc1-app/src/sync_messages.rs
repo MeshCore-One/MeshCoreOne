@@ -121,12 +121,12 @@ impl AppEngine {
                 run.messages_status = SyncPhaseStatus::Failed;
             }
             a.sync.message_drain_retry = Some((
-                Some(MonotonicMillis(
+                MonotonicMillis(
                     cx.clock
                         .monotonic
                         .0
                         .saturating_add(RESYNC_RETRY_INTERVAL_MS),
-                )),
+                ),
                 0,
             ));
         }
@@ -136,7 +136,7 @@ impl AppEngine {
     pub(crate) fn fire_message_drain_retry(&mut self, cx: &mut Cx) -> AppRes {
         let Some(attempt) = self.active.as_mut().and_then(|a| {
             let (dl, attempt) = a.sync.message_drain_retry?;
-            dl.is_some_and(|d| cx.clock.monotonic >= d).then(|| {
+            (cx.clock.monotonic >= dl).then(|| {
                 a.sync.message_drain_retry = None;
                 attempt
             })
@@ -148,38 +148,45 @@ impl AppEngine {
         }
         let next_attempt = attempt.saturating_add(1);
         if let Err(err) = self.enqueue_command_into(
-            CommandTag::SyncRetryDrainMessage,
+            CommandTag::SyncRetryDrainMessage {
+                attempt: next_attempt,
+            },
             Command::GetMessage,
             cx.clock,
             cx.sq,
         ) {
             mc1_log!(Level::WARN, "failed to enqueue offline drain retry", pub error = %err);
             self.schedule_next_message_drain_retry(next_attempt, cx.clock.monotonic);
-        } else if let Some(a) = self.active.as_mut()
-            && next_attempt < MESSAGE_DRAIN_MAX_RETRIES
-        {
-            a.sync.message_drain_retry = Some((None, next_attempt));
         }
         Ok(())
     }
 
     pub(crate) fn on_sync_retry_drain_message_finished(
         &mut self,
+        attempt: u8,
         out: CmdOut,
         cx: &mut Cx,
     ) -> AppRes {
-        let attempt = self
-            .active
-            .as_mut()
-            .and_then(|a| a.sync.message_drain_retry.take())
-            .map_or(MESSAGE_DRAIN_MAX_RETRIES, |(_, att)| att);
+        if self.is_active_erase_in_progress() {
+            return Ok(());
+        }
         match out {
+            Ok(CommandOutput::Packet(InboundPacket::NoMoreMessages)) => {}
             Ok(CommandOutput::Packet(
-                InboundPacket::NoMoreMessages
-                | InboundPacket::ContactMessageReceived(_)
+                InboundPacket::ContactMessageReceived(_)
                 | InboundPacket::ChannelMessageReceived(_)
                 | InboundPacket::ChannelDataReceived(_),
-            )) => {}
+            )) => {
+                if let Err(err) = self.enqueue_command_into(
+                    CommandTag::SyncRetryDrainMessage { attempt: 0 },
+                    Command::GetMessage,
+                    cx.clock,
+                    cx.sq,
+                ) {
+                    mc1_log!(Level::WARN, "failed to enqueue next offline drain retry", pub error = %err);
+                    self.schedule_next_message_drain_retry(0, cx.clock.monotonic);
+                }
+            }
             Ok(_) | Err(_) => self.schedule_next_message_drain_retry(attempt, cx.clock.monotonic),
         }
         Ok(())
@@ -190,9 +197,7 @@ impl AppEngine {
             && let Some(a) = self.active.as_mut()
         {
             a.sync.message_drain_retry = Some((
-                Some(MonotonicMillis(
-                    now.0.saturating_add(RESYNC_RETRY_INTERVAL_MS),
-                )),
+                MonotonicMillis(now.0.saturating_add(RESYNC_RETRY_INTERVAL_MS)),
                 attempts_used,
             ));
         }

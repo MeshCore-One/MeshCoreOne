@@ -83,7 +83,7 @@ public struct ConnectionActivity: Sendable, Equatable {
 final class ConnectionAttempt {
   let target: ConnectionRequest.Target
   var identity: ConnectionDeviceIdentity
-  let binding = SessionTransportBinding()
+  private(set) var isActive = true
   var resource: ConnectionResource?
   var preparedServices: ServiceContainer?
   weak var publishedLink: ConnectionLink?
@@ -95,6 +95,11 @@ final class ConnectionAttempt {
       deviceID: target.deviceID,
       wifiMethod: target.transportType == .wifi ? target.method : nil
     )
+  }
+
+  func revoke() {
+    isActive = false
+    resource?.revoke()
   }
 }
 

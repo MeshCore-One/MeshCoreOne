@@ -379,14 +379,47 @@ final class TestMeshLink: RustMeshLink, Sendable {
     firmwareVersion: UInt8 = defaultFirmwareVersion,
     maxContacts: UInt16 = defaultMaxContacts,
     maxChannels: UInt8 = defaultMaxChannels,
-    blePin: UInt32 = defaultBlePin
+    blePin: UInt32 = defaultBlePin,
+    manufacturerName: String = "SwiftTestRadio",
+    firmwareVersionString: String = "1.11.0",
+    includeExtendedFields: Bool = false
   ) -> Data {
     let contactsHalf = UInt8(clamping: maxContacts / 2)
-    return Data([respDeviceInfo, firmwareVersion, contactsHalf, maxChannels]) +
+    var frame = Data([respDeviceInfo, firmwareVersion, contactsHalf, maxChannels]) +
       littleEndianBytes(blePin) +
       paddedUTF8("2026-01-01", length: 12) +
-      paddedUTF8("SwiftTestRadio", length: 40) +
-      paddedUTF8("1.11.0", length: 20)
+      paddedUTF8(manufacturerName, length: 40) +
+      paddedUTF8(firmwareVersionString, length: 20)
+    if includeExtendedFields {
+      frame.append(contentsOf: [0, 0])
+    }
+    return frame
+  }
+
+  static func contactFrame(
+    publicKey: Data,
+    name: String,
+    typeRawValue: UInt8 = MC1Services.ContactType.chat.rawValue,
+    flags: UInt8 = 0,
+    outPathLength: UInt8 = ProtocolLimits.floodPathSentinel,
+    outPath: Data = Data(),
+    lastAdvertTimestamp: UInt32 = defaultUnixSeconds,
+    lastModified: UInt32 = defaultUnixSeconds
+  ) -> Data {
+    var frame = Data([ResponseCode.contact.rawValue])
+    let keyPrefix = publicKey.prefix(publicKeyLength)
+    frame.append(keyPrefix + Data(repeating: 0, count: publicKeyLength - keyPrefix.count))
+    frame.append(typeRawValue)
+    frame.append(flags)
+    frame.append(outPathLength)
+    let pathPrefix = outPath.prefix(ProtocolLimits.maxPathSize)
+    frame.append(pathPrefix + Data(repeating: 0, count: ProtocolLimits.maxPathSize - pathPrefix.count))
+    frame.append(paddedUTF8(name, length: ProtocolLimits.maxNameLength))
+    frame.append(littleEndianBytes(lastAdvertTimestamp))
+    frame.append(littleEndianBytes(Int32(0)))
+    frame.append(littleEndianBytes(Int32(0)))
+    frame.append(littleEndianBytes(lastModified))
+    return frame
   }
 
   static func channelInfoFrame(index: UInt8, name: String, secret: Data) -> Data {
@@ -634,7 +667,7 @@ final class TestRustRuntime: Sendable {
     _ rawJSONData: Data,
     nowUnix: UInt32 = 1_700_000_100
   ) async throws -> FfiImportResult {
-    let compressed = try rawJSONData.zlibCompressed()
+    let compressed = try (rawJSONData as NSData).compressed(using: .zlib) as Data
     let archiveURL = rootDirectory.appendingPathComponent("seed-\(UUID().uuidString).mc1backup")
     try compressed.write(to: archiveURL, options: .atomic)
     defer { try? FileManager.default.removeItem(at: archiveURL) }

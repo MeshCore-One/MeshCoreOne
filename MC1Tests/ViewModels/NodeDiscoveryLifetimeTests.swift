@@ -399,23 +399,22 @@ struct NodeDiscoveryLifetimeTests {
   }
 
   @Test
-  func `stream end does not finish the scan`() async throws {
+  func `stream end aborts the scan and surfaces disconnected state`() async throws {
     try await withConnectedModel { viewModel, box in
       viewModel.scanDurationForTesting = 30
       viewModel.scan()
       try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
 
       await box.disconnect()
-      try await waitUntil(timeout: .seconds(2), "stream end should wait") {
-        viewModel.isWaitingForSessionForTesting
+      try await waitUntil(timeout: .seconds(2), "stream end should abort scan") {
+        !viewModel.isScanning && !viewModel.isListeningForTesting
       }
-      #expect(viewModel.isScanning)
-      #expect(viewModel.errorMessage == nil)
+      #expect(viewModel.errorMessage == MeshCoreError.notConnected.userFacingMessage)
     }
   }
 
   @Test
-  func `same-device ready reattaches and a loss reset does not`() async throws {
+  func `reconnect after disconnect does not resume an aborted scan until user scans again`() async throws {
     try await withConnectedModel { viewModel, box in
       viewModel.scanDurationForTesting = 30
       let key = Data(repeating: 0x55, count: 32)
@@ -423,47 +422,44 @@ struct NodeDiscoveryLifetimeTests {
       try await waitUntil(timeout: .seconds(1), "first listen should start") { viewModel.isListeningForTesting }
 
       await box.disconnect()
-      try await waitUntil(timeout: .seconds(2), "scan should wait for reconnect") {
-        viewModel.isWaitingForSessionForTesting
+      try await waitUntil(timeout: .seconds(2), "scan should abort on disconnect") {
+        !viewModel.isScanning
       }
+      #expect(viewModel.errorMessage == MeshCoreError.notConnected.userFacingMessage)
+
       try await box.reconnect()
-      viewModel.reattachIfWaiting()
-      try await waitUntil(timeout: .seconds(2), "replacement session should be listening") {
+      let services = try #require(box.services)
+      let probeStream = await services.discoverResponses()
+      let observed = Task {
+        for await response in probeStream where response.publicKey == key {
+          return true
+        }
+        return false
+      }
+      defer { observed.cancel() }
+      await box.injectDiscover(tag: box.discoverTag, publicKey: key)
+      #expect(await observed.value)
+      #expect(viewModel.results.isEmpty)
+      #expect(!viewModel.isScanning)
+
+      viewModel.scan()
+      try await waitUntil(timeout: .seconds(2), "fresh scan after reconnect should listen") {
         viewModel.isListeningForTesting
       }
       await box.injectDiscover(tag: box.discoverTag, publicKey: key)
-      try await waitUntil(timeout: .seconds(2), "reattached scan should append") {
+      try await waitUntil(timeout: .seconds(2), "fresh scan should append") {
         viewModel.results.contains { $0.publicKey == key }
       }
-
-      viewModel.reset()
-      await box.disconnect()
-      try await box.reconnect()
-      viewModel.reattachIfWaiting()
-      await box.injectDiscover(tag: box.discoverTag, publicKey: key)
-      try await Task.sleep(for: .milliseconds(40))
-      #expect(viewModel.results.isEmpty)
-      #expect(viewModel.isScanning == false)
       #expect(viewModel.errorMessage == nil)
     }
   }
 
   @Test
-  func `a non-discover burst does not resume the scan and a discover response is appended`() async throws {
+  func `a non-discover burst does not wake the listener and a discover response is appended`() async throws {
     try await withConnectedModel { viewModel, box in
       viewModel.scanDurationForTesting = 30
       viewModel.scan()
       try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
-
-      await box.disconnect()
-      try await waitUntil(timeout: .seconds(2), "scan should wait for reconnect") {
-        viewModel.isWaitingForSessionForTesting
-      }
-      try await box.reconnect()
-      viewModel.reattachIfWaiting()
-      try await waitUntil(timeout: .seconds(2), "filtered listen should start") {
-        viewModel.isListeningForTesting
-      }
       let before = viewModel.listenLoopIterationsForTesting
       let key = Data(repeating: 0x66, count: 32)
 
@@ -593,14 +589,14 @@ private final class ConnectedBox {
     self.defaults = defaults
     container = try TestRustContainer()
     transport = ConnectionTestRadioTransport()
-    let pairing = MockAccessorySetupKitService()
+    let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false
     manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: transport,
-      pairing: AccessorySetupPairingService(accessorySetupKit: pairing, requiresActiveSession: false)
+      pairing: pairing
     )
     do {
       _ = try await manager.connect(to: deviceID)

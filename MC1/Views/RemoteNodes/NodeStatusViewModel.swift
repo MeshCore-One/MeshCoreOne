@@ -79,9 +79,9 @@ final class NodeStatusViewModel {
     contactServiceProvider()
   }
 
-  private var nodeSnapshotServiceProvider: @MainActor () -> NodeSnapshotService? = { nil }
-  var nodeSnapshotService: NodeSnapshotService? {
-    nodeSnapshotServiceProvider()
+  private var dataStoreProvider: @MainActor () -> PersistenceStore? = { nil }
+  var dataStore: PersistenceStore? {
+    dataStoreProvider()
   }
 
   // MARK: - Snapshot State
@@ -104,10 +104,10 @@ final class NodeStatusViewModel {
 
   func configure(
     contactService: @escaping @MainActor () -> ContactService?,
-    nodeSnapshotService: @escaping @MainActor () -> NodeSnapshotService?
+    dataStore: @escaping @MainActor () -> PersistenceStore?
   ) {
     contactServiceProvider = contactService
-    nodeSnapshotServiceProvider = nodeSnapshotService
+    dataStoreProvider = dataStore
   }
 
   /// Configure for direct telemetry access (no login session).
@@ -162,19 +162,30 @@ final class NodeStatusViewModel {
     isLoadingStatus = false
     statusSectionError = nil
 
-    guard let nodeSnapshotService, let session else { return }
+    guard let dataStore, let session else { return }
 
-    previousStatusSnapshot = await nodeSnapshotService.previousStatusSnapshot(
-      for: session.publicKey,
-      before: .now
-    )
+    do {
+      previousStatusSnapshot = try await dataStore.fetchPreviousStatusSnapshot(
+        nodePublicKey: session.publicKey,
+        before: .now
+      )
+    } catch {
+      logger.error("Failed to fetch previous status snapshot: \(error)")
+      previousStatusSnapshot = nil
+    }
   }
 
   func enrichNeighbors(_: [NeighborSnapshotEntry]) async {
-    guard let nodeSnapshotService, let nodePublicKey = effectivePublicKey else { return }
-    let baseline = await nodeSnapshotService.neighborBaseline(for: nodePublicKey)
-    previousNeighborSnapshot = baseline.previous
-    seenNeighborPrefixes = baseline.seenPrefixes
+    guard let dataStore, let nodePublicKey = effectivePublicKey else { return }
+    do {
+      let baseline = try await dataStore.fetchNeighborBaseline(nodePublicKey: nodePublicKey)
+      previousNeighborSnapshot = baseline.previous
+      seenNeighborPrefixes = baseline.seenPrefixes
+    } catch {
+      logger.error("Failed to fetch neighbor baseline: \(error)")
+      previousNeighborSnapshot = nil
+      seenNeighborPrefixes = []
+    }
   }
 
   // MARK: - Telemetry Response Handling
@@ -340,11 +351,16 @@ final class NodeStatusViewModel {
   // MARK: - History
 
   func fetchHistory() async -> [NodeStatusSnapshotDTO] {
-    guard let nodeSnapshotService, let publicKey = effectivePublicKey else {
-      logger.warning("fetchHistory: nodeSnapshotService or public key is nil")
+    guard let dataStore, let publicKey = effectivePublicKey else {
+      logger.warning("fetchHistory: dataStore or public key is nil")
       return []
     }
-    return await nodeSnapshotService.fetchSnapshots(for: publicKey)
+    do {
+      return try await dataStore.fetchNodeStatusSnapshots(nodePublicKey: publicKey)
+    } catch {
+      logger.error("Failed to fetch snapshots: \(error)")
+      return []
+    }
   }
 
   // MARK: - OCV Settings

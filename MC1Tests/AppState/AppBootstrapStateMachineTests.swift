@@ -82,20 +82,13 @@ struct AppBootstrapStateMachineTests {
     let unlockActions = machine.protectedDataDidBecomeAvailable()
     #expect(unlockActions == [.removeProtectedDataObserver, .runDeferredUnlockBootstrap])
 
-    let verifyActions = machine.applyDeferredUnlockProbe(
-      .requiresSlowVerification,
+    let openActions = machine.applyDeferredUnlockProbe(
+      .upToDateFastPath(fingerprint: "one-way-v1"),
       paths: paths,
       isProtectedDataAvailable: true
     )
-    #expect(machine.state == .verifyingMigration(paths))
-    #expect(verifyActions == [.removeProtectedDataObserver, .runSlowVerification(paths)])
-    #expect(machine.pendingBluetoothRestoration)
-
-    let openActions = machine.applySlowVerificationOutcome(
-      .readyForRuntime(isProtectedDataAvailable: true),
-      paths: paths
-    )
     #expect(openActions == [.openRuntimeOffMain(isProtectedDataAvailable: true)])
+    #expect(machine.pendingBluetoothRestoration)
 
     let readyActions = machine.runtimeOpened()
     #expect(machine.state == .ready)
@@ -123,33 +116,6 @@ struct AppBootstrapStateMachineTests {
     #expect(!machine.pendingBluetoothRestoration)
     #expect(machine.requestBluetoothRestoration().isEmpty)
     #expect(!machine.pendingBluetoothRestoration)
-  }
-
-  @Test
-  func `slow verification fail-closed branches defer when locked and fail when store exists unlocked`() {
-    let paths = Self.makePaths()
-    var machine = AppBootstrapStateMachine()
-
-    let initialActions = machine.applyInitialProbe(
-      .requiresSlowVerification,
-      paths: paths,
-      isProtectedDataAvailable: false
-    )
-    #expect(machine.state == .verifyingMigration(paths))
-    #expect(initialActions == [.removeProtectedDataObserver, .runSlowVerification(paths)])
-    #expect(machine.requestBluetoothRestoration().isEmpty)
-    #expect(machine.pendingBluetoothRestoration)
-
-    let lockedActions = machine.applySlowVerificationOutcome(.deferredUntilUnlock, paths: paths)
-    #expect(machine.state == .awaitingProtectedData)
-    #expect(lockedActions == [.installProtectedDataObserver])
-    #expect(machine.pendingBluetoothRestoration)
-
-    let failedActions = machine.applySlowVerificationOutcome(.failed(message: "corrupt store"), paths: paths)
-    #expect(machine.state == .migrationFailed(paths: paths, message: "corrupt store"))
-    #expect(failedActions == [.removeProtectedDataObserver])
-    #expect(!machine.pendingBluetoothRestoration)
-    #expect(machine.requestBluetoothRestoration().isEmpty)
   }
 
   @Test
@@ -385,7 +351,7 @@ struct AppBootstrapStateMachineTests {
   }
 
   @Test
-  func `LegacyMigrationError and SwiftDataFingerprintError dispatch localized userFacingMessage`() {
+  func `LegacyMigrationError dispatches localized userFacingMessage`() {
     let storageError: any Error = LegacyMigrationError.insufficientDiskSpace(requiredBytes: 100, availableBytes: 10)
     #expect(storageError.userFacingMessage == L10n.Settings.Settings.Backup.Migration.Error.insufficientStorage)
 
@@ -394,8 +360,5 @@ struct AppBootstrapStateMachineTests {
 
     let writerError: any Error = LegacyMigrationError.writerFailed("disk full")
     #expect(writerError.userFacingMessage == L10n.Settings.Settings.Backup.Migration.Error.failed("disk full"))
-
-    let fpError: any Error = SwiftDataFingerprintError.sqliteOpenFailed(code: 14, message: "unable to open")
-    #expect(fpError.userFacingMessage == L10n.Settings.Settings.Backup.Migration.Error.failed("unable to open"))
   }
 }

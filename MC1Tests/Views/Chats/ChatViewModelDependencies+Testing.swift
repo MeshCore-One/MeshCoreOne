@@ -17,7 +17,6 @@ extension ChatViewModel.Dependencies {
     connectionState: @escaping @MainActor () -> DeviceConnectionState = { .disconnected },
     connectedDevice: @escaping @MainActor () -> DeviceDTO? = { nil },
     currentRadioID: @escaping @MainActor () -> UUID? = { nil },
-    reactionService: @escaping @MainActor () -> ReactionService? = { nil },
     chatSendQueueService: @escaping @MainActor () -> ChatSendQueueService? = { nil },
     inlineImageDimensionsStore: @escaping @MainActor () -> InlineImageDimensionsStore? = { nil },
     prefetchDataStore: @escaping @MainActor () -> DataStore? = { nil }
@@ -33,7 +32,6 @@ extension ChatViewModel.Dependencies {
       connectionState: connectionState,
       connectedDevice: connectedDevice,
       currentRadioID: currentRadioID,
-      reactionService: reactionService,
       chatSendQueueService: chatSendQueueService,
       inlineImageDimensionsStore: inlineImageDimensionsStore,
       prefetchDataStore: prefetchDataStore

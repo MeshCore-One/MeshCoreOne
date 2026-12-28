@@ -16,23 +16,6 @@ public enum SyncPhase: Sendable, Equatable {
   case messages
 }
 
-public enum SyncCoordinatorError: Error, LocalizedError, Sendable {
-  case notConnected
-  case syncFailed(String)
-  case alreadySyncing
-
-  public var errorDescription: String? {
-    switch self {
-    case .notConnected:
-      "Not connected to device."
-    case let .syncFailed(msg):
-      "Sync failed: \(msg)"
-    case .alreadySyncing:
-      "A sync is already in progress."
-    }
-  }
-}
-
 public enum SyncDataEvent: Sendable {
   case contactsChanged
   case conversationsChanged
@@ -192,24 +175,6 @@ public struct ContactSyncResult: Sendable {
     self.contactsReceived = contactsReceived
     self.lastSyncTimestamp = lastSyncTimestamp
     self.isIncremental = isIncremental
-  }
-}
-
-// MARK: - Message Polling Types
-
-public enum MessagePollingError: Error, Sendable {
-  case notConnected
-  case pollingFailed
-  case sessionError(MeshCoreError)
-}
-
-extension MessagePollingError: LocalizedError {
-  public var errorDescription: String? {
-    switch self {
-    case .notConnected: "Not connected to device."
-    case .pollingFailed: "Message polling failed."
-    case let .sessionError(e): e.localizedDescription
-    }
   }
 }
 

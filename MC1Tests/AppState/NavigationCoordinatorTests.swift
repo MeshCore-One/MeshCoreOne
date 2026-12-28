@@ -64,6 +64,7 @@ struct NavigationCoordinatorNotificationTests {
   private static func makeDeviceDTO(manualAddContacts: Bool = false) -> DeviceDTO {
     DeviceDTO(
       id: UUID(),
+      radioID: UUID(),
       publicKey: Data(repeating: 0xBB, count: 32),
       nodeName: "TestNode",
       firmwareVersion: 1,
@@ -301,14 +302,14 @@ struct NavigationCoordinatorNotificationTests {
       longitude: 0,
       lastModified: Date(timeIntervalSince1970: 0)
     ))
-    let picker = MockAccessorySetupKitService()
+    let picker = MockAccessorySetupKitService(requiresActiveSession: false)
     picker.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: radio,
-      pairing: AccessorySetupPairingService(accessorySetupKit: picker, requiresActiveSession: false)
+      pairing: picker
     )
     defer {
       Task { @MainActor in

@@ -102,7 +102,6 @@ struct ChatViewModelPreviewSeedTests {
         connectionState: { .disconnected },
         connectedDevice: { nil },
         currentRadioID: { nil },
-        reactionService: { nil },
         chatSendQueueService: { nil },
         inlineImageDimensionsStore: { dimensionsStore },
         prefetchDataStore: { nil }
@@ -245,8 +244,8 @@ struct ChatViewModelPreviewSeedTests {
       )
     )
     let primeOwner = ChatViewModel()
-    let writer = coordinator.bindWriter(owner: primeOwner, role: .prime)
-    writer?.updateRenderState { $0.with(items: [item], itemIndexByID: [messageID: 0]) }
+    #expect(coordinator.bindOwner(primeOwner, role: .prime))
+    coordinator.updateRenderState(owner: primeOwner) { $0.with(items: [item], itemIndexByID: [messageID: 0]) }
 
     let viewModel = ChatViewModel()
     viewModel.attachCoordinator(coordinator)

@@ -61,7 +61,7 @@ struct ChatTimelineOpeningCancellationTests {
       return
     }
     await coordinator.buildItemsTask?.value
-    prime.releaseWriter()
+    prime.releaseOwnership()
 
     let timeline = ChatTimeline(role: .interactive)
     timeline.stageOpen(.channel(channel))

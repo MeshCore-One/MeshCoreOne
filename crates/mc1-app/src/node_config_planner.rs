@@ -335,15 +335,7 @@ pub fn plan_config_import(
             multi_acks: o.multi_acks,
         };
         if !intent.is_empty() {
-            let has_private_key = actions
-                .iter()
-                .any(|a| matches!(a, ImportAction::IdentitySwitchover(_)));
-            let effective_base = if has_private_key {
-                None
-            } else {
-                base_other_params
-            };
-            let next = match effective_base {
+            let next = match base_other_params {
                 Some(cur) => {
                     let cfg = intent.apply_to(cur);
                     (cfg != cur).then_some(cfg)

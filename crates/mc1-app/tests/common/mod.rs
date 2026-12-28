@@ -192,7 +192,6 @@ pub fn connect_bt(engine: &mut AppEngine, name: &str, clock: EngineClock) -> Vec
                     peripheral_uuid: uuid(1),
                 }),
                 utc_offset_secs: None,
-                force_full_sync: false,
             },
             clock,
         )
@@ -458,7 +457,6 @@ pub fn drive_to_get_contacts(
     ver: &str,
     self_pk: [u8; 32],
     name: &str,
-    force_full_sync: bool,
     t0: u64,
     u0: u32,
 ) -> (LinkGeneration, Vec<u8>) {
@@ -468,7 +466,6 @@ pub fn drive_to_get_contacts(
                 transport_id,
                 connection_method: None,
                 utc_offset_secs: None,
-                force_full_sync,
             },
             clk(t0, u0),
         )

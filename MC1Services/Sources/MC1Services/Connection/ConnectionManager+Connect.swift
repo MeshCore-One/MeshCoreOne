@@ -51,6 +51,48 @@ public extension ConnectionManager {
   }
 
   @discardableResult
+  func powerOffCurrentLink() async throws -> ConnectionLossReceipt {
+    guard let link = installedLink else {
+      throw SettingsServiceError.notConnected
+    }
+    let linkGeneration = link.generation
+    let originalServices = link.services
+    let previousIntent = connectionIntent
+    connectionIntent = .userDisconnected
+    stopReconnectionWatchdog()
+    cancelWiFiReconnection()
+    do {
+      try await link.services.settingsService.powerOff()
+    } catch {
+      guard installedLink?.generation == linkGeneration, services === originalServices else {
+        throw CancellationError()
+      }
+      if Self.isLinkDropPowerOffError(error) {
+        return await disconnect(reason: .powerOff)
+      }
+      connectionIntent = previousIntent
+      if connectionIntent.wantsConnection, connectionState == .disconnected {
+        startReconnectionWatchdog()
+      }
+      throw error
+    }
+    guard installedLink?.generation == linkGeneration, services === originalServices else {
+      throw CancellationError()
+    }
+    return await disconnect(reason: .powerOff)
+  }
+
+  private static func isLinkDropPowerOffError(_ error: any Error) -> Bool {
+    switch error {
+    case SettingsServiceError.notConnected,
+         SettingsServiceError.sessionError(.notConnected):
+      true
+    default:
+      false
+    }
+  }
+
+  @discardableResult
   func disconnect(reason: DisconnectReason = .userInitiated) async -> ConnectionLossReceipt {
     let operation = beginDisconnect(reason: reason)
     let metadata = metadataCommitTask
@@ -78,11 +120,9 @@ public extension ConnectionManager {
       continuing: connectionIntent.wantsConnection ? previous : nil
     )
     desiredRequest = terminal
-    deferredBLERecovery = nil
     logLifecycle("disconnectAdmitted", context: lifecycleContext(request: terminal, attempt: nil, link: nil), reason: reason.rawValue)
     previous?.worker?.cancel()
-    previous?.binding?.revoke()
-    if reason != .powerOff { invalidatePowerOffForConnectionChange() }
+    previous?.revokeAttempt()
     clearBLERecovery()
     cancelWiFiReconnection()
     stopReconnectionWatchdog()
@@ -112,7 +152,6 @@ public extension ConnectionManager {
       try requireAttemptOwnership(request, attempt)
 
       let resource = ConnectionResource(
-        binding: attempt.binding,
         rustGeneration: 0,
         bridge: bridge,
         wifi: nil,

@@ -4,6 +4,7 @@ use crate::backup::serde_codecs::{
 };
 use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
 use crate::error::StorageError;
+use crate::text_rules::TextRulesOverride;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer, de::Error as _, ser::SerializeStruct,
 };
@@ -279,8 +280,10 @@ impl DeviceDto {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ContactDto {
     pub avatar_image_data: Option<Vec<u8>>,
+    pub avatar_updated_at: Option<f64>,
     pub custom_ocv_array_string: Option<String>,
     pub flags: u8,
+    pub has_avatar: bool,
     pub id: UuidBytes,
     pub is_blocked: bool,
     pub is_favorite: bool,
@@ -301,6 +304,7 @@ pub struct ContactDto {
     pub out_path_length: u8,
     pub public_key: Vec<u8>,
     pub radio_id: UuidBytes,
+    pub text_rules_override: TextRulesOverride,
     pub type_raw_value: u8,
     pub unread_count: i64,
     pub unread_mention_count: i64,
@@ -315,6 +319,8 @@ struct ContactDtoSerde {
         with = "opt_base64_bytes"
     )]
     avatar_image_data: Option<Vec<u8>>,
+    #[serde(skip)]
+    avatar_updated_at: Option<f64>,
     #[serde(
         rename = "customOCVArrayString",
         default,
@@ -322,6 +328,8 @@ struct ContactDtoSerde {
     )]
     custom_ocv_array_string: Option<String>,
     flags: u8,
+    #[serde(skip)]
+    has_avatar: bool,
     #[serde(with = "uuid_str")]
     id: UuidBytes,
     is_blocked: bool,
@@ -359,6 +367,8 @@ struct ContactDtoSerde {
     public_key: Vec<u8>,
     #[serde(rename = "radioID", with = "uuid_str")]
     radio_id: UuidBytes,
+    #[serde(skip)]
+    text_rules_override: TextRulesOverride,
     type_raw_value: u8,
     unread_count: i64,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -401,6 +411,7 @@ pub struct ChannelDto {
     pub radio_id: UuidBytes,
     pub region_scope: Option<String>,
     pub secret: Vec<u8>,
+    pub text_rules_override: TextRulesOverride,
     pub unread_count: i64,
     pub unread_mention_count: i64,
 }
@@ -431,6 +442,8 @@ struct ChannelDtoSerde {
     region_scope: Option<String>,
     #[serde(with = "base64_bytes")]
     secret: Vec<u8>,
+    #[serde(skip)]
+    text_rules_override: TextRulesOverride,
     unread_count: i64,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     unread_mention_count: i64,
@@ -941,6 +954,7 @@ pub struct DiscoveredNodeDto {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RemoteNodeSessionDto {
     pub id: UuidBytes,
+    pub is_connected: bool,
     pub is_pinned: bool,
     pub last_battery_millivolts: Option<u16>,
     pub last_connected_date: Option<f64>,
@@ -958,6 +972,7 @@ pub struct RemoteNodeSessionDto {
     pub public_key: Vec<u8>,
     pub radio_id: UuidBytes,
     pub role: u8,
+    pub text_rules_override: TextRulesOverride,
     pub unread_count: i64,
 }
 
@@ -966,6 +981,8 @@ pub struct RemoteNodeSessionDto {
 struct RemoteNodeSessionDtoSerde {
     #[serde(with = "uuid_str")]
     id: UuidBytes,
+    #[serde(skip)]
+    is_connected: bool,
     #[serde(default)]
     is_pinned: bool,
     #[serde(default)]
@@ -995,6 +1012,8 @@ struct RemoteNodeSessionDtoSerde {
     #[serde(rename = "radioID", with = "uuid_str")]
     radio_id: UuidBytes,
     role: u8,
+    #[serde(skip)]
+    text_rules_override: TextRulesOverride,
     unread_count: i64,
 }
 

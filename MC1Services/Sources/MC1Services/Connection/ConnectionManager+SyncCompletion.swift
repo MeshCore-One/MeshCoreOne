@@ -336,7 +336,7 @@ extension ConnectionManager {
         pendingImport.markSettled()
       }
       guard owns(link) else { return }
-      recordConnectionSuccess()
+      consecutiveRebuildFailures = 0
       stopReconnectionWatchdog()
       return
     }

@@ -40,7 +40,7 @@ final class MapSnapshotStore {
   /// `clearFailures()` so on-screen rows reload to the skeleton state and
   /// re-request the snapshot. Bounded because cache eviction and failed-set
   /// FIFO eviction both prune the matching key here.
-  private var resolvedKeys: Set<MapSnapshotRequest> = []
+  private(set) var resolvedKeys: Set<MapSnapshotRequest> = []
   private let semaphore = AsyncSemaphore(value: maxConcurrent)
   /// Memory-warning observer token, retained for removal in `deinit`.
   private var memoryWarningObserver: NSObjectProtocol?
