@@ -9,7 +9,7 @@ struct MECPConformanceTests {
   private static let supportedSchemaVersion = 2
   /// Conventions MC1 does not decode. A key in neither this set nor `Expectations.CodingKeys` fails the
   /// suite, so a convention added upstream cannot be skipped silently.
-  private static let undecodedConventions: Set = ["gps", "reference", "callsign", "language"]
+  private static let undecodedConventions: Set = ["gps", "reference", "callsign", "language", "appDesignator"]
 
   @Test
   func `every vector matches the envelope and each decoded convention`() throws {
