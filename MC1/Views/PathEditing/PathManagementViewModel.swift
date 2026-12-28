@@ -132,12 +132,6 @@ final class PathManagementViewModel {
   private var discoveryTask: Task<Void, Never>?
   private var discoveryToken: UUID?
 
-  // Discovery countdown state
-  var discoverySecondsRemaining: Int?
-  private var countdownTask: Task<Void, Never>?
-  private var discoveryStartTime: Date?
-  private var discoveryTimeoutSeconds: Double?
-
   // MARK: - Dependencies
 
   // Provider closures are re-evaluated at every use so a disconnect (or a
@@ -458,44 +452,18 @@ final class PathManagementViewModel {
     isDiscovering = true
     discoveryResult = nil
     errorMessage = nil
-    cleanupCountdownState()
 
     let task = Task { @MainActor in
       defer {
         if discoveryToken == token {
           isDiscovering = false
-          cleanupCountdownState()
         }
       }
       do {
         let pathInfo = try await contactService.discoverPath(
           radioID: contact.radioID,
           publicKey: contact.publicKey,
-          priority: .interactive,
-          budget: { sentResponse in
-            let timeoutSeconds = FirmwareSuggestedTimeout.pathDiscoverySeconds(
-              suggestedTimeoutMs: sentResponse.suggestedTimeoutMs
-            )
-            if sentResponse.suggestedTimeoutMs == 0 {
-              logger.warning(
-                "Path discovery timeout default applied: firmware suggested no timeout, using \(timeoutSeconds)s"
-              )
-            } else {
-              logger.info(
-                "Path discovery timeout: \(timeoutSeconds)s (firmware suggested: \(sentResponse.suggestedTimeoutMs)ms)"
-              )
-            }
-            return timeoutSeconds
-          },
-          onTimeoutKnown: { [weak self] timeoutSeconds in
-            await MainActor.run {
-              guard let self, self.discoveryToken == token, self.isDiscovering else { return }
-              self.discoveryTimeoutSeconds = timeoutSeconds
-              self.discoveryStartTime = Date.now
-              self.discoverySecondsRemaining = Int(timeoutSeconds)
-              self.startCountdownTask()
-            }
-          }
+          priority: .interactive
         )
 
         guard discoveryToken == token, !Task.isCancelled else { return }
@@ -525,47 +493,12 @@ final class PathManagementViewModel {
     }
   }
 
-  /// Start the countdown task that updates remaining seconds every 5 seconds.
-  /// Cancels any prior countdown first so a `discoverPath` re-entry can't
-  /// leave an orphan task writing `discoverySecondsRemaining` alongside the
-  /// new one — the outer `discoveryTask` cancel doesn't propagate to this
-  /// sibling.
-  private func startCountdownTask() {
-    countdownTask?.cancel()
-    countdownTask = Task {
-      while !Task.isCancelled, let timeout = discoveryTimeoutSeconds, let startTime = discoveryStartTime {
-        do {
-          try await Task.sleep(for: .seconds(5))
-        } catch {
-          break
-        }
-        // Re-check after sleep: cancellation can fire between iterations
-        // without sleep throwing. Without this, a stale task could write
-        // a stale remaining value over a fresh discovery's state.
-        guard !Task.isCancelled else { break }
-        let elapsed = Date.now.timeIntervalSince(startTime)
-        let remaining = max(0, Int(timeout - elapsed))
-        discoverySecondsRemaining = remaining
-      }
-    }
-  }
-
-  /// Clean up countdown state when discovery ends
-  private func cleanupCountdownState() {
-    countdownTask?.cancel()
-    countdownTask = nil
-    discoverySecondsRemaining = nil
-    discoveryStartTime = nil
-    discoveryTimeoutSeconds = nil
-  }
-
   /// Cancel an in-progress path discovery
   func cancelDiscovery() {
     discoveryToken = nil
     discoveryTask?.cancel()
     discoveryTask = nil
     isDiscovering = false
-    cleanupCountdownState()
   }
 
   /// Reset the path for a contact (force flood routing)

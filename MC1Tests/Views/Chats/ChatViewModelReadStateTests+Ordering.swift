@@ -50,7 +50,7 @@ extension ChatViewModelReadStateTests {
     }
     let operation = Task { await environment.viewModel.setReadState(conversation, isRead: true) }
     await arrived.wait()
-    owner.syncCoordinator = reconnect ? SyncCoordinator() : nil
+    owner.syncCoordinator = try reconnect ? SyncCoordinator.makeIsolatedForTesting() : nil
     owner.notificationService = reconnect ? service : nil
     await environment.viewModel.requestConversationReload()?.value
     #expect(environment.viewModel.liveConversation(id: conversation.id)?.unreadCount == 4)
@@ -62,8 +62,8 @@ extension ChatViewModelReadStateTests {
     #expect(!environment.viewModel.allConversations.filtered(by: .unread, searchText: "").contains { $0.id == conversation.id })
     #expect(environment.recorder.badges.last == 8)
     #expect(environment.recorder.removed == ["matching"])
-    #expect(environment.sync.conversationsVersion == 0)
-    if reconnect { #expect(owner.syncCoordinator?.conversationsVersion == 1) }
+    #expect(await environment.sync.observedConversationsVersion() == 0)
+    if reconnect { #expect(await owner.syncCoordinator?.observedConversationsVersion() == 1) }
   }
 
   @Test(arguments: Kind.allCases, [false, true])
@@ -131,7 +131,7 @@ extension ChatViewModelReadStateTests {
     #expect(environment.viewModel.errorMessage == L10n.Chats.Chats.Error.readStateSaveFailed)
     #expect(environment.recorder.removed.isEmpty)
     #expect(environment.recorder.badges.isEmpty)
-    #expect(environment.sync.conversationsVersion == 0)
+    #expect(await environment.sync.observedConversationsVersion() == 0)
   }
 
   @Test(arguments: Kind.allCases)
@@ -158,7 +158,7 @@ extension ChatViewModelReadStateTests {
     #expect(try await kind.unreadCount(in: environment) == 1)
     #expect(environment.recorder.removed.isEmpty)
     #expect(environment.recorder.badges.isEmpty)
-    #expect(environment.sync.conversationsVersion == 0)
+    #expect(await environment.sync.observedConversationsVersion() == 0)
   }
 
   @Test

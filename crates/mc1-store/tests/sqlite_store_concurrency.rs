@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
 
-use mc1_store::db::{
-    RO_POOL_SLOTS, SqliteStore, StoragePaths, WalCheckpointMode, pool::checkpoint_wal,
-};
+use mc1_store::db::{SqliteStore, StoragePaths, WalCheckpointMode, pool::checkpoint_wal};
 use mc1_store::error::StorageError;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,7 +72,6 @@ fn with_read_does_not_pin_wal_after_return_and_isolates_snapshots() {
 
 #[test]
 fn prepare_for_background_times_out_then_succeeds_after_reader_exits() {
-    assert_eq!(RO_POOL_SLOTS, 4);
     let dir = tempdir().expect("tempdir");
     let store =
         Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).expect("open store"));
@@ -147,4 +144,246 @@ fn open_sweeps_orphan_staging_files() {
     }
     assert!(paths.db_path().exists());
     assert!(keep.exists());
+}
+
+#[test]
+fn multi_workload_ro_pool_saturation_stress() {
+    use mc1_store::BackupError;
+    use mc1_store::backup::export::{ExportMetadata, export_backup};
+    use rusqlite::params;
+    use std::io;
+    use std::sync::atomic::AtomicUsize;
+
+    let dir = tempdir().expect("tempdir");
+    let store =
+        Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).expect("open store"));
+    let id = |tag: u8, seq: u32| -> [u8; 16] {
+        let mut b = [0u8; 16];
+        b[0] = tag;
+        b[6] = 0x40;
+        b[8] = 0x80;
+        b[12..16].copy_from_slice(&seq.to_be_bytes());
+        b
+    };
+    let rid = id(1, 1);
+    let dm_cid = id(2, 0);
+
+    store
+        .with_write_tx(|tx| {
+            tx.execute(
+                "INSERT INTO radios (device_id, radio_id, public_key, node_name, firmware_version,
+                 firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels,
+                 frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power,
+                 latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base,
+                 telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected,
+                 last_contact_sync, is_active)
+                 VALUES (?1,?2,?3,'StressRadio',14,'1.19','MC','2026',300,8,915000,250000,10,5,20,20,
+                         0.0,0.0,0,0,2,2,0,0,0,100.0,0,1);",
+                params![&id(0, 1)[..], &rid[..], &[0x11u8; 32][..]],
+            )?;
+            tx.execute(
+                "INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled, unread_count)
+                 VALUES (?1,?2,0,'Ops',?3,1,0);",
+                params![&id(3, 0)[..], &rid[..], &[0x55u8; 16][..]],
+            )?;
+            Ok(())
+        })
+        .expect("seed radio and channel");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let reader_ops = Arc::new(AtomicUsize::new(0));
+    let export_ok = Arc::new(AtomicUsize::new(0));
+    let export_cancelled = Arc::new(AtomicUsize::new(0));
+    let bg_ok = Arc::new(AtomicUsize::new(0));
+    let bg_timeout = Arc::new(AtomicUsize::new(0));
+    let started = Instant::now();
+
+    let writer_store = Arc::clone(&store);
+    let writer = thread::spawn(move || {
+        writer_store
+            .with_write_tx(|tx| {
+                let mut ins_c = tx.prepare(
+                    "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags,
+                     out_path_length, out_path, last_advert_timestamp, latitude, longitude,
+                     last_modified, is_blocked, unread_count)
+                     VALUES (?1,?2,?3,?4,1,0,255,X'',0,0.0,0.0,0,0,0);",
+                )?;
+                for i in 0u32..256 {
+                    let mut pk = [0u8; 32];
+                    pk[0..4].copy_from_slice(&i.to_be_bytes());
+                    ins_c.execute(params![&id(2, i)[..], &rid[..], &pk[..], format!("Peer-{i}")])?;
+                }
+                let mut ins_m = tx.prepare(
+                    "INSERT INTO messages (id, radio_id, contact_id, channel_index, text, timestamp,
+                     created_at, sort_date, direction_raw_value, status_raw_value, text_type_raw_value,
+                     path_length, is_read)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?7,0,3,0,0,1);",
+                )?;
+                for i in 0u32..400 {
+                    let ts = 1_000 + i;
+                    let (cid, ch) = if i % 2 == 0 {
+                        (Some(&dm_cid[..]), None)
+                    } else {
+                        (None, Some(0i64))
+                    };
+                    ins_m.execute(params![
+                        &id(4, i)[..],
+                        &rid[..],
+                        cid,
+                        ch,
+                        format!("stress beacon dispatch {i}"),
+                        ts,
+                        f64::from(ts),
+                    ])?;
+                }
+                Ok(())
+            })
+            .expect("batch write 256 contacts + 400 messages");
+
+        for round in 0u32..8 {
+            writer_store
+                .with_write_tx(|tx| {
+                    for j in 0u32..25 {
+                        let seq = 10_000 + round * 100 + j;
+                        let ts = 2_000 + seq;
+                        tx.execute(
+                            "INSERT INTO messages (id, radio_id, contact_id, channel_index, text, timestamp,
+                             created_at, sort_date, direction_raw_value, status_raw_value, text_type_raw_value,
+                             path_length, is_read)
+                             VALUES (?1,?2,NULL,0,?3,?4,?5,?5,0,3,0,0,1);",
+                            params![
+                                &id(5, seq)[..],
+                                &rid[..],
+                                format!("incremental beacon round {round} msg {j}"),
+                                ts,
+                                f64::from(ts),
+                            ],
+                        )?;
+                    }
+                    Ok(())
+                })
+                .expect("incremental batch write");
+            thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    let mut readers = Vec::with_capacity(8);
+    for t in 0usize..8 {
+        let r_store = Arc::clone(&store);
+        let r_stop = Arc::clone(&stop);
+        let r_ops = Arc::clone(&reader_ops);
+        readers.push(thread::spawn(move || {
+            let cancel = AtomicBool::new(false);
+            let mut local = 0usize;
+            while !r_stop.load(Ordering::Acquire) || local < 8 {
+                match (t + local) % 4 {
+                    0 => {
+                        let _ = r_store
+                            .search_channel_messages(rid, 0, "beacon", false, 50, &cancel)
+                            .expect("channel fts5 search");
+                    }
+                    1 => {
+                        let _ = r_store
+                            .search_direct_messages(rid, dm_cid, "dispatch", false, 50, &cancel)
+                            .expect("dm fts5 search");
+                    }
+                    2 => {
+                        let _ = r_store
+                            .fetch_contacts_without_avatars(rid)
+                            .expect("contacts read");
+                    }
+                    _ => {
+                        let _ = r_store
+                            .fetch_dm_message_window(rid, dm_cid, None, 50)
+                            .expect("dm window read");
+                    }
+                }
+                local += 1;
+            }
+            r_ops.fetch_add(local, Ordering::Relaxed);
+        }));
+    }
+
+    let e_store = Arc::clone(&store);
+    let e_stop = Arc::clone(&stop);
+    let e_ok = Arc::clone(&export_ok);
+    let e_cancel = Arc::clone(&export_cancelled);
+    let exporter = thread::spawn(move || {
+        let meta = ExportMetadata {
+            export_date: 1_750_000_000.0,
+            app_version: "1.0".to_owned(),
+            app_build: "1".to_owned(),
+            user_defaults: None,
+        };
+        while !e_stop.load(Ordering::Acquire) || e_ok.load(Ordering::Acquire) == 0 {
+            match export_backup(&e_store, io::sink(), &meta, &AtomicBool::new(false)) {
+                Ok(_) => {
+                    e_ok.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(BackupError::Cancelled) => {
+                    e_cancel.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(err) => panic!("unexpected export error: {err:?}"),
+            }
+        }
+    });
+
+    let b_store = Arc::clone(&store);
+    let b_stop = Arc::clone(&stop);
+    let b_ok = Arc::clone(&bg_ok);
+    let b_timeout = Arc::clone(&bg_timeout);
+    let lifecycle = thread::spawn(move || {
+        while !b_stop.load(Ordering::Acquire) {
+            match b_store.prepare_for_background(Duration::from_millis(80)) {
+                Ok(report) => {
+                    assert_eq!(report.busy, 0);
+                    b_ok.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(StorageError::BackgroundDrainTimeout { .. }) => {
+                    b_timeout.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(err) => panic!("unexpected prepare_for_background error: {err:?}"),
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+
+    writer.join().expect("writer join");
+    stop.store(true, Ordering::Release);
+    for h in readers {
+        h.join().expect("reader join");
+    }
+    exporter.join().expect("exporter join");
+    lifecycle.join().expect("lifecycle join");
+
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "stress test took too long: {elapsed:?}"
+    );
+    assert!(reader_ops.load(Ordering::Acquire) >= 64);
+    assert!(export_ok.load(Ordering::Acquire) >= 1);
+    assert!(
+        bg_ok.load(Ordering::Acquire) + bg_timeout.load(Ordering::Acquire) >= 1,
+        "expected prepare_for_background witness"
+    );
+
+    let final_report = store
+        .prepare_for_background(Duration::from_secs(2))
+        .expect("final prepare_for_background succeeds when idle");
+    assert_eq!(final_report.busy, 0);
+    assert_eq!(
+        store.fetch_contacts_without_avatars(rid).unwrap().len(),
+        256
+    );
+    assert_eq!(
+        store
+            .with_read(|conn| Ok(conn.query_row::<i64, _, _>(
+                "SELECT COUNT(*) FROM messages WHERE radio_id = ?1;",
+                [&rid[..]],
+                |r| r.get(0)
+            )?))
+            .unwrap(),
+        600
+    );
 }

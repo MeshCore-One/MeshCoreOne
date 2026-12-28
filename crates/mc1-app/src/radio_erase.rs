@@ -30,16 +30,34 @@ impl AppEngine {
             .is_some_and(|a| a.radio_id == Some(radio_id));
         if is_active {
             self.with_sq(clock, fx, |this, cx| {
+                let had_node_config_import = this.is_node_config_import_running();
                 this.abort_all_remote_ops_for_switchover_or_erase(OpError::Cancelled, cx)?;
                 this.abort_settings_for_switchover_or_erase(false, true, cx)?;
                 this.end_sync_activity_once(cx.fx);
                 if let Some(a) = this.active.as_mut() {
+                    if matches!(
+                        &a.lifecycle,
+                        ConnectionLifecycle::Switchover(sw)
+                            if matches!(
+                                sw.stage,
+                                crate::identity::IdentitySwitchoverStage::WaitingContactQuiet { .. }
+                            )
+                    ) {
+                        a.lifecycle = ConnectionLifecycle::Syncing;
+                        if !had_node_config_import {
+                            cx.fx.push(EngineEffect::Push(
+                                crate::types::PushEvent::IdentityImportFailed(
+                                    crate::types::IdentityReceiptFailure::IdentityImportFailed,
+                                ),
+                            ));
+                        }
+                    }
                     let sync_cancels = a
                         .link
                         .cancel_matching(CommandTag::is_sync_command, cx.clock.monotonic);
                     cx.sq.extend(sync_cancels);
                     a.sync.work = crate::sync::ActiveSyncWork::Idle;
-                    a.sync.waiting_ordinary_sync = None;
+                    a.sync.waiting_ordinary_sync = false;
                     a.sync.resync_budget = None;
                     a.sync.message_drain_retry = None;
                     a.sync.suppress_notifications = false;
@@ -62,7 +80,7 @@ impl AppEngine {
             ) {
                 Ok(handle) => {
                     if let Some(a) = self.active.as_mut() {
-                        a.awaiting_factory_reset = Some((target.pairing_id, handle, false));
+                        a.awaiting_factory_reset = Some((target.pairing_id, handle));
                     }
                     self.drain_link_queue(sq, clock, fx)?;
                 }
@@ -93,7 +111,7 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let Some((pairing_id, _, _)) = self
+        let Some((pairing_id, _)) = self
             .active
             .as_mut()
             .filter(|a| a.radio_id == Some(radio_id))
@@ -127,7 +145,7 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let Some((is_syncing, is_ready, initial_force_full_sync)) = self
+        let Some((is_syncing, is_ready)) = self
             .active
             .as_mut()
             .filter(|a| a.radio_id == Some(radio_id))
@@ -136,7 +154,6 @@ impl AppEngine {
                 (
                     matches!(a.lifecycle, ConnectionLifecycle::Syncing),
                     matches!(a.lifecycle, ConnectionLifecycle::Ready),
-                    a.initial_force_full_sync,
                 )
             })
         else {
@@ -144,7 +161,7 @@ impl AppEngine {
         };
         if is_syncing {
             self.with_sq(clock, fx, |this, cx| {
-                this.begin_ordinary_sync(initial_force_full_sync, true, cx)
+                this.start_established_session(radio_id, cx)
             })?;
         } else if is_ready {
             self.with_sq(clock, fx, |this, cx| {
@@ -213,9 +230,7 @@ impl AppEngine {
                 self.swept_blocked_names.remove(&radio_id);
                 self.pending_reactions.remove(&radio_id);
                 self.pending_dm_reactions.remove(&radio_id);
-                fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-                    DirtyScopes::ALL,
-                )));
+                fx.push(EngineEffect::Dirty(DirtyScopes::ALL));
             }
             PairingOutcome::Failed => {
                 if row.is_some() {

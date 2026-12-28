@@ -755,7 +755,7 @@ fn commit_preserves_local_text_rules_on_merge_and_mints_inherit_for_new_rows() {
 
     assert_eq!(
         store
-            .fetch_contact_with_avatar_meta_by_id(local_rid, c_existing_id)
+            .fetch_contact_by_id(local_rid, c_existing_id)
             .unwrap()
             .unwrap()
             .text_rules_override,
@@ -763,7 +763,7 @@ fn commit_preserves_local_text_rules_on_merge_and_mints_inherit_for_new_rows() {
     );
     assert_eq!(
         store
-            .fetch_channel_with_local_meta_by_id(ch_existing_id)
+            .fetch_channel_by_id(ch_existing_id)
             .unwrap()
             .unwrap()
             .text_rules_override,
@@ -771,7 +771,7 @@ fn commit_preserves_local_text_rules_on_merge_and_mints_inherit_for_new_rows() {
     );
     assert_eq!(
         store
-            .fetch_remote_node_session_with_local_meta_by_id_visible(s_existing_id)
+            .fetch_remote_node_session_by_id(s_existing_id)
             .unwrap()
             .unwrap()
             .text_rules_override,
@@ -779,7 +779,7 @@ fn commit_preserves_local_text_rules_on_merge_and_mints_inherit_for_new_rows() {
     );
     assert_eq!(
         store
-            .fetch_contact_with_avatar_meta_by_id(local_rid, c_new_id)
+            .fetch_contact_by_id(local_rid, c_new_id)
             .unwrap()
             .unwrap()
             .text_rules_override,
@@ -787,7 +787,7 @@ fn commit_preserves_local_text_rules_on_merge_and_mints_inherit_for_new_rows() {
     );
     assert_eq!(
         store
-            .fetch_channel_with_local_meta_by_id(ch_new_id)
+            .fetch_channel_by_id(ch_new_id)
             .unwrap()
             .unwrap()
             .text_rules_override,
@@ -795,7 +795,7 @@ fn commit_preserves_local_text_rules_on_merge_and_mints_inherit_for_new_rows() {
     );
     assert_eq!(
         store
-            .fetch_remote_node_session_with_local_meta_by_id_visible(s_new_id)
+            .fetch_remote_node_session_by_id(s_new_id)
             .unwrap()
             .unwrap()
             .text_rules_override,
@@ -2492,40 +2492,12 @@ fn export_stage_commit_roundtrips_explicit_transport_raw_value_and_legacy_fallba
 }
 
 #[test]
-fn stage_rejects_duplicate_channel_slot_and_commit_matches_32b_zero_padded_secrets() {
+fn commit_matches_32b_zero_padded_secrets() {
     let tmp = TempDir::new().unwrap();
     let store = SqliteStore::open(StoragePaths::with_single_dir(tmp.path())).unwrap();
     let cancel = AtomicBool::new(false);
 
     let rid_s = ustr(88, 1);
-    let dup_ch_env = env_with(&[
-        ("devices", vec![dev_json(&rid_s, 0x88, 8)]),
-        (
-            "channels",
-            vec![
-                json!({
-                    "id": ustr(88, 10), "radioID": rid_s, "index": 1, "name": "First",
-                    "secret": b64(&[0x11; 16]), "isEnabled": true, "unreadCount": 0
-                }),
-                json!({
-                    "id": ustr(88, 11), "radioID": rid_s, "index": 1, "name": "DupSlot",
-                    "secret": b64(&[0x22; 16]), "isEnabled": true, "unreadCount": 0
-                }),
-            ],
-        ),
-    ]);
-    let raw = serde_json::to_vec(&dup_ch_env).unwrap();
-    let stage_err = stage_backup_reader_with_limits(
-        Cursor::new(deflate_bytes(&raw)),
-        tmp.path(),
-        &cancel,
-        BackupLimits::default(),
-    )
-    .unwrap_err();
-    assert!(
-        matches!(stage_err, BackupError::InvalidFile),
-        "duplicate (radio_id, channel_index) must fail staging cleanly, got {stage_err:?}"
-    );
 
     let secret_16 = [0xABu8; 16];
     let mut secret_32 = [0u8; 32];

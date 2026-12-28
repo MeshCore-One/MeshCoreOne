@@ -159,13 +159,26 @@ struct NodeCLIViewModelTests {
   }
 
   @Test
-  func `a reboot typo is sent as a normal command, not treated as a reboot`() async throws {
+  func `rebootnow matches the firmware reboot prefix with a 2s timeout`() async throws {
+    let spy = SendSpy()
+    spy.error = RemoteNodeError.timeout
+    let viewModel = makeViewModel(spy: spy)
+    viewModel.executeCommand("rebootnow")
+    try await waitUntil("rebootnow acknowledged as success") {
+      viewModel.outputLines.contains { $0.type == .success }
+    }
+    let call = try #require(spy.calls.first { $0.command == "rebootnow" })
+    #expect(call.timeout == .seconds(2))
+  }
+
+  @Test(arguments: ["rebot", "REBOOT"])
+  func `non-matching reboot spellings are sent as normal commands`(_ command: String) async throws {
     let spy = SendSpy()
     spy.result = "Unknown command"
     let viewModel = makeViewModel(spy: spy)
-    viewModel.executeCommand("rebootnow")
-    try await waitUntil("typo sent with the default command timeout") {
-      spy.calls.contains { $0.command == "rebootnow" && $0.timeout == .seconds(10) }
+    viewModel.executeCommand(command)
+    try await waitUntil("command sent with the default timeout") {
+      spy.calls.contains { $0.command == command && $0.timeout == .seconds(10) }
     }
     #expect(viewModel.outputLines.contains { $0.text == "Unknown command" && $0.type == .response })
     #expect(!viewModel.outputLines.contains { $0.type == .success })

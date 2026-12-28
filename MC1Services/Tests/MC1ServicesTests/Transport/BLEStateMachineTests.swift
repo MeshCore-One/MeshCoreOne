@@ -2,6 +2,7 @@ import CoreBluetooth
 import Foundation
 @testable import MC1Services
 import ObjectiveC
+import os
 import Testing
 
 @Suite("BLEStateMachine Tests")
@@ -194,10 +195,25 @@ private func makeLeakedPeripheral<T: CBPeripheral>(_ type: T.Type) -> T {
 /// Carries the discovery-phase continuation across the actor boundary and records
 /// how the state machine ultimately resumed it (or that it was left suspended).
 private final class WatchdogContinuationBox: @unchecked Sendable {
-  var continuation: CheckedContinuation<Void, Error>?
-  var outcome: Result<Void, Error>?
+  private struct State {
+    var continuation: CheckedContinuation<Void, Error>?
+    var outcome: Result<Void, Error>?
+  }
+
+  private let state = OSAllocatedUnfairLock(initialState: State())
+
+  var continuation: CheckedContinuation<Void, Error>? {
+    get { state.withLock { $0.continuation } }
+    set { state.withLock { $0.continuation = newValue } }
+  }
+
+  var outcome: Result<Void, Error>? {
+    get { state.withLock { $0.outcome } }
+    set { state.withLock { $0.outcome = newValue } }
+  }
+
   var isResumed: Bool {
-    outcome != nil
+    state.withLock { $0.outcome != nil }
   }
 }
 
@@ -457,22 +473,136 @@ struct BLEStateMachineBackgroundScanTests {
     #expect(await sm.scanState == .pausedInBackground)
     #expect(central.stopScanCallCount == 0)
   }
+
+  @Test
+  func `definitive auth failure during auto-reconnect escalates immediately`() async {
+    let harness = BLETransportHarness()
+    let sm = BLEStateMachine(centralManager: harness.central)
+    let disconnected = OSAllocatedUnfairLock<[BLEError?]>(initialState: [])
+    await sm.setLifecycleEventHandler { event, _ in
+      if case let .disconnected(_, error) = event {
+        disconnected.withLock { $0.append(error) }
+      }
+    }
+    await sm.appDidBecomeActive()
+    await sm.primeAutoReconnectPhase(peripheral: harness.peripheral)
+
+    let definitive = NSError(domain: CBErrorDomain, code: CBError.peerRemovedPairingInformation.rawValue)
+    await sm.handleDidFailToConnect(harness.peripheral, error: definitive)
+
+    #expect(await sm.currentPhase.name == "idle")
+    guard case .authenticationFailed?? = disconnected.withLock({ $0.first }) else {
+      Issue.record("Expected BLEError.authenticationFailed")
+      return
+    }
+    await sm.shutdown()
+  }
+
+  @Test(arguments: [true, false])
+  func `encryption-timeout budget during auto-reconnect escalates when active and holds when inactive`(appActive: Bool) async {
+    let harness = BLETransportHarness()
+    let sm = BLEStateMachine(centralManager: harness.central)
+    let disconnected = OSAllocatedUnfairLock<[BLEError?]>(initialState: [])
+    await sm.setLifecycleEventHandler { event, _ in
+      if case let .disconnected(_, error) = event {
+        disconnected.withLock { $0.append(error) }
+      }
+    }
+    if appActive {
+      await sm.appDidBecomeActive()
+    } else {
+      await sm.appDidEnterBackground()
+    }
+    await sm.primeAutoReconnectPhase(peripheral: harness.peripheral)
+
+    let timeout = NSError(domain: CBErrorDomain, code: CBError.encryptionTimedOut.rawValue)
+    for _ in 1...ReconnectPolicy.maxAutoReconnectConnectFailures {
+      await sm.handleDidFailToConnect(harness.peripheral, error: timeout)
+    }
+
+    if appActive {
+      #expect(await sm.currentPhase.name == "idle")
+      guard case .authenticationFailed?? = disconnected.withLock({ $0.first }) else {
+        Issue.record("Expected BLEError.authenticationFailed when active")
+        return
+      }
+    } else {
+      #expect(await sm.currentPhase.name == "autoReconnecting")
+      #expect(disconnected.withLock { $0.isEmpty })
+    }
+    await sm.shutdown()
+  }
+
+  @Test
+  func `wedged connected auto-reconnect discovery escalates to authenticationFailed`() async {
+    let harness = BLETransportHarness()
+    harness.peripheralState = .connected
+    let sm = BLEStateMachine(autoReconnectDiscoveryTimeout: 0.02, centralManager: harness.central)
+    let disconnected = OSAllocatedUnfairLock<[BLEError?]>(initialState: [])
+    await sm.setLifecycleEventHandler { event, _ in
+      if case let .disconnected(_, error) = event {
+        disconnected.withLock { $0.append(error) }
+      }
+    }
+    await sm.appDidBecomeActive()
+    await sm.primeWedgedAutoReconnect(peripheral: harness.peripheral)
+
+    let notified = await harness.awaitCondition { !disconnected.withLock { $0.isEmpty } }
+    #expect(notified)
+    #expect(await sm.currentPhase.name == "idle")
+    guard case .authenticationFailed?? = disconnected.withLock({ $0.first }) else {
+      Issue.record("Expected BLEError.authenticationFailed")
+      return
+    }
+    await sm.shutdown()
+  }
+}
+
+private extension BLEStateMachine {
+  func primeAutoReconnectPhase(peripheral: CBPeripheral) {
+    phase = .autoReconnecting(peripheral: peripheral, tx: nil, rx: nil)
+    phaseStartTime = Date()
+  }
+
+  func primeWedgedAutoReconnect(peripheral: CBPeripheral) {
+    phase = .autoReconnecting(peripheral: peripheral, tx: nil, rx: nil)
+    phaseStartTime = Date()
+    reconnectPolicy.discoveryTimeoutExtensions = ReconnectPolicy.maxDiscoveryTimeoutExtensions
+    armAutoReconnectDiscoveryTimeout(for: peripheral, generation: connectionGeneration)
+  }
 }
 
 private final class ScanTrackingCentralManager: CBCentralManager, @unchecked Sendable {
-  var forcedState: CBManagerState = .poweredOn
-  private(set) var scanCallCount = 0
-  private(set) var stopScanCallCount = 0
+  private struct State {
+    var forcedState: CBManagerState = .poweredOn
+    var scanCallCount = 0
+    var stopScanCallCount = 0
+  }
+
+  private let lockState = OSAllocatedUnfairLock(initialState: State())
+
+  var forcedState: CBManagerState {
+    get { lockState.withLock { $0.forcedState } }
+    set { lockState.withLock { $0.forcedState = newValue } }
+  }
+
+  var scanCallCount: Int {
+    lockState.withLock { $0.scanCallCount }
+  }
+
+  var stopScanCallCount: Int {
+    lockState.withLock { $0.stopScanCallCount }
+  }
 
   override var state: CBManagerState {
     forcedState
   }
 
   override func scanForPeripherals(withServices serviceUUIDs: [CBUUID]?, options: [String: Any]? = nil) {
-    scanCallCount += 1
+    lockState.withLock { $0.scanCallCount += 1 }
   }
 
   override func stopScan() {
-    stopScanCallCount += 1
+    lockState.withLock { $0.stopScanCallCount += 1 }
   }
 }

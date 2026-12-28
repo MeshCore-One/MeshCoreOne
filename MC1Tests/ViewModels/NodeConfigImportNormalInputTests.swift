@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Node config normal import input", .serialized, .timeLimit(.minutes(1)))
@@ -26,7 +25,7 @@ struct NodeConfigImportNormalInputTests {
       model.applyConfig()
       try await env.waitAdvancingClock { await self.positionWriteCount(env.bluetooth) == 1 }
       let disconnect = env.startDisconnect()
-      try await env.waitAdvancingClock { env.appState.navigation.selectedSetting == nil }
+      for _ in 0..<10 where env.manager.services != nil { await Task.yield() }
       let detachedWhileApplying = env.manager.services == nil && model.isApplying
       try #require(detachedWhileApplying)
 
@@ -38,6 +37,7 @@ struct NodeConfigImportNormalInputTests {
       await env.bluetooth.releaseReplies(for: .setCoordinates)
       try await env.advancingClock { await model.importTask?.value }
       try await env.advancingClock { await disconnect.value }
+      try await env.waitAdvancingClock { env.appState.navigation.selectedSetting == nil }
       let failedImportSettled = !model.isApplying && !model.importComplete && model.errorMessage != nil
       try #require(failedImportSettled)
       let retainedAfterFailure = model.importedConfig == Self.originalConfig
@@ -56,7 +56,7 @@ struct NodeConfigImportNormalInputTests {
 
       model.beginImport()
 
-      let fileSelectionAvailable = model.importedConfig == nil && model.recovery == nil && !model.isApplying
+      let fileSelectionAvailable = model.importedConfig == nil && !model.isApplying
       #expect(fileSelectionAvailable, "The first reopened normal route must expose Select File")
       let stalePreviewCleared = model.inputSource == nil && model.sections == ConfigSections() && model.errorMessage == nil
       #expect(stalePreviewCleared)
@@ -77,7 +77,7 @@ struct NodeConfigImportNormalInputTests {
       #expect(replacementWasWritten)
       let identityWrites = await env.bluetooth.sentData.filter { $0.first == CommandCode.importPrivateKey.rawValue }.count
       #expect(identityWrites == 0)
-      let laterTime = try await env.manager.session?.getTime()
+      let laterTime = try await env.manager.services?.settingsService.getTime()
       let laterIOCompleted = (laterTime?.timeIntervalSince1970 ?? 0) > 0
       #expect(laterIOCompleted)
       try await env.advancingClock { await model.importTask?.value }
@@ -112,7 +112,7 @@ struct NodeConfigImportNormalInputTests {
       #expect(retryCompleted)
       let writesAfterRetry = await positionWriteCount(env.bluetooth)
       #expect(writesAfterRetry == 2)
-      let laterTime = try await env.manager.session?.getTime()
+      let laterTime = try await env.manager.services?.settingsService.getTime()
       let laterIOCompleted = (laterTime?.timeIntervalSince1970 ?? 0) > 0
       #expect(laterIOCompleted)
       try await env.advancingClock { await model.importTask?.value }
@@ -128,7 +128,7 @@ struct NodeConfigImportNormalInputTests {
 
       model.handleDismissal()
 
-      let inputReleased = model.importedConfig == nil && model.inputSource == nil && model.recovery == nil
+      let inputReleased = model.importedConfig == nil && model.inputSource == nil
       let previewReleased = model.sections == ConfigSections() && !model.showConfirmation && model.confirmation == nil
       #expect(inputReleased)
       #expect(previewReleased)
@@ -148,17 +148,10 @@ struct NodeConfigImportNormalInputTests {
       settingsService: { env.manager.services?.settingsService },
       connectedDevice: { env.manager.connectedDevice }, connectionManager: env.manager
     )
-    var host: SettingsTabHarness?
     var bodyError: (any Error)?
     do {
       if hostNavigation {
-        let tabHost = try SettingsTabHarness.make(connected: false, injectedAppState: env.appState)
-        host = tabHost
-        let settingsVisible = try await tabHost.showSettingsList()
-        try #require(settingsVisible)
         env.appState.navigation.navigateToSetting(.advanced)
-        let advancedSelected = try await tabHost.waitUntil { env.appState.navigation.selectedSetting == .advanced }
-        try #require(advancedSelected)
       }
       try await body(env, model)
     } catch {
@@ -177,7 +170,6 @@ struct NodeConfigImportNormalInputTests {
     await model.parseTask?.value
     await model.previewTask?.value
     await env.close()
-    host?.tearDown()
     if let bodyError { throw bodyError }
   }
 

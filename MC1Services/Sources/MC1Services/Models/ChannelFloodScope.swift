@@ -15,13 +15,18 @@ public enum ChannelFloodScope: Sendable, Equatable, Hashable {
 /// combinations are not representable externally: if `.specific` mode is set but
 /// `regionName` is nil, recompose yields `.inherit` defensively.
 enum ChannelFloodScopeStorage {
+  // swiftformat:disable redundantRawValues
+  // swiftlint:disable redundant_string_enum_value
   enum Mode: String {
     // Raw values are pinned so a case rename can't silently change what's
     // persisted to SwiftData, written into backups, or matched by the migration predicate.
-    case inherit
-    case allRegions
-    case specific
+    case inherit = "inherit"
+    case allRegions = "allRegions"
+    case specific = "specific"
   }
+
+  // swiftlint:enable redundant_string_enum_value
+  // swiftformat:enable redundantRawValues
 
   static func decompose(_ scope: ChannelFloodScope) -> (mode: Mode, regionName: String?) {
     switch scope {

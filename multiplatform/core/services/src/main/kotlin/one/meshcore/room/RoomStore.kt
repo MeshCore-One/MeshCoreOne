@@ -58,10 +58,6 @@ interface RoomReadStore : RoomOfflineHistoryStore {
     suspend fun resetRoomUnreadCount(sessionID: Uuid)
 
     suspend fun markFailedSendsSeen(sessionID: Uuid)
-
-    suspend fun markSessionDisconnected(sessionID: Uuid)
-
-    suspend fun disconnectAllSessions(radioID: Uuid)
 }
 
 interface RoomStore : RoomMessageStore {

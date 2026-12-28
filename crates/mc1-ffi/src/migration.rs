@@ -1,17 +1,14 @@
-use crate::custom_types::UuidBytes;
 use crate::error::{FfiError, lock_unpoisoned};
-use crate::runtime::{FfiCancelToken, Mc1Runtime};
+use crate::runtime::FfiCancelToken;
 use mc1_store::db::StoragePaths;
 use mc1_store::migration::{
     BlockedChannelSenderMigrationRow, ChannelMigrationRow, ContactAvatarMigrationRow,
-    ContactMigrationRow, DebugLogEntryMigrationRow, DeviceMigrationRow, DiscoveredNodeMigrationRow,
+    ContactMigrationRow, DeviceMigrationRow, DiscoveredNodeMigrationRow,
     LinkPreviewDataMigrationRow, LocalMigrationWriter, MessageMigrationRow,
-    MessageRepeatMigrationRow, NodeStatusSnapshotMigrationRow, PendingRadioEraseMigrationRow,
-    PendingSendMigrationRow, ReactionMigrationRow, RecentlyBlockedMessageMigrationRow,
-    RemoteNodeSessionMigrationRow, RoomMessageMigrationRow, RxLogEntryMigrationRow,
+    MessageRepeatMigrationRow, NodeStatusSnapshotMigrationRow, PendingSendMigrationRow,
+    ReactionMigrationRow, RemoteNodeSessionMigrationRow, RoomMessageMigrationRow,
     SavedTracePathMigrationRow, TracePathRunMigrationRow,
 };
-use mc1_store::store::messages::LegacyMessagePreviewBlobs;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -30,12 +27,8 @@ pub enum FfiMigrationTable {
     BlockedChannelSenders,
     NodeStatusSnapshots,
     DiscoveredNodes,
-    RxLogEntries,
-    DebugLogEntries,
     LinkPreviewData,
-    PendingRadioErases,
     PendingSends,
-    RecentlyBlockedMessages,
 }
 
 #[derive(uniffi::Object)]
@@ -57,6 +50,7 @@ impl FfiLocalMigrationWriter {
         staging_dir: String,
         now_secs: f64,
     ) -> Result<Arc<Self>, FfiError> {
+        crate::logging::init_logging_once();
         let paths = StoragePaths::new(db_dir, staging_dir);
         let writer = LocalMigrationWriter::create(&paths, now_secs)?;
         Ok(Arc::new(Self {
@@ -123,29 +117,11 @@ impl FfiLocalMigrationWriter {
             FfiMigrationTable::DiscoveredNodes => {
                 ingest!(DiscoveredNodeMigrationRow, ingest_discovered_nodes_batch)
             }
-            FfiMigrationTable::RxLogEntries => {
-                ingest!(RxLogEntryMigrationRow, ingest_rx_log_entries_batch)
-            }
-            FfiMigrationTable::DebugLogEntries => {
-                ingest!(DebugLogEntryMigrationRow, ingest_debug_log_entries_batch)
-            }
             FfiMigrationTable::LinkPreviewData => {
                 ingest!(LinkPreviewDataMigrationRow, ingest_link_preview_data_batch)
             }
-            FfiMigrationTable::PendingRadioErases => {
-                ingest!(
-                    PendingRadioEraseMigrationRow,
-                    ingest_pending_radio_erases_batch
-                )
-            }
             FfiMigrationTable::PendingSends => {
                 ingest!(PendingSendMigrationRow, ingest_pending_sends_batch)
-            }
-            FfiMigrationTable::RecentlyBlockedMessages => {
-                ingest!(
-                    RecentlyBlockedMessageMigrationRow,
-                    ingest_recently_blocked_messages_batch
-                )
             }
         };
         Ok(u32::try_from(count).unwrap_or(u32::MAX))
@@ -154,15 +130,14 @@ impl FfiLocalMigrationWriter {
     pub fn finalize(
         &self,
         fingerprint: String,
-        archive_prior_epoch_secs: Option<i64>,
         cancel: Arc<FfiCancelToken>,
-    ) -> Result<Option<String>, FfiError> {
+    ) -> Result<(), FfiError> {
         let writer = lock_unpoisoned(&self.inner)
             .take()
             .ok_or_else(|| FfiError::InvalidState {
                 detail: "migration writer has already been finalized or aborted".to_owned(),
             })?;
-        Ok(writer.finalize_with_archive(&fingerprint, archive_prior_epoch_secs, cancel.flag())?)
+        Ok(writer.finalize(&fingerprint, cancel.flag())?)
     }
 
     pub fn abort(&self) {
@@ -170,16 +145,66 @@ impl FfiLocalMigrationWriter {
     }
 }
 
-#[uniffi::export]
-impl Mc1Runtime {
-    pub fn fetch_legacy_message_preview_blobs(
-        &self,
-        radio_id: UuidBytes,
-        message_id: UuidBytes,
-    ) -> Result<Option<LegacyMessagePreviewBlobs>, FfiError> {
-        self.ensure_open()?;
-        Ok(self
-            .store
-            .fetch_legacy_message_preview_blobs(radio_id, message_id)?)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_writer_initializes_logging_and_captures_malformed_ack_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_dir = dir.path().join("db");
+        let staging_dir = dir.path().join("staging");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        std::fs::create_dir_all(&staging_dir).unwrap();
+
+        let writer = FfiLocalMigrationWriter::create(
+            db_dir.to_string_lossy().into_owned(),
+            staging_dir.to_string_lossy().into_owned(),
+            1_700_000_000.0,
+        )
+        .unwrap();
+
+        let row = PendingSendMigrationRow {
+            id: [1u8; 16],
+            radio_id: [2u8; 16],
+            message_id: [3u8; 16],
+            kind_raw_value: 0,
+            contact_id: Some([4u8; 16]),
+            channel_index: None,
+            is_resend: false,
+            is_single_attempt: false,
+            message_text: "hello".to_owned(),
+            message_timestamp: 1_700_000_000,
+            local_node_name: None,
+            sequence: 1,
+            enqueued_at: 1_700_000_000.0,
+            attempt_count: Some(1),
+            next_wire_attempt: 0,
+            ack_codes: Some(vec![vec![0xAA, 0xBB]]),
+            ack_sent_at: None,
+            ack_deadline: None,
+        };
+        let rows_json = serde_json::to_string(&[row]).unwrap();
+        let count = writer
+            .ingest_json_batch(
+                FfiMigrationTable::PendingSends,
+                rows_json,
+                FfiCancelToken::new(),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+
+        let lines = crate::diagnostics_log_snapshot();
+        assert!(
+            lines.iter().any(|l| {
+                l.contains("[WARN]")
+                    && l.contains("dropped malformed pending send ack_codes during migration")
+                    && l.contains("dropped=1")
+                    && l.contains("kept=0")
+            }),
+            "expected malformed ack_codes warning in diagnostics ring, got:\n{}",
+            lines.join("\n")
+        );
+        writer.abort();
     }
 }

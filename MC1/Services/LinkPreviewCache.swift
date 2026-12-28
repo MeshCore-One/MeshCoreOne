@@ -27,6 +27,7 @@ actor LinkPreviewCache: LinkPreviewCaching {
 
   /// URLs that have been fetched but have no preview available
   private var noPreviewAvailable: Set<String> = []
+  private var savesSincePrune = 0
 
   /// Semaphore to limit concurrent preview fetches and subresource downloads.
   private let fetchSemaphore = AsyncSemaphore(value: CacheConfig.maxConcurrentFetches)
@@ -43,7 +44,7 @@ actor LinkPreviewCache: LinkPreviewCaching {
 
   func preview(
     for url: URL,
-    using dataStore: any PersistenceStoreProtocol,
+    using dataStore: DataStore,
     isChannelMessage: Bool
   ) async -> LinkPreviewResult {
     let urlString = url.absoluteString
@@ -69,7 +70,7 @@ actor LinkPreviewCache: LinkPreviewCaching {
 
   func manualFetch(
     for url: URL,
-    using dataStore: any PersistenceStoreProtocol
+    using dataStore: DataStore
   ) async -> LinkPreviewResult {
     let urlString = url.absoluteString
 
@@ -90,7 +91,7 @@ actor LinkPreviewCache: LinkPreviewCaching {
   /// Returns the DTO if found and caches in memory if loaded from database.
   private func checkCaches(
     urlString: String,
-    dataStore: any PersistenceStoreProtocol
+    dataStore: DataStore
   ) async -> LinkPreviewDataDTO? {
     // Tier 1: Memory cache (instant)
     if let cached = memoryCache.object(forKey: urlString as NSString) {
@@ -119,7 +120,7 @@ actor LinkPreviewCache: LinkPreviewCaching {
   private func fetchFromNetwork(
     url: URL,
     urlString: String,
-    dataStore: any PersistenceStoreProtocol
+    dataStore: DataStore
   ) async -> LinkPreviewResult {
     if let existing = inFlightTasks[urlString] {
       return await existing.value
@@ -137,7 +138,7 @@ actor LinkPreviewCache: LinkPreviewCaching {
   private func performNetworkFetch(
     url: URL,
     urlString: String,
-    dataStore: any PersistenceStoreProtocol
+    dataStore: DataStore
   ) async -> LinkPreviewResult {
     // Wait for semaphore to limit concurrent fetches
     await fetchSemaphore.wait()
@@ -168,6 +169,11 @@ actor LinkPreviewCache: LinkPreviewCaching {
     // Persist to database
     do {
       try await dataStore.saveLinkPreview(dto)
+      savesSincePrune += 1
+      if savesSincePrune >= LinkPreviewService.pruneEveryNSaves {
+        savesSincePrune = 0
+        try? await LinkPreviewService.pruneCache(using: dataStore)
+      }
     } catch {
       logger.error("Failed to save link preview to database: \(error.localizedDescription)")
     }

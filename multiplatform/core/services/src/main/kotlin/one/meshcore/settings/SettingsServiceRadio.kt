@@ -20,9 +20,14 @@ suspend fun SettingsService.applyManualRadioParams(params: ManualRadioParams) {
 
 suspend fun SettingsService.setFrequencyVerified(frequencyMHz: Double) {
     host.execRadioWrite(
-        FfiRadioWrite.SetRadioFrequency(
+        FfiRadioWrite.SetRadioParams(
             frequencyKhz = (frequencyMHz * SettingsService.KHZ_PER_MHZ).roundToLong().toUInt(),
+            bandwidthHz = null,
+            spreadingFactor = null,
+            codingRate = null,
             clientRepeat = null,
+            appliedRadioPresetId = null,
+            preserveLiveRepeat = false,
         ),
     )
 }

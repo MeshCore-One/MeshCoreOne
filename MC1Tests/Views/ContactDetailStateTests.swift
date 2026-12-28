@@ -1,5 +1,5 @@
 @testable import MC1
-import MC1Services
+@testable import MC1Services
 import Testing
 import UIKit
 
@@ -8,8 +8,10 @@ import UIKit
 struct ContactDetailStateTests {
   @Test
   func `nonadmin sensor cannot handoff to repeater or management`() {
-    let contact = ContactDTO(from: Contact(radioID: UUID(), publicKey: Data(repeating: 0xA4, count: 32),
-                                           name: "Sensor", typeRawValue: ContactType.sensor.rawValue, lastHeardTimestamp: 0))
+    let contact = ContactDTO.testFixture(
+      radioID: UUID(), publicKey: Data(repeating: 0xA4, count: 32),
+      name: "Sensor", typeRawValue: ContactType.sensor.rawValue, lastHeardTimestamp: 0
+    )
     let state = ContactDetailState(contact: contact)
     state.configure(appState: AppState(), onClose: {})
     let session = RemoteNodeSessionDTO(radioID: contact.radioID, publicKey: contact.publicKey,
@@ -341,15 +343,152 @@ struct ContactDetailStateTests {
   }
 
   private func refreshed(_ contact: ContactDTO, nickname: String) -> ContactDTO {
-    let model = Contact(dto: contact)
-    model.nickname = nickname
-    return ContactDTO(from: model)
+    contact.with(nickname: nickname)
   }
 
   private func makeContact() -> ContactDTO {
-    ContactDTO(from: Contact(
+    ContactDTO.testFixture(
       radioID: UUID(), publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize),
       name: "Alex", typeRawValue: ContactType.chat.rawValue, lastHeardTimestamp: 0
-    ))
+    )
+  }
+
+  private func makeOfflineFixture() throws -> (appState: AppState, radioID: UUID, cleanup: () -> Void) {
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let suite = "ContactDetailStateTests.offline.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let radioID = UUID()
+    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
+    appState.connectionManager.persistConnection(deviceID: UUID(), radioID: radioID, deviceName: "Offline Radio")
+    #expect(appState.services == nil)
+    #expect(appState.offlineDataStore != nil)
+    return (appState, radioID, {
+      appState.shutdown()
+      container.shutdown()
+      defaults.removePersistentDomain(forName: suite)
+    })
+  }
+
+  @Test
+  func `disconnected saveNickname persists trimmed nickname clears blank and notifies observers`() async throws {
+    let fixture = try makeOfflineFixture()
+    defer { fixture.cleanup() }
+    let store = try #require(fixture.appState.offlineDataStore)
+    let contact = ContactDTO.testFixture(
+      radioID: fixture.radioID,
+      publicKey: Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize),
+      name: "Alex",
+      typeRawValue: ContactType.chat.rawValue
+    )
+    try await store.saveContact(contact)
+
+    let state = ContactDetailState(contact: contact)
+    defer { state.end() }
+    state.configure(appState: fixture.appState, onClose: {})
+
+    let contactsBefore = fixture.appState.contactsVersion
+    let conversationsBefore = fixture.appState.conversationsVersion
+    state.nickname = "  Trail Lead  "
+    state.isEditingNickname = true
+    await state.saveNickname()
+
+    #expect(state.errorMessage == nil)
+    #expect(!state.isEditingNickname)
+    #expect(state.currentContact.nickname == "Trail Lead")
+    #expect(try await store.fetchContact(id: contact.id)?.nickname == "Trail Lead")
+    #expect(fixture.appState.contactsVersion == contactsBefore + 1)
+    #expect(fixture.appState.conversationsVersion == conversationsBefore + 1)
+
+    state.nickname = "   "
+    await state.saveNickname()
+
+    #expect(state.errorMessage == nil)
+    #expect(state.currentContact.nickname == nil)
+    #expect(try await store.fetchContact(id: contact.id)?.nickname == nil)
+    #expect(fixture.appState.contactsVersion == contactsBefore + 2)
+    #expect(fixture.appState.conversationsVersion == conversationsBefore + 2)
+  }
+
+  @Test
+  func `disconnected toggleBlocked persists block state and notifies observers`() async throws {
+    let fixture = try makeOfflineFixture()
+    defer { fixture.cleanup() }
+    let store = try #require(fixture.appState.offlineDataStore)
+    let contact = ContactDTO.testFixture(
+      radioID: fixture.radioID,
+      publicKey: Data(repeating: 0xB2, count: ProtocolLimits.publicKeySize),
+      name: "Blair",
+      typeRawValue: ContactType.chat.rawValue
+    )
+    try await store.saveContact(contact)
+
+    let state = ContactDetailState(contact: contact)
+    defer { state.end() }
+    state.configure(appState: fixture.appState, onClose: {})
+
+    let contactsBefore = fixture.appState.contactsVersion
+    let conversationsBefore = fixture.appState.conversationsVersion
+    await state.toggleBlocked()
+
+    #expect(state.errorMessage == nil)
+    #expect(state.currentContact.isBlocked)
+    #expect(try await store.fetchContact(id: contact.id)?.isBlocked == true)
+    #expect(fixture.appState.contactsVersion == contactsBefore + 1)
+    #expect(fixture.appState.conversationsVersion == conversationsBefore + 1)
+
+    await state.toggleBlocked()
+
+    #expect(state.errorMessage == nil)
+    #expect(!state.currentContact.isBlocked)
+    #expect(try await store.fetchContact(id: contact.id)?.isBlocked == false)
+    #expect(fixture.appState.contactsVersion == contactsBefore + 2)
+    #expect(fixture.appState.conversationsVersion == conversationsBefore + 2)
+  }
+
+  @Test
+  func `disconnected clearMessages deletes local messages clears unread counters and closes`() async throws {
+    let fixture = try makeOfflineFixture()
+    defer { fixture.cleanup() }
+    let store = try #require(fixture.appState.offlineDataStore)
+    let contact = ContactDTO.testFixture(
+      radioID: fixture.radioID,
+      publicKey: Data(repeating: 0xB3, count: ProtocolLimits.publicKeySize),
+      name: "Casey",
+      typeRawValue: ContactType.chat.rawValue,
+      unreadCount: 3,
+      unreadMentionCount: 2
+    )
+    try await store.saveContact(contact)
+    let message = MessageDTO.testFixture(
+      radioID: fixture.radioID,
+      contactID: contact.id,
+      text: "Hello offline",
+      direction: .incoming,
+      status: .delivered
+    )
+    try await store.saveMessage(message)
+    #expect(try await store.fetchMessages(contactID: contact.id).count == 1)
+
+    var clearedCallbacks = 0
+    var closeCallbacks = 0
+    let state = ContactDetailState(
+      contact: contact,
+      showFromDirectChat: true,
+      onClearMessages: { clearedCallbacks += 1 }
+    )
+    defer { state.end() }
+    state.configure(appState: fixture.appState, onClose: { closeCallbacks += 1 })
+
+    let conversationsBefore = fixture.appState.conversationsVersion
+    await state.clearMessages()
+
+    #expect(state.errorMessage == nil)
+    #expect(clearedCallbacks == 1)
+    #expect(closeCallbacks == 1)
+    #expect(fixture.appState.conversationsVersion == conversationsBefore + 1)
+    #expect(try await store.fetchMessages(contactID: contact.id).isEmpty)
+    let refreshed = try #require(try await store.fetchContact(id: contact.id))
+    #expect(refreshed.unreadCount == 0)
+    #expect(refreshed.unreadMentionCount == 0)
   }
 }

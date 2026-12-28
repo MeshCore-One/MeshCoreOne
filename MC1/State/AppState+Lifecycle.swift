@@ -1,13 +1,6 @@
 import Foundation
 import MC1Services
 
-/// Temporary resume snapshot for the iOS 26 toolbar exclusivity abort.
-/// `.notice` so unified logs keep it; grep `[DBG-toolbar-resume]` to remove.
-private enum ToolbarResumeProbe {
-  static let tag = "[DBG-toolbar-resume]"
-  static let log = PersistentLogger(subsystem: "mc1.diag", category: "toolbar-resume")
-}
-
 // MARK: - App Lifecycle
 
 extension AppState {
@@ -57,9 +50,6 @@ extension AppState {
     meshSeqPlaybackController.stop()
     flushChatDrafts()
     chatPrewarmRefresher?.handleEnterBackground()
-    logToolbarResumeProbe(source: "enterBackground")
-    activeRecoveryFallbackTask?.cancel()
-    activeRecoveryFallbackTask = nil
 
     liveActivityManager.handleEnterBackground()
     batteryMonitor.stop()
@@ -76,16 +66,38 @@ extension AppState {
     enqueueBLELifecycleTransition(.enterBackground)
   }
 
+  /// Activates foreground-only services on cold active launch without running
+  /// return-to-foreground transport reconciliation alongside `initialize()`.
+  func prepareForegroundLaunch() async {
+    updateScenePhase(.active)
+    locationService.activateIfNeeded()
+    offlineMapService.startNetworkMonitoringIfNeeded()
+    activateStoreIfNeeded()
+    offlineMapService.resumePendingPacksIfNeeded()
+    await connectionManager.markAppActiveForLaunch()
+  }
+
   /// Called when app returns to foreground
   func handleReturnToForeground() async {
     updateScenePhase(.active)
     locationService.activateIfNeeded()
     offlineMapService.startNetworkMonitoringIfNeeded()
     activateStoreIfNeeded()
-    logToolbarResumeProbe(source: "returnToForeground")
+    if storeState.service.loadState == .loaded {
+      Task { await storeState.service.refreshEntitlements() }
+    }
+    connectionManager.clearSurfacedAuthenticationFailure()
+    if let operation = freshPairingOperation,
+       !connectionUI.isCurrentConnectionAction(operation.actionID)
+       || (shouldCompleteFreshPairingOnForeground && operation.requestID != connectionManager.connectionRequestID) {
+      finishFreshPairingOperation(operation.actionID)
+    }
     await Task.yield()
     await DebugLogBuffer.shared?.flush()
-    try? await connectionManager.persistenceStore.flushDeferredWrites()
+    await connectionManager.rustHost?.appWillEnterForeground()
+
+    // Refresh cached notification permission in case it changed in system Settings
+    await services?.notificationService.checkAuthorizationStatus()
 
     // Update badge count from database
     services?.notificationService.scheduleBadgeUpdate()
@@ -101,23 +113,14 @@ extension AppState {
     await connectionManager.checkWiFiConnectionHealth()
     await enqueueBLELifecycleTransition(.becomeActive).value
 
-    if let advertisementService = services?.advertisementService {
-      await advertisementService.handleReturnToForeground()
-    }
+    resumeFreshPairingIfNeeded()
+
     tracePathViewModel?.expireWaitingRunIfDeadlinePassed()
     nodeDiscoveryViewModel?.expireScanIfDeadlinePassed()
 
     liveActivityManager.handleReturnToForeground()
     await liveActivityManager.validateActivityState()
     await restartLiveActivityIfMissing()
-
-    // Check for expired ACKs
-    if connectionState == .ready {
-      try? await services?.messageService.checkExpiredAcks()
-    }
-
-    // Trigger resync if sync failed while connected
-    await connectionManager.checkSyncHealth()
 
     // Check for missed battery thresholds and restart polling if connected
     if let services {
@@ -131,7 +134,6 @@ extension AppState {
     }
 
     offlineMapService.resumePendingPacksIfNeeded()
-    logToolbarResumeProbe(source: "returnToForegroundDone")
   }
 
   func handleBackgroundBatteryRefresh() async {
@@ -145,39 +147,5 @@ extension AppState {
       services: snapshot.services,
       device: snapshot.device
     )
-  }
-
-  func logToolbarResumeProbe(source: String, scene: String? = nil) {
-    ToolbarResumeProbe.log.notice(toolbarResumeProbeMessage(source: source, scene: scene))
-  }
-
-  func toolbarResumeProbeMessage(source: String, scene: String? = nil) -> String {
-    let tab = AppTab(rawValue: navigation.selectedTab).map { String(describing: $0) }
-      ?? "unknown(\(navigation.selectedTab))"
-    let chatRoute = navigation.chatsSelectedRoute.map { String(describing: $0.kind) } ?? "none"
-    let nodesDetail = switch navigation.nodesSelection {
-    case .discovery: "discovery"
-    case .contact: "contact"
-    case .watchlist: "watchlist"
-    case nil: "none"
-    }
-    var parts = [
-      ToolbarResumeProbe.tag,
-      "source=\(source)",
-    ]
-    if let scene {
-      parts.append("scene=\(scene)")
-    }
-    parts.append(contentsOf: [
-      "tab=\(tab)",
-      "chatRoute=\(chatRoute)",
-      "nodesDetail=\(nodesDetail)",
-      "tool=\(navigation.selectedTool.map { String(describing: $0) } ?? "none")",
-      "setting=\(navigation.selectedSetting.map { String(describing: $0) } ?? "none")",
-      "connection=\(connectionState)",
-      "hasDevice=\(connectedDevice != nil)",
-      "clientRepeat=\(connectedDevice?.clientRepeat == true)",
-    ])
-    return parts.joined(separator: " ")
   }
 }

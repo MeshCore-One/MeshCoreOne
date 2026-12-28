@@ -2,6 +2,7 @@ import SwiftUI
 import UserNotifications
 
 struct NotificationSettingsView: View {
+  @Environment(\.appState) private var appState
   @Environment(\.appTheme) private var theme
   @Environment(\.scenePhase) private var scenePhase
   @State private var authorizationStatus: UNAuthorizationStatus?
@@ -27,14 +28,24 @@ struct NotificationSettingsView: View {
   }
 
   private func refreshAuthorizationStatus() async {
-    let settings = await UNUserNotificationCenter.current().notificationSettings()
-    guard !Task.isCancelled else { return }
-    authorizationStatus = settings.authorizationStatus
+    if let notificationService = appState.services?.notificationService {
+      await notificationService.checkAuthorizationStatus()
+      guard !Task.isCancelled else { return }
+      authorizationStatus = notificationService.authorizationStatus
+    } else {
+      let settings = await UNUserNotificationCenter.current().notificationSettings()
+      guard !Task.isCancelled else { return }
+      authorizationStatus = settings.authorizationStatus
+    }
   }
 
   private func requestAuthorization() async {
-    _ = try? await UNUserNotificationCenter.current()
-      .requestAuthorization(options: [.alert, .sound, .badge])
+    if let notificationService = appState.services?.notificationService {
+      _ = await notificationService.requestAuthorization()
+    } else {
+      _ = try? await UNUserNotificationCenter.current()
+        .requestAuthorization(options: [.alert, .sound, .badge])
+    }
     await refreshAuthorizationStatus()
   }
 }

@@ -191,7 +191,7 @@ import Testing
         modelContainer: container,
         defaults: defaults,
         transport: MockMeshTransport(),
-        pairing: AccessorySetupPairingService(accessorySetupKit: mockASK)
+        pairing: mockASK
       )
       return Environment(
         manager: manager,

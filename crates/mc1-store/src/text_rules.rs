@@ -365,33 +365,3 @@ fn expand_to_grapheme_utf8(
         None
     }
 }
-
-#[cfg(feature = "apple-swiftdata-migration")]
-pub(crate) fn utf16_highlight_to_utf8(
-    text: &str,
-    h: TextRuleHighlight,
-) -> Option<TextRuleHighlight> {
-    let target_start = h.location as usize;
-    let target_end = target_start.checked_add(h.length as usize)?;
-    if target_start >= target_end {
-        return None;
-    }
-    let mut utf16_pos = 0usize;
-    let mut byte_start = None;
-    let mut byte_end = None;
-    for (byte_idx, ch) in text.char_indices() {
-        if utf16_pos == target_start {
-            byte_start = Some(byte_idx);
-        }
-        utf16_pos += ch.len_utf16();
-        if utf16_pos == target_end {
-            byte_end = Some(byte_idx + ch.len_utf8());
-            break;
-        }
-    }
-    let (start, end) = (byte_start?, byte_end?);
-    Some(TextRuleHighlight {
-        location: u32::try_from(start).ok()?,
-        length: u32::try_from(end - start).ok()?,
-    })
-}

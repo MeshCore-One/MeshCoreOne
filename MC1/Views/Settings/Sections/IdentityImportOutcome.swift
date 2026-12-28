@@ -1,10 +1,8 @@
 import Foundation
 import MC1Services
-import MeshCore
 
 enum IdentityImportOutcome: Equatable {
   case imported
-  case interrupted(IdentityImportRecovery, keyHex: String)
   case failed
 
   @MainActor
@@ -22,8 +20,6 @@ enum IdentityImportOutcome: Equatable {
       try await handler(keyData)
       onSuccess()
       return .imported
-    } catch let interrupted as IdentityImportRecoveryRequired {
-      return .interrupted(interrupted.recovery, keyHex: keyData.uppercaseHexString())
     } catch is CancellationError where Task.isCancelled {
       return .failed
     } catch {

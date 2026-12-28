@@ -4,14 +4,6 @@ import UIKit
 /// Terminal font optimized for mobile screens.
 private let terminalFont = Font.caption.monospaced()
 
-/// Shared cancel eligibility for both terminal hosts. Ordinary commands cancel
-/// while they are waiting. Power-off cancels only before its frame is submitted.
-enum CLICommandCancel {
-  static func allows(isWaiting: Bool, powerOffActive: Bool, powerOffCanStillPreventSend: Bool) -> Bool {
-    isWaiting && (!powerOffActive || powerOffCanStillPreventSend)
-  }
-}
-
 /// Presentational terminal shared by the Tools-tab CLI and the node CLI.
 /// Holds no view model: all state arrives as values/bindings and all events
 /// leave via callbacks, so each host wires its own view model.

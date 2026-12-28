@@ -1,7 +1,6 @@
 use crate::codec::uuid_v4::UuidBytes;
 use crate::db::{SqliteStore, blob_uuid, opt_blob_uuid, query_all, query_exists};
 use crate::error::StorageError;
-use crate::store::devices::is_radio_erase_pending_tx;
 use crate::store::messages::MESSAGE_DIRECTION_OUTGOING;
 use crate::store::reactions::is_hidden_reaction_row;
 use crate::store::rooms::REMOTE_NODE_ROLE_ROOM_SERVER;
@@ -337,17 +336,24 @@ impl<T> Default for HitCollector<T> {
 }
 
 impl<T> HitCollector<T> {
-    fn finish(mut self, bounded: usize) -> Vec<T> {
-        if !self.mecp.is_empty() {
-            self.ok.extend(self.mecp);
-        }
-        self.ok.sort_by(|a, b| {
+    fn sort_desc(items: &mut [(T, SortKey)]) {
+        items.sort_by(|a, b| {
             b.1.0
                 .total_cmp(&a.1.0)
                 .then_with(|| b.1.1.cmp(&a.1.1))
                 .then_with(|| b.1.2.total_cmp(&a.1.2))
         });
+    }
+
+    fn finish(mut self, bounded: usize) -> Vec<T> {
+        Self::sort_desc(&mut self.ok);
         self.ok.truncate(bounded);
+        if !self.mecp.is_empty() {
+            Self::sort_desc(&mut self.mecp);
+            self.mecp.truncate(bounded.min(MECP_LIM));
+            self.ok.extend(self.mecp);
+            Self::sort_desc(&mut self.ok);
+        }
         self.ok.into_iter().map(|(x, _)| x).collect()
     }
 }
@@ -507,9 +513,6 @@ impl SqliteStore {
         let empty = HashSet::new();
         let hits = self.with_read_tx(|tx| {
             let mut hits = HitCollector::default();
-            if is_radio_erase_pending_tx(tx, &radio_id)? {
-                return Ok(hits);
-            }
             ctx.query_table(
                 tx,
                 TableQuery {
@@ -539,9 +542,6 @@ impl SqliteStore {
             return Ok(Vec::new());
         };
         let hits = self.with_read_tx(|tx| {
-            if is_radio_erase_pending_tx(tx, &radio_id)? {
-                return Ok(HitCollector::default());
-            }
             let row: Option<(String, Vec<u8>)> = tx
                 .query_row(
                     "SELECT name, secret FROM channels WHERE radio_id = ?1 AND channel_index = ?2 LIMIT 1;",
@@ -585,9 +585,6 @@ impl SqliteStore {
         let empty = HashSet::new();
         let hits = self.with_read_tx(|tx| {
             let mut hits = HitCollector::default();
-            if is_radio_erase_pending_tx(tx, &radio_id)? {
-                return Ok(hits);
-            }
             let sql = "SELECT EXISTS(SELECT 1 FROM remote_node_sessions WHERE id = ?1 AND radio_id = ?2 AND role_raw_value = ?3);";
             if query_exists(
                 tx,
@@ -622,9 +619,6 @@ impl SqliteStore {
             return Ok(Vec::new());
         };
         let hits = self.with_read_tx(|tx| {
-            if is_radio_erase_pending_tx(tx, &radio_id)? {
-                return Ok(HitCollector::default());
-            }
             let contacts = if include_direct {
                 fetch_contacts(tx, radio_id)?
             } else {

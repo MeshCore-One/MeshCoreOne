@@ -187,9 +187,8 @@ struct ChatScrollRequestDeliveryTests {
   func `a replacement bake that indexes the target delivers the original request`() async throws {
     let fixture = try await makeFixture(isChannel: false)
     let coordinator = try #require(fixture.timeline.coordinator)
-    let writer = try #require(fixture.timeline.writer)
     let target = try #require(fixture.timeline.items.last)
-    writer.updateRenderState { $0.removingItem(id: target.id) }
+    fixture.timeline.updateRenderState { $0.removingItem(id: target.id) }
     #expect(fixture.timeline.messagesByID[target.id] != nil)
     #expect(fixture.timeline.itemIndexByID[target.id] == nil)
 
@@ -208,7 +207,7 @@ struct ChatScrollRequestDeliveryTests {
     coordinator.renderStateID &+= 1
     let indexed = Signal()
     coordinator.buildItemsTask = Task {
-      writer.updateRenderState { $0.appendingItem(target) }
+      fixture.timeline.updateRenderState { $0.appendingItem(target) }
       indexed.open()
     }
     await indexed.wait()
@@ -222,9 +221,8 @@ struct ChatScrollRequestDeliveryTests {
   func `a bake that misses the target without a generation change leaves the request pending`() async throws {
     let fixture = try await makeFixture(isChannel: false)
     let coordinator = try #require(fixture.timeline.coordinator)
-    let writer = try #require(fixture.timeline.writer)
     let target = try #require(fixture.timeline.items.last)
-    writer.updateRenderState { $0.removingItem(id: target.id) }
+    fixture.timeline.updateRenderState { $0.removingItem(id: target.id) }
     let generation = coordinator.renderStateID
 
     let started = Gate()
@@ -244,62 +242,6 @@ struct ChatScrollRequestDeliveryTests {
     #expect(navigation.pendingScrollTarget == request)
     #expect(coordinator.renderStateID == generation)
     #expect(fixture.timeline.itemIndexByID[target.id] == nil)
-  }
-
-  @Test(arguments: [false, true])
-  func `cancellation or a repeated notification tap cannot consume the pending request`(
-    cancel: Bool
-  ) async throws {
-    let fixture = try await makeFixture(isChannel: false)
-    let targetID = try #require(fixture.messages.first?.id)
-    let navigation = NavigationCoordinator()
-    navigate(navigation, to: fixture.conversation, messageID: targetID)
-    let arrived = Gate()
-    let resume = Gate()
-    fixture.timeline.loadOlderInterleaveHook = {
-      await arrived.open()
-      await resume.wait()
-    }
-    defer { fixture.timeline.loadOlderInterleaveHook = nil }
-    let task = Task { await deliver(fixture, from: navigation) }
-    await arrived.wait()
-    if cancel {
-      task.cancel()
-    } else {
-      navigate(navigation, to: fixture.conversation, messageID: targetID)
-    }
-    let remainingRequest = navigation.pendingScrollTarget
-    await resume.open()
-
-    #expect(await task.value == nil)
-    #expect(navigation.pendingScrollTarget == remainingRequest)
-    #expect(fixture.timeline.renderState.totalFetchedCount <= ChatCoordinator.pageSize * 2)
-  }
-
-  @Test
-  func `a replaced timeline writer cannot deliver the request`() async throws {
-    let fixture = try await makeFixture(isChannel: false)
-    let coordinator = try #require(fixture.timeline.coordinator)
-    let targetID = try #require(fixture.messages.first?.id)
-    let navigation = NavigationCoordinator()
-    navigate(navigation, to: fixture.conversation, messageID: targetID)
-    let request = navigation.pendingScrollTarget
-    let arrived = Gate()
-    let resume = Gate()
-    fixture.timeline.loadOlderInterleaveHook = {
-      await arrived.open()
-      await resume.wait()
-    }
-    defer { fixture.timeline.loadOlderInterleaveHook = nil }
-    let task = Task { await deliver(fixture, from: navigation) }
-    await arrived.wait()
-    let replacement = ChatTimeline(role: .interactive)
-    replacement.bind(coordinator, dataStore: { nil }, senderTables: { .empty }, postApply: nil)
-    await resume.open()
-
-    #expect(await task.value == nil)
-    #expect(navigation.pendingScrollTarget == request)
-    #expect(replacement.writer?.isCurrent == true)
   }
 
   @Test

@@ -21,7 +21,7 @@ meshcore = { workspace = true, features = ["uniffi"] }
 serde = "1"
 serde_json = "1"
 thiserror = "2"
-tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing = { version = "0.1", default-features = false, features = ["std", "release_max_level_info"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry"] }
 uniffi = { version = "0.31" }
 zeroize = "1"

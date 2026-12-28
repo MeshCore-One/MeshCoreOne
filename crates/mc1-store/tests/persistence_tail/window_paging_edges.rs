@@ -114,13 +114,13 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
 
     assert!(
         store
-            .fetch_centered_dm_message_window_no_preview(hidden_a, rid, cid, 5, 5)
+            .fetch_centered_dm_message_window(hidden_a, rid, cid, 5, 5)
             .unwrap()
             .is_none()
     );
     assert!(
         store
-            .fetch_centered_dm_message_window_no_preview(failed_react, rid, cid, 1, 1)
+            .fetch_centered_dm_message_window(failed_react, rid, cid, 1, 1)
             .unwrap()
             .is_some()
     );
@@ -128,14 +128,14 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
     let expected: BTreeSet<_> = visible.into_iter().collect();
     for (seed_id, older) in [(tail_id, true), (seed_uuid(10), false)] {
         let win = store
-            .fetch_centered_dm_message_window_no_preview(seed_id, rid, cid, 0, 0)
+            .fetch_centered_dm_message_window(seed_id, rid, cid, 0, 0)
             .unwrap()
             .unwrap();
         let mut got: Vec<_> = win
             .messages
             .iter()
-            .filter(|m| !is_hidden_outgoing_reaction(&m.message, true))
-            .map(|m| m.message.id)
+            .filter(|m| !is_hidden_outgoing_reaction(m, true))
+            .map(|m| m.id)
             .collect();
         let (mut cur, mut more) = if older {
             (win.oldest_cursor, win.has_more_older)
@@ -145,18 +145,18 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
         while more {
             let page = if older {
                 store
-                    .fetch_dm_messages_older_than_no_preview(cur.unwrap(), rid, cid, 2)
+                    .fetch_dm_messages_older_than(cur.unwrap(), rid, cid, 2)
                     .unwrap()
             } else {
                 store
-                    .fetch_dm_messages_newer_than_no_preview(cur.unwrap(), rid, cid, 2)
+                    .fetch_dm_messages_newer_than(cur.unwrap(), rid, cid, 2)
                     .unwrap()
             };
             got.extend(
                 page.messages
                     .iter()
-                    .filter(|m| !is_hidden_outgoing_reaction(&m.message, true))
-                    .map(|m| m.message.id),
+                    .filter(|m| !is_hidden_outgoing_reaction(m, true))
+                    .map(|m| m.id),
             );
             cur = page.boundary_cursor;
             more = page.has_more;
@@ -248,57 +248,47 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
         ))
         .unwrap();
 
-    let w_floor = store
-        .fetch_dm_message_window_no_preview(r_a, c_a, None, 3)
-        .unwrap();
+    let w_floor = store.fetch_dm_message_window(r_a, c_a, None, 3).unwrap();
     assert_eq!(
         w_floor
             .messages
             .iter()
-            .map(|m| m.message.timestamp)
+            .map(|m| m.timestamp)
             .collect::<Vec<_>>(),
         vec![8, 9, 10]
     );
     assert!(w_floor.has_more);
     let w_anchor = store
-        .fetch_dm_message_window_no_preview(r_a, c_a, Some(4.0), 3)
+        .fetch_dm_message_window(r_a, c_a, Some(4.0), 3)
         .unwrap();
     assert!(w_anchor.has_more && w_anchor.messages.len() == 7);
-    let w_all = store
-        .fetch_dm_message_window_no_preview(r_a, c_a, None, 11)
-        .unwrap();
+    let w_all = store.fetch_dm_message_window(r_a, c_a, None, 11).unwrap();
     assert!(!w_all.has_more && w_all.messages.len() == 10);
     assert!(
         w_all
             .messages
             .iter()
-            .all(|m| m.message.radio_id == r_a && m.message.channel_index.is_none())
+            .all(|m| m.radio_id == r_a && m.channel_index.is_none())
     );
-    let w_rb = store
-        .fetch_dm_message_window_no_preview(r_b, c_a, None, 10)
-        .unwrap();
+    let w_rb = store.fetch_dm_message_window(r_b, c_a, None, 10).unwrap();
     assert_eq!(w_rb.messages.len(), 1);
-    assert_eq!(w_rb.messages[0].message.text, "wrong-radio");
+    assert_eq!(w_rb.messages[0].text, "wrong-radio");
 
     assert!(
         store
-            .fetch_centered_dm_message_window_no_preview(seed_uuid(105), r_b, c_a, 5, 5)
+            .fetch_centered_dm_message_window(seed_uuid(105), r_b, c_a, 5, 5)
             .unwrap()
             .is_none()
     );
     let dmc = store
-        .fetch_centered_dm_message_window_no_preview(seed_uuid(105), r_a, c_a, 2, 2)
+        .fetch_centered_dm_message_window(seed_uuid(105), r_a, c_a, 2, 2)
         .unwrap()
         .unwrap();
     assert_eq!(
-        dmc.messages
-            .iter()
-            .map(|m| m.message.id)
-            .collect::<Vec<_>>(),
+        dmc.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
         (103..=107).map(seed_uuid).collect::<Vec<_>>()
     );
-    let dmc_dtos: Vec<_> = dmc.messages.iter().map(|m| m.message.clone()).collect();
-    let (b_old, b_new) = MessagePageCursor::boundaries(&dmc_dtos);
+    let (b_old, b_new) = MessagePageCursor::boundaries(&dmc.messages);
     assert_eq!((b_old, b_new), (dmc.oldest_cursor, dmc.newest_cursor));
     assert!(
         b_old.unwrap().is_older_than(&b_new.unwrap())
@@ -334,49 +324,38 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
         ))
         .unwrap();
     let ch_win = store
-        .fetch_channel_message_window_no_preview(r_a, 2, Some(30.0), 2)
+        .fetch_channel_message_window(r_a, 2, Some(30.0), 2)
         .unwrap();
     assert_eq!(
         ch_win
             .messages
             .iter()
-            .map(|m| m.message.timestamp)
+            .map(|m| m.timestamp)
             .collect::<Vec<_>>(),
         vec![30, 40, 50]
     );
     assert!(ch_win.has_more);
     let chc = store
-        .fetch_centered_channel_message_window_no_preview(seed_uuid(303), r_a, 2, 1, 1)
+        .fetch_centered_channel_message_window(seed_uuid(303), r_a, 2, 1, 1)
         .unwrap()
         .unwrap();
     assert_eq!(
-        chc.messages
-            .iter()
-            .map(|m| m.message.id)
-            .collect::<Vec<_>>(),
+        chc.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
         (302..=304).map(seed_uuid).collect::<Vec<_>>()
     );
     assert!(chc.has_more_older && chc.has_more_newer);
     let ch_old = store
-        .fetch_channel_messages_older_than_no_preview(chc.oldest_cursor.unwrap(), r_a, 2, 5)
+        .fetch_channel_messages_older_than(chc.oldest_cursor.unwrap(), r_a, 2, 5)
         .unwrap();
     let ch_new = store
-        .fetch_channel_messages_newer_than_no_preview(chc.newest_cursor.unwrap(), r_a, 2, 5)
+        .fetch_channel_messages_newer_than(chc.newest_cursor.unwrap(), r_a, 2, 5)
         .unwrap();
     assert_eq!(
-        ch_old
-            .messages
-            .iter()
-            .map(|m| m.message.id)
-            .collect::<Vec<_>>(),
+        ch_old.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
         vec![seed_uuid(301)]
     );
     assert_eq!(
-        ch_new
-            .messages
-            .iter()
-            .map(|m| m.message.id)
-            .collect::<Vec<_>>(),
+        ch_new.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
         vec![seed_uuid(305)]
     );
     assert!(!ch_old.has_more && !ch_new.has_more);
@@ -434,10 +413,10 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
     }
 
     let rb_witness = store
-        .fetch_dm_message_window_no_preview(r_b, contact_id, None, 10)
+        .fetch_dm_message_window(r_b, contact_id, None, 10)
         .unwrap();
     assert_eq!(rb_witness.messages.len(), 1);
-    assert_eq!(rb_witness.messages[0].message.id, dm_wrong_radio.id);
+    assert_eq!(rb_witness.messages[0].id, dm_wrong_radio.id);
 
     let for_contact = store.fetch_messages_for_contact(contact_id, 10, 0).unwrap();
     assert_eq!(for_contact.len(), 1);
@@ -491,14 +470,12 @@ fn cursor_pages_stay_canonical_and_post_merge_reorder_matches_assembled_window()
             .unwrap();
     }
 
-    let assembled = store
-        .fetch_dm_message_window_no_preview(rid, cid, None, 10)
-        .unwrap();
+    let assembled = store.fetch_dm_message_window(rid, cid, None, 10).unwrap();
     assert_eq!(
         assembled
             .messages
             .iter()
-            .map(|m| m.message.text.as_str())
+            .map(|m| m.text.as_str())
             .collect::<Vec<_>>(),
         vec![
             "late-ts-arrived-early",
@@ -509,28 +486,28 @@ fn cursor_pages_stay_canonical_and_post_merge_reorder_matches_assembled_window()
     );
 
     let seed = store
-        .fetch_centered_dm_message_window_no_preview(seed_uuid(13), rid, cid, 0, 0)
+        .fetch_centered_dm_message_window(seed_uuid(13), rid, cid, 0, 0)
         .unwrap()
         .unwrap();
     let page1 = store
-        .fetch_dm_messages_older_than_no_preview(seed.oldest_cursor.unwrap(), rid, cid, 2)
+        .fetch_dm_messages_older_than(seed.oldest_cursor.unwrap(), rid, cid, 2)
         .unwrap();
     assert_eq!(
         page1
             .messages
             .iter()
-            .map(|m| m.message.text.as_str())
+            .map(|m| m.text.as_str())
             .collect::<Vec<_>>(),
         vec!["mid-ts-arrived-mid", "early-ts-arrived-late"]
     );
     let page2 = store
-        .fetch_dm_messages_older_than_no_preview(page1.boundary_cursor.unwrap(), rid, cid, 2)
+        .fetch_dm_messages_older_than(page1.boundary_cursor.unwrap(), rid, cid, 2)
         .unwrap();
     assert_eq!(
         page2
             .messages
             .iter()
-            .map(|m| m.message.text.as_str())
+            .map(|m| m.text.as_str())
             .collect::<Vec<_>>(),
         vec!["late-ts-arrived-early"]
     );

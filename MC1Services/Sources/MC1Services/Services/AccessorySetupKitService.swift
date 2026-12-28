@@ -1,26 +1,18 @@
+import Foundation
+
 #if canImport(UIKit)
   import AccessorySetupKit
   import CoreBluetooth
   import os
   import UIKit
 
-  /// Delegate protocol for accessory state changes
-  /// Must be @MainActor since implementations access main-actor-isolated state
-  @MainActor
-  protocol AccessorySetupKitServiceDelegate: AnyObject {
-    /// Called when an accessory is removed from Settings > Accessories
-    func accessorySetupKitService(_ service: AccessorySetupKitService, didRemoveAccessoryWithID bluetoothID: UUID)
-
-    /// Called when pairing fails (e.g., wrong PIN). The device should be cleaned up from local storage.
-    func accessorySetupKitService(_ service: AccessorySetupKitService, didFailPairingForAccessoryWithID bluetoothID: UUID)
-  }
-
   /// Owns ASK session activation and native picker callbacks.
   @Observable
   @MainActor
-  final class AccessorySetupKitService {
+  final class AccessorySetupKitService: DevicePairingService {
     private let logger = PersistentLogger(subsystem: "com.mc1", category: "AccessorySetupKit")
 
+    private let requiresActiveSession: Bool
     private var session: ASAccessorySession?
 
     /// Previously paired accessories available after session activation
@@ -30,12 +22,11 @@
     private(set) var isSessionActive = false
 
     /// Delegate for accessory state changes
-    weak var delegate: AccessorySetupKitServiceDelegate?
+    weak var delegate: (any DevicePairingDelegate)?
 
     private var pickerState = AccessoryPickerState()
 
-    /// Pending activation continuation
-    private var activationContinuation: CheckedContinuation<Void, Error>?
+    private var activationWaiters: [CheckedContinuation<Void, Error>] = []
 
     /// Display items accumulated across `accessoryDiscovered` events and re-sent in full on
     /// each `updatePicker`. Keyed by the accessory, not `bluetoothIdentifier` (a discovery
@@ -49,35 +40,117 @@
     /// discovered accessory advertises no local name. Mirrors `Settings.deviceInfo.defaultManufacturer`.
     private static let defaultAccessoryName = "MeshCore Device"
 
-    init() {}
+    init(requiresActiveSession: Bool = true) {
+      self.requiresActiveSession = requiresActiveSession
+    }
+
+    // MARK: - DevicePairingService
+
+    var registeredDeviceCount: Int {
+      pairedAccessories.count
+    }
+
+    var hasSystemPairingRegistry: Bool {
+      true
+    }
+
+    var supportsSystemRename: Bool {
+      true
+    }
+
+    func activate() async throws {
+      try await activateSession()
+    }
+
+    func discoverDevice() async throws -> UUID {
+      do {
+        return try await showPicker()
+      } catch AccessorySetupKitError.pickerDismissed {
+        throw DevicePairingError.cancelled
+      } catch AccessorySetupKitError.pickerAlreadyActive {
+        throw DevicePairingError.alreadyInProgress
+      } catch AccessorySetupKitError.pickerRestricted, AccessorySetupKitError.sessionNotActive {
+        throw DevicePairingError.pickerUnavailable
+      }
+    }
+
+    func isDeviceConnectable(_ id: UUID) -> Bool {
+      accessory(for: id) != nil
+    }
+
+    func registeredDeviceInfos() -> [(id: UUID, name: String)] {
+      pairedAccessories.compactMap { accessory in
+        guard let id = accessory.bluetoothIdentifier else { return nil }
+        return (id: id, name: accessory.displayName)
+      }
+    }
+
+    func removeDevice(_ id: UUID) async throws {
+      if requiresActiveSession, !isSessionActive {
+        try await activateSession()
+        guard isSessionActive else {
+          throw AccessorySetupKitError.sessionNotActive
+        }
+      }
+      guard let accessory = accessory(for: id) else { return }
+      do {
+        try await removeAccessory(accessory)
+      } catch {
+        if (error as? ASError)?.code == .userCancelled {
+          throw DevicePairingError.cancelled
+        }
+        throw error
+      }
+    }
+
+    func renameDevice(_ id: UUID) async throws {
+      guard let accessory = accessory(for: id) else { return }
+      try await renameAccessory(accessory)
+    }
+
+    func clearStaleRegistrations() async {
+      for accessory in pairedAccessories {
+        do {
+          try await removeAccessory(accessory)
+        } catch {
+          logger.warning("Failed to remove stale accessory \(accessory.displayName): \(error.localizedDescription)")
+        }
+      }
+    }
 
     // MARK: - Session Management
 
     func activateSession() async throws {
-      guard session == nil else { return }
-
-      let newSession = ASAccessorySession()
-      session = newSession
+      if isSessionActive { return }
 
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-        self.activationContinuation = continuation
+        activationWaiters.append(continuation)
+        guard session == nil else { return }
+
+        let newSession = ASAccessorySession()
+        session = newSession
 
         newSession.activate(on: .main) { [weak self] event in
           guard let self, session === newSession else { return }
           handleEvent(event)
 
-          // Resume activation continuation only once
           if event.eventType == .activated {
             isSessionActive = true
             pairedAccessories = newSession.accessories
             logger.info("ASAccessorySession activated with \(pairedAccessories.count) accessories")
-            activationContinuation?.resume()
-            activationContinuation = nil
+            resumeActivationWaiters(with: .success(()))
           } else if event.eventType == .invalidated {
-            activationContinuation?.resume(throwing: AccessorySetupKitError.sessionInvalidated)
-            activationContinuation = nil
+            resumeActivationWaiters(with: .failure(AccessorySetupKitError.sessionInvalidated))
           }
         }
+      }
+    }
+
+    private func resumeActivationWaiters(with result: Result<Void, Error>) {
+      let waiters = activationWaiters
+      activationWaiters.removeAll()
+      for waiter in waiters {
+        waiter.resume(with: result)
       }
     }
 
@@ -136,7 +209,7 @@
           logger.info("Accessory removed: \(accessory.displayName)")
           pairedAccessories = session?.accessories ?? []
           // Notify delegate to clear stored state
-          delegate?.accessorySetupKitService(self, didRemoveAccessoryWithID: bluetoothID)
+          delegate?.devicePairing(self, didRemoveDeviceWithID: bluetoothID)
         }
 
       case .accessoryChanged:
@@ -158,7 +231,7 @@
         let attempt = pickerState.dismiss()
         logger.info(
           AccessorySetupKitLogFormatter.dismissalMessage(
-            outcome: attempt?.outcome.rawValue ?? "cancelled",
+            outcome: attempt?.outcome?.rawValue ?? "cancelled",
             pairedCount: pairedAccessories.count,
             elapsed: attempt.map { Date().timeIntervalSince($0.presentedAt) },
             filteredDiscovery: attempt?.filteredDiscovery ?? false
@@ -181,7 +254,7 @@
              let bluetoothID = accessory.bluetoothIdentifier {
             logger.info("Cleaning up failed pairing for \(accessory.displayName)")
 
-            delegate?.accessorySetupKitService(self, didFailPairingForAccessoryWithID: bluetoothID)
+            delegate?.devicePairing(self, didFailPairingForDeviceWithID: bluetoothID)
 
             if pairedAccessories.contains(where: { $0.bluetoothIdentifier == bluetoothID }) {
               Task {
@@ -273,9 +346,9 @@
           ) else { return }
 
           session.showPicker(for: displayItems) { [weak self] error in
-            guard let self else { return }
-
-            Task { @MainActor in
+            guard let error else { return }
+            Task { @MainActor [weak self] in
+              guard let self, self.pickerState.attempt?.id == attemptID else { return }
               self.handlePickerError(error, attemptID: attemptID)
             }
           }
@@ -304,7 +377,6 @@
         case .pickerAlreadyActive:
           mappedError = .pickerAlreadyActive
         case .userCancelled:
-          pickerState.userCancelled(attemptID: attemptID)
           return
         case .discoveryTimeout:
           mappedError = .discoveryTimeout
@@ -363,8 +435,7 @@
     func invalidateSession() {
       pickerState.invalidate()
       clearPickerDisplayItems()
-      activationContinuation?.resume(throwing: AccessorySetupKitError.sessionInvalidated)
-      activationContinuation = nil
+      resumeActivationWaiters(with: .failure(AccessorySetupKitError.sessionInvalidated))
       session?.invalidate()
       session = nil
       isSessionActive = false
@@ -426,7 +497,7 @@
       logger.info("[ASK] updatePicker with \(items.count) discovered item(s)")
       session.updatePicker(showing: items) { [weak self] error in
         guard let error else { return }
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
           self?.logger.warning("[ASK] updatePicker failed: \(error.localizedDescription)")
         }
       }
@@ -457,117 +528,243 @@
     }
   }
 
-  // MARK: - Errors
-
-  public enum AccessorySetupKitError: LocalizedError, Sendable {
-    case sessionNotActive
-    case sessionInvalidated
-    case pickerDismissed
-    case pickerRestricted
-    case pickerAlreadyActive
-    case pairingFailed(String)
-    case noBluetoothIdentifier
-    case discoveryTimeout
-    case connectionFailed
-
-    public var errorDescription: String? {
-      switch self {
-      case .sessionNotActive:
-        "Bluetooth is not ready. Please ensure Bluetooth is enabled and try again."
-      case .sessionInvalidated:
-        "Bluetooth session ended unexpectedly. Please restart the app."
-      case .pickerDismissed:
-        "Device selection was cancelled."
-      case .pickerRestricted:
-        "Cannot show device picker. Please check that Bluetooth is enabled, wait a moment, and try again."
-      case .pickerAlreadyActive:
-        "Device picker is already showing."
-      case let .pairingFailed(reason):
-        "Pairing failed: \(reason)"
-      case .noBluetoothIdentifier:
-        "Selected device does not support Bluetooth connection."
-      case .discoveryTimeout:
-        "No devices found. Make sure your device is powered on and nearby."
-      case .connectionFailed:
-        "Could not connect to the device. Please try again."
-      }
-    }
-  }
-
-#else
-  // macOS stubs for compilation
-  import Foundation
-
-  struct ASAccessory {
-    var bluetoothIdentifier: UUID?
-    var displayName: String
-    init(bluetoothIdentifier: UUID? = nil, displayName: String = "") {
-      self.bluetoothIdentifier = bluetoothIdentifier
-      self.displayName = displayName
-    }
-  }
-
-  @MainActor
-  protocol AccessorySetupKitServiceDelegate: AnyObject {
-    func accessorySetupKitService(_ service: AccessorySetupKitService, didRemoveAccessoryWithID bluetoothID: UUID)
-    func accessorySetupKitService(_ service: AccessorySetupKitService, didFailPairingForAccessoryWithID bluetoothID: UUID)
-  }
-
-  @Observable
-  @MainActor
-  final class AccessorySetupKitService {
-    private(set) var pairedAccessories: [ASAccessory] = []
-    private(set) var isSessionActive = false
-    weak var delegate: AccessorySetupKitServiceDelegate?
-
-    init() {}
-
-    func activateSession() async throws {}
-    func showPicker() async throws -> UUID {
-      throw AccessorySetupKitError.sessionNotActive
-    }
-
-    func removeAccessory(_ accessory: ASAccessory) async throws {}
-    func renameAccessory(_ accessory: ASAccessory) async throws {}
-    func accessory(for bluetoothID: UUID) -> ASAccessory? {
-      nil
-    }
-
-    func invalidateSession() {}
-  }
-
-  public enum AccessorySetupKitError: LocalizedError, Sendable {
-    case sessionNotActive
-    case sessionInvalidated
-    case pickerDismissed
-    case pickerRestricted
-    case pickerAlreadyActive
-    case pairingFailed(String)
-    case noBluetoothIdentifier
-    case discoveryTimeout
-    case connectionFailed
-
-    public var errorDescription: String? {
-      switch self {
-      case .sessionNotActive:
-        "Bluetooth is not ready. Please ensure Bluetooth is enabled and try again."
-      case .sessionInvalidated:
-        "Bluetooth session ended unexpectedly. Please restart the app."
-      case .pickerDismissed:
-        "Device selection was cancelled."
-      case .pickerRestricted:
-        "Cannot show device picker. Please check that Bluetooth is enabled, wait a moment, and try again."
-      case .pickerAlreadyActive:
-        "Device picker is already showing."
-      case let .pairingFailed(reason):
-        "Pairing failed: \(reason)"
-      case .noBluetoothIdentifier:
-        "Selected device does not support Bluetooth connection."
-      case .discoveryTimeout:
-        "No devices found. Make sure your device is powered on and nearby."
-      case .connectionFailed:
-        "Could not connect to the device. Please try again."
-      }
-    }
-  }
 #endif
+
+// MARK: - Picker State
+
+@MainActor
+struct AccessoryPickerState {
+  struct Attempt {
+    let id: UUID
+    let presentedAt: Date
+    let filteredDiscovery: Bool
+    var hasPresented = false
+    var outcome: Outcome?
+  }
+
+  enum Outcome: String {
+    case selected
+    case cancelledAfterSelection
+    case orphanedAfterCancellation
+  }
+
+  enum SelectionDisposition {
+    case selected
+    case removeAccessory
+    case unclaimed
+    case ignored
+  }
+
+  private enum Phase {
+    case idle
+    case awaitingSelection(Attempt, CheckedContinuation<UUID, Error>)
+    case callerCancelled(Attempt)
+    case awaitingDismissal(Attempt, Settlement)
+  }
+
+  private enum Settlement {
+    case selected
+    case failed
+    case cleanupRequested
+  }
+
+  private var phase: Phase = .idle
+
+  var attempt: Attempt? {
+    switch phase {
+    case .idle: nil
+    case let .awaitingSelection(attempt, _), let .callerCancelled(attempt), let .awaitingDismissal(attempt, _): attempt
+    }
+  }
+
+  var isActive: Bool {
+    attempt != nil
+  }
+
+  @discardableResult
+  mutating func begin(
+    id: UUID,
+    presentedAt: Date,
+    filteredDiscovery: Bool,
+    continuation: CheckedContinuation<UUID, Error>
+  ) -> Bool {
+    guard !isActive else {
+      continuation.resume(throwing: AccessorySetupKitError.pickerAlreadyActive)
+      return false
+    }
+    let attempt = Attempt(id: id, presentedAt: presentedAt, filteredDiscovery: filteredDiscovery)
+    phase = .awaitingSelection(attempt, continuation)
+    return true
+  }
+
+  mutating func accessoryAdded(bluetoothID: UUID?) -> SelectionDisposition {
+    switch phase {
+    case .idle:
+      return .unclaimed
+    case let .awaitingSelection(attempt, continuation):
+      var attempt = attempt
+      attempt.outcome = .selected
+      phase = .awaitingDismissal(attempt, .selected)
+      if let bluetoothID {
+        continuation.resume(returning: bluetoothID)
+      } else {
+        continuation.resume(throwing: AccessorySetupKitError.noBluetoothIdentifier)
+      }
+      return .selected
+    case var .callerCancelled(attempt):
+      attempt.outcome = .orphanedAfterCancellation
+      phase = .awaitingDismissal(attempt, .cleanupRequested)
+      return .removeAccessory
+    case .awaitingDismissal:
+      return .ignored
+    }
+  }
+
+  mutating func cancel(attemptID: UUID) {
+    guard attempt?.id == attemptID else { return }
+    switch phase {
+    case let .awaitingSelection(attempt, continuation):
+      phase = .callerCancelled(attempt)
+      continuation.resume(throwing: CancellationError())
+    case let .awaitingDismissal(pending, settlement):
+      var attempt = pending
+      switch settlement {
+      case .selected:
+        attempt.outcome = .cancelledAfterSelection
+        phase = .awaitingDismissal(attempt, .selected)
+      case .cleanupRequested:
+        break
+      case .failed:
+        phase = .callerCancelled(attempt)
+      }
+    case .idle, .callerCancelled:
+      break
+    }
+  }
+
+  mutating func didPresent() {
+    guard var attempt else { return }
+    attempt.hasPresented = true
+    switch phase {
+    case let .awaitingSelection(_, continuation):
+      phase = .awaitingSelection(attempt, continuation)
+    case .callerCancelled:
+      phase = .callerCancelled(attempt)
+    case let .awaitingDismissal(_, settlement):
+      phase = .awaitingDismissal(attempt, settlement)
+    case .idle:
+      break
+    }
+  }
+
+  mutating func fail(_ error: AccessorySetupKitError, attemptID: UUID) {
+    guard let attempt, attempt.id == attemptID else { return }
+    switch phase {
+    case .awaitingDismissal(_, .selected), .awaitingDismissal(_, .cleanupRequested):
+      return
+    default:
+      break
+    }
+    let presentationRejected = switch error {
+    case .pickerRestricted, .pickerAlreadyActive: true
+    default: false
+    }
+    let previousPhase = phase
+    if presentationRejected || !attempt.hasPresented {
+      phase = .idle
+    } else if case .callerCancelled = previousPhase {
+      phase = .callerCancelled(attempt)
+    } else {
+      phase = .awaitingDismissal(attempt, .failed)
+    }
+    if case let .awaitingSelection(_, continuation) = previousPhase {
+      continuation.resume(throwing: error)
+    }
+  }
+
+  @discardableResult
+  mutating func dismiss() -> Attempt? {
+    let dismissedAttempt = attempt
+    let previousPhase = phase
+    phase = .idle
+    if case let .awaitingSelection(_, continuation) = previousPhase {
+      continuation.resume(throwing: AccessorySetupKitError.pickerDismissed)
+    }
+    return dismissedAttempt
+  }
+
+  mutating func invalidate() {
+    let previousPhase = phase
+    phase = .idle
+    if case let .awaitingSelection(_, continuation) = previousPhase {
+      continuation.resume(throwing: AccessorySetupKitError.sessionInvalidated)
+    }
+  }
+}
+
+// MARK: - Errors
+
+public enum AccessorySetupKitError: LocalizedError, Sendable {
+  case sessionNotActive
+  case sessionInvalidated
+  case pickerDismissed
+  case pickerRestricted
+  case pickerAlreadyActive
+  case pairingFailed(String)
+  case noBluetoothIdentifier
+  case discoveryTimeout
+  case connectionFailed
+
+  public var errorDescription: String? {
+    switch self {
+    case .sessionNotActive:
+      "Bluetooth is not ready. Please ensure Bluetooth is enabled and try again."
+    case .sessionInvalidated:
+      "Bluetooth session ended unexpectedly. Please restart the app."
+    case .pickerDismissed:
+      "Device selection was cancelled."
+    case .pickerRestricted:
+      "Cannot show device picker. Please check that Bluetooth is enabled, wait a moment, and try again."
+    case .pickerAlreadyActive:
+      "Device picker is already showing."
+    case let .pairingFailed(reason):
+      "Pairing failed: \(reason)"
+    case .noBluetoothIdentifier:
+      "Selected device does not support Bluetooth connection."
+    case .discoveryTimeout:
+      "No devices found. Make sure your device is powered on and nearby."
+    case .connectionFailed:
+      "Could not connect to the device. Please try again."
+    }
+  }
+}
+
+enum AccessorySetupKitDiscoveryCriteria {
+  static let usesFilteredDiscovery = true
+  static let bluetoothServiceUUID = BLEServiceUUID.nordicUART
+}
+
+enum AccessorySetupKitLogFormatter {
+  static func selectionMessage(
+    accessoryName: String,
+    bluetoothID: UUID?,
+    elapsed: TimeInterval?
+  ) -> String {
+    let identifier = bluetoothID?.uuidString ?? "none"
+    return "[ASK] Selected accessory '\(accessoryName)' (id: \(identifier)) after \(durationSummary(elapsed))"
+  }
+
+  static func dismissalMessage(
+    outcome: String,
+    pairedCount: Int,
+    elapsed: TimeInterval?,
+    filteredDiscovery: Bool
+  ) -> String {
+    "[ASK] Picker dismissed after \(durationSummary(elapsed)) (outcome: \(outcome), filteredDiscovery: \(filteredDiscovery), pairedCount: \(pairedCount))"
+  }
+
+  private static func durationSummary(_ elapsed: TimeInterval?) -> String {
+    guard let elapsed else { return "unknown" }
+    return "\(elapsed.formatted(.number.precision(.fractionLength(1))))s"
+  }
+}

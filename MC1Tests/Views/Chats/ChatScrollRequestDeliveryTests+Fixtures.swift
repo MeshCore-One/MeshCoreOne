@@ -48,12 +48,11 @@ extension ChatScrollRequestDeliveryTests {
         heardRepeats: 0, retryAttempt: 0, maxRetryAttempts: 0
       )
       if hiddenMiddlePage, (3..<(3 + ChatCoordinator.pageSize)).contains(offset) {
-        let reactions = ReactionService()
         message.direction = .outgoing
         message.status = .sent
         message.text = isChannel
-          ? reactions.buildReactionText(emoji: "👍", targetSender: "Alice", targetText: "Message 0", targetTimestamp: 1000)
-          : reactions.buildDMReactionText(emoji: "👍", targetText: "Message 0", targetTimestamp: 1000)
+          ? ReactionParser.buildReactionText(emoji: "👍", targetSender: "Alice", targetText: "Message 0", targetTimestamp: 1000)
+          : ReactionParser.buildDMReactionText(emoji: "👍", targetText: "Message 0", targetTimestamp: 1000)
       }
       messages.append(message)
       try await dataStore.saveMessage(message)
@@ -64,7 +63,7 @@ extension ChatScrollRequestDeliveryTests {
       registry.coordinator(for: conversation.coordinatorID),
       dataStore: { dataStore }, senderTables: { .empty }, postApply: nil
     )
-    let outcome = await timeline.open(conversation, reactions: nil, populateMode: .replace)
+    let outcome = await timeline.open(conversation, populateMode: .replace)
     guard case .loaded = outcome else {
       throw FixtureError.failedToPopulate
     }

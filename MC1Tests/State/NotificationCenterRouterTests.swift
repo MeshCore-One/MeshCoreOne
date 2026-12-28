@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 import UserNotifications
 
@@ -13,23 +12,22 @@ struct NotificationCenterRouterTests {
     let contactID = UUID()
     let radioID = UUID()
     let router = NotificationCenterRouter()
-    let appState = try AppState(
-      modelContainer: PersistenceStore.createContainer(inMemory: true),
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(
+      modelContainer: container,
       isPlaceholder: true
     )
     defer { appState.shutdown() }
     router.adopt(appState)
 
-    let session = MeshCoreSession(transport: MockTransport())
     let services = ServiceContainer(
-      session: session,
+      host: container.host,
       dataStore: appState.connectionManager.persistenceStore,
       radioID: radioID
     )
     defer {
       Task {
         await services.tearDown()
-        await session.stop()
       }
     }
     services.notificationService.setActiveConversation(contactID: contactID)
@@ -51,8 +49,8 @@ struct NotificationCenterRouterTests {
 
     let router = NotificationCenterRouter()
     let radioID = UUID()
-    let firstContact = makeContact(radioID: radioID)
-    let secondContact = makeContact(radioID: radioID)
+    let firstContact = makeContact(radioID: radioID, keyByte: 0xAA)
+    let secondContact = makeContact(radioID: radioID, keyByte: 0xBB)
 
     await router.handleAction(.directMessageReply(contactID: firstContact.id, text: "buffered reply"))
     await router.handleAction(.directMessageTap(contactID: firstContact.id))
@@ -230,11 +228,12 @@ struct NotificationCenterRouterTests {
 
   private func makeContact(
     radioID: UUID,
+    keyByte: UInt8 = 0xAA,
     unreadCount: Int = 0,
     unreadMentionCount: Int = 0
   ) -> ContactDTO {
     ContactDTO(
-      id: UUID(), radioID: radioID, publicKey: Data(repeating: 0xAA, count: 32),
+      id: UUID(), radioID: radioID, publicKey: Data(repeating: keyByte, count: 32),
       name: "Contact", typeRawValue: 0x01, flags: 0, outPathLength: 0, outPath: Data(),
       lastAdvertTimestamp: 0, latitude: 0, longitude: 0, lastModified: 0,
       lastHeardTimestamp: nil, nickname: nil, isBlocked: false, isMuted: false,

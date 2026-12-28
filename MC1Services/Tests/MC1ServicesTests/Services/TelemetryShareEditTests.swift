@@ -1,6 +1,5 @@
 import Foundation
 @testable import MC1Services
-@testable import MeshCore
 import Testing
 
 @Suite("Telemetry share edit rules")

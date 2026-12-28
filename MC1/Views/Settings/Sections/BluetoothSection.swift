@@ -206,12 +206,7 @@ struct BluetoothSection: View {
         try await settingsService.setBlePin(pinValue)
 
         // Reboot device to apply PIN change - iOS auto-reconnects
-        // Timeout is expected since device disconnects before write callback
-        do {
-          try await settingsService.reboot()
-        } catch BLEError.operationTimeout {
-          // Expected - device reboots before BLE write callback arrives
-        }
+        try await settingsService.reboot()
       } catch {
         errorMessage = error.userFacingMessage
         // Revert
@@ -249,12 +244,7 @@ struct BluetoothSection: View {
         try await settingsService.setBlePin(pin)
 
         // Reboot device to apply PIN change - iOS auto-reconnects
-        // Timeout is expected since device disconnects before write callback
-        do {
-          try await settingsService.reboot()
-        } catch BLEError.operationTimeout {
-          // Expected - device reboots before BLE write callback arrives
-        }
+        try await settingsService.reboot()
       } catch {
         errorMessage = error.userFacingMessage
         // Revert

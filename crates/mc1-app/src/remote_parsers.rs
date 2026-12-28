@@ -84,22 +84,35 @@ pub fn rewrite_remote_cli_command(command: &str, unix_secs: i64) -> String {
     trimmed.to_owned()
 }
 
+fn strip_optional_cli_prefix(command: &str) -> &str {
+    let trimmed = strip_leading_cli_spaces(command);
+    if trimmed.len() > 4 && trimmed.as_bytes()[2] == b'|' {
+        &trimmed[3..]
+    } else {
+        trimmed
+    }
+}
+
+pub fn is_remote_region_load_command(command: &str) -> bool {
+    let body = strip_leading_cli_spaces(strip_optional_cli_prefix(command));
+    let mut parts = body.split(' ').filter(|part| !part.is_empty());
+    let (Some(head), Some(sub)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    head.get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("region"))
+        && sub.eq_ignore_ascii_case("load")
+}
+
 pub fn classify_no_reply_command(command: &str) -> Option<NoReplyCommandKind> {
-    let trimmed = strip_leading_cli_spaces(command).trim_end_matches(' ');
-    if matches_verb(trimmed, "reboot") || matches_verb(trimmed, "clkreboot") {
+    let trimmed = strip_optional_cli_prefix(command);
+    if trimmed.starts_with("reboot") || trimmed.starts_with("clkreboot") {
         Some(NoReplyCommandKind::Reboot)
-    } else if matches_verb(trimmed, "poweroff") || matches_verb(trimmed, "shutdown") {
+    } else if trimmed.starts_with("poweroff") || trimmed.starts_with("shutdown") {
         Some(NoReplyCommandKind::PowerOff)
     } else {
         None
     }
-}
-
-fn matches_verb(trimmed: &str, verb: &str) -> bool {
-    trimmed == verb
-        || trimmed
-            .strip_prefix(verb)
-            .is_some_and(|rest| rest.starts_with(' '))
 }
 
 pub fn is_admin_password_change_command(command: &str) -> bool {
@@ -292,13 +305,25 @@ mod tests {
             ("  clkreboot now ", Some(NoReplyCommandKind::Reboot)),
             ("  poweroff", Some(NoReplyCommandKind::PowerOff)),
             ("shutdown now", Some(NoReplyCommandKind::PowerOff)),
+            ("rebootx", Some(NoReplyCommandKind::Reboot)),
+            ("poweroffx", Some(NoReplyCommandKind::PowerOff)),
+            ("01|reboot", Some(NoReplyCommandKind::Reboot)),
             ("REBOOT", None),
             ("POWEROFF", None),
-            ("rebootx", None),
+            ("Reboot now", None),
+            (" SHUTDOWN ", None),
+            ("rebot", None),
             ("get name", None),
         ] {
             assert_eq!(classify_no_reply_command(cmd), want, "{cmd}");
         }
+        assert!(is_remote_region_load_command("region load"));
+        assert!(is_remote_region_load_command("  REGION   LOAD "));
+        assert!(is_remote_region_load_command("01|region load"));
+        assert!(is_remote_region_load_command("  01| region load"));
+        assert!(!is_remote_region_load_command("region"));
+        assert!(!is_remote_region_load_command("region save"));
+        assert!(!is_remote_region_load_command("get region load"));
         assert!(is_admin_password_change_command("  password newpass"));
         assert!(!is_admin_password_change_command("PASSWORD newpass"));
         assert!(!is_admin_password_change_command("password   "));
@@ -306,6 +331,7 @@ mod tests {
             rewrite_remote_cli_command("clock sync", 1_700_000_000),
             "time 1700000000"
         );
+        assert!(validate_sensor_command(" ").is_ok());
         assert!(validate_sensor_command(&"a".repeat(MAX_DIRECT_MESSAGE_LENGTH)).is_ok());
         assert_eq!(
             validate_sensor_command(&"a".repeat(MAX_DIRECT_MESSAGE_LENGTH + 1)),

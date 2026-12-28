@@ -5,15 +5,16 @@ import Testing
 @Suite("ChatCoordinatorRegistry")
 @MainActor
 struct ChatCoordinatorRegistryTests {
-  private func makeRegistry() throws -> ChatCoordinatorRegistry {
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let dataStore = PersistenceStore(modelContainer: container)
-    return ChatCoordinatorRegistry(dataStore: dataStore)
+  private func makeRegistry(capacity: Int = ChatCoordinatorRegistry.defaultCapacity) throws -> (TestRustRuntime, ChatCoordinatorRegistry) {
+    let runtime = try TestRustRuntime()
+    let dataStore = RustDataStore(host: runtime.host)
+    return (runtime, ChatCoordinatorRegistry(dataStore: dataStore, capacity: capacity))
   }
 
   @Test
   func `coordinator(for:) returns the same instance on repeat calls`() throws {
-    let registry = try makeRegistry()
+    let (runtime, registry) = try makeRegistry()
+    defer { runtime.shutdown() }
     let id = ChatConversationID.dm(radioID: UUID(), contactID: UUID())
 
     let first = registry.coordinator(for: id)
@@ -24,7 +25,8 @@ struct ChatCoordinatorRegistryTests {
 
   @Test
   func `Distinct conversation IDs yield distinct coordinators`() throws {
-    let registry = try makeRegistry()
+    let (runtime, registry) = try makeRegistry()
+    defer { runtime.shutdown() }
     let radioID = UUID()
     let dmID = ChatConversationID.dm(radioID: radioID, contactID: UUID())
     let channelID = ChatConversationID.channel(radioID: radioID, channelIndex: 0)
@@ -36,9 +38,8 @@ struct ChatCoordinatorRegistryTests {
   }
 
   @Test func `coordinator exceeding cap evicts least recently used`() throws {
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let store = PersistenceStore(modelContainer: container)
-    let registry = ChatCoordinatorRegistry(dataStore: store, capacity: 2)
+    let (runtime, registry) = try makeRegistry(capacity: 2)
+    defer { runtime.shutdown() }
     let radioID = UUID()
 
     let idA = ChatConversationID.dm(radioID: radioID, contactID: UUID())
@@ -54,9 +55,8 @@ struct ChatCoordinatorRegistryTests {
   }
 
   @Test func `coordinator touching entry promotes it to most recently used`() throws {
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let store = PersistenceStore(modelContainer: container)
-    let registry = ChatCoordinatorRegistry(dataStore: store, capacity: 2)
+    let (runtime, registry) = try makeRegistry(capacity: 2)
+    defer { runtime.shutdown() }
     let radioID = UUID()
 
     let idA = ChatConversationID.dm(radioID: radioID, contactID: UUID())
@@ -73,7 +73,8 @@ struct ChatCoordinatorRegistryTests {
   }
 
   @Test func `remove(for:) evicts only that conversation so the next lookup starts fresh`() throws {
-    let registry = try makeRegistry()
+    let (runtime, registry) = try makeRegistry()
+    defer { runtime.shutdown() }
     let radioID = UUID()
     let channelID = ChatConversationID.channel(radioID: radioID, channelIndex: 3)
     let dmID = ChatConversationID.dm(radioID: radioID, contactID: UUID())

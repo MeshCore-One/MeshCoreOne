@@ -78,7 +78,7 @@ enum SettingsRoot: CaseIterable, Sendable, CustomTestStringConvertible {
     case .blocksAndFilters:
       [L10n.Settings.Blocking.channelSenders]
     case .appearance:
-      [L10n.Settings.Appearance.Scheme.header]
+      [L10n.Settings.Appearance.Themes.sectionTitle, L10n.Settings.Appearance.Scheme.system]
     case .maps:
       [L10n.Settings.Maps.appearance]
     case .language:

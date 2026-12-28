@@ -30,10 +30,7 @@ use std::sync::Arc;
 pub(crate) enum HandshakeState {
     DeviceInfo,
     SelfInfo(DeviceCapabilities),
-    FloodScopeReset {
-        caps: DeviceCapabilities,
-        self_info: SelfInfo,
-    },
+    FloodScopeReset(Box<(DeviceCapabilities, SelfInfo)>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +54,6 @@ pub struct ActiveConnection {
     pub(crate) transport_id: DeviceId,
     pub(crate) connection_method: Option<ConnectionMethodDto>,
     pub(crate) utc_offset_secs: Option<i32>,
-    pub(crate) initial_force_full_sync: bool,
     pub(crate) device_id: Option<DeviceId>,
     pub(crate) radio_id: Option<RadioId>,
     pub(crate) public_key: Option<PublicKey>,
@@ -67,9 +63,13 @@ pub struct ActiveConnection {
     pub(crate) max_channels: u8,
     pub(crate) client_repeat: bool,
     pub(crate) erase_in_progress: bool,
-    pub(crate) awaiting_factory_reset: Option<(UuidBytes, CommandHandle, bool)>,
+    pub(crate) awaiting_factory_reset: Option<(UuidBytes, CommandHandle)>,
+    pub(crate) last_contact_write_mono: Option<MonotonicMillis>,
     pub(crate) wifi_reboot_pending: bool,
     pub(crate) manufacturer_name: String,
+    pub(crate) companion_rtc_floor: u32,
+    pub(crate) companion_rtc_updated_mono: Option<MonotonicMillis>,
+    pub(crate) companion_last_unique: u32,
     pub(crate) link: RadioLink<CommandTag>,
     pub(crate) radio_private_key: Option<ExpandedPrivateKey>,
     pub(crate) private_key_export_unsupported: bool,
@@ -90,7 +90,6 @@ impl ActiveConnection {
         transport_id: DeviceId,
         connection_method: Option<ConnectionMethodDto>,
         utc_offset_secs: Option<i32>,
-        initial_force_full_sync: bool,
         link: RadioLink<CommandTag>,
     ) -> Self {
         Self {
@@ -99,7 +98,6 @@ impl ActiveConnection {
             transport_id,
             connection_method,
             utc_offset_secs,
-            initial_force_full_sync,
             device_id: None,
             radio_id: None,
             public_key: None,
@@ -110,8 +108,12 @@ impl ActiveConnection {
             client_repeat: false,
             erase_in_progress: false,
             awaiting_factory_reset: None,
+            last_contact_write_mono: None,
             wifi_reboot_pending: false,
             manufacturer_name: String::new(),
+            companion_rtc_floor: 0,
+            companion_rtc_updated_mono: None,
+            companion_last_unique: 0,
             link,
             radio_private_key: None,
             private_key_export_unsupported: false,
@@ -168,12 +170,71 @@ impl ActiveConnection {
             ConnectionLifecycle::Switchover(_) | ConnectionLifecycle::PostSwitchoverImport
         )
     }
+
+    pub(crate) fn note_contact_write(&mut self, now: MonotonicMillis) {
+        self.last_contact_write_mono = Some(match self.last_contact_write_mono {
+            Some(prev) if prev > now => prev,
+            _ => now,
+        });
+    }
+
+    pub(crate) fn contact_quiet_until(&self) -> Option<MonotonicMillis> {
+        self.last_contact_write_mono.map(|last| {
+            MonotonicMillis(
+                last.0
+                    .saturating_add(crate::identity::CONTACT_WRITE_QUIET_WINDOW_MS),
+            )
+        })
+    }
+
+    pub(crate) fn projected_companion_rtc(&self, now: MonotonicMillis, ceil: bool) -> u32 {
+        let Some(updated) = self.companion_rtc_updated_mono else {
+            return self.companion_rtc_floor;
+        };
+        let delta = now.0.saturating_sub(updated.0);
+        let elapsed_secs = (if ceil {
+            delta.saturating_add(999)
+        } else {
+            delta
+        } / 1_000)
+            .min(u64::from(u32::MAX)) as u32;
+        self.companion_rtc_floor.saturating_add(elapsed_secs)
+    }
+
+    pub(crate) fn absorb_link_rtc_updates(&mut self, clock: EngineClock) {
+        let (observed, unique_observed, unique_bumps) = self.link.take_rtc_updates();
+        if let Some(secs) = observed {
+            let projected = self.projected_companion_rtc(clock.monotonic, false);
+            self.companion_rtc_floor = projected.max(secs);
+            self.companion_rtc_updated_mono = Some(clock.monotonic);
+        }
+        if let Some(tag_secs) = unique_observed {
+            self.companion_last_unique = self.companion_last_unique.max(tag_secs);
+        }
+        for _ in 0..unique_bumps {
+            let t = self
+                .projected_companion_rtc(clock.monotonic, true)
+                .max(clock.unix.0);
+            if t <= self.companion_last_unique {
+                self.companion_last_unique = self.companion_last_unique.saturating_add(1);
+            } else {
+                self.companion_last_unique = t;
+            }
+        }
+    }
+
+    pub(crate) fn effective_room_wire_now(&self, clock: EngineClock) -> u32 {
+        self.projected_companion_rtc(clock.monotonic, false)
+            .max(self.companion_last_unique)
+            .max(clock.unix.0)
+    }
 }
 
 pub struct AppEngine {
     pub(crate) store: Arc<SqliteStore>,
     pub(crate) secret_store: Arc<dyn SecretStore>,
     pub(crate) remote_flood_fallback_enabled: bool,
+    pub(crate) dm_send_budget: crate::types::DmSendBudget,
     pub(crate) connected_sessions: BTreeSet<UuidBytes>,
     pub(crate) watchlist_firmware_checked: BTreeMap<(RadioId, UuidBytes), u32>,
     pub(crate) swept_blocked_names: BTreeMap<RadioId, BTreeSet<String>>,
@@ -196,6 +257,7 @@ impl AppEngine {
             store,
             secret_store,
             remote_flood_fallback_enabled: true,
+            dm_send_budget: crate::types::DmSendBudget::default(),
             connected_sessions: BTreeSet::new(),
             watchlist_firmware_checked: BTreeMap::new(),
             swept_blocked_names: BTreeMap::new(),
@@ -206,30 +268,6 @@ impl AppEngine {
             is_in_foreground: true,
             text_rules_preference: None,
             active: None,
-        }
-    }
-
-    pub(crate) fn has_active_failed_route_repair(
-        &mut self,
-        radio_id: RadioId,
-        public_key: PublicKey,
-        now: MonotonicMillis,
-    ) -> bool {
-        self.active.as_mut().is_some_and(|a| {
-            a.radio_id == Some(radio_id) && a.link.has_active_failed_repair(public_key.0, now)
-        })
-    }
-
-    pub(crate) fn record_failed_route_repair(
-        &mut self,
-        radio_id: RadioId,
-        public_key: PublicKey,
-        now: MonotonicMillis,
-    ) {
-        if let Some(a) = self.active.as_mut()
-            && a.radio_id == Some(radio_id)
-        {
-            a.link.record_failed_repair(public_key.0, now);
         }
     }
 
@@ -331,14 +369,11 @@ impl AppEngine {
                 return emit_cli_done(fx, q.op_id, q.public_key, Err(OpError::Cancelled));
             }
             if let Some(ex) = peer.active.take_if(|ex| ex.op.op_id == op_id) {
-                let p6 = ex.op.prefix6();
-                let phase = ex.region_load_phase;
                 return self.cancel_handle_and_drain(
                     ex.active_session_handle(),
                     clock,
                     fx,
                     |this, cx| {
-                        this.clear_region_load_if_active(p6, phase);
                         this.finish_cli_slot_and_advance(&ex.op, Err(OpError::Cancelled), cx)
                     },
                 );
@@ -355,8 +390,8 @@ impl AppEngine {
             .iter()
             .position(|(id, _)| *id == Some(op_id))
         {
-            if let Some((_, task)) = a.settings.queue.remove(pos) {
-                task.emit_error(Some(op_id), OpError::Cancelled, fx);
+            if a.settings.queue.remove(pos).is_some() {
+                crate::settings::emit_settings_done(fx, op_id, Err(OpError::Cancelled));
             }
             return Ok(());
         }
@@ -367,17 +402,8 @@ impl AppEngine {
                 {
                     plan.applied_preset_id = None;
                     this.commit_radio_plan(plan, None, true, cx.fx)?;
-                    cx.fx.push(EngineEffect::Op(
-                        crate::types::OpCompletion::SettingsOpCompleted {
-                            op_id,
-                            result: Err(OpError::Cancelled),
-                        },
-                    ));
-                } else {
-                    active
-                        .state
-                        .emit_error(Some(op_id), OpError::Cancelled, cx.fx);
                 }
+                crate::settings::emit_settings_done(cx.fx, op_id, Err(OpError::Cancelled));
                 this.pump_radio_lane(cx)
             });
         }
@@ -401,8 +427,18 @@ impl AppEngine {
         Ok(())
     }
 
+    pub const fn dm_send_budget(&self) -> crate::types::DmSendBudget {
+        self.dm_send_budget
+    }
+
     pub fn active(&self) -> Option<&ActiveConnection> {
         self.active.as_ref()
+    }
+
+    pub(crate) fn effective_room_wire_now(&self, clock: EngineClock) -> u32 {
+        self.active
+            .as_ref()
+            .map_or(clock.unix.0, |a| a.effective_room_wire_now(clock))
     }
 
     pub fn next_deadline(&self) -> Option<MonotonicMillis> {
@@ -413,8 +449,13 @@ impl AppEngine {
             );
             let can_run_delta =
                 matches!(a.lifecycle, ConnectionLifecycle::Ready) && a.sync.is_idle();
+            let switchover_deadline = match &a.lifecycle {
+                ConnectionLifecycle::Switchover(sw) if !a.erase_in_progress => sw.next_deadline(),
+                _ => None,
+            };
             [
                 a.link.next_deadline(),
+                switchover_deadline,
                 a.sync.next_deadline(synced_or_ready),
                 a.live_discovery
                     .next_deadline(self.is_in_foreground, can_run_delta),
@@ -447,12 +488,10 @@ impl AppEngine {
                 transport_id,
                 connection_method,
                 utc_offset_secs,
-                force_full_sync,
             } => self.handle_transport_connected(
                 transport_id,
                 connection_method,
                 utc_offset_secs,
-                force_full_sync,
                 clock,
                 fx,
             )?,
@@ -464,7 +503,11 @@ impl AppEngine {
                     .active
                     .as_mut()
                     .filter(|a| a.generation == generation)
-                    .map(|a| a.link.handle_inbound_frame(&bytes, clock.monotonic))
+                    .map(|a| {
+                        let eff = a.link.handle_inbound_frame(&bytes, clock.monotonic);
+                        a.absorb_link_rtc_updates(clock);
+                        eff
+                    })
                 {
                     self.drain_link_effects(eff, clock, fx)?;
                 }
@@ -642,6 +685,13 @@ impl AppEngine {
             I::ProtectedDataWillBecomeUnavailable => self.handle_device_locked(clock, fx)?,
             I::SetRemoteFloodFallbackEnabled(enabled) => {
                 self.remote_flood_fallback_enabled = enabled
+            }
+            I::SetDmSendBudget {
+                direct_attempts,
+                flood_attempts,
+            } => {
+                self.dm_send_budget =
+                    crate::types::DmSendBudget::clamped(direct_attempts, flood_attempts);
             }
             I::LoginRemoteNode {
                 op_id,
@@ -876,33 +926,6 @@ impl AppEngine {
         Ok(())
     }
 
-    pub(crate) fn disconnect_active_link_for_teardown(&mut self, fx: &mut Fx) {
-        let Some(active) = self.active.as_mut() else {
-            return;
-        };
-        if let Some((_, handle, dispatched)) = active.awaiting_factory_reset.as_mut()
-            && active.link.is_handle_dispatched(*handle)
-        {
-            *dispatched = true;
-        }
-        for (handle, op) in active.settings.local_ops.values_mut() {
-            if let crate::settings::LocalRadioOp::PowerOff { dispatched } = op
-                && active.link.is_handle_dispatched(*handle)
-            {
-                *dispatched = true;
-            }
-        }
-        let generation = active.generation;
-        for write_id in active.link.on_transport_disconnected() {
-            fx.push(EngineEffect::Transport(
-                crate::types::TransportDirective::CancelWrite {
-                    generation,
-                    write_id,
-                },
-            ));
-        }
-    }
-
     fn handle_transport_disconnected(&mut self, generation: LinkGeneration, fx: &mut Fx) -> AppRes {
         let matches_active = self
             .active
@@ -911,8 +934,7 @@ impl AppEngine {
         if !matches_active {
             return Ok(());
         }
-        self.disconnect_active_link_for_teardown(fx);
-        self.teardown_active_connection(false, false, fx)
+        self.teardown_active_connection_inner(true, false, false, fx)
     }
 
     fn handle_tick(&mut self, clock: EngineClock, fx: &mut Fx) -> AppRes {
@@ -930,6 +952,7 @@ impl AppEngine {
             self.drain_link_effects(link_effects, clock, fx)?;
         }
 
+        self.fire_due_identity_switchover_timers(clock, fx)?;
         self.fire_due_sync_timers(clock, fx)?;
         self.fire_due_live_discovery_timers(clock, fx)?;
         self.fire_due_send_queue_timers(clock, fx)?;
@@ -957,7 +980,33 @@ impl AppEngine {
         fail_pending_acks: bool,
         fx: &mut Fx,
     ) -> AppRes {
+        self.teardown_active_connection_inner(false, request_transport_close, fail_pending_acks, fx)
+    }
+
+    pub(crate) fn teardown_active_connection_inner(
+        &mut self,
+        disconnect_link: bool,
+        request_transport_close: bool,
+        fail_pending_acks: bool,
+        fx: &mut Fx,
+    ) -> AppRes {
+        // Inspect live link dispatch state before on_transport_disconnected clears active_local.
         self.teardown_settings_on_disconnect(fx);
+        let factory_reset_dispatched = self.active.as_ref().is_some_and(|a| {
+            a.awaiting_factory_reset
+                .is_some_and(|(_, handle)| a.link.is_handle_dispatched(handle))
+        });
+        if disconnect_link && let Some(active) = self.active.as_mut() {
+            let generation = active.generation;
+            for write_id in active.link.on_transport_disconnected() {
+                fx.push(EngineEffect::Transport(
+                    crate::types::TransportDirective::CancelWrite {
+                        generation,
+                        write_id,
+                    },
+                ));
+            }
+        }
         let (disconnected_radio_id, failed_retry_room_messages) =
             self.teardown_remote_ops(OpError::NotConnected, None, fx)?;
         self.end_sync_activity_once(fx);
@@ -968,9 +1017,9 @@ impl AppEngine {
 
         let mut cancel_unsubmitted_factory_reset = None;
         if let Some(rid) = active.radio_id
-            && let Some((pairing_id, handle, dispatched)) = active.awaiting_factory_reset
+            && let Some((pairing_id, _)) = active.awaiting_factory_reset
         {
-            if dispatched || active.link.is_handle_dispatched(handle) {
+            if factory_reset_dispatched {
                 fx.push(EngineEffect::Transport(
                     crate::types::TransportDirective::RemovePairing {
                         radio_id: rid,

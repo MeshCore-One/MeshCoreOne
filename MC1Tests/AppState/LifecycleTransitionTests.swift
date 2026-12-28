@@ -2,6 +2,7 @@ import Foundation
 @testable import MC1
 @testable import MC1Services
 import Testing
+import UserNotifications
 
 @Suite("AppState Lifecycle Transition Tests", .timeLimit(.minutes(1)))
 @MainActor
@@ -116,57 +117,51 @@ struct LifecycleTransitionTests {
   }
 
   @Test
-  func `toolbar resume probe names chrome without contact identity`() {
-    let appState = AppState()
-    let secretName = "PII-SHOULD-NOT-LEAK"
-    appState.navigation.selectedTab = AppTab.map.rawValue
-    appState.navigation.chatsSelectedRoute = .direct(Self.makeContact(name: secretName))
-    appState.navigation.selectedTool = .lineOfSight
-    appState.navigation.selectedSetting = .maps
-    appState.navigation.nodesSelection = .discovery
-    let message = appState.toolbarResumeProbeMessage(
-      source: "returnToForeground",
-      scene: "background->active"
+  func `handleReturnToForeground refreshes notification authorization cache`() async throws {
+    let suiteName = "test.lifecycle-notification-auth.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defaults.removePersistentDomain(forName: suiteName)
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
+    let statusBox = AuthorizationStatusBox(status: .denied)
+    let notificationService = NotificationService(
+      notificationDefaults: defaults,
+      systemOperations: NotificationService.SystemOperations(
+        setBadgeCount: { _ in },
+        deliveredRequests: { [] },
+        removeDeliveredNotifications: { _ in },
+        authorizationStatus: { statusBox.status }
+      )
     )
-
-    #expect(message.contains("[DBG-toolbar-resume]"))
-    #expect(message.contains("source=returnToForeground"))
-    #expect(message.contains("scene=background->active"))
-    #expect(message.contains("tab=map"))
-    #expect(message.contains("chatRoute=direct"))
-    #expect(message.contains("nodesDetail=discovery"))
-    #expect(message.contains("tool=lineOfSight"))
-    #expect(message.contains("setting=maps"))
-    #expect(message.contains("connection=disconnected"))
-    #expect(message.contains("hasDevice=false"))
-    #expect(!message.contains(secretName))
-  }
-
-  private static func makeContact(name: String) -> ContactDTO {
-    ContactDTO(
-      id: UUID(),
+    let services = ServiceContainer(
+      host: container.host,
+      dataStore: appState.connectionManager.persistenceStore,
       radioID: UUID(),
-      publicKey: Data(repeating: 0xAA, count: 32),
-      name: name,
-      typeRawValue: 0x01,
-      flags: 0,
-      outPathLength: 0,
-      outPath: Data(),
-      lastAdvertTimestamp: 0,
-      latitude: 0,
-      longitude: 0,
-      lastModified: 0,
-      lastHeardTimestamp: nil,
-      nickname: nil,
-      isBlocked: false,
-      isMuted: false,
-      isFavorite: false,
-      lastMessageDate: nil,
-      unreadCount: 0,
-      unreadMentionCount: 0,
-      ocvPreset: nil,
-      customOCVArrayString: nil
+      notificationService: notificationService
     )
+    appState.connectionManager.setTestState(services: services)
+    appState.setBLELifecycleOverridesForTesting(enterBackground: {}, becomeActive: {})
+
+    await appState.handleReturnToForeground()
+    #expect(notificationService.authorizationStatus == .denied)
+    #expect(!notificationService.isAuthorized)
+
+    statusBox.status = .authorized
+    await appState.handleReturnToForeground()
+    #expect(notificationService.authorizationStatus == .authorized)
+    #expect(notificationService.isAuthorized)
+
+    statusBox.status = .denied
+    await appState.handleReturnToForeground()
+    #expect(notificationService.authorizationStatus == .denied)
+    #expect(!notificationService.isAuthorized)
+
+    appState.connectionManager.setTestState(services: .some(nil))
+    await services.tearDown()
+    appState.shutdown()
+    container.shutdown()
   }
 
   @MainActor
@@ -195,5 +190,14 @@ private actor TransitionRecorder {
 
   func record(_ event: String) {
     events.append(event)
+  }
+}
+
+@MainActor
+private final class AuthorizationStatusBox {
+  var status: UNAuthorizationStatus
+
+  init(status: UNAuthorizationStatus) {
+    self.status = status
   }
 }

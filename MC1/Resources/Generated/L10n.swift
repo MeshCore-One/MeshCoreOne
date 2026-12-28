@@ -6600,6 +6600,10 @@ public enum L10n {
           public static func decompressedTooLarge(_ p1: Int) -> String {
             return L10n.tr("Settings", "settings.backup.error.decompressed_too_large", p1, fallback: "The backup file expands past the safe size limit (%d MB uncompressed).")
           }
+          /// Backup error: device is locked during backup operation
+          public static let deviceLocked = L10n.tr("Settings", "settings.backup.error.device_locked", fallback: "Unlock the device before exporting or importing a backup.")
+          /// Backup error: device storage is full
+          public static let diskFull = L10n.tr("Settings", "settings.backup.error.disk_full", fallback: "Not enough storage space is available on this device.")
           /// Backup error: export failed; %@ is underlying error
           public static func exportFailed(_ p1: Any) -> String {
             return L10n.tr("Settings", "settings.backup.error.export_failed", String(describing: p1), fallback: "Failed to create backup: %@")
@@ -6614,6 +6618,8 @@ public enum L10n {
           }
           /// Backup error: file is corrupt or unreadable
           public static let invalidFile = L10n.tr("Settings", "settings.backup.error.invalid_file", fallback: "The backup file is invalid or could not be read.")
+          /// Backup error: pending radio erase blocks backup operation
+          public static let radioErasePending = L10n.tr("Settings", "settings.backup.error.radio_erase_pending", fallback: "Finish erasing the pending radio before exporting or importing a backup.")
           /// Backup error: file version too new; %1$d found, %2$d max supported
           public static func unsupportedVersion(_ p1: Int, _ p2: Int) -> String {
             return L10n.tr("Settings", "settings.backup.error.unsupported_version", p1, p2, fallback: "This backup was created with a newer format (version %1$d). This app supports up to version %2$d. Please update the app and try again.")
@@ -6639,6 +6645,10 @@ public enum L10n {
             public static let message = L10n.tr("Settings", "settings.backup.export.alert.message", fallback: "This backup includes channel encryption keys, message history, your contact list, and the WiFi node's local network address and port. The backup may also include GPS coordinates captured from radios. Store the exported file securely.")
             /// Export confirmation alert title
             public static let title = L10n.tr("Settings", "settings.backup.export.alert.title", fallback: "Security Notice")
+          }
+          public enum Error {
+            /// Export failure title
+            public static let title = L10n.tr("Settings", "settings.backup.export.error.title", fallback: "Export Failed")
           }
           public enum Success {
             /// VoiceOver announcement when the export success sheet appears; %@ is the filename
@@ -6777,6 +6787,18 @@ public enum L10n {
             }
             /// Import success title
             public static let title = L10n.tr("Settings", "settings.backup.import.success.title", fallback: "Import Complete")
+          }
+        }
+        public enum Migration {
+          public enum Error {
+            /// Legacy migration error: migration cancelled
+            public static let cancelled = L10n.tr("Settings", "settings.backup.migration.error.cancelled", fallback: "Data migration was cancelled.")
+            /// Legacy migration error: migration failed; %@ is underlying error
+            public static func failed(_ p1: Any) -> String {
+              return L10n.tr("Settings", "settings.backup.migration.error.failed", String(describing: p1), fallback: "Failed to migrate app data: %@")
+            }
+            /// Legacy migration error: insufficient storage space
+            public static let insufficientStorage = L10n.tr("Settings", "settings.backup.migration.error.insufficient_storage", fallback: "Insufficient storage space for migration. Free up space and try again.")
           }
         }
       }

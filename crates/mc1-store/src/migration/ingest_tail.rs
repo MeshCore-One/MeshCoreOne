@@ -49,12 +49,13 @@ impl LocalMigrationWriter {
         cancel: &AtomicBool,
     ) -> Result<usize, StorageError> {
         check_cancel(cancel)?;
-        let sql = "INSERT OR IGNORE INTO trace_path_runs (id, saved_path_id, date, success, round_trip_ms, hops_data) VALUES (?1, ?2, ?3, ?4, ?5, ?6);";
+        let sql = "INSERT OR IGNORE INTO trace_path_runs (id, saved_path_id, date, success, round_trip_ms, hops_data, end_snr) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);";
         self.ingest_each(rows, cancel, sql, |stmt, row| {
             let Some(parent_id) = row.saved_path_id else {
                 return Ok(0);
             };
             check_finite(row.date, "date")?;
+            check_opt_finite(row.end_snr, "end_snr")?;
             for &hop in &row.hops_snr {
                 check_finite(hop, "hops_snr")?;
             }
@@ -65,7 +66,8 @@ impl LocalMigrationWriter {
                 row.date,
                 row.success,
                 row.round_trip_ms,
-                &hops_data
+                &hops_data,
+                row.end_snr
             ])?)
         })
     }

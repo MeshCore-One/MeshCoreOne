@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 import OSLog
 
 // MARK: - Device Service Errors
@@ -23,23 +22,59 @@ public enum DeviceServiceError: Error, LocalizedError, Sendable {
 /// Service for managing device-level data and settings persistence.
 /// Handles local device configuration that doesn't require MeshCore communication.
 public actor DeviceService {
-  private let dataStore: any DevicePersisting
+  private let dataStore: RustDataStore
+  private let radioID: UUID?
   private let logger = PersistentLogger(subsystem: "com.mc1", category: "DeviceService")
-
-  /// Callback invoked when device data is successfully updated.
-  /// Used to refresh ConnectionManager.connectedDevice for UI updates.
-  /// Installed by `AppState.wireDeviceUpdateCallbacks`.
   private var onDeviceUpdated: (@Sendable (DeviceDTO) async -> Void)?
+  private var observationTask: Task<Void, Never>?
 
-  init(dataStore: any DevicePersisting) {
+  public init(dataStore: RustDataStore, radioID: UUID? = nil) {
     self.dataStore = dataStore
+    self.radioID = radioID
   }
 
-  /// Sets the callback for device updates.
+  deinit {
+    observationTask?.cancel()
+  }
+
   public func setDeviceUpdateCallback(
     _ callback: @escaping @Sendable (DeviceDTO) async -> Void
   ) {
     onDeviceUpdated = callback
+    startDeviceObservationIfNeeded()
+  }
+
+  public func stopMonitoring() {
+    observationTask?.cancel()
+    observationTask = nil
+    onDeviceUpdated = nil
+  }
+
+  private func startDeviceObservationIfNeeded() {
+    guard observationTask == nil else { return }
+    let epochStream = dataStore.dirtyEpochUpdates()
+    let initialEpoch = dataStore.dirtyEpochs.devices
+    observationTask = Task { [weak self] in
+      var lastObservedEpoch = initialEpoch
+      for await epochs in epochStream {
+        guard let self, !Task.isCancelled else { return }
+        guard epochs.devices != lastObservedEpoch else { continue }
+        lastObservedEpoch = epochs.devices
+        await self.publishLatestDevice()
+      }
+    }
+  }
+
+  private func publishLatestDevice() async {
+    guard let onDeviceUpdated else { return }
+    let device: DeviceDTO? = if let radioID {
+      try? await dataStore.fetchDevice(radioID: radioID)
+    } else {
+      try? await dataStore.fetchActiveDevice()
+    }
+    if let device {
+      await onDeviceUpdated(device)
+    }
   }
 
   // MARK: - OCV Settings

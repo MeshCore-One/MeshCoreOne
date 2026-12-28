@@ -4,7 +4,6 @@ import android.content.Context
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +25,6 @@ import one.meshcore.channel.channelDisplayName
 import one.meshcore.chat.ChannelMessageEnvelope
 import one.meshcore.chat.ChatConversationID
 import one.meshcore.chat.ChatDraftEditors
-import one.meshcore.chat.ChatThreadStore
 import one.meshcore.chat.ConversationListStore
 import one.meshcore.chat.DirectMessageEnvelope
 import one.meshcore.chat.MessageServiceException
@@ -87,7 +85,6 @@ import one.meshcore.rust.stores.RustDeviceStore
 import one.meshcore.rustffi.toFfiBytes
 import one.meshcore.settings.ActivePartitionTracker
 import one.meshcore.settings.PersistentLogger
-import one.meshcore.suspendRunCatchingException
 import one.meshcore.transport.withOptionalWakeLock
 import one.meshcore.ui.formatTemplate
 import uniffi.mc1_ffi.FfiStoreMutation
@@ -526,17 +523,15 @@ class AndroidNotificationActionsController(
                     fetchChannel = { id -> channelsList.firstOrNull { it.id == id } },
                     enqueueDm = { contact ->
                         val message = services.messageService.createPendingMessage(request.text, contact)
-                        acceptShortcutSend(message.id, services.chatStore) {
-                            services.messageService.enqueueDM(
-                                DirectMessageEnvelope(
-                                    messageID = message.id,
-                                    contactID = contact.id,
-                                    messageText = message.text,
-                                    textType = message.textType,
-                                    replyToID = message.replyToID,
-                                ),
-                            )
-                        }
+                        services.messageService.enqueueDM(
+                            DirectMessageEnvelope(
+                                messageID = message.id,
+                                contactID = contact.id,
+                                messageText = message.text,
+                                textType = message.textType,
+                                replyToID = message.replyToID,
+                            ),
+                        )
                     },
                     enqueueChannel = { channel ->
                         val pending = services.messageService.createPendingChannelMessage(
@@ -545,44 +540,23 @@ class AndroidNotificationActionsController(
                             channel.radioID,
                         )
                         val message = pending.message
-                        acceptShortcutSend(message.id, services.chatStore) {
-                            services.messageService.enqueueChannel(
-                                ChannelMessageEnvelope(
-                                    messageID = message.id,
-                                    channelIndex = channel.index,
-                                    messageText = message.text,
-                                    messageTimestamp = message.timestamp,
-                                    localNodeName = channels.localNodeName.value,
-                                    textType = message.textType,
-                                    forceGroupText = pending.forceGroupText,
-                                ),
-                            )
-                        }
+                        services.messageService.enqueueChannel(
+                            ChannelMessageEnvelope(
+                                messageID = message.id,
+                                channelIndex = channel.index,
+                                messageText = message.text,
+                                messageTimestamp = message.timestamp,
+                                localNodeName = channels.localNodeName.value,
+                                textType = message.textType,
+                                forceGroupText = pending.forceGroupText,
+                            ),
+                        )
                     },
                     localNodeName = channels.localNodeName.value,
                 ),
             )
         } catch (_: MessageServiceException.MessageTooLong) {
             SendMessageShortcutOutcome.MessageTooLong
-        }
-    }
-
-    @Suppress("TooGenericExceptionCaught")
-    private suspend fun acceptShortcutSend(messageId: Uuid, store: ChatThreadStore, enqueue: suspend () -> Unit) {
-        try {
-            enqueue()
-        } catch (cancelled: CancellationException) {
-            withContext(NonCancellable) {
-                if (!store.hasPendingSend(messageId)) {
-                    suspendRunCatchingException { store.markMessageFailedUnlessDelivered(messageId) }
-                }
-            }
-            throw cancelled
-        } catch (error: Exception) {
-            withContext(NonCancellable) {
-                suspendRunCatchingException { store.markMessageFailedUnlessDelivered(messageId) }
-            }
-            throw error
         }
     }
 }

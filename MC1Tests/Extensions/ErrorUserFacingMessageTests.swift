@@ -81,11 +81,6 @@ struct ErrorUserFacingMessageTests {
     #expect(error.userFacingMessage == L10n.Localizable.Error.ChatSendQueue.notConnected)
   }
 
-  @Test func `message polling error dispatches to concrete mapping`() {
-    let error: any Error = MessagePollingError.pollingFailed
-    #expect(error.userFacingMessage == L10n.Localizable.Error.MessagePolling.pollingFailed)
-  }
-
   @Test func `advertisement error dispatches to concrete mapping`() {
     let error: any Error = AdvertisementError.sendFailed
     #expect(error.userFacingMessage == L10n.Localizable.Error.Advertisement.sendFailed)
@@ -119,11 +114,6 @@ struct ErrorUserFacingMessageTests {
     let reason = "store unavailable"
     let error: any Error = PersistenceStoreError.saveFailed(reason)
     #expect(error.userFacingMessage == L10n.Localizable.Error.Persistence.saveFailed(reason))
-  }
-
-  @Test func `sync coordinator error dispatches to concrete mapping`() {
-    let error: any Error = SyncCoordinatorError.alreadySyncing
-    #expect(error.userFacingMessage == L10n.Localizable.Error.SyncCoordinator.alreadySyncing)
   }
 
   @Test func `device service error dispatches to concrete mapping`() {
@@ -180,17 +170,6 @@ struct ErrorUserFacingMessageTests {
     #expect(error.userFacingMessage == L10n.Settings.Support.Error.purchaseFailed(reason))
   }
 
-  @Test func `device GPS verification failed picks boolean variant key`() {
-    #expect(
-      SettingsServiceError.deviceGPSVerificationFailed(expectedEnabled: true, actualEnabled: false)
-        .userFacingMessage == L10n.Localizable.Error.Settings.gpsNotSavedExpectedOn
-    )
-    #expect(
-      SettingsServiceError.deviceGPSVerificationFailed(expectedEnabled: false, actualEnabled: true)
-        .userFacingMessage == L10n.Localizable.Error.Settings.gpsNotSavedExpectedOff
-    )
-  }
-
   @Test func `unmapped error falls back to localized description`() {
     let description = "Something went wrong"
     let error: any Error = NSError(
@@ -215,10 +194,6 @@ struct ErrorUserFacingMessageTests {
     #expect(
       ChannelServiceError.sessionError(.sessionNotStarted).userFacingMessage
         == L10n.Localizable.Error.MeshCore.sessionNotStarted
-    )
-    #expect(
-      MessagePollingError.sessionError(.bluetoothPoweredOff).userFacingMessage
-        == L10n.Localizable.Error.MeshCore.bluetoothPoweredOff
     )
     #expect(
       AdvertisementError.sessionError(.featureDisabled).userFacingMessage

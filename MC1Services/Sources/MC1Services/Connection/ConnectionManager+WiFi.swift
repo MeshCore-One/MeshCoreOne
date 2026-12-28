@@ -1,62 +1,26 @@
 import Foundation
-import MeshCore
 
 extension ConnectionManager {
-  func startWiFiHeartbeat() {
-    guard let link = installedLink, link.target.transportType == .wifi else { return }
-    stopWiFiHeartbeat()
-    let slot = UUID()
-    heartbeatSlotID = slot
-    wifiHeartbeatTask = Task { @MainActor [weak self] in
-      guard let self else { return }
-      defer {
-        if self.heartbeatSlotID == slot { self.wifiHeartbeatTask = nil; self.heartbeatSlotID = nil }
-      }
-      while !Task.isCancelled {
-        do { try await self.sleepForWiFiHeartbeat() } catch { return }
-        guard self.installedLink === link, self.heartbeatSlotID == slot else { return }
-        if self.shouldPauseWiFiHeartbeatProbe { continue }
-        do {
-          _ = try await link.resource.session.getTime()
-        } catch {
-          guard !Task.isCancelled, self.installedLink === link, !self.shouldPauseWiFiHeartbeatProbe else { continue }
-          Task { @MainActor [weak self] in
-            guard let self, self.installedLink === link else { return }
-            await self.handleWiFiDisconnection(error: error, remoteLossAt: nil, isHeartbeat: true, source: link.resource.wifi)
-          }
-          return
-        }
-      }
-    }
-  }
-
-  var shouldPauseWiFiHeartbeatProbe: Bool {
-    powerOffBlocksReconnect || connectionState == .syncing || resyncTask != nil || channelRetryTask != nil
-  }
-
-  private func sleepForWiFiHeartbeat() async throws {
-    #if DEBUG
-      if let clock = testWiFiHeartbeatClock { try await clock.sleep(for: Self.wifiHeartbeatInterval); return }
-    #endif
-    try await Task.sleep(for: Self.wifiHeartbeatInterval)
-  }
-
-  func stopWiFiHeartbeat() {
-    if let wifiHeartbeatTask { retiringWorkers.append(wifiHeartbeatTask) }
-    heartbeatSlotID = nil
-    wifiHeartbeatTask?.cancel()
-    wifiHeartbeatTask = nil
+  func handleBridgeLinkDropped(reason _: AppleRustEngineBridge.LinkDropReason, rustGeneration: UInt64) async {
+    guard let link = installedLink,
+          link.rustGeneration == rustGeneration,
+          link.target.transportType == .wifi,
+          !radioEraseBlocksReconnect else { return }
+    await handleWiFiDisconnection(
+      error: nil,
+      remoteLossAt: CFAbsoluteTimeGetCurrent(),
+      source: link.resource.wifi
+    )
   }
 
   func handleWiFiDisconnection(
-    error: Error?, remoteLossAt: CFAbsoluteTime?, isHeartbeat: Bool = false, source: (any WiFiMeshTransport)? = nil
+    error: Error?, remoteLossAt: CFAbsoluteTime?, source: (any WiFiMeshTransport)? = nil
   ) async {
     guard let link = installedLink, link.target.transportType == .wifi,
           let request = desiredRequest, request.id == link.requestID else { return }
     if let source, source !== link.resource.wifi { return }
-    if let remoteLossAt { notePowerOffRemoteLoss(deviceID: link.device.id, eventTime: remoteLossAt) }
+    guard !radioEraseBlocksReconnect else { return }
     guard connectionIntent.wantsConnection else { return }
-    if isHeartbeat, powerOffBlocksReconnect { return }
     let barrier = beginOwnedRetirement(previousRequest: request, phase: .connecting, closePhysical: true, retainMembership: true)
     wifiDisconnectionReceipt = barrier.receipt
     defer {
@@ -64,12 +28,12 @@ extension ConnectionManager {
     }
     await onAutoReconnectStarted?(barrier.receipt)
     await barrier.value
-    guard owns(request), isCurrent(barrier.receipt) else { return }
+    guard owns(request), isCurrent(barrier.receipt), !radioEraseBlocksReconnect else { return }
     startWiFiReconnection()
   }
 
   func startWiFiReconnection() {
-    guard !powerOffBlocksReconnect, wifiReconnectTask == nil,
+    guard !radioEraseBlocksReconnect, wifiReconnectTask == nil,
           let request = desiredRequest, case .wifi = request.target else { return }
     let cooldown: TimeInterval
     #if DEBUG
@@ -94,39 +58,31 @@ extension ConnectionManager {
           self.wifiReconnectAttempt = 0
         }
       }
-      #if DEBUG
-        await self.testWiFiRecoveryEntryHandler?()
-      #endif
       guard self.owns(request), self.wifiRecoverySlotID == slot, !Task.isCancelled else { return }
       await predecessor?.value
       guard self.owns(request), self.wifiRecoverySlotID == slot, !Task.isCancelled else { return }
       let started = ContinuousClock.now
-      let limit: Duration
-      #if DEBUG
-        limit = self.testWiFiMaxReconnectDuration ?? Self.wifiMaxReconnectDuration
-      #else
-        limit = Self.wifiMaxReconnectDuration
-      #endif
+      let limit = Self.wifiMaxReconnectDuration
       while !Task.isCancelled, self.owns(request), self.wifiRecoverySlotID == slot,
-            self.connectionIntent.wantsConnection, !self.powerOffBlocksReconnect {
+            self.connectionIntent.wantsConnection, !self.radioEraseBlocksReconnect {
         if ContinuousClock.now - started > limit { break }
         self.wifiReconnectAttempt += 1
         let retirement = self.retirementTask
         await retirement?.value
         guard self.owns(request), self.wifiRecoverySlotID == slot, !Task.isCancelled,
-              self.connectionIntent.wantsConnection, !self.powerOffBlocksReconnect else { return }
+              self.connectionIntent.wantsConnection, !self.radioEraseBlocksReconnect else { return }
         do {
           let result = try await self.establishAttempt(request, preservePhysicalBLE: false)
           if case .operational = result { return }
           guard self.owns(request) else { return }
         } catch {
           guard self.owns(request), !Task.isCancelled else { return }
-          self.logger.warning("WiFi reconnect failed: \(error.localizedDescription)")
+          self.logger.warning("WiFi reconnect failed: \(RustErrorBridge.describeError(error))")
         }
         let delay = min(Self.wifiReconnectBaseDelay * pow(2, Double(self.wifiReconnectAttempt - 1)), Self.wifiReconnectMaxDelay)
         do { try await self.reconnectionClock.sleep(for: .seconds(delay)) } catch { return }
       }
-      guard self.owns(request), !Task.isCancelled else { return }
+      guard self.owns(request), !Task.isCancelled, !self.radioEraseBlocksReconnect else { return }
       Task { @MainActor in await self.finishWiFiRecovery(request) }
     }
   }
@@ -169,7 +125,7 @@ extension ConnectionManager {
           connectionTeardownCount == 0, connectionState == .disconnected, connectionIntent.wantsConnection else { return }
     do {
       _ = try await requestConnection(targets: [.wifi(host: host, port: port)], origin: .recovery, forceFullSync: false, forceReconnect: false)
-    } catch { logger.warning("WiFi foreground reconnect failed: \(error.localizedDescription)") }
+    } catch { logger.warning("WiFi foreground reconnect failed: \(RustErrorBridge.describeError(error))") }
   }
 
   func wifiDeviceID(publicKey: Data) async -> UUID {

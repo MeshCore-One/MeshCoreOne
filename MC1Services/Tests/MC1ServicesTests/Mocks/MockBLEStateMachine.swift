@@ -16,8 +16,6 @@ public actor MockBLEStateMachine: BLEStateMachineProtocol {
   public var stubbedIsBluetoothPoweredOff: Bool = false
   public var stubbedIsDeviceConnectedToSystem: Bool = false
   public var isDeviceConnectedToSystemHandler: (@Sendable (UUID) -> Bool)?
-  public var stubbedDidStartAdoptingSystemConnectedPeripheral: Bool = false
-  private var claimsRestorationOnNextAdoption = false
   private var releasesOwnershipAfterNextConnectedIDRead = false
 
   // MARK: - Protocol Properties
@@ -60,7 +58,6 @@ public actor MockBLEStateMachine: BLEStateMachineProtocol {
 
   public private(set) var activateCallCount = 0
   public private(set) var isDeviceConnectedToSystemCalls: [UUID] = []
-  public private(set) var startAdoptingSystemConnectedPeripheralCalls: [UUID] = []
   public private(set) var startScanningCallCount = 0
   public private(set) var stopScanningCallCount = 0
   public private(set) var isScanning = false
@@ -70,10 +67,7 @@ public actor MockBLEStateMachine: BLEStateMachineProtocol {
   private var bluetoothPoweredOnHandler: (@Sendable () -> Void)?
   private var bluetoothStateChangeHandler: (@Sendable (CBManagerState) -> Void)?
   private var deviceDiscoveredHandler: (@Sendable (UUID, String?, Int) -> Void)?
-  public private(set) var recordedBondVerifications: [UUID: Date] = [:]
-  public private(set) var appSessionLiveDeviceID: UUID?
   public private(set) var writePacingDelay: TimeInterval = 0
-  private var currentSessionBinding: SessionTransportBinding?
 
   // MARK: - Initialization
 
@@ -93,76 +87,12 @@ public actor MockBLEStateMachine: BLEStateMachineProtocol {
     []
   }
 
-  public func startAdoptingSystemConnectedPeripheral(_ deviceID: UUID) -> Bool {
-    startAdoptingSystemConnectedPeripheralCalls.append(deviceID)
-    if claimsRestorationOnNextAdoption {
-      claimsRestorationOnNextAdoption = false
-      stubbedIsAutoReconnecting = true
-      stubbedIsConnected = false
-      stubbedConnectedDeviceID = deviceID
-      stubbedLinkDiagnostics = BLELinkDiagnostics(
-        centralState: stubbedLinkDiagnostics.centralState,
-        phase: .restoringState,
-        peripheralState: "connected"
-      )
-      return false
-    }
-    return stubbedDidStartAdoptingSystemConnectedPeripheral
-  }
-
   public func activate() {
     activateCallCount += 1
   }
 
   public func setBluetoothPoweredOnHandler(_ handler: @escaping @Sendable () -> Void) {
     bluetoothPoweredOnHandler = handler
-  }
-
-  public func recordBondVerification(deviceID: UUID, at date: Date) {
-    recordedBondVerifications[deviceID] = date
-  }
-
-  public func recordBondVerification(deviceID: UUID, at date: Date, sessionBinding: SessionTransportBinding) {
-    try? sessionBinding.performIfActive {
-      currentSessionBinding = sessionBinding
-      recordedBondVerifications[deviceID] = date
-    }
-  }
-
-  public func clearBondVerification(deviceID: UUID) {
-    recordedBondVerifications[deviceID] = nil
-  }
-
-  public func setAppSessionLive(deviceID: UUID?) {
-    appSessionLiveDeviceID = deviceID
-  }
-
-  public func setAppSessionLive(deviceID: UUID?, sessionBinding: SessionTransportBinding) {
-    if deviceID == nil {
-      guard currentSessionBinding === sessionBinding else { return }
-      appSessionLiveDeviceID = nil
-    } else {
-      try? sessionBinding.performIfActive {
-        currentSessionBinding = sessionBinding
-        appSessionLiveDeviceID = deviceID
-      }
-    }
-  }
-
-  public func hasBondVerification(deviceID: UUID) -> Bool {
-    recordedBondVerifications[deviceID] != nil
-  }
-
-  public func isAppSessionLive(deviceID: UUID) -> Bool {
-    appSessionLiveDeviceID == deviceID
-  }
-
-  public func shouldPersistBondRefresh(deviceID: UUID) -> Bool {
-    recordedBondVerifications[deviceID] != nil && appSessionLiveDeviceID == deviceID
-  }
-
-  public func setBondRefreshedHandler(_ handler: (@Sendable (UUID) -> Void)?) {
-    // Empty stub — RSSI bond-refresh tests use the real BLEStateMachine actor.
   }
 
   public func setBluetoothStateChangeHandler(_ handler: @escaping @Sendable (CBManagerState) -> Void) {
@@ -185,13 +115,6 @@ public actor MockBLEStateMachine: BLEStateMachineProtocol {
 
   public func setWritePacingDelay(_ delay: TimeInterval) {
     writePacingDelay = delay
-  }
-
-  public func setWritePacingDelay(_ delay: TimeInterval, sessionBinding: SessionTransportBinding) {
-    try? sessionBinding.performIfActive {
-      currentSessionBinding = sessionBinding
-      writePacingDelay = delay
-    }
   }
 
   public private(set) var shutdownCallCount = 0
@@ -223,12 +146,9 @@ public actor MockBLEStateMachine: BLEStateMachineProtocol {
     stubbedIsBluetoothPoweredOff = false
     stubbedIsDeviceConnectedToSystem = false
     isDeviceConnectedToSystemHandler = nil
-    stubbedDidStartAdoptingSystemConnectedPeripheral = false
-    claimsRestorationOnNextAdoption = false
     releasesOwnershipAfterNextConnectedIDRead = false
     activateCallCount = 0
     isDeviceConnectedToSystemCalls = []
-    startAdoptingSystemConnectedPeripheralCalls = []
     startScanningCallCount = 0
     stopScanningCallCount = 0
     isScanning = false
@@ -237,9 +157,6 @@ public actor MockBLEStateMachine: BLEStateMachineProtocol {
     bluetoothPoweredOnHandler = nil
     bluetoothStateChangeHandler = nil
     deviceDiscoveredHandler = nil
-    recordedBondVerifications = [:]
-    appSessionLiveDeviceID = nil
-    currentSessionBinding = nil
     writePacingDelay = 0
   }
 
@@ -280,15 +197,6 @@ extension MockBLEStateMachine {
 
   func setStubbedIsBluetoothPoweredOff(_ value: Bool) {
     stubbedIsBluetoothPoweredOff = value
-  }
-
-  func setStubbedDidStartAdoptingSystemConnectedPeripheral(_ value: Bool) {
-    stubbedDidStartAdoptingSystemConnectedPeripheral = value
-  }
-
-  /// The next `startAdoptingSystemConnectedPeripheral` loses to state restoration.
-  func claimRestorationOnNextAdoption() {
-    claimsRestorationOnNextAdoption = true
   }
 
   func releaseOwnershipAfterNextConnectedDeviceIDRead() {

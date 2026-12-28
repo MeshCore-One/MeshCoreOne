@@ -59,7 +59,9 @@ CREATE INDEX IF NOT EXISTS idx_pending_sends_radio_seq
     ON pending_sends(radio_id, sequence);
 CREATE INDEX IF NOT EXISTS idx_pending_sends_msg_id
     ON pending_sends(message_id);
+"#;
 
+pub const FTS_INDEXES_DDL: &str = r#"
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     text,
     sender_node_name,

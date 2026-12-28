@@ -65,12 +65,39 @@ struct NodeSettingsResponseParserTests {
 
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
-    let components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+    let components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
     #expect(components.year == 2025)
     #expect(components.month == 4)
     #expect(components.day == 18)
     #expect(components.hour == 6)
     #expect(components.minute == 40)
+    #expect(components.second == 0)
+  }
+
+  @Test
+  func `Afternoon 24-hour firmware clock parses with POSIX Gregorian UTC formatter`() throws {
+    let formatter = NodeSettingsResponseParser.makeClockDateFormatter()
+    #expect(formatter.locale.identifier == "en_US_POSIX")
+    #expect(formatter.calendar.identifier == .gregorian)
+    #expect(formatter.timeZone.secondsFromGMT() == 0)
+
+    let directDate = try #require(formatter.date(from: "14:30 18/4/2025"))
+    let parsedDate = try #require(NodeSettingsResponseParser.utcDate(fromClockResponse: "14:30 - 18/4/2025 UTC"))
+    #expect(directDate == parsedDate)
+
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+    let expected = try #require(calendar.date(from: DateComponents(
+      timeZone: TimeZone(identifier: "UTC"),
+      year: 2025,
+      month: 4,
+      day: 18,
+      hour: 14,
+      minute: 30,
+      second: 0
+    )))
+    #expect(directDate == expected)
+    #expect(parsedDate == expected)
   }
 
   @Test

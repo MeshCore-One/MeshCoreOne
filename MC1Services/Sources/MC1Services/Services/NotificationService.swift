@@ -75,6 +75,8 @@ public final class NotificationService {
   /// Currently active room session ID (user is viewing this room)
   public var activeRoomSessionID: UUID?
 
+  @ObservationIgnored public var onActiveConversationChanged: ((UUID?, UInt8?, UUID?) -> Void)?
+
   /// Atomically sets the active conversation, clearing every slot the caller
   /// does not pass. Opening one conversation type therefore clears the other
   /// types in a single assignment, so a foreground banner is never suppressed
@@ -90,6 +92,7 @@ public final class NotificationService {
     activeChannelIndex = channelIndex
     activeChannelRadioID = channelRadioID
     activeRoomSessionID = roomSessionID
+    onActiveConversationChanged?(contactID, channelIndex, channelRadioID)
   }
 
   // MARK: - Badge Management
@@ -98,12 +101,6 @@ public final class NotificationService {
   /// Returns (contactUnread, channelUnread, roomUnread) tuple for preference-aware calculation
   /// Installed by `AppState.wireServicesIfConnected`.
   public var getBadgeCount: (@Sendable () async -> (contacts: Int, channels: Int, rooms: Int))?
-
-  /// Cached notification preferences (refreshed on each badge update)
-  private var cachedPreferences: NotificationPreferences?
-
-  /// Last time preferences were refreshed
-  private var preferencesLastRefreshed: Date = .distantPast
 
   /// Pending badge update task (for debouncing rapid updates)
   private var pendingBadgeUpdate: Task<Void, Never>?
@@ -163,9 +160,9 @@ public final class NotificationService {
 
   /// Checks current authorization status.
   public func checkAuthorizationStatus() async {
-    let settings = await UNUserNotificationCenter.current().notificationSettings()
-    authorizationStatus = settings.authorizationStatus
-    isAuthorized = settings.authorizationStatus == .authorized
+    let status = await systemOperations.authorizationStatus()
+    authorizationStatus = status
+    isAuthorized = status == .authorized
   }
 
   // MARK: - Sending Notifications
@@ -221,7 +218,7 @@ public final class NotificationService {
   ) async {
     guard !isMuted, scope?.isCurrent != false, isAuthorized else { return }
 
-    // Check granular preference (uses cached preferences)
+    // Check granular preference
     guard preferences.contactMessagesEnabled else { return }
 
     // Skip system notification if suppressed (during sync window)
@@ -273,7 +270,7 @@ public final class NotificationService {
   ) async {
     guard scope.isCurrent, notificationLevel != .muted, notificationLevel != .mentionsOnly || hasSelfMention, isAuthorized else { return }
 
-    // Check granular preference (uses cached preferences)
+    // Check granular preference
     guard preferences.channelMessagesEnabled else { return }
 
     // Skip system notification if suppressed (during sync window)
@@ -599,20 +596,8 @@ public final class NotificationService {
 
   // MARK: - Badge Management Methods
 
-  /// Refresh preferences if stale (older than 5 seconds)
-  /// Note: 5s cache prevents excessive UserDefaults reads during rapid message arrival
-  private func refreshPreferencesIfNeeded() {
-    let now = Date()
-    if cachedPreferences == nil || now.timeIntervalSince(preferencesLastRefreshed) > 5.0 {
-      cachedPreferences = NotificationPreferences(defaults: notificationDefaults)
-      preferencesLastRefreshed = now
-    }
-  }
-
-  /// Get current preferences (uses cache)
   private var preferences: NotificationPreferences {
-    refreshPreferencesIfNeeded()
-    return cachedPreferences ?? NotificationPreferences(defaults: notificationDefaults)
+    NotificationPreferences(defaults: notificationDefaults)
   }
 
   /// Schedules a coalesced badge refresh without suspending the caller.

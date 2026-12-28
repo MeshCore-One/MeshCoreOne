@@ -11,6 +11,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -24,6 +25,7 @@ import one.meshcore.rust.backup.RustBackupCoordinator
 import one.meshcore.rust.bridge.RustEngineBridge
 import one.meshcore.rust.bridge.SystemRustBridgeClock
 import one.meshcore.rust.stores.toDomain
+import one.meshcore.rust.toMeshBridgeException
 import one.meshcore.rustffi.toMc1Uuid
 import uniffi.mc1_app.PairingOutcome
 import uniffi.mc1_ffi.FfiException
@@ -84,9 +86,11 @@ class AndroidRustRuntimeController(
         } catch (@Suppress("TooGenericExceptionCaught") _: Throwable) {
             return@launch
         }
-        for (enteringForeground in lifecycleSignals) {
-            dispatchLifecycleSignal(bridge, enteringForeground)
-        }
+        runLifecycleSignalLoop(
+            signals = lifecycleSignals,
+            onForeground = { offsetSecs -> bridge.appWillEnterForeground(utcOffsetSecs = offsetSecs) },
+            onBackground = { bridge.prepareForBackground() },
+        )
     }
 
     val hostOrNull: RustRuntimeHost?
@@ -269,23 +273,41 @@ class AndroidRustRuntimeController(
         close()
         shutdownComplete.await()
     }
+}
 
-    private suspend fun dispatchLifecycleSignal(bridge: RustEngineBridge, enteringForeground: Boolean) {
-        try {
-            if (enteringForeground) {
-                val offsetSecs = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) /
-                    MILLIS_PER_SECOND
-                bridge.appWillEnterForeground(utcOffsetSecs = offsetSecs)
-            } else {
-                bridge.prepareForBackground()
-            }
-        } catch (_: FfiException.Closed) {
-        } catch (_: FfiException.InvalidState) {
-        } catch (error: FfiException.BackgroundDrainTimeout) {
-            Log.w(LOG_TAG, "Background drain timed out with ${error.activeReaders} active reader(s)")
-        } catch (error: FfiException.Storage) {
-            Log.w(LOG_TAG, "Background preparation timed out or failed: ${error.detail}")
+internal suspend fun runLifecycleSignalLoop(
+    signals: ReceiveChannel<Boolean>,
+    onForeground: suspend (utcOffsetSecs: Int) -> Unit,
+    onBackground: suspend () -> Unit,
+) {
+    for (enteringForeground in signals) {
+        dispatchLifecycleSignal(enteringForeground, onForeground, onBackground)
+    }
+}
+
+private suspend fun dispatchLifecycleSignal(
+    enteringForeground: Boolean,
+    onForeground: suspend (utcOffsetSecs: Int) -> Unit,
+    onBackground: suspend () -> Unit,
+) {
+    try {
+        if (enteringForeground) {
+            val offsetSecs = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) /
+                MILLIS_PER_SECOND
+            onForeground(offsetSecs)
+        } else {
+            onBackground()
         }
+    } catch (_: FfiException.Closed) {
+    } catch (_: FfiException.InvalidState) {
+    } catch (error: FfiException.BackgroundDrainTimeout) {
+        Log.w(LOG_TAG, "Background drain timed out with ${error.activeReaders} active reader(s)")
+    } catch (error: FfiException.Storage) {
+        Log.w(LOG_TAG, "Background preparation timed out or failed: ${error.detail}")
+    } catch (_: FfiException.DiskFull) {
+        Log.w(LOG_TAG, "Background preparation failed: disk full")
+    } catch (error: FfiException) {
+        Log.w(LOG_TAG, "Lifecycle signal failed: ${error.toMeshBridgeException().detail}")
     }
 }
 

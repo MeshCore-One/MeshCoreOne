@@ -84,23 +84,9 @@ final class ChatViewModel {
   @ObservationIgnored weak var incomingAvatarFlight: IncomingAvatarFlight?
 
   #if DEBUG
-    /// Test-only interleave hook, awaited once mid-reload so a test can suspend reload #1
-    /// between fetches and commit reload #2 first. Compiled out of release builds.
-    @ObservationIgnored var reloadInterleaveHook: (@MainActor () async -> Void)?
-
-    /// Test-only interleave hook, awaited after the failed-send keys fetch so a
-    /// test can suspend refresh #1 until a newer refresh has applied.
-    @ObservationIgnored var failedSendRefreshInterleaveHook: (@MainActor () async -> Void)?
-
     /// Test-only fault injection fired immediately before the failed-send keys
     /// fetch so tests can exercise the keep-last-known catch path.
     @ObservationIgnored var failedSendRefreshFaultInjection: (@MainActor () throws -> Void)?
-
-    /// Test-only hook after offline unread totals are fetched, before badge publication.
-    @ObservationIgnored var readStateBadgeFetchInterleaveHook: (@MainActor () async -> Void)?
-
-    /// Test-only hook before a queued command waits for its predecessor.
-    @ObservationIgnored var readStateBeforePredecessorInterleaveHook: (@MainActor () async -> Void)?
 
     @ObservationIgnored var conversationMutationPostSaveHook: (@MainActor () -> Void)?
   #endif
@@ -256,14 +242,9 @@ final class ChatViewModel {
   /// a scratch `UserDefaults` suite instead of leaking into `.standard`.
   var linkPreviewPreferences = LinkPreviewPreferences()
 
-  /// Per-message bake state (preview/image caches, divider) and the item-build
-  /// pipeline reading it. Owned by `timeline`; not observed, because redraw
-  /// is decided by `MessageItem`.
-  ///
-  /// Per-VM state, not shared across view models bound to the same
-  /// `ChatCoordinator`. On iPad split view each rebuilds its own caches, so the
-  /// two can diverge until the next rebuild on each side;
-  /// `ChatCoordinatorRegistry.coordinator(for:)` carries the trade-off context.
+  /// Shared per-conversation bake state (preview/image caches, divider) held
+  /// via the bound `ChatCoordinator` so split-view panes and navigation
+  /// transitions reuse cached state without duplicating it.
   var bake: ChatMessageBakeState {
     timeline.bake
   }
@@ -326,10 +307,9 @@ final class ChatViewModel {
     var connectionState: @MainActor () -> DeviceConnectionState
     var connectedDevice: @MainActor () -> DeviceDTO?
     var currentRadioID: @MainActor () -> UUID?
-    var reactionService: @MainActor () -> ReactionService?
     var chatSendQueueService: @MainActor () -> ChatSendQueueService?
     var inlineImageDimensionsStore: @MainActor () -> InlineImageDimensionsStore?
-    var prefetchDataStore: @MainActor () -> (any PersistenceStoreProtocol)?
+    var prefetchDataStore: @MainActor () -> DataStore?
   }
 
   @ObservationIgnored private var dataStoreProvider: @MainActor () -> DataStore? = { nil }
@@ -370,14 +350,13 @@ final class ChatViewModel {
   @ObservationIgnored var connectionStateProvider: @MainActor () -> DeviceConnectionState = { .disconnected }
   @ObservationIgnored var connectedDeviceProvider: @MainActor () -> DeviceDTO? = { nil }
   @ObservationIgnored var currentRadioIDProvider: @MainActor () -> UUID? = { nil }
-  @ObservationIgnored var reactionServiceProvider: @MainActor () -> ReactionService? = { nil }
   @ObservationIgnored var chatSendQueueServiceProvider: @MainActor () -> ChatSendQueueService? = { nil }
 
   var inlineImageDimensionsStore: InlineImageDimensionsStore? {
     bake.inlineImageDimensionsStore
   }
 
-  @ObservationIgnored private var prefetchDataStoreProvider: @MainActor () -> (any PersistenceStoreProtocol)? = { nil }
+  @ObservationIgnored private var prefetchDataStoreProvider: @MainActor () -> DataStore? = { nil }
 
   /// App-lifetime cache for link previews. Passed directly from the environment;
   /// held for the screen's lifetime and used in `fetchPreview` and `manualFetchPreview`.
@@ -402,16 +381,6 @@ final class ChatViewModel {
   /// Started once (the store is a process-lifetime singleton). Interactive only;
   /// `ChatTimelinePrimer` does not subscribe.
   @ObservationIgnored var snapshotResolutionTask: Task<Void, Never>?
-
-  /// Write capability for the bound coordinator, minted when `timeline`
-  /// binds. Every timeline mutation goes through this; when a newer owner
-  /// binds the same coordinator (live open superseding a prime, BFU scene
-  /// rebuild), this writer goes stale and its writes no-op, so a cold view
-  /// model can never bake its state over the live timeline.
-  /// Reads keep using `coordinator` directly. `nil` when unbound.
-  var timelineWriter: ChatTimelineWriter? {
-    timeline.writer
-  }
 
   // MARK: - Initialization
 
@@ -457,9 +426,8 @@ final class ChatViewModel {
     connectionStateProvider = dependencies.connectionState
     connectedDeviceProvider = dependencies.connectedDevice
     currentRadioIDProvider = dependencies.currentRadioID
-    reactionServiceProvider = dependencies.reactionService
     chatSendQueueServiceProvider = dependencies.chatSendQueueService
-    bake.bindInlineImageDimensionsStore(dependencies.inlineImageDimensionsStore)
+    timeline.bindInlineImageDimensionsStore(dependencies.inlineImageDimensionsStore)
     prefetchDataStoreProvider = dependencies.prefetchDataStore
     self.onNavigateToMap = onNavigateToMap
     if let linkPreviewCache {
@@ -504,25 +472,20 @@ final class ChatViewModel {
     )
   }
 
-  /// Vacates the coordinator's writer slot so arrival-time prime refreshes
-  /// can service this conversation while it is off screen; the load task's
-  /// `configure` rebinds on the next appearance. Deallocation is not a
-  /// substitute: SwiftUI can keep a popped destination's state alive.
-  func releaseTimelineWriter() {
-    timeline.releaseWriter()
-  }
-
   #if DEBUG
     /// Test seam mirroring `bindCoordinator` for suites that construct a
-    /// coordinator directly instead of resolving one through a registry:
-    /// installs the interactive writer and the rebuild hooks in one act,
-    /// exactly like a live open.
-    func bindCoordinatorForTesting(_ coordinator: ChatCoordinator) {
+    /// coordinator directly instead of resolving one through a registry.
+    @discardableResult
+    func bindCoordinatorForTesting(
+      _ coordinator: ChatCoordinator,
+      role: ChatWriterRole = .interactive
+    ) -> Bool {
       timeline.bind(
         coordinator,
         dataStore: { [weak self] in self?.dataStore },
         senderTables: { [weak self] in self?.currentSenderTables() ?? .empty },
-        postApply: { [weak self] in self?.decodeLegacyPreviewImages() }
+        postApply: { [weak self] in self?.decodeLegacyPreviewImages() },
+        roleOverride: role
       )
     }
   #endif
@@ -534,7 +497,7 @@ final class ChatViewModel {
   private func configurePrefetcher(
     linkPreviewCache: any LinkPreviewCaching,
     dimensionsStore: InlineImageDimensionsStore?,
-    prefetchDataStore: (any PersistenceStoreProtocol)?
+    prefetchDataStore: DataStore?
   ) {
     // The snapshot-resolution stream is a process-lifetime singleton with no
     // dependency on per-connection services, so subscribe once regardless of

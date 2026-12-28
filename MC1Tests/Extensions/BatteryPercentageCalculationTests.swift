@@ -1,5 +1,5 @@
 @testable import MC1
-import MeshCore
+import MC1Services
 import Testing
 
 @Suite("Battery Percentage Calculation Tests")

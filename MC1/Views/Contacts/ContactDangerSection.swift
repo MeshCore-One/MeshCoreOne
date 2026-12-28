@@ -22,7 +22,6 @@ struct ContactDangerSection: View {
             systemImage: currentContact.isBlocked ? "hand.raised.slash" : "hand.raised"
           )
         }
-        .radioDisabled(for: appState.connectionState)
         .modifier(ContactDetailRowPosition(section: .danger, onPosition: onRowPosition))
 
         Button(role: .destructive, action: onClearMessages) {

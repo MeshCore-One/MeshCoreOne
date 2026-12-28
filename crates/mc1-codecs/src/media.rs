@@ -714,6 +714,28 @@ impl MessageTransport {
         }
     }
 
+    pub fn resolve(
+        transport_raw_value: Option<u8>,
+        channel_index: Option<u8>,
+        is_outgoing: bool,
+        text: &str,
+        sender_timestamp: Option<u32>,
+        sender_node_name: Option<&str>,
+        deduplication_key: Option<&str>,
+    ) -> Self {
+        match transport_raw_value {
+            Some(raw) => Self::from_i64(i64::from(raw)),
+            None => Self::infer(
+                channel_index,
+                is_outgoing,
+                text,
+                sender_timestamp,
+                sender_node_name,
+                deduplication_key,
+            ),
+        }
+    }
+
     pub fn infer(
         channel_index: Option<u8>,
         is_outgoing: bool,
@@ -920,7 +942,7 @@ fn read_voice_max_step(
     Some(steps.into_iter().sum())
 }
 
-fn is_valid_v4_song(bytes: &[u8]) -> bool {
+pub fn is_valid_v4_song(bytes: &[u8]) -> bool {
     if bytes.len() < 3 {
         return false;
     }

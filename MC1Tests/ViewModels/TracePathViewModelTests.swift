@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
 import Testing
 
 // MARK: - Test Helpers
@@ -28,7 +27,7 @@ private func createTestRun(date: Date, roundTripMs: Int = 100, success: Bool = t
 }
 
 private func createTestContact() -> ContactDTO {
-  let contact = Contact(
+  ContactDTO(
     id: UUID(),
     radioID: UUID(),
     publicKey: Data([0xAB] + Array(repeating: UInt8(0x00), count: 31)),
@@ -41,85 +40,14 @@ private func createTestContact() -> ContactDTO {
     latitude: 0,
     longitude: 0,
     lastModified: 0,
-    lastHeardTimestamp: 0
+    lastHeardTimestamp: 0,
+    nickname: nil,
+    isBlocked: false,
+    isMuted: false,
+    isFavorite: false,
+    lastMessageDate: nil,
+    unreadCount: 0
   )
-  return ContactDTO(from: contact)
-}
-
-// MARK: - TraceHop Location Tests
-
-@Suite("TraceHop Location")
-@MainActor
-struct TraceHopLocationTests {
-  @Test
-  func `hasLocation returns true with valid non-zero coordinates`() {
-    let hop = TraceHop(
-      hashBytes: Data([0x3F]),
-      resolvedName: "Tower",
-      snr: 5.0,
-      isStartNode: false,
-      isEndNode: false,
-      latitude: 37.7749,
-      longitude: -122.4194
-    )
-    #expect(hop.hasLocation == true)
-  }
-
-  @Test
-  func `hasLocation returns false with zero coordinates`() {
-    let hop = TraceHop(
-      hashBytes: Data([0x3F]),
-      resolvedName: "Tower",
-      snr: 5.0,
-      isStartNode: false,
-      isEndNode: false,
-      latitude: 0,
-      longitude: 0
-    )
-    #expect(hop.hasLocation == false)
-  }
-
-  @Test
-  func `hasLocation returns false with nil coordinates`() {
-    let hop = TraceHop(
-      hashBytes: Data([0x3F]),
-      resolvedName: "Tower",
-      snr: 5.0,
-      isStartNode: false,
-      isEndNode: false,
-      latitude: nil,
-      longitude: nil
-    )
-    #expect(hop.hasLocation == false)
-  }
-
-  @Test
-  func `hasLocation returns true if only latitude is non-zero`() {
-    let hop = TraceHop(
-      hashBytes: Data([0x3F]),
-      resolvedName: "Tower",
-      snr: 5.0,
-      isStartNode: false,
-      isEndNode: false,
-      latitude: 45.0,
-      longitude: 0
-    )
-    #expect(hop.hasLocation == true)
-  }
-
-  @Test
-  func `hasLocation returns true if only longitude is non-zero`() {
-    let hop = TraceHop(
-      hashBytes: Data([0x3F]),
-      resolvedName: "Tower",
-      snr: 5.0,
-      isStartNode: false,
-      isEndNode: false,
-      latitude: 0,
-      longitude: -122.0
-    )
-    #expect(hop.hasLocation == true)
-  }
 }
 
 // MARK: - Path Edit Clears Saved Path Tests
@@ -516,16 +444,13 @@ struct ErrorHandlingTests {
 
     viewModel.setError("Test error")
     try await waitUntil("error auto-clear should park") { clock.sleeperCount == 1 }
-    let autoClear = try #require(viewModel.errorAutoClearTaskForTesting)
-    defer { autoClear.cancel() }
 
     clock.advance(by: .milliseconds(999))
     try #require(clock.sleeperCount == 1)
     #expect(viewModel.errorMessage == "Test error")
     clock.advance(by: .milliseconds(1))
-    try #require(clock.sleeperCount == 0)
-    await autoClear.value
-    #expect(viewModel.errorMessage == nil)
+    try await waitUntil("error message should auto-clear") { viewModel.errorMessage == nil }
+    #expect(clock.sleeperCount == 0)
   }
 
   @Test
@@ -538,13 +463,9 @@ struct ErrorHandlingTests {
 
     viewModel.setError("Test error")
     try await waitUntil("error auto-clear should park before clearing") { clock.sleeperCount == 1 }
-    let autoClear = try #require(viewModel.errorAutoClearTaskForTesting)
-    defer { autoClear.cancel() }
 
     viewModel.clearError()
-    try #require(autoClear.isCancelled)
-    try #require(clock.sleeperCount == 0)
-    await autoClear.value
+    try await waitUntil("cancelled auto-clear sleeper should unwind") { clock.sleeperCount == 0 }
 
     clock.advance(by: .seconds(1))
     #expect(viewModel.errorMessage == nil)
@@ -560,16 +481,10 @@ struct ErrorHandlingTests {
 
     viewModel.setError("First error")
     try await waitUntil("first error auto-clear should park") { clock.sleeperCount == 1 }
-    let firstClear = try #require(viewModel.errorAutoClearTaskForTesting)
-    defer { firstClear.cancel() }
 
     clock.advance(by: .milliseconds(100))
     viewModel.setError("Second error")
-    try #require(firstClear.isCancelled)
-    await firstClear.value
     try await waitUntil("replacement error auto-clear should park") { clock.sleeperCount == 1 }
-    let secondClear = try #require(viewModel.errorAutoClearTaskForTesting)
-    defer { secondClear.cancel() }
 
     clock.advance(by: .milliseconds(900))
     try #require(clock.sleeperCount == 1)
@@ -579,9 +494,8 @@ struct ErrorHandlingTests {
     #expect(viewModel.errorMessage == "Second error")
 
     clock.advance(by: .milliseconds(1))
-    try #require(clock.sleeperCount == 0)
-    await secondClear.value
-    #expect(viewModel.errorMessage == nil)
+    try await waitUntil("second error should auto-clear") { viewModel.errorMessage == nil }
+    #expect(clock.sleeperCount == 0)
   }
 }
 
@@ -925,7 +839,7 @@ struct PathCaptureTests {
     #expect(viewModel.result?.tracedPathBytes == originalPath)
 
     // Now modify the outbound path (simulate user adding another hop)
-    let contact = Contact(
+    let contact = ContactDTO(
       id: UUID(),
       radioID: UUID(),
       publicKey: Data([0xBB] + Array(repeating: UInt8(0x00), count: 31)),
@@ -938,9 +852,15 @@ struct PathCaptureTests {
       latitude: 0,
       longitude: 0,
       lastModified: 0,
-      lastHeardTimestamp: 0
+      lastHeardTimestamp: 0,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
     )
-    viewModel.addNode(ContactDTO(from: contact))
+    viewModel.addNode(contact)
 
     // fullPathBytes is now different from result.tracedPathBytes
     // canSavePath should be false
@@ -952,7 +872,7 @@ struct PathCaptureTests {
     let viewModel = TracePathViewModel()
 
     // Add a repeater first so fullPathBytes is populated
-    let contact = Contact(
+    let contact = ContactDTO(
       id: UUID(),
       radioID: UUID(),
       publicKey: Data([0xAA] + Array(repeating: UInt8(0x00), count: 31)),
@@ -965,9 +885,15 @@ struct PathCaptureTests {
       latitude: 0,
       longitude: 0,
       lastModified: 0,
-      lastHeardTimestamp: 0
+      lastHeardTimestamp: 0,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
     )
-    viewModel.addNode(ContactDTO(from: contact))
+    viewModel.addNode(contact)
 
     // Get the current full path bytes
     let currentPath = viewModel.fullPathBytes
@@ -1356,7 +1282,7 @@ struct RepeatersWithoutLocationTests {
 @MainActor
 struct CodeInputParsingTests {
   private func createContact(prefix: UInt8, name: String) -> ContactDTO {
-    let contact = Contact(
+    ContactDTO(
       id: UUID(),
       radioID: UUID(),
       publicKey: Data([prefix] + Array(repeating: UInt8(0x00), count: 31)),
@@ -1369,9 +1295,14 @@ struct CodeInputParsingTests {
       latitude: 0,
       longitude: 0,
       lastModified: 0,
-      lastHeardTimestamp: 0
+      lastHeardTimestamp: 0,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
     )
-    return ContactDTO(from: contact)
   }
 
   @Test
@@ -1786,7 +1717,7 @@ struct OutboundPathNameResolutionTests {
 @MainActor
 struct RoomSupportTests {
   private func createContact(prefix: UInt8, name: String, type: ContactType = .repeater) -> ContactDTO {
-    let contact = Contact(
+    ContactDTO(
       id: UUID(),
       radioID: UUID(),
       publicKey: Data([prefix] + Array(repeating: UInt8(0x00), count: 31)),
@@ -1799,9 +1730,14 @@ struct RoomSupportTests {
       latitude: 0,
       longitude: 0,
       lastModified: 0,
-      lastHeardTimestamp: 0
+      lastHeardTimestamp: 0,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
     )
-    return ContactDTO(from: contact)
   }
 
   @Test
@@ -2051,7 +1987,7 @@ struct AdoptHashSizeFromPasteTests {
     let viewModel = TracePathViewModel()
     viewModel.configure(dependencies: TracePathViewModel.Dependencies(
       dataStore: { nil },
-      session: { nil },
+      services: { nil },
       advertisementService: { nil },
       connectedDevice: { device },
       bestAvailableLocation: { nil }
@@ -2162,5 +2098,157 @@ struct TraceHashSizeCapabilityGateTests {
   @Test
   func `older firmware does not support the override`() {
     #expect(makeDevice(firmwareVersion: 7, firmwareVersionString: "v1.9.0").supportsTraceHashSizeOverride == false)
+  }
+
+  @MainActor
+  @Test(arguments: [
+    (UInt32(0), 5.0),
+    (UInt32(500), 1.0),
+    (UInt32(2000), 2.4),
+    (UInt32(10000), 12.0),
+    (UInt32(60000), 30.0)
+  ])
+  func `PingHelper scales firmware suggestedTimeoutMs to match Android`(
+    suggestedTimeoutMs: UInt32,
+    expectedSeconds: Double
+  ) {
+    #expect(abs(PingHelper.responseTimeoutSeconds(suggestedTimeoutMs: suggestedTimeoutMs) - expectedSeconds) < 0.0001)
+  }
+
+  @MainActor
+  @Test(arguments: [
+    (UInt32(0), 30.0),
+    (UInt32(500), 8.6),
+    (UInt32(5000), 14.0),
+    (UInt32(30000), 44.0),
+    (UInt32(60000), 60.0)
+  ])
+  func `TracePathViewModel scales firmware suggestedTimeoutMs to match Android`(
+    suggestedTimeoutMs: UInt32,
+    expectedSeconds: Double
+  ) {
+    let viewModel = TracePathViewModel()
+    #expect(abs(viewModel.responseTimeoutSeconds(suggestedTimeoutMs: suggestedTimeoutMs) - expectedSeconds) < 0.0001)
+  }
+
+  @MainActor
+  @Test(arguments: [false, true])
+  func `sendTrace error fails immediately without waiting for timeout`(isBatch: Bool) async {
+    let clock = TestClock()
+    let viewModel = TracePathViewModel(clock: clock)
+    defer { viewModel.reset() }
+    let repeater = ContactDTO.testFixture(
+      radioID: UUID(),
+      publicKey: Data([0xAA] + Array(repeating: 0, count: 31)),
+      name: "Tower",
+      typeRawValue: ContactType.repeater.rawValue
+    )
+    viewModel.addNode(repeater)
+    viewModel.batchEnabled = isBatch
+    viewModel.batchSize = 1
+    viewModel.sendTraceForTesting = { _, _, _ in
+      throw MeshCoreError.deviceError(code: ProtocolError.illegalArgument.rawValue)
+    }
+
+    if isBatch {
+      await viewModel.runBatchTrace()
+      #expect(viewModel.completedResults.count == 1)
+      #expect(viewModel.completedResults.first?.success == false)
+      #expect(viewModel.completedResults.first?.errorMessage == L10n.Contacts.Contacts.Trace.Error.sendFailed)
+    } else {
+      await viewModel.runTrace()
+      #expect(viewModel.errorMessage == L10n.Contacts.Contacts.Trace.Error.sendFailed)
+    }
+    #expect(!viewModel.isRunning)
+    #expect(clock.sleeperCount == 0)
+  }
+
+  @MainActor
+  @Test(arguments: [
+    (UInt8(0), false, 63),
+    (UInt8(1), false, 54),
+    (UInt8(2), false, 32),
+    (UInt8(0), true, 32),
+    (UInt8(1), true, 27),
+    (UInt8(2), true, 16)
+  ])
+  func `hopLimit enforces firmware payload byte and SNR caps`(
+    mode: UInt8,
+    autoReturnPath: Bool,
+    expectedLimit: Int
+  ) {
+    let viewModel = TracePathViewModel()
+    viewModel.setTraceHashMode(mode)
+    viewModel.autoReturnPath = autoReturnPath
+    #expect(viewModel.hopLimit == expectedLimit)
+
+    let radioID = UUID()
+    let contacts = (0..<(expectedLimit + 2)).map { index in
+      var key = Data(repeating: 0, count: 32)
+      key[0] = UInt8(index & 0xFF)
+      key[1] = UInt8((index >> 8) & 0xFF)
+      key[2] = 0x55
+      key[3] = 0xAA
+      return ContactDTO.testFixture(
+        radioID: radioID,
+        publicKey: key,
+        name: "R\(index)",
+        typeRawValue: ContactType.repeater.rawValue
+      )
+    }
+    for contact in contacts {
+      viewModel.addNode(contact)
+    }
+    #expect(viewModel.outboundPath.count == expectedLimit)
+    #expect(viewModel.isPathFull)
+    let totalHops = viewModel.fullPathData.count / viewModel.hashSize
+    #expect(totalHops <= 63)
+    #expect(13 + totalHops * (viewModel.hashSize + 1) <= ProtocolLimits.maxFrameSize)
+  }
+
+  @MainActor
+  @Test
+  func `widening trace hash mode and enabling autoReturnPath clamp outboundPath`() {
+    let viewModel = TracePathViewModel()
+    viewModel.autoReturnPath = false
+    viewModel.setTraceHashMode(0)
+    let radioID = UUID()
+    for index in 0..<63 {
+      var key = Data(repeating: 0, count: 32)
+      key[0] = UInt8(index)
+      key[1] = 0xAA
+      viewModel.addNode(ContactDTO.testFixture(
+        radioID: radioID,
+        publicKey: key,
+        name: "R\(index)",
+        typeRawValue: ContactType.repeater.rawValue
+      ))
+    }
+    #expect(viewModel.outboundPath.count == 63)
+
+    let saved = SavedTracePathDTO(
+      id: UUID(),
+      radioID: radioID,
+      name: "Long",
+      pathBytes: viewModel.fullPathData,
+      hashSize: viewModel.hashSize,
+      createdDate: Date(),
+      runs: []
+    )
+    viewModel.activeSavedPath = saved
+    viewModel.result = TraceResult.timeout(attemptedPath: viewModel.fullPathBytes, hashSize: viewModel.hashSize)
+
+    viewModel.setTraceHashMode(2)
+    #expect(viewModel.outboundPath.count == 32)
+    #expect(viewModel.activeSavedPath == nil)
+    #expect(viewModel.result == nil)
+
+    viewModel.activeSavedPath = saved
+    viewModel.result = TraceResult.timeout(attemptedPath: viewModel.fullPathBytes, hashSize: viewModel.hashSize)
+
+    viewModel.autoReturnPath = true
+    #expect(viewModel.outboundPath.count == 16)
+    #expect(viewModel.activeSavedPath == nil)
+    #expect(viewModel.result == nil)
   }
 }

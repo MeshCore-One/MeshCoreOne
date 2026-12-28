@@ -147,7 +147,7 @@ struct UnifiedMessageBubbleA11yLabelTests {
     titledPayload.append(7)
     titledPayload.append(UInt8(titleBytes.count))
     titledPayload.append(contentsOf: titleBytes)
-    let titled = MeshSeqCodec.textPrefix + Base91.encode(titledPayload)
+    let titled = MeshSeqCodec.text(fromPayload: titledPayload)
 
     let untitledContent = try #require(MeshSeqCodec.content(from: untitled))
     let titledContent = try #require(MeshSeqCodec.content(from: titled))

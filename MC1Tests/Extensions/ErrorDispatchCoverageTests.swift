@@ -28,6 +28,10 @@ struct ErrorDispatchCoverageTests {
       + "produces bespoke auth-failure vs generic-failure alerts, not a plain message.",
     "DevicePairingError": "Control-flow signal (cancelled / alreadyInProgress / pickerUnavailable); "
       + "caught at every call site before the error reaches .errorAlert.",
+    "ConnectError": "Nested in AppleRustEngineBridge and mapped to BLEError or ConnectionError "
+      + "by ConnectionManager.mapBridgeConnectError before reaching .errorAlert.",
+    "FfiError": "Internal UniFFI error from MC1FFIBindings; mapped to domain errors inside "
+      + "MC1Services before reaching view alerts.",
   ]
 
   // MARK: - Test

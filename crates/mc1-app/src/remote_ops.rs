@@ -2,9 +2,7 @@ use crate::engine::{AppEngine, ConnectionLifecycle};
 use crate::error::{AppEngineError, AppRes, Cx, Fx, Lq, OpError};
 use crate::radio_link::CommandHandle;
 use crate::remote_admin::{ActiveRemoteAdminOp, emit_admin_abort};
-use crate::remote_cli::{
-    ActiveCliExchange, CliRequestId, PeerCliQueue, RegionLoadPeerState, emit_cli_done,
-};
+use crate::remote_cli::{ActiveCliExchange, CliRequestId, PeerCliQueue, emit_cli_done};
 use crate::remote_login::{ActiveLoginOp, emit_login_done};
 use crate::secret_store::RemoteOpId;
 use crate::types::{EngineClock, EngineEffect, IdentityReceiptFailure, SecretString};
@@ -39,7 +37,6 @@ impl LookupFailure {
 pub(crate) struct RemoteOpsState {
     pub(crate) active_logins: BTreeMap<RemoteOpId, ActiveLoginOp>,
     pub(crate) cli: BTreeMap<[u8; 6], PeerCliQueue>,
-    pub(crate) region_load_peers: BTreeMap<[u8; 6], RegionLoadPeerState>,
     pub(crate) cli_peer_tagged: BTreeMap<[u8; 6], bool>,
     pub(crate) active_admins: BTreeMap<RemoteOpId, ActiveRemoteAdminOp>,
     pub(crate) next_binary_tag: u32,
@@ -58,12 +55,10 @@ impl RemoteOpsState {
     }
 
     pub(crate) fn clear_peer_cli_state(&mut self, prefix6: [u8; 6]) {
-        self.region_load_peers.remove(&prefix6);
         self.cli_peer_tagged.remove(&prefix6);
     }
 
     pub(crate) fn clear_all_peer_cli_state(&mut self) {
-        self.region_load_peers.clear();
         self.cli_peer_tagged.clear();
     }
 
@@ -177,12 +172,13 @@ impl AppEngine {
             }
             this.purge_radio_lane_secrets_on_lock(cx);
             this.purge_node_config_secrets_on_lock(cx);
+            if in_switchover && had_node_config_import {
+                this.abort_node_config_ops(OpError::DeviceLocked, cx.fx);
+            }
             Ok(())
         })?;
         if in_switchover {
-            if had_node_config_import {
-                self.abort_node_config_ops(OpError::DeviceLocked, fx);
-            } else {
+            if !had_node_config_import {
                 fx.push(EngineEffect::Push(
                     crate::types::PushEvent::IdentityImportFailed(
                         IdentityReceiptFailure::IdentityImportFailed,

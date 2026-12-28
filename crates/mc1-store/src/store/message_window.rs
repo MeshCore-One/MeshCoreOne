@@ -2,9 +2,7 @@ use crate::backup::dto::MessageDto;
 use crate::codec::uuid_v4::UuidBytes;
 use crate::db::{SqliteStore, query_all, query_opt};
 use crate::error::StorageError;
-use crate::store::messages::{
-    MessageSummaryRow, map_message_summary_row, message_select_no_preview_with_blob_flag,
-};
+use crate::store::messages::{map_message_row, message_select_no_preview};
 pub use crate::store::reactions::is_hidden_outgoing_reaction;
 use crate::store::{check_finite, check_opt_finite, clamp_sql_limit};
 use rusqlite::{Connection, params};
@@ -61,16 +59,16 @@ impl MessagePageCursor {
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct MessageSummaryCursorPage {
-    pub messages: Vec<MessageSummaryRow>,
+pub struct MessageCursorPage {
+    pub messages: Vec<MessageDto>,
     pub has_more: bool,
     pub boundary_cursor: Option<MessagePageCursor>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct CenteredMessageSummaryWindow {
-    pub messages: Vec<MessageSummaryRow>,
+pub struct CenteredMessageWindow {
+    pub messages: Vec<MessageDto>,
     pub has_more_older: bool,
     pub has_more_newer: bool,
     pub oldest_cursor: Option<MessagePageCursor>,
@@ -79,8 +77,8 @@ pub struct CenteredMessageSummaryWindow {
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct MessageSummaryWindow {
-    pub messages: Vec<MessageSummaryRow>,
+pub struct MessageWindow {
+    pub messages: Vec<MessageDto>,
     pub has_more: bool,
 }
 
@@ -125,30 +123,29 @@ enum CursorDirection {
     Newer,
 }
 
-const BY_ID_NO_PREVIEW_SQL: &str =
-    message_select_no_preview_with_blob_flag!("WHERE id = ?1 LIMIT 1;");
-const DM_CURSOR_OLDER_NO_PREVIEW_SQL: &str = message_select_no_preview_with_blob_flag!(
+const BY_ID_SQL: &str = message_select_no_preview!("WHERE id = ?1 LIMIT 1;");
+const DM_CURSOR_OLDER_SQL: &str = message_select_no_preview!(
     "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_index IS NULL AND (sort_date, timestamp, created_at, id) < (?3, ?4, ?5, ?6) ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?7;"
 );
-const DM_CURSOR_NEWER_NO_PREVIEW_SQL: &str = message_select_no_preview_with_blob_flag!(
+const DM_CURSOR_NEWER_SQL: &str = message_select_no_preview!(
     "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_index IS NULL AND (sort_date, timestamp, created_at, id) > (?3, ?4, ?5, ?6) ORDER BY sort_date ASC, timestamp ASC, created_at ASC, id ASC LIMIT ?7;"
 );
-const CHANNEL_CURSOR_OLDER_NO_PREVIEW_SQL: &str = message_select_no_preview_with_blob_flag!(
+const CHANNEL_CURSOR_OLDER_SQL: &str = message_select_no_preview!(
     "WHERE radio_id = ?1 AND channel_index = ?2 AND (sort_date, timestamp, created_at, id) < (?3, ?4, ?5, ?6) ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?7;"
 );
-const CHANNEL_CURSOR_NEWER_NO_PREVIEW_SQL: &str = message_select_no_preview_with_blob_flag!(
+const CHANNEL_CURSOR_NEWER_SQL: &str = message_select_no_preview!(
     "WHERE radio_id = ?1 AND channel_index = ?2 AND (sort_date, timestamp, created_at, id) > (?3, ?4, ?5, ?6) ORDER BY sort_date ASC, timestamp ASC, created_at ASC, id ASC LIMIT ?7;"
 );
-pub(crate) const DM_WINDOW_FOR_RADIO_NO_PREVIEW_SQL: &str = message_select_no_preview_with_blob_flag!(
+const DM_WINDOW_FOR_RADIO_SQL: &str = message_select_no_preview!(
     "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_index IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
 );
-const DM_WINDOW_PAGE_NO_PREVIEW_SQL: &str = message_select_no_preview_with_blob_flag!(
+const DM_WINDOW_PAGE_SQL: &str = message_select_no_preview!(
     "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_index IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3 OFFSET ?4;"
 );
-pub(crate) const CHANNEL_WINDOW_NO_PREVIEW_SQL: &str = message_select_no_preview_with_blob_flag!(
+const CHANNEL_WINDOW_SQL: &str = message_select_no_preview!(
     "WHERE radio_id = ?1 AND channel_index = ?2 ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
 );
-const CHANNEL_WINDOW_PAGE_NO_PREVIEW_SQL: &str = message_select_no_preview_with_blob_flag!(
+const CHANNEL_WINDOW_PAGE_SQL: &str = message_select_no_preview!(
     "WHERE radio_id = ?1 AND channel_index = ?2 ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3 OFFSET ?4;"
 );
 
@@ -158,7 +155,7 @@ fn fetch_canonical_page(
     scope: WindowScope,
     direction: CursorDirection,
     limit: usize,
-) -> Result<(Vec<MessageSummaryRow>, bool), StorageError> {
+) -> Result<(Vec<MessageDto>, bool), StorageError> {
     check_finite(cursor.sort_date, "cursor.sort_date")?;
     check_finite(cursor.created_at, "cursor.created_at")?;
     let probe = clamp_sql_limit(limit.saturating_add(1));
@@ -169,9 +166,9 @@ fn fetch_canonical_page(
         } => query_all(
             conn,
             if direction == CursorDirection::Older {
-                DM_CURSOR_OLDER_NO_PREVIEW_SQL
+                DM_CURSOR_OLDER_SQL
             } else {
-                DM_CURSOR_NEWER_NO_PREVIEW_SQL
+                DM_CURSOR_NEWER_SQL
             },
             params![
                 &contact_id[..],
@@ -182,7 +179,7 @@ fn fetch_canonical_page(
                 &cursor.id[..],
                 probe
             ],
-            map_message_summary_row,
+            map_message_row,
         )?,
         WindowScope::Channel {
             radio_id,
@@ -190,9 +187,9 @@ fn fetch_canonical_page(
         } => query_all(
             conn,
             if direction == CursorDirection::Older {
-                CHANNEL_CURSOR_OLDER_NO_PREVIEW_SQL
+                CHANNEL_CURSOR_OLDER_SQL
             } else {
-                CHANNEL_CURSOR_NEWER_NO_PREVIEW_SQL
+                CHANNEL_CURSOR_NEWER_SQL
             },
             params![
                 &radio_id[..],
@@ -203,7 +200,7 @@ fn fetch_canonical_page(
                 &cursor.id[..],
                 probe
             ],
-            map_message_summary_row,
+            map_message_row,
         )?,
     };
     let has_more = rows.len() > limit;
@@ -221,8 +218,8 @@ fn fetch_window(
     anchor_sort_date: Option<f64>,
     floor_limit: usize,
     count_fn: impl FnOnce(&Connection, f64) -> rusqlite::Result<i64>,
-    rows_fn: impl FnOnce(&Connection, i64) -> Result<Vec<MessageSummaryRow>, StorageError>,
-) -> Result<MessageSummaryWindow, StorageError> {
+    rows_fn: impl FnOnce(&Connection, i64) -> Result<Vec<MessageDto>, StorageError>,
+) -> Result<MessageWindow, StorageError> {
     check_opt_finite(anchor_sort_date, "anchor_sort_date")?;
     store.with_read_tx(|tx| {
         let limit = match anchor_sort_date {
@@ -235,7 +232,7 @@ fn fetch_window(
             fetched.pop();
         }
         fetched.reverse();
-        Ok(MessageSummaryWindow {
+        Ok(MessageWindow {
             messages: fetched,
             has_more,
         })
@@ -248,23 +245,15 @@ fn fetch_centered(
     scope: WindowScope,
     older_count: usize,
     newer_count: usize,
-) -> Result<Option<CenteredMessageSummaryWindow>, StorageError> {
+) -> Result<Option<CenteredMessageWindow>, StorageError> {
     store.with_read_tx(|tx| {
-        let Some(target) = query_opt(
-            tx,
-            BY_ID_NO_PREVIEW_SQL,
-            [&message_id[..]],
-            map_message_summary_row,
-        )?
-        else {
+        let Some(target) = query_opt(tx, BY_ID_SQL, [&message_id[..]], map_message_row)? else {
             return Ok(None);
         };
-        if !scope.matches(&target.message)
-            || is_hidden_outgoing_reaction(&target.message, scope.is_dm())
-        {
+        if !scope.matches(&target) || is_hidden_outgoing_reaction(&target, scope.is_dm()) {
             return Ok(None);
         }
-        let cursor = MessagePageCursor::from_message(&target.message);
+        let cursor = MessagePageCursor::from_message(&target);
         let (older, has_more_older) =
             fetch_canonical_page(tx, cursor, scope, CursorDirection::Older, older_count)?;
         let (newer, has_more_newer) =
@@ -273,13 +262,9 @@ fn fetch_centered(
         messages.extend(older);
         messages.push(target);
         messages.extend(newer);
-        let oldest_cursor = messages
-            .first()
-            .map(|r| MessagePageCursor::from_message(&r.message));
-        let newest_cursor = messages
-            .last()
-            .map(|r| MessagePageCursor::from_message(&r.message));
-        Ok(Some(CenteredMessageSummaryWindow {
+        let oldest_cursor = messages.first().map(MessagePageCursor::from_message);
+        let newest_cursor = messages.last().map(MessagePageCursor::from_message);
+        Ok(Some(CenteredMessageWindow {
             messages,
             has_more_older,
             has_more_newer,
@@ -295,7 +280,7 @@ fn fetch_page(
     scope: WindowScope,
     direction: CursorDirection,
     limit: usize,
-) -> Result<MessageSummaryCursorPage, StorageError> {
+) -> Result<MessageCursorPage, StorageError> {
     store.with_read(|conn| {
         let (messages, has_more) = fetch_canonical_page(conn, cursor, scope, direction, limit)?;
         let boundary = if direction == CursorDirection::Older {
@@ -303,8 +288,8 @@ fn fetch_page(
         } else {
             messages.last()
         };
-        let boundary_cursor = boundary.map(|r| MessagePageCursor::from_message(&r.message));
-        Ok(MessageSummaryCursorPage {
+        let boundary_cursor = boundary.map(MessagePageCursor::from_message);
+        Ok(MessageCursorPage {
             messages,
             has_more,
             boundary_cursor,
@@ -317,15 +302,15 @@ fn fetch_offset_page(
     sql: &str,
     params: impl rusqlite::Params,
     limit: usize,
-) -> Result<MessageSummaryWindow, StorageError> {
+) -> Result<MessageWindow, StorageError> {
     store.with_read(|conn| {
-        let mut fetched = query_all(conn, sql, params, map_message_summary_row)?;
+        let mut fetched = query_all(conn, sql, params, map_message_row)?;
         let has_more = fetched.len() > limit;
         if has_more {
             fetched.pop();
         }
         fetched.reverse();
-        Ok(MessageSummaryWindow {
+        Ok(MessageWindow {
             messages: fetched,
             has_more,
         })
@@ -333,13 +318,13 @@ fn fetch_offset_page(
 }
 
 impl SqliteStore {
-    pub fn fetch_dm_message_window_no_preview(
+    pub fn fetch_dm_message_window(
         &self,
         radio_id: UuidBytes,
         contact_id: UuidBytes,
         anchor_sort_date: Option<f64>,
         floor_limit: usize,
-    ) -> Result<MessageSummaryWindow, StorageError> {
+    ) -> Result<MessageWindow, StorageError> {
         fetch_window(
             self,
             anchor_sort_date,
@@ -354,21 +339,21 @@ impl SqliteStore {
             |tx, lim| {
                 query_all(
                     tx,
-                    DM_WINDOW_FOR_RADIO_NO_PREVIEW_SQL,
+                    DM_WINDOW_FOR_RADIO_SQL,
                     params![&contact_id[..], &radio_id[..], lim],
-                    map_message_summary_row,
+                    map_message_row,
                 )
             },
         )
     }
 
-    pub fn fetch_channel_message_window_no_preview(
+    pub fn fetch_channel_message_window(
         &self,
         radio_id: UuidBytes,
         channel_index: u8,
         anchor_sort_date: Option<f64>,
         floor_limit: usize,
-    ) -> Result<MessageSummaryWindow, StorageError> {
+    ) -> Result<MessageWindow, StorageError> {
         fetch_window(
             self,
             anchor_sort_date,
@@ -383,24 +368,24 @@ impl SqliteStore {
             |tx, lim| {
                 query_all(
                     tx,
-                    CHANNEL_WINDOW_NO_PREVIEW_SQL,
+                    CHANNEL_WINDOW_SQL,
                     params![&radio_id[..], channel_index, lim],
-                    map_message_summary_row,
+                    map_message_row,
                 )
             },
         )
     }
 
-    pub fn fetch_dm_messages_page_no_preview(
+    pub fn fetch_dm_messages_page(
         &self,
         radio_id: UuidBytes,
         contact_id: UuidBytes,
         limit: usize,
         offset: usize,
-    ) -> Result<MessageSummaryWindow, StorageError> {
+    ) -> Result<MessageWindow, StorageError> {
         fetch_offset_page(
             self,
-            DM_WINDOW_PAGE_NO_PREVIEW_SQL,
+            DM_WINDOW_PAGE_SQL,
             params![
                 &contact_id[..],
                 &radio_id[..],
@@ -411,16 +396,16 @@ impl SqliteStore {
         )
     }
 
-    pub fn fetch_channel_messages_page_no_preview(
+    pub fn fetch_channel_messages_page(
         &self,
         radio_id: UuidBytes,
         channel_index: u8,
         limit: usize,
         offset: usize,
-    ) -> Result<MessageSummaryWindow, StorageError> {
+    ) -> Result<MessageWindow, StorageError> {
         fetch_offset_page(
             self,
-            CHANNEL_WINDOW_PAGE_NO_PREVIEW_SQL,
+            CHANNEL_WINDOW_PAGE_SQL,
             params![
                 &radio_id[..],
                 channel_index,
@@ -431,14 +416,14 @@ impl SqliteStore {
         )
     }
 
-    pub fn fetch_centered_dm_message_window_no_preview(
+    pub fn fetch_centered_dm_message_window(
         &self,
         message_id: UuidBytes,
         radio_id: UuidBytes,
         contact_id: UuidBytes,
         older_count: usize,
         newer_count: usize,
-    ) -> Result<Option<CenteredMessageSummaryWindow>, StorageError> {
+    ) -> Result<Option<CenteredMessageWindow>, StorageError> {
         fetch_centered(
             self,
             message_id,
@@ -451,14 +436,14 @@ impl SqliteStore {
         )
     }
 
-    pub fn fetch_centered_channel_message_window_no_preview(
+    pub fn fetch_centered_channel_message_window(
         &self,
         message_id: UuidBytes,
         radio_id: UuidBytes,
         channel_index: u8,
         older_count: usize,
         newer_count: usize,
-    ) -> Result<Option<CenteredMessageSummaryWindow>, StorageError> {
+    ) -> Result<Option<CenteredMessageWindow>, StorageError> {
         fetch_centered(
             self,
             message_id,
@@ -471,13 +456,13 @@ impl SqliteStore {
         )
     }
 
-    pub fn fetch_dm_messages_older_than_no_preview(
+    pub fn fetch_dm_messages_older_than(
         &self,
         cursor: MessagePageCursor,
         radio_id: UuidBytes,
         contact_id: UuidBytes,
         limit: usize,
-    ) -> Result<MessageSummaryCursorPage, StorageError> {
+    ) -> Result<MessageCursorPage, StorageError> {
         fetch_page(
             self,
             cursor,
@@ -490,13 +475,13 @@ impl SqliteStore {
         )
     }
 
-    pub fn fetch_dm_messages_newer_than_no_preview(
+    pub fn fetch_dm_messages_newer_than(
         &self,
         cursor: MessagePageCursor,
         radio_id: UuidBytes,
         contact_id: UuidBytes,
         limit: usize,
-    ) -> Result<MessageSummaryCursorPage, StorageError> {
+    ) -> Result<MessageCursorPage, StorageError> {
         fetch_page(
             self,
             cursor,
@@ -509,13 +494,13 @@ impl SqliteStore {
         )
     }
 
-    pub fn fetch_channel_messages_older_than_no_preview(
+    pub fn fetch_channel_messages_older_than(
         &self,
         cursor: MessagePageCursor,
         radio_id: UuidBytes,
         channel_index: u8,
         limit: usize,
-    ) -> Result<MessageSummaryCursorPage, StorageError> {
+    ) -> Result<MessageCursorPage, StorageError> {
         fetch_page(
             self,
             cursor,
@@ -528,13 +513,13 @@ impl SqliteStore {
         )
     }
 
-    pub fn fetch_channel_messages_newer_than_no_preview(
+    pub fn fetch_channel_messages_newer_than(
         &self,
         cursor: MessagePageCursor,
         radio_id: UuidBytes,
         channel_index: u8,
         limit: usize,
-    ) -> Result<MessageSummaryCursorPage, StorageError> {
+    ) -> Result<MessageCursorPage, StorageError> {
         fetch_page(
             self,
             cursor,

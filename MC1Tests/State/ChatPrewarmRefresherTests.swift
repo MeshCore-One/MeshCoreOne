@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import Testing
 
 /// Exercises the arrival-time refresh of warm chat coordinators. A coordinator
@@ -31,7 +30,6 @@ struct ChatPrewarmRefresherTests {
       connectionState: { .disconnected },
       connectedDevice: { nil },
       currentRadioID: { nil },
-      reactionService: { nil },
       chatSendQueueService: { nil },
       inlineImageDimensionsStore: { nil },
       prefetchDataStore: { nil }
@@ -45,7 +43,6 @@ struct ChatPrewarmRefresherTests {
     ChatTimelinePrimer.Dependencies(
       registry: { registry },
       dataStore: { dataStore },
-      reactionService: { nil },
       connectedDeviceNodeName: { nil },
       inlineImageDimensionsStore: { nil },
       prefetchDataStore: { nil }

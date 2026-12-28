@@ -102,7 +102,7 @@ final class NodeCLIViewModel {
     let cmd = parts[0].lowercased()
     let args = parts.count > 1 ? parts[1] : ""
 
-    sensorSubmissionPending = remoteTarget == .sensor && RemoteCLINoReplyCommand.sensorCommand(transmitted) != nil
+    sensorSubmissionPending = remoteTarget == .sensor && RemoteCLINoReplyCommand(transmitted) != nil
     isWaitingForResponse = true
     // Compared with `currentCommandTask` so a newer command stays waiting.
     var task: Task<Void, Never>!
@@ -193,20 +193,16 @@ final class NodeCLIViewModel {
     }
   }
 
-  /// Repeater and room commands with no reply share `RemoteCLINoReplyCommand`.
+  /// Repeater, room, and sensor commands with no reply share `RemoteCLINoReplyCommand`.
   /// A radio matches the whole command, including case.
   private func noReplySentLine(for command: String) -> String? {
     switch remoteTarget {
-    case .sensor:
-      switch RemoteCLINoReplyCommand.sensorCommand(command) {
-      case .reboot: L10n.RemoteNodes.RemoteNodes.Sensor.rebootSent
-      case .powerOff: L10n.RemoteNodes.RemoteNodes.NodeCli.powerOffSent
-      case nil: nil
-      }
-    case .repeater, .room:
+    case .repeater, .room, .sensor:
       switch RemoteCLINoReplyCommand(command) {
       case .reboot:
-        L10n.RemoteNodes.RemoteNodes.NodeCli.rebootSent
+        remoteTarget == .sensor
+          ? L10n.RemoteNodes.RemoteNodes.Sensor.rebootSent
+          : L10n.RemoteNodes.RemoteNodes.NodeCli.rebootSent
       case .powerOff:
         L10n.RemoteNodes.RemoteNodes.NodeCli.powerOffSent
       case nil:
@@ -278,29 +274,9 @@ final class NodeCLIViewModel {
   }
 
   /// Returns the full response block containing the given line, stripping
-  /// prompt and MeshCore "> " prefixes. Twin of `CLIToolViewModel.getResponseBlock(containing:)`;
-  /// keep the two in sync.
+  /// prompt and MeshCore "> " prefixes.
   func getResponseBlock(containing line: CLIOutputLine) -> String {
-    guard let index = outputLines.firstIndex(where: { $0.id == line.id }) else {
-      return line.text
-    }
-    if line.type == .command {
-      if let range = line.text.range(of: "> ") {
-        return String(line.text[range.upperBound...])
-      }
-      return line.text
-    }
-    var startIndex = index
-    while startIndex > 0, outputLines[startIndex - 1].type != .command {
-      startIndex -= 1
-    }
-    var endIndex = index
-    while endIndex < outputLines.count - 1, outputLines[endIndex + 1].type != .command {
-      endIndex += 1
-    }
-    return outputLines[startIndex...endIndex]
-      .map { $0.text.hasPrefix("> ") ? String($0.text.dropFirst(2)) : $0.text }
-      .joined(separator: "\n")
+    CLIOutputLine.responseBlock(containing: line, in: outputLines)
   }
 
   func pasteFromClipboard(at cursorPosition: Int) {

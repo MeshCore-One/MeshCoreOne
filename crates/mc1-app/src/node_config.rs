@@ -565,6 +565,9 @@ impl AppEngine {
             }
             ImportAction::Contact(c) => {
                 imp.contacts_written = true;
+                if let Some(a) = self.active.as_mut() {
+                    a.note_contact_write(cx.clock.monotonic);
+                }
                 if let Err(err) = self.store.save_contact_from_frame(radio_id.0, &c) {
                     mc1_log!(Level::WARN, "imported contact local save failed; next sync will reconcile", pub error = %err);
                 }
@@ -609,21 +612,21 @@ impl AppEngine {
             };
             match action {
                 ImportAction::IdentitySwitchover(key) => {
+                    if self.active.is_none() {
+                        return self.finish_node_config_import(imp, Err(OpError::NotConnected), cx);
+                    }
                     self.store_active_import(imp);
                     if let Err(err) = self.begin_identity_switchover_into(key, true, cx) {
                         if self.is_node_config_import_running() {
-                            self.abort_node_config_ops(
-                                OpError::IdentityImportFailed(
+                            let op_err = match &err {
+                                crate::error::AppEngineError::Storage(s) => {
+                                    OpError::StorageError(s.to_string())
+                                }
+                                _ => OpError::IdentityImportFailed(
                                     crate::types::IdentityReceiptFailure::IdentityImportFailed,
                                 ),
-                                cx.fx,
-                            );
-                        } else {
-                            emit_import_result(
-                                op_id,
-                                Err(OpError::StorageError(err.to_string())),
-                                cx.fx,
-                            );
+                            };
+                            self.abort_node_config_ops(op_err, cx.fx);
                         }
                         return Err(err);
                     }
@@ -661,9 +664,8 @@ impl AppEngine {
         );
         drop(imp);
         if should_emit_contacts {
-            cx.fx.push(EngineEffect::Push(
-                crate::types::PushEvent::ContactsChanged { radio_id },
-            ));
+            cx.fx
+                .push(EngineEffect::Dirty(crate::types::DirtyScopes::CONTACTS));
         }
         if result.is_err() {
             emit_import_result(op_id, result.clone(), cx.fx);
@@ -708,12 +710,20 @@ impl AppEngine {
             return Ok(());
         };
         let post_rid = self.finish_aborted_node_config(op, err, Some((cx.clock, cx.sq)), cx.fx);
+        let recover_rid = self.active.as_ref().and_then(|a| match &a.lifecycle {
+            ConnectionLifecycle::PostSwitchoverImport => post_rid,
+            ConnectionLifecycle::Switchover(sw)
+                if matches!(
+                    sw.stage,
+                    crate::identity::IdentitySwitchoverStage::WaitingContactQuiet { .. }
+                ) =>
+            {
+                a.radio_id
+            }
+            _ => None,
+        });
         if resume_post_switchover
-            && let Some(rid) = post_rid
-            && self
-                .active
-                .as_ref()
-                .is_some_and(|a| matches!(a.lifecycle, ConnectionLifecycle::PostSwitchoverImport))
+            && let Some(rid) = recover_rid
             && let Err(err) = self.start_established_session(rid, cx)
         {
             let _ = self.teardown_active_connection(true, false, cx.fx);

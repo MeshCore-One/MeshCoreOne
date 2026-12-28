@@ -115,7 +115,7 @@ final class RemoteAdminWorkspaces {
     repeaterAdminService: @escaping @MainActor () -> RepeaterAdminService?,
     roomAdminService: @escaping @MainActor () -> RoomAdminService?,
     contactService: @escaping @MainActor () -> ContactService?,
-    nodeSnapshotService: @escaping @MainActor () -> NodeSnapshotService?,
+    snapshotDataStore: @escaping @MainActor () -> PersistenceStore?,
     deviceHashSize: @escaping @MainActor () -> Int?,
     remoteNodeService: @escaping @MainActor () -> RemoteNodeService?,
     dataStore: @escaping @MainActor () -> PersistenceStore?,
@@ -136,7 +136,7 @@ final class RemoteAdminWorkspaces {
       models.status.configure(
         repeaterAdminService: repeaterAdminService,
         contactService: contactService,
-        nodeSnapshotService: nodeSnapshotService,
+        dataStore: snapshotDataStore,
         deviceHashSize: deviceHashSize
       )
       await models.status.registerHandlers()
@@ -158,7 +158,7 @@ final class RemoteAdminWorkspaces {
       models.status.configure(
         roomAdminService: roomAdminService,
         contactService: contactService,
-        nodeSnapshotService: nodeSnapshotService
+        dataStore: snapshotDataStore
       )
       await models.status.registerHandlers()
       guard isCurrent() else { return }

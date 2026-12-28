@@ -1,279 +1,291 @@
+#if canImport(UIKit)
+  import AccessorySetupKit
+#endif
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Connection status lifecycle", .serialized)
 @MainActor
 struct ConnectionStatusLifecycleTests {
-  private func makeAppState(clock: TestClock? = nil) throws -> AppState {
-    let appState = try AppState(
-      modelContainer: PersistenceStore.createContainer(inMemory: true),
-      isPlaceholder: true,
-      injectedConnectionUI: ConnectionUIState(clock: clock)
-    )
-    appState.connectionManager.testForceNeverPaired = true
-    return appState
+  @MainActor
+  private final class Harness {
+    let clock: TestClock
+    let transport: ConnectionTestRadioTransport
+    let manager: ConnectionManager
+    let appState: AppState
+    let deviceID = UUID()
+    private let suiteName = "test.status-lifecycle.\(UUID().uuidString)"
+
+    init() throws {
+      clock = TestClock()
+      transport = ConnectionTestRadioTransport(
+        publicKey: Data(repeating: 0x31, count: ProtocolLimits.publicKeySize)
+      )
+      let defaults = try #require(UserDefaults(suiteName: suiteName))
+      let container = try PersistenceStore.createContainer(inMemory: true)
+      #if canImport(UIKit)
+        let picker = MockAccessorySetupKitService()
+        picker.setPairedAccessories([ASAccessory(bluetoothIdentifier: deviceID, displayName: "Fixture")])
+        manager = ConnectionManager(
+          modelContainer: container,
+          defaults: defaults,
+          stateMachine: MockBLEStateMachine(),
+          transport: transport,
+          pairing: picker
+        )
+      #else
+        manager = ConnectionManager(
+          modelContainer: container,
+          defaults: defaults,
+          stateMachine: MockBLEStateMachine(),
+          transport: transport
+        )
+      #endif
+      manager.testForceNeverPaired = true
+      appState = AppState(
+        modelContainer: container,
+        isPlaceholder: true,
+        defaults: defaults,
+        injectedConnectionManager: manager,
+        injectedConnectionUI: ConnectionUIState(clock: clock)
+      )
+    }
+
+    func close() async {
+      await transport.releaseAllGates()
+      await appState.disconnect(reason: .userInitiated)
+      appState.shutdown()
+      UserDefaults().removePersistentDomain(forName: suiteName)
+    }
   }
 
-  private func wireConnection(_ appState: AppState) async throws -> ServiceContainer {
+  private func wireManualConnection(_ appState: AppState) async throws -> ServiceContainer {
     let radioID = UUID()
-    let services = try await ServiceContainer.forTesting(
-      session: MeshCoreSession(transport: MockTransport()), radioID: radioID
+    let host = try #require(appState.connectionManager.rustHost)
+    let services = ServiceContainer(
+      host: host,
+      dataStore: appState.connectionManager.persistenceStore,
+      radioID: radioID
     )
-    let device = DeviceDTO(from: Device(
+    let device = DeviceDTO.testFixture(
       radioID: radioID, publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize), nodeName: "Fixture"
-    ))
+    )
     appState.connectionManager.setTestState(
-      connectionState: .connected, services: services, session: services.session, connectedDevice: device
+      connectionState: .connected, services: services, connectedDevice: device
     )
     await appState.wireServicesIfConnected()
     return services
   }
 
-  @Test(arguments: [
-    (connectionState: DeviceConnectionState.connected, pollingFails: false, sustained: false),
-    (.connected, true, true),
-    (.syncing, false, true),
-    (.syncing, true, false)
-  ])
-  func `catch-up label waits for sustained work and Ready waits for usability`(
-    scenario: (connectionState: DeviceConnectionState, pollingFails: Bool, sustained: Bool)
-  ) async throws {
-    let (connectionState, pollingFails, sustained) = scenario
-    let clock = TestClock()
-    let appState = try makeAppState(clock: clock)
-    defer { appState.shutdown() }
-    let services = try await wireConnection(appState)
-    appState.connectionManager.setTestState(connectionState: connectionState)
-    let poller = SuspendedMessagePoller()
-    let sync = Task {
-      try await services.syncCoordinator.performFullSync(
-        radioID: UUID(),
-        dataStore: services.dataStore,
-        contactService: EmptyContacts(),
-        channelService: EmptyChannels(),
-        messagePollingService: poller
-      )
-    }
-    try await waitUntil("message polling should suspend") { await poller.isWaiting }
+  @Test
+  func `catch-up label waits for sustained work and Ready waits for usability`() async throws {
+    let env = try Harness()
+    await env.transport.holdReplies(for: .getMessage)
+    let connectTask = Task { try await env.manager.connect(to: env.deviceID) }
+    do {
+      try await waitUntil("message catch-up phase and timer should park") {
+        env.appState.connectionUI.currentSyncPhase == .messages && env.clock.sleeperCount == 1
+      }
+      #expect(env.appState.statusPillState == .syncing)
+      #expect(!env.appState.connectionUI.showReadyToast)
 
-    #expect(appState.connectionUI.syncActivityCount == 0)
-    #expect(appState.connectionUI.currentSyncPhase == .messages)
-    #expect(appState.statusPillState == .syncing)
-    #expect(!appState.connectionUI.showReadyToast)
-    #expect(appState.canRunSettingsStartupReads == (connectionState == .connected))
-    try await waitUntil("message label timer should park") { clock.sleeperCount == 1 }
-    clock.advance(by: .milliseconds(250))
-    #expect(appState.statusPillState == .syncing)
-    if sustained {
-      services.syncCoordinator.setState(.syncing(progress: SyncProgress(phase: .messages, current: 1, total: 0)))
-      await appState.wireServicesIfConnected()
-      clock.advance(by: .milliseconds(250))
-      try await waitUntil("sustained catch-up should reveal its label") { appState.connectionUI.showMessageSyncPill }
-      #expect(appState.statusPillState == .syncingMessages)
-    }
+      env.clock.advance(by: .milliseconds(250))
+      #expect(env.appState.statusPillState == .syncing)
 
-    await poller.finish(failing: pollingFails)
-    let result = try await sync.value
-    #expect(result.isConnectionUsable)
-    if pollingFails {
-      #expect(result.messages == .failed(SyncCoordinatorError.syncFailed("Message catch-up failed").localizedDescription))
-    } else {
-      #expect(result.messages == .clean)
-    }
-    #expect(appState.connectionUI.currentSyncPhase == nil)
-    #expect(appState.statusPillState == .syncing)
-    #expect(!appState.connectionUI.showReadyToast)
-    #expect(!appState.connectionUI.syncFailedPillVisible)
-    try await waitUntil("completed catch-up should cancel its label timer") { clock.sleeperCount == 0 }
-    clock.advance(by: .seconds(1))
-    #expect(!appState.connectionUI.showMessageSyncPill)
+      env.clock.advance(by: .milliseconds(250))
+      try await waitUntil("sustained catch-up should reveal its label") {
+        env.appState.connectionUI.showMessageSyncPill
+      }
+      #expect(env.appState.statusPillState == .syncingMessages)
 
-    appState.connectionManager.setTestState(connectionState: .ready)
-    #expect(appState.statusPillState == .ready)
+      await env.transport.releaseReplies(for: .getMessage)
+      _ = try await connectTask.value
+      try await waitUntil("completed catch-up should clear phase and reach Ready") {
+        env.appState.connectionUI.currentSyncPhase == nil && env.appState.connectionState == .ready
+      }
+      #expect(!env.appState.connectionUI.syncFailedPillVisible)
+      #expect(env.appState.statusPillState == .ready)
+    } catch {
+      await env.transport.releaseAllGates()
+      _ = await connectTask.result
+      await env.close()
+      throw error
+    }
+    await env.close()
   }
 
   @Test
   func `Ready clears catch-up without restarting on duplicate assignments and live messages stay quiet`() async throws {
-    let clock = TestClock()
-    let appState = try makeAppState(clock: clock)
-    defer { appState.shutdown() }
-    let services = try await wireConnection(appState)
-    services.syncCoordinator.setState(.syncing(progress: SyncProgress(phase: .messages, current: 0, total: 0)))
-    try await waitUntil("message label timer should park") { clock.sleeperCount == 1 }
-    clock.advance(by: .milliseconds(500))
-    try await waitUntil("message label should reveal") { appState.connectionUI.showMessageSyncPill }
-    appState.connectionManager.setTestState(connectionState: .ready)
-    #expect(appState.statusPillState == .ready)
-    #expect(!appState.connectionUI.showMessageSyncPill)
-    try await waitUntil("Ready timer should park") { clock.sleeperCount == 1 }
-    clock.advance(by: .seconds(1))
-    appState.connectionManager.setTestState(connectionState: .ready)
-    clock.advance(by: .seconds(1))
-    try await waitUntil("Ready should expire without restarting") { !appState.connectionUI.showReadyToast }
-    #expect(appState.statusPillState == .hidden)
+    let env = try Harness()
+    await env.transport.holdReplies(for: .getMessage)
+    let connectTask = Task { try await env.manager.connect(to: env.deviceID) }
+    do {
+      try await waitUntil("message label timer should park") {
+        env.appState.connectionUI.currentSyncPhase == .messages && env.clock.sleeperCount == 1
+      }
+      env.clock.advance(by: .milliseconds(500))
+      try await waitUntil("message label should reveal") { env.appState.connectionUI.showMessageSyncPill }
 
-    services.syncCoordinator.notifyConversationsChanged()
-    #expect(appState.statusPillState == .hidden)
-    services.syncCoordinator.setState(.syncing(progress: SyncProgress(phase: .messages, current: 0, total: 0)))
-    #expect(appState.statusPillState == .hidden)
+      await env.transport.releaseReplies(for: .getMessage)
+      _ = try await connectTask.value
+      try await waitUntil("Ready should clear message catch-up and park its timer") {
+        env.appState.connectionState == .ready
+          && !env.appState.connectionUI.showMessageSyncPill
+          && env.clock.sleeperCount == 1
+      }
+      #expect(env.appState.statusPillState == .ready)
+      env.clock.advance(by: .seconds(1))
+      env.manager.setTestState(connectionState: .ready)
+      env.clock.advance(by: .seconds(1))
+      try await waitUntil("Ready should expire without restarting") { !env.appState.connectionUI.showReadyToast }
+      #expect(env.appState.statusPillState == .hidden)
+
+      let services = try #require(env.manager.services)
+      services.syncCoordinator.notifyConversationsChanged()
+      #expect(env.appState.statusPillState == .hidden)
+    } catch {
+      await env.transport.releaseAllGates()
+      _ = await connectTask.result
+      await env.close()
+      throw error
+    }
+    await env.close()
   }
 
   @Test
   func `Ready remains visible over overlapping activity then activity resumes its pill`() async throws {
-    let clock = TestClock()
-    let appState = try makeAppState(clock: clock)
-    defer { appState.shutdown() }
-    let services = try await wireConnection(appState)
-    appState.connectionManager.setTestState(connectionState: .ready)
-    try await waitUntil("Ready timer should park") { clock.sleeperCount == 1 }
-    await services.syncCoordinator.beginResyncActivity()
-    await services.syncCoordinator.beginResyncActivity()
-    #expect(appState.statusPillState == .ready)
+    let env = try Harness()
+    do {
+      _ = try await wireManualConnection(env.appState)
+      env.manager.setTestState(connectionState: .ready)
+      try await waitUntil("Ready timer should park") { env.clock.sleeperCount == 1 }
+      env.appState.connectionUI.simulateSyncStarted()
+      env.appState.connectionUI.simulateSyncStarted()
+      #expect(env.appState.statusPillState == .ready)
 
-    clock.advance(by: .seconds(2))
-    try await waitUntil("Ready should expire") { !appState.connectionUI.showReadyToast }
-    #expect(appState.statusPillState == .syncing)
-    await services.syncCoordinator.endResyncActivity(succeeded: false)
-    #expect(appState.statusPillState == .syncing)
-    await services.syncCoordinator.endResyncActivity(succeeded: true)
-    #expect(appState.connectionUI.syncActivityCount == 0)
-    #expect(appState.statusPillState == .ready)
+      env.clock.advance(by: .seconds(2))
+      try await waitUntil("Ready should expire") { !env.appState.connectionUI.showReadyToast }
+      #expect(env.appState.statusPillState == .syncing)
+      env.appState.connectionUI.simulateSyncEnded(succeeded: false, connectionState: env.appState.connectionState)
+      #expect(env.appState.statusPillState == .syncing)
+      env.appState.connectionUI.simulateSyncEnded(succeeded: true, connectionState: env.appState.connectionState)
+      #expect(env.appState.connectionUI.syncActivityCount == 0)
+      #expect(env.appState.statusPillState == .ready)
+    } catch {
+      await env.close()
+      throw error
+    }
+    await env.close()
   }
 
   @Test
   func `failure wins over catch-up and unusable connections cannot display a stale Ready toast`() async throws {
-    let clock = TestClock()
-    let appState = try makeAppState(clock: clock)
-    defer { appState.shutdown() }
-    let services = try await wireConnection(appState)
-    appState.connectionUI.showReadyToastBriefly()
-    services.syncCoordinator.setState(.syncing(progress: SyncProgress(phase: .messages, current: 0, total: 0)))
-    try await waitUntil("Ready and message label timers should park") { clock.sleeperCount == 2 }
-    clock.advance(by: .milliseconds(500))
-    try await waitUntil("message label should reveal") { appState.connectionUI.showMessageSyncPill }
-    #expect(appState.statusPillState == .syncingMessages)
-    try appState.connectionManager.onResyncFailed?(#require(appState.connectionManager.currentConnection))
-    #expect(!appState.connectionUI.showMessageSyncPill)
-    #expect(appState.statusPillState == .failed(message: L10n.Localizable.StatusPill.syncFailed))
-    appState.connectionUI.hideSyncFailedPill()
-    appState.connectionManager.setTestState(connectionState: .connecting)
-    #expect(appState.statusPillState == .connecting)
-    appState.connectionManager.setTestState(connectionState: .disconnected)
-    #expect(appState.statusPillState == .hidden)
+    let env = try Harness()
+    await env.transport.holdReplies(for: .getContacts)
+    let connectTask = Task { try await env.manager.connect(to: env.deviceID) }
+    do {
+      try await waitUntil("sync activity should start") {
+        env.appState.connectionUI.syncActivityCount >= 1
+      }
+      env.appState.connectionUI.showReadyToastBriefly()
+      await env.transport.holdReplies(for: .getMessage)
+      await env.transport.releaseReplies(for: .getContacts)
+      try await waitUntil("Ready and message label timers should park") {
+        env.appState.connectionUI.currentSyncPhase == .messages && env.clock.sleeperCount == 2
+      }
+      env.clock.advance(by: .milliseconds(500))
+      try await waitUntil("message label should reveal") { env.appState.connectionUI.showMessageSyncPill }
+      #expect(env.appState.statusPillState == .syncingMessages)
+      try env.manager.onResyncFailed?(#require(env.manager.currentConnection))
+      #expect(!env.appState.connectionUI.showMessageSyncPill)
+      #expect(env.appState.statusPillState == .failed(message: L10n.Localizable.StatusPill.syncFailed))
+      env.appState.connectionUI.hideSyncFailedPill()
+      env.manager.setTestState(connectionState: .connecting)
+      #expect(env.appState.statusPillState == .reconnecting)
+      env.manager.setTestState(connectionState: .disconnected)
+      #expect(env.appState.statusPillState == .waitingToReconnect)
+    } catch {
+      await env.transport.releaseAllGates()
+      _ = await connectTask.result
+      await env.close()
+      throw error
+    }
+    await env.transport.releaseAllGates()
+    _ = await connectTask.result
+    await env.close()
   }
 
   @Test
   func `replacement resets sync UI and fences callbacks from the previous coordinator`() async throws {
-    let clock = TestClock()
-    let appState = try makeAppState(clock: clock)
-    defer { appState.shutdown() }
-    let oldServices = try await wireConnection(appState)
-    await oldServices.syncCoordinator.beginResyncActivity()
-    appState.connectionUI.showReadyToastBriefly()
-    oldServices.syncCoordinator.setState(.syncing(progress: SyncProgress(phase: .messages, current: 0, total: 0)))
-    try await waitUntil("old Ready and message label timers should park") { clock.sleeperCount == 2 }
+    let env = try Harness()
+    await env.transport.holdReplies(for: .getContacts)
+    let connectTask = Task { try await env.manager.connect(to: env.deviceID) }
+    do {
+      try await waitUntil("old sync activity should start") {
+        env.appState.connectionUI.syncActivityCount >= 1
+      }
+      env.appState.connectionUI.showReadyToastBriefly()
+      await env.transport.holdReplies(for: .getMessage)
+      await env.transport.releaseReplies(for: .getContacts)
+      try await waitUntil("old Ready and message label timers should park") {
+        env.appState.connectionUI.currentSyncPhase == .messages && env.clock.sleeperCount == 2
+      }
 
-    let newServices = try await wireConnection(appState)
-    #expect(appState.syncCoordinator === newServices.syncCoordinator)
-    #expect(appState.connectionUI.syncActivityCount == 0)
-    #expect(appState.connectionUI.currentSyncPhase == nil)
-    #expect(!appState.connectionUI.showReadyToast)
-    try await waitUntil("replacement should cancel old presentation timers") { clock.sleeperCount == 0 }
-    await newServices.syncCoordinator.beginResyncActivity()
-    await oldServices.syncCoordinator.beginResyncActivity()
-    await oldServices.syncCoordinator.endResyncActivity(succeeded: true)
-    oldServices.syncCoordinator.setState(.syncing(progress: SyncProgress(phase: .messages, current: 0, total: 0)))
-    #expect(appState.connectionUI.syncActivityCount == 1)
-    #expect(appState.connectionUI.currentSyncPhase == nil)
+      let newServices = try await wireManualConnection(env.appState)
+      #expect(env.appState.syncCoordinator === newServices.syncCoordinator)
+      #expect(env.appState.connectionUI.syncActivityCount == 0)
+      #expect(env.appState.connectionUI.currentSyncPhase == nil)
+      #expect(!env.appState.connectionUI.showReadyToast)
 
-    newServices.syncCoordinator.setState(.syncing(progress: SyncProgress(phase: .messages, current: 0, total: 0)))
-    try await waitUntil("new message label timer should park") { clock.sleeperCount == 1 }
-    clock.advance(by: .milliseconds(250))
-    appState.connectionManager.setTestState(connectionState: .ready)
-    #expect(!appState.connectionUI.showMessageSyncPill)
-    try await waitUntil("new Ready timer should replace the old one") { clock.sleeperCount == 1 }
-    clock.advance(by: .seconds(1))
-    await appState.wireServicesIfConnected()
-    #expect(appState.connectionUI.syncActivityCount == 1)
-    #expect(appState.statusPillState == .ready)
-    clock.advance(by: .seconds(1))
-    try await waitUntil("same coordinator wiring must not restart Ready") { !appState.connectionUI.showReadyToast }
-    #expect(appState.statusPillState == .syncing)
+      await env.transport.releaseReplies(for: .getMessage)
+      _ = await connectTask.result
+      #expect(env.appState.connectionUI.currentSyncPhase == nil)
+
+      env.manager.setTestState(connectionState: .ready)
+      #expect(!env.appState.connectionUI.showMessageSyncPill)
+      try await waitUntil("new Ready timer should replace the old one") { env.clock.sleeperCount == 1 }
+      env.clock.advance(by: .seconds(1))
+      await env.appState.wireServicesIfConnected()
+      #expect(env.appState.statusPillState == .ready)
+      env.clock.advance(by: .seconds(1))
+      try await waitUntil("same coordinator wiring must not restart Ready") { !env.appState.connectionUI.showReadyToast }
+    } catch {
+      await env.transport.releaseAllGates()
+      _ = await connectTask.result
+      await env.close()
+      throw error
+    }
+    await env.close()
   }
 
   @Test
-  func `disconnect clears catch-up and ignores late activity and phase callbacks`() async throws {
-    let clock = TestClock()
-    let appState = try makeAppState(clock: clock)
-    defer { appState.shutdown() }
-    let services = try await wireConnection(appState)
-    await services.syncCoordinator.beginResyncActivity()
-    services.syncCoordinator.setState(.syncing(progress: SyncProgress(phase: .messages, current: 0, total: 0)))
-    try await waitUntil("message label timer should park") { clock.sleeperCount == 1 }
-    await appState.disconnect()
-    await services.syncCoordinator.endResyncActivity(succeeded: true)
-    await services.syncCoordinator.beginResyncActivity()
-    services.syncCoordinator.setState(.syncing(progress: SyncProgress(phase: .messages, current: 0, total: 0)))
-    #expect(appState.connectionUI.syncActivityCount == 0)
-    #expect(appState.connectionUI.currentSyncPhase == nil)
-    #expect(!appState.connectionUI.showReadyToast)
-    try await waitUntil("disconnect should cancel its label timer") { clock.sleeperCount == 0 }
-    clock.advance(by: .seconds(1))
-    #expect(!appState.connectionUI.showMessageSyncPill)
-    #expect(appState.statusPillState != .ready)
-    #expect(appState.statusPillState != .syncingMessages)
-  }
-
-  private actor EmptyContacts: ContactServiceProtocol {
-    func syncContacts(radioID: UUID, since: Date?) async throws -> ContactSyncResult {
-      ContactSyncResult(contactsReceived: 0, lastSyncTimestamp: 0, isIncremental: false)
-    }
-  }
-
-  private actor EmptyChannels: ChannelServiceProtocol {
-    func syncChannels(radioID: UUID, maxChannels: UInt8, usePipelinedRead: Bool) async throws -> ChannelSyncResult {
-      ChannelSyncResult(channelsSynced: 0, errors: [])
-    }
-
-    func retryFailedChannels(radioID: UUID, indices: [UInt8]) async throws -> ChannelSyncResult {
-      ChannelSyncResult(channelsSynced: 0, errors: [])
-    }
-  }
-
-  private actor SuspendedMessagePoller: MessagePollingServiceProtocol {
-    private var continuation: CheckedContinuation<Int, any Error>?
-    var isWaiting: Bool {
-      continuation != nil
-    }
-
-    func pollAllMessages() async throws -> Int {
-      try await withCheckedThrowingContinuation { continuation = $0 }
-    }
-
-    func finish(failing: Bool) {
-      let pending = continuation
-      continuation = nil
-      if failing {
-        pending?.resume(throwing: SyncCoordinatorError.syncFailed("Message catch-up failed"))
-      } else {
-        pending?.resume(returning: 0)
+  func `disconnect clears catch-up and ignores late phase callbacks`() async throws {
+    let env = try Harness()
+    await env.transport.holdReplies(for: .getMessage)
+    let connectTask = Task { try await env.manager.connect(to: env.deviceID) }
+    do {
+      try await waitUntil("message label timer should park") {
+        env.appState.connectionUI.currentSyncPhase == .messages && env.clock.sleeperCount == 1
       }
+      await env.appState.disconnect()
+      await env.transport.releaseReplies(for: .getMessage)
+      _ = await connectTask.result
+      #expect(env.appState.connectionUI.syncActivityCount == 0)
+      #expect(env.appState.connectionUI.currentSyncPhase == nil)
+      #expect(!env.appState.connectionUI.showReadyToast)
+      try await waitUntil("disconnect should cancel its label timer") { env.clock.sleeperCount == 0 }
+      env.clock.advance(by: .seconds(1))
+      #expect(!env.appState.connectionUI.showMessageSyncPill)
+      #expect(env.appState.statusPillState != .ready)
+      #expect(env.appState.statusPillState != .syncingMessages)
+    } catch {
+      await env.transport.releaseAllGates()
+      _ = await connectTask.result
+      await env.close()
+      throw error
     }
-
-    func waitForPendingHandlers(timeout: Duration) async -> Bool {
-      true
-    }
-
-    func startAutoFetch(radioID: UUID) async {}
-    func pauseAutoFetch() async {}
-    func resumeAutoFetch() async {}
-    func setContactMessageHandler(_ handler: @escaping @Sendable (ContactMessage, ContactDTO?, DeliveryContext, ReceiveScope, TextRulesPreference?) async -> Void) {}
-    func setChannelMessageHandler(_ handler: @escaping @Sendable (ChannelMessage, ChannelDTO?, DeliveryContext, ReceiveScope, TextRulesPreference?, Date) async -> Void) {}
-    func setChannelDatagramHandler(_ handler: @escaping @Sendable (ChannelDatagram, DecodedChannelDatagram, ChannelDTO?, DeliveryContext, ReceiveScope, TextRulesPreference?, Date) async -> Void) {}
-    func setSignedMessageHandler(_ handler: @escaping @Sendable (ContactMessage, ReceiveScope) async -> Void) {}
-    func setCLIMessageHandler(_ handler: @escaping @Sendable (ContactMessage, ContactDTO?) async -> Void) {}
+    await env.close()
   }
 }

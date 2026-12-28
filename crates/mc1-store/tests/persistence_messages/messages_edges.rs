@@ -254,11 +254,20 @@ fn search_enforces_limit_on_short_fts_and_mecp_candidates() {
     let short_hits = store
         .search_direct_messages(rid, cid, "ok", true, 5, &cancel)
         .unwrap();
-    assert_eq!(short_hits.len(), 5);
-    assert!(
+    assert_eq!(short_hits.len(), 10);
+    assert_eq!(
         short_hits
             .iter()
-            .all(|h| h.text.starts_with("MECP/1/ALERT/"))
+            .filter(|h| h.text.starts_with("ok beacon"))
+            .count(),
+        5
+    );
+    assert_eq!(
+        short_hits
+            .iter()
+            .filter(|h| h.text.starts_with("MECP/1/ALERT/"))
+            .count(),
+        5
     );
 
     let short_no_mecp = store
@@ -274,7 +283,73 @@ fn search_enforces_limit_on_short_fts_and_mecp_candidates() {
     let fts_hits = store
         .search_direct_messages(rid, cid, "beacon", true, 7, &cancel)
         .unwrap();
-    assert_eq!(fts_hits.len(), 7);
+    assert_eq!(fts_hits.len(), 14);
+    assert_eq!(
+        fts_hits
+            .iter()
+            .filter(|h| h.text.starts_with("ok beacon"))
+            .count(),
+        7
+    );
+    assert_eq!(
+        fts_hits
+            .iter()
+            .filter(|h| h.text.starts_with("MECP/1/ALERT/"))
+            .count(),
+        7
+    );
+
+    for i in 0u32..5 {
+        store
+            .save_message(&make_msg(
+                seed_uuid(1_000 + i),
+                rid,
+                Some(cid),
+                None,
+                &format!("ancient weather dispatch {i}"),
+                1_699_000_000 + i,
+                seed_date(10 + i64::from(i)),
+                MESSAGE_DIRECTION_INCOMING,
+                MESSAGE_STATUS_DELIVERED,
+            ))
+            .unwrap();
+    }
+    for i in 0u32..250 {
+        store
+            .save_message(&make_msg(
+                seed_uuid(2_000 + i),
+                rid,
+                Some(cid),
+                None,
+                &format!("MECP/1/PING/{i}"),
+                1_700_100_000 + i,
+                seed_date(1_000 + i64::from(i)),
+                MESSAGE_DIRECTION_INCOMING,
+                MESSAGE_STATUS_DELIVERED,
+            ))
+            .unwrap();
+    }
+    let weather_dm = store
+        .search_direct_messages(rid, cid, "weather", true, 200, &cancel)
+        .unwrap();
+    assert_eq!(weather_dm.len(), 205);
+    assert_eq!(
+        weather_dm
+            .iter()
+            .filter(|h| h.text.starts_with("ancient weather dispatch"))
+            .count(),
+        5
+    );
+    let weather_global = store
+        .search_global_messages(rid, "weather", true, true, true, true, 200, &cancel)
+        .unwrap();
+    assert_eq!(
+        weather_global
+            .iter()
+            .filter(|h| h.text.starts_with("ancient weather dispatch"))
+            .count(),
+        5
+    );
 }
 
 #[test]
@@ -531,11 +606,13 @@ fn orphan_dm_adoption_uses_sender_timestamp_adopts_reactions_and_room_session_do
             last_noise_floor: None,
             unread_count: 0,
             notification_level: 2,
+            is_connected: false,
             is_pinned: false,
             last_rx_airtime_seconds: None,
             neighbor_count: 0,
             last_sync_timestamp: 1_700_000_999,
             last_message_date: None,
+            text_rules_override: Default::default(),
         })
         .unwrap();
     let loaded = store
@@ -832,12 +909,29 @@ fn delivered_guard_atomic_channel_dedup_orphan_dup_delete_and_sort_date_recomput
         MESSAGE_DIRECTION_INCOMING,
         MESSAGE_STATUS_DELIVERED,
     );
-    store
-        .update_contact_after_direct_message(&newer_dm, &contact_dto, true)
+    use mc1_store::store::messages::DirectMessageAdmission;
+
+    let (newer_adm, newer_blocked) = store
+        .admit_direct_message_with_rules(&newer_dm, 0, Some(&contact_dto), None, false)
         .unwrap();
-    store
-        .update_contact_after_direct_message(&older_dm, &contact_dto, true)
+    assert!(!newer_blocked);
+    let after_newer = match newer_adm {
+        DirectMessageAdmission::Saved(Some(c)) => *c,
+        other => panic!("expected Saved(Some(contact)), got {other:?}"),
+    };
+    assert_eq!(after_newer.last_message_date, Some(seed_date(800)));
+    assert_eq!(after_newer.unread_count, contact_dto.unread_count + 1);
+
+    let (older_adm, older_blocked) = store
+        .admit_direct_message_with_rules(&older_dm, 0, Some(&after_newer), None, true)
         .unwrap();
+    assert!(!older_blocked);
+    let after_older = match older_adm {
+        DirectMessageAdmission::Saved(Some(c)) => *c,
+        other => panic!("expected Saved(Some(contact)), got {other:?}"),
+    };
+    assert_eq!(after_older.last_message_date, Some(seed_date(800)));
+    assert_eq!(after_older.unread_count, after_newer.unread_count);
     assert_eq!(
         store
             .fetch_contact_without_avatar_by_id(cid)
@@ -1089,5 +1183,93 @@ fn mixed_short_and_trigram_search_finds_older_matches_past_scan_limit() {
     assert_eq!(
         global_ids,
         BTreeSet::from([dm_old_id, ch_old_id, rm_old_id])
+    );
+}
+
+#[test]
+fn dm_blocked_by_text_rule_stays_suppressed_on_replay_after_rule_removed() {
+    use mc1_store::store::messages::DirectMessageAdmission;
+    use mc1_store::store::{
+        TextRule, TextRuleLookIn, TextRuleMatchKind, TextRulesKey, TextRulesKind,
+        TextRulesPreference, TextRulesSelection,
+    };
+    use std::collections::BTreeMap;
+
+    let (_dir, store) = open_temp_store();
+    let rid = seed_uuid(1200);
+    seed_radio(&store, 1201, rid, 0x71);
+    let sender_pk = seed_pubkey(0x72, 0);
+    let (cid, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(sender_pk, "Alice", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
+    let contact = store
+        .fetch_contact_without_avatar_by_id(cid)
+        .unwrap()
+        .unwrap();
+
+    let mut selections = BTreeMap::new();
+    selections.insert(
+        TextRulesKind::DirectMessage,
+        TextRulesSelection::Fixed(BTreeSet::from([TextRulesKey {
+            radio_id: rid,
+            conversation_id: cid,
+        }])),
+    );
+    let pref = TextRulesPreference::new(
+        selections,
+        vec![TextRule {
+            id: seed_uuid(1202),
+            phrase: "spam".into(),
+            look_in: TextRuleLookIn::Message,
+            match_kind: TextRuleMatchKind::Contains,
+        }],
+    );
+
+    let mut incoming = make_msg(
+        seed_uuid(1203),
+        rid,
+        Some(cid),
+        None,
+        "buy spam now",
+        1_700_005_000,
+        seed_date(5_000),
+        MESSAGE_DIRECTION_INCOMING,
+        MESSAGE_STATUS_DELIVERED,
+    );
+    incoming.sender_timestamp = Some(1_700_005_000);
+    incoming.sender_key_prefix = Some(sender_pk[..6].to_vec());
+
+    let (first_admission, first_recorded) = store
+        .admit_direct_message_with_rules(&incoming, 0, Some(&contact), Some(&pref), false)
+        .unwrap();
+    assert!(matches!(first_admission, DirectMessageAdmission::Discarded));
+    assert!(
+        first_recorded,
+        "positive witness: first blocked DM must record a recently_blocked_messages row"
+    );
+
+    let blocked = store.recently_blocked_messages().unwrap();
+    assert_eq!(blocked.len(), 1);
+    assert_eq!(blocked[0].conversation_id, None);
+    assert_eq!(blocked[0].contact_id, Some(cid));
+
+    let mut replay = incoming.clone();
+    replay.id = seed_uuid(1204);
+    let (replay_admission, replay_recorded) = store
+        .admit_direct_message_with_rules(&replay, 0, Some(&contact), None, false)
+        .unwrap();
+    assert!(matches!(
+        replay_admission,
+        DirectMessageAdmission::Discarded
+    ));
+    assert!(!replay_recorded);
+    assert!(
+        store
+            .fetch_messages_for_contact(cid, 10, 0)
+            .unwrap()
+            .is_empty()
     );
 }

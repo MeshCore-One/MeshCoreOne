@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import Testing
 
 // MARK: - Test Helpers
@@ -176,10 +175,9 @@ struct ChatViewModelPaginationTests {
       if includesHiddenReaction, index == total - 2 {
         message.direction = .outgoing
         message.status = .sent
-        let reactions = ReactionService()
         message.text = isChannel
-          ? reactions.buildReactionText(emoji: "👍", targetSender: "Sender", targetText: "Message 1", targetTimestamp: 1)
-          : reactions.buildDMReactionText(emoji: "👍", targetText: "Message 1", targetTimestamp: 1)
+          ? ReactionParser.buildReactionText(emoji: "👍", targetSender: "Sender", targetText: "Message 1", targetTimestamp: 1)
+          : ReactionParser.buildDMReactionText(emoji: "👍", targetText: "Message 1", targetTimestamp: 1)
       }
       try await dataStore.saveMessage(message)
       messages.append(message)

@@ -59,14 +59,14 @@ final class RxLogViewModel {
   // MARK: - Dependencies
 
   private var rxLogServiceProvider: @MainActor () -> RxLogService? = { nil }
-  private var dataStoreProvider: @MainActor () -> (any PersistenceStoreProtocol)? = { nil }
+  private var dataStoreProvider: @MainActor () -> DataStore? = { nil }
   private var radioIDProvider: @MainActor () -> UUID? = { nil }
 
   private var rxLogService: RxLogService? {
     rxLogServiceProvider()
   }
 
-  private var dataStore: (any PersistenceStoreProtocol)? {
+  private var dataStore: DataStore? {
     dataStoreProvider()
   }
 
@@ -78,7 +78,7 @@ final class RxLogViewModel {
   /// nil mirrors a disconnected state, so unconfigured calls are no-ops.
   func configure(
     rxLogService: @escaping @MainActor () -> RxLogService?,
-    dataStore: @escaping @MainActor () -> (any PersistenceStoreProtocol)?,
+    dataStore: @escaping @MainActor () -> DataStore?,
     radioID: @escaping @MainActor () -> UUID?
   ) {
     rxLogServiceProvider = rxLogService

@@ -4,7 +4,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import Testing
 
 #if canImport(UIKit)
@@ -34,7 +33,7 @@ import Testing
         modelContainer: container,
         defaults: defaults,
         transport: MockMeshTransport(),
-        pairing: AccessorySetupPairingService(accessorySetupKit: mockASK)
+        pairing: mockASK
       )
       manager.setTestState(
         connectionState: .connected,

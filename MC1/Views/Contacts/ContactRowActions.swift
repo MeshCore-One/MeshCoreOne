@@ -90,7 +90,6 @@ struct ContactRowActions: View {
         systemImage: contact.isBlocked ? "hand.raised.slash" : "hand.raised"
       )
     }
-    .disabled(!isConnected)
   }
 
   private var favoriteButton: some View {

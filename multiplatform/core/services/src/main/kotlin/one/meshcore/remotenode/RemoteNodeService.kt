@@ -423,8 +423,6 @@ interface RemoteNodeStore : RemoteNodeContactStore {
     suspend fun fetchSessionByPrefix(prefix: ByteArray): RemoteNodeSessionDto?
     suspend fun fetchConnectedSessions(): List<RemoteNodeSessionDto> = emptyList()
     suspend fun fetchSessionsByRadioId(radioID: Uuid): List<RemoteNodeSessionDto> = emptyList()
-    suspend fun markSessionDisconnected(sessionID: Uuid)
-    suspend fun disconnectAllSessions(radioID: Uuid) = Unit
 }
 
 class NodeSnapshotService(private val store: NodeSnapshotStore) {

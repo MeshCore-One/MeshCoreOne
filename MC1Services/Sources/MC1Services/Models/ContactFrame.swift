@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 /// Contact information frame from device
 public struct ContactFrame: Sendable, Equatable {

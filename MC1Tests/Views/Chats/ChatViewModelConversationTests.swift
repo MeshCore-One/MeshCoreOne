@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import Testing
 
 @MainActor
@@ -73,7 +72,6 @@ struct ChatViewModelConversationTests {
       connectionState: { .disconnected },
       connectedDevice: { nil },
       currentRadioID: { nil },
-      reactionService: { nil },
       chatSendQueueService: { nil },
       inlineImageDimensionsStore: { nil },
       prefetchDataStore: { nil }
@@ -370,11 +368,11 @@ struct ChatViewModelConversationTests {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let configuration = ModelConfiguration(schema: PersistenceStore.schema, url: directory.appendingPathComponent("pins.store"))
     let channel = makeChannel(isPinned: initialPin)
 
     do {
-      let container = try ModelContainer(for: PersistenceStore.schema, configurations: [configuration])
+      let container = try TestRustContainer(rootDirectory: directory)
+      defer { container.shutdown(removeDirectory: false) }
       let store = PersistenceStore(modelContainer: container)
       try await store.saveChannel(channel)
       let viewModel = configuredViewModel(dataStore: store)
@@ -383,7 +381,8 @@ struct ChatViewModelConversationTests {
       try await viewModel.setPinned(.channel(channel), isPinned: initialPin)
     }
 
-    let reopened = try ModelContainer(for: PersistenceStore.schema, configurations: [configuration])
+    let reopened = try TestRustContainer(rootDirectory: directory)
+    defer { reopened.shutdown() }
     let store = PersistenceStore(modelContainer: reopened)
     #expect(try await store.fetchChannel(id: channel.id)?.isPinned == initialPin)
   }
@@ -439,7 +438,7 @@ struct ChatViewModelConversationTests {
     titledPayload.append(7)
     titledPayload.append(UInt8(titleBytes.count))
     titledPayload.append(contentsOf: titleBytes)
-    let titled = MeshSeqCodec.textPrefix + Base91.encode(titledPayload)
+    let titled = MeshSeqCodec.text(fromPayload: titledPayload)
 
     let makeMessage: (String) -> MessageDTO = { text in
       MessageDTO(

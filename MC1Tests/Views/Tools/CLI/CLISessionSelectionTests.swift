@@ -1,8 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
-import MeshCoreTestSupport
 import Testing
 
 @Suite("CLI session selection", .timeLimit(.minutes(1)))
@@ -74,20 +72,14 @@ struct CLISessionSelectionTests {
 
   @Test
   func `re-logging in updates the existing session slot without duplicating it`() async throws {
-    let radioID = UUID()
-    let transport = MockTransport()
-    let clock = TestClock()
-    let session = MeshCoreSession(transport: transport, clock: clock)
-    let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
-    let services = ServiceContainer(session: session, dataStore: store, radioID: radioID)
-
-    let startTask = Task { try await session.start() }
-    try await waitUntil("appStart sent") { await transport.sentData.contains { $0.first == CommandCode.appStart.rawValue } }
-    await transport.simulateReceive(makeSelfInfoPacket())
-    try await startTask.value
-
-    await services.startEventMonitoring(radioID: radioID, enableAutoFetch: false)
-    defer { Task { await session.stop() } }
+    let transport = ConnectionTestRadioTransport()
+    let container = try TestRustContainer()
+    defer { container.shutdown() }
+    let (bridge, radioID) = try await container.connectTestRadio(transport)
+    defer { bridge.close() }
+    let store = PersistenceStore(modelContainer: container)
+    let services = ServiceContainer.forTesting(host: container.host, radioID: radioID, dataStore: store)
+    defer { Task { await services.tearDown() } }
 
     let alphaKey = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
     var bravoKey = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
@@ -97,9 +89,25 @@ struct CLISessionSelectionTests {
 
     let alpha = makeRepeaterContact(radioID: radioID, publicKey: alphaKey, name: "Alpha", outPathLength: 1)
     let bravo = makeRepeaterContact(radioID: radioID, publicKey: bravoKey, name: "Bravo", outPathLength: 2)
-    let alphaRenamed = makeRepeaterContact(radioID: radioID, publicKey: alphaKey, name: "Alpha Renamed", outPathLength: 3)
+    let alphaRenamed = makeRepeaterContact(
+      id: alpha.id,
+      radioID: radioID,
+      publicKey: alphaKey,
+      name: "Alpha Renamed",
+      outPathLength: 3
+    )
     try await store.saveContact(alpha)
     try await store.saveContact(bravo)
+    await transport.setContact(MeshContact(
+      id: alphaKey.hexString, publicKey: alphaKey, type: .repeater, flags: [],
+      outPathLength: 1, outPath: Data([0x10]), advertisedName: "Alpha",
+      lastAdvertisement: Date(timeIntervalSince1970: 0), latitude: 0, longitude: 0, lastModified: Date(timeIntervalSince1970: 0)
+    ))
+    await transport.setContact(MeshContact(
+      id: bravoKey.hexString, publicKey: bravoKey, type: .repeater, flags: [],
+      outPathLength: 2, outPath: Data([0x10, 0x10]), advertisedName: "Bravo",
+      lastAdvertisement: Date(timeIntervalSince1970: 0), latitude: 0, longitude: 0, lastModified: Date(timeIntervalSince1970: 0)
+    ))
     defer {
       Task {
         try? await services.remoteNodeService.deletePassword(forContact: alpha)
@@ -116,22 +124,21 @@ struct CLISessionSelectionTests {
         dataStore: { store },
         radioID: { radioID },
         connectedDevice: { nil },
-        powerOffRadio: {},
-        powerOffCancelAvailable: { false }
+        powerOffRadio: {}
       ),
       localDeviceName: "Test radio",
       sendSelfAdvert: { _ in }
     )
     defer { viewModel.cleanup() }
 
-    try await logIn(viewModel: viewModel, contact: alpha, expectedSendCount: 1, transport: transport)
+    await viewModel.completeLogin(contact: alpha, password: "secret")
     let originalAlphaID = try #require(viewModel.remoteSessions.first?.id)
     viewModel.switchToLocal()
 
-    try await logIn(viewModel: viewModel, contact: bravo, expectedSendCount: 2, transport: transport)
+    await viewModel.completeLogin(contact: bravo, password: "secret")
     viewModel.switchToLocal()
 
-    try await logIn(viewModel: viewModel, contact: alphaRenamed, expectedSendCount: 3, transport: transport)
+    await viewModel.completeLogin(contact: alphaRenamed, password: "secret")
 
     #expect(viewModel.remoteSessions.count == 2)
     #expect(viewModel.remoteSessions[0].id == originalAlphaID)
@@ -148,36 +155,15 @@ struct CLISessionSelectionTests {
     #expect(listLines.contains { $0.contains("  3. @Bravo") })
   }
 
-  private func logIn(
-    viewModel: CLIToolViewModel,
-    contact: ContactDTO,
-    expectedSendCount: Int,
-    transport: MockTransport
-  ) async throws {
-    let responder = Task {
-      try await waitUntil("sendLogin \(expectedSendCount) sent") {
-        await transport.sentData.filter { $0.first == CommandCode.sendLogin.rawValue }.count == expectedSendCount
-      }
-      await transport.simulateReceive(makeMessageSentPacket(
-        expectedAck: Data([0x01, 0x02, 0x03, UInt8(expectedSendCount)]),
-        suggestedTimeoutMs: 1000
-      ))
-      await transport.simulateReceive(makeLoginSuccessPacket(
-        publicKeyPrefix: Data(contact.publicKey.prefix(6)),
-        isAdmin: true
-      ))
-    }
-    await viewModel.completeLogin(contact: contact, password: "secret")
-    try await responder.value
-  }
-
   private func makeRepeaterContact(
+    id: UUID = UUID(),
     radioID: UUID,
     publicKey: Data,
     name: String,
     outPathLength: UInt8
   ) -> ContactDTO {
-    ContactDTO(from: Contact(
+    ContactDTO.testFixture(
+      id: id,
       radioID: radioID,
       publicKey: publicKey,
       name: name,
@@ -185,34 +171,6 @@ struct CLISessionSelectionTests {
       outPathLength: outPathLength,
       outPath: Data(repeating: 0x10, count: Int(outPathLength)),
       lastHeardTimestamp: 0
-    ))
-  }
-
-  private func makeSelfInfoPacket() -> Data {
-    var payload = Data([1, UInt8(bitPattern: 22), UInt8(bitPattern: 22)])
-    payload.append(Data(repeating: 0x01, count: 32))
-    payload.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 0])
-    payload.append(contentsOf: [0, 0, 0, 0])
-    payload.append(contentsOf: withUnsafeBytes(of: UInt32(915_000).littleEndian) { Array($0) })
-    payload.append(contentsOf: withUnsafeBytes(of: UInt32(125_000).littleEndian) { Array($0) })
-    payload.append(contentsOf: [7, 5])
-    payload.append(contentsOf: "Test".utf8)
-    return Data([ResponseCode.selfInfo.rawValue]) + payload
-  }
-
-  private func makeMessageSentPacket(expectedAck: Data, suggestedTimeoutMs: UInt32) -> Data {
-    var packet = Data([ResponseCode.messageSent.rawValue, 0])
-    packet.append(expectedAck)
-    packet.append(contentsOf: withUnsafeBytes(of: suggestedTimeoutMs.littleEndian) { Array($0) })
-    return packet
-  }
-
-  private func makeLoginSuccessPacket(publicKeyPrefix: Data, isAdmin: Bool) -> Data {
-    var packet = Data([ResponseCode.loginSuccess.rawValue, isAdmin ? 0x01 : 0x00])
-    packet.append(publicKeyPrefix)
-    packet.append(contentsOf: [0, 0, 0, 0])
-    packet.append(0x00)
-    packet.append(0x02)
-    return packet
+    )
   }
 }

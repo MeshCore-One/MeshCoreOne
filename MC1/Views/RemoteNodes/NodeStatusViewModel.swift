@@ -79,9 +79,9 @@ final class NodeStatusViewModel {
     contactServiceProvider()
   }
 
-  private var nodeSnapshotServiceProvider: @MainActor () -> NodeSnapshotService? = { nil }
-  var nodeSnapshotService: NodeSnapshotService? {
-    nodeSnapshotServiceProvider()
+  private var dataStoreProvider: @MainActor () -> PersistenceStore? = { nil }
+  var dataStore: PersistenceStore? {
+    dataStoreProvider()
   }
 
   // MARK: - Snapshot State
@@ -104,10 +104,10 @@ final class NodeStatusViewModel {
 
   func configure(
     contactService: @escaping @MainActor () -> ContactService?,
-    nodeSnapshotService: @escaping @MainActor () -> NodeSnapshotService?
+    dataStore: @escaping @MainActor () -> PersistenceStore?
   ) {
     contactServiceProvider = contactService
-    nodeSnapshotServiceProvider = nodeSnapshotService
+    dataStoreProvider = dataStore
   }
 
   /// Configure for direct telemetry access (no login session).
@@ -116,83 +116,20 @@ final class NodeStatusViewModel {
     directPublicKey = publicKey
   }
 
-  // MARK: - Transient Retry Machinery
+  // MARK: - Section Requests
 
-  private static let requestTimeout: Duration = RemoteOperationTimeoutPolicy.binaryMaximum
-
-  private static let transientRetryDelays: [Duration] = [
-    .milliseconds(500),
-    .seconds(1),
-    .seconds(2),
-  ]
-
-  func isTransientError(_ error: Error) -> Bool {
-    let meshError: MeshCoreError
-    switch error {
-    case let remoteError as RemoteNodeError:
-      guard case let .sessionError(inner) = remoteError else { return false }
-      meshError = inner
-    case let binaryError as BinaryProtocolError:
-      guard case let .sessionError(inner) = binaryError else { return false }
-      meshError = inner
-    default:
-      return false
-    }
-    guard case let .deviceError(code) = meshError else { return false }
-    return code == FirmwareDeviceErrorCode.remoteNodeNoResponseYet
-  }
-
-  private func remainingBudget(until deadline: ContinuousClock.Instant) -> Duration? {
-    let remaining = deadline - .now
-    return remaining > .zero ? remaining : nil
-  }
-
-  private func waitForRetry(delay: Duration, until deadline: ContinuousClock.Instant) async throws {
-    guard let remaining = remainingBudget(until: deadline) else {
-      throw RemoteNodeError.timeout
-    }
-    try await Task.sleep(for: min(delay, remaining))
-  }
-
-  func performWithTransientRetries<T>(
-    operationName: String,
-    operation: @escaping @Sendable (Duration) async throws -> T
-  ) async throws -> T {
-    let deadline = ContinuousClock.now.advanced(by: Self.requestTimeout)
-    var delayIterator = Self.transientRetryDelays.makeIterator()
-
-    while true {
-      guard let timeout = remainingBudget(until: deadline) else {
-        logger.warning("\(operationName, privacy: .public) request exhausted its shared timeout budget")
-        throw RemoteNodeError.timeout
-      }
-
-      do {
-        return try await operation(timeout)
-      } catch {
-        guard isTransientError(error), let delay = delayIterator.next() else {
-          throw error
-        }
-        try await waitForRetry(delay: delay, until: deadline)
-      }
-    }
-  }
-
-  /// Runs a section request with the shared transient-retry budget, owning that
-  /// section's loading and error flags. Timeout and other errors set the section
-  /// error immediately; cancellation only clears loading.
   func runRetryingSectionRequest<T>(
     operationName: String,
     setLoading: @escaping @MainActor (Bool) -> Void,
     setError: @escaping @MainActor (String?) -> Void,
     timeoutMessage: String = L10n.RemoteNodes.RemoteNodes.Status.requestTimedOut,
-    operation: @escaping @Sendable (Duration) async throws -> T,
+    operation: @escaping @Sendable () async throws -> T,
     onSuccess: @escaping @MainActor (T) async -> Void
   ) async {
     setLoading(true)
     setError(nil)
     do {
-      let response = try await performWithTransientRetries(operationName: operationName, operation: operation)
+      let response = try await operation()
       await onSuccess(response)
       setLoading(false)
     } catch is CancellationError {
@@ -209,15 +146,12 @@ final class NodeStatusViewModel {
 
   // MARK: - Status Response Handling
 
-  /// Handle a status response, saving a snapshot with role-specific fields.
-  /// `rxAirtimeSeconds` and `receiveErrors` are present in all wire frames
-  /// but rooms pass `nil` to skip persistence of repeater-specific metrics.
   func handleStatusResponse(
     _ response: RemoteNodeStatus,
-    rxAirtimeSeconds: UInt32? = nil,
-    receiveErrors: UInt32? = nil,
-    postedCount: UInt16? = nil,
-    postPushCount: UInt16? = nil
+    rxAirtimeSeconds _: UInt32? = nil,
+    receiveErrors _: UInt32? = nil,
+    postedCount _: UInt16? = nil,
+    postPushCount _: UInt16? = nil
   ) async {
     guard let expectedPrefix = session?.publicKeyPrefix,
           response.publicKeyPrefix == expectedPrefix else {
@@ -228,41 +162,30 @@ final class NodeStatusViewModel {
     isLoadingStatus = false
     statusSectionError = nil
 
-    guard let nodeSnapshotService, let session else { return }
+    guard let dataStore, let session else { return }
 
-    previousStatusSnapshot = await nodeSnapshotService.previousStatusSnapshot(
-      for: session.publicKey,
-      before: .now
-    )
-
-    let metrics = NodeStatusMetrics(
-      status: response,
-      rxAirtimeSeconds: rxAirtimeSeconds,
-      receiveErrors: receiveErrors,
-      postedCount: postedCount,
-      postPushCount: postPushCount
-    )
-    _ = await nodeSnapshotService.recordSnapshot(
-      nodePublicKey: session.publicKey,
-      status: metrics
-    )
+    do {
+      previousStatusSnapshot = try await dataStore.fetchPreviousStatusSnapshot(
+        nodePublicKey: session.publicKey,
+        before: .now
+      )
+    } catch {
+      logger.error("Failed to fetch previous status snapshot: \(error)")
+      previousStatusSnapshot = nil
+    }
   }
 
-  /// Capture neighbor data onto the node's current in-window snapshot, creating
-  /// one if none exists yet. Safe to call before a status response: the store
-  /// enriches the latest in-window row or inserts a neighbor-bearing snapshot.
-  func enrichNeighbors(_ entries: [NeighborSnapshotEntry]) async {
-    guard let nodeSnapshotService, let nodePublicKey = effectivePublicKey else { return }
-    // Capture the prior baseline before persisting this reading, so the delta and
-    // the "New" badge reflect history rather than the current capture. Both come
-    // from one await so a render never pairs a fresh baseline with a stale seen set.
-    let baseline = await nodeSnapshotService.neighborBaseline(for: nodePublicKey)
-    previousNeighborSnapshot = baseline.previous
-    seenNeighborPrefixes = baseline.seenPrefixes
-    _ = await nodeSnapshotService.recordSnapshot(
-      nodePublicKey: nodePublicKey,
-      neighbors: entries
-    )
+  func enrichNeighbors(_: [NeighborSnapshotEntry]) async {
+    guard let dataStore, let nodePublicKey = effectivePublicKey else { return }
+    do {
+      let baseline = try await dataStore.fetchNeighborBaseline(nodePublicKey: nodePublicKey)
+      previousNeighborSnapshot = baseline.previous
+      seenNeighborPrefixes = baseline.seenPrefixes
+    } catch {
+      logger.error("Failed to fetch neighbor baseline: \(error)")
+      previousNeighborSnapshot = nil
+      seenNeighborPrefixes = []
+    }
   }
 
   // MARK: - Telemetry Response Handling
@@ -277,15 +200,6 @@ final class NodeStatusViewModel {
     isLoadingTelemetry = false
     telemetryLoaded = true
     telemetrySectionError = nil
-
-    guard !reading.entries.isEmpty || reading.location != nil,
-          let nodeSnapshotService else { return }
-
-    _ = await nodeSnapshotService.recordSnapshot(
-      nodePublicKey: nodePublicKey,
-      telemetry: reading.entries.isEmpty ? nil : reading.entries,
-      location: reading.location
-    )
   }
 
   // MARK: - Display Formatters
@@ -437,11 +351,16 @@ final class NodeStatusViewModel {
   // MARK: - History
 
   func fetchHistory() async -> [NodeStatusSnapshotDTO] {
-    guard let nodeSnapshotService, let publicKey = effectivePublicKey else {
-      logger.warning("fetchHistory: nodeSnapshotService or public key is nil")
+    guard let dataStore, let publicKey = effectivePublicKey else {
+      logger.warning("fetchHistory: dataStore or public key is nil")
       return []
     }
-    return await nodeSnapshotService.fetchSnapshots(for: publicKey)
+    do {
+      return try await dataStore.fetchNodeStatusSnapshots(nodePublicKey: publicKey)
+    } catch {
+      logger.error("Failed to fetch snapshots: \(error)")
+      return []
+    }
   }
 
   // MARK: - OCV Settings

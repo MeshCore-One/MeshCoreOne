@@ -7,7 +7,7 @@ use crate::migration::records::{
     MessageMigrationRow, MessageRepeatMigrationRow, ReactionMigrationRow,
     RemoteNodeSessionMigrationRow,
 };
-use crate::store::messages::{MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING};
+use crate::store::messages::MESSAGE_DIRECTION_OUTGOING;
 use crate::store::rooms::REMOTE_NODE_ROLE_REPEATER;
 use crate::store::text_rules::migration_override_to_db;
 use mc1_codecs::media::MessageTransport;
@@ -55,11 +55,9 @@ impl LocalMigrationWriter {
                 region_scope_matches_json=excluded.region_scope_matches_json,
                 transport_raw_value=excluded.transport_raw_value;",
             )?;
-            let mut blob_stmt = tx.prepare(
-                "INSERT OR REPLACE INTO legacy_message_preview_blobs (message_id, radio_id, image_data, icon_data) VALUES (?1, ?2, ?3, ?4);",
+            let mut preview_stmt = tx.prepare(
+                "INSERT OR IGNORE INTO link_preview_data (url, title, image_data, icon_data, image_width, image_height, fetched_at) VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5);",
             )?;
-            let mut del_blob_stmt =
-                tx.prepare("DELETE FROM legacy_message_preview_blobs WHERE message_id = ?1;")?;
             for row in rows {
                 check_cancel(cancel)?;
                 check_finite(row.created_at, "created_at")?;
@@ -71,19 +69,17 @@ impl LocalMigrationWriter {
                 } else {
                     row.sort_date
                 };
-                let dedup_key = if row.direction_raw_value == MESSAGE_DIRECTION_INCOMING {
-                    row.deduplication_key.clone().or_else(|| {
-                        Some(content_based_dedup_key(
+                let dedup_key = row.deduplication_key.clone().or_else(|| {
+                    (row.direction_raw_value != MESSAGE_DIRECTION_OUTGOING).then(|| {
+                        content_based_dedup_key(
                             row.contact_id.map(ContactId).as_ref(),
                             row.channel_index,
                             row.sender_node_name.as_deref(),
                             row.timestamp,
                             &row.text,
-                        ))
+                        )
                     })
-                } else {
-                    row.deduplication_key.clone()
-                };
+                });
                 let transport = MessageTransport::infer(
                     row.channel_index,
                     row.direction_raw_value == MESSAGE_DIRECTION_OUTGOING,
@@ -136,15 +132,19 @@ impl LocalMigrationWriter {
                     &matches_json,
                     transport.as_i64(),
                 ])?;
-                if row.link_preview_image_data.is_some() || row.link_preview_icon_data.is_some() {
-                    blob_stmt.execute(params![
-                        &row.id[..],
-                        &row.radio_id[..],
+                if (row.link_preview_image_data.is_some() || row.link_preview_icon_data.is_some())
+                    && let Some(url) = row
+                        .link_preview_url
+                        .as_deref()
+                        .filter(|u| !u.trim().is_empty())
+                {
+                    preview_stmt.execute(params![
+                        url,
+                        row.link_preview_title.as_deref(),
                         row.link_preview_image_data.as_deref(),
                         row.link_preview_icon_data.as_deref(),
+                        row.created_at,
                     ])?;
-                } else {
-                    del_blob_stmt.execute([&row.id[..]])?;
                 }
             }
         }

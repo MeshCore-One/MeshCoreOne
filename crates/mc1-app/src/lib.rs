@@ -202,10 +202,9 @@ pub use remote_parsers::{
 };
 pub use remote_timeout::{
     ACK_TIMEOUT_HEADROOM_DEN, ACK_TIMEOUT_HEADROOM_NUM, CLI_REPLY_DELAY_MILLIS,
-    DEFAULT_CLI_TIMEOUT_MS, FAILED_REPAIR_WINDOW_MS, FIRE_AND_FORGET_CLI_MS, LOGIN_DIRECT_FLOOR_MS,
-    LOGIN_FLOOD_FLOOR_MS, RECIPROCAL_PATH_SETTLE_DELAY_MS, REQUEST_DIRECT_FLOOR_MS,
-    REQUEST_FLOOD_FLOOR_MS, cli_timeout_ms, login_timeout_ms, mesh_retransmit_wait_ms,
-    suggested_ack_timeout_ms,
+    DEFAULT_CLI_TIMEOUT_MS, FIRE_AND_FORGET_CLI_MS, LOGIN_DIRECT_FLOOR_MS, LOGIN_FLOOD_FLOOR_MS,
+    RECIPROCAL_PATH_SETTLE_DELAY_MS, REQUEST_DIRECT_FLOOR_MS, REQUEST_FLOOD_FLOOR_MS,
+    cli_timeout_ms, login_timeout_ms, mesh_retransmit_wait_ms, suggested_ack_timeout_ms,
 };
 pub use room_server::{
     ROOM_FALLBACK_SEND_ATTEMPTS, ROOM_INITIAL_SEND_ATTEMPTS, ROOM_KEEP_ALIVE_INTERVAL_MS,
@@ -216,7 +215,6 @@ pub use secret_store::{
     LoginPasswordSource, NoopSecretStore, RemoteOpId, SecretStore, SecretStoreError,
 };
 pub use send_dm::dm_ack_timeout_ms;
-pub use send_queue::{is_transient_channel_session_error, is_transient_dm_session_error};
 pub use settings::{
     COORDINATE_SCALE_E6, DeviceGpsState, LATITUDE_MAX_DEG, LATITUDE_MIN_DEG, LONGITUDE_MAX_DEG,
     LONGITUDE_MIN_DEG, RadioCommandOutput, SettingsCommand, SettingsOutput, SimpleRadioOp,

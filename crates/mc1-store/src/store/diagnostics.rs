@@ -13,7 +13,7 @@ use crate::store::{
 };
 use mc1_codecs::grapheme::truncate_graphemes;
 use meshcore::{PayloadType, RouteType, calculate_packet_hash, encode_hex_lower as hex_lower};
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const RX_LOG_KEEP_COUNT: usize = 1_000;
@@ -53,9 +53,6 @@ macro_rules! rx_log_params {
         ]
     };
 }
-#[cfg(feature = "apple-swiftdata-migration")]
-pub(crate) use rx_log_params;
-
 pub(crate) fn insert_rx_log_row_tx(
     tx: &Transaction<'_>,
     row: &RxLogEntryDto,
@@ -173,22 +170,37 @@ impl SqliteStore {
     pub fn save_rx_log_entry(&self, entry: RxLogEntryDto) -> Result<(), StorageError> {
         check_finite(entry.received_at, "received_at")?;
         check_opt_finite(entry.snr, "snr")?;
-        self.with_write_tx(|tx| {
-            insert_rx_log_row_tx(tx, &entry)?;
+        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let crate::db::pool::WriterState {
+            conn,
+            rx_log_inserts,
+            ..
+        } = &mut *writer;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        insert_rx_log_row_tx(&tx, &entry)?;
+        let next_count = rx_log_inserts
+            .get(&entry.radio_id)
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let should_prune = next_count >= RX_LOG_PRUNE_THRESHOLD;
+        if should_prune {
             let disk_count: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM rx_log_entries WHERE radio_id = ?1;",
                 [&entry.radio_id[..]],
                 |r| r.get(0),
             )?;
             let count = disk_count.max(0) as usize;
-            if count > RX_LOG_KEEP_COUNT + RX_LOG_PRUNE_THRESHOLD {
+            if count > RX_LOG_KEEP_COUNT {
                 tx.execute(
                     "DELETE FROM rx_log_entries WHERE rowid IN (SELECT rowid FROM rx_log_entries WHERE radio_id = ?1 ORDER BY received_at ASC, rowid ASC LIMIT ?2);",
                     params![&entry.radio_id[..], clamp_sql_limit(count - RX_LOG_KEEP_COUNT)],
                 )?;
             }
-            Ok(())
-        })
+        }
+        tx.commit()?;
+        rx_log_inserts.insert(entry.radio_id, if should_prune { 0 } else { next_count });
+        Ok(())
     }
 
     pub fn fetch_rx_log_entries(
@@ -241,10 +253,16 @@ impl SqliteStore {
     }
 
     pub fn clear_rx_log_entries(&self, radio_id: UuidBytes) -> Result<(), StorageError> {
-        let _ = self.exec_write(
+        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let tx = writer
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
             "DELETE FROM rx_log_entries WHERE radio_id = ?1;",
             [&radio_id[..]],
         )?;
+        tx.commit()?;
+        writer.rx_log_inserts.remove(&radio_id);
         Ok(())
     }
 
@@ -548,7 +566,7 @@ impl SqliteStore {
 
 pub const DEBUG_LOG_MAX_MESSAGE_GRAPHEMES: usize = 4_000;
 pub const DEBUG_LOG_RETENTION_SECS: f64 = 604_800.0;
-pub const DEBUG_LOG_MAX_ENTRIES: usize = 50_000;
+pub const DEBUG_LOG_MAX_ENTRIES: usize = 5_000;
 
 pub const DEBUG_LOG_LEVEL_DEBUG: i64 = 0;
 pub const DEBUG_LOG_LEVEL_INFO: i64 = 1;
@@ -630,7 +648,7 @@ impl SqliteStore {
 pub const MAX_TRACE_PATH_RUNS_PER_PATH: usize = 100;
 
 pub(crate) const TRACE_PATHS_BY_RADIO_SQL: &str = "SELECT id, radio_id, name, path_bytes, hash_size, created_date FROM saved_trace_paths WHERE radio_id = ?1 ORDER BY created_date DESC;";
-const TRACE_PATH_BY_ID_SQL: &str = "SELECT id, radio_id, name, path_bytes, hash_size, created_date FROM saved_trace_paths WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM pending_radio_erases p WHERE p.radio_id = saved_trace_paths.radio_id) LIMIT 1;";
+const TRACE_PATH_BY_ID_SQL: &str = "SELECT id, radio_id, name, path_bytes, hash_size, created_date FROM saved_trace_paths WHERE id = ?1 LIMIT 1;";
 const TRACE_RUNS_FOR_PATH_SQL: &str = "SELECT id, date, success, round_trip_ms, hops_data, end_snr FROM trace_path_runs WHERE saved_path_id = ?1 ORDER BY date DESC, id DESC LIMIT ?2;";
 const TRACE_RUNS_FOR_RADIO_SQL: &str = "SELECT r.saved_path_id, r.id, r.date, r.success, r.round_trip_ms, r.hops_data, r.end_snr FROM trace_path_runs r INNER JOIN saved_trace_paths p ON p.id = r.saved_path_id WHERE p.radio_id = ?1 ORDER BY r.date DESC, r.id DESC;";
 
@@ -1017,12 +1035,10 @@ pub(crate) struct SnapshotInsertParams<'a> {
     pub telemetry: Option<&'a [TelemetrySnapshotEntryDto]>,
     pub neighbors: Option<&'a [NeighborSnapshotEntryDto]>,
     pub location: Option<(f64, f64, Option<f64>)>,
-    pub replaces_status: bool,
-    pub replaces_telemetry: bool,
 }
 
 fn apply_status_metrics(dto: &mut NodeStatusSnapshotDto, status: &NodeStatusMetrics) {
-    macro_rules! cp { ($($f:ident),+) => { $(dto.$f = status.$f;)+ }; }
+    macro_rules! cp { ($($f:ident),+) => { $(if let Some(v) = status.$f { dto.$f = Some(v); })+ }; }
     cp!(
         battery_millivolts,
         last_snr,
@@ -1098,30 +1114,20 @@ pub(crate) fn insert_or_enrich_snapshot_tx(
         check_finite(lon, "longitude")?;
         check_opt_finite(alt, "altitude")?;
     }
-    let split_for_existing_location =
-        input.replaces_telemetry && latest.as_ref().is_some_and(|l| l.latitude.is_some());
-    let dto = if let Some(mut cur) = latest
-        && !split_for_existing_location
+    let split_for_location =
+        input.location.is_some() && latest.as_ref().is_some_and(|l| l.latitude.is_some());
+    let dto = if !split_for_location
+        && let Some(mut cur) = latest
         && (input.captured_at - cur.timestamp) < SNAPSHOT_MIN_INTERVAL_SECS
     {
         if let Some(status) = input.status {
-            if input.replaces_status {
-                apply_status_metrics(&mut cur, status);
-                cur.timestamp = input.captured_at;
-            } else if cur.uptime_seconds.is_none() {
-                apply_status_metrics(&mut cur, status);
-            }
+            apply_status_metrics(&mut cur, status);
         }
         if let Some(tel) = input.telemetry {
             let keeps_existing_battery = telemetry_battery_millivolts(Some(tel)).is_none()
                 && telemetry_battery_millivolts(cur.telemetry_entries.as_deref()).is_some();
             if !keeps_existing_battery {
                 cur.telemetry_entries = Some(tel.to_vec());
-                if input.replaces_telemetry
-                    || (cur.uptime_seconds.is_none() && cur.latitude.is_none())
-                {
-                    cur.timestamp = input.captured_at;
-                }
             }
         }
         if let Some(neighbors) = input.neighbors {
@@ -1200,22 +1206,6 @@ impl SqliteStore {
         node_public_key: &[u8],
     ) -> Result<Option<NodeStatusSnapshotDto>, StorageError> {
         self.with_read(|conn| latest_snapshot_conn(conn, node_public_key, None, None))
-    }
-
-    pub fn fetch_previous_status_snapshot(
-        &self,
-        node_public_key: &[u8],
-        before_secs: f64,
-    ) -> Result<Option<NodeStatusSnapshotDto>, StorageError> {
-        check_finite(before_secs, "before_secs")?;
-        self.with_read(|conn| {
-            query_opt(
-                conn,
-                SNAPSHOT_PREV_STATUS_SQL,
-                params![node_public_key, before_secs],
-                map_snapshot_row,
-            )
-        })
     }
 
     pub fn fetch_status_baseline(
@@ -1343,8 +1333,6 @@ impl SqliteStore {
                     telemetry,
                     neighbors,
                     location,
-                    replaces_status: false,
-                    replaces_telemetry: false,
                 },
             )?;
             Ok(dto.id)
@@ -1383,11 +1371,9 @@ impl SqliteStore {
                 Some(&radio_id),
                 Some(captured_at - SNAPSHOT_MIN_INTERVAL_SECS),
             )?;
-            let adds_first_fix =
-                location.is_some() && latest.as_ref().is_none_or(|l| l.latitude.is_none());
             let dto = insert_or_enrich_snapshot_tx(
                 tx,
-                if adds_first_fix { None } else { latest },
+                if location.is_some() { None } else { latest },
                 SnapshotInsertParams {
                     captured_at,
                     node_public_key,
@@ -1396,8 +1382,6 @@ impl SqliteStore {
                     telemetry,
                     neighbors: None,
                     location,
-                    replaces_status: false,
-                    replaces_telemetry: false,
                 },
             )?;
             Ok(Some(dto.id))

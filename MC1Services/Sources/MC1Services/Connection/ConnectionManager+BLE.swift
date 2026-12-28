@@ -1,11 +1,10 @@
 @preconcurrency import CoreBluetooth
-import MeshCore
 
-extension ConnectionManager {
+public extension ConnectionManager {
   // MARK: - BLE Diagnostics
 
   /// Returns a best-effort snapshot of the BLE state machine for debug exports.
-  public func currentBLEDiagnosticsSummary() async -> String {
+  func currentBLEDiagnosticsSummary() async -> String {
     let diagnostics = await stateMachine.linkDiagnostics
     let bleState = diagnostics.centralState
     let blePhase = diagnostics.phase
@@ -13,15 +12,11 @@ extension ConnectionManager {
     let isConnected = await stateMachine.isConnected
     let isAutoReconnecting = await stateMachine.isAutoReconnecting
     let connectedDeviceShort = await stateMachine.connectedDeviceID?.uuidString.prefix(8) ?? "none"
-    let sessionPresent = session != nil
+    let sessionPresent = installedLink != nil
     let servicesPresent = services != nil
     let eventMonitoringActive = services?.isEventMonitoringActive ?? false
-    let autoFetchActive: Bool = if let services {
-      await services.messagePollingService.isAutoFetching
-    } else {
-      false
-    }
-    let activeReconnectDeviceShort = reconnectionCoordinator.reconnectingDeviceID?.uuidString.prefix(8) ?? "none"
+    let autoFetchActive = connectionState == .ready
+    let activeReconnectDeviceShort = activeBLERecovery?.deviceID.uuidString.prefix(8) ?? "none"
     return
       "BLE: state=\(bleState), " +
       "phase=\(blePhase), " +
@@ -42,7 +37,7 @@ extension ConnectionManager {
   /// Returns false during auto-reconnect or when the device is already connected by us.
   /// - Parameter deviceID: The UUID of the device to check
   /// - Returns: `true` if device appears connected to another app
-  public func isDeviceConnectedToOtherApp(_ deviceID: UUID) async -> Bool {
+  func isDeviceConnectedToOtherApp(_ deviceID: UUID) async -> Bool {
     let isAutoReconnecting = await stateMachine.isAutoReconnecting
     let smIsConnected = await stateMachine.isConnected
     let smConnectedDeviceID = await stateMachine.connectedDeviceID
@@ -71,23 +66,12 @@ extension ConnectionManager {
     return systemConnected
   }
 
-  /// True when a system-connected NUS peripheral is this app's radio: last
-  /// connected, in-flight ASK pair, or still in the system pairing registry.
-  func isOwnedSystemConnectedLink(_ deviceID: UUID) -> Bool {
-    if deviceID == lastConnectedDeviceID { return true }
-    if isPairingInProgress { return true }
-    if pairing.hasSystemPairingRegistry {
-      return pairing.isDeviceConnectable(deviceID)
-    }
-    return false
-  }
-
   // MARK: - BLE Scanning
 
   /// Starts scanning for nearby BLE devices and returns an AsyncStream of `DiscoveredDevice`.
   /// Scanning is orthogonal to the connection lifecycle — works while connected.
   /// Cancel the consuming task to stop scanning automatically.
-  public func startBLEScanning() -> AsyncStream<DiscoveredDevice> {
+  func startBLEScanning() -> AsyncStream<DiscoveredDevice> {
     let (stream, continuation) = AsyncStream.makeStream(of: DiscoveredDevice.self)
     bleScanTask?.cancel()
     bleScanRequestID &+= 1
@@ -119,7 +103,7 @@ extension ConnectionManager {
   }
 
   /// Manually stops BLE scanning.
-  public func stopBLEScanning() async {
+  func stopBLEScanning() async {
     bleScanRequestID &+= 1
     bleScanTask?.cancel()
     bleScanTask = nil
@@ -137,9 +121,9 @@ extension ConnectionManager {
   /// Starts a watchdog that periodically retries connection when the user wants to be
   /// connected but the device is stuck in disconnected state (e.g., after auto-reconnect failure).
   /// Uses exponential backoff: 30s → 60s → 120s (capped).
-  func startReconnectionWatchdog() {
-    guard !powerOffBlocksReconnect else {
-      logger.info("[BLE] Watchdog suppressed during power-off")
+  internal func startReconnectionWatchdog() {
+    guard !radioEraseBlocksReconnect else {
+      logger.info("[BLE] Watchdog suppressed during radio erase")
       return
     }
     stopReconnectionWatchdog()
@@ -156,11 +140,7 @@ extension ConnectionManager {
         }
       }
 
-      #if DEBUG
-        var delay: Duration = testWatchdogInitialDelay ?? WatchdogTiming.initialDelay
-      #else
-        var delay = WatchdogTiming.initialDelay
-      #endif
+      var delay = WatchdogTiming.initialDelay
       let maxDelay = WatchdogTiming.maximumDelay
 
       while !Task.isCancelled {
@@ -169,7 +149,7 @@ extension ConnectionManager {
 
         guard connectionIntent.wantsConnection,
               connectionState == .disconnected,
-              !powerOffBlocksReconnect else {
+              !radioEraseBlocksReconnect else {
           logger.info("[BLE] Watchdog exiting: intent or state changed")
           return
         }
@@ -205,7 +185,7 @@ extension ConnectionManager {
   }
 
   /// Stops the reconnection watchdog
-  func stopReconnectionWatchdog() {
+  internal func stopReconnectionWatchdog() {
     reconnectionWatchdogGeneration += 1
     reconnectionWatchdogTask?.cancel()
     reconnectionWatchdogTask = nil
@@ -213,7 +193,7 @@ extension ConnectionManager {
 
   /// Publishes Bluetooth availability for pickers and diagnostics.
   /// `BLEStateMachine` owns power-loss cancellation and its disconnected lifecycle event.
-  func handleBluetoothStateChange(_ state: CBManagerState) {
+  internal func handleBluetoothStateChange(_ state: CBManagerState) {
     let stateName = switch state {
     case .unknown: "unknown"
     case .resetting: "resetting"

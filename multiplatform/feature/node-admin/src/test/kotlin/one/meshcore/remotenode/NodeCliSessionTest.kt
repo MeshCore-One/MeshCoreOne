@@ -126,17 +126,32 @@ class NodeCliSessionTest {
     }
 
     @Test
-    fun rebootTypoSendsWithDefaultTimeoutAndResponse() = runTest {
+    fun rebootPrefixSendsWithTwoSecondTimeoutAndTreatsTimeoutAsSuccess() = runTest {
         val sent = mutableListOf<Pair<String, Duration>>()
         val cli = session { command, timeout ->
             sent += command to timeout
-            "Unknown command"
+            throw RemoteNodeError.Timeout
         }
         cli.executeCommand("rebootnow")
-        assertEquals(listOf("rebootnow" to 10.seconds), sent)
-        assertEquals("Unknown command", cli.outputLines.last().text)
-        assertEquals(CLIOutputType.RESPONSE, cli.outputLines.last().type)
-        assertFalse(cli.outputLines.any { it.type == CLIOutputType.SUCCESS })
+        assertEquals(listOf("rebootnow" to 2.seconds), sent)
+        assertEquals("reboot sent", cli.outputLines.last().text)
+        assertEquals(CLIOutputType.SUCCESS, cli.outputLines.last().type)
+    }
+
+    @Test
+    fun nonMatchingRebootSpellingsSendWithDefaultTimeoutAndResponse() = runTest {
+        for (command in listOf("rebot", "REBOOT")) {
+            val sent = mutableListOf<Pair<String, Duration>>()
+            val cli = session { cmd, timeout ->
+                sent += cmd to timeout
+                "Unknown command"
+            }
+            cli.executeCommand(command)
+            assertEquals(listOf(command to 10.seconds), sent)
+            assertEquals("Unknown command", cli.outputLines.last().text)
+            assertEquals(CLIOutputType.RESPONSE, cli.outputLines.last().type)
+            assertFalse(cli.outputLines.any { it.type == CLIOutputType.SUCCESS })
+        }
     }
 
     @Test

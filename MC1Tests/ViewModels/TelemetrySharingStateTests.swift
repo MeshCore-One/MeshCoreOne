@@ -88,7 +88,7 @@ struct TelemetrySharingStateTests {
   @Test
   func `offline load via dataStore renders unavailable rows and transition to ready enables switches`() async throws {
     let radioID = UUID()
-    let store = try await PersistenceStore.createContainer(inMemory: true)
+    let store = try PersistenceStore.createContainer(inMemory: true)
     let persistence = PersistenceStore(modelContainer: store)
     let contact = makeChatContact(radioID: radioID, flags: 0x06)
     try await persistence.saveContact(contact)
@@ -133,7 +133,7 @@ struct TelemetrySharingStateTests {
   @Test
   func `tab switch deactivate and activate clears optimistic saving ignores stale result and reloads persisted flags`() async throws {
     let radioID = UUID()
-    let store = try await PersistenceStore.createContainer(inMemory: true)
+    let store = try PersistenceStore.createContainer(inMemory: true)
     let persistence = PersistenceStore(modelContainer: store)
     let contact = makeChatContact(radioID: radioID, flags: 0x02)
     try await persistence.saveContact(contact)
@@ -168,10 +168,7 @@ struct TelemetrySharingStateTests {
     state.deactivate()
     #expect(!state.isSaving)
 
-    _ = try await persistence.updateContactTelemetryPermissions(
-      contactID: contact.id,
-      telemetryBits: ContactFlags(rawValue: 0x0A)
-    )
+    try await persistence.saveContact(makeChatContact(id: contact.id, radioID: radioID, flags: 0x0A))
 
     state.activate()
     await state.reload()
@@ -190,7 +187,7 @@ struct TelemetrySharingStateTests {
   @Test
   func `configuration invalidates pre-configure readers and tracks live device updates`() async throws {
     let radioID = UUID()
-    let store = try await PersistenceStore.createContainer(inMemory: true)
+    let store = try PersistenceStore.createContainer(inMemory: true)
     let persistence = PersistenceStore(modelContainer: store)
     let contact = makeChatContact(radioID: radioID, flags: 0x06)
     try await persistence.saveContact(contact)
@@ -235,7 +232,7 @@ struct TelemetrySharingStateTests {
   @Test
   func `statusText reflects base gating and dependent everyone status`() async throws {
     let radioID = UUID()
-    let store = try await PersistenceStore.createContainer(inMemory: true)
+    let store = try PersistenceStore.createContainer(inMemory: true)
     let persistence = PersistenceStore(modelContainer: store)
     var contact = makeChatContact(radioID: radioID, flags: 0x00)
     try await persistence.saveContact(contact)
@@ -258,10 +255,7 @@ struct TelemetrySharingStateTests {
     device = makeDevice(radioID: radioID, base: 1, location: 1, environment: 2)
     #expect(state.statusText(for: .environment) == L10n.Settings.Telemetry.Sharing.requiresBattery)
 
-    _ = try await persistence.updateContactTelemetryPermissions(
-      contactID: contact.id,
-      telemetryBits: .telemetryBase
-    )
+    try await persistence.saveContact(makeChatContact(id: contact.id, radioID: radioID, flags: ContactFlags.telemetryBase.rawValue))
     await state.reload()
     #expect(state.statusText(for: .environment) == L10n.Settings.Telemetry.Sharing.included)
 

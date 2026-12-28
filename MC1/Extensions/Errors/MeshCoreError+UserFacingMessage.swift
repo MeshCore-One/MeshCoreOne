@@ -15,16 +15,12 @@ extension MeshCoreError {
       L10n.Localizable.Error.MeshCore.parseError(detail)
     case .notConnected:
       L10n.Localizable.Error.MeshCore.notConnected
-    case let .commandFailed(_, reason):
-      L10n.Localizable.Error.MeshCore.commandFailed(reason)
     case let .invalidResponse(expected, got):
       L10n.Localizable.Error.MeshCore.invalidResponse(expected, got)
     case .contactNotFound:
       L10n.Localizable.Error.MeshCore.contactNotFound
     case let .dataTooLarge(maxSize, actualSize):
       L10n.Localizable.Error.MeshCore.dataTooLarge(actualSize, maxSize)
-    case let .signingFailed(reason):
-      L10n.Localizable.Error.MeshCore.signingFailed(reason)
     case let .invalidInput(detail):
       L10n.Localizable.Error.MeshCore.invalidInput(detail)
     case let .unknown(detail):

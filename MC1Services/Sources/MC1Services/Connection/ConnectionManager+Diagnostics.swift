@@ -6,21 +6,22 @@ extension ConnectionManager {
   ) -> String {
     let resource = resource ?? link?.resource ?? attempt?.resource
     let attempt = attempt.flatMap { candidate in
-      resource == nil || candidate.binding === resource?.binding ? candidate : nil
+      resource == nil || candidate.resource === resource || candidate.publishedLink?.resource === resource
+        ? candidate : nil
     }
-    let binding = resource?.binding ?? attempt?.binding
+    let active = resource?.isActive ?? attempt?.isActive
     let requestID = request?.id ?? link?.requestID
     let origin = link != nil && attempt != nil ? request?.physicalOrigin : nil
-    let cycle = reconnectionCoordinator.currentCycle.flatMap { $0.requestID == requestID ? $0 : nil }
+    let cycle = activeBLERecovery.flatMap { $0.requestID == requestID ? $0 : nil }
     let deviceID = link?.device.id ?? attempt?.identity.deviceID ?? origin?.deviceID ?? request?.target.deviceID
     let target = link?.target ?? attempt?.target ?? request?.target
     let transport = target == .disconnected ? nil : target?.transportType
     return "request=\(requestID?.uuidString ?? "none"), "
       + "attempt=\(attempt.map { String(describing: ObjectIdentifier($0)) } ?? "none"), "
       + "link=\(link?.generation.uuidString ?? "none"), "
-      + "binding=\(binding.map { String(describing: ObjectIdentifier($0)) } ?? "none"), "
-      + "bindingActive=\(binding.map { String($0.isActive) } ?? "none"), "
-      + "session=\(resource.map { String(describing: ObjectIdentifier($0.session)) } ?? "none"), "
+      + "resource=\(resource.map { String(describing: ObjectIdentifier($0)) } ?? "none"), "
+      + "resourceActive=\(active.map { String($0) } ?? "none"), "
+      + "rustGen=\(resource.map { String($0.rustGeneration) } ?? "none"), "
       + "transport=\(transport.map { String(describing: $0) } ?? "none"), "
       + "device=\(deviceID.map { String($0.uuidString.prefix(8)) } ?? "none"), "
       + "physicalGeneration=\(origin.map { String($0.generation) } ?? "none"), "
@@ -30,12 +31,12 @@ extension ConnectionManager {
   }
 
   func logLifecycle(_ event: String, context: String, reason: String? = nil) {
-    let binding = installedLink?.resource.binding ?? desiredRequest?.binding
+    let resource = installedLink?.resource ?? desiredRequest?.attempt?.resource
     logger.info(
       "[ConnectionLifecycle] event=\(event), \(context), "
         + "currentRequest=\(desiredRequest?.id.uuidString ?? "none"), "
         + "currentLink=\(installedLink?.generation.uuidString ?? "none"), "
-        + "currentBinding=\(binding.map { String(describing: ObjectIdentifier($0)) } ?? "none"), "
+        + "currentResource=\(resource.map { String(describing: ObjectIdentifier($0)) } ?? "none"), "
         + "state=\(String(describing: connectionState))"
         + (reason.map { ", reason=\($0)" } ?? "")
     )

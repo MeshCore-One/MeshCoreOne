@@ -12,14 +12,9 @@ final class RegionDiscoveryState {
   /// Replaced in tests so a run can suspend without radio traffic.
   @ObservationIgnored var discover: (@MainActor () async -> RegionDiscoveryService.Outcome)?
 
-  @ObservationIgnored private var sessionProvider: @MainActor () -> MeshCoreSession? = { nil }
-  private var session: MeshCoreSession? {
-    sessionProvider()
-  }
-
-  @ObservationIgnored private var contactServiceProvider: @MainActor () -> ContactService? = { nil }
-  private var contactService: ContactService? {
-    contactServiceProvider()
+  @ObservationIgnored private var servicesProvider: @MainActor () -> ServiceContainer? = { nil }
+  private var services: ServiceContainer? {
+    servicesProvider()
   }
 
   @ObservationIgnored private var connectedDeviceProvider: @MainActor () -> DeviceDTO? = { nil }
@@ -38,7 +33,7 @@ final class RegionDiscoveryState {
   @ObservationIgnored private var activeRun: Run?
   @ObservationIgnored private var workflowActive = false
   @ObservationIgnored private var admittedRadioID: UUID?
-  @ObservationIgnored private var admittedSession: ObjectIdentifier?
+  @ObservationIgnored private var admittedGeneration: UInt64?
   private var regionsRevision = 0
 
   var knownRegions: [String] {
@@ -51,15 +46,13 @@ final class RegionDiscoveryState {
   }
 
   func configure(
-    session: @escaping @MainActor () -> MeshCoreSession?,
-    contactService: @escaping @MainActor () -> ContactService?,
+    services: @escaping @MainActor () -> ServiceContainer?,
     connectedDevice: @escaping @MainActor () -> DeviceDTO?,
     connectionState: @escaping @MainActor () -> DeviceConnectionState,
     connectionManager: ConnectionManager,
     dataStore: PersistenceStore?
   ) {
-    sessionProvider = session
-    contactServiceProvider = contactService
+    servicesProvider = services
     connectedDeviceProvider = connectedDevice
     connectionStateProvider = connectionState
     self.connectionManager = connectionManager
@@ -83,13 +76,13 @@ final class RegionDiscoveryState {
   /// A different radio or session cancels the current run.
   func noteConnectionChanged() {
     let radioID = connectedDevice?.radioID
-    let sessionIdentity = session.map(ObjectIdentifier.init)
-    if let activeRun, activeRun.radioID != radioID || activeRun.sessionIdentity != sessionIdentity {
+    let generation = services?.connectionGeneration
+    if let activeRun, activeRun.radioID != radioID || activeRun.connectionGeneration != generation {
       invalidateRun()
     }
     if workflowActive {
       admittedRadioID = radioID
-      admittedSession = sessionIdentity
+      admittedGeneration = generation
     }
   }
 
@@ -98,28 +91,21 @@ final class RegionDiscoveryState {
   }
 
   func start() {
-    guard workflowActive, let session, let device = connectedDevice else { return }
-    let operation: @MainActor () async -> RegionDiscoveryService.Outcome
-    if let discover {
-      operation = discover
+    guard workflowActive, let services, let device = connectedDevice else { return }
+    let operation: @MainActor () async -> RegionDiscoveryService.Outcome = if let discover {
+      discover
     } else {
-      guard let contactService else { return }
-      let dataStore = dataStore
-      operation = {
-        await RegionDiscoveryService.discover(
-          session: session,
-          contactService: contactService,
-          dataStore: dataStore,
+      {
+        await services.discoverRegions(
           radioID: device.radioID,
-          knownRegions: device.knownRegions,
-          supportsAdHocRequest: device.supportsAdHocRepeaterRequest
+          knownRegions: device.knownRegions
         )
       }
     }
     let run = Run(
       token: UUID(),
       radioID: device.radioID,
-      sessionIdentity: ObjectIdentifier(session)
+      connectionGeneration: services.connectionGeneration
     )
     task?.cancel()
     activeRun = run
@@ -147,18 +133,18 @@ final class RegionDiscoveryState {
   private struct Run: Equatable {
     let token: UUID
     let radioID: UUID
-    let sessionIdentity: ObjectIdentifier
+    let connectionGeneration: UInt64
   }
 
   private func captureAdmission() {
     admittedRadioID = connectedDevice?.radioID
-    admittedSession = session.map(ObjectIdentifier.init)
+    admittedGeneration = services?.connectionGeneration
   }
 
   private var admitsCallback: Bool {
     guard workflowActive, connectionState.isConnected,
-          let device = connectedDevice, let session else { return false }
-    return device.radioID == admittedRadioID && ObjectIdentifier(session) == admittedSession
+          let device = connectedDevice, let services else { return false }
+    return device.radioID == admittedRadioID && services.connectionGeneration == admittedGeneration
   }
 
   private func invalidateRun() {
@@ -172,7 +158,7 @@ final class RegionDiscoveryState {
     guard activeRun == run else { return }
     guard workflowActive,
           connectedDevice?.radioID == run.radioID,
-          session.map(ObjectIdentifier.init) == run.sessionIdentity else {
+          services?.connectionGeneration == run.connectionGeneration else {
       if activeRun == run { isDiscovering = false }
       return
     }

@@ -97,7 +97,7 @@ struct DiagnosticsSection: View {
   }
 
   /// On success the key is already false. On throw, turns it back on and sets `errorMessage`.
-  func disableCollection(using dataStore: any DebugLogPersisting) async {
+  func disableCollection(using dataStore: DataStore) async {
     let record = errorRecord
     do {
       try await DebugLogBuffer.disableCollection(persistenceStore: dataStore)

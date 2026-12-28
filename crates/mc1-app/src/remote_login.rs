@@ -81,7 +81,6 @@ pub(crate) struct LoginExchangeDriver {
     pub(crate) priority: MeshRequestPriority,
     pub(crate) allow_flood_fallback: bool,
     pub(crate) use_flood_override: bool,
-    pub(crate) allow_heal: bool,
     pub(crate) password: Option<SecretString>,
     pub(crate) state: Option<LoginExchangeState>,
 }
@@ -101,7 +100,6 @@ impl LoginExchangeDriver {
             priority,
             allow_flood_fallback: true,
             use_flood_override: false,
-            allow_heal: true,
             password: Some(password),
             state: None,
         }
@@ -126,7 +124,7 @@ impl LoginExchangeDriver {
 }
 
 pub(crate) enum LoginDriverStep {
-    InProgress(Box<LoginExchangeDriver>),
+    InProgress(LoginExchangeDriver),
     Authenticated {
         radio_id: RadioId,
         public_key: PublicKey,
@@ -146,7 +144,7 @@ pub(crate) struct LoginMeta {
 
 pub(crate) struct ActiveLoginOp {
     pub(crate) meta: LoginMeta,
-    pub(crate) driver: Box<LoginExchangeDriver>,
+    pub(crate) driver: LoginExchangeDriver,
 }
 
 impl ActiveLoginOp {
@@ -198,9 +196,7 @@ impl AppEngine {
             password: meshcore::Secret::new(pwd.as_str().to_owned()),
         };
         let repair = if driver.use_flood_override && !healed {
-            RouteRepairPolicy::FloodOverride {
-                require_direct: false,
-            }
+            RouteRepairPolicy::FloodOverride
         } else if driver.allow_flood_fallback && !healed && self.remote_flood_fallback_enabled {
             RouteRepairPolicy::FallbackOnTimeout
         } else {
@@ -212,7 +208,7 @@ impl AppEngine {
 
     pub(crate) fn start_login_exchange(
         &mut self,
-        driver: Box<LoginExchangeDriver>,
+        driver: LoginExchangeDriver,
         clock: EngineClock,
         queue: &mut Lq,
     ) -> LoginDriverStep {
@@ -221,7 +217,7 @@ impl AppEngine {
 
     fn enqueue_direct_login(
         &mut self,
-        mut driver: Box<LoginExchangeDriver>,
+        mut driver: LoginExchangeDriver,
         healed: bool,
         clock: EngineClock,
         queue: &mut Lq,
@@ -237,7 +233,7 @@ impl AppEngine {
 
     fn start_login_heal_write(
         &mut self,
-        mut driver: Box<LoginExchangeDriver>,
+        mut driver: LoginExchangeDriver,
         watchlist_contact_id: Option<UuidBytes>,
         clock: EngineClock,
         queue: &mut Lq,
@@ -282,13 +278,14 @@ impl AppEngine {
 
     fn advance_login_driver(
         &mut self,
-        mut driver: Box<LoginExchangeDriver>,
+        driver: LoginExchangeDriver,
         step: LoginStep,
         watchlist_contact_id: Option<UuidBytes>,
         out: CmdOut,
         cx: &mut Cx,
     ) -> AppRes<LoginDriverStep> {
         use {LoginDriverStep as S, LoginExchangeFailure as F, OpError as E};
+        let mut driver = driver;
         match step {
             LoginStep::Login => {
                 let healed = matches!(
@@ -307,9 +304,7 @@ impl AppEngine {
                     ))),
                     Ok(_) => S::Failed(F::Remote(E::InvalidResponse)),
                     Err(SessionError::DeviceError { code })
-                        if code == ErrorCode::NotFound.as_byte()
-                            && driver.allow_heal
-                            && !healed =>
+                        if code == ErrorCode::NotFound.as_byte() && !healed =>
                     {
                         self.start_login_heal_write(driver, watchlist_contact_id, cx.clock, cx.sq)?
                     }
@@ -326,6 +321,91 @@ impl AppEngine {
                 Err(err) => Ok(S::Failed(F::Session(err))),
             },
         }
+    }
+
+    fn resolve_login_target(
+        &self,
+        target: RemoteLoginTarget,
+    ) -> Result<(RadioId, PublicKey, UuidBytes, u8, bool, MeshRequestPriority), LookupFailure> {
+        let storage_err = |e| LookupFailure::Fatal(AppEngineError::Storage(e));
+        let (rid, pk, name, role, latitude, longitude, require_admin, priority) = match target {
+            RemoteLoginTarget::Session {
+                session_id,
+                expected_role,
+            } => {
+                let (rid, s) = self.require_active_session(session_id)?;
+                if s.role != expected_role {
+                    return Err(LookupFailure::Op(OpError::InvalidResponse));
+                }
+                let pk = <[u8; 32]>::try_from(s.public_key.as_slice())
+                    .map(PublicKey)
+                    .map_err(|_| LookupFailure::Op(OpError::SessionNotFound))?;
+                return Ok((
+                    rid,
+                    pk,
+                    s.id,
+                    s.role,
+                    false,
+                    MeshRequestPriority::Interactive,
+                ));
+            }
+            RemoteLoginTarget::PublicKey {
+                public_key,
+                role,
+                name,
+                require_admin,
+                priority,
+            } => {
+                let rid = self.require_ready_radio_id().map_err(LookupFailure::Op)?;
+                let (lat, lon) = self
+                    .store
+                    .fetch_contact_without_avatar_by_public_key(rid.0, &public_key.0)
+                    .map_err(storage_err)?
+                    .map_or((0.0, 0.0), |c| (c.latitude, c.longitude));
+                (
+                    rid,
+                    public_key,
+                    name,
+                    role,
+                    lat,
+                    lon,
+                    require_admin,
+                    priority,
+                )
+            }
+            RemoteLoginTarget::Contact {
+                contact_id,
+                role,
+                require_admin,
+            } => {
+                let (rid, c) = self.require_active_contact(contact_id)?;
+                let pk = <[u8; 32]>::try_from(c.public_key.as_slice())
+                    .map(PublicKey)
+                    .map_err(|_| LookupFailure::Op(OpError::ContactNotFound))?;
+                (
+                    rid,
+                    pk,
+                    c.name,
+                    role,
+                    c.latitude,
+                    c.longitude,
+                    require_admin,
+                    MeshRequestPriority::Interactive,
+                )
+            }
+        };
+        let s = self
+            .store
+            .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+                radio_id: rid.0,
+                public_key: pk.0.to_vec(),
+                name,
+                role,
+                latitude,
+                longitude,
+            })
+            .map_err(storage_err)?;
+        Ok((rid, pk, s.id, role, require_admin, priority))
     }
 
     pub(crate) fn handle_remote_login(
@@ -348,133 +428,29 @@ impl AppEngine {
         if self.has_active_op(op_id) {
             return emit_login_done(fx, op_id, fallback_sid, Err(OpError::Busy));
         }
-        let resolved: Result<(LoginMeta, Box<LoginExchangeDriver>), LookupFailure> = match target {
-            RemoteLoginTarget::PublicKey {
-                public_key,
-                role,
-                name,
-                require_admin,
-                priority,
-            } => self
-                .require_ready_radio_id()
-                .map_err(LookupFailure::Op)
-                .and_then(|rid| {
-                    let (latitude, longitude) = self
-                        .store
-                        .fetch_contact_without_avatar_by_public_key(rid.0, &public_key.0)
-                        .map_err(|e| LookupFailure::Fatal(AppEngineError::Storage(e)))?
-                        .map_or((0.0, 0.0), |c| (c.latitude, c.longitude));
-                    let pres = RoomSessionPresentation {
-                        radio_id: rid.0,
-                        public_key: public_key.0.to_vec(),
-                        name,
-                        role,
-                        latitude,
-                        longitude,
-                    };
-                    let s = self
-                        .store
-                        .reuse_or_create_remote_node_session(&pres)
-                        .map_err(|e| LookupFailure::Fatal(AppEngineError::Storage(e)))?;
-                    let mut driver = Box::new(LoginExchangeDriver::new(
-                        LoginOwner::Remote(op_id),
-                        rid,
-                        public_key,
-                        priority,
-                        SecretString::new(""),
-                    ));
-                    driver.use_flood_override = use_flood_override;
-                    Ok((
-                        LoginMeta {
-                            op_id,
-                            session_id: s.id,
-                            role,
-                            persistence,
-                            require_admin,
-                        },
-                        driver,
-                    ))
-                }),
-            RemoteLoginTarget::Contact {
-                contact_id,
-                role,
-                require_admin,
-            } => self
-                .require_active_contact(contact_id)
-                .and_then(|(rid, c)| {
-                    let pk = <[u8; 32]>::try_from(c.public_key.as_slice())
-                        .map(PublicKey)
-                        .map_err(|_| LookupFailure::Op(OpError::ContactNotFound))?;
-                    let pres = RoomSessionPresentation {
-                        radio_id: rid.0,
-                        public_key: c.public_key,
-                        name: c.name,
-                        role,
-                        latitude: c.latitude,
-                        longitude: c.longitude,
-                    };
-                    let s = self
-                        .store
-                        .reuse_or_create_remote_node_session(&pres)
-                        .map_err(|e| LookupFailure::Fatal(AppEngineError::Storage(e)))?;
-                    let mut driver = Box::new(LoginExchangeDriver::new(
-                        LoginOwner::Remote(op_id),
-                        rid,
-                        pk,
-                        MeshRequestPriority::Interactive,
-                        SecretString::new(""),
-                    ));
-                    driver.use_flood_override = use_flood_override;
-                    Ok((
-                        LoginMeta {
-                            op_id,
-                            session_id: s.id,
-                            role,
-                            persistence,
-                            require_admin,
-                        },
-                        driver,
-                    ))
-                }),
-            RemoteLoginTarget::Session {
-                session_id,
-                expected_role,
-            } => self
-                .require_active_session(session_id)
-                .and_then(|(rid, s)| {
-                    if s.role != expected_role {
-                        return Err(LookupFailure::Op(OpError::InvalidResponse));
-                    }
-                    let pk = <[u8; 32]>::try_from(s.public_key.as_slice())
-                        .map(PublicKey)
-                        .map_err(|_| LookupFailure::Op(OpError::SessionNotFound))?;
-                    let mut driver = Box::new(LoginExchangeDriver::new(
-                        LoginOwner::Remote(op_id),
-                        rid,
-                        pk,
-                        MeshRequestPriority::Interactive,
-                        SecretString::new(""),
-                    ));
-                    driver.use_flood_override = use_flood_override;
-                    Ok((
-                        LoginMeta {
-                            op_id,
-                            session_id: s.id,
-                            role: s.role,
-                            persistence: LoginPasswordPersistence::PreserveStored,
-                            require_admin: false,
-                        },
-                        driver,
-                    ))
-                }),
-        };
-        let (meta, driver) = match resolved {
-            Ok(pair) => pair,
-            Err(e) => {
-                return e.handle(|err| {
-                    let _ = emit_login_done(fx, op_id, fallback_sid, Err(err));
-                });
-            }
+        let (rid, public_key, session_id, role, require_admin, priority) =
+            match self.resolve_login_target(target) {
+                Ok(v) => v,
+                Err(e) => {
+                    return e.handle(|err| {
+                        let _ = emit_login_done(fx, op_id, fallback_sid, Err(err));
+                    });
+                }
+            };
+        let mut driver = LoginExchangeDriver::new(
+            LoginOwner::Remote(op_id),
+            rid,
+            public_key,
+            priority,
+            SecretString::new(""),
+        );
+        driver.use_flood_override = use_flood_override;
+        let meta = LoginMeta {
+            op_id,
+            session_id,
+            role,
+            persistence,
+            require_admin,
         };
         self.start_login_for_session(meta, driver, password, clock, fx)
     }
@@ -482,7 +458,7 @@ impl AppEngine {
     fn start_login_for_session(
         &mut self,
         mut meta: LoginMeta,
-        mut driver: Box<LoginExchangeDriver>,
+        mut driver: LoginExchangeDriver,
         password: LoginPasswordSource,
         clock: EngineClock,
         fx: &mut Fx,
@@ -521,7 +497,7 @@ impl AppEngine {
                 return this.finish_login_failure(meta, err, cx.fx);
             }
             driver.password = Some(secret);
-            let step = this.start_login_exchange(driver, cx.clock, cx.sq);
+            let step = this.enqueue_direct_login(driver, false, cx.clock, cx.sq);
             this.apply_login_driver_step(meta, step, cx)
         })
     }
@@ -565,7 +541,19 @@ impl AppEngine {
                 else {
                     return Ok(());
                 };
+                let public_key = driver.public_key;
                 let next = self.advance_login_driver(driver, step, None, out, cx)?;
+                if meta.role == REMOTE_NODE_ROLE_ROOM_SERVER
+                    && matches!(
+                        &next,
+                        LoginDriverStep::Failed(LoginExchangeFailure::Session(
+                            SessionError::Timeout
+                        ))
+                    )
+                {
+                    let ts = self.effective_room_wire_now(cx.clock);
+                    self.advance_room_wire_ts(public_key, ts);
+                }
                 self.apply_login_driver_step(meta, next, cx)
             }
             LoginOwner::Watchlist => {
@@ -574,7 +562,7 @@ impl AppEngine {
                     return Ok(());
                 };
                 let cid = run.cid;
-                let next = self.advance_login_driver(driver, step, Some(cid), out, cx)?;
+                let next = self.advance_login_driver(*driver, step, Some(cid), out, cx)?;
                 self.apply_watchlist_login_step(run, next, cx)
             }
         }
@@ -600,7 +588,8 @@ impl AppEngine {
             Some(f64::from(cx.clock.unix.0)),
         )?;
         if meta.role == REMOTE_NODE_ROLE_ROOM_SERVER {
-            self.advance_room_wire_ts(public_key, cx.clock.unix.0);
+            let ts = self.effective_room_wire_now(cx.clock);
+            self.advance_room_wire_ts(public_key, ts);
         }
         self.mark_session_connected(meta.session_id);
         match meta.persistence {
@@ -808,7 +797,6 @@ pub(crate) mod tests {
                     transport_id: DeviceId([1; 16]),
                     connection_method: None,
                     utc_offset_secs: None,
-                    force_full_sync: false,
                 },
                 clk(0),
             )
@@ -951,7 +939,22 @@ pub(crate) mod tests {
                 &mut fx,
             )
             .unwrap();
-            ack_writes(&mut e, &fx, ms + 5);
+            ack_writes(&mut e, &fx, ms + 2);
+            if send_frames(&fx)
+                .iter()
+                .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
+            {
+                let fx_login = e
+                    .step(
+                        EngineInput::InboundFrame {
+                            generation: g,
+                            bytes: vec![ResponseCode::Ok.as_byte()],
+                        },
+                        clk(ms + 4),
+                    )
+                    .unwrap();
+                ack_writes(&mut e, &fx_login, ms + 6);
+            }
             let mut sent = vec![ResponseCode::MessageSent.as_byte(), 0, 1, 2, 3, 4];
             sent.extend_from_slice(&2_000u32.to_le_bytes());
             e.step(
@@ -1094,7 +1097,22 @@ pub(crate) mod tests {
             &mut fx,
         )
         .unwrap();
-        ack_writes(&mut e, &fx, 1_005);
+        ack_writes(&mut e, &fx, 1_002);
+        if send_frames(&fx)
+            .iter()
+            .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
+        {
+            let fx_login = e
+                .step(
+                    EngineInput::InboundFrame {
+                        generation: g,
+                        bytes: vec![ResponseCode::Ok.as_byte()],
+                    },
+                    clk(1_004),
+                )
+                .unwrap();
+            ack_writes(&mut e, &fx_login, 1_006);
+        }
 
         let fx_nf = e
             .step(

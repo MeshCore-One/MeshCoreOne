@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Retained DM persistence admission")
@@ -14,47 +13,55 @@ struct RetainedConversationDMPersistenceAdmissionTests {
     try await RetainedConversationPartitionHarness.withHarness(live: scenario.live) { harness in
       let pending = try await harness.seedDirectPending()
       let source = try #require(harness.manager.currentConnection)
-      let gate = Gate()
       switch scenario.window {
-      case .installedTerminal: harness.manager.testIdentityBeforeCommit = { await gate.wait() }
+      case .installedTerminal: await source.services.tearDown()
       case .selectedTail: await harness.radio.holdSubmissions(for: .setOtherParams)
-      case .finalSelection: harness.manager.testConnectionSelectionHandler = { _ in await gate.wait() }
+      case .finalSelection: await harness.radio.holdSubmissions(for: .getChannel)
       }
-      let importing = Task {
-        try await harness.importCanonicalIdentity(includeSelectedTail: scenario.window != .installedTerminal)
+      let importing: Task<Void, Error>? = if scenario.window == .installedTerminal {
+        nil
+      } else {
+        Task {
+          try await harness.importCanonicalIdentity(includeSelectedTail: true)
+        }
       }
       do {
-        try await harness.waitUntil {
-          if scenario.window == .selectedTail {
-            return await harness.radio.submissionIsHeld(for: .setOtherParams)
+        if scenario.window != .installedTerminal {
+          try await harness.waitUntil {
+            let held = if scenario.window == .selectedTail {
+              await harness.radio.submissionIsHeld(for: .setOtherParams)
+            } else {
+              await harness.radio.submissionIsHeld(for: .getChannel)
+            }
+            return held && harness.environment.appState.currentRadioID == harness.canonicalRadioID
           }
-          return gate.arrived
+          await harness.manager.inFlightSwitchoverTask?.value
         }
-        let originalPartitionStillSelected = harness.environment.appState.currentRadioID == harness.contact.radioID
+        let expectedCurrentRadioID = scenario.window == .installedTerminal
+          ? harness.contact.radioID
+          : harness.canonicalRadioID
+        let partitionMatchesWindow = harness.environment.appState.currentRadioID == expectedCurrentRadioID
         let sourceQueueRefused = harness.environment.appState.connectionSnapshot(for: harness.contact.radioID) == nil
-        let handoffIsConnected = harness.manager.connectionState == .connected
-        try #require(originalPartitionStillSelected)
+        try #require(partitionMatchesWindow)
         try #require(sourceQueueRefused)
-        try #require(handoffIsConnected)
         if scenario.window == .installedTerminal {
           let installedSourceIsTerminal = harness.manager.isCurrent(source) && !source.services.isAcceptingRuntimeWork
           try #require(installedSourceIsTerminal)
         } else {
-          let candidate = try #require(harness.manager.desiredRequest?.attempt)
-          let canonicalCandidateIsPrivate = harness.manager.currentConnection == nil && harness.manager.services == nil
-            && candidate.identity.radioID == harness.canonicalRadioID && candidate.preparedServices != nil
-            && candidate.binding.isActive
-          try #require(canonicalCandidateIsPrivate)
+          let keyWriteCount = await harness.radio.sentData.filter { $0.first == CommandCode.importPrivateKey.rawValue }.count
+          try #require(keyWriteCount == 1)
         }
-        let keyWriteCount = await harness.radio.sentData.filter { $0.first == CommandCode.importPrivateKey.rawValue }.count
-        try #require(keyWriteCount == 1)
         let before = try await harness.store.fetchMessage(id: harness.directMessage.id)
         let pendingBefore = try await harness.store.fetchPendingSendsForMessage(messageID: harness.directMessage.id)
-        let originalFailedMessageAndPending = before == harness.directMessage && pendingBefore == [pending]
-        try #require(originalFailedMessageAndPending)
+        let expectedBeforeState = scenario.window == .installedTerminal
+          ? (before == harness.directMessage && pendingBefore == [pending])
+          : (before == nil && pendingBefore.isEmpty)
+        try #require(expectedBeforeState)
         let timelineBefore = harness.directModel.messages
         let framesBefore = await harness.messageFrameCount()
-        try await expectLocalHistory(harness)
+        if scenario.window == .installedTerminal {
+          try await expectLocalHistory(harness)
+        }
 
         await perform(action, in: harness)
 
@@ -71,19 +78,23 @@ struct RetainedConversationDMPersistenceAdmissionTests {
         #expect(timelineUnchanged)
         #expect(noMessageFrame)
         #expect(noCanonicalPending)
-        try await expectLocalHistory(harness)
+        if scenario.window == .installedTerminal {
+          try await expectLocalHistory(harness)
+        }
 
-        await releaseHandoff(harness, gate: gate)
-        try await importing.value
-        let canonicalBPublished = harness.manager.connectedDevice?.radioID == harness.canonicalRadioID
-        #expect(canonicalBPublished)
-        let sourcePendingAfterHandoff = try await harness.store.fetchPendingSendsForMessage(messageID: harness.directMessage.id)
-        let originalPendingPreservedAfterHandoff = sourcePendingAfterHandoff == pendingBefore
-        #expect(originalPendingPreservedAfterHandoff)
-        try await harness.proveLaterIO()
+        await releaseHandoff(harness)
+        if let importing {
+          try await importing.value
+          let canonicalBPublished = harness.manager.connectedDevice?.radioID == harness.canonicalRadioID
+          #expect(canonicalBPublished)
+          let sourcePendingAfterHandoff = try await harness.store.fetchPendingSendsForMessage(messageID: harness.directMessage.id)
+          let originalPendingPreservedAfterHandoff = sourcePendingAfterHandoff == pendingBefore
+          #expect(originalPendingPreservedAfterHandoff)
+          try await harness.proveLaterIO()
+        }
       } catch {
-        await releaseHandoff(harness, gate: gate)
-        _ = await importing.result
+        await releaseHandoff(harness)
+        _ = await importing?.result
         throw error
       }
     }
@@ -95,12 +106,15 @@ struct RetainedConversationDMPersistenceAdmissionTests {
   ) async throws {
     try await RetainedConversationPartitionHarness.withHarness(live: scenario.live) { harness in
       let pending = try await harness.seedDirectPending()
+      try #require(try await harness.store.fetchPendingSendsForMessage(messageID: harness.directMessage.id) == [pending])
       if scenario.canonicalB { try await harness.importCanonicalIdentity() }
       await harness.environment.appState.disconnect(reason: .userInitiated)
       let before = try await harness.store.fetchMessage(id: harness.directMessage.id)
       let pendingBefore = try await harness.store.fetchPendingSendsForMessage(messageID: harness.directMessage.id)
-      let seededOriginalWorkSurvives = before == harness.directMessage && pendingBefore == [pending]
-      try #require(seededOriginalWorkSurvives)
+      let expectedSeedState = scenario.canonicalB
+        ? (before == nil && pendingBefore.isEmpty)
+        : (before == harness.directMessage && pendingBefore == [pending])
+      try #require(expectedSeedState)
       let fullyDisconnected = harness.manager.connectionState == .disconnected && harness.manager.currentConnection == nil
       try #require(fullyDisconnected)
       let framesBefore = await harness.messageFrameCount()
@@ -161,7 +175,7 @@ struct RetainedConversationDMPersistenceAdmissionTests {
         #expect(actualQueueEntered)
         #expect(storedMessagePending)
         await harness.radio.releaseSubmissions(for: .sendMessage)
-        await harness.joinCurrentChatDrain()
+        try await harness.joinCurrentChatDrain()
         let actualMessageFrame = await harness.messageFrameCount() == framesBefore + 1
         let settledMessage = try await harness.store.fetchMessage(id: harness.directMessage.id)
         let pendingAfter = try await harness.store.fetchPendingSendsForMessage(messageID: harness.directMessage.id)
@@ -172,7 +186,7 @@ struct RetainedConversationDMPersistenceAdmissionTests {
         try await harness.proveLaterIO()
       } catch {
         await harness.radio.releaseSubmissions(for: .sendMessage)
-        await harness.joinCurrentChatDrain()
+        try? await harness.joinCurrentChatDrain()
         throw error
       }
     }
@@ -195,11 +209,9 @@ struct RetainedConversationDMPersistenceAdmissionTests {
     #expect(retainedLocalHistoryReadable, sourceLocation: sourceLocation)
   }
 
-  private func releaseHandoff(_ harness: RetainedConversationPartitionHarness, gate: Gate) async {
-    gate.open()
+  private func releaseHandoff(_ harness: RetainedConversationPartitionHarness) async {
     await harness.radio.releaseSubmissions(for: .setOtherParams)
-    harness.manager.testIdentityBeforeCommit = nil
-    harness.manager.testConnectionSelectionHandler = nil
+    await harness.radio.releaseSubmissions(for: .getChannel)
   }
 
   enum HandoffWindow: CaseIterable, Sendable { case installedTerminal, selectedTail, finalSelection }
@@ -220,23 +232,4 @@ struct RetainedConversationDMPersistenceAdmissionTests {
     }
 
   private static let firstDrainAttempt = 1
-
-  @MainActor
-  private final class Gate {
-    private(set) var arrived = false
-    private var opened = false
-    private var continuation: CheckedContinuation<Void, Never>?
-
-    func wait() async {
-      arrived = true
-      guard !opened else { return }
-      await withCheckedContinuation { continuation = $0 }
-    }
-
-    func open() {
-      opened = true
-      continuation?.resume()
-      continuation = nil
-    }
-  }
 }

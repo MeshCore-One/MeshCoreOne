@@ -1,4 +1,4 @@
-import MeshCore
+import MC1Services
 
 extension LPPSensorType {
   /// Localized display name for telemetry labels.

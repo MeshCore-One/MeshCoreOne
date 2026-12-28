@@ -24,7 +24,7 @@ pub enum SessionError {
     #[error("operation cancelled")]
     Cancelled,
     #[error("operation preempted")]
-    Preempted { after_hand_off: bool },
+    Preempted,
     #[error("operation timed out")]
     Timeout,
     #[error("device returned error code {code}")]

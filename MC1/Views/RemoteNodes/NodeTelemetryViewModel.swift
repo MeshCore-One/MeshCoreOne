@@ -26,14 +26,14 @@ final class NodeTelemetryViewModel {
   func configure(
     binaryProtocolService: @escaping @MainActor () -> BinaryProtocolService?,
     contactService: @escaping @MainActor () -> ContactService?,
-    nodeSnapshotService: @escaping @MainActor () -> NodeSnapshotService?,
+    dataStore: @escaping @MainActor () -> PersistenceStore?,
     contact: ContactDTO
   ) {
     binaryProtocolServiceProvider = binaryProtocolService
     publicKey = contact.publicKey
     helper.configure(
       contactService: contactService,
-      nodeSnapshotService: nodeSnapshotService
+      dataStore: dataStore
     )
     helper.configureForDirectTelemetry(publicKey: contact.publicKey)
   }
@@ -48,7 +48,7 @@ final class NodeTelemetryViewModel {
       setLoading: { self.helper.isLoadingTelemetry = $0 },
       setError: { self.helper.telemetrySectionError = $0 },
       timeoutMessage: L10n.RemoteNodes.RemoteNodes.Status.telemetryTimedOut,
-      operation: { [binaryProtocolService, publicKey] _ in
+      operation: { [binaryProtocolService, publicKey] in
         // Map session timeout so the section shows telemetry-specific copy.
         do {
           return try await binaryProtocolService.requestTelemetry(from: publicKey, priority: .interactive)

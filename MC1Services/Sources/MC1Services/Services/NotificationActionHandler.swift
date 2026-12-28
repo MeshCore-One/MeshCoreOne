@@ -24,10 +24,9 @@ public final class NotificationActionHandler {
 
   // MARK: - Dependencies
 
-  private let dataStore: any PersistenceStoreProtocol
+  private let dataStore: RustDataStore
   private let messageService: MessageService
   private let notificationService: NotificationService
-  private let roomServerService: RoomServerService
   private let syncCoordinator: SyncCoordinator
 
   /// Whether this handler's connection is ready to send for the requested
@@ -43,16 +42,14 @@ public final class NotificationActionHandler {
   private var onSaveDraft: (@MainActor (UUID, String) -> Void)?
 
   public init(
-    dataStore: any PersistenceStoreProtocol,
+    dataStore: RustDataStore,
     messageService: MessageService,
     notificationService: NotificationService,
-    roomServerService: RoomServerService,
     syncCoordinator: SyncCoordinator
   ) {
     self.dataStore = dataStore
     self.messageService = messageService
     self.notificationService = notificationService
-    self.roomServerService = roomServerService
     self.syncCoordinator = syncCoordinator
   }
 

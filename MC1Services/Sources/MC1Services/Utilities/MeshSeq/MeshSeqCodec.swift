@@ -1,4 +1,5 @@
 import Foundation
+internal import MC1FFIBindings
 
 public enum MeshSeqCodec: Sendable {
   public static let textPrefix = "sq1:"
@@ -38,9 +39,13 @@ public enum MeshSeqCodec: Sendable {
     return MeshSeqV4Decoder.extractTitleMessage(from: rawPayload)
   }
 
+  public static func text(fromPayload payload: Data) -> String {
+    textPrefix + encodeBase91(data: payload)
+  }
+
   public static func canonicalText(from text: String) throws -> String {
     let raw = try validatedRawPayload(fromText: text)
-    return textPrefix + Base91.encode(raw)
+    return Self.text(fromPayload: raw)
   }
 
   /// Returns `nil` for non-`sq1:` text; otherwise whether the canonical `sq1:` string fits `maxBytes`.
@@ -93,48 +98,11 @@ public enum MeshSeqCodec: Sendable {
     }
   }
 
-  static func validateCanonicalBody(
-    _ rawBody: Substring,
-    maximumBodyChars: Int?
-  ) -> CanonicalBase91Body {
-    let cleanedBody = MeshSeqTextCleaner.cleanText(String(rawBody))
-    guard !cleanedBody.isEmpty, Base91.isEncodedText(cleanedBody[...]) else {
-      return .invalid
-    }
-    if let maximumBodyChars, cleanedBody.utf8.count > maximumBodyChars {
-      return .oversized(cleanedBodyCount: cleanedBody.utf8.count)
-    }
-    guard let raw = try? Base91.decode(cleanedBody),
-          !raw.isEmpty,
-          Base91.encode(raw) == cleanedBody else {
-      return .invalid
-    }
-    return .valid(cleanedBody: cleanedBody, rawPayload: raw)
-  }
-
   static func decodeSynchronousSong(from rawPayload: Data) -> MeshSeqSong? {
     try? MeshSeqV4Decoder.decode(
       payload: rawPayload,
       maxTotalExpandedEvents: MeshSeqV4Decoder.defaultSynchronousEventCap
     )
-  }
-
-  static func trimDroppedEdges(_ text: String) -> Substring {
-    let scalars = text.unicodeScalars
-    var start = scalars.startIndex
-    var end = scalars.endIndex
-    while start < end, MeshSeqTextCleaner.droppedTextScalars.contains(scalars[start].value) {
-      scalars.formIndex(after: &start)
-    }
-    while end > start {
-      let prev = scalars.index(before: end)
-      if MeshSeqTextCleaner.droppedTextScalars.contains(scalars[prev].value) {
-        end = prev
-      } else {
-        break
-      }
-    }
-    return text[start..<end]
   }
 
   private static func strictPastedRawPayload(fromText text: String) throws -> Data {
@@ -150,13 +118,20 @@ public enum MeshSeqCodec: Sendable {
     from text: String,
     maximumBodyChars: Int?
   ) -> CanonicalBase91Body {
-    let trimmed = trimDroppedEdges(text)
-    guard trimmed.hasPrefix(textPrefix) else { return .invalid }
-    let rawBody = trimmed.dropFirst(textPrefix.count)
-    guard let firstScalar = rawBody.unicodeScalars.first,
-          !MeshSeqTextCleaner.tokenWhitespaceScalars.contains(firstScalar.value) else {
+    guard let parsed = parseMeshSeqPasted(
+      text: text,
+      maxBodyBytes: maximumBodyChars.map { UInt32(clamping: max(0, $0)) }
+    ) else {
       return .invalid
     }
-    return validateCanonicalBody(rawBody, maximumBodyChars: maximumBodyChars)
+    switch parsed {
+    case let .valid(canonicalText, rawPayload):
+      return .valid(
+        cleanedBody: String(canonicalText.dropFirst(textPrefix.count)),
+        rawPayload: rawPayload
+      )
+    case let .oversized(cleanedBodyBytes):
+      return .oversized(cleanedBodyCount: Int(cleanedBodyBytes))
+    }
   }
 }

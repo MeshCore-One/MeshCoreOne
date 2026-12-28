@@ -2,7 +2,6 @@ import AppIntents
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 /// `SendAdvertIntent` broadcasts a self-advertisement. Its `perform()` is a

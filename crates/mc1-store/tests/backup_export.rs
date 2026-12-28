@@ -714,3 +714,364 @@ fn trace_path_run_end_snr_round_trips_and_decodes_legacy_json() {
     assert_eq!(restored.runs[1].hops_snr, vec![2.0]);
     assert_eq!(restored.runs[1].end_snr, None);
 }
+
+fn dump_table_rows(
+    store: &SqliteStore,
+    sql: &str,
+) -> Vec<std::collections::BTreeMap<String, serde_json::Value>> {
+    use rusqlite::types::ValueRef;
+    use serde_json::{Number, Value};
+
+    store
+        .with_read(|conn| {
+            let mut stmt = conn.prepare(sql)?;
+            let col_names: Vec<String> = stmt.column_names().map(ToOwned::to_owned).collect();
+            let mut rows = stmt.query([])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                let mut map = std::collections::BTreeMap::new();
+                for (i, name) in col_names.iter().enumerate() {
+                    let val = match row.get_ref(i)? {
+                        ValueRef::Null => Value::Null,
+                        ValueRef::Integer(n) => Value::Number(Number::from(n)),
+                        ValueRef::Real(f) => {
+                            Value::Number(Number::from_f64(f).expect("finite real"))
+                        }
+                        ValueRef::Text(bytes) => {
+                            Value::String(String::from_utf8(bytes.to_vec()).expect("utf8 text"))
+                        }
+                        ValueRef::Blob(bytes) => Value::String(meshcore::encode_hex_upper(bytes)),
+                    };
+                    map.insert(name.clone(), val);
+                }
+                out.push(map);
+            }
+            Ok(out)
+        })
+        .expect("dump table rows")
+}
+
+#[test]
+fn backup_cross_version_commit_export_reimport_field_parity() {
+    use mc1_store::backup::commit::commit_staged_backup;
+    use std::path::PathBuf;
+
+    let fixtures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/backup");
+    let cases = [
+        ("security-redaction-input.json", false, true),
+        ("swift-self-telemetry-v2.json", false, false),
+        ("full-envelope.mc1backup", true, true),
+        ("unicode-edge.json", false, false),
+        ("legacy-minimal.json", false, false),
+    ];
+
+    let cancel = AtomicBool::new(false);
+    let tables: [(&str, &str, bool); 15] = [
+        ("contacts", "SELECT * FROM contacts ORDER BY id", false),
+        (
+            "contact_avatars",
+            "SELECT * FROM contact_avatars ORDER BY public_key",
+            false,
+        ),
+        (
+            "channels",
+            "SELECT * FROM channels ORDER BY radio_id, channel_index",
+            true,
+        ),
+        ("messages", "SELECT * FROM messages ORDER BY id", false),
+        (
+            "message_repeats",
+            "SELECT * FROM message_repeats ORDER BY message_id, path_nodes, received_at, path_length",
+            true,
+        ),
+        ("reactions", "SELECT * FROM reactions ORDER BY id", false),
+        (
+            "remote_node_sessions",
+            "SELECT * FROM remote_node_sessions ORDER BY id",
+            false,
+        ),
+        (
+            "room_messages",
+            "SELECT * FROM room_messages ORDER BY id",
+            false,
+        ),
+        (
+            "saved_trace_paths",
+            "SELECT * FROM saved_trace_paths ORDER BY id",
+            false,
+        ),
+        (
+            "trace_path_runs",
+            "SELECT * FROM trace_path_runs ORDER BY id",
+            false,
+        ),
+        (
+            "blocked_channel_senders",
+            "SELECT * FROM blocked_channel_senders ORDER BY id",
+            false,
+        ),
+        (
+            "node_status_snapshots",
+            "SELECT * FROM node_status_snapshots ORDER BY id",
+            false,
+        ),
+        (
+            "discovered_nodes",
+            "SELECT * FROM discovered_nodes ORDER BY radio_id, public_key",
+            true,
+        ),
+        (
+            "radio_regions",
+            "SELECT * FROM radio_regions ORDER BY radio_id, name",
+            false,
+        ),
+        (
+            "radio_endpoints_wifi",
+            "SELECT radio_id, transport_kind, peripheral_uuid, host, port, display_name FROM radio_endpoints WHERE transport_kind != 'bluetooth' ORDER BY radio_id, transport_kind, host, port, display_name",
+            false,
+        ),
+    ];
+
+    for (name, is_compressed, expect_user_defaults) in cases {
+        let tmp = TempDir::new().unwrap();
+        let src_bytes = std::fs::read(fixtures_dir.join(name)).unwrap();
+        let input_path = tmp.path().join("input.mc1backup");
+        if is_compressed {
+            std::fs::write(&input_path, src_bytes).unwrap();
+        } else {
+            std::fs::write(&input_path, common::deflate_bytes(&src_bytes)).unwrap();
+        }
+
+        let dir1 = tmp.path().join("store1");
+        let dir2 = tmp.path().join("store2");
+        let store1 = SqliteStore::open(StoragePaths::with_single_dir(&dir1)).unwrap();
+        let mut ud1 = BackupUserDefaultsDto::default();
+        let staged1 = stage_backup(BackupSource::Path(input_path), tmp.path(), &cancel).unwrap();
+        let res1 =
+            commit_staged_backup(&store1, staged1, 1_750_000_000, Some(&mut ud1), &cancel).unwrap();
+        assert!(
+            res1.total_inserted() > 0,
+            "{name}: expected non-empty initial commit"
+        );
+        assert_eq!(
+            res1.user_defaults_restored, expect_user_defaults,
+            "{name}: user_defaults_restored mismatch"
+        );
+        if expect_user_defaults {
+            assert_ne!(
+                ud1,
+                BackupUserDefaultsDto::default(),
+                "{name}: expected non-default user_defaults witness"
+            );
+        }
+
+        let exported_path = tmp.path().join("reexport.mc1backup");
+        export_backup_to_path(&store1, &exported_path, &meta(Some(ud1.clone())), &cancel).unwrap();
+
+        let store2 = SqliteStore::open(StoragePaths::with_single_dir(&dir2)).unwrap();
+        let mut ud2 = BackupUserDefaultsDto::default();
+        let staged2 = stage_backup(BackupSource::Path(exported_path), tmp.path(), &cancel).unwrap();
+        commit_staged_backup(&store2, staged2, 1_750_000_000, Some(&mut ud2), &cancel).unwrap();
+
+        let mut devs1 = store1.fetch_devices().unwrap();
+        let mut devs2 = store2.fetch_devices().unwrap();
+        devs1.sort_by_key(|d| d.radio_id);
+        devs2.sort_by_key(|d| d.radio_id);
+        assert_eq!(devs1.len(), devs2.len(), "{name}: device count mismatch");
+        assert!(!devs1.is_empty(), "{name}: expected at least one device");
+        for (d1, d2) in devs1.iter().zip(devs2.iter()) {
+            assert_ne!(d2.id, d1.id, "{name}: export must redact Device.id");
+            let mut expected = d1.redacted_for_backup().unwrap();
+            expected.id = d2.id;
+            assert_eq!(
+                d2, &expected,
+                "{name}: device parity mismatch after redaction"
+            );
+        }
+
+        let mut seen_non_empty = Vec::new();
+        for (table, sql, remints_id) in tables {
+            let mut rows1 = dump_table_rows(&store1, sql);
+            let mut rows2 = dump_table_rows(&store2, sql);
+            if remints_id {
+                for r in rows1.iter_mut().chain(rows2.iter_mut()) {
+                    assert!(
+                        r.remove("id").is_some(),
+                        "{name}: expected id col in {table}"
+                    );
+                }
+            }
+            assert_eq!(rows1, rows2, "{name}: field parity mismatch in {table}");
+            if !rows1.is_empty() {
+                seen_non_empty.push(table);
+            }
+        }
+        assert!(
+            !seen_non_empty.is_empty(),
+            "{name}: expected non-empty child tables"
+        );
+        assert_eq!(ud1, ud2, "{name}: user_defaults parity mismatch");
+        if expect_user_defaults {
+            assert_eq!(ud2, ud1);
+            assert_ne!(ud2, BackupUserDefaultsDto::default());
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let raw = std::fs::read(fixtures_dir.join("security-redaction-input.json")).unwrap();
+    let input = tmp.path().join("sec.mc1backup");
+    std::fs::write(&input, common::deflate_bytes(&raw)).unwrap();
+    let store = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("s"))).unwrap();
+    let staged = stage_backup(BackupSource::Path(input), tmp.path(), &cancel).unwrap();
+    let mut ud = BackupUserDefaultsDto::default();
+    commit_staged_backup(&store, staged, 1_750_000_000, Some(&mut ud), &cancel).unwrap();
+    let exported = tmp.path().join("sec-exp.mc1backup");
+    export_backup_to_path(&store, &exported, &meta(Some(ud)), &cancel).unwrap();
+    let store2 = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("s2"))).unwrap();
+    let staged2 = stage_backup(BackupSource::Path(exported), tmp.path(), &cancel).unwrap();
+    commit_staged_backup(&store2, staged2, 1_750_000_000, None, &cancel).unwrap();
+    let rid = store2.fetch_devices().unwrap()[0].radio_id;
+    let contacts = store2.fetch_contacts_without_avatars(rid).unwrap();
+    assert!(
+        contacts
+            .iter()
+            .any(|c| c.is_favorite && c.is_blocked && c.out_path_length == 255)
+    );
+    assert!(contacts.iter().any(|c| c.nickname.is_some()));
+    let trace_paths = store2.fetch_saved_trace_paths(rid).unwrap();
+    assert_eq!(trace_paths.len(), 1);
+    assert_eq!(trace_paths[0].runs[0].hops_snr, vec![7.5, 6.0]);
+    assert_eq!(
+        store2.fetch_blocked_channel_senders(rid).unwrap()[0].name,
+        "NoiseMaker"
+    );
+}
+
+#[test]
+fn flattened_local_metadata_is_populated_on_reads_and_omitted_from_backup_json() {
+    use mc1_store::backup::dto::{ChannelDto, ContactDto, RemoteNodeSessionDto};
+    use mc1_store::store::TextRulesOverride;
+
+    let tmp = TempDir::new().unwrap();
+    let store = SqliteStore::open(StoragePaths::with_single_dir(tmp.path())).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let rid = id_b(0x91);
+    let cid = id_b(0x92);
+    let chid = id_b(0x93);
+    let sid = id_b(0x94);
+    let cpk = vec![0xA1u8; 32];
+    let spk = vec![0xB2u8; 32];
+
+    store
+        .with_write_tx(|tx| {
+            seed_radio_tx(tx, &rid, 0x90);
+            tx.execute(
+                "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags,
+                 out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified,
+                 last_heard_timestamp, is_blocked, is_muted, is_pinned, unread_count,
+                 unread_mention_count, is_my_node, text_rules_override)
+                 VALUES (?1,?2,?3,'Alice',1,0,255,X'',100,0,0,100,100,0,0,0,0,0,0,'on');",
+                params![&cid[..], &rid[..], &cpk],
+            )?;
+            tx.execute(
+                "INSERT INTO contact_avatars (public_key, image_data, updated_at)
+                 VALUES (?1, ?2, 1750000123.5);",
+                params![&cpk, &[0xFFu8, 0xD8, 0xFF, 0xD9][..]],
+            )?;
+            tx.execute(
+                "INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled,
+                 unread_count, unread_mention_count, notification_level, is_pinned,
+                 flood_scope_mode_raw_value, text_rules_override)
+                 VALUES (?1,?2,0,'Public',?3,1,0,0,2,1,'inherit','off');",
+                params![&chid[..], &rid[..], &[0x22u8; 16][..]],
+            )?;
+            tx.execute(
+                "INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value,
+                 latitude, longitude, permission_level_raw_value, unread_count, notification_level,
+                 is_pinned, neighbor_count, last_sync_timestamp, text_rules_override)
+                 VALUES (?1,?2,?3,'Lobby',3,0,0,2,0,2,1,0,100,'on');",
+                params![&sid[..], &rid[..], &spk],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Positive readback witness: SQLite read queries populate every #[serde(skip)] field.
+    let contact = store.fetch_contact_by_id(rid, cid).unwrap().unwrap();
+    assert!(contact.has_avatar);
+    assert_eq!(contact.avatar_updated_at, Some(1_750_000_123.5));
+    assert_eq!(contact.text_rules_override, TextRulesOverride::On);
+
+    let channel = store.fetch_channel_by_id(chid).unwrap().unwrap();
+    assert_eq!(channel.text_rules_override, TextRulesOverride::Off);
+
+    let mut session = store.fetch_remote_node_session_by_id(sid).unwrap().unwrap();
+    assert_eq!(session.text_rules_override, TextRulesOverride::On);
+    assert!(!session.is_connected);
+
+    // Exported backup JSON must omit all local-only keys and always force isConnected = false.
+    let mut deflated = Vec::new();
+    export_backup(&store, &mut deflated, &meta(None), &cancel).unwrap();
+    let mut json_bytes = Vec::new();
+    flate2::read::DeflateDecoder::new(deflated.as_slice())
+        .read_to_end(&mut json_bytes)
+        .unwrap();
+    let root: serde_json::Value = serde_json::from_slice(&json_bytes).unwrap();
+
+    let c_obj = root["contacts"][0].as_object().unwrap();
+    assert!(!c_obj.contains_key("hasAvatar"));
+    assert!(!c_obj.contains_key("avatarUpdatedAt"));
+    assert!(!c_obj.contains_key("textRulesOverride"));
+    assert!(c_obj.contains_key("avatarImageData"));
+
+    let ch_obj = root["channels"][0].as_object().unwrap();
+    assert!(!ch_obj.contains_key("textRulesOverride"));
+
+    let s_obj = root["remoteNodeSessions"][0].as_object().unwrap();
+    assert!(!s_obj.contains_key("textRulesOverride"));
+    assert_eq!(
+        s_obj.get("isConnected"),
+        Some(&serde_json::Value::Bool(false))
+    );
+
+    // Even if in-memory is_connected is true, RemoteNodeSessionDto serialization forces false.
+    session.is_connected = true;
+    let direct_session_json = serde_json::to_value(&session).unwrap();
+    assert_eq!(
+        direct_session_json.get("isConnected"),
+        Some(&serde_json::Value::Bool(false))
+    );
+    assert!(direct_session_json.get("textRulesOverride").is_none());
+
+    // Deserializing JSON that injects local-only keys ignores them and yields defaults.
+    let mut injected_contact = root["contacts"][0].clone();
+    injected_contact["hasAvatar"] = serde_json::json!(true);
+    injected_contact["avatarUpdatedAt"] = serde_json::json!(123.0);
+    injected_contact["textRulesOverride"] = serde_json::json!("on");
+    let decoded_contact: ContactDto = serde_json::from_value(injected_contact).unwrap();
+    assert!(!decoded_contact.has_avatar);
+    assert_eq!(decoded_contact.avatar_updated_at, None);
+    assert_eq!(
+        decoded_contact.text_rules_override,
+        TextRulesOverride::Inherit
+    );
+
+    let mut injected_channel = root["channels"][0].clone();
+    injected_channel["textRulesOverride"] = serde_json::json!("off");
+    let decoded_channel: ChannelDto = serde_json::from_value(injected_channel).unwrap();
+    assert_eq!(
+        decoded_channel.text_rules_override,
+        TextRulesOverride::Inherit
+    );
+
+    let mut injected_session = root["remoteNodeSessions"][0].clone();
+    injected_session["isConnected"] = serde_json::json!(true);
+    injected_session["textRulesOverride"] = serde_json::json!("on");
+    let decoded_session: RemoteNodeSessionDto = serde_json::from_value(injected_session).unwrap();
+    assert!(!decoded_session.is_connected);
+    assert_eq!(
+        decoded_session.text_rules_override,
+        TextRulesOverride::Inherit
+    );
+}

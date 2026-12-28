@@ -797,7 +797,7 @@ struct MessageFragmentBuilderTests {
   }
 
   @Test
-  func `mixed-prose single and multi MeshSeq emit prose text and stacked sequence fragments without Base91 in text`() async {
+  func `mixed-prose single and multi MeshSeq emit prose text and stacked sequence fragments without Base91 in text`() async throws {
     let song = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
     let single = MessageFragmentBuilderFixtures.makeMessage(text: "listen \(song) now")
     let singleItem = MessageFragmentBuilder.makeItem(
@@ -819,9 +819,15 @@ struct MessageFragmentBuilderTests {
     )
     #expect(doubleItem.content.map(Self.kind(of:)) == [.text, .meshSeq, .meshSeq])
 
-    // precomputeOffMain must cache stripped prose formatting rather than raw Base91.
+    // Unified off-main bake must cache stripped prose formatting rather than raw Base91.
     let bakeState = ChatMessageBakeState()
-    await bakeState.precomputeOffMain(for: [single], envInputs: makeEnvInputs(), priority: .userInitiated)
+    let snapshot = bakeState.makeBakeSnapshot(
+      messages: [single],
+      envInputs: makeEnvInputs(),
+      senderTables: .empty
+    )
+    let output = try #require(await ChatMessageBakeState.performBakeOffMain(snapshot))
+    bakeState.applyBakeOutput(output, liveMessages: [single])
     let buildInputs = bakeState.makeBuildInputs(
       for: single,
       previous: nil,
@@ -835,7 +841,7 @@ struct MessageFragmentBuilderTests {
   }
 
   @Test
-  func `precomputeOffMain skips incoming pure sequences and strips sq1: before language detection`() async {
+  func `performBakeOffMain skips incoming pure sequences and strips sq1: before language detection`() async throws {
     let song = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
     let makeIncoming: (String) -> MessageDTO = { text in
       MessageDTO(
@@ -866,11 +872,13 @@ struct MessageFragmentBuilderTests {
     let incomingMixed = makeIncoming("Guten Morgen, wie geht es dir heute? \(song)")
 
     let bakeState = ChatMessageBakeState()
-    await bakeState.precomputeOffMain(
-      for: [incomingPure, incomingMixed],
+    let snapshot = bakeState.makeBakeSnapshot(
+      messages: [incomingPure, incomingMixed],
       envInputs: makeEnvInputs(translationOffersEnabled: true),
-      priority: .userInitiated
+      senderTables: .empty
     )
+    let output = try #require(await ChatMessageBakeState.performBakeOffMain(snapshot))
+    bakeState.applyBakeOutput(output, liveMessages: [incomingPure, incomingMixed])
 
     #expect(bakeState.detectedLanguages[incomingPure.id] == nil)
     #expect(bakeState.detectedLanguages[incomingMixed.id] == .identified(languageCode: "de"))

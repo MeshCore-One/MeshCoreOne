@@ -6,233 +6,121 @@ import Observation
 @MainActor
 final class RadioWiFiViewModel {
   enum RecoverySurface: Equatable { case connection, wifiPage, editor }
-
-  struct Context: Equatable, Sendable {
-    let radioID: UUID
-    let serviceID: ObjectIdentifier
-    let wifiContextID: UUID
-  }
-
-  struct ObservedWiFiState {
-    var enabled = false
-    var enabledRevision: UInt64?
-    var networkName: String?
-    var networkRevision: UInt64?
-    var networkNameIsCurrent = false
-    var associated: Bool?
-    var ipAddress: String?
-  }
-
-  struct ReadDebt: Equatable {
-    let owner: Context
-    let revision: UInt64
-  }
-
-  struct Editor {
-    let id: UUID
-    var baseline: RadioWiFiCredentialBaseline?
-    var ssid = ""
-    var password = ""
-    var ssidEdited = false
-    var passwordEdited = false
-  }
-
-  enum Operation {
-    case snapshot(UUID, Context)
-    case editor(UUID, Context, UUID)
-    case write(UUID, Context)
-
-    var id: UUID {
-      switch self {
-      case let .snapshot(id, _), let .editor(id, _, _), let .write(id, _): id
-      }
-    }
-  }
-
-  struct Submission: Sendable {
-    let owner: Context
-    let baseline: RadioWiFiCredentialBaseline
-    let ssid: String
-    let password: String
-  }
-
   enum AlertAction: Sendable { case wifiWarning, clear, reboot }
 
-  enum Confirmation {
-    case save(Submission)
-    case disable(Context, UInt64)
-    case clear(Context, UInt64)
-    case reboot(Context, UInt64)
-  }
+  private enum Confirmation { case save, disable, clear, reboot }
+
+  private static let minSSIDBytes = 1
+  private static let maxSSIDBytes = 32
+  private static let maxPasswordBytes = 63
+  private static let unrepresentableBytes: Set<UInt8> = [0, 0x0A, 0x0D]
 
   private var settingsServiceProvider: @MainActor () -> SettingsService? = { nil }
   private var connectionStateProvider: @MainActor () -> DeviceConnectionState = { .disconnected }
   private var connectedDeviceProvider: @MainActor () -> DeviceDTO? = { nil }
   private var currentTransportTypeProvider: @MainActor () -> TransportType? = { nil }
 
-  var context: Context?
-  var enabledContext: Context?
-  var observation = ObservedWiFiState()
-  var editor: Editor?
-  var operation: Operation?
-  var confirmation: Confirmation?
-  var owedRead: ReadDebt?
-  var refreshTask: Task<Void, Never>?
-  var refreshTaskID: UUID?
+  private var activeRadioID: UUID?
+  private var rebootPendingState = false
+  private var observedSettingsServiceID: ObjectIdentifier?
+  @ObservationIgnored
+  private var rebootObservationTask: Task<Void, Never>?
+  private var hasLoadedStatus = false
+  private var editorLoaded = false
+  private var baselineSSID = ""
+  private var baselinePassword = ""
+  private var confirmation: Confirmation?
 
   private(set) var wifiSettingsSupport: ConnectionLinkRows.WiFiSettingsSupport = .unknown
+  private(set) var wifiEnabled = false
+  private(set) var networkName: String?
+  private(set) var statusConnected = false
+  private(set) var ipAddress: String?
   private(set) var editorOpen = false
+  private(set) var isLoading = false
+  private(set) var isWriting = false
+
+  var ssidField = ""
+  var passwordField = ""
   var errorMessage: String?
 
-  var settingsService: SettingsService? {
-    settingsServiceProvider()
+  var settingsService: SettingsService? { settingsServiceProvider() }
+  var connectionState: DeviceConnectionState { connectionStateProvider() }
+  var connectedDevice: DeviceDTO? { connectedDeviceProvider() }
+  var currentTransportType: TransportType? { currentTransportTypeProvider() }
+
+  var showsSection: Bool { wifiSettingsSupport == .supported }
+  var isBusy: Bool { isLoading || isWriting }
+
+  var canRunCommands: Bool {
+    !isBusy && showsSection && connectionState == .ready && settingsService != nil
   }
 
-  var connectionState: DeviceConnectionState {
-    connectionStateProvider()
-  }
+  var canEditNetwork: Bool { canRunCommands }
+  var canClear: Bool { canRunCommands && networkName != nil }
+  var needsEditorRead: Bool { editorOpen && !editorLoaded }
 
-  var connectedDevice: DeviceDTO? {
-    connectedDeviceProvider()
-  }
-
-  var currentTransportType: TransportType? {
-    currentTransportTypeProvider()
-  }
-
-  var showsSection: Bool {
-    wifiSettingsSupport == .supported
-  }
-
-  var isBusy: Bool {
-    operation != nil
-  }
-
-  var isWriting: Bool {
-    if case .write = operation { true } else { false }
-  }
-
-  var isLoading: Bool {
-    isBusy && !isWriting
-  }
-
-  var wifiEnabled: Bool {
-    observation.enabled
-  }
-
-  var networkName: String? {
-    observation.networkName
-  }
-
-  var statusConnected: Bool {
-    observation.associated == true
+  var rebootPending: Bool {
+    guard showsSection, connectedDevice?.radioID != nil else { return false }
+    return rebootPendingState
   }
 
   var networkValue: String {
-    networkName ?? (observation.networkRevision == nil
-      ? L10n.Settings.DeviceInfo.unknown : L10n.Settings.RadioWiFi.Network.notSet)
+    networkName ?? (hasLoadedStatus
+      ? L10n.Settings.RadioWiFi.Network.notSet
+      : L10n.Settings.DeviceInfo.unknown)
   }
 
   var statusValue: String {
-    switch observation.associated {
-    case nil: L10n.Settings.DeviceInfo.unknown
-    case true: L10n.Settings.RadioWiFi.Status.connected
-    case false: L10n.Settings.RadioWiFi.Status.notConnected
-    }
-  }
-
-  var ipAddress: String? {
-    observation.ipAddress
-  }
-
-  var rebootPending: Bool {
-    guard let context, context == enabledContext, let binding = binding(for: context) else { return false }
-    return binding.state.rebootPending
-  }
-
-  var ssidField: String {
-    get { editor?.ssid ?? "" }
-    set {
-      ensureEditor()
-      editor?.ssid = newValue
-      editor?.ssidEdited = true
-    }
-  }
-
-  var passwordField: String {
-    get { editor?.password ?? "" }
-    set {
-      ensureEditor()
-      editor?.password = newValue
-      editor?.passwordEdited = true
-    }
-  }
-
-  var canRunCommands: Bool {
-    guard !isBusy, let context, enabledContext == context, observation.enabledRevision != nil else { return false }
-    return matches(context)
-  }
-
-  var canEditNetwork: Bool {
-    canRunCommands && showsSection
-  }
-
-  var needsEditorRead: Bool {
-    guard let editor else { return false }
-    guard let baseline = editor.baseline, let context, let binding = binding(for: context) else { return true }
-    if let owedRead, owedRead.owner == context, owedRead.revision > baseline.revision { return true }
-    return binding.contextID != baseline.contextID || binding.state.stableRevision() != baseline.revision
-  }
-
-  var canClear: Bool {
-    guard canRunCommands, let context, let binding = binding(for: context),
-          let revision = binding.state.stableRevision() else { return false }
-    return networkName != nil && observation.networkNameIsCurrent && observation.networkRevision == revision
+    guard hasLoadedStatus else { return L10n.Settings.DeviceInfo.unknown }
+    return statusConnected
+      ? L10n.Settings.RadioWiFi.Status.connected
+      : L10n.Settings.RadioWiFi.Status.notConnected
   }
 
   var canSave: Bool {
-    guard canEditNetwork, !needsEditorRead, let context, let binding = binding(for: context),
-          let editor, let baseline = editor.baseline, baseline.editorID == editor.id,
-          binding.contextID == baseline.contextID, binding.state.stableRevision() == baseline.revision else { return false }
-    let changed = !RadioWiFiCredentialBaseline.hasSameBytes(editor.ssid, baseline.ssid)
-      || !RadioWiFiCredentialBaseline.hasSameBytes(editor.password, baseline.password)
-    return changed && RadioWiFiCredentialBaseline.validCredentials(ssid: editor.ssid, password: editor.password)
+    guard canEditNetwork, editorLoaded else { return false }
+    let changed = !ssidField.utf8.elementsEqual(baselineSSID.utf8)
+      || !passwordField.utf8.elementsEqual(baselinePassword.utf8)
+    return changed && editorValidationError == nil
   }
 
   var editorFooter: String {
+    editorValidationError ?? L10n.Settings.RadioWiFi.Editor.footer
+  }
+
+  private var editorValidationError: String? {
     let bytes = ssidField.utf8.count
-    if bytes < RadioWiFiCredentialBaseline.minSSIDBytes { return L10n.Settings.RadioWiFi.Editor.emptyName }
-    if bytes > RadioWiFiCredentialBaseline.maxSSIDBytes { return L10n.Settings.RadioWiFi.Editor.nameLength }
-    if passwordField.utf8.count > RadioWiFiCredentialBaseline.maxPasswordBytes {
+    if bytes < Self.minSSIDBytes { return L10n.Settings.RadioWiFi.Editor.emptyName }
+    if bytes > Self.maxSSIDBytes { return L10n.Settings.RadioWiFi.Editor.nameLength }
+    if passwordField.utf8.count > Self.maxPasswordBytes {
       return L10n.Settings.RadioWiFi.Editor.passwordLength
     }
-    if !RadioWiFiCredentialBaseline.isRepresentable(ssidField)
-      || !RadioWiFiCredentialBaseline.isRepresentable(passwordField) {
+    if !Self.isRepresentable(ssidField) || !Self.isRepresentable(passwordField) {
       return L10n.Settings.RadioWiFi.Editor.unsupportedCharacter
     }
-    return L10n.Settings.RadioWiFi.Editor.footer
+    return nil
   }
 
   var clearMessage: String {
     currentTransportType == .wifi
-      ? L10n.Settings.RadioWiFi.Alert.Clear.wifiMessage : L10n.Settings.RadioWiFi.Alert.Clear.message
+      ? L10n.Settings.RadioWiFi.Alert.Clear.wifiMessage
+      : L10n.Settings.RadioWiFi.Alert.Clear.message
   }
 
   var rebootMessage: String {
-    guard let context, enabledContext == context, let binding = binding(for: context),
-          let revision = binding.state.stableRevision(), observation.enabledRevision == revision else {
-      return L10n.Settings.RadioWiFi.Alert.Reboot.restart
-    }
+    guard showsSection else { return L10n.Settings.RadioWiFi.Alert.Reboot.restart }
     guard wifiEnabled else { return L10n.Settings.RadioWiFi.Alert.Reboot.disabled }
-    guard observation.networkNameIsCurrent, observation.networkRevision == revision else {
-      return L10n.Settings.RadioWiFi.Alert.Reboot.restart
-    }
-    return networkName.map(L10n.Settings.RadioWiFi.Alert.Reboot.join) ?? L10n.Settings.RadioWiFi.Alert.Reboot.restart
+    return networkName.map(L10n.Settings.RadioWiFi.Alert.Reboot.join)
+      ?? L10n.Settings.RadioWiFi.Alert.Reboot.restart
   }
 
   var showingWiFiWarning: Bool {
     get {
-      switch confirmation { case .save, .disable: true; default: false }
+      switch confirmation {
+      case .save, .disable: true
+      default: false
+      }
     }
     set { if !newValue { cancelWiFiWarning() } }
   }
@@ -248,24 +136,23 @@ final class RadioWiFiViewModel {
   }
 
   var linkWarningTitle: String {
-    if case .save = confirmation { L10n.Settings.RadioWiFi.Alert.Save.title } else {
+    if case .save = confirmation {
+      L10n.Settings.RadioWiFi.Alert.Save.title
+    } else {
       L10n.Settings.RadioWiFi.Alert.TurnOff.title
     }
   }
 
   var linkWarningConfirmTitle: String {
-    if case .save = confirmation { L10n.Localizable.Common.save } else {
+    if case .save = confirmation {
+      L10n.Localizable.Common.save
+    } else {
       L10n.Settings.RadioWiFi.Alert.TurnOff.confirm
     }
   }
 
-  func recoverySurface(wifiPageVisible: Bool) -> RecoverySurface? {
-    Self.recoverySurface(errorMessage: errorMessage, editorOpen: editorOpen, wifiPageVisible: wifiPageVisible)
-  }
-
-  static func recoverySurface(errorMessage: String?, editorOpen: Bool, wifiPageVisible: Bool) -> RecoverySurface? {
-    guard errorMessage != nil else { return nil }
-    return editorOpen ? .editor : (wifiPageVisible ? .wifiPage : .connection)
+  isolated deinit {
+    rebootObservationTask?.cancel()
   }
 
   func configure(
@@ -278,38 +165,307 @@ final class RadioWiFiViewModel {
     connectionStateProvider = connectionState
     connectedDeviceProvider = connectedDevice
     currentTransportTypeProvider = currentTransportType
+    syncRebootObserver()
   }
 
-  func matches(_ owner: Context) -> Bool {
-    connectionState == .ready && matchesContext(owner)
+  func recoverySurface(wifiPageVisible: Bool) -> RecoverySurface? {
+    guard errorMessage != nil else { return nil }
+    return editorOpen ? .editor : (wifiPageVisible ? .wifiPage : .connection)
   }
 
-  func matchesContext(_ owner: Context) -> Bool {
-    binding(for: owner) != nil
+  func load() async {
+    syncRebootObserver()
+    let currentRadioID = connectedDevice?.radioID
+    if currentRadioID != activeRadioID {
+      activeRadioID = currentRadioID
+      resetTransientState()
+    }
+    guard connectionState == .ready, let settings = settingsService, let device = connectedDevice else {
+      statusConnected = false
+      ipAddress = nil
+      rebootPendingState = false
+      if settingsService == nil { closeEditor() }
+      return
+    }
+    rebootPendingState = settings.isRadioWiFiRebootPending
+    guard !isBusy else { return }
+    guard device.supportsRadioCLI else {
+      wifiSettingsSupport = .unknown
+      return
+    }
+    await fetchStatus(using: settings, radioID: device.radioID)
   }
 
-  func binding(for owner: Context) -> RadioWiFiBinding? {
-    guard connectedDevice?.radioID == owner.radioID, let settingsService,
-          ObjectIdentifier(settingsService) == owner.serviceID else { return nil }
-    let binding = settingsService.radioWiFiBinding
-    guard binding.contextID == owner.wifiContextID, binding.state.radioID == owner.radioID else { return nil }
-    return binding
+  private func syncRebootObserver() {
+    guard let settings = settingsService else {
+      rebootObservationTask?.cancel()
+      rebootObservationTask = nil
+      observedSettingsServiceID = nil
+      rebootPendingState = false
+      return
+    }
+    let serviceID = ObjectIdentifier(settings)
+    guard observedSettingsServiceID != serviceID || rebootObservationTask == nil else {
+      rebootPendingState = settings.isRadioWiFiRebootPending
+      return
+    }
+    rebootObservationTask?.cancel()
+    observedSettingsServiceID = serviceID
+    let (initial, updates) = settings.radioWiFiRebootPendingUpdates()
+    rebootPendingState = initial
+    rebootObservationTask = Task { [weak self] in
+      for await pending in updates {
+        guard let self, !Task.isCancelled else { return }
+        if self.observedSettingsServiceID == serviceID {
+          self.rebootPendingState = pending
+        }
+      }
+    }
   }
 
-  func oweRead(_ owner: Context) {
-    guard let binding = binding(for: owner) else { return }
-    owedRead = ReadDebt(owner: owner, revision: binding.state.revision)
+  func refresh() async {
+    await load()
   }
 
-  func finish(_ id: UUID) {
-    if operation?.id == id { operation = nil }
+  func openEditor() {
+    guard canEditNetwork else { return }
+    ssidField = networkName ?? ""
+    passwordField = ""
+    baselineSSID = ""
+    baselinePassword = ""
+    editorLoaded = false
+    editorOpen = true
   }
 
-  func setSupport(_ support: ConnectionLinkRows.WiFiSettingsSupport) {
-    wifiSettingsSupport = support
+  func closeEditor() {
+    editorOpen = false
+    editorLoaded = false
+    confirmation = nil
+    ssidField = ""
+    passwordField = ""
+    baselineSSID = ""
+    baselinePassword = ""
   }
 
-  func setEditorPresented(_ presented: Bool) {
-    editorOpen = presented
+  func loadEditor() async {
+    guard !isBusy, connectionState == .ready, let settings = settingsService,
+          let radioID = connectedDevice?.radioID else { return }
+    isLoading = true
+    defer { isLoading = false }
+    do {
+      let credentials = try await settings.readRadioWiFiCredentials()
+      guard editorOpen, connectedDevice?.radioID == radioID else { return }
+      baselineSSID = credentials.ssid
+      baselinePassword = credentials.password
+      ssidField = credentials.ssid
+      passwordField = credentials.password
+      editorLoaded = true
+      networkName = credentials.ssid.isEmpty ? nil : credentials.ssid
+      errorMessage = nil
+    } catch is CancellationError {
+      return
+    } catch {
+      if editorOpen, connectedDevice?.radioID == radioID {
+        errorMessage = error.userFacingMessage
+      }
+    }
+  }
+
+  func setWiFiEnabled(_ enabled: Bool) async {
+    guard canRunCommands else { return }
+    if !enabled, currentTransportType == .wifi {
+      confirmation = .disable
+    } else {
+      await performSetEnabled(enabled)
+    }
+  }
+
+  func requestSave() async {
+    guard canSave else { return }
+    if currentTransportType == .wifi {
+      confirmation = .save
+    } else {
+      await performSave()
+    }
+  }
+
+  func requestClear() {
+    guard canClear else { return }
+    confirmation = .clear
+  }
+
+  func requestReboot() {
+    guard canRunCommands, rebootPending else { return }
+    confirmation = .reboot
+  }
+
+  func cancelWiFiWarning() {
+    switch confirmation {
+    case .save, .disable: confirmation = nil
+    default: break
+    }
+  }
+
+  func cancelReboot() {
+    if case .reboot = confirmation { confirmation = nil }
+  }
+
+  @discardableResult
+  func confirmFromAlert(_ action: AlertAction) -> Task<Void, Never> {
+    let captured: Confirmation?
+    switch (action, confirmation) {
+    case (.wifiWarning, .save), (.wifiWarning, .disable), (.clear, .clear), (.reboot, .reboot):
+      captured = confirmation
+      confirmation = nil
+    default:
+      captured = nil
+    }
+    return Task {
+      switch captured {
+      case .save: await performSave()
+      case .disable: await performSetEnabled(false)
+      case .clear: await performClear()
+      case .reboot: await performReboot()
+      case nil: break
+      }
+    }
+  }
+
+  private func fetchStatus(using settings: SettingsService, radioID: UUID) async {
+    isLoading = true
+    defer { isLoading = false }
+    do {
+      let status = try await settings.readRadioWiFiStatus()
+      guard connectedDevice?.radioID == radioID, connectionState == .ready else { return }
+      apply(status)
+      errorMessage = nil
+    } catch is CancellationError {
+      return
+    } catch {
+      guard connectedDevice?.radioID == radioID else { return }
+      statusConnected = false
+      ipAddress = nil
+      errorMessage = error.userFacingMessage
+    }
+  }
+
+  private func apply(_ status: SettingsService.RadioWiFiStatus) {
+    switch status {
+    case .unavailable:
+      wifiSettingsSupport = .unavailable
+      hasLoadedStatus = false
+      wifiEnabled = false
+      networkName = nil
+      statusConnected = false
+      ipAddress = nil
+    case let .supported(enabled, networkName, associated, ipAddress):
+      wifiSettingsSupport = .supported
+      hasLoadedStatus = true
+      wifiEnabled = enabled
+      self.networkName = networkName
+      statusConnected = associated
+      self.ipAddress = ipAddress
+    }
+  }
+
+  private func performSetEnabled(_ enabled: Bool) async {
+    guard canRunCommands, let settings = settingsService,
+          let radioID = connectedDevice?.radioID else { return }
+    isWriting = true
+    defer { isWriting = false }
+    do {
+      try await settings.setRadioWiFiEnabled(enabled)
+      guard connectedDevice?.radioID == radioID else { return }
+      wifiEnabled = enabled
+      rebootPendingState = settings.isRadioWiFiRebootPending
+      errorMessage = nil
+    } catch is CancellationError {
+      return
+    } catch {
+      if connectedDevice?.radioID == radioID { errorMessage = error.userFacingMessage }
+    }
+  }
+
+  private func performSave() async {
+    guard canSave, let settings = settingsService,
+          let radioID = connectedDevice?.radioID else { return }
+    let ssid = ssidField
+    let password = passwordField
+    let ssidChanged = !ssid.utf8.elementsEqual(baselineSSID.utf8)
+    let passwordChanged = !password.utf8.elementsEqual(baselinePassword.utf8)
+    isWriting = true
+    defer { isWriting = false }
+    do {
+      try await settings.saveRadioWiFiCredentials(
+        ssid: (ssidChanged || passwordChanged) ? ssid : nil,
+        password: passwordChanged ? password : nil
+      )
+      guard connectedDevice?.radioID == radioID else { return }
+      networkName = ssid
+      rebootPendingState = settings.isRadioWiFiRebootPending
+      errorMessage = nil
+      closeEditor()
+    } catch is CancellationError {
+      return
+    } catch {
+      if connectedDevice?.radioID == radioID { errorMessage = error.userFacingMessage }
+    }
+  }
+
+  private func performClear() async {
+    guard canClear, let settings = settingsService,
+          let radioID = connectedDevice?.radioID else { return }
+    isWriting = true
+    defer { isWriting = false }
+    do {
+      try await settings.clearRadioWiFi()
+      guard connectedDevice?.radioID == radioID else { return }
+      rebootPendingState = settings.isRadioWiFiRebootPending
+      networkName = nil
+      statusConnected = false
+      ipAddress = nil
+      errorMessage = nil
+      closeEditor()
+      if let status = try? await settings.readRadioWiFiStatus(),
+         connectedDevice?.radioID == radioID {
+        apply(status)
+      }
+    } catch is CancellationError {
+      return
+    } catch {
+      if connectedDevice?.radioID == radioID { errorMessage = error.userFacingMessage }
+    }
+  }
+
+  private func performReboot() async {
+    guard canRunCommands, let settings = settingsService,
+          let radioID = connectedDevice?.radioID else { return }
+    isWriting = true
+    defer { isWriting = false }
+    do {
+      try await settings.reboot()
+      guard connectedDevice?.radioID == radioID else { return }
+      rebootPendingState = settings.isRadioWiFiRebootPending
+      errorMessage = nil
+    } catch is CancellationError {
+      return
+    } catch {
+      if connectedDevice?.radioID == radioID { errorMessage = error.userFacingMessage }
+    }
+  }
+
+  private func resetTransientState() {
+    wifiSettingsSupport = .unknown
+    hasLoadedStatus = false
+    wifiEnabled = false
+    networkName = nil
+    statusConnected = false
+    ipAddress = nil
+    errorMessage = nil
+    closeEditor()
+  }
+
+  private static func isRepresentable(_ text: String) -> Bool {
+    !text.utf8.contains { unrepresentableBytes.contains($0) }
   }
 }

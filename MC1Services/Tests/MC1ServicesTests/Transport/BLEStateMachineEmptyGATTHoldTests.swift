@@ -4,18 +4,8 @@ import Foundation
 import ObjectiveC
 import Testing
 
-/// An empty or partial discovery result with a nil error during `.autoReconnecting`
-/// must hold the phase rather than drop to `.idle`: surrendering the phase gets the
-/// next iOS-delivered `didConnect` cancelled as unexpected, which destroys iOS's
-/// standing auto-reconnect registration. These tests replay that incident sequence
-/// and pin the invariants around it: error branches still tear down, and explicit
-/// disconnect still cleans up fully.
-@Suite("BLEStateMachine empty-GATT hold", .serialized)
+@Suite("BLEStateMachine empty-GATT failure", .serialized)
 struct BLEStateMachineEmptyGATTHoldTests {
-  private var code6Timeout: NSError {
-    NSError(domain: CBErrorDomain, code: CBError.connectionTimeout.rawValue)
-  }
-
   private func makeMachine() async -> (BLEStateMachine, HoldTestCentralManager, HoldTestPeripheral, HoldDisconnectionRecorder) {
     HoldTestPeripheral.reset()
     let sm = BLEStateMachine()
@@ -37,117 +27,86 @@ struct BLEStateMachineEmptyGATTHoldTests {
     return service
   }
 
-  // MARK: - Incident replay
+  private func assertBoundedRetriesThenTeardown(
+    sm: BLEStateMachine,
+    central: HoldTestCentralManager,
+    peripheral: HoldTestPeripheral,
+    recorder: HoldDisconnectionRecorder,
+    trigger: () async -> Void
+  ) async {
+    for attempt in 1...2 {
+      await trigger()
+      #expect(await sm.currentPhase.name == "autoReconnecting")
+      #expect(central.cancelledPeripherals.isEmpty)
+      #expect(recorder.events.isEmpty)
+      #expect(HoldTestPeripheral.discoverServicesCallCount == attempt)
+    }
+    await trigger()
+    #expect(await sm.currentPhase.name == "idle")
+    #expect(central.cancelledPeripherals == [peripheral.identifier])
+    #expect(recorder.events.count == 1)
+  }
+
+  // MARK: - Bounded retries on empty/partial GATT
 
   @Test
-  func `empty service discovery holds auto-reconnect and the next didConnect is adopted`() async {
+  func `empty service discovery retries twice before tearing down to idle`() async {
     let (sm, central, peripheral, recorder) = await makeMachine()
-
-    // Empty GATT, nil error: hold the phase, notify nothing, cancel nothing.
     HoldTestPeripheral.storedServices = []
-    await sm.handleDidDiscoverServices(peripheral, error: nil)
-    #expect(await sm.currentPhase.name == "autoReconnecting")
-    #expect(recorder.events.isEmpty)
-    #expect(central.cancelledPeripherals.isEmpty)
 
-    // The queued stale disconnect (code=6, isReconnecting) routed through the
-    // auto-reconnect handler must leave the machine in `.autoReconnecting`.
-    await sm.handleDidDisconnect(
-      peripheral,
-      timestamp: CFAbsoluteTimeGetCurrent(),
-      isReconnecting: true,
-      error: code6Timeout
-    )
-    #expect(await sm.currentPhase.name == "autoReconnecting")
-    #expect(recorder.events.isEmpty)
-
-    // The subsequent didConnect is adopted: services discovery re-issued, no cancel.
-    await sm.handleDidConnect(peripheral)
-    #expect(await sm.currentPhase.name == "autoReconnecting")
-    #expect(HoldTestPeripheral.discoverServicesCallCount == 1)
-    #expect(central.cancelledPeripherals.isEmpty)
-    #expect(recorder.events.isEmpty)
-
-    await sm.cancelAutoReconnectTimeoutForTesting()
+    await assertBoundedRetriesThenTeardown(sm: sm, central: central, peripheral: peripheral, recorder: recorder) {
+      await sm.handleDidDiscoverServices(peripheral, error: nil)
+    }
+    guard case .characteristicNotFound = recorder.events.first?.error as? BLEError else {
+      Issue.record("Expected .characteristicNotFound, got \(String(describing: recorder.events.first?.error))")
+      return
+    }
   }
 
   @Test
-  func `a stale disconnect dropped by the timestamp fence still ends in adoption`() async {
+  func `missing characteristics with nil error retries twice before tearing down to idle`() async {
     let (sm, central, peripheral, recorder) = await makeMachine()
 
-    HoldTestPeripheral.storedServices = []
-    await sm.handleDidDiscoverServices(peripheral, error: nil)
-    #expect(await sm.currentPhase.name == "autoReconnecting")
-
-    // A disconnect stamped before the generation start is dropped by the fence.
-    await sm.handleDidDisconnect(
-      peripheral,
-      timestamp: CFAbsoluteTimeGetCurrent() - 3600,
-      isReconnecting: true,
-      error: code6Timeout
-    )
-    #expect(await sm.currentPhase.name == "autoReconnecting")
-    #expect(recorder.events.isEmpty)
-
-    await sm.handleDidConnect(peripheral)
-    #expect(HoldTestPeripheral.discoverServicesCallCount == 1)
-    #expect(central.cancelledPeripherals.isEmpty)
-
-    await sm.cancelAutoReconnectTimeoutForTesting()
+    await assertBoundedRetriesThenTeardown(sm: sm, central: central, peripheral: peripheral, recorder: recorder) {
+      await sm.handleDidDiscoverCharacteristics(peripheral, service: nordicService(characteristics: []), error: nil)
+    }
+    guard case .characteristicNotFound = recorder.events.first?.error as? BLEError else {
+      Issue.record("Expected .characteristicNotFound, got \(String(describing: recorder.events.first?.error))")
+      return
+    }
   }
 
   @Test
-  func `missing characteristics with nil error holds auto-reconnect and didConnect is adopted`() async {
+  func `notification subscription not notifying with nil error retries twice before tearing down to idle`() async {
     let (sm, central, peripheral, recorder) = await makeMachine()
 
-    // Service present but tx/rx absent, nil error: hold.
-    await sm.handleDidDiscoverCharacteristics(peripheral, service: nordicService(characteristics: []), error: nil)
-    #expect(await sm.currentPhase.name == "autoReconnecting")
-    #expect(recorder.events.isEmpty)
-    #expect(central.cancelledPeripherals.isEmpty)
-
-    await sm.handleDidConnect(peripheral)
-    #expect(HoldTestPeripheral.discoverServicesCallCount == 1)
-    #expect(central.cancelledPeripherals.isEmpty)
-
-    await sm.cancelAutoReconnectTimeoutForTesting()
+    await assertBoundedRetriesThenTeardown(sm: sm, central: central, peripheral: peripheral, recorder: recorder) {
+      let rx = CBMutableCharacteristic(
+        type: CBUUID(string: BLEServiceUUID.rxCharacteristic),
+        properties: [.notify],
+        value: nil,
+        permissions: [.readable]
+      )
+      await sm.handleDidUpdateNotificationState(peripheral, characteristic: rx, error: nil)
+    }
+    guard case .connectionFailed = recorder.events.first?.error as? BLEError else {
+      Issue.record("Expected .connectionFailed, got \(String(describing: recorder.events.first?.error))")
+      return
+    }
   }
 
   @Test
-  func `notification subscription not notifying with nil error holds auto-reconnect`() async {
+  func `notifying subscription with tx-rx missing from phase retries twice before tearing down to idle`() async {
     let (sm, central, peripheral, recorder) = await makeMachine()
-
-    let rx = CBMutableCharacteristic(
-      type: CBUUID(string: BLEServiceUUID.rxCharacteristic),
-      properties: [.notify],
-      value: nil,
-      permissions: [.readable]
-    )
-    // isNotifying is false on a mutable characteristic: the not-notifying branch.
-    await sm.handleDidUpdateNotificationState(peripheral, characteristic: rx, error: nil)
-    #expect(await sm.currentPhase.name == "autoReconnecting")
-    #expect(recorder.events.isEmpty)
-    #expect(central.cancelledPeripherals.isEmpty)
-
-    await sm.handleDidConnect(peripheral)
-    #expect(HoldTestPeripheral.discoverServicesCallCount == 1)
-    #expect(central.cancelledPeripherals.isEmpty)
-
-    await sm.cancelAutoReconnectTimeoutForTesting()
-  }
-
-  @Test
-  func `notifying subscription with tx-rx missing from phase holds auto-reconnect`() async {
-    let (sm, central, peripheral, recorder) = await makeMachine()
-
     let rx = NotifyingHoldCharacteristic.makeLeaked()
-    // Phase was primed with tx/rx nil, so the missing-tx/rx branch fires.
-    await sm.handleDidUpdateNotificationState(peripheral, characteristic: rx, error: nil)
-    #expect(await sm.currentPhase.name == "autoReconnecting")
-    #expect(recorder.events.isEmpty)
-    #expect(central.cancelledPeripherals.isEmpty)
 
-    await sm.cancelAutoReconnectTimeoutForTesting()
+    await assertBoundedRetriesThenTeardown(sm: sm, central: central, peripheral: peripheral, recorder: recorder) {
+      await sm.handleDidUpdateNotificationState(peripheral, characteristic: rx, error: nil)
+    }
+    guard case .characteristicNotFound = recorder.events.first?.error as? BLEError else {
+      Issue.record("Expected .characteristicNotFound, got \(String(describing: recorder.events.first?.error))")
+      return
+    }
   }
 
   // MARK: - Invariants that must not regress
@@ -303,10 +262,5 @@ private extension BLEStateMachine {
   func primeAutoReconnectingPhase(peripheral: CBPeripheral) {
     phase = .autoReconnecting(peripheral: peripheral, tx: nil, rx: nil)
     phaseStartTime = Date()
-  }
-
-  func cancelAutoReconnectTimeoutForTesting() {
-    autoReconnectDiscoveryTimeoutTask?.cancel()
-    autoReconnectDiscoveryTimeoutTask = nil
   }
 }

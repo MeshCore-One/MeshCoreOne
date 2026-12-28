@@ -6,7 +6,7 @@ use crate::radio_cli::{
 };
 use crate::radio_link::CommandOutput;
 use crate::secret_store::RemoteOpId;
-use crate::settings::{SettingsOutput, parse_cmd_out};
+use crate::settings::{SettingsOutput, emit_settings_done, parse_cmd_out};
 use crate::types::{EngineEffect, SecretString};
 use mc1_codecs::RadioId;
 use meshcore::{Command, ErrorCode, Secret};
@@ -87,29 +87,6 @@ impl WifiOp {
                 in_flight_secret,
             } => *in_flight_secret || cmds.iter().any(|(_, s)| *s),
         }
-    }
-
-    pub(crate) fn emit_error(&self, op_id: RemoteOpId, err: OpError, fx: &mut Fx) {
-        fx.push(match self {
-            Self::ReadKeys {
-                is_creds: false, ..
-            } => EngineEffect::Op(crate::types::OpCompletion::RadioWiFiStatusRead {
-                op_id,
-                result: Err(err),
-            }),
-            Self::ReadKeys { is_creds: true, .. } => {
-                EngineEffect::Op(crate::types::OpCompletion::RadioWiFiCredentialsRead {
-                    op_id,
-                    result: Err(err),
-                })
-            }
-            Self::SaveCredentials { .. } | Self::WriteSeq { .. } => {
-                EngineEffect::Op(crate::types::OpCompletion::SettingsOpCompleted {
-                    op_id,
-                    result: Err(err),
-                })
-            }
-        });
     }
 
     pub(crate) fn start_or_next(&mut self) -> Result<Option<Command>, OpError> {
@@ -241,12 +218,11 @@ impl AppEngine {
                 match next {
                     Some(v) => replies.push(v),
                     None => {
-                        fx.push(EngineEffect::Op(
-                            crate::types::OpCompletion::RadioWiFiStatusRead {
-                                op_id,
-                                result: Ok(RadioWiFiStatus::Unavailable),
-                            },
-                        ));
+                        emit_settings_done(
+                            fx,
+                            op_id,
+                            Ok(SettingsOutput::WiFiStatus(RadioWiFiStatus::Unavailable)),
+                        );
                         return Ok(None);
                     }
                 }
@@ -256,17 +232,16 @@ impl AppEngine {
                 let WifiOp::ReadKeys { replies, .. } = &op else {
                     return Ok(None);
                 };
-                fx.push(EngineEffect::Op(
-                    crate::types::OpCompletion::RadioWiFiStatusRead {
-                        op_id,
-                        result: Ok(RadioWiFiStatus::Supported {
-                            enabled: replies[0] == WIFI_ENABLED_VALUE,
-                            network_name: non_sentinel(&replies[1], WIFI_NOT_SET),
-                            associated: replies[2].trim() == WIFI_CONNECTED_STATUS,
-                            ip_address: non_sentinel(replies[3].trim(), WIFI_NOT_CONNECTED),
-                        }),
-                    },
-                ));
+                emit_settings_done(
+                    fx,
+                    op_id,
+                    Ok(SettingsOutput::WiFiStatus(RadioWiFiStatus::Supported {
+                        enabled: replies[0] == WIFI_ENABLED_VALUE,
+                        network_name: non_sentinel(&replies[1], WIFI_NOT_SET),
+                        associated: replies[2].trim() == WIFI_CONNECTED_STATUS,
+                        ip_address: non_sentinel(replies[3].trim(), WIFI_NOT_CONNECTED),
+                    })),
+                );
                 Ok(None)
             }
             WifiOp::ReadKeys {
@@ -284,12 +259,14 @@ impl AppEngine {
                 let password = SecretString::new(replies.pop().unwrap_or_default());
                 let ssid = non_sentinel(&replies.pop().unwrap_or_default(), WIFI_NOT_SET)
                     .unwrap_or_default();
-                fx.push(EngineEffect::Op(
-                    crate::types::OpCompletion::RadioWiFiCredentialsRead {
-                        op_id,
-                        result: Ok(RadioWiFiCredentials { ssid, password }),
-                    },
-                ));
+                emit_settings_done(
+                    fx,
+                    op_id,
+                    Ok(SettingsOutput::WiFiCredentials(RadioWiFiCredentials {
+                        ssid,
+                        password,
+                    })),
+                );
                 Ok(None)
             }
             WifiOp::WriteSeq { .. } => {
@@ -299,12 +276,7 @@ impl AppEngine {
                         if let Some(cmd) = op.start_or_next()? {
                             return Ok(Some(cmd));
                         }
-                        fx.push(EngineEffect::Op(
-                            crate::types::OpCompletion::SettingsOpCompleted {
-                                op_id,
-                                result: Ok(SettingsOutput::Unit),
-                            },
-                        ));
+                        emit_settings_done(fx, op_id, Ok(SettingsOutput::Unit));
                         Ok(None)
                     }
                     Err(err) => {
@@ -321,7 +293,7 @@ impl AppEngine {
             Ok(Some(cmd)) => Some((op, cmd)),
             Ok(None) => None,
             Err(err) => {
-                op.emit_error(op_id, err, fx);
+                emit_settings_done(fx, op_id, Err(err));
                 None
             }
         }

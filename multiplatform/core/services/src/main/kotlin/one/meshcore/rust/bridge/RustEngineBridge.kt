@@ -25,6 +25,7 @@ import one.meshcore.model.Uuid
 import one.meshcore.rust.RustRuntimeHost
 import one.meshcore.rust.TransportBatchSink
 import one.meshcore.rust.stores.toFfiConnectionMethod
+import one.meshcore.rust.toMeshBridgeException
 import one.meshcore.rustffi.toFfiBytes
 import one.meshcore.rustffi.toMc1Uuid
 import one.meshcore.settings.PersistentLogger
@@ -512,6 +513,8 @@ class RustEngineBridge(
             logWarning("Transient Rust I/O error in bridge worker: ${error.detail}")
         } catch (error: FfiException.InvalidArgument) {
             logWarning("Transient Rust invalid argument in bridge worker: ${error.detail}")
+        } catch (error: FfiException) {
+            logWarning("Transient Rust error in bridge worker: ${error.toMeshBridgeException().detail}")
         }
     }
 

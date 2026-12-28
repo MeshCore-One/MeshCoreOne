@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Observation
 import Testing
 
@@ -25,8 +24,7 @@ struct RegionDiscoveryStateTests {
         #expect(initial.isEmpty)
 
         owner.configure(
-          session: { sessions.session },
-          contactService: { nil },
+          services: { sessions.services },
           connectedDevice: { state.connectedDevice },
           connectionState: { state.connectionState },
           connectionManager: state.connectionManager,
@@ -216,51 +214,45 @@ struct RegionDiscoveryStateTests {
   @Test
   func `suspended production discovery does not retain its owner`() async throws {
     try await withFixture { fixture in
-      let transport = MockTransport()
-      let session = MeshCoreSession(transport: transport)
-      let startup = Task { try await session.start() }
-      fixture.own(session: session, startup: startup)
-      try await waitUntil(timeout: .seconds(1), "app start should send") {
-        await transport.sentData.count == 1
-      }
-      var packet = Data([ResponseCode.selfInfo.rawValue, 1, 22, 22])
-      packet.append(Data(repeating: 1, count: ProtocolLimits.publicKeySize))
-      packet.append(Data(repeating: 0, count: 12))
-      packet.append(contentsOf: withUnsafeBytes(of: UInt32(915_000).littleEndian) { Array($0) })
-      packet.append(contentsOf: withUnsafeBytes(of: UInt32(125_000).littleEndian) { Array($0) })
-      packet.append(contentsOf: [7, 5])
-      await transport.simulateReceive(packet)
-      try await startup.value
+      let container = try TestRustContainer()
+      defer { container.shutdown() }
+      let transport = ConnectionTestRadioTransport()
+      let (bridge, radioID) = try await container.connectTestRadio(transport)
+      defer { bridge.close() }
+      let initialSentCount = await transport.sentData.count
+      await transport.holdNextSubmission()
 
-      let dataStore = fixture.appState.connectionManager.persistenceStore
-      let contactService = ContactService(
-        session: session,
-        dataStore: dataStore,
-        syncCoordinator: nil,
-        cleanupCoordinator: nil
+      let dataStore = PersistenceStore(modelContainer: container)
+      let services = ServiceContainer.forTesting(
+        host: container.host,
+        radioID: radioID,
+        connectionGeneration: 1,
+        dataStore: dataStore
       )
-      let state = fixture.appState
+      defer { Task { await services.tearDown() } }
+      let connected = fixture.device(radioID: radioID)
       var owner: RegionDiscoveryState? = RegionDiscoveryState()
       owner?.configure(
-        session: { session },
-        contactService: { contactService },
-        connectedDevice: { state.connectedDevice },
-        connectionState: { state.connectionState },
-        connectionManager: state.connectionManager,
+        services: { services },
+        connectedDevice: { connected },
+        connectionState: { .ready },
+        connectionManager: fixture.appState.connectionManager,
         dataStore: dataStore
       )
       owner?.setWorkflowActive(true)
       weak let releasedOwner = owner
       owner?.start()
-      try await waitUntil(timeout: .seconds(1), "production discovery should send its probe") {
-        await transport.sentData.count == 2
+      try await waitUntil(timeout: .seconds(2), "production discovery should park its probe") {
+        let held = await transport.submissionIsHeld
+        let sentCount = await transport.sentData.count
+        return held || sentCount > initialSentCount
       }
 
       owner = nil
       await fixture.flush()
 
       #expect(releasedOwner == nil)
-      await session.stop()
+      await transport.releaseAllGates()
     }
   }
 }

@@ -1,6 +1,5 @@
 import Foundation
 import MC1Services
-import MeshCore
 import OSLog
 import UIKit
 
@@ -59,6 +58,8 @@ enum LogExportService {
     let content = await generateExport(appState: appState, persistenceStore: persistenceStore)
 
     let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
     formatter.dateFormat = "yyyy-MM-dd-HHmmss"
     let timestamp = formatter.string(from: Date())
     let filename = "MeshCore-One-Debug-\(timestamp).txt"
@@ -172,6 +173,8 @@ enum LogExportService {
         lines.append("(No logs found)")
       } else {
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
 
         for entry in entries {
@@ -185,6 +188,13 @@ enum LogExportService {
     } catch {
       lines.append("(Failed to fetch logs: \(error.localizedDescription))")
       logger.error("Debug log fetch failed: \(error.localizedDescription)")
+    }
+
+    let rustLines = RustRuntimeHost.diagnosticsLogSnapshot()
+    if !rustLines.isEmpty {
+      lines.append("")
+      lines.append("--- Rust Core Diagnostics ---")
+      lines.append(contentsOf: rustLines.map(LogRedaction.redactText))
     }
 
     return lines.joined(separator: "\n")

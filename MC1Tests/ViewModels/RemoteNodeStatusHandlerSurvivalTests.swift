@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 /// Verifies that a status view model's `registerHandlers` only sets the slots it
@@ -31,11 +30,7 @@ struct RemoteNodeStatusHandlerSurvivalTests {
   private static let messageText = "cli response"
 
   private func makeServices() throws -> ServiceContainer {
-    try ServiceContainer(
-      session: MeshCoreSession(transport: MockTransport()),
-      dataStore: PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true)),
-      radioID: UUID()
-    )
+    try ServiceContainer.forTesting(radioID: UUID())
   }
 
   private func makeContactMessage() -> ContactMessage {
@@ -86,7 +81,7 @@ struct RemoteNodeStatusHandlerSurvivalTests {
     viewModel.configure(
       repeaterAdminService: { service },
       contactService: { nil },
-      nodeSnapshotService: { nil },
+      dataStore: { nil },
       deviceHashSize: { nil }
     )
     await viewModel.registerHandlers()
@@ -109,7 +104,7 @@ struct RemoteNodeStatusHandlerSurvivalTests {
     viewModel.configure(
       roomAdminService: { service },
       contactService: { nil },
-      nodeSnapshotService: { nil }
+      dataStore: { nil }
     )
     await viewModel.registerHandlers()
 
@@ -154,7 +149,7 @@ struct RemoteNodeStatusHandlerSurvivalTests {
     viewModel.configure(
       repeaterAdminService: { service },
       contactService: { services.contactService },
-      nodeSnapshotService: { services.nodeSnapshotService },
+      dataStore: { services.dataStore },
       deviceHashSize: { nil }
     )
     await viewModel.registerHandlers()
@@ -182,7 +177,7 @@ struct RemoteNodeStatusHandlerSurvivalTests {
     viewModel.configure(
       roomAdminService: { service },
       contactService: { services.contactService },
-      nodeSnapshotService: { services.nodeSnapshotService }
+      dataStore: { services.dataStore }
     )
     await viewModel.registerHandlers()
     await service.setStatusHandler { _ in statusFlag.set() }
@@ -197,24 +192,30 @@ struct RemoteNodeStatusHandlerSurvivalTests {
   }
 
   @Test
-  func `Repeater cleanup clears the CLI handler on true teardown`() async throws {
+  func `Repeater cleanup clears status handlers while leaving CLI handler untouched`() async throws {
     let services = try makeServices()
     let service = services.repeaterAdminService
 
-    let flag = FlagBox()
-    await service.setCLIHandler { _, _ in flag.set() }
+    let cliFlag = FlagBox()
+    let statusFlag = FlagBox()
+    await service.setCLIHandler { _, _ in cliFlag.set() }
 
     let viewModel = RepeaterStatusViewModel()
     viewModel.configure(
       repeaterAdminService: { service },
       contactService: { services.contactService },
-      nodeSnapshotService: { services.nodeSnapshotService },
+      dataStore: { services.dataStore },
       deviceHashSize: { nil }
     )
+    await viewModel.registerHandlers()
+    await service.setStatusHandler { _ in statusFlag.set() }
+
     await viewModel.cleanup()
 
     await service.invokeCLIHandler(makeContactMessage(), fromContact: makeContact())
+    await service.invokeStatusHandler(makeStatusResponse())
 
-    #expect(!flag.isSet, "cleanup should clear every handler slot including the CLI handler")
+    #expect(cliFlag.isSet, "cleanup should leave the CLI handler untouched")
+    #expect(!statusFlag.isSet, "cleanup should clear status handlers")
   }
 }

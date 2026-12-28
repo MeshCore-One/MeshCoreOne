@@ -40,7 +40,6 @@ final class RoomSettingsViewModel {
   private var originalFloodMaxHops: Int?
   var isLoadingBehavior = false
   var behaviorError = false
-  private var behaviorEpoch = Epoch()
   private var didScheduleDeviceInfo = false
   var isApplyingBehavior = false
   var behaviorApplySuccess = false
@@ -72,7 +71,6 @@ final class RoomSettingsViewModel {
   // MARK: - Cleanup
 
   func cleanup() async {
-    await roomAdminService?.setCLIHandler { _, _ in }
     helper.cleanup()
   }
 
@@ -97,14 +95,6 @@ final class RoomSettingsViewModel {
     // Room doesn't have binary protocol for node info — firmware fetched via CLI
     helper.onPreFetchNodeInfo = nil
 
-    registerBehaviorLateRecovery()
-
-    await roomAdminService.setCLIHandler { [weak self] message, contact in
-      await MainActor.run {
-        guard let self, self.matches(contact) else { return }
-        self.helper.handleCommonLateResponse(message.text)
-      }
-    }
     guard !Task.isCancelled else { return }
 
     if !didScheduleDeviceInfo, !helper.deviceInfoLoaded, !helper.isLoadingDeviceInfo {
@@ -113,13 +103,7 @@ final class RoomSettingsViewModel {
     }
   }
 
-  private func matches(_ contact: ContactDTO) -> Bool {
-    guard let session = helper.session else { return false }
-    return session.publicKey.prefix(6) == contact.publicKey.prefix(6)
-  }
-
   func reset() {
-    behaviorEpoch.bump()
     didScheduleDeviceInfo = false
     helper.reset()
   }
@@ -135,34 +119,6 @@ final class RoomSettingsViewModel {
       try await roomAdminService.sendRawCommand(
         sessionID: sessionID, command: command, timeout: timeout
       )
-    }
-  }
-
-  // MARK: - Late Reply Recovery
-
-  private var behaviorSectionComplete: Bool {
-    originalAdvertIntervalMinutes != nil && originalFloodAdvertIntervalHours != nil
-      && originalFloodMaxHops != nil
-  }
-
-  private func registerBehaviorLateRecovery() {
-    helper.registerLateRecovery(query: "get advert.interval") { [weak self] value in
-      guard let self, case let .advertInterval(minutes) = value else { return }
-      advertIntervalMinutes = minutes
-      originalAdvertIntervalMinutes = minutes
-      behaviorError = !behaviorSectionComplete
-    }
-    helper.registerLateRecovery(query: "get flood.advert.interval") { [weak self] value in
-      guard let self, case let .floodAdvertInterval(hours) = value else { return }
-      floodAdvertIntervalHours = hours
-      originalFloodAdvertIntervalHours = hours
-      behaviorError = !behaviorSectionComplete
-    }
-    helper.registerLateRecovery(query: "get flood.max") { [weak self] value in
-      guard let self, case let .floodMax(hops) = value else { return }
-      floodMaxHops = hops
-      originalFloodMaxHops = hops
-      behaviorError = !behaviorSectionComplete
     }
   }
 
@@ -257,38 +213,33 @@ final class RoomSettingsViewModel {
     behaviorError = false
     var hadTimeout = false
 
-    do {
-      let response = try await helper.sendAndWait("get advert.interval")
-      if case let .advertInterval(minutes) = CLIResponse.parse(response, forQuery: "get advert.interval") {
-        advertIntervalMinutes = minutes
-        originalAdvertIntervalMinutes = minutes
+    hadTimeout = await helper.fetchBehaviorFieldTimedOut(
+      "get advert.interval",
+      parse: { if case let .advertInterval(v) = $0 { v } else { nil } },
+      isCurrent: { true },
+      apply: {
+        advertIntervalMinutes = $0
+        originalAdvertIntervalMinutes = $0
       }
-    } catch {
-      if case RemoteNodeError.timeout = error { hadTimeout = true }
-      logger.warning("Failed to get advert interval: \(error)")
-    }
-
-    do {
-      let response = try await helper.sendAndWait("get flood.advert.interval")
-      if case let .floodAdvertInterval(hours) = CLIResponse.parse(response, forQuery: "get flood.advert.interval") {
-        floodAdvertIntervalHours = hours
-        originalFloodAdvertIntervalHours = hours
+    ) || hadTimeout
+    hadTimeout = await helper.fetchBehaviorFieldTimedOut(
+      "get flood.advert.interval",
+      parse: { if case let .floodAdvertInterval(v) = $0 { v } else { nil } },
+      isCurrent: { true },
+      apply: {
+        floodAdvertIntervalHours = $0
+        originalFloodAdvertIntervalHours = $0
       }
-    } catch {
-      if case RemoteNodeError.timeout = error { hadTimeout = true }
-      logger.warning("Failed to get flood advert interval: \(error)")
-    }
-
-    do {
-      let response = try await helper.sendAndWait("get flood.max")
-      if case let .floodMax(hops) = CLIResponse.parse(response, forQuery: "get flood.max") {
-        floodMaxHops = hops
-        originalFloodMaxHops = hops
+    ) || hadTimeout
+    hadTimeout = await helper.fetchBehaviorFieldTimedOut(
+      "get flood.max",
+      parse: { if case let .floodMax(v) = $0 { v } else { nil } },
+      isCurrent: { true },
+      apply: {
+        floodMaxHops = $0
+        originalFloodMaxHops = $0
       }
-    } catch {
-      if case RemoteNodeError.timeout = error { hadTimeout = true }
-      logger.warning("Failed to get flood max: \(error)")
-    }
+    ) || hadTimeout
 
     if hadTimeout {
       behaviorError = true
@@ -314,33 +265,30 @@ final class RoomSettingsViewModel {
 
     do {
       var allSucceeded = true
-
-      if let advertIntervalMinutes, advertIntervalMinutes != originalAdvertIntervalMinutes {
-        let response = try await helper.sendAndWait("set advert.interval \(advertIntervalMinutes)")
-        if case .ok = CLIResponse.parse(response) {
-          originalAdvertIntervalMinutes = advertIntervalMinutes
-        } else {
-          allSucceeded = false
-        }
-      }
-
-      if let floodAdvertIntervalHours, floodAdvertIntervalHours != originalFloodAdvertIntervalHours {
-        let response = try await helper.sendAndWait("set flood.advert.interval \(floodAdvertIntervalHours)")
-        if case .ok = CLIResponse.parse(response) {
-          originalFloodAdvertIntervalHours = floodAdvertIntervalHours
-        } else {
-          allSucceeded = false
-        }
-      }
-
-      if let floodMaxHops, floodMaxHops != originalFloodMaxHops {
-        let response = try await helper.sendAndWait("set flood.max \(floodMaxHops)")
-        if case .ok = CLIResponse.parse(response) {
-          originalFloodMaxHops = floodMaxHops
-        } else {
-          allSucceeded = false
-        }
-      }
+      allSucceeded = try await helper.applyBehaviorField(
+        command: "set advert.interval",
+        value: advertIntervalMinutes,
+        original: originalAdvertIntervalMinutes,
+        format: String.init,
+        isCurrent: { true },
+        onApplied: { originalAdvertIntervalMinutes = $0 }
+      ) && allSucceeded
+      allSucceeded = try await helper.applyBehaviorField(
+        command: "set flood.advert.interval",
+        value: floodAdvertIntervalHours,
+        original: originalFloodAdvertIntervalHours,
+        format: String.init,
+        isCurrent: { true },
+        onApplied: { originalFloodAdvertIntervalHours = $0 }
+      ) && allSucceeded
+      allSucceeded = try await helper.applyBehaviorField(
+        command: "set flood.max",
+        value: floodMaxHops,
+        original: originalFloodMaxHops,
+        format: String.init,
+        isCurrent: { true },
+        onApplied: { originalFloodMaxHops = $0 }
+      ) && allSucceeded
 
       if allSucceeded {
         await helper.flashSuccess(
@@ -351,6 +299,7 @@ final class RoomSettingsViewModel {
       } else {
         helper.errorMessage = L10n.RemoteNodes.RemoteNodes.Settings.someSettingsFailedToApply
       }
+    } catch is CancellationError {
     } catch {
       helper.errorMessage = error.userFacingMessage
     }

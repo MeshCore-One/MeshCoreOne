@@ -10,12 +10,6 @@ final class CLIToolViewModel {
   private static let maxHistoryEntries = 100
   static let logger = Logger(subsystem: "com.mc1", category: "CLIToolViewModel")
 
-  struct RadioCLIIntent {
-    let serviceID: ObjectIdentifier
-    let contextID: UUID
-    let radioID: UUID
-  }
-
   // MARK: - State
 
   private(set) var outputLines: [CLIOutputLine] = []
@@ -24,14 +18,10 @@ final class CLIToolViewModel {
   var activeSession: CLISession?
   var remoteSessions: [CLISession] = []
   var isWaitingForResponse = false
-  /// True only while the local power-off command is in flight, so cancel can
-  /// hide once the frame can no longer be stopped.
   var powerOffCommandActive = false
   private var hasShownWelcome = false
 
   var currentInput: String = ""
-  private var countdownTask: Task<Void, Never>?
-  var remainingSeconds: Int?
   var pendingLoginContact: ContactDTO?
 
   /// A parsed dangerous local command awaiting a yes/no confirmation line.
@@ -68,22 +58,20 @@ final class CLIToolViewModel {
     let repeaterAdminService: @MainActor () -> RepeaterAdminService?
     let remoteNodeService: @MainActor () -> RemoteNodeService?
     let settingsService: @MainActor () -> SettingsService?
-    let dataStore: @MainActor () -> PersistenceStoreProtocol?
+    let dataStore: @MainActor () -> DataStore?
     let radioID: @MainActor () -> UUID?
     let connectedDevice: @MainActor () -> DeviceDTO?
     let powerOffRadio: @MainActor () async throws -> Void
-    let powerOffCancelAvailable: @MainActor () -> Bool
   }
 
   private var repeaterAdminServiceProvider: @MainActor () -> RepeaterAdminService? = { nil }
   private var remoteNodeServiceProvider: @MainActor () -> RemoteNodeService? = { nil }
   private var settingsServiceProvider: @MainActor () -> SettingsService? = { nil }
-  private var dataStoreProvider: @MainActor () -> PersistenceStoreProtocol? = { nil }
+  private var dataStoreProvider: @MainActor () -> DataStore? = { nil }
   private var radioIDProvider: @MainActor () -> UUID? = { nil }
   private var connectedDeviceProvider: @MainActor () -> DeviceDTO? = { nil }
   private var sendSelfAdvertAction: @MainActor (_ flood: Bool) async throws -> Void = { _ in }
   private var powerOffRadioAction: @MainActor () async throws -> Void = {}
-  private var powerOffCancelAvailableProvider: @MainActor () -> Bool = { true }
 
   /// Both old and new providers read the same live state, so change detection
   /// needs the instance seen at the previous configure. Weak, so a torn-down
@@ -102,7 +90,7 @@ final class CLIToolViewModel {
     settingsServiceProvider()
   }
 
-  var dataStore: PersistenceStoreProtocol? {
+  var dataStore: DataStore? {
     dataStoreProvider()
   }
 
@@ -127,10 +115,6 @@ final class CLIToolViewModel {
   // MARK: - Prompt
 
   var promptText: String {
-    if let seconds = remainingSeconds {
-      return L10n.Tools.Tools.Cli.loggingIn(seconds)
-    }
-
     if isWaitingForResponse {
       return ""
     }
@@ -169,7 +153,6 @@ final class CLIToolViewModel {
     connectedDeviceProvider = dependencies.connectedDevice
     sendSelfAdvertAction = sendSelfAdvert
     powerOffRadioAction = dependencies.powerOffRadio
-    powerOffCancelAvailableProvider = dependencies.powerOffCancelAvailable
 
     let incomingService = dependencies.repeaterAdminService()
     repeaterAdminServiceProvider = dependencies.repeaterAdminService
@@ -209,7 +192,6 @@ final class CLIToolViewModel {
     nodeNamesTask = nil
     customVarKeysTask?.cancel()
     customVarKeysTask = nil
-    stopCountdown()
   }
 
   /// Resets state for new connection while preserving command history
@@ -225,26 +207,6 @@ final class CLIToolViewModel {
     pendingConfirmation = nil
     hasShownWelcome = false
     clearTabState()
-  }
-
-  func stopCountdown() {
-    countdownTask?.cancel()
-    countdownTask = nil
-    remainingSeconds = nil
-  }
-
-  func startCountdown(_ seconds: Int) {
-    remainingSeconds = seconds
-    countdownTask = Task {
-      var remaining = seconds
-      while remaining > 0, !Task.isCancelled {
-        try? await Task.sleep(for: .seconds(1))
-        if !Task.isCancelled {
-          remaining -= 1
-          remainingSeconds = remaining
-        }
-      }
-    }
   }
 
   private func showWelcomeBanner() {
@@ -320,7 +282,6 @@ final class CLIToolViewModel {
 
     let isRadioCLI = activeSession?.isLocal == true
       && connectedDevice?.supportsRadioCLI == true && RadioCLIPassthrough.shouldSend(trimmed)
-    let intent = isRadioCLI ? captureRadioCLIIntent() : nil
     let recorded = isRadioCLI ? command : trimmed
     addToHistory(recorded)
     appendOutput("\(promptPrefix) \(recorded)", type: .command)
@@ -337,7 +298,7 @@ final class CLIToolViewModel {
     task = Task {
       defer { clearWaitingIfCurrent(task) }
       if isRadioCLI {
-        await runRadioCLI(recorded, intent: intent)
+        await runRadioCLI(recorded)
       } else {
         await handleCommand(cmd, args: args, raw: recorded)
       }
@@ -348,7 +309,7 @@ final class CLIToolViewModel {
   }
 
   func cancelCurrentCommand() {
-    if powerOffCommandActive, !powerOffCancelAvailableProvider() {
+    if powerOffCommandActive {
       return
     }
     currentCommandTask?.cancel()
@@ -372,23 +333,6 @@ final class CLIToolViewModel {
     guard currentCommandTask == task else { return }
     currentCommandTask = nil
     isWaitingForResponse = false
-  }
-
-  func captureRadioCLIIntent() -> RadioCLIIntent? {
-    guard let settingsService, let radioID = connectedDevice?.radioID else { return nil }
-    let binding = settingsService.radioWiFiBinding
-    guard binding.state.radioID == radioID else { return nil }
-    return RadioCLIIntent(
-      serviceID: ObjectIdentifier(settingsService), contextID: binding.contextID, radioID: radioID
-    )
-  }
-
-  func isCurrent(_ intent: RadioCLIIntent) -> Bool {
-    guard activeSession?.isLocal == true, connectedDevice?.radioID == intent.radioID,
-          let settingsService else { return false }
-    let binding = settingsService.radioWiFiBinding
-    return ObjectIdentifier(settingsService) == intent.serviceID
-      && binding.contextID == intent.contextID && binding.state.radioID == intent.radioID
   }
 
   private func addToHistory(_ command: String) {
@@ -537,39 +481,7 @@ final class CLIToolViewModel {
   /// Returns the full response block containing the given line.
   /// A response block is all consecutive non-command lines.
   func getResponseBlock(containing line: CLIOutputLine) -> String {
-    guard let index = outputLines.firstIndex(where: { $0.id == line.id }) else {
-      return line.text
-    }
-
-    // Command lines: strip prompt prefix (e.g., "local > " or "@node > ")
-    if line.type == .command {
-      if let range = line.text.range(of: "> ") {
-        return String(line.text[range.upperBound...])
-      }
-      return line.text
-    }
-
-    // Find start of block (walk back until we hit a .command or start)
-    var startIndex = index
-    while startIndex > 0, outputLines[startIndex - 1].type != .command {
-      startIndex -= 1
-    }
-
-    // Find end of block (walk forward until we hit a .command or end)
-    var endIndex = index
-    while endIndex < outputLines.count - 1, outputLines[endIndex + 1].type != .command {
-      endIndex += 1
-    }
-
-    return outputLines[startIndex...endIndex]
-      .map { line in
-        // Strip "> " prefix from MeshCore CLI responses
-        if line.text.hasPrefix("> ") {
-          return String(line.text.dropFirst(2))
-        }
-        return line.text
-      }
-      .joined(separator: "\n")
+    CLIOutputLine.responseBlock(containing: line, in: outputLines)
   }
 
   /// Inserts clipboard text at the given cursor position.

@@ -1,11 +1,12 @@
 import Foundation
-import MeshCore
+
+private enum ConnectionManagerActivationRegistry {
+  @MainActor static var inFlight: [ObjectIdentifier: Task<Void, Never>] = [:]
+}
 
 public extension ConnectionManager {
-  private static let deviceLocationPreferenceMigrationKey = "hasMigratedDeviceLocationPreferencesToRadioID"
-
   internal var activeConnectionAttemptDeviceID: UUID? {
-    desiredRequest?.attempt?.identity.deviceID ?? desiredRequest?.target.deviceID ?? reconnectionCoordinator.reconnectingDeviceID
+    desiredRequest?.attempt?.identity.deviceID ?? desiredRequest?.target.deviceID ?? activeBLERecovery?.deviceID
   }
 
   // MARK: - App Lifecycle
@@ -77,42 +78,41 @@ public extension ConnectionManager {
     logger.info("[BLE] ConnectionManager: re-armed watchdog on foreground while disconnected")
   }
 
-  // MARK: - Sync Health
-
-  /// Triggers resync if connected but sync state is failed.
-  /// Called when app returns to foreground.
-  func checkSyncHealth() async {
-    guard connectionState.isOperational,
-          connectionIntent.wantsConnection,
-          let services,
-          let radioID = connectedDevice?.radioID else { return }
-
-    let syncCoordinator = services.syncCoordinator
-    let syncState = syncCoordinator.state
-    guard case .failed = syncState else { return }
-
-    guard resyncTask == nil else {
-      logger.info("Resync loop already running, skipping foreground trigger")
-      return
-    }
-
-    logger.info("Foreground return: sync state is failed, starting resync loop")
-    startResyncLoop(radioID: radioID, services: services, transportType: currentTransportType ?? .bluetooth)
+  func markAppActiveForLaunch() async {
+    await stateMachine.appDidBecomeActive()
   }
 
   // MARK: - Activation
 
-  /// Activates the connection manager on app launch.
-  /// Call this once during app initialization.
   func activate() async {
-    loadTextRules()
+    let key = ObjectIdentifier(self)
+    if let existing = ConnectionManagerActivationRegistry.inFlight[key] {
+      await existing.value
+      return
+    }
+    let task = Task { @MainActor in
+      defer {
+        ConnectionManagerActivationRegistry.inFlight.removeValue(forKey: key)
+      }
+      await performActivate()
+    }
+    ConnectionManagerActivationRegistry.inFlight[key] = task
+    await task.value
+  }
 
-    // Ensure lifecycle handlers are installed before anything below can
-    // construct the CBCentralManager; creating the central can fire
-    // restoration callbacks synchronously, and a missed handler would
-    // strand the restored link without a session rebuild.
+  private func performActivate() async {
+    persistenceStore.loadTextRules()
+    if let host = rustHost {
+      await pushRuntimePreferences(to: host, force: true)
+    }
+
     let activationRequestID = desiredRequest?.id
     await wireTransportHandlers()
+
+    guard rustHost != nil else {
+      logger.info("Deferring ConnectionManager activation until RustRuntimeHost is attached")
+      return
+    }
 
     let lastDeviceShort = lastConnectedDeviceID?.uuidString.prefix(8) ?? "none"
     let bleState = await stateMachine.linkDiagnostics.centralState
@@ -124,78 +124,6 @@ public extension ConnectionManager {
     bleState: \(bleState)
     """)
 
-    // Reset stale room session connections from previous app launch
-    try? await persistenceStore.resetAllRemoteNodeSessionConnections()
-
-    // Populate radioID on existing devices and backfill deduplication keys (one-time migration)
-    nonisolated(unsafe) let migrationDefaults = defaults
-    var radioIDMigrationSucceeded = false
-    do {
-      try await persistenceStore.performRadioIDMigration(defaults: migrationDefaults)
-      radioIDMigrationSucceeded = true
-    } catch {
-      logger.error("radioID migration failed: \(error)")
-    }
-
-    if radioIDMigrationSucceeded, !defaults.bool(forKey: Self.deviceLocationPreferenceMigrationKey) {
-      do {
-        let devices = try await persistenceStore.fetchDevices()
-        for device in devices {
-          DevicePreferenceStore.migrateLegacyKeys(from: device.id, to: device.radioID, in: defaults)
-        }
-        defaults.set(true, forKey: Self.deviceLocationPreferenceMigrationKey)
-      } catch {
-        logger.error("device location preference migration failed: \(error)")
-      }
-    }
-
-    // Promote legacy per-channel region overrides to `.specific` mode so the
-    // corrective flood-scope semantics don't reinterpret them as `.inherit`.
-    do {
-      try await persistenceStore.performChannelFloodScopeMigration()
-    } catch {
-      logger.error("channel flood-scope migration failed: \(error)")
-    }
-
-    // Zero accumulated unread counts on repeater-type contacts and repeater-role
-    // sessions so the badge stops including invisible records.
-    do {
-      try await persistenceStore.performRepeaterUnreadCountMigration()
-    } catch {
-      logger.error("repeater unread-count migration failed: \(error)")
-    }
-
-    // Copy existing contact favorites into the local chat pin once.
-    do {
-      try await persistenceStore.performChatPinMigration()
-    } catch {
-      logger.error("chat pin migration failed: \(error)")
-    }
-
-    // Backfill sortDate from createdAt on pre-existing messages so date-header
-    // grouping keeps their current display order.
-    do {
-      try await persistenceStore.performSortDateBackfillMigration()
-    } catch {
-      logger.error("sortDate backfill migration failed: \(error)")
-    }
-
-    // Re-normalize sortDate to createdAt for installs whose backfill already ran
-    // before the block-at-reconnect change, un-burying any rows an interim build
-    // sorted by send time. Must run before stateMachine.activate() so no
-    // restoration-driven sync writes a fresh anchor before this resets the baseline.
-    do {
-      try await persistenceStore.performSortDateResetMigration()
-    } catch {
-      logger.error("sortDate reset migration failed: \(error)")
-    }
-
-    do {
-      try await persistenceStore.performContactAvatarMigration()
-    } catch {
-      logger.error("contact avatar migration failed: \(error)")
-    }
-
     guard desiredRequest?.id == activationRequestID else { return }
 
     if desiredRequest != nil {
@@ -204,7 +132,7 @@ public extension ConnectionManager {
         try await pairing.activate()
         Task { await resumePendingRadioErases(pairingReady: true) }
       } catch {
-        logger.error("Failed to activate pairing session: \(error.localizedDescription)")
+        logger.error("Failed to activate pairing session: \(RustErrorBridge.describeError(error))")
         await resumePendingRadioErases(pairingReady: false)
       }
       guard desiredRequest?.id == activationRequestID else { return }
@@ -228,7 +156,7 @@ public extension ConnectionManager {
         do {
           try await simulatorConnect()
         } catch {
-          logger.warning("Simulator auto-reconnect failed: \(error.localizedDescription)")
+          logger.warning("Simulator auto-reconnect failed: \(RustErrorBridge.describeError(error))")
         }
         return
       }
@@ -241,7 +169,7 @@ public extension ConnectionManager {
         try await pairing.activate()
         Task { await resumePendingRadioErases(pairingReady: true) }
       } catch {
-        logger.error("Failed to activate pairing session: \(error.localizedDescription)")
+        logger.error("Failed to activate pairing session: \(RustErrorBridge.describeError(error))")
         await resumePendingRadioErases(pairingReady: false)
       }
 

@@ -1,3 +1,4 @@
+use crate::codec::uuid_v4::UuidBytes;
 pub use crate::db::ro_pool::{CheckpointReport, WalCheckpointMode, checkpoint_wal};
 use crate::db::{
     OpenStoreGuard, StoragePaths, acquire_open_store_guard_with_vfs,
@@ -10,6 +11,7 @@ use crate::store::discovered_nodes::PendingInboundHops;
 use rusqlite::{
     Connection, OpenFlags, Params, Transaction, TransactionBehavior, functions::FunctionFlags,
 };
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{
     Arc, Condvar, Mutex, Weak,
@@ -23,6 +25,7 @@ pub const BUSY_TIMEOUT_MS: u64 = 5_000;
 pub(crate) struct WriterState {
     pub(crate) conn: Connection,
     pub(crate) pending_inbound_hops: PendingInboundHops,
+    pub(crate) rx_log_inserts: HashMap<UuidBytes, usize>,
 }
 
 pub struct SqliteStore {
@@ -110,6 +113,7 @@ impl SqliteStore {
             writer: Mutex::new(WriterState {
                 conn: writer,
                 pending_inbound_hops: PendingInboundHops::default(),
+                rx_log_inserts: HashMap::new(),
             }),
             ro_pool: Arc::new(RoPool {
                 state: Mutex::new(RoPoolInner {

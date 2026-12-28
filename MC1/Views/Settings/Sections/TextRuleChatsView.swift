@@ -95,7 +95,7 @@ struct TextRuleChatsView: View {
     _ update: (TextRulesPreference.Selection) -> TextRulesPreference.Selection
   ) {
     do {
-      try appState.connectionManager.updateTextRules { preference in
+      try appState.updateTextRules { preference in
         let selection = preference.selection(for: kind)
         guard selection.isOn else { return }
         preference.setSelection(update(selection), for: kind)

@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 extension ConversationUnreadMutationTests {
@@ -75,9 +74,8 @@ extension ConversationUnreadMutationTests {
         try await store.saveRemoteNodeSessionDTO(room)
         conversation = .room(room)
       }
-      let services = ServiceContainer(
-        session: MeshCoreSession(transport: MockTransport()), dataStore: store, radioID: radioID
-      )
+      let host = try #require(store.attachedHost)
+      let services = ServiceContainer(host: host, dataStore: store, radioID: radioID)
       let notificationService = NotificationService(
         notificationDefaults: defaults, systemOperations: .init(
           setBadgeCount: { recorder.badges.append($0) },
@@ -106,8 +104,8 @@ extension ConversationUnreadMutationTests {
         currentRadioID: { self.currentRadioID }
       ))
       appState.connectionManager.persistConnection(deviceID: UUID(), radioID: radioID, deviceName: "Radio")
-      let device = DeviceDTO(from: Device(radioID: radioID, publicKey: Data(repeating: 0xA1, count: 32), nodeName: "Radio"))
-      appState.connectionManager.setTestState(connectionState: .ready, services: services, session: services.session, connectedDevice: device)
+      let device = DeviceDTO.testFixture(radioID: radioID, publicKey: Data(repeating: 0xA1, count: 32), nodeName: "Radio")
+      appState.connectionManager.setTestState(connectionState: .ready, services: services, connectedDevice: device)
       try appState.wireSyncDataEvents(snapshot: #require(appState.connectionManager.currentConnection))
       await appState.refreshConversations().value
       await viewModel.requestConversationReload()?.value
@@ -119,20 +117,53 @@ extension ConversationUnreadMutationTests {
     }
 
     func replaceServices() {
-      services = ServiceContainer(
-        session: MeshCoreSession(transport: MockTransport()), dataStore: store, radioID: radioID
-      )
+      guard let host = store.attachedHost else { return }
+      let previousCoordinator = services.syncCoordinator
+      Task { await previousCoordinator.retire() }
+      services = ServiceContainer(host: host, dataStore: store, radioID: radioID)
       containers.append(services)
       guard let device = appState.connectedDevice else { return }
-      appState.connectionManager.setTestState(connectionState: .ready, services: services, session: services.session, connectedDevice: device)
+      appState.connectionManager.setTestState(connectionState: .ready, services: services, connectedDevice: device)
+      guard let snapshot = appState.connectionManager.currentConnection else { return }
+      appState.wireSyncDataEvents(snapshot: snapshot)
+    }
+
+    func replaceRadio() {
+      guard let host = store.attachedHost else { return }
+      let previousCoordinator = services.syncCoordinator
+      Task { await previousCoordinator.retire() }
+      let nextRadioID = UUID()
+      currentRadioID = nextRadioID
+      services = ServiceContainer(host: host, dataStore: store, radioID: nextRadioID)
+      containers.append(services)
+      let nextDevice = DeviceDTO.testFixture(
+        radioID: nextRadioID,
+        publicKey: Data(repeating: 0xA2, count: 32),
+        nodeName: "NextRadio"
+      )
+      appState.connectionManager.persistConnection(deviceID: nextDevice.id, radioID: nextRadioID, deviceName: "NextRadio")
+      appState.connectionManager.setTestState(connectionState: .ready, services: services, connectedDevice: nextDevice)
+      guard let snapshot = appState.connectionManager.currentConnection else { return }
+      appState.wireSyncDataEvents(snapshot: snapshot)
+    }
+
+    func replaceStore(with nextStore: PersistenceStore) {
+      guard let nextHost = nextStore.attachedHost,
+            let device = appState.connectedDevice else { return }
+      let previousCoordinator = services.syncCoordinator
+      Task { await previousCoordinator.retire() }
+      currentStore = nextStore
+      services = ServiceContainer(host: nextHost, dataStore: nextStore, radioID: radioID)
+      containers.append(services)
+      appState.connectionManager.setTestState(connectionState: .ready, services: services, connectedDevice: device)
       guard let snapshot = appState.connectionManager.currentConnection else { return }
       appState.wireSyncDataEvents(snapshot: snapshot)
     }
 
     func finishEvents() async {
-      services.syncCoordinator.finishDataEvents()
+      await services.syncCoordinator.retire()
       await appState.syncDataEventsTask?.value
-      if appState.conversationsVersion > 1 { await recorder.waitForChange() }
+      await appState.unreadRefreshTask?.value
     }
 
     func shutdown() {
@@ -151,19 +182,9 @@ extension ConversationUnreadMutationTests {
   final class Recorder {
     var publications: [Int] = []
     var badges: [Int] = []
-    private var continuation: CheckedContinuation<Void, Never>?
 
     func publish(_ count: Int) {
       publications.append(count)
-      if publications.count > 1 {
-        continuation?.resume()
-        continuation = nil
-      }
-    }
-
-    func waitForChange() async {
-      if publications.count > 1 { return }
-      await withCheckedContinuation { continuation = $0 }
     }
   }
 }

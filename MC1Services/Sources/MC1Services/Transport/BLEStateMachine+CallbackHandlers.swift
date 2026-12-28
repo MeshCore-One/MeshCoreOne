@@ -83,7 +83,7 @@ extension BLEStateMachine {
     bluetoothPowerOffGraceID = graceID
     logger.info("[BLE] poweredOff during waitingForBluetooth — starting grace period")
     bluetoothPowerOffGraceTask = Task {
-      try? await operationClock.sleep(Self.bluetoothPowerOffGrace)
+      try? await operationClock.sleep(for: Self.bluetoothPowerOffGrace)
       guard !Task.isCancelled else { return }
       self.handleBluetoothPowerOffGraceExpired(id: graceID)
     }
@@ -122,9 +122,9 @@ extension BLEStateMachine {
     }
   }
 
-  func handleRestoredPeripheral(_ peripheral: CBPeripheral, source: RestoredPeripheralSource = .stateRestoration) {
+  func handleRestoredPeripheral(_ peripheral: CBPeripheral) {
     let pState = peripheralStateString(peripheral.state)
-    logger.info("[BLE] Processing restored peripheral: \(peripheral.identifier.uuidString.prefix(8)), state: \(pState), source: \(source)")
+    logger.info("[BLE] Processing restored peripheral: \(peripheral.identifier.uuidString.prefix(8)), state: \(pState)")
 
     peripheral.delegate = delegateHandler
 
@@ -137,11 +137,7 @@ extension BLEStateMachine {
     reconnectPolicy.episodeBegan()
     transition(to: .autoReconnecting(peripheral: peripheral, tx: nil, rx: nil))
 
-    // Restoration claims the reconnect cycle here; adoption already claimed it
-    // before emitting its lifecycle event.
-    if source == .stateRestoration {
-      notifyAutoReconnecting(peripheral.identifier, "state-restoration")
-    }
+    notifyAutoReconnecting(peripheral.identifier, "state-restoration")
 
     if peripheral.state == .connected {
       // Already connected, just need to rediscover services
@@ -253,30 +249,23 @@ extension BLEStateMachine {
     if case let .autoReconnecting(expected, _, _) = phase,
        expected.identifier == peripheral.identifier {
       switch reconnectPolicy.resolveConnectFailure(
-        deviceID: peripheral.identifier,
         error: error,
-        now: Date(),
         appActive: isAppActive
       ) {
       case let .retryPendingConnect(failureCount, budget):
         logger.info("[BLE] Transient auto-reconnect connect failure (\(failureCount)/\(budget)) for \(peripheral.identifier.uuidString.prefix(8)); re-issuing pending connect")
         reissueAutoReconnectConnect(peripheral)
 
-      case let .continueEpisodeAfterBudget(reason):
-        switch reason {
-        case let .fringeEncryptionGraced(verifiedAge):
-          logger.warning("[BLE] Encryption-timeout budget exhausted for \(peripheral.identifier.uuidString.prefix(8)); bond verified \(Self.verifiedAgeDescription(verifiedAge)), within grace; re-issuing pending connect")
-        case .backgroundHold:
-          logger.warning("[BLE] Auto-reconnect connect failures exhausted budget for \(peripheral.identifier.uuidString.prefix(8)) while inactive; re-issuing pending connect")
-        }
+      case .continueEpisodeAfterBudget:
+        logger.warning("[BLE] Auto-reconnect connect failures exhausted budget for \(peripheral.identifier.uuidString.prefix(8)) while inactive; re-issuing pending connect")
         reissueAutoReconnectConnect(peripheral)
 
       case let .tearDown(teardownError, reason):
         switch reason {
         case .definitiveBondFailure:
           logger.warning("Auto-reconnect failed with definitive auth error for \(peripheral.identifier) - transitioning to idle")
-        case let .bondSuspect(verifiedAge):
-          logger.warning("[BLE] Encryption-timeout budget exhausted for \(peripheral.identifier.uuidString.prefix(8)); bond verified \(Self.verifiedAgeDescription(verifiedAge)), outside grace; escalating to bond-suspect")
+        case .bondSuspect:
+          logger.warning("[BLE] Encryption-timeout budget exhausted for \(peripheral.identifier.uuidString.prefix(8)); escalating to bond-suspect")
         case .retryBudgetExhausted:
           logger.warning("Auto-reconnect connect failures exhausted budget for \(peripheral.identifier) - transitioning to idle")
         }
@@ -303,12 +292,6 @@ extension BLEStateMachine {
       CBConnectPeripheralOptionEnableAutoReconnect: true
     ]
     centralManager.connect(peripheral, options: options)
-  }
-
-  /// Renders a bond-verification age for debug-log export, so a later export
-  /// can distinguish a graced fringe episode from a graced dead bond.
-  static func verifiedAgeDescription(_ age: TimeInterval?) -> String {
-    age.map { "\(($0 / 60).formatted(.number.precision(.fractionLength(1))))m ago" } ?? "never"
   }
 
   func handleDidDisconnect(_ peripheral: CBPeripheral, timestamp: CFAbsoluteTime, isReconnecting: Bool, error: Error?) {
@@ -485,11 +468,7 @@ extension BLEStateMachine {
       }
 
       guard let service = peripheral.services?.first(where: { $0.uuid == nordicUARTServiceUUID }) else {
-        // The GATT on this device is static, so an empty result with no error is an
-        // iOS delivery artifact. Dropping to .idle would let the next didConnect be
-        // cancelled as unexpected, destroying iOS's standing auto-reconnect; hold the
-        // phase and let the armed discovery timeout bound the stall.
-        logger.warning("Auto-reconnect: service not found; holding auto-reconnect")
+        handleAutoReconnectEmptyGATT(for: expected, fallbackError: .characteristicNotFound, reason: "Nordic UART service not found")
         return
       }
 
@@ -547,9 +526,7 @@ extension BLEStateMachine {
       guard let characteristics = service.characteristics,
             let tx = characteristics.first(where: { $0.uuid == txCharacteristicUUID }),
             let rx = characteristics.first(where: { $0.uuid == rxCharacteristicUUID }) else {
-        // Static GATT: a partial result with no error is an iOS artifact. Hold the
-        // phase so the standing auto-reconnect survives; the discovery timeout bounds it.
-        logger.warning("Auto-reconnect: characteristics not found; holding auto-reconnect")
+        handleAutoReconnectEmptyGATT(for: expected, fallbackError: .characteristicNotFound, reason: "TX/RX characteristics not found")
         return
       }
 
@@ -659,15 +636,12 @@ extension BLEStateMachine {
     }
 
     guard characteristic.isNotifying else {
-      // No error and not notifying is an iOS artifact on this static GATT. Hold the
-      // phase so the standing auto-reconnect survives; the discovery timeout bounds it.
-      logger.warning("[BLE] Auto-reconnect: notification subscription completed without isNotifying=true; holding auto-reconnect")
+      handleAutoReconnectEmptyGATT(for: expected, fallbackError: .connectionFailed("Notification subscription failed"), reason: "notification subscription not notifying")
       return
     }
 
     guard let tx, let rx else {
-      // Same invariant: dropping to .idle here would get the next didConnect cancelled.
-      logger.error("Auto-reconnect: tx/rx characteristics missing from phase; holding auto-reconnect")
+      handleAutoReconnectEmptyGATT(for: expected, fallbackError: .characteristicNotFound, reason: "tx/rx characteristics missing from phase")
       return
     }
 
@@ -696,6 +670,24 @@ extension BLEStateMachine {
 
     logger.info("[BLE] iOS auto-reconnect complete: \(peripheral.identifier.uuidString.prefix(8))")
     notifyReconnection(peripheral.identifier, stream)
+  }
+
+  private func handleAutoReconnectEmptyGATT(for expected: CBPeripheral, fallbackError: BLEError, reason: String) {
+    switch reconnectPolicy.resolveAutoReconnectStall(peripheralConnected: expected.state == .connected) {
+    case .waitForPendingConnect:
+      logger.warning("Auto-reconnect: \(reason); re-issuing connect")
+      reissueAutoReconnectConnect(expected)
+    case let .extendDiscoveryWindow(extensionCount, budget):
+      logger.warning("Auto-reconnect: \(reason); retrying discovery (\(extensionCount)/\(budget))")
+      phase = .autoReconnecting(peripheral: expected, tx: nil, rx: nil)
+      expected.discoverServices([nordicUARTServiceUUID])
+      armAutoReconnectDiscoveryTimeout(for: expected, generation: connectionGeneration)
+    case .tearDown:
+      logger.warning("Auto-reconnect: \(reason); retry budget exhausted")
+      centralManager?.cancelPeripheralConnection(expected)
+      transition(to: .idle)
+      notifyDisconnection(expected.identifier, fallbackError)
+    }
   }
 
   func handleDidWriteValue(_ peripheral: CBPeripheral, characteristic: CBCharacteristic, error: Error?, writeSequence: UInt64) {
@@ -733,32 +725,9 @@ extension BLEStateMachine {
     } else {
       logger.debug("[BLE] Write complete: seq=\(writeSequence)")
       continuation.resume()
-      refreshBondVerificationIfLive()
     }
 
-    earliestNextWrite = operationClock.now().advanced(by: .seconds(writePacingDelay))
+    markNextWrite(after: .seconds(writePacingDelay))
     resumeNextWriteWaiter()
-  }
-
-  func handleLiveTrafficBondRefresh(_ peripheral: CBPeripheral, generation: UInt64) {
-    guard case let .connected(expected, _, _, _) = phase,
-          expected === peripheral, connectionGeneration == generation else { return }
-    refreshBondVerificationIfLive()
-  }
-
-  /// Refreshes an existing bond stamp only while `.connected` with a live app session so a preserved dead stack cannot extend `.bondSuspect` grace.
-  func refreshBondVerificationIfLive(now: Date = Date()) {
-    guard case .connected = phase,
-          let deviceID = connectedDeviceID,
-          deviceID == appSessionLiveDeviceID
-    else { return }
-
-    if reconnectPolicy.refreshBondVerification(
-      deviceID: deviceID,
-      at: now,
-      persistInterval: bondRefreshPersistInterval
-    ) == .refreshedAndPersistDue {
-      onBondRefreshed?(deviceID)
-    }
   }
 }

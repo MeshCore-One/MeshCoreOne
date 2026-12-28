@@ -1,6 +1,6 @@
 import Foundation
-import MeshCore
-import SwiftData
+internal import MC1FFIBindings
+import Synchronization
 
 /// Owns connection requests, installed stacks, retirement and radio metadata.
 /// UI state, BLE phase and session state describe separate lifecycles.
@@ -40,12 +40,8 @@ public final class ConnectionManager {
   /// Connected device info (nil when disconnected)
   public private(set) var connectedDevice: DeviceDTO?
 
-  /// The open request unpublished its link to rebuild an imported identity.
-  /// Cleared when the replacement link publishes or the request disconnects.
-  public internal(set) var identityRebuildUnpublished = false
-
   /// Allowed repeat frequency ranges from connected device (empty when disconnected or unsupported)
-  public var allowedRepeatFreqRanges: [MeshCore.FrequencyRange] = []
+  public var allowedRepeatFreqRanges: [FrequencyRange] = []
 
   /// Services container (nil when disconnected)
   public private(set) var services: ServiceContainer?
@@ -57,19 +53,6 @@ public final class ConnectionManager {
   /// changes. The macOS scan picker reads this to swap its scanning state for a remedy when
   /// Bluetooth is off or unauthorized; iOS surfaces the same conditions through its system picker.
   public internal(set) var bluetoothAvailability: BluetoothAvailability = .ready
-
-  /// Detected device platform, used for sync throttling config.
-  /// Survives reconnects (lives on ConnectionManager, not ServiceContainer).
-  private(set) var detectedPlatform: DevicePlatform = .unknown
-
-  /// Records the last fully-clean channel sync, keyed by device.
-  /// Only set when channel sync completes with zero errors (including retries).
-  /// Survives transient disconnects; cleared on explicit disconnect or device change.
-  var lastCleanChannelSync: (radioID: UUID, completedAt: Date)?
-
-  /// Records the last attempted channel sync, including partial/failed attempts.
-  /// Used to cool down immediate channel-only retry loops.
-  var lastAttemptedChannelSync: (radioID: UUID, attemptedAt: Date)?
 
   /// The user's connection intent. Replaces shouldBeConnected, userExplicitlyDisconnected, and pendingForceFullSync.
   var connectionIntent: ConnectionIntent = .none
@@ -94,7 +77,7 @@ public final class ConnectionManager {
   /// Opportunistic reconnect call sites consult this; or new conditions in here
   /// when the next contention class shows up, so every site picks them up.
   public var shouldDeferOpportunisticReconnect: Bool {
-    isPairingInProgress || isPairingFlowActive || removalOperationID != nil
+    isPairingInProgress || isPairingFlowActive || removalOperationID != nil || radioEraseBlocksReconnect
   }
 
   // MARK: - Callbacks
@@ -137,14 +120,6 @@ public final class ConnectionManager {
   /// Installed by `AppState` during initialization.
   public var onLastConnectedDeviceCleared: (@MainActor @Sendable () -> Void)?
 
-  /// Provider for app foreground/background state detection.
-  /// Installed by `AppState` during initialization.
-  public var appStateProvider: AppStateProvider? {
-    didSet {
-      persistenceStore.setAppStateProvider(appStateProvider)
-    }
-  }
-
   /// Number of devices registered with the system pairing registry (for troubleshooting UI).
   /// iOS reports AccessorySetupKit accessories; macOS reports 0 (no system registry).
   public var pairedAccessoriesCount: Int {
@@ -172,31 +147,46 @@ public final class ConnectionManager {
 
   // MARK: - Internal Components
 
-  let modelContainer: ModelContainer
+  public private(set) var rustHost: RustRuntimeHost?
+  private(set) var engineBridge: AppleRustEngineBridge?
+  private nonisolated let activeEngineBridgeBox = Mutex<AppleRustEngineBridge?>(nil)
+  private var ownsEngineBridge = false
+  private var transportHandlersTask: Task<Void, Never>?
+  var runtimePushMonitorTask: Task<Void, Never>?
+  var pendingEstablishment: PendingEstablishment?
+  var pendingIdentityImport: PendingIdentityImport?
+  var earlyGenerationSignals: [UInt64: EarlyGenerationSignals] = [:]
+  struct InFlightSwitchover {
+    let id: UUID
+    let rustGeneration: UInt64
+    let newDeviceID: UUID
+    let newRadioID: UUID
+    let newPublicKey: Data
+    let task: Task<Void, Never>
+  }
+
+  var inFlightSwitchover: InFlightSwitchover?
+
+  var inFlightSwitchoverTask: Task<Void, Never>? {
+    inFlightSwitchover?.task
+  }
+
+  var defaultsObserverTask: Task<Void, Never>?
+  var lastPushedDMSendBudget: DMSendBudget?
+  var lastPushedRemoteFloodFallback: Bool?
+  let linkDropReasons = Mutex<[UInt64: AppleRustEngineBridge.LinkDropReason]>([:])
+  var pairingRemovalOutcomes: [UUID: AppleRustEngineBridge.PairingRemovalDisposition] = [:]
+  var pairingRemovalErrors: [UUID: any Error] = [:]
+
   let defaults: UserDefaults
   private let lastConnectionStore: LastConnectionStore
 
-  let textRulesURL: URL
-  public internal(set) var textRulesPreference: TextRulesPreference?
-  public internal(set) var isTextRulesLoading = true
   let transport: any iOSMeshTransport
   private(set) var wifiTransport: (any WiFiMeshTransport)?
-  private(set) var session: MeshCoreSession? {
-    didSet { invalidatePowerOffIfReplaced(newSession: session) }
-  }
 
-  var radioWiFiStates: [UUID: RadioWiFiState] = [:]
-  var pendingRouteRestores: [UUID: [Data: PendingRouteRestore]] = [:]
-  var pendingIdentityReconciliations: [UUID: IdentityImportReceipt] = [:]
-  #if DEBUG
-    var sessionClockProviderForTesting: (() -> (any Clock<Duration>)?)?
-    var testIdentityBeforeAdmission: (@MainActor @Sendable () async -> Void)?
-    var testIdentityBeforeSourceValidation: (@MainActor @Sendable () async -> Void)?
-    var testIdentityBeforeCommit: (@MainActor @Sendable () async -> Void)?
-    var testIdentityAfterCommit: (@MainActor @Sendable () async -> Void)?
-  #endif
   var desiredRequest: ConnectionRequest?
   var installedLink: ConnectionLink?
+
   var currentLossReceipt: ConnectionLossReceipt?
   var retirementTask: Task<Void, Never>?
   var retiringWorkers: [Task<Void, Never>] = []
@@ -204,9 +194,6 @@ public final class ConnectionManager {
   var pairingOperationID: UUID?
   var removalDeviceID: UUID?
   var removalOperationID: UUID?
-  var resyncSlotID: UUID?
-  var channelRetrySlotID: UUID?
-  var heartbeatSlotID: UUID?
   var wifiRecoverySlotID: UUID?
   let makeWiFiTransport: @Sendable () -> any WiFiMeshTransport
 
@@ -234,10 +221,6 @@ public final class ConnectionManager {
     }
   }
 
-  /// The in-flight power-off, if this manager still owns it.
-  var powerOffOperation: PowerOffOperation?
-  var powerOffCancelGeneration = 0
-  var powerOffCleanupToken: UUID?
   var connectionTeardownCount = 0
   /// Device discovery + system pairing-registry seam. Resolves to AccessorySetupKit on
   /// iOS, or an in-app CoreBluetooth scan picker on macOS "Designed for iPad".
@@ -253,8 +236,19 @@ public final class ConnectionManager {
   /// This prevents state restoration race conditions that cause "API MISUSE" errors.
   let stateMachine: any BLEStateMachineProtocol
 
-  /// Coordinates iOS auto-reconnect lifecycle (timeouts, teardown, rebuild).
-  let reconnectionCoordinator: BLEReconnectionCoordinator
+  struct ActiveBLERecovery: Sendable, Equatable {
+    let id: UUID
+    let generation: Int
+    let deviceID: UUID
+    let requestID: UUID
+  }
+
+  var activeBLERecovery: ActiveBLERecovery?
+  var bleRecoveryGeneration = 0
+  var bleRecoveryTimeoutTask: Task<Void, Never>?
+  var bleRecoveryTimeoutID: UUID?
+  var bleRecoveryRebuildTask: Task<Void, Never>?
+  var bleRecoveryRebuildID: UUID?
   let reconnectionClock: any Clock<Duration>
 
   // MARK: - WiFi Reconnection
@@ -274,54 +268,84 @@ public final class ConnectionManager {
   /// Minimum interval between reconnection attempts (prevents flapping)
   static let wifiReconnectCooldown: TimeInterval = 35
 
-  // MARK: - WiFi Heartbeat
-
-  /// Task for periodic WiFi connection health checks
-  var wifiHeartbeatTask: Task<Void, Never>?
-
-  /// Interval between WiFi heartbeat probes (seconds)
-  static let wifiHeartbeatInterval: Duration = .seconds(30)
-
   /// Task coordinating BLE scan startup to avoid start/stop races with stream termination.
   var bleScanTask: Task<Void, Never>?
 
   /// Monotonic token used to invalidate stale BLE scan requests.
   var bleScanRequestID: UInt64 = 0
 
-  // MARK: - Resync State
+  @MainActor
+  struct ActiveRadioEraseTarget: Equatable {
+    let radioID: UUID
+    let deviceID: UUID
+    let pairingID: UUID
+    let wifiMethod: ConnectionMethod?
+    let generation: UUID?
 
-  // Stored state for the sync retry loops; the loops themselves live in the
-  // SyncRetry extension, which cannot add instance storage.
+    func matches(link: ConnectionLink) -> Bool {
+      if let generation {
+        return link.generation == generation
+      }
+      if link.device.radioID == radioID || link.device.id == deviceID || link.device.id == pairingID {
+        return true
+      }
+      return ConnectionDeviceIdentity.matchesWiFiEndpoint(wifiMethod, link.target.method)
+    }
 
-  /// Current resync attempt count (reset on success or disconnect)
-  var resyncAttemptCount = 0
-
-  /// Task managing the resync retry loop
-  var resyncTask: Task<Void, Never>?
+    func matches(request: ConnectionRequest) -> Bool {
+      if let generation, let committed = request.committedGeneration, committed != generation {
+        return false
+      }
+      if let generation, request.committedGeneration == generation {
+        return true
+      }
+      if let targetDeviceID = request.target.deviceID,
+         targetDeviceID == deviceID || targetDeviceID == pairingID {
+        return true
+      }
+      if ConnectionDeviceIdentity.matchesWiFiEndpoint(wifiMethod, request.target.method) {
+        return true
+      }
+      if let attempt = request.attempt {
+        let identity = ConnectionDeviceIdentity(
+          deviceID: deviceID,
+          radioID: radioID,
+          wifiMethod: wifiMethod
+        )
+        if identity.matches(attempt.identity) || attempt.identity.deviceID == pairingID {
+          return true
+        }
+      }
+      return false
+    }
+  }
 
   public internal(set) var radioCleanup: [UUID: RadioCleanup] = [:]
   @ObservationIgnored var radioEraseTasks: [UUID: Task<ConnectionRemovalResult, Error>] = [:]
+  @ObservationIgnored var radioEraseTargets: [UUID: ActiveRadioEraseTarget] = [:]
 
-  /// Task managing delayed channel-only retry after a partial channel phase.
-  var channelRetryTask: Task<Void, Never>?
-
-  /// Callback when resync fails after all attempts (triggers "Sync Failed" pill)
-  /// Note: @Sendable @MainActor ensures safe cross-isolation callback
-  /// Installed by `ConnectionUIState.wireCallbacks`.
-  public var onResyncFailed: (@Sendable @MainActor (ConnectionSnapshot) -> Void)?
-
-  // MARK: - Circuit Breaker
-
-  /// Prevents rapid reconnection loops after repeated failures.
-  /// Closed → Open (30s cooldown) → Half-Open (single probe).
-  private enum CircuitBreakerState {
-    case closed
-    case open(since: Date)
-    case halfOpen
+  var radioEraseBlocksReconnect: Bool {
+    guard !radioEraseTargets.isEmpty else { return false }
+    if let link = installedLink,
+       radioEraseTargets.values.contains(where: { $0.matches(link: link) }) {
+      return true
+    }
+    if let request = desiredRequest,
+       radioEraseTargets.values.contains(where: { $0.matches(request: request) }) {
+      return true
+    }
+    if installedLink == nil, desiredRequest == nil {
+      return radioEraseTargets.values.contains { target in
+        if let lastRadioID = lastConnectedRadioID, target.radioID == lastRadioID { return true }
+        if let lastDeviceID = lastConnectedDeviceID,
+           target.deviceID == lastDeviceID || target.pairingID == lastDeviceID { return true }
+        return false
+      }
+    }
+    return false
   }
 
-  private var circuitBreaker: CircuitBreakerState = .closed
-  private static let circuitBreakerCooldown: TimeInterval = 30
+  public var onResyncFailed: (@Sendable @MainActor (ConnectionSnapshot) -> Void)?
 
   /// Connect-retry budget for a single `connect(to:)` call.
   /// `default` applies to every attempt on a platform with a system pairing registry, and to
@@ -331,73 +355,14 @@ public final class ConnectionManager {
   static let defaultConnectAttempts = 4
   static let unverifiedConnectAttempts = 2
 
-  static let pairingAdoptionSettlePollInterval: Duration = .milliseconds(50)
-  /// Pairing bound: rebuild can remain `.connected` after reconnect UI timeout stands down.
-  static let pairingAdoptionSettleTimeout: Duration = .seconds(15)
-  static let pairingAdoptionFailedDetail = "adoption failed"
-  static let pairingAdoptionMissingSessionDetail = "adoption rebuilt no session"
-  static let pairingAdoptionTimedOutDetail = "adoption timed out"
-
   /// Allows this many consecutive recovery failures to preserve the live BLE link.
   /// One failure can include two handshakes; exhaustion severs the link and waits
   /// for the reconnect watchdog to run while the process is awake.
   static let maxRebuildFailuresPreservingLink = 3
 
   /// Count of consecutive intent-wanting rebuild failures into `finishBLERecoveryFailure`.
-  /// Reset on every operational session via `recordConnectionSuccess`.
+  /// Reset on every operational session.
   var consecutiveRebuildFailures = 0
-
-  /// Checks whether a connection attempt should proceed.
-  /// Returns `true` if the circuit breaker allows it.
-  /// - Parameter force: When `true`, bypasses the circuit breaker (user-initiated reconnect)
-  func shouldAllowConnection(force: Bool) -> Bool {
-    if force { return true }
-
-    switch circuitBreaker {
-    case .closed:
-      return true
-    case let .open(since):
-      if Date().timeIntervalSince(since) >= Self.circuitBreakerCooldown {
-        circuitBreaker = .halfOpen
-        logger.info("[BLE] Circuit breaker: open → halfOpen (cooldown elapsed)")
-        return true
-      }
-      return false
-    case .halfOpen:
-      // Half-open: allow a single probe attempt to determine if the connection can be restored.
-      return true
-    }
-  }
-
-  /// Records a connection failure for circuit breaker tracking.
-  /// Trips the breaker to `.open` when called after all retries are exhausted.
-  func recordConnectionFailure() {
-    switch circuitBreaker {
-    case .closed:
-      circuitBreaker = .open(since: Date())
-      logger.warning("[BLE] Circuit breaker: closed → open (retries exhausted)")
-    case .halfOpen:
-      circuitBreaker = .open(since: Date())
-      logger.warning("[BLE] Circuit breaker: halfOpen → open (probe failed)")
-    case .open:
-      break
-    }
-  }
-
-  /// Records a successful connection, resetting the circuit breaker and the
-  /// rebuild-preserve budget. The counter reset sits above the `.closed` early
-  /// return so a healthy connection still refills the preserve budget.
-  func recordConnectionSuccess() {
-    consecutiveRebuildFailures = 0
-    if case .closed = circuitBreaker { return }
-    circuitBreaker = .closed
-    logger.info("[BLE] Circuit breaker: → closed (connection succeeded)")
-  }
-
-  /// Epoch bumped by every `clearPersistedConnection` so a queued bond-refresh
-  /// persist hop that already passed `shouldPersistBondRefresh` cannot write
-  /// after a forget clears the shield.
-  var bondRefreshPersistEpoch: UInt64 = 0
 
   // MARK: - Reconnection Watchdog
 
@@ -444,56 +409,16 @@ public final class ConnectionManager {
     /// drive `offlineDataStore` without touching the host UserDefaults.
     var testForceNeverPaired = false
 
-    /// When set, the first watchdog sleep uses this instead of 30s so natural-exit
-    /// tests can complete without waiting on production backoff.
-    var testWatchdogInitialDelay: Duration?
-
-    /// When set, WiFi reconnect gives up after this duration instead of 30s.
-    var testWiFiMaxReconnectDuration: Duration?
-
     /// When set, a second WiFi reconnect inside this interval is suppressed.
     var testWiFiReconnectCooldown: TimeInterval?
 
-    /// When set, the WiFi heartbeat loop sleeps on this clock instead of the wall clock.
-    var testWiFiHeartbeatClock: (any Clock<Duration>)?
-
-    var testConnectionTeardownHandler: (@MainActor () async -> Void)?
     var testNotificationSystemOperations: NotificationService.SystemOperations?
-    var testConnectionSelectionHandler: (@MainActor (UUID) async throws -> Void)?
-    var testCandidateRetirementHandler: (@MainActor (SessionTransportBinding) async -> Void)?
-    var testAdmissionCancellationHandler: (@MainActor () async -> Void)?
-    var testAdmissionCancellationFinished = false
-    var testWiFiRecoveryEntryHandler: (@MainActor () async -> Void)?
-    var testMessageListenerRepairHandler: (@MainActor (UUID) async -> Void)?
-    var testPostSetupResultHandler: (@MainActor (UUID) async -> Void)?
     var testBLELifecycleEventHandled: (@MainActor (BLELifecycleEvent) -> Void)?
-
-    /// How many times the Bluetooth powered-on handler has run.
-    var testBluetoothPoweredOnHandlerRuns = 0
-
-    /// Runs after `shouldPersistBondRefresh` returns true and before the epoch
-    /// check in `persistBondRefreshIfStillValid` — tests force clear in that window.
-    var bondRefreshPersistAfterShouldPersistHook: (@MainActor () async -> Void)?
 
     /// True when the BLE reconnection watchdog task is active.
     var isReconnectionWatchdogRunning: Bool {
       reconnectionWatchdogTask != nil
     }
-
-    /// Strategy injection for `waitForOtherAppReconnection`. Tests use this to
-    /// signal when pairing is suspended in the wait so they can drive racers
-    /// deterministically before releasing the wait.
-    typealias OtherAppWaitStrategy = @Sendable (UUID) async -> Bool
-
-    var otherAppWaitStrategyOverride: OtherAppWaitStrategy?
-
-    /// Pairing leftover-GATT tests settle adoption without `rebuildSession`.
-    /// Invoked only after adoption started.
-    typealias PairingAdoptionSettleStrategy = @MainActor () async throws -> Void
-
-    var pairingAdoptionSettleStrategyOverride: PairingAdoptionSettleStrategy?
-
-    var testPairingAdoptionSettleTimeout: Duration?
 
   #endif
 
@@ -523,58 +448,17 @@ public final class ConnectionManager {
     lastConnectionStore.persist(deviceID: deviceID, radioID: radioID, deviceName: deviceName)
   }
 
-  /// Records that the device's BLE bond just completed a verified encrypted
-  /// session. Called wherever session traffic flowed over the encrypted UART
-  /// link (fresh connect, device switch, auto-reconnect rebuild); the radio
-  /// gates that link behind MITM-bonded encryption, so any successful exchange
-  /// proves the bond. Never called on the WiFi path, which bypasses the bond.
-  /// Also marks the app session live for RSSI bond-shield refresh (awaited).
-  func recordBondVerification(deviceID: UUID, binding: SessionTransportBinding) async {
-    do {
-      try binding.performIfActive { lastConnectionStore.persistBondVerification(deviceID: deviceID) }
-    } catch { return }
-    await stateMachine.recordBondVerification(deviceID: deviceID, at: Date(), sessionBinding: binding)
-    await stateMachine.setAppSessionLive(deviceID: deviceID, sessionBinding: binding)
-  }
-
-  /// Clears this device's bond verification without touching the last-connection slot.
-  /// Holder-matches the key, and bumps the epoch first, so another radio's shield stays and a queued refresh cannot write this one back.
-  func clearBondVerification(for deviceID: UUID) async {
-    bondRefreshPersistEpoch &+= 1
-    await stateMachine.clearBondVerification(deviceID: deviceID)
-    if await stateMachine.isAppSessionLive(deviceID: deviceID) {
-      await stateMachine.setAppSessionLive(deviceID: nil)
-    }
-    lastConnectionStore.clearBondVerification(for: deviceID)
-  }
-
-  /// Clears bond verification and, when `deviceID` holds it, the last-connection slot.
+  /// Clears the last-connection slot when `deviceID` holds it.
   func clearPersistedConnection(for deviceID: UUID) async {
     await clearPersistedConnection(for: deviceID, notifyingRequestID: desiredRequest?.id)
   }
 
   func clearPersistedConnection(for deviceID: UUID, notifyingRequestID: UUID?) async {
     let wasLastConnected = lastConnectionStore.deviceID == deviceID
-    await clearBondVerification(for: deviceID)
-    lastConnectionStore.clearLastConnection(for: deviceID)
+    lastConnectionStore.clear(for: deviceID)
     if wasLastConnected, desiredRequest?.id == notifyingRequestID {
       onLastConnectedDeviceCleared?()
     }
-  }
-
-  /// Persist path for RSSI bond refresh: snapshot epoch, re-validate on the SM,
-  /// then require the same epoch before writing UserDefaults so a clear that
-  /// landed during the await cannot resurrect the cross-launch shield.
-  func persistBondRefreshIfStillValid(deviceID: UUID) async {
-    let epoch = bondRefreshPersistEpoch
-    guard await stateMachine.shouldPersistBondRefresh(deviceID: deviceID) else { return }
-    #if DEBUG
-      if let bondRefreshPersistAfterShouldPersistHook {
-        await bondRefreshPersistAfterShouldPersistHook()
-      }
-    #endif
-    guard epoch == bondRefreshPersistEpoch else { return }
-    lastConnectionStore.persistBondVerification(deviceID: deviceID)
   }
 
   /// Whether the disconnected pill should be suppressed (user explicitly disconnected)
@@ -625,85 +509,176 @@ public final class ConnectionManager {
 
   // MARK: - Initialization
 
-  /// Creates a new connection manager.
-  /// - Parameters:
-  ///   - modelContainer: The SwiftData model container for persistence
-  ///   - stateMachine: Optional BLE state machine for testing. If nil, creates a real BLEStateMachine.
-  ///   - transport: Optional iOS mesh transport for testing. If nil, creates an `iOSBLETransport` against the chosen state machine.
-  ///   - pairing: Optional pairing service for testing. If nil, `DevicePairingFactory` selects the platform implementation.
   public init(
-    modelContainer: ModelContainer,
+    host: RustRuntimeHost? = nil,
+    bridge: AppleRustEngineBridge? = nil,
     defaults: UserDefaults = .standard,
     stateMachine: (any BLEStateMachineProtocol)? = nil,
     transport: (any iOSMeshTransport)? = nil,
     pairing: (any DevicePairingService)? = nil,
     reconnectionClock: (any Clock<Duration>)? = nil,
-    makeWiFiTransport: @escaping @Sendable () -> any WiFiMeshTransport = { WiFiTransport() },
-    textRulesURL: URL? = nil
+    makeWiFiTransport: @escaping @Sendable () -> any WiFiMeshTransport = { WiFiTransport() }
   ) {
-    self.modelContainer = modelContainer
     self.makeWiFiTransport = makeWiFiTransport
-    let clock = reconnectionClock ?? ContinuousClock()
-    self.reconnectionClock = clock
-    reconnectionCoordinator = BLEReconnectionCoordinator(clock: clock)
-    persistenceStore = PersistenceStore(modelContainer: modelContainer)
+    self.reconnectionClock = reconnectionClock ?? ContinuousClock()
+    persistenceStore = RustDataStore(host: host)
     self.defaults = defaults
     lastConnectionStore = LastConnectionStore(defaults: defaults)
-    self.textRulesURL = textRulesURL ?? Self.defaultTextRulesURL
     connectionIntent = .restored(from: defaults)
 
-    // Use provided state machine or create default
     let bleStateMachine = stateMachine ?? BLEStateMachine()
     self.stateMachine = bleStateMachine
 
     if let injected = transport {
       self.transport = injected
     } else if let concrete = bleStateMachine as? BLEStateMachine {
-      self.transport = iOSBLETransport(stateMachine: concrete)
+      self.transport = concrete
     } else {
-      // Test mode without an injected transport: create a dummy (unused when mocking BLE)
-      self.transport = iOSBLETransport(stateMachine: BLEStateMachine())
+      self.transport = BLEStateMachine()
     }
 
     self.pairing = pairing ?? DevicePairingFactory.make()
 
     self.pairing.delegate = self
-    wireReconnectPolicy()
+    startObservingDefaults()
 
-    // Best-effort early wiring. activate() awaits the same idempotent
-    // method before constructing the CBCentralManager, which is the
-    // ordering guarantee; this Task just installs handlers promptly for
-    // flows that touch the state machine before activate() runs.
-    Task { await self.wireTransportHandlers() }
+    if let host {
+      attachRuntime(host, bridge: bridge)
+    }
+
+    transportHandlersTask = Task { await self.installTransportHandlers() }
   }
 
-  /// Wires the transport and state-machine lifecycle handlers.
-  ///
-  /// Must complete before anything constructs the CBCentralManager:
-  /// creating the central can synchronously fire state-restoration
-  /// callbacks, and a missed auto-reconnect or reconnection handler at
-  /// launch leaves the restored link without a session rebuild. Idempotent;
-  /// re-installing the same handlers is harmless.
+  public func attachRuntime(_ host: RustRuntimeHost, bridge: AppleRustEngineBridge? = nil) {
+    runtimePushMonitorTask?.cancel()
+    runtimePushMonitorTask = nil
+    pendingEstablishment?.noteStreamEnded()
+    pendingEstablishment = nil
+    pendingIdentityImport?.fail(ConnectionError.notConnected)
+    pendingIdentityImport = nil
+    earlyGenerationSignals.removeAll()
+    inFlightSwitchover?.task.cancel()
+    inFlightSwitchover = nil
+    if ownsEngineBridge {
+      engineBridge?.close()
+    }
+    rustHost = host
+    persistenceStore.bindHost(host)
+    let resolvedBridge: AppleRustEngineBridge
+    if let bridge {
+      resolvedBridge = bridge
+      ownsEngineBridge = false
+    } else {
+      resolvedBridge = makeEngineBridge(for: host)
+      ownsEngineBridge = true
+    }
+    engineBridge = resolvedBridge
+    activeEngineBridgeBox.withLock { $0 = resolvedBridge }
+    configureEngineBridgeCallbacks(resolvedBridge)
+    lastPushedDMSendBudget = nil
+    lastPushedRemoteFloodFallback = nil
+    startRuntimePushMonitor(for: host)
+    Task { @MainActor [weak self] in
+      await self?.pushRuntimePreferences(to: host, force: true)
+    }
+  }
+
+  private func makeEngineBridge(for host: RustRuntimeHost) -> AppleRustEngineBridge {
+    AppleRustEngineBridge(
+      host: host,
+      bleStateMachine: stateMachine,
+      onRemovePairing: { [weak self] radioID, pairingID in
+        guard let self else { return .failed }
+        return await self.performEnginePairingRemoval(radioID: radioID, pairingID: pairingID)
+      }
+    )
+  }
+
+  private func configureEngineBridgeCallbacks(_ bridge: AppleRustEngineBridge) {
+    bridge.setOnLinkDropped { [weak self] reason, generation in
+      guard let self else { return }
+      self.linkDropReasons.withLock { $0[generation] = reason }
+      Task { @MainActor [weak self] in
+        await self?.handleBridgeLinkDropped(reason: reason, rustGeneration: generation)
+      }
+    }
+  }
+
+  private func startObservingDefaults() {
+    defaultsObserverTask?.cancel()
+    defaultsObserverTask = Task { @MainActor [weak self] in
+      for await _ in NotificationCenter.default.notifications(named: UserDefaults.didChangeNotification) {
+        guard let self, !Task.isCancelled else { return }
+        if let host = self.rustHost {
+          await self.pushRuntimePreferences(to: host, force: false)
+        }
+      }
+    }
+  }
+
+  func pushRuntimePreferences(to host: RustRuntimeHost, force: Bool) async {
+    guard !host.isClosed else { return }
+    let budget = DMSendBudget.current(defaults: defaults)
+    if force || lastPushedDMSendBudget != budget {
+      do {
+        try await host.dispatch(
+          .setDmSendBudget(
+            directAttempts: UInt8(clamping: budget.directAttempts),
+            floodAttempts: UInt8(clamping: budget.floodAttempts)
+          )
+        )
+        lastPushedDMSendBudget = budget
+      } catch FfiError.Closed, FfiError.DeviceLocked {
+      } catch {
+        logger.warning("Failed to push DM send budget: \(RustErrorBridge.describeError(error))")
+      }
+    }
+
+    let floodFallback = RemoteFloodFallback.isEnabled(defaults: defaults)
+    if force || lastPushedRemoteFloodFallback != floodFallback {
+      do {
+        try await host.dispatch(.setRemoteFloodFallbackEnabled(enabled: floodFallback))
+        lastPushedRemoteFloodFallback = floodFallback
+      } catch FfiError.Closed, FfiError.DeviceLocked {
+      } catch {
+        logger.warning("Failed to push remote flood fallback preference: \(RustErrorBridge.describeError(error))")
+      }
+    }
+
+    if force, !persistenceStore.isTextRulesLoading {
+      await persistenceStore.pushTextRulesToRuntime()
+    }
+  }
+
+  func consumedDropReason(for generation: UInt64) -> AppleRustEngineBridge.LinkDropReason? {
+    linkDropReasons.withLock { map in
+      defer {
+        map = map.filter { $0.key >= generation }
+        map.removeValue(forKey: generation)
+      }
+      return map[generation]
+    }
+  }
+
   func wireTransportHandlers() async {
+    let task: Task<Void, Never>
+    if let existing = transportHandlersTask {
+      task = existing
+    } else {
+      let created = Task { await self.installTransportHandlers() }
+      transportHandlersTask = created
+      task = created
+    }
+    await task.value
+  }
+
+  private func installTransportHandlers() async {
     let stateMachine = stateMachine
     let transport = transport
 
     await transport.setLifecycleHandler { [weak self] event in
+      self?.activeEngineBridgeBox.withLock { $0 }?.dispatchBLELifecycleEvent(event)
       Task { @MainActor in await self?.handleBLELifecycleEvent(event) }
-    }
-    if let deviceID = lastConnectionStore.bondVerifiedDeviceID,
-       let verified = lastConnectionStore.bondVerificationDate(for: deviceID) {
-      await stateMachine.recordBondVerification(deviceID: deviceID, at: verified)
-    }
-
-    // RSSI bond refresh runs on the state-machine actor; persist on MainActor
-    // via epoch-gated re-validation so a clear between shouldPersist and the
-    // UserDefaults write cannot resurrect a forgotten cross-launch shield.
-    await stateMachine.setBondRefreshedHandler { [weak self] deviceID in
-      Task { @MainActor in
-        guard let self else { return }
-        await self.persistBondRefreshIfStillValid(deviceID: deviceID)
-      }
     }
 
     // Handle Bluetooth power-cycle recovery
@@ -722,41 +697,6 @@ public final class ConnectionManager {
     }
   }
 
-  /// Configures BLE write pacing based on detected device platform.
-  /// - Parameter capabilities: The device capabilities from queryDevice()
-  func configureBLEPacing(for capabilities: MeshCore.DeviceCapabilities, binding: SessionTransportBinding) async {
-    do {
-      try binding.performIfActive { detectAndStorePlatform(model: capabilities.model, transportType: .bluetooth) }
-    } catch { return }
-    let pacing = detectedPlatform.recommendedWritePacing
-    await stateMachine.setWritePacingDelay(pacing, sessionBinding: binding)
-    if pacing > 0 {
-      logger.info("[BLE] Platform detected: \(capabilities.model) -> \(detectedPlatform), write pacing: \(pacing)s")
-    }
-  }
-
-  /// Detects and stores the device platform from its model string, used for
-  /// channel-sync throttling and (over BLE) write pacing.
-  ///
-  /// A WiFi radio is always ESP32-class — no nRF52 part ships a WiFi radio, and the
-  /// WiFi companion firmware is ESP32-only — so an unrecognized model on WiFi resolves
-  /// to `.esp32` rather than `.unknown`. Without this, WiFi radios would keep the
-  /// no-skip `.unknown` config and re-read all channels on every sync. BLE keeps the
-  /// conservative `.unknown` fallback, which drives its ESP32-safe write pacing.
-  ///
-  /// Lives here rather than in the BLE/WiFi extensions because `detectedPlatform` has a
-  /// `private(set)` setter that only this file can write.
-  func detectAndStorePlatform(model: String, transportType: TransportType) {
-    var platform = DevicePlatform.detect(from: model)
-    if transportType == .wifi, platform == .unknown {
-      platform = .esp32
-    }
-    detectedPlatform = platform
-    if transportType == .wifi {
-      logger.info("[WiFi] Platform detected: \(model) -> \(platform)")
-    }
-  }
-
   // MARK: - Persisted Intent and Diagnostics
 
   func persistDisconnectDiagnostic(_ summary: String) {
@@ -769,22 +709,34 @@ public final class ConnectionManager {
 
   // MARK: - Owned Publication
 
-  func publish(_ link: ConnectionLink, repeatRanges: [MeshCore.FrequencyRange]) throws {
-    guard desiredRequest?.id == link.requestID, link.resource.binding.isActive else {
-      logLifecycle("publicationRejected", context: lifecycleContext(request: nil, attempt: nil, link: link), reason: "requestOrBinding")
+  func publish(_ link: ConnectionLink, repeatRanges: [FrequencyRange]) throws {
+    guard desiredRequest?.id == link.requestID, link.resource.isActive else {
+      logLifecycle("publicationRejected", context: lifecycleContext(request: nil, attempt: nil, link: link), reason: "requestOrResource")
       throw CancellationError()
     }
     currentLossReceipt = nil
     installedLink = link
-    session = link.resource.session
     services = link.services
     connectedDevice = link.device
     currentTransportType = link.target.transportType
     wifiTransport = link.resource.wifi
     allowedRepeatFreqRanges = repeatRanges
     connectionState = .syncing
-    identityRebuildUnpublished = false
     logLifecycle("published", context: lifecycleContext(request: desiredRequest, attempt: desiredRequest?.attempt, link: link))
+  }
+
+  func publishInPlaceSwitchover(replacing current: ConnectionLink, with replacement: ConnectionLink) {
+    guard installedLink === current, desiredRequest?.id == replacement.requestID else { return }
+    installedLink = replacement
+    services = replacement.services
+    connectedDevice = replacement.device
+    desiredRequest?.committedGeneration = replacement.generation
+    persistConnection(
+      deviceID: replacement.device.id,
+      radioID: replacement.device.radioID,
+      deviceName: replacement.device.nodeName
+    )
+    logLifecycle("switchoverPublished", context: lifecycleContext(request: desiredRequest, attempt: nil, link: replacement))
   }
 
   func publishPending(_ request: ConnectionRequest, phase: DeviceConnectionState) {
@@ -792,17 +744,16 @@ public final class ConnectionManager {
       logLifecycle("publicationRejected", context: lifecycleContext(request: request, attempt: request.attempt, link: nil), reason: "requestOrInstalledLink")
       return
     }
-    if phase == .disconnected { identityRebuildUnpublished = false }
     currentTransportType = phase == .disconnected ? nil : request.target.transportType
     connectionState = phase
   }
 
   @discardableResult
   func detachPublication(phase: DeviceConnectionState) -> ConnectionLink? {
-    if phase == .disconnected { identityRebuildUnpublished = false }
+    inFlightSwitchover?.task.cancel()
+    inFlightSwitchover = nil
     let old = installedLink
     installedLink = nil
-    session = nil
     services = nil
     connectedDevice = nil
     wifiTransport = nil
@@ -817,6 +768,7 @@ public final class ConnectionManager {
       logLifecycle("transitionRejected", context: lifecycleContext(request: nil, attempt: nil, link: link), reason: "requestOrLink")
       return
     }
+    guard connectionIntent.wantsConnection || state == .disconnected else { return }
     connectionState = state
   }
 
@@ -842,7 +794,6 @@ public final class ConnectionManager {
       switch connectionState {
       case .ready, .syncing:
         assert(services != nil, "Invariant: \(connectionState) requires services")
-        assert(session != nil, "Invariant: \(connectionState) requires session")
         assert(connectedDevice != nil, "Invariant: \(connectionState) requires connectedDevice")
       case .connected, .disconnected, .connecting:
         break
@@ -853,53 +804,19 @@ public final class ConnectionManager {
     }
   #endif
 
-  func makeBoundSession(transport: any MeshTransport, scope: RadioCLICorrelationScope) -> MeshCoreSession {
-    let clock: (any Clock<Duration>)?
-    #if DEBUG
-      clock = sessionClockProviderForTesting?()
-    #else
-      clock = nil
-    #endif
-    return MeshCoreSession(
-      transport: transport, configuration: .default, clock: clock, radioCLICorrelationScope: scope
-    )
-  }
-
   // MARK: - Test Helpers
 
   #if DEBUG
-    func enqueueSessionClockForTesting(_ clock: any Clock<Duration>, count: Int = 1) {
-      var remaining = count
-      sessionClockProviderForTesting = {
-        guard remaining > 0 else { return nil }
-        remaining -= 1
-        return clock
-      }
-    }
-
-    /// Sets the circuit breaker to `.open` with a chosen timestamp so tests can
-    /// cross the cooldown boundary without waiting out the real cooldown.
-    func setCircuitBreakerOpenForTesting(since: Date) {
-      circuitBreaker = .open(since: since)
-    }
-
-    /// Sets internal state for testing. Only available in DEBUG builds.
     func setTestState(
       connectionState: DeviceConnectionState? = nil,
       services: ServiceContainer?? = nil,
-      session: MeshCoreSession?? = nil,
       connectedDevice: DeviceDTO?? = nil,
       currentTransportType: TransportType?? = nil,
       wifiTransport: (any WiFiMeshTransport)?? = nil,
       connectionIntent: ConnectionIntent? = nil,
       connectingDeviceID: UUID?? = nil,
-      sessionRebuildDeviceID: UUID?? = nil,
       isPairingInProgress: Bool? = nil,
-      isPairingFlowActive: Bool? = nil,
-      detectedPlatform: DevicePlatform? = nil,
-      lastCleanChannelSync: (radioID: UUID, completedAt: Date)?? = nil,
-      lastAttemptedChannelSync: (radioID: UUID, attemptedAt: Date)?? = nil,
-      identityRebuildUnpublished: Bool? = nil
+      isPairingFlowActive: Bool? = nil
     ) {
       suppressInvariantChecks = true
       defer { suppressInvariantChecks = false }
@@ -909,9 +826,6 @@ public final class ConnectionManager {
       }
       if let svc = services {
         self.services = svc
-      }
-      if let sess = session {
-        self.session = sess
       }
       if let device = connectedDevice {
         self.connectedDevice = device
@@ -933,43 +847,36 @@ public final class ConnectionManager {
           desiredRequest = nil
         }
       }
-      if let deviceID = sessionRebuildDeviceID, let deviceID, let request = desiredRequest {
-        _ = reconnectionCoordinator.begin(deviceID: deviceID, requestID: request.id)
-      }
       if let pairing = isPairingInProgress {
         self.isPairingInProgress = pairing
       }
       if let pairingFlow = isPairingFlowActive {
         self.isPairingFlowActive = pairingFlow
       }
-      if let platform = detectedPlatform {
-        self.detectedPlatform = platform
-      }
-      if services != nil || session != nil || connectedDevice != nil || wifiTransport != nil,
-         let liveSession = self.session, let liveServices = self.services, let device = self.connectedDevice {
+      if services != nil || connectedDevice != nil || wifiTransport != nil,
+         let liveServices = self.services, let device = self.connectedDevice {
         let target: ConnectionRequest.Target = self.currentTransportType == .wifi ? .wifi(host: "test", port: 5000) : .bluetooth(device.id)
         let request = desiredRequest ?? ConnectionRequest(
           targets: [target], origin: .explicit, forceFullSync: false, forceReconnect: false, continuing: nil
         )
         desiredRequest = request
-        let physical: any MeshTransport = if let socket = self.wifiTransport { socket } else { self.transport }
         let resource = ConnectionResource(
-          binding: SessionTransportBinding(), transport: physical, session: liveSession, wifi: self.wifiTransport,
+          rustGeneration: liveServices.connectionGeneration,
+          bridge: engineBridge,
+          wifi: self.wifiTransport,
           ble: self.wifiTransport == nil ? self.transport : nil
         )
-        installedLink = ConnectionLink(requestID: request.id, target: target, resource: resource, services: liveServices, device: device)
+        installedLink = ConnectionLink(
+          rustGeneration: liveServices.connectionGeneration,
+          requestID: request.id,
+          target: target,
+          resource: resource,
+          services: liveServices,
+          device: device
+        )
         request.committedGeneration = installedLink?.generation
-      } else if services != nil || session != nil || connectedDevice != nil {
+      } else if services != nil || connectedDevice != nil {
         installedLink = nil
-      }
-      if let cleanSync = lastCleanChannelSync {
-        self.lastCleanChannelSync = cleanSync
-      }
-      if let attemptedSync = lastAttemptedChannelSync {
-        self.lastAttemptedChannelSync = attemptedSync
-      }
-      if let identityRebuildUnpublished {
-        self.identityRebuildUnpublished = identityRebuildUnpublished
       }
     }
   #endif

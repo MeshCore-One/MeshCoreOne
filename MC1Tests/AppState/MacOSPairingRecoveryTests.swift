@@ -42,7 +42,7 @@ struct MacOSPairingRecoveryTests {
     mockASK.setPickerResult(.failure(AccessorySetupKitError.pickerDismissed))
     mockASK.setPairedAccessories([ASAccessory(bluetoothIdentifier: deviceID, displayName: "Radio")])
     let harness = try await makeHarness(
-      pairing: AccessorySetupPairingService(accessorySetupKit: mockASK), deviceID: deviceID
+      pairing: mockASK, deviceID: deviceID
     )
 
     do {

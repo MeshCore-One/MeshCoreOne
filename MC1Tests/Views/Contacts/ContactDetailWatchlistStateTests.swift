@@ -155,8 +155,8 @@ struct ContactDetailWatchlistStateTests {
     let vKey = try #require(VContactIdentity.publicKey(forSelfPublicKey: selfKey))
 
     let store = try #require(appState.offlineDataStore)
-    try await store.saveDevice(DeviceDTO(from: Device(radioID: radioID, publicKey: selfKey, nodeName: "Radio")))
-    let otherDevice = DeviceDTO(from: Device(radioID: otherRadioID, publicKey: otherKey, nodeName: "Other"))
+    try await store.saveDevice(DeviceDTO.testFixture(radioID: radioID, publicKey: selfKey, nodeName: "Radio"))
+    let otherDevice = DeviceDTO.testFixture(radioID: otherRadioID, publicKey: otherKey, nodeName: "Other")
     try await store.saveDevice(otherDevice)
 
     appState.connectionManager.setTestState(connectionState: .disconnected, connectedDevice: nil)
@@ -186,9 +186,9 @@ struct ContactDetailWatchlistStateTests {
 
   private func makeAppState(radioID: UUID, connectionState: DeviceConnectionState) throws -> AppState {
     let appState = try AppState(modelContainer: PersistenceStore.createContainer(inMemory: true), isPlaceholder: true)
-    let device = DeviceDTO(from: Device(
+    let device = DeviceDTO.testFixture(
       radioID: radioID, publicKey: Data(repeating: 0x11, count: ProtocolLimits.publicKeySize), nodeName: "Radio"
-    ))
+    )
     appState.connectionManager.setTestState(connectionState: connectionState, connectedDevice: device)
     return appState
   }
@@ -201,14 +201,14 @@ struct ContactDetailWatchlistStateTests {
     typeRawValue: UInt8? = nil,
     publicKey: Data = Data(repeating: 0x44, count: ProtocolLimits.publicKeySize)
   ) -> ContactDetailState {
-    let state = ContactDetailState(contact: ContactDTO(from: Contact(
+    let state = ContactDetailState(contact: ContactDTO.testFixture(
       radioID: radioID,
       publicKey: publicKey,
       name: "Ridge",
       typeRawValue: typeRawValue ?? type.rawValue,
       lastHeardTimestamp: 0,
       isMyNode: isMyNode
-    )))
+    ))
     state.configure(appState: appState) {}
     return state
   }

@@ -80,41 +80,40 @@ struct ChatViewModelReactionDeleteTests {
     var history: [MessageDTO] = []
     for index in 0..<olderCount {
       let timestamp = Self.baseTimestamp + UInt32(index)
-      let message = MessageDTO(from: Message(
+      let message = MessageDTO.testFixture(
         radioID: radioID, contactID: contactID, channelIndex: channelIndex,
         text: "Message \(index)", timestamp: timestamp,
         createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
-        directionRawValue: MessageDirection.incoming.rawValue,
-        statusRawValue: MessageStatus.delivered.rawValue,
+        direction: .incoming,
+        status: .delivered,
         senderNodeName: isChannel ? Self.senderName : nil
-      ))
+      )
       try await store.saveMessage(message)
       history.append(message)
     }
     let timestamp = Self.baseTimestamp + UInt32(olderCount)
-    let target = MessageDTO(from: Message(
+    let target = MessageDTO.testFixture(
       radioID: radioID, contactID: contactID, channelIndex: channelIndex,
       text: "Reaction target", timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
-      directionRawValue: MessageDirection.incoming.rawValue,
-      statusRawValue: MessageStatus.delivered.rawValue,
+      direction: .incoming,
+      status: .delivered,
       senderNodeName: isChannel ? Self.senderName : nil
-    ))
+    )
     try await store.saveMessage(target)
-    let service = ReactionService()
     let text = isChannel
-      ? service.buildReactionText(
+      ? ReactionParser.buildReactionText(
         emoji: Self.emoji, targetSender: Self.senderName, targetText: target.text, targetTimestamp: target.reactionTimestamp
       )
-      : service.buildDMReactionText(emoji: Self.emoji, targetText: target.text, targetTimestamp: target.reactionTimestamp)
-    let child = MessageDTO(from: Message(
+      : ReactionParser.buildDMReactionText(emoji: Self.emoji, targetText: target.text, targetTimestamp: target.reactionTimestamp)
+    let child = MessageDTO.testFixture(
       radioID: radioID, contactID: contactID, channelIndex: channelIndex,
       text: text, timestamp: timestamp + 1,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp + 1)),
-      directionRawValue: MessageDirection.outgoing.rawValue,
-      statusRawValue: (isFailed ? MessageStatus.failed : .sent).rawValue,
+      direction: .outgoing,
+      status: isFailed ? .failed : .sent,
       reactionTargetMessageID: target.id, reactionSenderName: "Test Radio"
-    ))
+    )
     try await store.saveMessage(child)
     viewModel.bindCoordinatorForTesting(ChatCoordinator(conversationID: conversationID, dataStore: store))
     if let channel = viewModel.currentChannel {

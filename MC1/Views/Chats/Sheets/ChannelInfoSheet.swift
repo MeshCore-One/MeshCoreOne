@@ -345,18 +345,13 @@ struct ChannelInfoSheet: View {
 
   /// Broadcasts a discover probe to find nearby repeaters, then queries only those for regions
   private func discoverNewRegions() async -> [String] {
-    guard let session = appState.services?.session,
-          let contactService = appState.services?.contactService else {
+    guard let services = appState.services else {
       return []
     }
 
-    let outcome = await RegionDiscoveryService.discover(
-      session: session,
-      contactService: contactService,
-      dataStore: appState.offlineDataStore,
+    let outcome = await services.discoverRegions(
       radioID: channel.radioID,
-      knownRegions: knownRegions,
-      supportsAdHocRequest: appState.connectedDevice?.supportsAdHocRepeaterRequest ?? false
+      knownRegions: knownRegions
     )
 
     switch outcome {
@@ -751,12 +746,16 @@ private extension View {
 
 #Preview {
   ChannelInfoSheet(
-    channel: ChannelDTO(from: Channel(
+    channel: ChannelDTO(
+      id: UUID(),
       radioID: UUID(),
       index: 1,
       name: "General",
-      secret: Data(repeating: 0xAB, count: 16)
-    )),
+      secret: Data(repeating: 0xAB, count: 16),
+      isEnabled: true,
+      lastMessageDate: nil,
+      unreadCount: 0
+    ),
     onClearMessages: {},
     onDelete: {}
   )

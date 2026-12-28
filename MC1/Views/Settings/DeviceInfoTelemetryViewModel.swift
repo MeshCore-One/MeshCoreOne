@@ -1,5 +1,8 @@
 import MC1Services
+import OSLog
 import SwiftUI
+
+private let logger = Logger(subsystem: "com.mc1", category: "DeviceInfoTelemetryVM")
 
 @Observable
 @MainActor
@@ -33,7 +36,7 @@ final class DeviceInfoTelemetryViewModel: TelemetryDisclosurePresenting {
 
   private var deviceProvider: (@MainActor () -> DeviceDTO?)?
   private var readyScopeProvider: (@MainActor () -> ReadyScope?)?
-  private var nodeSnapshotServiceProvider: (@MainActor () -> NodeSnapshotService?)?
+  private var dataStoreProvider: (@MainActor () -> PersistenceStore?)?
 
   private var device: DeviceDTO? {
     deviceProvider?()
@@ -43,8 +46,8 @@ final class DeviceInfoTelemetryViewModel: TelemetryDisclosurePresenting {
     readyScopeProvider?()
   }
 
-  private var nodeSnapshotService: NodeSnapshotService? {
-    nodeSnapshotServiceProvider?()
+  private var dataStore: PersistenceStore? {
+    dataStoreProvider?()
   }
 
   private struct InflightRequest {
@@ -66,11 +69,11 @@ final class DeviceInfoTelemetryViewModel: TelemetryDisclosurePresenting {
   func configure(
     device: @escaping @MainActor () -> DeviceDTO?,
     readyScope: @escaping @MainActor () -> ReadyScope?,
-    nodeSnapshotService: @escaping @MainActor () -> NodeSnapshotService?
+    dataStore: @escaping @MainActor () -> PersistenceStore?
   ) {
     deviceProvider = device
     readyScopeProvider = readyScope
-    nodeSnapshotServiceProvider = nodeSnapshotService
+    dataStoreProvider = dataStore
   }
 
   func synchronizePresentation() {
@@ -123,13 +126,18 @@ final class DeviceInfoTelemetryViewModel: TelemetryDisclosurePresenting {
   }
 
   func fetchHistory() async -> [NodeStatusSnapshotDTO] {
-    guard let service = nodeSnapshotService,
+    guard let dataStore,
           let current = device,
           current.publicKey.count == ProtocolLimits.publicKeySize else { return [] }
-    return await service.fetchSelfTelemetry(
-      radioID: current.radioID,
-      nodePublicKey: current.publicKey
-    )
+    do {
+      return try await dataStore.fetchSelfTelemetrySnapshots(
+        radioID: current.radioID,
+        nodePublicKey: current.publicKey
+      )
+    } catch {
+      logger.error("Failed to fetch self telemetry: \(error)")
+      return []
+    }
   }
 
   private func perform(_ inflight: InflightRequest) async {
@@ -158,14 +166,18 @@ final class DeviceInfoTelemetryViewModel: TelemetryDisclosurePresenting {
     telemetrySectionError = nil
 
     let entries = reading.entries.isEmpty ? nil : reading.entries
-    if entries != nil || reading.location != nil, let service = nodeSnapshotService {
-      _ = await service.recordSelfTelemetry(
-        deviceID: inflight.deviceID,
-        radioID: inflight.radioID,
-        nodePublicKey: inflight.publicKey,
-        telemetry: entries,
-        location: reading.location
-      )
+    if entries != nil || reading.location != nil, let dataStore {
+      do {
+        try await dataStore.recordSelfTelemetrySnapshot(
+          deviceID: inflight.deviceID,
+          radioID: inflight.radioID,
+          nodePublicKey: inflight.publicKey,
+          telemetry: entries,
+          location: reading.location
+        )
+      } catch {
+        logger.error("Failed to record self telemetry: \(error)")
+      }
     }
     finish(inflight)
   }

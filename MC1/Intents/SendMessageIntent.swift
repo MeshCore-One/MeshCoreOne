@@ -48,7 +48,7 @@ struct SendMessageIntent: AppIntent {
   /// message's true status surfaces in the chat rather than as a second popup.
   @MainActor
   private func executeSend() async throws {
-    guard let appState = bridge.appState else {
+    guard let appState = await bridge.waitForAppState() else {
       try await handOffToForeground()
       return
     }

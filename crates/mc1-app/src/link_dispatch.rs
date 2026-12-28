@@ -63,7 +63,9 @@ pub(crate) enum CommandTag {
     FireAndForget(Option<&'static str>),
     GetChannelSingle,
     SyncPollNextMessage,
-    SyncRetryDrainMessage,
+    SyncRetryDrainMessage {
+        attempt: u8,
+    },
     SendDm {
         message_id: UuidBytes,
         pending_send_id: Option<UuidBytes>,
@@ -110,7 +112,7 @@ impl CommandTag {
                 | Self::GetContacts { .. }
                 | Self::GetChannelSingle
                 | Self::SyncPollNextMessage
-                | Self::SyncRetryDrainMessage
+                | Self::SyncRetryDrainMessage { .. }
         )
     }
 }
@@ -155,25 +157,6 @@ impl AppEngine {
         lq: &mut Lq,
     ) -> AppRes<CommandHandle> {
         self.link_enqueue(lq, |l| l.enqueue(tag, cmd, flood_scope, clock.monotonic))
-    }
-
-    pub(crate) fn enqueue_raw_cli_command_into(
-        &mut self,
-        tag: CommandTag,
-        command: &str,
-        clock: EngineClock,
-        lq: &mut Lq,
-    ) -> AppRes<CommandHandle> {
-        self.link_enqueue(lq, |l| l.enqueue_raw_cli(tag, command, clock.monotonic))
-    }
-
-    pub(crate) fn enqueue_poweroff_cli_into(
-        &mut self,
-        tag: CommandTag,
-        clock: EngineClock,
-        lq: &mut Lq,
-    ) -> AppRes<CommandHandle> {
-        self.link_enqueue(lq, |l| l.enqueue_poweroff_cli(tag, clock.monotonic))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -340,7 +323,9 @@ impl AppEngine {
             }
             T::GetChannelSingle => self.on_get_channel_single_finished(out, cx),
             T::SyncPollNextMessage => self.on_sync_poll_next_message_finished(out, cx),
-            T::SyncRetryDrainMessage => self.on_sync_retry_drain_message_finished(out, cx),
+            T::SyncRetryDrainMessage { attempt } => {
+                self.on_sync_retry_drain_message_finished(attempt, out, cx)
+            }
             T::SendDm {
                 message_id,
                 pending_send_id,

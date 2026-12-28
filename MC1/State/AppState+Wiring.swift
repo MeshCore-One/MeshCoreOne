@@ -82,8 +82,6 @@ extension AppState {
           self.connectionManager.allowedRepeatFreqRanges = ranges
         case let .defaultFloodScopeUpdated(name):
           self.connectionManager.updateDefaultFloodScopeName(name)
-        case .radioWiFiChanged:
-          radioWiFiSettingsRevision &+= 1
         }
       }
     }
@@ -183,8 +181,6 @@ extension AppState {
     )
     guard !Task.isCancelled, context.isCurrent(connectionManager) else { return }
   }
-
-  func reconcileLiveActivityMonitoring() {}
 
   /// Consumes `RxLogService.entryStream()` off the main actor to avoid per-packet `@MainActor` hops.
   func wireRxLogMonitor(snapshot: ConnectionSnapshot) {

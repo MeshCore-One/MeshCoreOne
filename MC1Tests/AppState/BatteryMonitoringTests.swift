@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 import UserNotifications
 
@@ -77,21 +76,21 @@ struct BatteryMonitoringTests {
   }
 
   @Test
-  func `appState gates battery refresh loop on scene phase`() {
-    let appState = AppState()
+  func `appState gates battery refresh loop on scene phase`() throws {
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true)
     defer { appState.shutdown() }
     let radioID = UUID()
-    let session = MeshCoreSession(transport: MockTransport())
     let services = ServiceContainer(
-      session: session,
+      host: container.host,
       dataStore: appState.connectionManager.persistenceStore,
       radioID: radioID
     )
-    let device = DeviceDTO(
-      from: Device(radioID: radioID, publicKey: Data(repeating: 0x13, count: 32), nodeName: "ForegroundRadio")
+    let device = DeviceDTO.testFixture(
+      radioID: radioID, publicKey: Data(repeating: 0x13, count: 32), nodeName: "ForegroundRadio"
     )
     appState.connectionManager.persistConnection(deviceID: device.id, radioID: radioID, deviceName: "ForegroundRadio")
-    appState.connectionManager.setTestState(services: services, session: session, connectedDevice: device)
+    appState.connectionManager.setTestState(services: services, connectedDevice: device)
 
     appState.scenePhaseOverride = .background
     appState.batteryMonitor.startRefreshLoop(services: services, device: device)
@@ -107,22 +106,12 @@ struct BatteryMonitoringTests {
 
   @Test
   func `fetchDeviceBattery fires onBatteryChanged only when percentage changes`() async throws {
-    let appState = AppState()
-    defer { appState.shutdown() }
-    let radioID = UUID()
-    let radio = ConnectionTestRadioTransport()
-    let session = MeshCoreSession(transport: radio)
-    try await session.start()
-    let services = ServiceContainer(
-      session: session,
-      dataStore: appState.connectionManager.persistenceStore,
-      radioID: radioID
-    )
-    let device = DeviceDTO(
-      from: Device(radioID: radioID, publicKey: Data(repeating: 0x14, count: 32), nodeName: "BatteryRadio")
-    )
-    appState.connectionManager.persistConnection(deviceID: device.id, radioID: radioID, deviceName: "BatteryRadio")
-    appState.connectionManager.setTestState(services: services, session: session, connectedDevice: device)
+    let harness = try await makeAlertHarness()
+    defer { harness.cleanup() }
+    let appState = harness.appState
+    let radio = harness.radio
+    let services = harness.services
+    let device = harness.device
 
     var notifications: [Int] = []
     let ocv = appState.batteryMonitor.activeBatteryOCVArray(for: device)
@@ -144,28 +133,19 @@ struct BatteryMonitoringTests {
 
   @Test
   func `fetchBatteryIfOverdue backs off after a failed BLE read`() async throws {
-    let appState = AppState()
-    defer { appState.shutdown() }
-    let radioID = UUID()
-    let radio = ConnectionTestRadioTransport()
-    let session = MeshCoreSession(transport: radio)
-    try await session.start()
-    let services = ServiceContainer(
-      session: session,
-      dataStore: appState.connectionManager.persistenceStore,
-      radioID: radioID
-    )
-    let device = DeviceDTO(
-      from: Device(radioID: radioID, publicKey: Data(repeating: 0x15, count: 32), nodeName: "BackoffRadio")
-    )
-    appState.connectionManager.persistConnection(deviceID: device.id, radioID: radioID, deviceName: "BackoffRadio")
-    appState.connectionManager.setTestState(services: services, session: session, connectedDevice: device)
+    let harness = try await makeAlertHarness()
+    defer { harness.cleanup() }
+    let appState = harness.appState
+    let radio = harness.radio
+    let services = harness.services
+    let device = harness.device
 
     let t0 = Date.now
+    let beforeCount = await radio.sentCount(for: .getBattery)
     await radio.setSendError(MeshCoreError.notConnected, for: .getBattery)
     await appState.batteryMonitor.fetchBatteryIfOverdue(services: services, device: device, now: t0)
     let failedCount = await radio.failedSendCount
-    let initialSentCount = await radio.sentData.count { $0.first == CommandCode.getBattery.rawValue }
+    let initialSentCount = await radio.sentCount(for: .getBattery) - beforeCount
     #expect(failedCount == 1)
     #expect(initialSentCount == 0)
 
@@ -175,7 +155,7 @@ struct BatteryMonitoringTests {
       device: device,
       now: t0.addingTimeInterval(30)
     )
-    let duringBackoffCount = await radio.sentData.count { $0.first == CommandCode.getBattery.rawValue }
+    let duringBackoffCount = await radio.sentCount(for: .getBattery) - beforeCount
     #expect(duringBackoffCount == 0)
 
     await appState.batteryMonitor.fetchBatteryIfOverdue(
@@ -183,7 +163,7 @@ struct BatteryMonitoringTests {
       device: device,
       now: t0.addingTimeInterval(BatteryMonitor.backgroundFailureBackoffSeconds + 1)
     )
-    let afterBackoffCount = await radio.sentData.count { $0.first == CommandCode.getBattery.rawValue }
+    let afterBackoffCount = await radio.sentCount(for: .getBattery) - beforeCount
     #expect(afterBackoffCount == 1)
   }
 
@@ -208,8 +188,8 @@ struct BatteryMonitoringTests {
     #expect(harness.recorder.requests.count == 1)
 
     let otherID = UUID()
-    let other = DeviceDTO(
-      from: Device(radioID: otherID, publicKey: Data(repeating: 0x44, count: 32), nodeName: "OtherRadio")
+    let other = DeviceDTO.testFixture(
+      radioID: otherID, publicKey: Data(repeating: 0x44, count: 32), nodeName: "OtherRadio"
     )
     await harness.monitor.fetchDeviceBattery(services: harness.services, device: other)
     #expect(harness.recorder.requests.count == 2)
@@ -378,37 +358,53 @@ struct BatteryMonitoringTests {
     let suiteName = "battery.alert.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suiteName))
     defaults.removePersistentDomain(forName: suiteName)
-    let appState = AppState(defaults: defaults)
-    let monitor = appState.batteryMonitor
-    let radioID = UUID()
-    let radio = ConnectionTestRadioTransport()
-    let session = MeshCoreSession(transport: radio)
-    try await session.start()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let radio = ConnectionTestRadioTransport(publicKey: Data(repeating: 0x21, count: 32))
+    let picker = MockAccessorySetupKitService(requiresActiveSession: false)
+    picker.isSessionActive = false
     let recorder = LowBatteryNotificationRecorder()
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: radio,
+      pairing: picker
+    )
+    manager.testNotificationSystemOperations = recorder.operations
+    let appState = AppState(
+      modelContainer: container,
+      isPlaceholder: true,
+      defaults: defaults,
+      injectedConnectionManager: manager
+    )
+    let monitor = appState.batteryMonitor
+    _ = try await manager.connect(to: UUID())
+    let connectedServices = try #require(manager.services)
+    let connectedDevice = try #require(manager.connectedDevice).copy { $0.nodeName = "AlertRadio" }
     let notificationService = NotificationService(
       notificationDefaults: defaults,
       systemOperations: recorder.operations
     )
     notificationService.setAuthorizedForTesting(true)
     let services = ServiceContainer(
-      session: session,
-      dataStore: appState.connectionManager.persistenceStore,
-      radioID: radioID,
+      host: container.host,
+      dataStore: manager.persistenceStore,
+      radioID: connectedDevice.radioID,
       notificationService: notificationService
     )
-    let device = DeviceDTO(
-      from: Device(radioID: radioID, publicKey: Data(repeating: 0x21, count: 32), nodeName: "AlertRadio")
-    )
-    appState.connectionManager.persistConnection(deviceID: device.id, radioID: radioID, deviceName: "AlertRadio")
-    appState.connectionManager.setTestState(services: services, session: session, connectedDevice: device)
+    await connectedServices.tearDown()
+    manager.setTestState(connectionState: .ready, services: services, connectedDevice: connectedDevice)
+    monitor.stop()
+    monitor.clearFetchedBattery()
     return LowBatteryAlertHarness(
+      container: container,
       appState: appState,
       monitor: monitor,
       defaults: defaults,
       suiteName: suiteName,
       radio: radio,
       services: services,
-      device: device,
+      device: connectedDevice,
       recorder: recorder,
       notificationService: notificationService
     )
@@ -435,6 +431,7 @@ struct BatteryMonitoringTests {
 
 @MainActor
 private struct LowBatteryAlertHarness {
+  let container: TestRustContainer
   let appState: AppState
   let monitor: BatteryMonitor
   let defaults: UserDefaults
@@ -448,7 +445,16 @@ private struct LowBatteryAlertHarness {
   func cleanup() {
     monitor.stop()
     appState.shutdown()
-    defaults.removePersistentDomain(forName: suiteName)
+    let manager = appState.connectionManager
+    let radio = radio
+    let container = container
+    let suiteName = suiteName
+    Task { @MainActor in
+      await radio.releaseAllGates()
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+      UserDefaults().removePersistentDomain(forName: suiteName)
+    }
   }
 }
 

@@ -8,15 +8,13 @@ mod mig;
 use flate2::read::DeflateDecoder;
 use mc1_store::backup::dto::{NeighborSnapshotEntryDto, TelemetrySnapshotEntryDto};
 use mc1_store::backup::export::{ExportMetadata, export_backup};
-use mc1_store::db::{ROLLBACK_ARCHIVE_PREFIX, SqliteStore, StoragePaths};
+use mc1_store::db::{SqliteStore, StoragePaths};
 use mc1_store::error::StorageError;
 use mc1_store::migration::{
     ContactAvatarMigrationRow, LocalMigrationWriter, STORE_META_MIGRATION_FINGERPRINT_KEY,
-    SWIFT_DISTANT_PAST_MAX_EPOCH_SECS, read_migration_fingerprint,
-    read_migration_fingerprint_at_path,
+    SWIFT_DISTANT_PAST_MAX_EPOCH_SECS,
 };
-use mc1_store::store::messages::{LegacyMessagePreviewBlobs, unpack_ack_codes};
-use mc1_store::store::{TextRuleHighlight, TextRuleLookIn, TextRuleMatchKind};
+use mc1_store::store::messages::unpack_ack_codes;
 use meshcore::encode_hex_upper;
 use mig::*;
 use serde_json::Value;
@@ -124,15 +122,19 @@ fn lock_stale_wal_non_finite_rejections_and_cancel_cleanup() {
     w2.finalize("v2-migrated", &cancel_off).unwrap();
     assert!(!paths.wal_path().exists() && !paths.shm_path().exists());
     let store = SqliteStore::open(paths).unwrap();
-    assert_eq!(
-        read_migration_fingerprint(&store).unwrap().as_deref(),
-        Some("v2-migrated")
-    );
     store
         .with_read(|conn| {
             assert_eq!(
                 conn.query_row::<String, _, _>("PRAGMA integrity_check;", [], |r| r.get(0))?,
                 "ok"
+            );
+            assert_eq!(
+                conn.query_row::<String, _, _>(
+                    "SELECT value FROM store_meta WHERE key = ?1;",
+                    [STORE_META_MIGRATION_FINGERPRINT_KEY],
+                    |r| r.get(0)
+                )?,
+                "v2-migrated"
             );
             assert_eq!(
                 conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM store_meta;", [], |r| r.get(0))?,
@@ -144,19 +146,10 @@ fn lock_stale_wal_non_finite_rejections_and_cancel_cleanup() {
 }
 
 #[test]
-fn deferred_normalizations_and_prior_db_archive_atomicity() {
+fn deferred_normalizations_on_one_way_migration() {
     let dir = TempDir::new().unwrap();
     let paths = StoragePaths::new(dir.path().join("db"), dir.path().join("staging"));
-    let (cancel_off, cancel_on) = (AtomicBool::new(false), AtomicBool::new(true));
-    let archive_names = || -> Vec<String> {
-        let mut names: Vec<_> = fs::read_dir(paths.staging_dir())
-            .unwrap()
-            .filter_map(|e| e.ok()?.file_name().to_str().map(str::to_owned))
-            .filter(|n| n.starts_with(ROLLBACK_ARCHIVE_PREFIX))
-            .collect();
-        names.sort();
-        names
-    };
+    let cancel_off = AtomicBool::new(false);
 
     let (dev_a, rid_a, dev_b, rid_b) = (uid(1, 10), uid(1, 11), uid(1, 12), uid(1, 13));
     let mut w1 = LocalMigrationWriter::create(&paths, 1_700_000_000.0).unwrap();
@@ -188,14 +181,9 @@ fn deferred_normalizations_and_prior_db_archive_atomicity() {
     w1.ingest_channels_batch(&[ch], &cancel_off).unwrap();
     w1.ingest_messages_batch(&[m_out, m_a], &cancel_off)
         .unwrap();
-    assert_eq!(
-        w1.finalize_with_archive("fp-v1", Some(1_700_000_000), &cancel_off)
-            .unwrap(),
-        None
-    );
-    assert!(archive_names().is_empty());
+    w1.finalize("fp-v1", &cancel_off).unwrap();
 
-    let s1 = SqliteStore::open(paths.clone()).unwrap();
+    let s1 = SqliteStore::open(paths).unwrap();
     s1.with_read(|conn| {
         assert_eq!(
             conn.query_row::<i64, _, _>(
@@ -229,52 +217,6 @@ fn deferred_normalizations_and_prior_db_archive_atomicity() {
         Ok(())
     })
     .unwrap();
-    drop(s1);
-
-    let w_abort = LocalMigrationWriter::create(&paths, 1_700_000_100.0).unwrap();
-    assert!(matches!(
-        w_abort.finalize_with_archive("fp-abort", Some(1_700_000_100), &cancel_on),
-        Err(StorageError::Cancelled)
-    ));
-    assert_eq!(
-        read_migration_fingerprint_at_path(&paths)
-            .unwrap()
-            .as_deref(),
-        Some("fp-v1")
-    );
-    assert!(archive_names().is_empty());
-
-    let mut w2 = LocalMigrationWriter::create(&paths, 1_700_000_500.0).unwrap();
-    w2.ingest_devices_batch(
-        &[
-            device_row(dev_a, rid_a, vec![0xA1; 32]),
-            device_row(dev_b, rid_b, vec![0xB1; 32]),
-        ],
-        &cancel_off,
-    )
-    .unwrap();
-    assert_eq!(
-        w2.finalize_with_archive("fp-v2", Some(1_700_000_500), &cancel_off)
-            .unwrap()
-            .as_deref(),
-        Some("mc1-rollback-archive-1700000500")
-    );
-    assert_eq!(archive_names(), vec!["mc1-rollback-archive-1700000500"]);
-
-    let archive_db = paths
-        .staging_dir()
-        .join("mc1-rollback-archive-1700000500")
-        .join("mc1.sqlite");
-    let conn = rusqlite::Connection::open(&archive_db).unwrap();
-    assert_eq!(
-        conn.query_row::<i64, _, _>(
-            "SELECT COUNT(*) FROM messages WHERE radio_id = ?1 AND text = 'OnlyInV1';",
-            [&rid_b[..]],
-            |r| r.get(0)
-        )
-        .unwrap(),
-        1
-    );
 }
 
 #[test]
@@ -368,22 +310,7 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
         1
     );
     assert_eq!(
-        w.ingest_rx_log_entries_batch(&[rx_log_row(uid(11, 1), rid)], &cancel)
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        w.ingest_debug_log_entries_batch(&[debug_log_row(uid(12, 1))], &cancel)
-            .unwrap(),
-        1
-    );
-    assert_eq!(
         w.ingest_link_preview_data_batch(&[link_preview_row("https://example.com")], &cancel)
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        w.ingest_pending_radio_erases_batch(&[pending_erase_row(rid, uid(1, 10))], &cancel)
             .unwrap(),
         1
     );
@@ -392,18 +319,9 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
             .unwrap(),
         1
     );
-    assert_eq!(
-        w.ingest_recently_blocked_messages_batch(&[recently_blocked_row(uid(15, 1), rid)], &cancel)
-            .unwrap(),
-        1
-    );
     w.finalize("swiftdata-v13-abc", &cancel).unwrap();
 
     let store = SqliteStore::open(paths).unwrap();
-    assert_eq!(
-        read_migration_fingerprint(&store).unwrap().as_deref(),
-        Some("swiftdata-v13-abc")
-    );
     store
         .with_read(|conn| {
             assert_eq!(
@@ -428,12 +346,8 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
                 "blocked_channel_senders",
                 "node_status_snapshots",
                 "discovered_nodes",
-                "rx_log_entries",
-                "debug_log_entries",
                 "link_preview_data",
-                "pending_radio_erases",
                 "pending_sends",
-                "recently_blocked_messages",
             ] {
                 assert_eq!(
                     conn.query_row::<i64, _, _>(
@@ -455,12 +369,12 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
                 vec![vec![1, 2, 3, 4], vec![5, 6, 7, 8]]
             );
             let (img, ico): (Option<Vec<u8>>, Option<Vec<u8>>) = conn.query_row(
-                "SELECT image_data, icon_data FROM legacy_message_preview_blobs WHERE message_id = ?1;",
-                [&uid(3, 1)[..]],
+                "SELECT image_data, icon_data FROM link_preview_data WHERE url = 'https://example.com';",
+                [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            assert_eq!(img.as_deref(), Some(&b"IMG"[..]));
-            assert_eq!(ico.as_deref(), Some(&b"ICO"[..]));
+            assert_eq!(img.as_deref(), Some(&b"HERO"[..]));
+            assert_eq!(ico.as_deref(), Some(&b"FAV"[..]));
             let flags: i64 = conn.query_row(
                 "SELECT flags FROM contacts WHERE id = ?1;",
                 [&uid(2, 1)[..]],
@@ -490,12 +404,6 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
         app_build: "1".into(),
         user_defaults: None,
     };
-    let mut erasing_out = Vec::new();
-    let erasing_exp = export_backup(&store, &mut erasing_out, &meta, &cancel).unwrap();
-    assert_eq!(erasing_exp.version, 1);
-    assert_eq!(erasing_exp.manifest.device_count, 0);
-
-    store.cancel_radio_erase(rid).unwrap();
     let (mut out, mut raw) = (Vec::new(), Vec::new());
     export_backup(&store, &mut out, &meta, &cancel).unwrap();
     DeflateDecoder::new(out.as_slice())
@@ -505,6 +413,167 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
     assert_eq!(env["version"], 2);
     assert_eq!(env["devices"][0]["blePin"], 0);
     assert!(env["messages"][0]["linkPreviewImageData"].is_null());
+
+    let reimport_tmp = TempDir::new().unwrap();
+    let backup_file = reimport_tmp.path().join("migrated.mc1backup");
+    fs::write(&backup_file, &out).unwrap();
+    let reimport_store = SqliteStore::open(StoragePaths::with_single_dir(
+        reimport_tmp.path().join("db"),
+    ))
+    .unwrap();
+    let staged = mc1_store::backup::stage::stage_backup(
+        mc1_store::backup::stage::BackupSource::Path(backup_file),
+        reimport_tmp.path(),
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(staged.version, 2);
+    let import_res = mc1_store::backup::commit::commit_staged_backup(
+        &reimport_store,
+        staged,
+        2_100,
+        None,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(import_res.restored_devices.len(), 1);
+    let imp_rid = import_res.restored_devices[0].radio_id;
+    assert_eq!(imp_rid, rid);
+
+    reimport_store
+        .with_read(|conn| {
+            let (ble_pin, freq, client_repeat, preset): (i64, i64, i64, Option<String>) = conn
+                .query_row(
+                    "SELECT ble_pin, frequency, client_repeat, applied_radio_preset_id FROM radios WHERE radio_id = ?1;",
+                    [&imp_rid[..]],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?;
+            assert_eq!((ble_pin, freq, client_repeat, preset), (0, 915_000, 0, None));
+            assert_eq!(
+                conn.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM radio_endpoints WHERE radio_id = ?1 AND transport_kind = 'bluetooth';",
+                    [&imp_rid[..]],
+                    |r| r.get(0),
+                )?,
+                0
+            );
+            assert_eq!(
+                conn.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM radio_endpoints WHERE radio_id = ?1 AND transport_kind = 'wifi';",
+                    [&imp_rid[..]],
+                    |r| r.get(0),
+                )?,
+                1
+            );
+
+            let (name, flags, blocked, muted, pinned, nick): (
+                String,
+                i64,
+                i64,
+                i64,
+                i64,
+                Option<String>,
+            ) = conn.query_row(
+                "SELECT name, flags, is_blocked, is_muted, is_pinned, nickname FROM contacts WHERE id = ?1;",
+                [&uid(2, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )?;
+            let (ocv, custom_ocv, fw, out_len, lat, lon, last_heard): (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                i64,
+                f64,
+                f64,
+                i64,
+            ) = conn.query_row(
+                "SELECT ocv_preset, custom_ocv_array_string, my_node_firmware_version, out_path_length, latitude, longitude, last_heard_timestamp FROM contacts WHERE id = ?1;",
+                [&uid(2, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            )?;
+            assert_eq!(name, "Peer");
+            assert_eq!(flags & i64::from(meshcore::ContactFlags::FAVORITE.0), 1);
+            assert_eq!((blocked, muted, pinned), (0, 0, 1));
+            assert_eq!(nick.as_deref(), Some("Nick"));
+            assert_eq!(ocv.as_deref(), Some("p"));
+            assert_eq!(custom_ocv, None);
+            assert_eq!(fw.as_deref(), Some("1.2"));
+            assert_eq!((out_len, lat, lon, last_heard), (0, 37.0, -122.0, 10));
+            let avatar: Vec<u8> = conn.query_row(
+                "SELECT image_data FROM contact_avatars WHERE public_key = ?1;",
+                [&[0x21u8; 32][..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(avatar, b"AV21");
+
+            let (ch_name, ch_idx, ch_secret, ch_enabled, ch_region, ch_mode): (String, i64, Vec<u8>, i64, Option<String>, String) = conn.query_row(
+                "SELECT name, channel_index, secret, is_enabled, region_scope, flood_scope_mode_raw_value FROM channels WHERE radio_id = ?1 AND channel_index = 0;",
+                [&imp_rid[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )?;
+            assert_eq!(ch_name, "Ch0");
+            assert_eq!(ch_idx, 0);
+            assert_eq!(ch_secret, vec![0xAA; 16]);
+            assert_eq!(ch_enabled, 1);
+            assert_eq!(ch_region.as_deref(), Some("bay"));
+            assert_eq!(ch_mode, "specific");
+
+            let (msg_text, lp_url, lp_title, route_type, sender_name): (String, Option<String>, Option<String>, Option<i64>, Option<String>) = conn.query_row(
+                "SELECT text, link_preview_url, link_preview_title, route_type_raw_value, sender_node_name FROM messages WHERE id = ?1;",
+                [&uid(3, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+            assert_eq!(msg_text, "hello");
+            assert_eq!(lp_url.as_deref(), Some("https://example.com"));
+            assert_eq!(lp_title.as_deref(), Some("Ex"));
+            assert_eq!(route_type, Some(1));
+            assert_eq!(sender_name.as_deref(), Some("Alice"));
+
+            let (rx_emoji, rx_sender, rx_hash, rx_raw): (String, String, String, String) = conn.query_row(
+                "SELECT emoji, sender_name, message_hash, raw_text FROM reactions WHERE id = ?1;",
+                [&uid(5, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            assert_eq!((rx_emoji.as_str(), rx_sender.as_str(), rx_hash.as_str(), rx_raw.as_str()), ("👍", "Alice", "abcd", "raw"));
+
+            let (s_name, s_role, s_perm, s_batt, s_pin): (String, i64, i64, Option<i64>, i64) = conn.query_row(
+                "SELECT name, role_raw_value, permission_level_raw_value, last_battery_millivolts, is_pinned FROM remote_node_sessions WHERE id = ?1;",
+                [&uid(7, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+            assert_eq!((s_name.as_str(), s_role, s_perm, s_batt, s_pin), ("Room", 2, 2, Some(4100), 1));
+
+            let (rm_author, rm_text, rm_dk, rm_ack): (Option<String>, String, String, Option<i64>) = conn.query_row(
+                "SELECT author_name, text, deduplication_key, ack_code FROM room_messages WHERE id = ?1;",
+                [&uid(8, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            assert_eq!((rm_author.as_deref(), rm_text.as_str(), rm_dk.as_str(), rm_ack), (Some("Bob"), "room hi", "rdk-1", Some(77)));
+
+            let (tp_name, tp_bytes, tp_hs): (String, Vec<u8>, i64) = conn.query_row(
+                "SELECT name, path_bytes, hash_size FROM saved_trace_paths WHERE id = ?1;",
+                [&uid(9, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!((tp_name.as_str(), tp_bytes.as_slice(), tp_hs), ("Loop", &[1, 2][..], 1));
+            let (run_ok, run_rtt, run_hops, run_end): (i64, i64, Vec<u8>, Option<f64>) = conn.query_row(
+                "SELECT success, round_trip_ms, hops_data, end_snr FROM trace_path_runs WHERE id = ?1;",
+                [&uid(9, 2)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            assert_eq!((run_ok, run_rtt, run_end), (1, 88, None));
+            let hops: Vec<f64> = serde_json::from_slice(&run_hops).unwrap();
+            assert_eq!(hops, vec![1.5, -2.5]);
+
+            let (bs_name, bs_date): (String, f64) = conn.query_row(
+                "SELECT name, date_blocked FROM blocked_channel_senders WHERE id = ?1;",
+                [&uid(10, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!((bs_name.as_str(), bs_date), ("Troll", 500.0));
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]
@@ -631,22 +700,152 @@ fn finalize_enforces_foreign_keys_regardless_of_batch_order() {
         .unwrap();
     w.finalize("order-independent", &cancel).unwrap();
 
-    let tmp_bad = TempDir::new().unwrap();
-    let paths_bad = StoragePaths::with_single_dir(tmp_bad.path());
-    let mut w_bad = LocalMigrationWriter::create(&paths_bad, 1_000.0).unwrap();
-    w_bad
+    let tmp_orphans = TempDir::new().unwrap();
+    let paths_orphans = StoragePaths::with_single_dir(tmp_orphans.path());
+    let mut w_orphans = LocalMigrationWriter::create(&paths_orphans, 1_000.0).unwrap();
+    let (cid, valid_mid, missing_mid, orphan_rid) = (uid(2, 1), uid(3, 1), uid(3, 99), uid(1, 99));
+    let (valid_sid, missing_sid, valid_tp, missing_tp) =
+        (uid(7, 1), uid(7, 99), uid(9, 1), uid(9, 99));
+    w_orphans
         .ingest_devices_batch(&[device_row(uid(1, 10), rid, vec![0x11; 32])], &cancel)
         .unwrap();
-    w_bad
-        .ingest_reactions_batch(&[reaction_row(uid(5, 2), uid(3, 99), rid)], &cancel)
+    w_orphans
+        .ingest_contacts_batch(&[contact_row(cid, rid, vec![0x21; 32])], &cancel)
         .unwrap();
-    assert!(matches!(
-        w_bad.finalize("orphan-rejected", &cancel),
-        Err(StorageError::ForeignKeyViolation {
-            ref table,
-            ref parent
-        }) if table == "reactions" && parent == "messages"
-    ));
+    let mut dm_valid = message_row(valid_mid, rid, Some(cid));
+    dm_valid.channel_index = None;
+    dm_valid.text = "Migrated DM beacon".into();
+    let mut orphan_radio_msg = message_row(uid(3, 98), orphan_rid, None);
+    orphan_radio_msg.link_preview_url = Some("   ".to_owned());
+    w_orphans
+        .ingest_messages_batch(&[dm_valid, orphan_radio_msg], &cancel)
+        .unwrap();
+    {
+        let staging =
+            rusqlite::Connection::open(paths_orphans.local_migration_staging_path()).unwrap();
+        let has_fts: i64 = staging
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'messages_fts';",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_fts, 0);
+    }
+    w_orphans
+        .ingest_message_repeats_batch(
+            &[
+                repeat_row(uid(4, 1), valid_mid),
+                repeat_row(uid(4, 2), missing_mid),
+            ],
+            &cancel,
+        )
+        .unwrap();
+    w_orphans
+        .ingest_reactions_batch(
+            &[
+                reaction_row(uid(5, 1), valid_mid, rid),
+                reaction_row(uid(5, 2), missing_mid, rid),
+            ],
+            &cancel,
+        )
+        .unwrap();
+    let mut room_srv = session_row(valid_sid, rid, vec![0x51; 32]);
+    room_srv.role_raw_value = 3;
+    w_orphans
+        .ingest_remote_node_sessions_batch(&[room_srv], &cancel)
+        .unwrap();
+    let mut valid_rm = room_msg_row(uid(8, 1), valid_sid);
+    valid_rm.author_name = None;
+    valid_rm.author_key_prefix = vec![0xCA, 0xFE, 0xBA, 0xBE];
+    valid_rm.text = "Migrated room dispatch".into();
+    w_orphans
+        .ingest_room_messages_batch(&[valid_rm, room_msg_row(uid(8, 2), missing_sid)], &cancel)
+        .unwrap();
+    w_orphans
+        .ingest_saved_trace_paths_batch(&[trace_path_row(valid_tp, rid)], &cancel)
+        .unwrap();
+    w_orphans
+        .ingest_trace_path_runs_batch(
+            &[
+                trace_run_row(uid(10, 1), Some(valid_tp)),
+                trace_run_row(uid(10, 2), Some(missing_tp)),
+            ],
+            &cancel,
+        )
+        .unwrap();
+    w_orphans.finalize("orphan-pruned", &cancel).unwrap();
+
+    let store = SqliteStore::open(paths_orphans).unwrap();
+    assert_eq!(store.fetch_message_repeats(valid_mid).unwrap().len(), 1);
+    assert_eq!(store.fetch_message_repeats(missing_mid).unwrap().len(), 0);
+    assert_eq!(store.fetch_reactions(valid_mid, 10).unwrap().len(), 1);
+    assert_eq!(store.fetch_reactions(missing_mid, 10).unwrap().len(), 0);
+    let lp = store
+        .fetch_link_preview("https://example.com")
+        .unwrap()
+        .expect("migrated inline preview persisted in link_preview_data");
+    assert_eq!(lp.title.as_deref(), Some("Ex"));
+    assert_eq!(lp.image_data.as_deref(), Some(&b"IMG"[..]));
+    assert_eq!(lp.icon_data.as_deref(), Some(&b"ICO"[..]));
+    assert!(store.fetch_link_preview("   ").unwrap().is_none());
+    assert_eq!(
+        store
+            .fetch_room_messages(valid_sid, None, None)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .fetch_saved_trace_path(valid_tp)
+            .unwrap()
+            .unwrap()
+            .runs
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .search_direct_messages(rid, cid, "Migrated DM", false, 20, &cancel)
+            .unwrap()[0]
+            .id,
+        valid_mid
+    );
+    assert_eq!(
+        store
+            .search_room_messages(rid, valid_sid, "cafebabe", false, 20, &cancel)
+            .unwrap()[0]
+            .id,
+        uid(8, 1)
+    );
+    store
+        .with_read(|conn| {
+            let mut fk = conn.prepare("PRAGMA foreign_key_check;")?;
+            assert_eq!(fk.query_map([], |_| Ok(()))?.count(), 0);
+            for (tbl, exp) in [
+                ("message_repeats", 1i64),
+                ("link_preview_data", 1),
+                ("reactions", 1),
+                ("room_messages", 1),
+                ("trace_path_runs", 1),
+            ] {
+                let n: i64 =
+                    conn.query_row(&format!("SELECT COUNT(*) FROM {tbl};"), [], |r| r.get(0))?;
+                assert_eq!(n, exp, "{tbl}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    store
+        .with_write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO messages_fts(messages_fts, rank) VALUES('integrity-check', 1);
+                 INSERT INTO room_messages_fts(room_messages_fts, rank) VALUES('integrity-check', 1);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]
@@ -693,68 +892,6 @@ fn finalize_prunes_dangling_pending_sends_missing_either_parent() {
             Ok(())
         })
         .unwrap();
-}
-
-#[test]
-fn archive_prior_db_captures_uncheckpointed_wal_rows_via_vacuum_into() {
-    let dir = TempDir::new().unwrap();
-    let paths = StoragePaths::new(dir.path().join("db"), dir.path().join("staging"));
-    let cancel = AtomicBool::new(false);
-    let (dev_id, rid) = (uid(90, 1), uid(90, 2));
-
-    let mut w1 = LocalMigrationWriter::create(&paths, 1_700_000_000.0).unwrap();
-    w1.ingest_devices_batch(&[device_row(dev_id, rid, vec![0x91; 32])], &cancel)
-        .unwrap();
-    w1.finalize("fp-wal-v1", &cancel).unwrap();
-
-    {
-        let conn = rusqlite::Connection::open(paths.db_path()).unwrap();
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;")
-            .unwrap();
-        conn.execute(
-            "INSERT INTO store_meta (key, value) VALUES ('wal_only_marker', 'present-in-wal');",
-            [],
-        )
-        .unwrap();
-        let wal_bytes = fs::metadata(paths.wal_path()).unwrap().len();
-        assert!(
-            wal_bytes > 0,
-            "positive witness: WAL must hold uncheckpointed frames"
-        );
-    }
-
-    let mut w2 = LocalMigrationWriter::create(&paths, 1_700_000_500.0).unwrap();
-    w2.ingest_devices_batch(&[device_row(dev_id, rid, vec![0x91; 32])], &cancel)
-        .unwrap();
-    let archive_name = w2
-        .finalize_with_archive("fp-wal-v2", Some(1_700_000_500), &cancel)
-        .unwrap()
-        .expect("archive created");
-
-    let archive_dir = paths.staging_dir().join(&archive_name);
-    assert!(archive_dir.join("mc1.sqlite").exists());
-    assert!(
-        !archive_dir.join("mc1.sqlite-wal").exists(),
-        "VACUUM INTO archive must be a single self-contained file without sidecar WAL"
-    );
-
-    let archived = rusqlite::Connection::open(archive_dir.join("mc1.sqlite")).unwrap();
-    assert_eq!(
-        archived
-            .query_row::<String, _, _>("PRAGMA integrity_check;", [], |r| r.get(0))
-            .unwrap(),
-        "ok"
-    );
-    assert_eq!(
-        archived
-            .query_row::<String, _, _>(
-                "SELECT value FROM store_meta WHERE key = 'wal_only_marker';",
-                [],
-                |r| r.get(0)
-            )
-            .unwrap(),
-        "present-in-wal"
-    );
 }
 
 #[test]
@@ -835,90 +972,22 @@ fn local_migration_field_level_readbacks_and_sentinels() {
     dn.out_path_length = -1;
     w.ingest_discovered_nodes_batch(&[dn], &cancel).unwrap();
 
-    let mut blocked = recently_blocked_row(uid(15, 1), rid);
-    blocked.body = "🚀alert🔥".to_owned();
-    blocked.sender = Some("😀👋alert".to_owned());
-    blocked.match_data = serde_json::to_vec(&serde_json::json!({
-        "rule": {
-            "id": "00000000-0000-0000-0000-000000000099",
-            "phrase": "alert",
-            "lookIn": "messageOrSender",
-            "match": "contains"
-        },
-        "bodyHighlights": [{ "location": 2, "length": 5 }],
-        "senderHighlights": [{ "location": 4, "length": 5 }]
-    }))
-    .unwrap();
-    w.ingest_recently_blocked_messages_batch(&[blocked], &cancel)
-        .unwrap();
-
     w.finalize("fp-sentinels", &cancel).unwrap();
 
     let store = SqliteStore::open(paths).unwrap();
-    let blocked_rows = store.recently_blocked_messages().unwrap();
-    assert_eq!(blocked_rows.len(), 1);
-    let rb = &blocked_rows[0];
-    let rm = rb.rule_match.as_ref().expect("RuleMatch decoded");
-    assert_eq!(rm.rule.phrase, "alert");
-    assert_eq!(rm.rule.look_in, TextRuleLookIn::MessageOrSender);
-    assert_eq!(rm.rule.match_kind, TextRuleMatchKind::Contains);
-    assert_eq!(
-        rm.body_highlights,
-        vec![TextRuleHighlight {
-            location: 4,
-            length: 5
-        }]
-    );
-    assert_eq!(
-        rm.sender_highlights,
-        vec![TextRuleHighlight {
-            location: 8,
-            length: 5
-        }]
-    );
-    let bh = rm.body_highlights[0];
-    assert_eq!(
-        &rb.body[bh.location as usize..(bh.location + bh.length) as usize],
-        "alert"
-    );
-    let sh = rm.sender_highlights[0];
-    assert_eq!(
-        &rb.sender.as_deref().unwrap()[sh.location as usize..(sh.location + sh.length) as usize],
-        "alert"
-    );
-
-    let msg_with_blobs = store
-        .fetch_message_summary_by_id(uid(3, 1))
+    let msg_with_blobs = store.fetch_message(uid(3, 1)).unwrap().unwrap();
+    assert!(msg_with_blobs.link_preview_image_data.is_none());
+    assert!(msg_with_blobs.link_preview_icon_data.is_none());
+    let migrated_lp = store
+        .fetch_link_preview("https://example.com")
         .unwrap()
-        .unwrap();
-    assert!(msg_with_blobs.has_legacy_preview_blobs);
-    assert_eq!(
-        store
-            .fetch_legacy_message_preview_blobs(rid, uid(3, 1))
-            .unwrap(),
-        Some(LegacyMessagePreviewBlobs {
-            image_data: Some(b"HERO_IMG".to_vec()),
-            icon_data: Some(b"FAV_ICO".to_vec()),
-        })
-    );
-    assert_eq!(
-        store
-            .fetch_legacy_message_preview_blobs(uid(99, 99), uid(3, 1))
-            .unwrap(),
-        None
-    );
+        .expect("migrated inline preview in link_preview_data");
+    assert_eq!(migrated_lp.image_data.as_deref(), Some(&b"HERO_IMG"[..]));
+    assert_eq!(migrated_lp.icon_data.as_deref(), Some(&b"FAV_ICO"[..]));
 
-    let msg_without_blobs = store
-        .fetch_message_summary_by_id(uid(3, 2))
-        .unwrap()
-        .unwrap();
-    assert!(!msg_without_blobs.has_legacy_preview_blobs);
-    assert_eq!(
-        store
-            .fetch_legacy_message_preview_blobs(rid, uid(3, 2))
-            .unwrap(),
-        None
-    );
+    let msg_without_blobs = store.fetch_message(uid(3, 2)).unwrap().unwrap();
+    assert!(msg_without_blobs.link_preview_image_data.is_none());
+    assert!(msg_without_blobs.link_preview_icon_data.is_none());
     store
         .with_read(|conn| {
             for (idx, expected) in [None, Some(0i64), Some(1), Some(2), Some(3), None]
@@ -1208,26 +1277,10 @@ fn duplicate_device_key_and_orphan_radio_children_finalize_without_fk_violation(
         &cancel,
     )
     .unwrap();
-    w.ingest_rx_log_entries_batch(
-        &[
-            rx_log_row(uid(89, 5), rid_new),
-            rx_log_row(uid(89, 6), rid_orphan),
-        ],
-        &cancel,
-    )
-    .unwrap();
     w.ingest_pending_sends_batch(
         &[
             pending_send_row(uid(89, 7), rid_new, m_valid),
             pending_send_row(uid(89, 8), rid_old, m_old),
-        ],
-        &cancel,
-    )
-    .unwrap();
-    w.ingest_recently_blocked_messages_batch(
-        &[
-            recently_blocked_row(uid(89, 9), rid_new),
-            recently_blocked_row(uid(89, 10), rid_orphan),
         ],
         &cancel,
     )
@@ -1266,7 +1319,7 @@ fn duplicate_device_key_and_orphan_radio_children_finalize_without_fk_violation(
                 ("contacts", 1),
                 ("channels", 1),
                 ("messages", 1),
-                ("legacy_message_preview_blobs", 1),
+                ("link_preview_data", 1),
                 ("message_repeats", 1),
                 ("reactions", 1),
                 ("remote_node_sessions", 1),
@@ -1275,9 +1328,7 @@ fn duplicate_device_key_and_orphan_radio_children_finalize_without_fk_violation(
                 ("trace_path_runs", 1),
                 ("blocked_channel_senders", 1),
                 ("discovered_nodes", 1),
-                ("rx_log_entries", 1),
                 ("pending_sends", 1),
-                ("recently_blocked_messages", 1),
                 ("node_status_snapshots", 2),
             ] {
                 let cnt: i64 =
@@ -1358,4 +1409,406 @@ fn ingest_pending_sends_skips_missing_attempt_count_and_colliding_device_cascade
     assert_eq!(sends[0].ack_codes, None);
     assert_eq!(sends[0].ack_sent_at, None);
     assert_eq!(sends[0].ack_deadline, None);
+}
+
+#[test]
+fn swift_json_base64_uuid_strings_omitted_optionals_and_legacy_byte_arrays_roundtrip() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use mc1_store::migration::{
+        BlockedChannelSenderMigrationRow, ChannelMigrationRow, ContactAvatarMigrationRow,
+        ContactMigrationRow, DeviceMigrationRow, DiscoveredNodeMigrationRow,
+        LinkPreviewDataMigrationRow, MessageMigrationRow, MessageRepeatMigrationRow,
+        NodeStatusSnapshotMigrationRow, PendingSendMigrationRow, ReactionMigrationRow,
+        RemoteNodeSessionMigrationRow, RoomMessageMigrationRow, SavedTracePathMigrationRow,
+        TracePathRunMigrationRow,
+    };
+
+    fn roundtrip_omitting<T: serde::Serialize + serde::de::DeserializeOwned>(
+        row: &T,
+        omit: &[&str],
+        patch: impl FnOnce(&mut serde_json::Map<String, Value>),
+    ) -> T {
+        let mut v = serde_json::to_value(row).unwrap();
+        let obj = v.as_object_mut().unwrap();
+        for &k in omit {
+            obj.remove(k);
+        }
+        patch(obj);
+        serde_json::from_value(v).unwrap()
+    }
+
+    let (dev_id, rid, cid, mid, sid, tpid) = (
+        uid(1, 1),
+        uid(1, 2),
+        uid(2, 1),
+        uid(3, 1),
+        uid(7, 1),
+        uid(9, 1),
+    );
+    let mut base_dev = device_row(dev_id, rid, vec![0x11; 32]);
+    base_dev.tx_power = -3;
+    let dev: DeviceMigrationRow = roundtrip_omitting(&base_dev, &[], |o| {
+        assert!(o["public_key"].is_string() && o["id"].is_string());
+        assert!(o["connection_methods"][0]["bluetooth"]["peripheralUUID"].is_string());
+        o.insert(
+            "radio_id".into(),
+            Value::String(encode_hex_upper(&rid).to_lowercase()),
+        );
+    });
+    let av: ContactAvatarMigrationRow = roundtrip_omitting(
+        &ContactAvatarMigrationRow {
+            public_key_hex: encode_hex_upper(&[0x22; 32]),
+            image_data: b"AVATAR_PNG".to_vec(),
+            updated_at: 1_700_000_010.0,
+        },
+        &[],
+        |o| assert!(o["image_data"].is_string()),
+    );
+    let contact: ContactMigrationRow = roundtrip_omitting(
+        &contact_row(cid, rid, vec![0x22; 32]),
+        &["avatar_image_data"],
+        |o| {
+            o.insert("id".into(), Value::Array(cid.map(Value::from).to_vec()));
+        },
+    );
+    assert_eq!(contact.avatar_image_data, None);
+    let ch: ChannelMigrationRow = roundtrip_omitting(&channel_row(uid(6, 1), rid, 0), &[], |_| {});
+    let mut base_msg = message_row(mid, rid, Some(cid));
+    base_msg.channel_index = None;
+    base_msg.direction_raw_value = 1;
+    base_msg.deduplication_key = None;
+    let msg: MessageMigrationRow = roundtrip_omitting(
+        &base_msg,
+        &[
+            "reply_to_id",
+            "link_preview_icon_data",
+            "sender_key_prefix",
+            "reaction_target_message_id",
+            "deduplication_key",
+        ],
+        |o| {
+            o.insert(
+                "link_preview_image_data".into(),
+                Value::String(B64.encode(b"PREVIEW_IMG")),
+            );
+        },
+    );
+    assert_eq!(msg.link_preview_icon_data, None);
+    let rep: MessageRepeatMigrationRow =
+        roundtrip_omitting(&repeat_row(uid(4, 1), mid), &["rx_log_entry_id"], |_| {});
+    assert_eq!(rep.rx_log_entry_id, None);
+    let rx: ReactionMigrationRow =
+        roundtrip_omitting(&reaction_row(uid(5, 1), mid, rid), &["contact_id"], |_| {});
+    assert_eq!(rx.contact_id, None);
+    let sess: RemoteNodeSessionMigrationRow =
+        roundtrip_omitting(&session_row(sid, rid, vec![0x33; 32]), &[], |_| {});
+    let rmsg: RoomMessageMigrationRow =
+        roundtrip_omitting(&room_msg_row(uid(8, 1), sid), &[], |_| {});
+    let tp: SavedTracePathMigrationRow =
+        roundtrip_omitting(&trace_path_row(tpid, rid), &[], |_| {});
+    let tr: TracePathRunMigrationRow =
+        roundtrip_omitting(&trace_run_row(uid(10, 1), Some(tpid)), &[], |_| {});
+    let bs: BlockedChannelSenderMigrationRow =
+        roundtrip_omitting(&blocked_sender_row(uid(11, 1), rid), &[], |_| {});
+    let snap: NodeStatusSnapshotMigrationRow = roundtrip_omitting(
+        &snapshot_row(uid(12, 1), Some(rid)),
+        &["self_radio_id"],
+        |o| {
+            assert!(o["neighbor_snapshots"][0]["publicKeyPrefix"].is_string());
+            assert_eq!(o["telemetry_entries"][0]["type"], "voltage");
+        },
+    );
+    assert_eq!(snap.self_radio_id, None);
+    let disc: DiscoveredNodeMigrationRow = roundtrip_omitting(
+        &discovered_node_row(uid(13, 1), rid, vec![0x44; 32]),
+        &[],
+        |_| {},
+    );
+    let lp: LinkPreviewDataMigrationRow = roundtrip_omitting(
+        &link_preview_row("https://meshcore.one"),
+        &["icon_data"],
+        |_| {},
+    );
+    assert_eq!(lp.icon_data, None);
+    let ps_none: PendingSendMigrationRow = roundtrip_omitting(
+        &pending_send_row(uid(16, 2), rid, mid),
+        &["contact_id", "ack_codes"],
+        |_| {},
+    );
+    assert_eq!((ps_none.contact_id, ps_none.ack_codes), (None, None));
+    let ps: PendingSendMigrationRow =
+        roundtrip_omitting(&pending_send_row(uid(16, 1), rid, mid), &[], |o| {
+            o.insert(
+                "ack_codes".into(),
+                serde_json::json!([B64.encode([1, 2, 3, 4]), [5, 6, 7, 8]]),
+            );
+        });
+
+    let tmp = TempDir::new().unwrap();
+    let paths = StoragePaths::with_single_dir(tmp.path());
+    let cancel = AtomicBool::new(false);
+    let mut w = LocalMigrationWriter::create(&paths, 1_700_000_200.0).unwrap();
+    w.ingest_devices_batch(&[dev], &cancel).unwrap();
+    w.ingest_contact_avatars_batch(&[av], &cancel).unwrap();
+    w.ingest_contacts_batch(&[contact], &cancel).unwrap();
+    w.ingest_channels_batch(&[ch], &cancel).unwrap();
+    w.ingest_messages_batch(&[msg], &cancel).unwrap();
+    w.ingest_message_repeats_batch(&[rep], &cancel).unwrap();
+    w.ingest_reactions_batch(&[rx], &cancel).unwrap();
+    w.ingest_remote_node_sessions_batch(&[sess], &cancel)
+        .unwrap();
+    w.ingest_room_messages_batch(&[rmsg], &cancel).unwrap();
+    w.ingest_saved_trace_paths_batch(&[tp], &cancel).unwrap();
+    w.ingest_trace_path_runs_batch(&[tr], &cancel).unwrap();
+    w.ingest_blocked_channel_senders_batch(&[bs], &cancel)
+        .unwrap();
+    w.ingest_node_status_snapshots_batch(&[snap], &cancel)
+        .unwrap();
+    w.ingest_discovered_nodes_batch(&[disc], &cancel).unwrap();
+    w.ingest_link_preview_data_batch(&[lp], &cancel).unwrap();
+    w.ingest_pending_sends_batch(&[ps], &cancel).unwrap();
+    w.finalize("fp-swift-wire", &cancel).unwrap();
+
+    let store = SqliteStore::open(paths).unwrap();
+    let got_dev = store.fetch_device_by_radio_id(rid).unwrap().unwrap();
+    assert_eq!(
+        (got_dev.tx_power, got_dev.public_key.as_slice()),
+        (-3, &[0x11u8; 32][..])
+    );
+    let got_msg = store.fetch_message(mid).unwrap().unwrap();
+    assert_eq!(got_msg.deduplication_key, None);
+    let migrated_lp = store
+        .fetch_link_preview("https://example.com")
+        .unwrap()
+        .expect("inline message preview migrated into link_preview_data");
+    assert_eq!(migrated_lp.image_data.as_deref(), Some(&b"PREVIEW_IMG"[..]));
+    assert_eq!(migrated_lp.icon_data, None);
+    assert_eq!(
+        store.fetch_pending_sends(rid).unwrap()[0].ack_codes,
+        Some(vec![vec![1, 2, 3, 4], vec![5, 6, 7, 8]])
+    );
+    let got_lp = store
+        .fetch_link_preview("https://meshcore.one")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (got_lp.image_data.as_deref(), got_lp.icon_data),
+        (Some(&b"HERO"[..]), None)
+    );
+}
+
+#[test]
+fn migration_clears_stale_favorite_flag_and_filters_malformed_pending_send_ack_codes() {
+    let tmp = TempDir::new().unwrap();
+    let paths = StoragePaths::with_single_dir(tmp.path());
+    let cancel = AtomicBool::new(false);
+
+    let (dev_id, rid) = (uid(1, 50), uid(1, 51));
+    let (cid_unfav, cid_fav) = (uid(2, 50), uid(2, 51));
+    let (mid_mixed, mid_all_bad) = (uid(3, 50), uid(3, 51));
+    let (ps_mixed_id, ps_all_bad_id) = (uid(16, 50), uid(16, 51));
+
+    let mut c_unfav = contact_row(cid_unfav, rid, vec![0x61; 32]);
+    c_unfav.is_favorite = false;
+    c_unfav.flags = 0x11;
+
+    let mut c_fav = contact_row(cid_fav, rid, vec![0x62; 32]);
+    c_fav.is_favorite = true;
+    c_fav.flags = 0x10;
+
+    let mut ps_mixed = pending_send_row(ps_mixed_id, rid, mid_mixed);
+    ps_mixed.sequence = 1;
+    ps_mixed.ack_codes = Some(vec![
+        vec![1, 2],
+        vec![0xAA, 0xBB, 0xCC, 0xDD],
+        vec![9; 8],
+        vec![],
+    ]);
+
+    let mut ps_all_bad = pending_send_row(ps_all_bad_id, rid, mid_all_bad);
+    ps_all_bad.sequence = 2;
+    ps_all_bad.ack_codes = Some(vec![vec![1, 2, 3]]);
+
+    let mut w = LocalMigrationWriter::create(&paths, 1_700_000_300.0).unwrap();
+    w.ingest_devices_batch(&[device_row(dev_id, rid, vec![0x51; 32])], &cancel)
+        .unwrap();
+    w.ingest_contacts_batch(&[c_unfav, c_fav], &cancel).unwrap();
+    w.ingest_messages_batch(
+        &[
+            message_row(mid_mixed, rid, Some(cid_unfav)),
+            message_row(mid_all_bad, rid, Some(cid_fav)),
+        ],
+        &cancel,
+    )
+    .unwrap();
+    w.ingest_pending_sends_batch(&[ps_mixed, ps_all_bad], &cancel)
+        .unwrap();
+    w.finalize("fp-fav-and-ack-filter", &cancel).unwrap();
+
+    let store = SqliteStore::open(paths).unwrap();
+
+    let got_unfav = store
+        .fetch_contact_without_avatar_by_id(cid_unfav)
+        .unwrap()
+        .unwrap();
+    assert_eq!((got_unfav.flags, got_unfav.is_favorite), (0x10, false));
+
+    let got_fav = store
+        .fetch_contact_without_avatar_by_id(cid_fav)
+        .unwrap()
+        .unwrap();
+    assert_eq!((got_fav.flags, got_fav.is_favorite), (0x11, true));
+
+    let sends = store.fetch_pending_sends(rid).unwrap();
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[0].id, ps_mixed_id);
+    assert_eq!(sends[0].ack_codes, Some(vec![vec![0xAA, 0xBB, 0xCC, 0xDD]]));
+    assert_eq!(sends[1].id, ps_all_bad_id);
+    assert_eq!(sends[1].ack_codes, None);
+}
+
+#[test]
+fn migration_preserves_end_snr_and_leaves_outgoing_dedup_key_null() {
+    use mc1_store::backup::dto::MessageDto;
+    use mc1_store::migration::TracePathRunMigrationRow;
+    use mc1_store::store::messages::{
+        ChannelMessageSaveOutcome, MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING,
+        MESSAGE_STATUS_DELIVERED, MESSAGE_STATUS_SENT,
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let paths = StoragePaths::with_single_dir(tmp.path());
+    let cancel = AtomicBool::new(false);
+
+    let (dev_id, rid, cid, tpid) = (uid(1, 70), uid(1, 71), uid(2, 70), uid(9, 70));
+    let (run_some_id, run_none_id, run_legacy_id) = (uid(9, 71), uid(9, 72), uid(9, 73));
+    let (dm_out_id, ch_out_id, ch_in_id, ch_in_next_id) =
+        (uid(3, 70), uid(3, 71), uid(3, 72), uid(3, 73));
+
+    let mut run_some = trace_run_row(run_some_id, Some(tpid));
+    run_some.date = 410.0;
+    run_some.end_snr = Some(-4.25);
+
+    let mut run_none = trace_run_row(run_none_id, Some(tpid));
+    run_none.date = 411.0;
+    run_none.end_snr = None;
+
+    let legacy_json = serde_json::json!({
+        "id": encode_hex_upper(&run_legacy_id),
+        "saved_path_id": encode_hex_upper(&tpid),
+        "date": 412.0,
+        "success": true,
+        "round_trip_ms": 90,
+        "hops_snr": [2.0]
+    });
+    let mut legacy_obj = legacy_json.as_object().unwrap().clone();
+    legacy_obj.insert(
+        "id".into(),
+        Value::Array(run_legacy_id.map(Value::from).to_vec()),
+    );
+    legacy_obj.insert(
+        "saved_path_id".into(),
+        Value::Array(tpid.map(Value::from).to_vec()),
+    );
+    let run_legacy: TracePathRunMigrationRow =
+        serde_json::from_value(Value::Object(legacy_obj)).unwrap();
+    assert_eq!(run_legacy.end_snr, None);
+
+    let mut dm_out = message_row(dm_out_id, rid, Some(cid));
+    dm_out.channel_index = None;
+    dm_out.direction_raw_value = MESSAGE_DIRECTION_OUTGOING;
+    dm_out.status_raw_value = MESSAGE_STATUS_SENT;
+    dm_out.deduplication_key = None;
+
+    let mut ch_out = message_row(ch_out_id, rid, None);
+    ch_out.channel_index = Some(0);
+    ch_out.direction_raw_value = MESSAGE_DIRECTION_OUTGOING;
+    ch_out.status_raw_value = MESSAGE_STATUS_SENT;
+    ch_out.deduplication_key = None;
+
+    let mut ch_in = message_row(ch_in_id, rid, None);
+    ch_in.channel_index = Some(0);
+    ch_in.direction_raw_value = MESSAGE_DIRECTION_INCOMING;
+    ch_in.status_raw_value = MESSAGE_STATUS_DELIVERED;
+    ch_in.deduplication_key = None;
+    ch_in.text = "alpha".to_owned();
+    ch_in.timestamp = 500;
+
+    let mut bad_run = trace_run_row(uid(9, 74), Some(tpid));
+    bad_run.end_snr = Some(f64::NAN);
+
+    let mut w = LocalMigrationWriter::create(&paths, 1_700_000_400.0).unwrap();
+    w.ingest_devices_batch(&[device_row(dev_id, rid, vec![0x71; 32])], &cancel)
+        .unwrap();
+    w.ingest_contacts_batch(&[contact_row(cid, rid, vec![0x72; 32])], &cancel)
+        .unwrap();
+    w.ingest_channels_batch(&[channel_row(uid(6, 70), rid, 0)], &cancel)
+        .unwrap();
+    w.ingest_saved_trace_paths_batch(&[trace_path_row(tpid, rid)], &cancel)
+        .unwrap();
+    assert!(matches!(
+        w.ingest_trace_path_runs_batch(&[bad_run], &cancel),
+        Err(StorageError::NonFiniteFloat { field: "end_snr" })
+    ));
+    w.ingest_trace_path_runs_batch(&[run_some, run_none, run_legacy], &cancel)
+        .unwrap();
+    w.ingest_messages_batch(&[dm_out, ch_out, ch_in], &cancel)
+        .unwrap();
+    w.finalize("fp-b8-end-snr-and-dedup", &cancel).unwrap();
+
+    let store = SqliteStore::open(paths).unwrap();
+    let path = store.fetch_saved_trace_path(tpid).unwrap().unwrap();
+    assert_eq!(path.runs.len(), 3);
+    assert_eq!(path.runs[0].id, run_some_id);
+    assert_eq!(path.runs[0].end_snr, Some(-4.25));
+    assert_eq!(path.runs[1].id, run_none_id);
+    assert_eq!(path.runs[1].end_snr, None);
+    assert_eq!(path.runs[2].id, run_legacy_id);
+    assert_eq!(path.runs[2].end_snr, None);
+
+    assert_eq!(
+        store
+            .fetch_message(dm_out_id)
+            .unwrap()
+            .unwrap()
+            .deduplication_key,
+        None
+    );
+    assert_eq!(
+        store
+            .fetch_message(ch_out_id)
+            .unwrap()
+            .unwrap()
+            .deduplication_key,
+        None
+    );
+
+    let migrated_in = store.fetch_message(ch_in_id).unwrap().unwrap();
+    let synthesized_key = migrated_in
+        .deduplication_key
+        .clone()
+        .expect("incoming message without dedup key must synthesize one");
+    let next_in = MessageDto {
+        id: ch_in_next_id,
+        deduplication_key: Some("ch-0-next-key".to_owned()),
+        text: "beta".to_owned(),
+        timestamp: 501,
+        created_at: 501.0,
+        sort_date: 501.0,
+        ..migrated_in
+    };
+    assert_eq!(
+        store.save_received_channel_message(&next_in).unwrap(),
+        ChannelMessageSaveOutcome::Saved
+    );
+    let replay_in = MessageDto {
+        id: uid(3, 74),
+        deduplication_key: Some(synthesized_key),
+        ..next_in
+    };
+    assert_eq!(
+        store.save_received_channel_message(&replay_in).unwrap(),
+        ChannelMessageSaveOutcome::Duplicate(ch_in_id)
+    );
 }

@@ -18,6 +18,7 @@ public enum BLEError: Error, Sendable {
   case authenticationFailed
   case pairingFailed(String)
   case deviceConnectedToOtherApp
+  case dataTooLarge(maxSize: Int, actualSize: Int)
 }
 
 // MARK: - BLEError LocalizedError Conformance
@@ -53,6 +54,8 @@ extension BLEError: LocalizedError {
       "Bluetooth pairing failed: \(reason)"
     case .deviceConnectedToOtherApp:
       "This device is connected to another app. Only one app can use a mesh radio at a time to prevent communication issues."
+    case let .dataTooLarge(maxSize, actualSize):
+      "Data too large (\(actualSize) bytes, maximum is \(maxSize))."
     }
   }
 }

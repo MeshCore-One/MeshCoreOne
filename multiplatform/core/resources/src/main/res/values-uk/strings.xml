@@ -2527,6 +2527,7 @@
     <string name="settings_backup_import_success_dropped_footer_discovered_nodes">Ці виявлені вузли не вдалося відновити, бо список виявлення цієї рації заповнений (%1$d вузлів). Існуючі локальні вузли збережено; мережа mesh повторно оголосить відсутні.</string>
     <string name="settings_backup_import_success_dropped_footer_mixed">Деякі елементи не вдалося відновити: канали без вільного слота на рації та виявлені вузли, що перевищили місткість списку виявлення (%1$d вузлів). Звільніть слот каналу та повторно імпортуйте канали; мережа mesh повторно оголосить відсутні виявлені вузли.</string>
     <string name="settings_backup_import_success_done">Готово</string>
+    <string name="settings_backup_export_error_title">Помилка експорту</string>
     <string name="settings_backup_import_error_title">Помилка імпорту</string>
     <string name="settings_backup_import_error_dismiss">Закрити</string>
     <string name="settings_backup_import_cancelled_title">Імпорт скасовано</string>
@@ -2545,6 +2546,12 @@
     <string name="settings_backup_error_corrupted_manifest">Файл резервної копії пошкоджено. Заявлена кількість записів не збігається з фактичними даними.</string>
     <string name="settings_backup_error_export_failed">Не вдалося створити резервну копію: %1$s</string>
     <string name="settings_backup_error_import_failed">Не вдалося імпортувати резервну копію: %1$s</string>
+    <string name="settings_backup_error_disk_full">Недостатньо місця на цьому пристрої.</string>
+    <string name="settings_backup_error_device_locked">Розблокуйте пристрій перед експортом або імпортом резервної копії.</string>
+    <string name="settings_backup_error_radio_erase_pending">Завершіть розпочате скидання рації до заводських налаштувань перед експортом або імпортом резервної копії.</string>
+    <string name="settings_backup_migration_error_insufficient_storage">Недостатньо місця для перенесення даних застосунку. Звільніть місце і спробуйте знову.</string>
+    <string name="settings_backup_migration_error_cancelled">Перенесення даних застосунку скасовано.</string>
+    <string name="settings_backup_migration_error_failed">Не вдалося перенести дані застосунку: %1$s</string>
     <string name="settings_backup_export_success_title">Резервну копію збережено</string>
     <string name="settings_backup_export_success_included_section">Вміст резервної копії</string>
     <string name="settings_backup_export_success_done">Готово</string>

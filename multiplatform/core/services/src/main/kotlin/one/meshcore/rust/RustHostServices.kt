@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -34,6 +36,7 @@ import one.meshcore.chat.ChatPrewarmRefresher
 import one.meshcore.chat.ChatThreadStore
 import one.meshcore.chat.Conversation
 import one.meshcore.chat.ConversationListStore
+import one.meshcore.chat.DMSendBudget
 import one.meshcore.chat.EnvInputs
 import one.meshcore.chat.IncomingMessageEvent
 import one.meshcore.chat.MessageService
@@ -87,6 +90,7 @@ import one.meshcore.model.Uuid
 import one.meshcore.notification.ConversationKey
 import one.meshcore.notification.NotificationCoordinator
 import one.meshcore.notification.removeDeliveredForRoom
+import one.meshcore.prefs.PersistenceKeys
 import one.meshcore.prefs.PreferencesStore
 import one.meshcore.remotenode.InMemoryNodePasswordStore
 import one.meshcore.remotenode.NodeCliCoordinator
@@ -387,6 +391,7 @@ class RustHostServices(
     @Volatile private var engineReady: Boolean = host.connectionState.value is EngineConnectionState.Ready
     private val rustEventJob: Job
     private val dirtyEpochJob: Job
+    private val dmBudgetJob: Job?
     private val chatPrewarmCollectJob: Job
     private val fallbackCoordinatorRegistry = lazy { ChatCoordinatorRegistry(chatStore, scope) }
 
@@ -454,8 +459,39 @@ class RustHostServices(
                 }
             }
         }
+        dmBudgetJob = preferences?.let { prefs ->
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                combine(
+                    prefs.observeInt(PersistenceKeys.DM_DIRECT_ATTEMPTS),
+                    prefs.observeInt(PersistenceKeys.DM_FLOOD_ATTEMPTS),
+                ) { direct, flood ->
+                    val budget = DMSendBudget(
+                        direct ?: DMSendBudget.DEFAULT_DIRECT_ATTEMPTS,
+                        flood ?: DMSendBudget.DEFAULT_FLOOD_ATTEMPTS,
+                    )
+                    budget.directAttempts to budget.floodAttempts
+                }.distinctUntilChanged().collect { (direct, flood) ->
+                    syncDmSendBudget(direct, flood)
+                }
+            }
+        }
         rustEventJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             host.events.collect(::dispatchRustEvent)
+        }
+    }
+
+    private suspend fun syncDmSendBudget(direct: Int, flood: Int) {
+        try {
+            host.dispatch(
+                FfiSessionAction.SetDmSendBudget(
+                    directAttempts = direct.toUByte(),
+                    floodAttempts = flood.toUByte(),
+                ),
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (@Suppress("TooGenericExceptionCaught") error: Exception) {
+            syncLogger.warning("DM send budget sync failed: ${error.message ?: error}")
         }
     }
 
@@ -531,6 +567,17 @@ class RustHostServices(
         }
         if (!isNewSession) return
         textRulesStore?.load()
+        preferences?.let { prefs ->
+            runConnectPrune {
+                val budget = DMSendBudget.current(prefs)
+                host.dispatch(
+                    FfiSessionAction.SetDmSendBudget(
+                        directAttempts = budget.directAttempts.toUByte(),
+                        floodAttempts = budget.floodAttempts.toUByte(),
+                    ),
+                )
+            }
+        }
         if (activeRadioId == identity.radioId) {
             runConnectPrune {
                 debugLogStore?.pruneDebugLogEntries(
@@ -565,6 +612,7 @@ class RustHostServices(
             }
             rustEventJob.cancel()
             dirtyEpochJob.cancel()
+            dmBudgetJob?.cancel()
             chatPrewarmCollectJob.cancelAndJoin()
             if (fallbackCoordinatorRegistry.isInitialized()) fallbackCoordinatorRegistry.value.tearDown()
             hostJob.cancel()
@@ -632,7 +680,7 @@ class RustHostServices(
             is PushEvent.InboundCliResponse -> {
                 val pk = host.runBlockingIo {
                     it.fetchContact(FfiContactQuery.ByPublicKeyPrefix(event.radioId, event.senderPrefix))
-                        ?.contact?.publicKey
+                        ?.publicKey
                 }
                 if (pk == null) {
                     syncLogger.warning("Dropping CLI response: no contact found for sender")
@@ -721,15 +769,12 @@ class RustHostServices(
             PushEvent.SyncActivityStarted,
             PushEvent.SyncActivityEnded,
             is PushEvent.SyncExhausted,
-            is PushEvent.AdvertContactSyncCompleted,
             is PushEvent.WatchlistRefreshStarted,
             is PushEvent.WatchlistPhaseChanged,
             is PushEvent.WatchlistTargetCompleted,
             is PushEvent.WatchlistFailuresUpdated,
             is PushEvent.WatchlistRefreshFinished,
             is PushEvent.RadioWiFiChanged,
-            is PushEvent.ContactsChanged,
-            is PushEvent.DirtyScopes,
             is PushEvent.TraceSnrObserved,
             is PushEvent.RxLogEntryRecorded,
             is PushEvent.MeshBattery,

@@ -8,14 +8,14 @@ use crate::common::persistence_seeds::{
 use mc1_codecs::{ChannelId, ChannelSlotIndex};
 use mc1_store::StorageError;
 use mc1_store::backup::dto::RoomMessageDto;
-use mc1_store::channel_slots::{ChannelSlotUpsert, PersistedChannelSlot, diff_channel_slots};
+use mc1_store::channel_slots::{PersistedChannelSlot, diff_channel_slots};
 use mc1_store::store::{
     ChannelTextRulesDecision, ChannelTextRulesInput, TextRule, TextRuleLookIn, TextRuleMatchKind,
     TextRulesKind, TextRulesPreference, TextRulesSelection,
 };
 use meshcore::{ChannelInfo, ChannelSecret, ContactType};
 use rusqlite::params;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 fn sync_channels(
     store: &mc1_store::db::SqliteStore,
@@ -58,8 +58,16 @@ fn save_channel(
 }
 
 #[test]
-fn pending_radio_erase_filters_channels_traces_and_room_author_lookup() {
-    let (_dir, store) = open_temp_store();
+fn pending_radio_erase_blocks_backup_export_and_commit_and_keeps_reads_consistent() {
+    use mc1_store::BackupError;
+    use mc1_store::backup::commit::commit_staged_backup;
+    use mc1_store::backup::export::{ExportMetadata, export_backup};
+    use mc1_store::backup::stage::{BackupSource, stage_backup};
+    use mc1_store::store::messages::MESSAGE_DIRECTION_INCOMING;
+    use std::sync::atomic::AtomicBool;
+
+    let (dir, store) = open_temp_store();
+    let cancel = AtomicBool::new(false);
     let (live_id, live_rid) = (seed_uuid(100), seed_uuid(101));
     let (erase_id, erase_rid) = (seed_uuid(102), seed_uuid(103));
     let live_dev = make_device(
@@ -74,7 +82,7 @@ fn pending_radio_erase_filters_channels_traces_and_room_author_lookup() {
     let erase_dev = make_device(
         erase_id,
         erase_rid,
-        seed_pubkey(0x22, 2).to_vec(),
+        seed_pubkey(0x22, 1).to_vec(),
         "Erasing",
         false,
         vec![],
@@ -83,655 +91,126 @@ fn pending_radio_erase_filters_channels_traces_and_room_author_lookup() {
     store.save_device(&live_dev).unwrap();
     store.save_device(&erase_dev).unwrap();
 
-    let live_ch_id = save_channel(
-        &store,
-        live_rid,
-        &ChannelInfo {
-            index: 0,
-            name: "LiveCh".to_owned(),
-            secret: meshcore::Secret::new([0x11; 16]),
-        },
-    );
-    let erase_ch_id = save_channel(
-        &store,
-        erase_rid,
-        &ChannelInfo {
-            index: 1,
-            name: "EraseCh".to_owned(),
-            secret: meshcore::Secret::new([0x22; 16]),
-        },
-    );
-
-    let live_tp_id = seed_uuid(110);
-    let erase_tp_id = seed_uuid(111);
-    store
-        .create_saved_trace_path_with_id(live_tp_id, live_rid, "LivePath", &[1, 2], 1, 100.0, None)
-        .unwrap();
-    store
-        .create_saved_trace_path_with_id(
-            erase_tp_id,
-            erase_rid,
-            "ErasePath",
-            &[3, 4],
-            1,
-            101.0,
-            None,
-        )
-        .unwrap();
-
-    let erasing_author_pk = seed_pubkey(0x33, 0);
-    store
-        .save_contact_from_frame(
-            erase_rid,
-            &make_contact_frame(erasing_author_pk, "ErasingName", ContactType::Chat, 0, 10),
-        )
-        .unwrap();
-    let ws_author_pk = seed_pubkey(0x44, 0);
-    let (ws_cid, _) = store
-        .save_contact_from_frame(
-            live_rid,
-            &make_contact_frame(ws_author_pk, "RealFallback", ContactType::Chat, 0, 10),
-        )
-        .unwrap();
-    store
-        .with_write_tx(|tx| {
-            tx.execute(
-                "UPDATE contacts SET nickname = '   ' WHERE id = ?1;",
-                [&ws_cid[..]],
-            )?;
-            tx.execute(
-                "INSERT INTO remote_node_sessions (
-                    id, radio_id, public_key, name,
-                    role_raw_value, latitude, longitude, permission_level_raw_value,
-                    last_connected_date, unread_count, notification_level, is_pinned,
-                    neighbor_count, last_sync_timestamp
-                 ) VALUES (?1, ?2, ?3, 'RoomA', 3, 0.0, 0.0, 1, 10.0, 0, 2, 0, 0, 0);",
-                params![
-                    &seed_uuid(120)[..],
-                    &live_rid[..],
-                    &seed_pubkey(0x55, 0)[..]
-                ],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-
-    store.begin_radio_erase(&erase_dev, false).unwrap();
-
-    assert!(store.fetch_channels(erase_rid).unwrap().is_empty());
-    assert!(
-        store
-            .fetch_channels_with_local_meta(erase_rid)
-            .unwrap()
-            .is_empty()
-    );
-    assert!(matches!(
-        store.save_device(&erase_dev),
-        Err(StorageError::RadioErasePending)
-    ));
-    let mut erase_dev_rekeyed_id = erase_dev.clone();
-    erase_dev_rekeyed_id.id = seed_uuid(199);
-    assert!(matches!(
-        store.save_device(&erase_dev_rekeyed_id),
-        Err(StorageError::RadioErasePending)
-    ));
-    assert!(matches!(
-        store.save_contact_from_frame(
-            erase_rid,
-            &make_contact_frame(
-                seed_pubkey(0x98, 0),
-                "BlockedSingleContact",
-                ContactType::Chat,
-                0,
-                100,
-            ),
-        ),
-        Err(StorageError::RadioErasePending)
-    ));
-    assert!(
-        store
-            .apply_channel_batch_sync_plan(
-                erase_rid,
-                &mc1_store::channel_slots::ChannelBatchSyncPlan {
-                    upserts: vec![ChannelSlotUpsert::InsertNew {
-                        slot: ChannelSlotIndex(2),
-                        name: "Blocked".to_owned(),
-                        secret: meshcore::Secret::new([0x99; 16]),
-                    }],
-                    deletions: Vec::new(),
-                    message_wipes: Vec::new(),
-                    occupant_changed_slots: BTreeSet::new(),
-                },
-            )
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        store
-            .batch_save_contacts_from_frames(
-                erase_rid,
-                &[make_contact_frame(
-                    seed_pubkey(0x99, 0),
-                    "BlockedContact",
-                    ContactType::Chat,
-                    0,
-                    100,
-                )],
-                100.0,
-            )
-            .unwrap(),
-        0
-    );
-    assert!(
-        store
-            .fetch_channel_by_index(erase_rid, 2)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        store
-            .fetch_contact_without_avatar_by_public_key(erase_rid, &seed_pubkey(0x99, 0))
-            .unwrap()
-            .is_none()
-    );
-    assert!(store.fetch_channel_by_id(live_ch_id).unwrap().is_some());
-    assert!(
-        store
-            .fetch_channel_with_local_meta_by_id(live_ch_id)
-            .unwrap()
-            .is_some()
-    );
-    assert!(store.fetch_channel_by_id(erase_ch_id).unwrap().is_none());
-    assert!(
-        store
-            .fetch_channel_with_local_meta_by_id(erase_ch_id)
-            .unwrap()
-            .is_none()
-    );
-    assert!(store.fetch_saved_trace_path(live_tp_id).unwrap().is_some());
-    assert!(store.fetch_saved_trace_path(erase_tp_id).unwrap().is_none());
-
-    let saved_erasing_author = store
-        .insert_received_room_post(
-            &RoomMessageDto {
-                ack_code: None,
-                author_key_prefix: erasing_author_pk[..4].to_vec(),
-                author_name: None,
-                created_at: 200.0,
-                deduplication_key: "rm-erasing-author".to_owned(),
-                failure_seen: false,
-                id: seed_uuid(121),
-                is_from_self: false,
-                max_retry_attempts: 0,
-                retry_attempt: 0,
-                round_trip_time: None,
-                session_id: seed_uuid(120),
-                status_raw_value: 1,
-                text: "hello".to_owned(),
-                timestamp: 200,
-            },
-            live_rid,
-            true,
-        )
-        .unwrap();
-    assert_eq!(
-        saved_erasing_author.and_then(|m| m.author_name),
-        None,
-        "room post must not adopt contact name from pending_radio_erases radio"
-    );
-
-    let saved_ws_author = store
-        .insert_received_room_post(
-            &RoomMessageDto {
-                ack_code: None,
-                author_key_prefix: ws_author_pk[..4].to_vec(),
-                author_name: None,
-                created_at: 201.0,
-                deduplication_key: "rm-ws-author".to_owned(),
-                failure_seen: false,
-                id: seed_uuid(122),
-                is_from_self: false,
-                max_retry_attempts: 0,
-                retry_attempt: 0,
-                round_trip_time: None,
-                session_id: seed_uuid(120),
-                status_raw_value: 1,
-                text: "hello2".to_owned(),
-                timestamp: 201,
-            },
-            live_rid,
-            true,
-        )
-        .unwrap();
-    assert_eq!(
-        saved_ws_author.and_then(|m| m.author_name).as_deref(),
-        Some("RealFallback")
-    );
-
-    store.cancel_radio_erase(erase_rid).unwrap();
-    assert!(store.fetch_channel_by_id(erase_ch_id).unwrap().is_some());
-    assert!(
-        store
-            .fetch_channel_with_local_meta_by_id(erase_ch_id)
-            .unwrap()
-            .is_some()
-    );
-    assert!(store.fetch_saved_trace_path(erase_tp_id).unwrap().is_some());
-}
-
-#[test]
-fn pending_radio_erase_excludes_radio_from_export_and_point_reads() {
-    use mc1_store::backup::{
-        commit::commit_staged_backup,
-        export::{ExportMetadata, export_backup},
-        stage::{BackupLimits, stage_backup_reader_with_limits},
+    let ch_info = ChannelInfo {
+        index: 0,
+        name: "General".to_owned(),
+        secret: [0xAA; 16].into(),
     };
-    use mc1_store::db::{SqliteStore, StoragePaths};
-    use mc1_store::store::rooms::{REMOTE_NODE_ROLE_ROOM_SERVER, RoomSessionPresentation};
-    use std::io::Cursor;
-    use std::sync::atomic::AtomicBool;
-    use tempfile::TempDir;
-
-    let (_dir, store) = open_temp_store();
-    let (live_dev_id, live_rid) = (seed_uuid(150), seed_uuid(151));
-    let (erase_dev_id, erase_rid) = (seed_uuid(152), seed_uuid(153));
-    let live_pk = seed_pubkey(0x61, 1);
-    let erase_pk = seed_pubkey(0x62, 2);
-    let live_dev = make_device(
-        live_dev_id,
-        live_rid,
-        live_pk.to_vec(),
-        "LiveRadio",
-        true,
-        vec![],
-        vec!["#live".into()],
-    );
-    let erase_dev = make_device(
-        erase_dev_id,
-        erase_rid,
-        erase_pk.to_vec(),
-        "ErasingRadio",
-        false,
-        vec![],
-        vec!["#erase".into()],
-    );
-    store.save_device(&live_dev).unwrap();
-    store.save_device(&erase_dev).unwrap();
-
-    let live_ch_id = save_channel(
-        &store,
-        live_rid,
-        &ChannelInfo {
-            index: 1,
-            name: "#live-ch".into(),
-            secret: meshcore::Secret::new([0x31; 16]),
-        },
-    );
-    let erase_ch_id = save_channel(
-        &store,
-        erase_rid,
-        &ChannelInfo {
-            index: 1,
-            name: "#erase-ch".into(),
-            secret: meshcore::Secret::new([0x32; 16]),
-        },
-    );
-    let (live_cid, _) = store
-        .save_contact_from_frame(
-            live_rid,
-            &make_contact_frame(seed_pubkey(0x63, 0), "LivePeer", ContactType::Chat, 0, 100),
-        )
-        .unwrap();
-    let erase_peer_pk = seed_pubkey(0x64, 0);
-    let (erase_cid, _) = store
-        .save_contact_from_frame(
-            erase_rid,
-            &make_contact_frame(erase_peer_pk, "ErasePeer", ContactType::Chat, 0, 100),
-        )
-        .unwrap();
-    let live_mid = seed_uuid(160);
-    let erase_mid = seed_uuid(161);
+    let erase_ch_id = save_channel(&store, erase_rid, &ch_info);
+    let erase_msg_id = seed_uuid(110);
     store
         .save_message(&make_msg(
-            live_mid,
-            live_rid,
-            Some(live_cid),
-            None,
-            "live-msg",
-            1_700_000_100,
-            1_700_000_100.0,
-            0,
-            2,
-        ))
-        .unwrap();
-    store
-        .save_message(&make_msg(
-            erase_mid,
+            erase_msg_id,
             erase_rid,
-            Some(erase_cid),
             None,
-            "erase-msg",
-            1_700_000_101,
-            1_700_000_101.0,
-            0,
+            Some(0),
+            "pending-erase-msg",
+            1_700_000_010,
+            1_700_000_010.0,
+            MESSAGE_DIRECTION_INCOMING,
             2,
         ))
-        .unwrap();
-    let live_room_pk = seed_pubkey(0x65, 0);
-    let erase_room_pk = seed_pubkey(0x66, 0);
-    let live_sess = store
-        .reuse_or_create_remote_node_session(&RoomSessionPresentation {
-            radio_id: live_rid,
-            public_key: live_room_pk.to_vec(),
-            name: "LiveRoom".into(),
-            role: REMOTE_NODE_ROLE_ROOM_SERVER,
-            latitude: 0.0,
-            longitude: 0.0,
-        })
         .unwrap();
     let erase_sess = store
-        .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+        .reuse_or_create_remote_node_session(&mc1_store::store::rooms::RoomSessionPresentation {
             radio_id: erase_rid,
-            public_key: erase_room_pk.to_vec(),
-            name: "EraseRoom".into(),
-            role: REMOTE_NODE_ROLE_ROOM_SERVER,
+            public_key: seed_pubkey(0x33, 1).to_vec(),
+            name: "Room".to_owned(),
+            role: 3,
             latitude: 0.0,
             longitude: 0.0,
         })
         .unwrap();
-    let live_rm_id = seed_uuid(162);
-    let erase_rm_id = seed_uuid(163);
-    for (id, sid, text, ts) in [
-        (live_rm_id, live_sess.id, "live-room-post", 1_700_000_200u32),
-        (
-            erase_rm_id,
-            erase_sess.id,
-            "erase-room-post",
-            1_700_000_201u32,
-        ),
-    ] {
-        assert!(
-            store
-                .insert_outgoing_room_message(&RoomMessageDto {
-                    id,
-                    session_id: sid,
-                    author_key_prefix: vec![1, 2, 3, 4],
-                    author_name: Some("Author".into()),
-                    text: text.into(),
-                    timestamp: ts,
-                    created_at: f64::from(ts),
-                    is_from_self: true,
-                    deduplication_key: format!("dk-{ts}"),
-                    status_raw_value: 2,
-                    ack_code: None,
-                    round_trip_time: None,
-                    retry_attempt: 0,
-                    max_retry_attempts: 4,
-                    failure_seen: false,
-                })
-                .unwrap()
-        );
-    }
+    let erase_rm_id = seed_uuid(111);
     store
-        .create_saved_trace_path_with_id(
-            seed_uuid(164),
-            live_rid,
-            "LiveTrace",
-            &[1, 2],
-            1,
-            200.0,
-            None,
-        )
-        .unwrap();
-    let erase_tp_id = seed_uuid(165);
-    store
-        .create_saved_trace_path_with_id(
-            erase_tp_id,
-            erase_rid,
-            "EraseTrace",
-            &[3, 4],
-            1,
-            201.0,
-            None,
-        )
-        .unwrap();
-    store
-        .upsert_discovered_node(
-            live_rid,
-            &make_contact_frame(seed_pubkey(0x67, 0), "LiveDisc", ContactType::Chat, 0, 100),
-            100.0,
-        )
-        .unwrap();
-    store
-        .upsert_discovered_node(
-            erase_rid,
-            &make_contact_frame(seed_pubkey(0x68, 0), "EraseDisc", ContactType::Chat, 0, 100),
-            100.0,
-        )
-        .unwrap();
-    store
-        .record_self_telemetry_snapshot(erase_dev_id, erase_rid, &erase_pk, None, None, 300.0)
+        .insert_outgoing_room_message(&RoomMessageDto {
+            id: erase_rm_id,
+            session_id: erase_sess.id,
+            author_key_prefix: vec![0x01, 0x02, 0x03, 0x04, 0x05, 0x06],
+            author_name: Some("Alice".to_owned()),
+            text: "room-msg".to_owned(),
+            timestamp: 1_700_000_020,
+            created_at: 1_700_000_020.0,
+            is_from_self: true,
+            deduplication_key: "rm-erase-1".to_owned(),
+            status_raw_value: 2,
+            ack_code: None,
+            round_trip_time: None,
+            retry_attempt: 0,
+            max_retry_attempts: 3,
+            failure_seen: false,
+        })
         .unwrap();
 
-    assert_eq!(
-        store
-            .fetch_channel_by_index(erase_rid, 1)
-            .unwrap()
-            .map(|c| (c.id, c.name)),
-        Some((erase_ch_id, "#erase-ch".to_owned()))
-    );
-    assert_eq!(store.fetch_saved_trace_paths(erase_rid).unwrap().len(), 1);
-    assert_eq!(
-        store
-            .fetch_contacts_without_avatars(erase_rid)
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        store.fetch_remote_node_sessions(erase_rid).unwrap().len(),
-        1
-    );
-    assert_eq!(
-        store
-            .fetch_room_max_wire_timestamp(erase_rid, &erase_room_pk)
-            .unwrap(),
-        Some(1_700_000_201)
-    );
-    assert_eq!(store.fetch_discovered_nodes(erase_rid).unwrap().len(), 1);
-
-    let cancel = AtomicBool::new(false);
     let meta = ExportMetadata {
-        export_date: 1_700_000_500.0,
-        app_version: "1.9.0".into(),
-        app_build: "1".into(),
+        export_date: 1_700_000_100.0,
+        app_version: "2.0".to_owned(),
+        app_build: "1".to_owned(),
         user_defaults: None,
     };
-    let mut before_buf = Vec::new();
-    let before_export = export_backup(&store, &mut before_buf, &meta, &cancel).unwrap();
-    assert_eq!(before_export.version, 2);
-    assert_eq!(before_export.manifest.device_count, 2);
-    assert_eq!(before_export.manifest.channel_count, 2);
-    assert_eq!(before_export.manifest.contact_count, 2);
-    assert_eq!(before_export.manifest.message_count, 2);
-    assert_eq!(before_export.manifest.remote_node_session_count, 2);
-    assert_eq!(before_export.manifest.room_message_count, 2);
-    assert_eq!(before_export.manifest.saved_trace_path_count, 2);
-    assert_eq!(before_export.manifest.discovered_node_count, 2);
-    assert_eq!(before_export.manifest.node_status_snapshot_count, 1);
+    let mut baseline_backup = Vec::new();
+    let baseline_res = export_backup(&store, &mut baseline_backup, &meta, &cancel).unwrap();
+    assert_eq!(baseline_res.manifest.device_count, 2);
+    assert_eq!(baseline_res.manifest.message_count, 1);
 
-    store.begin_radio_erase(&erase_dev, false).unwrap();
+    let backup_path = dir.path().join("baseline.mc1backup");
+    std::fs::write(&backup_path, &baseline_backup).unwrap();
 
-    assert!(store.fetch_channels(erase_rid).unwrap().is_empty());
-    assert!(store.fetch_channel_by_id(erase_ch_id).unwrap().is_none());
-    assert!(store.fetch_saved_trace_path(erase_tp_id).unwrap().is_none());
-    assert!(
-        store
-            .fetch_contact_with_avatar_meta_by_id_any_radio(erase_cid)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        store
-            .fetch_remote_node_session_with_local_meta_by_id_visible(erase_sess.id)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        store
-            .fetch_room_message_visible(erase_rm_id)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        store
-            .fetch_message_summary_by_id(erase_mid)
-            .unwrap()
-            .is_none()
-    );
+    let erase_row = store.begin_radio_erase(&erase_dev, true).unwrap();
+    assert_eq!(erase_row.radio_id, erase_rid);
+    assert_eq!(erase_row.device_id, erase_id);
+    assert_eq!(erase_row.radio_name, "Erasing");
+    assert_eq!(erase_row.is_factory_reset, Some(true));
+    assert!(store.is_radio_erase_pending(erase_rid).unwrap());
 
-    assert!(store.fetch_device_by_radio_id(erase_rid).unwrap().is_some());
-    assert_eq!(
-        store
-            .fetch_contacts_without_avatars(erase_rid)
-            .unwrap()
-            .len(),
-        1
-    );
-    assert!(
-        store
-            .fetch_contact_without_avatar_by_id(erase_cid)
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        store
-            .fetch_contact_without_avatar_by_prefix(erase_rid, &erase_peer_pk[..4])
-            .unwrap()
-            .is_some()
-    );
-    assert_eq!(
-        store
-            .fetch_channel_by_index(erase_rid, 1)
-            .unwrap()
-            .map(|c| c.name),
-        Some("#erase-ch".to_owned())
-    );
-    assert_eq!(store.fetch_saved_trace_paths(erase_rid).unwrap().len(), 1);
-    assert_eq!(
-        store.fetch_remote_node_sessions(erase_rid).unwrap().len(),
-        1
-    );
-    assert!(
-        store
-            .fetch_remote_node_session_by_id(erase_sess.id)
-            .unwrap()
-            .is_some()
-    );
-    assert!(store.fetch_room_message(erase_rm_id).unwrap().is_some());
-    assert_eq!(
-        store
-            .fetch_room_max_wire_timestamp(erase_rid, &erase_room_pk)
-            .unwrap(),
-        Some(1_700_000_201)
-    );
-    assert!(store.fetch_message(erase_mid).unwrap().is_some());
-    assert_eq!(store.fetch_discovered_nodes(erase_rid).unwrap().len(), 1);
-
-    let mut erasing_buf = Vec::new();
-    let erasing_export = export_backup(&store, &mut erasing_buf, &meta, &cancel).unwrap();
-    assert_eq!(erasing_export.version, 1);
-    assert_eq!(erasing_export.manifest.device_count, 1);
-    assert_eq!(erasing_export.manifest.channel_count, 1);
-    assert_eq!(erasing_export.manifest.contact_count, 1);
-    assert_eq!(erasing_export.manifest.message_count, 1);
-    assert_eq!(erasing_export.manifest.remote_node_session_count, 1);
-    assert_eq!(erasing_export.manifest.room_message_count, 1);
-    assert_eq!(erasing_export.manifest.saved_trace_path_count, 1);
-    assert_eq!(erasing_export.manifest.discovered_node_count, 1);
-    assert_eq!(erasing_export.manifest.node_status_snapshot_count, 0);
-
-    let dst_dir = TempDir::new().unwrap();
-    let dst_store = SqliteStore::open(StoragePaths::with_single_dir(dst_dir.path())).unwrap();
-    let staged = stage_backup_reader_with_limits(
-        Cursor::new(&erasing_buf),
-        dst_dir.path(),
-        &cancel,
-        BackupLimits::default(),
-    )
-    .unwrap();
-    let res = commit_staged_backup(&dst_store, staged, 1_700_000_600, None, &cancel).unwrap();
-    assert_eq!(res.restored_devices.len(), 1);
-    assert_eq!(res.restored_devices[0].radio_id, live_rid);
-    assert_eq!(res.restored_devices[0].node_name, "LiveRadio");
-    assert!(
-        dst_store
-            .fetch_device_by_radio_id(erase_rid)
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        dst_store
-            .fetch_channel_by_index(live_rid, 1)
-            .unwrap()
-            .map(|c| c.name),
-        Some("#live-ch".to_owned())
-    );
-    assert_eq!(
-        dst_store.fetch_message(live_mid).unwrap().map(|m| m.text),
-        Some("live-msg".to_owned())
-    );
-    assert_eq!(
-        dst_store
-            .fetch_room_message(live_rm_id)
-            .unwrap()
-            .map(|m| m.text),
-        Some("live-room-post".to_owned())
-    );
-    assert_eq!(
-        dst_store
-            .fetch_saved_trace_paths(live_rid)
-            .unwrap()
-            .iter()
-            .map(|p| p.name.as_str())
-            .collect::<Vec<_>>(),
-        vec!["LiveTrace"]
-    );
-    assert_eq!(
-        store
-            .fetch_channel_by_id(live_ch_id)
-            .unwrap()
-            .map(|c| c.name),
-        Some("#live-ch".to_owned())
-    );
-
-    store.cancel_radio_erase(erase_rid).unwrap();
     assert_eq!(
         store
             .fetch_channel_by_id(erase_ch_id)
             .unwrap()
-            .map(|c| c.name),
-        Some("#erase-ch".to_owned())
-    );
-    assert!(store.fetch_saved_trace_path(erase_tp_id).unwrap().is_some());
-    assert!(
+            .map(|c| c.id),
         store
-            .fetch_contact_with_avatar_meta_by_id_any_radio(erase_cid)
+            .fetch_channel_by_index(erase_rid, 0)
             .unwrap()
-            .is_some()
+            .map(|c| c.id)
     );
-    assert!(
+    assert_eq!(
+        store.fetch_message(erase_msg_id).unwrap().map(|m| m.text),
+        Some("pending-erase-msg".to_owned())
+    );
+    assert_eq!(
         store
-            .fetch_message_summary_by_id(erase_mid)
+            .fetch_remote_node_session_by_id(erase_sess.id)
             .unwrap()
-            .is_some()
+            .map(|s| s.id),
+        Some(erase_sess.id)
     );
-    assert!(
+    assert_eq!(
         store
-            .fetch_room_message_visible(erase_rm_id)
+            .fetch_room_message(erase_rm_id)
             .unwrap()
-            .is_some()
+            .map(|m| m.text),
+        Some("room-msg".to_owned())
     );
+
+    let mut blocked_export = Vec::new();
+    assert!(matches!(
+        export_backup(&store, &mut blocked_export, &meta, &cancel),
+        Err(BackupError::Storage(StorageError::RadioErasePending))
+    ));
+    assert!(blocked_export.is_empty());
+
+    let staged = stage_backup(BackupSource::Path(backup_path), dir.path(), &cancel).unwrap();
+    assert!(matches!(
+        commit_staged_backup(&store, staged, 1_700_000_200, None, &cancel),
+        Err(BackupError::Storage(StorageError::RadioErasePending))
+    ));
+
+    store.cancel_radio_erase(erase_rid).unwrap();
+    assert!(!store.is_radio_erase_pending(erase_rid).unwrap());
+    let mut after_cancel = Vec::new();
+    let after_res = export_backup(&store, &mut after_cancel, &meta, &cancel).unwrap();
+    assert_eq!(after_res.manifest.device_count, 2);
+    assert_eq!(after_res.manifest.message_count, 1);
 }
 
 #[test]
@@ -1121,8 +600,10 @@ fn channel_and_room_text_rules_evaluate_current_db_state_regardless_of_expected_
             last_sync_timestamp: 0,
             last_message_date: None,
             unread_count: 0,
+            is_connected: false,
             is_pinned: false,
             notification_level: 2,
+            text_rules_override: Default::default(),
         })
         .unwrap();
     let author_pk = seed_pubkey(0x73, 3);

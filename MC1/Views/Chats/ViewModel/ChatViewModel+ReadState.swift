@@ -74,9 +74,6 @@ extension ChatViewModel {
     guard Self.latestReadStateOperations[key] == operationID else { return }
     let predecessor = Self.pendingReadStateTasks[key]?.task
     let task = Task { @MainActor in
-      #if DEBUG
-        await readStateBeforePredecessorInterleaveHook?()
-      #endif
       // Even superseded tasks wait, so successors cannot bypass an admitted predecessor.
       await predecessor?.value
       guard Self.latestReadStateOperations[key] == operationID else { return }
@@ -134,9 +131,6 @@ extension ChatViewModel {
     }
     do {
       let counts = try await dataStore.getTotalUnreadCounts(radioID: radioID)
-      #if DEBUG
-        await readStateBadgeFetchInterleaveHook?()
-      #endif
       guard !Task.isCancelled, shouldPublish() else { return }
       await NotificationService.updateAppIconBadge(
         unreadCounts: counts, notificationDefaults: notificationDefaults, systemOperations: notificationSystemOperations

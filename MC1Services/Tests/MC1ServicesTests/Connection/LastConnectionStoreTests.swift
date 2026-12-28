@@ -14,8 +14,8 @@ struct LastConnectionStoreTests {
   }
 
   @Test
-  func `persist then read round-trips deviceID, radioID, and deviceName`() throws {
-    try withIsolatedDefaults { defaults in
+  func `persist then read round-trips deviceID, radioID, and deviceName`() {
+    withIsolatedDefaults { defaults in
       let store = LastConnectionStore(defaults: defaults)
       let deviceID = UUID()
       let radioID = UUID()
@@ -29,8 +29,8 @@ struct LastConnectionStoreTests {
   }
 
   @Test
-  func `clear removes all three persisted values for the holder`() throws {
-    try withIsolatedDefaults { defaults in
+  func `clear removes all three persisted values for the holder`() {
+    withIsolatedDefaults { defaults in
       let store = LastConnectionStore(defaults: defaults)
       let deviceID = UUID()
       store.persist(deviceID: deviceID, radioID: UUID(), deviceName: "Test Radio")
@@ -44,8 +44,8 @@ struct LastConnectionStoreTests {
   }
 
   @Test
-  func `clear for a non-holder leaves last-connection keys intact`() throws {
-    try withIsolatedDefaults { defaults in
+  func `clear for a non-holder leaves last-connection keys intact`() {
+    withIsolatedDefaults { defaults in
       let store = LastConnectionStore(defaults: defaults)
       let holder = UUID()
       store.persist(deviceID: holder, radioID: UUID(), deviceName: "Holder Radio")
@@ -77,59 +77,6 @@ struct LastConnectionStoreTests {
 
       #expect(store.deviceID == nil)
       #expect(store.radioID == nil)
-    }
-  }
-
-  @Test
-  func `bond verification round-trips for the stamped device and is nil for others`() {
-    withIsolatedDefaults { defaults in
-      let store = LastConnectionStore(defaults: defaults)
-      let deviceID = UUID()
-
-      #expect(store.bondVerificationDate(for: deviceID) == nil)
-
-      let before = Date()
-      store.persistBondVerification(deviceID: deviceID)
-
-      let stamped = store.bondVerificationDate(for: deviceID)
-      #expect(stamped != nil)
-      if let stamped {
-        #expect(stamped >= before && stamped <= Date())
-      }
-      #expect(store.bondVerificationDate(for: UUID()) == nil)
-    }
-  }
-
-  @Test
-  func `a later bond verification for another device replaces the slot`() {
-    withIsolatedDefaults { defaults in
-      let store = LastConnectionStore(defaults: defaults)
-      let first = UUID()
-      let second = UUID()
-
-      store.persistBondVerification(deviceID: first)
-      store.persistBondVerification(deviceID: second)
-
-      #expect(store.bondVerificationDate(for: first) == nil)
-      #expect(store.bondVerificationDate(for: second) != nil)
-    }
-  }
-
-  @Test
-  func `clear removes the bond verification only for the bond-slot holder`() {
-    withIsolatedDefaults { defaults in
-      let store = LastConnectionStore(defaults: defaults)
-      let holder = UUID()
-      let other = UUID()
-      store.persistBondVerification(deviceID: holder)
-
-      store.clear(for: other)
-
-      #expect(store.bondVerificationDate(for: holder) != nil)
-
-      store.clear(for: holder)
-
-      #expect(store.bondVerificationDate(for: holder) == nil)
     }
   }
 

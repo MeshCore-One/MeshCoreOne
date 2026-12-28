@@ -33,6 +33,19 @@ extension ConnectionManager {
     systemPolicy: SystemRemovalPolicy
   ) async throws -> ConnectionRemovalResult {
     guard ownsRemovalSource(context) else { return .superseded }
+    if case .wholeDevice(deleteData: true) = policy {
+      let device = if let connectedDevice, context.identity.matches(ConnectionDeviceIdentity(connectedDevice)) {
+        connectedDevice
+      } else {
+        try await resolveRemovalDevice(context.identity, store: persistenceStore)
+      }
+      guard let device, ownsRemovalSource(context) else { return .superseded }
+      do {
+        return try await startRadioErase(device, context: context)
+      } catch DevicePairingError.cancelled {
+        return .cancelled
+      }
+    }
     let operationID = UUID()
     removalOperationID = operationID
     removalDeviceID = context.deviceID
@@ -81,24 +94,20 @@ extension ConnectionManager {
     }
     let terminal = sourceIsCurrent && affectsConnection ? beginDisconnect(reason: reason) : nil
     // Captured here, including when confirmation arrives after the Link is already detached.
-    // deleteData waits for this task; a nil task is already drained. Later retirement is not consulted.
-    let admittedWriterDrain: Task<Void, Never>? = if case .wholeDevice(deleteData: true) = policy { retirementTask } else { nil }
+    // Waiting on this task ensures Rust disconnects before demote/delete; a nil task is already drained.
+    let admittedWriterDrain = retirementTask
     let notifyOwnerID = terminal?.receipt.requestID ?? context.requestID
     let metadata: Task<DeviceDTO?, Error> = enqueueMetadata { store in
       await admittedWriterDrain?.value
       // A newer pairing of the same handle owns its new association and row.
       if !sourceIsCurrent, self.pairing.isDeviceConnectable(context.deviceID) { return nil }
       if !sourceIsCurrent, self.removalMatchesCurrent(context, policy: .wholeDevice(deleteData: false)) {
-        let kept = try await store.removeBluetoothMethod(peripheralID: context.deviceID)
-        await self.clearBondVerification(for: context.deviceID)
-        return kept
+        return try await store.removeBluetoothMethod(peripheralID: context.deviceID)
       }
       switch policy {
-      case let .wholeDevice(deleteData):
+      case .wholeDevice:
         if let current = try await self.resolveRemovalDevice(context.identity, store: store) {
-          if deleteData { try await store.deleteDeviceAndData(id: current.id) } else {
-            try await store.demoteDeviceToGhost(id: current.id)
-          }
+          try await store.demoteDeviceToGhost(id: current.id)
           await self.clearPersistedConnection(for: current.id, notifyingRequestID: notifyOwnerID)
         }
         await self.clearPersistedConnection(for: context.deviceID, notifyingRequestID: notifyOwnerID)
@@ -108,7 +117,6 @@ extension ConnectionManager {
           return nil
         }
         if let kept = try await store.removeBluetoothMethod(peripheralID: context.deviceID) {
-          await self.clearBondVerification(for: context.deviceID)
           return kept
         }
         if let current = try await self.resolveRemovalDevice(context.identity, store: store) {
@@ -148,6 +156,7 @@ extension ConnectionManager {
     case .wholeDevice:
       if let device = connectedDevice, context.identity.matches(ConnectionDeviceIdentity(device)) { return true }
       if let attempt = desiredRequest?.attempt, context.identity.matches(attempt.identity) { return true }
+      if let target = desiredRequest?.target, context.identity.matches(target: target) { return true }
       return desiredRequest?.target.deviceID == context.deviceID
     case .bluetoothAssociation:
       return desiredRequest?.target == .bluetooth(context.deviceID)

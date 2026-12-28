@@ -48,29 +48,6 @@ struct ChatViewModelReadStateTests {
     #expect(viewModel.liveConversation(id: environment.contact.id)?.unreadCount == 4)
   }
 
-  @Test
-  func `read cancels a stale reload so unread state cannot reappear`() async throws {
-    let environment = try await makeEnvironment()
-    defer { environment.cleanup() }
-    let viewModel = environment.viewModel
-    let arrived = Gate()
-    let resume = Gate()
-    viewModel.reloadInterleaveHook = {
-      await arrived.open()
-      await resume.wait()
-    }
-    let staleReload = viewModel.requestConversationReload()
-    await arrived.wait()
-    viewModel.reloadInterleaveHook = nil
-
-    await viewModel.setReadState(.direct(environment.contact), isRead: true)
-    await resume.open()
-    await staleReload?.value
-
-    #expect(viewModel.liveConversation(id: environment.contact.id)?.unreadCount == 0)
-    #expect(try await environment.store.fetchContact(id: environment.contact.id)?.unreadCount == 0)
-  }
-
   @Test(arguments: Kind.allCases, [false, true])
   func `connected row saves emit one event and clean up only on read`(kind: Kind, isRead: Bool) async throws {
     let environment = try await makeEnvironment(connected: true)
@@ -80,14 +57,14 @@ struct ChatViewModelReadStateTests {
     let stream = environment.sync.dataEvents()
 
     await environment.viewModel.setReadState(conversation, isRead: isRead)
-    environment.sync.finishDataEvents()
+    await environment.sync.retire()
     var events: [SyncDataEvent] = []
     for await event in stream {
       events.append(event)
     }
 
     #expect(events.count == 1)
-    #expect(environment.sync.conversationsVersion == 1)
+    #expect(await environment.sync.observedConversationsVersion() == 1)
     #expect(environment.recorder.removed == (isRead ? ["matching"] : []))
     #expect(environment.recorder.loads == (isRead ? 1 : 0))
     #expect(environment.recorder.badges.last == (isRead ? 8 : 12))

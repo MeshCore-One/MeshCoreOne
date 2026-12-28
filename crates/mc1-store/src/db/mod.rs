@@ -26,7 +26,6 @@ const LOCAL_STAGING_FILENAME: &str = "mc1.sqlite.staging";
 const BACKUP_STAGING_PREFIX: &str = "backup-staging-";
 const BACKUP_EXPORT_TMP_SUFFIX: &str = ".mc1backup.tmp";
 pub const MIGRATION_COPY_DIR_PREFIX: &str = "mc1-migration-copy-";
-pub const ROLLBACK_ARCHIVE_PREFIX: &str = "mc1-rollback-archive-";
 const STAGING_SUFFIXES: &[&str] = &[
     ".staging",
     ".staging-wal",

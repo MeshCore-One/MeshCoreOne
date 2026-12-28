@@ -11,16 +11,12 @@ pub mod ops;
 pub mod queries;
 pub mod runtime;
 
-use crate::custom_types::{PublicKey32, UuidBytes};
+use crate::custom_types::PublicKey32;
 use crate::error::FfiError;
 use crate::runtime::FfiCancelToken;
 use mc1_app::radio_presets::{self as presets, RadioRegionFilter};
 use mc1_app::{NoReplyCommandKind, RadioPresetCatalog, RadioRegion, SensorSettingsPage};
 use mc1_codecs::{ContactId, dedup, media, reactions};
-use mc1_store::db::{StoragePaths, sweep_orphan_staging_files as store_sweep_orphans};
-#[cfg(feature = "apple-swiftdata-migration")]
-use mc1_store::migration::read_migration_fingerprint_at_path as store_read_fingerprint_at_path;
-use mc1_store::store::{TextRuleMatch, TextRulesPreference};
 use meshcore::{CliResponse, generate_identity_seeded};
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -86,22 +82,6 @@ impl FfiStreamFramer {
             .unwrap_or_else(|e| e.into_inner())
             .decode_chunk(&chunk)
     }
-}
-
-#[cfg(feature = "apple-swiftdata-migration")]
-#[uniffi::export]
-pub fn read_migration_fingerprint_at_path(
-    db_dir: String,
-    staging_dir: String,
-) -> Result<Option<String>, FfiError> {
-    let paths = StoragePaths::new(db_dir, staging_dir);
-    Ok(store_read_fingerprint_at_path(&paths)?)
-}
-
-#[uniffi::export]
-pub fn sweep_orphan_staging_files(db_dir: String, staging_dir: String) -> Result<u64, FfiError> {
-    let paths = StoragePaths::new(db_dir, staging_dir);
-    Ok(store_sweep_orphans(&paths)? as u64)
 }
 
 #[uniffi::export]
@@ -309,11 +289,6 @@ pub fn parse_dm_reaction(text: String) -> Option<reactions::ParsedDmReaction> {
 }
 
 #[uniffi::export]
-pub fn parse_mco_reaction(text: String) -> Option<reactions::ParsedMcoReaction> {
-    reactions::parse_mco_reaction(&text)
-}
-
-#[uniffi::export]
 pub fn is_reaction_text(text: String, is_dm: bool) -> bool {
     reactions::is_reaction_text(&text, is_dm)
 }
@@ -321,25 +296,6 @@ pub fn is_reaction_text(text: String, is_dm: bool) -> bool {
 #[uniffi::export]
 pub fn generate_reaction_message_hash(text: String, timestamp: u32) -> String {
     reactions::generate_message_hash(&text, timestamp)
-}
-
-#[uniffi::export]
-pub fn generate_reaction_untimed_hash(data: Vec<u8>) -> String {
-    reactions::generate_untimed_hash(&data)
-}
-
-#[uniffi::export]
-pub fn compute_mco_reaction_hash(
-    timestamp: u32,
-    sender_name: Option<String>,
-    text: String,
-) -> String {
-    reactions::compute_mco_reaction_hash(timestamp, sender_name.as_deref(), &text)
-}
-
-#[uniffi::export]
-pub fn format_reaction_summary(entries: Vec<reactions::ReactionSummaryInput>) -> Option<String> {
-    reactions::format_reaction_summary(entries.iter().map(|e| (e.emoji.as_str(), e.received_at)))
 }
 
 #[uniffi::export]
@@ -354,20 +310,29 @@ pub fn room_message_dedup_key(timestamp: u32, author_key_prefix: Vec<u8>, text: 
 
 #[uniffi::export]
 pub fn content_based_dedup_key(
-    contact_id: Option<UuidBytes>,
+    contact_id: Option<Vec<u8>>,
     channel_index: Option<u8>,
     sender_node_name: Option<String>,
     timestamp: u32,
     content: String,
-) -> String {
-    let cid = contact_id.map(ContactId);
-    dedup::content_based_dedup_key(
+) -> Result<String, FfiError> {
+    let cid = contact_id
+        .map(|bytes| {
+            let len = bytes.len();
+            <[u8; 16]>::try_from(bytes)
+                .map(ContactId)
+                .map_err(|_| FfiError::InvalidArgument {
+                    detail: format!("contact_id must be 16 bytes, got {len}"),
+                })
+        })
+        .transpose()?;
+    Ok(dedup::content_based_dedup_key(
         cid.as_ref(),
         channel_index,
         sender_node_name.as_deref(),
         timestamp,
         &content,
-    )
+    ))
 }
 
 #[uniffi::export]
@@ -430,17 +395,6 @@ pub fn channel_reaction_target_for_transport(
         sender_node_name.as_deref(),
         local_node_name.as_deref(),
     )
-}
-
-#[uniffi::export]
-pub fn match_text_rules(
-    preference: TextRulesPreference,
-    body: Option<String>,
-    sender: Option<String>,
-) -> Option<TextRuleMatch> {
-    preference
-        .normalized()
-        .first_match(body.as_deref(), sender.as_deref())
 }
 
 #[uniffi::export]

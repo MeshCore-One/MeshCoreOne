@@ -7,9 +7,7 @@ use crate::remote_timeout::suggested_ack_timeout_ms;
 use crate::room_server::{
     ROOM_FALLBACK_SEND_ATTEMPTS, ROOM_INITIAL_SEND_ATTEMPTS, emit_room_status, room_can_post,
 };
-use crate::send_queue::{
-    QueuedDmItem, enqueue_err_to_session, is_transient_dm_session_error, is_transport_error,
-};
+use crate::send_queue::{QueuedDmItem, enqueue_err_to_session, is_transport_error};
 use crate::types::{DirtyScopes, DmSendBudget, EngineEffect};
 use mc1_codecs::{MonotonicMillis, PublicKey};
 use mc1_store::codec::uuid_v4::UuidBytes;
@@ -226,7 +224,7 @@ impl AppEngine {
                 budget: if item.is_single_attempt {
                     DmSendBudget::single_attempt()
                 } else {
-                    DmSendBudget::default()
+                    self.dm_send_budget
                 },
                 wire_timestamp: if bumps > 1 {
                     msg.timestamp
@@ -441,7 +439,7 @@ impl AppEngine {
                 }
                 Err(
                     SessionError::Cancelled
-                    | SessionError::Preempted { .. }
+                    | SessionError::Preempted
                     | SessionError::NotConnected
                     | SessionError::ConnectionLost,
                 ) => self.fail_active_dm(dm, cx),
@@ -496,39 +494,42 @@ impl AppEngine {
                 timestamp_updated,
                 wait_for_ack,
             } => {
-                if let Some(initial_ts) = uncommitted_initial_ts.take() {
+                let ts_updated = if let Some(initial_ts) = uncommitted_initial_ts.take() {
                     let _ = self
                         .store
                         .commit_outgoing_direct_message_timestamp(mid, dm.wire_timestamp)?;
-                    let ts_updated = dm.wire_timestamp != initial_ts;
-                    *timestamp_updated |= ts_updated;
-                    let status_update = self
-                        .store
-                        .update_message_status_unless_delivered_with_reaction(
-                            mid,
-                            MESSAGE_STATUS_SENT,
-                        )?;
-                    if status_update.updated {
-                        cx.fx.push(EngineEffect::Push(
-                            crate::types::PushEvent::MessageStatusResolved {
-                                message_id: mid,
-                                status: MESSAGE_STATUS_SENT,
-                                round_trip_time: None,
-                                timestamp_updated: ts_updated,
-                            },
-                        ));
-                        if let (Some(radio_id), Some(admission)) = (
-                            self.active.as_ref().and_then(|a| a.radio_id),
-                            status_update.reaction,
-                        ) {
-                            crate::sync_inbound_extras::emit_reaction_committed(
-                                cx.fx,
-                                radio_id,
-                                admission,
-                                Some(item.contact_id),
-                                None,
-                            );
-                        }
+                    let updated = dm.wire_timestamp != initial_ts;
+                    *timestamp_updated |= updated;
+                    updated
+                } else {
+                    false
+                };
+                let status_update = self
+                    .store
+                    .update_message_status_unless_delivered_with_reaction(
+                        mid,
+                        MESSAGE_STATUS_SENT,
+                    )?;
+                if status_update.updated {
+                    cx.fx.push(EngineEffect::Push(
+                        crate::types::PushEvent::MessageStatusResolved {
+                            message_id: mid,
+                            status: MESSAGE_STATUS_SENT,
+                            round_trip_time: None,
+                            timestamp_updated: ts_updated,
+                        },
+                    ));
+                    if let (Some(radio_id), Some(admission)) = (
+                        self.active.as_ref().and_then(|a| a.radio_id),
+                        status_update.reaction,
+                    ) {
+                        crate::sync_inbound_extras::emit_reaction_committed(
+                            cx.fx,
+                            radio_id,
+                            admission,
+                            Some(item.contact_id),
+                            None,
+                        );
                     }
                 }
                 if !*wait_for_ack {
@@ -681,19 +682,17 @@ impl AppEngine {
             }
         } else if !from_repush
             && matches!(err, SessionError::DeviceError { code } if code == ErrorCode::TableFull.as_byte())
-            && let Some(dl) =
-                self.next_pool_backoff(&mut dm.pool_backoff_retries, cx.clock.monotonic)
         {
-            dm.stage = DmSendStage::PoolBackoffWait(dl);
-            self.put_active_dm(dm);
-            return Ok(());
+            if let Some(dl) =
+                self.next_pool_backoff(&mut dm.pool_backoff_retries, cx.clock.monotonic)
+            {
+                dm.stage = DmSendStage::PoolBackoffWait(dl);
+                self.put_active_dm(dm);
+                return Ok(());
+            }
+            return self.fail_active_dm(dm, cx);
         }
-        let transient = if from_repush {
-            is_transport_error(&err)
-        } else {
-            is_transient_dm_session_error(&err)
-        };
-        if transient
+        if is_transport_error(&err)
             && let SendTarget::Dm {
                 item,
                 uncommitted_initial_ts: Some(_),
@@ -702,7 +701,10 @@ impl AppEngine {
         {
             let _ = self
                 .store
-                .update_message_status_unless_delivered(dm.message_id, MESSAGE_STATUS_PENDING)?;
+                .update_message_status_unless_delivered_with_reaction(
+                    dm.message_id,
+                    MESSAGE_STATUS_PENDING,
+                )?;
             if let Some(a) = self.active.as_mut() {
                 a.send_queue.dm_queue.push_front(item);
                 a.send_queue.dm_park_until = Some(Self::park_deadline_from(cx.clock));
@@ -875,9 +877,7 @@ impl AppEngine {
             )?;
         }
         if mutated {
-            fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-                DirtyScopes::MESSAGES,
-            )));
+            fx.push(EngineEffect::Dirty(DirtyScopes::MESSAGES));
         }
         Ok(())
     }

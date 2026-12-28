@@ -71,7 +71,6 @@ struct WatchlistView: View {
         hasAppearedOnce = true
       }
     }
-    .modifier(WatchlistAnnouncementModifier(coordinator: coordinator))
     .navigationTitle(L10n.Contacts.Contacts.List.watchlist)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
@@ -90,17 +89,6 @@ private struct LoadReadingsKey: Equatable {
   let radioID: UUID
   let rowIDs: [UUID]
   let reloadTick: Int
-}
-
-private struct WatchlistAnnouncementModifier: ViewModifier {
-  let coordinator: WatchlistRefreshCoordinator
-
-  func body(content: Content) -> some View {
-    content.onChange(of: coordinator.activePhase) { _, newPhase in
-      guard newPhase == .retryingViaFlood else { return }
-      AccessibilityNotification.Announcement(L10n.Contacts.Contacts.Watchlist.phaseRetryingViaFlood).post()
-    }
-  }
 }
 
 private struct WatchlistProgressSection: View {
@@ -235,8 +223,7 @@ private struct WatchlistRowItem: View {
           contact: contact,
           reading: coordinator.batteryReadings[contact.id],
           isActive: isActive,
-          activePhase: isActive ? coordinator.activePhase : nil,
-          phaseDeadline: isActive ? coordinator.phaseDeadline : nil
+          activePhase: isActive ? coordinator.activePhase : nil
         )
       }
       .buttonStyle(.plain)
@@ -351,26 +338,13 @@ private struct WatchlistStatusFooter: View {
   }
 }
 
-private struct CountdownSchedule: TimelineSchedule {
-  let deadline: Date
-  let isPaused: Bool
-
-  func entries(from startDate: Date, mode: TimelineScheduleMode) -> [Date] {
-    guard !isPaused else { return [startDate] }
-    let remaining = Int(ceil(deadline.timeIntervalSince(startDate)))
-    guard remaining > 0 else { return [startDate] }
-    return (0...remaining).map { startDate.addingTimeInterval(TimeInterval($0)) }
-  }
-}
-
 private struct WatchlistRow: View {
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let contact: ContactDTO
   let reading: WatchlistRefreshCoordinator.BatteryReading?
   let isActive: Bool
-  let activePhase: WatchlistRefreshCoordinator.RefreshPhase?
-  let phaseDeadline: Date?
+  let activePhase: RustRuntimeHost.WatchlistPhase?
 
   var body: some View {
     VStack(alignment: .leading, spacing: WatchlistRowLayout.rowSpacing) {
@@ -408,19 +382,7 @@ private struct WatchlistRow: View {
             .controlSize(.mini)
           Text(WatchlistReading.phaseText(activePhase ?? .checkingStatus))
             .font(.footnote)
-            .foregroundStyle(activePhase == .retryingViaFlood ? .orange : .secondary)
-          Spacer(minLength: 0)
-          if let phaseDeadline {
-            TimelineView(CountdownSchedule(deadline: phaseDeadline, isPaused: scenePhase == .background)) { context in
-              if let remaining = WatchlistReading.remainingSeconds(until: phaseDeadline, at: context.date) {
-                Text(WatchlistReading.countdownText(seconds: remaining))
-                  .font(.footnote.monospacedDigit())
-                  .foregroundStyle(.secondary)
-                  .contentTransition(.numericText(countsDown: true))
-                  .accessibilityLabel(L10n.RemoteNodes.RemoteNodes.Auth.secondsRemaining(remaining))
-              }
-            }
-          }
+            .foregroundStyle(.secondary)
         }
       }
     }

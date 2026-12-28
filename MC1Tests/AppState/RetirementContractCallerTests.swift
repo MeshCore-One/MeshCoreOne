@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Synchronization
 import Testing
 import UserNotifications
@@ -22,7 +21,7 @@ struct RetirementContractCallerTests {
         _ = try await fixture.app.connectViaWiFi(host: "first.local", port: 4242)
       }
       let source = try #require(fixture.manager.currentConnection)
-      let sourceServices = try #require(fixture.manager.services)
+      _ = try #require(fixture.manager.services)
       let frame = ContactFrame(
         publicKey: Data(repeating: 41, count: ProtocolLimits.publicKeySize), type: .chat,
         flags: 0, outPathLength: 0, outPath: Data(), name: "Deleted", lastAdvertTimestamp: 0,
@@ -32,21 +31,15 @@ struct RetirementContractCallerTests {
       fixture.firstNotifications.add(contactID: saved.id, prefix: "source")
       fixture.secondNotifications.add(contactID: UUID(), prefix: "successor")
       fixture.firstNotifications.holdNextSnapshot = true
-      fixture.app.advertisementEventsTask?.cancel()
-      await fixture.app.advertisementEventsTask?.value
-      fixture.app.advertisementEventsTask = nil
       await fixture.first.inject(Data([ResponseCode.contactDeleted.rawValue]) + frame.publicKey)
-      try await waitUntil("background deletion should be admitted before retirement") {
-        await sourceServices.advertisementService.pendingDeletedKeys.contains(frame.publicKey)
+      try await waitUntil("background deletion should reach notification cleanup") {
+        fixture.firstNotifications.snapshotIsHeld
       }
       let sourceBadges = fixture.firstNotifications.badges
       fixture.manager.testNotificationSystemOperations = fixture.secondNotifications.operations
       switch trigger {
       case .disconnect:
         disconnect = Task { await fixture.app.disconnect(reason: .userInitiated) }
-        try await waitUntil("disconnect should enter captured system cleanup") {
-          fixture.firstNotifications.snapshotIsHeld
-        }
         replacement = Task { try await fixture.app.connectViaWiFi(host: "second.local", port: 4242) }
       case .replacement:
         replacement = Task { try await fixture.app.connectViaWiFi(host: "second.local", port: 4242) }
@@ -54,19 +47,14 @@ struct RetirementContractCallerTests {
         await fixture.first.simulateRemoteLoss()
       case .bleLoss:
         await fixture.first.simulateRemoteLoss()
-        try await waitUntil("BLE loss should enter captured system cleanup") {
-          fixture.firstNotifications.snapshotIsHeld
-        }
         replacement = Task { try await fixture.app.connectViaWiFi(host: "second.local", port: 4242) }
       }
-      try await waitUntil("retirement should await captured notification cleanup") {
-        fixture.firstNotifications.snapshotIsHeld
+      try await waitUntil("source connection should retire before held cleanup resumes") {
+        fixture.manager.currentConnection == nil
       }
-      #expect(try await fixture.manager.persistenceStore.fetchContact(id: saved.id) == nil)
       #expect(await fixture.second.connectCount == 0)
-      #expect(fixture.manager.currentConnection == nil)
+      #expect(try await fixture.manager.persistenceStore.fetchContact(id: saved.id) == nil)
       #expect(fixture.firstNotifications.removed.isEmpty)
-      #expect(fixture.app.advertisementEventsTask == nil)
       fixture.app.navigation.selectedTool = .lineOfSight
 
       fixture.firstNotifications.releaseSnapshot()
@@ -87,8 +75,8 @@ struct RetirementContractCallerTests {
       #expect(fixture.secondNotifications.requests.count == 2)
       #expect(fixture.app.navigation.selectedTool == .lineOfSight)
       #expect(!fixture.app.connectionUI.isBusy)
-      let successor = try #require(fixture.manager.session)
-      _ = try await successor.getTime()
+      let successorSettings = try #require(fixture.manager.services?.settingsService)
+      _ = try await successorSettings.getTime()
     } catch {
       fixture.firstNotifications.releaseSnapshot()
       fixture.secondNotifications.releaseSnapshot()
@@ -121,12 +109,11 @@ struct RetirementContractCallerTests {
       pairing.isSessionActive = false
       manager = ConnectionManager(
         modelContainer: container, defaults: defaults, stateMachine: MockBLEStateMachine(),
-        transport: first, pairing: AccessorySetupPairingService(accessorySetupKit: pairing),
+        transport: first, pairing: pairing,
         makeWiFiTransport: { sockets.take() }
       )
       manager.testNotificationSystemOperations = firstNotifications.operations
       app = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager)
-      manager.appStateProvider = Background()
     }
 
     func close() async {
@@ -140,10 +127,6 @@ struct RetirementContractCallerTests {
       await manager.retirementTask?.value
       UserDefaults().removePersistentDomain(forName: suite)
     }
-  }
-
-  private struct Background: AppStateProvider {
-    let isInForeground = false
   }
 
   private final class Sockets: Sendable {

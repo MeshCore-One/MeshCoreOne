@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 public extension LPPSensorType {
   /// Converts an SI telemetry value to the user's locale-preferred unit.

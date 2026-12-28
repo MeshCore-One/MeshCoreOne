@@ -42,6 +42,15 @@ public enum NodeSettingsResponseParser {
     return String(match.output.0)
   }
 
+  static func makeClockDateFormatter() -> DateFormatter {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.dateFormat = clockResponseDateFormat
+    formatter.timeZone = TimeZone(identifier: "UTC")
+    return formatter
+  }
+
   /// Parses a firmware clock response like "06:40 - 18/4/2025 UTC" into a `Date`.
   /// Returns `nil` when the text doesn't carry the expected UTC clock shape.
   public static func utcDate(fromClockResponse response: String) -> Date? {
@@ -50,9 +59,7 @@ public enum NodeSettingsResponseParser {
     guard let match = response.firstMatch(of: clockResponseRegex) else { return nil }
 
     // A fresh formatter per call keeps this Sendable; clock parsing is rare.
-    let formatter = DateFormatter()
-    formatter.dateFormat = clockResponseDateFormat
-    formatter.timeZone = TimeZone(identifier: "UTC")
+    let formatter = makeClockDateFormatter()
     return formatter.date(from: "\(match.output.1) \(match.output.2)")
   }
 

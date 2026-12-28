@@ -8,13 +8,13 @@ import Testing
 @Suite("AppState radioLocation")
 struct AppStateRadioLocationTests {
   private func makeDevice(latitude: Double, longitude: Double) -> DeviceDTO {
-    DeviceDTO(from: Device(
+    DeviceDTO.testFixture(
       radioID: UUID(),
       publicKey: Data(repeating: 0x01, count: ProtocolLimits.publicKeySize),
       nodeName: "Radio",
       latitude: latitude,
       longitude: longitude
-    ))
+    )
   }
 
   @Test

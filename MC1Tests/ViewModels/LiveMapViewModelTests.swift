@@ -2,7 +2,6 @@ import CoreLocation
 import Foundation
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
 import Testing
 
 @MainActor
@@ -184,46 +183,64 @@ struct LiveMapViewModelTests {
 
   @Test
   func `a service change resets replay, selection, animations, and routes`() async throws {
-    let servicesA = try await ServiceContainer.forTesting(session: MeshCoreSession(transport: MockTransport()))
-    let servicesB = try await ServiceContainer.forTesting(session: MeshCoreSession(transport: MockTransport()))
-    let serviceA = servicesA.rxLogService
-    await serviceA.startEventMonitoring(radioID: UUID())
-    defer { Task { await serviceA.stopEventMonitoring() } }
+    let suiteA = "test.livemap.a.\(UUID().uuidString)"
+    let defaultsA = try #require(UserDefaults(suiteName: suiteA))
+    defer { defaultsA.removePersistentDomain(forName: suiteA) }
 
-    let current = Box<RxLogService?>(serviceA)
-    let viewModel = LiveMapViewModel()
-    viewModel.configure(
-      rxLogService: { current.value },
-      dataStore: { nil },
-      radioID: { [radioID] in radioID },
-      radioLocation: { LiveMapFixtures.coordinate(40.5) }
+    let containerA = try TestRustContainer()
+    let radioA = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xA1, count: 32))
+    let pairingA = MockAccessorySetupKitService(requiresActiveSession: false)
+    pairingA.isSessionActive = false
+    let managerA = ConnectionManager(
+      modelContainer: containerA,
+      defaults: defaultsA,
+      stateMachine: MockBLEStateMachine(),
+      transport: radioA,
+      pairing: pairingA
     )
-    await viewModel.subscribe()
+    let servicesB = try ServiceContainer.forTesting()
 
-    let packet = ParsedRxLogData(
-      snr: nil, rssi: nil, rawPayload: Data([0x11]), routeType: .flood, payloadType: .unknown,
-      payloadVersion: 0, payloadTypeBits: 0, transportCode: nil,
-      pathLength: 0, pathNodes: [], packetPayload: Data([0x11])
-    )
-    await serviceA.process(packet)
-    try await waitUntil(timeout: .seconds(1), "arrival from service A") { !viewModel.arrivals.isEmpty }
-    viewModel.selectedPacketHash = viewModel.arrivals[0].packetHash
-    viewModel.enterReplay()
-    _ = viewModel.route(for: viewModel.arrivals[0])
-    #expect(viewModel.mode.isReplay)
-    #expect(viewModel.routeCacheCountForTesting > 0)
+    do {
+      _ = try await managerA.connect(to: UUID())
+      let serviceA = try #require(managerA.services?.rxLogService)
 
-    current.value = servicesB.rxLogService
-    await viewModel.subscribe()
+      let current = Box<RxLogService?>(serviceA)
+      let viewModel = LiveMapViewModel()
+      viewModel.configure(
+        rxLogService: { current.value },
+        dataStore: { nil },
+        radioID: { [radioID] in radioID },
+        radioLocation: { LiveMapFixtures.coordinate(40.5) }
+      )
+      await viewModel.subscribe()
 
-    #expect(viewModel.mode == .live)
-    #expect(viewModel.selectedPacketHash == nil)
-    #expect(viewModel.selectedArrivals.isEmpty)
-    #expect(viewModel.scheduler.animations.isEmpty)
-    #expect(!viewModel.scheduler.hasTrails)
-    #expect(viewModel.routeCacheCountForTesting == 0)
-    #expect(viewModel.arrivals.isEmpty)
-    viewModel.unsubscribe()
+      let frame = Data([ResponseCode.logData.rawValue, 20, UInt8(bitPattern: Int8(-70)), 0x3D, 0x00, 0x11])
+      await radioA.inject(frame)
+      try await waitUntil(timeout: .seconds(2), "arrival from service A") { !viewModel.arrivals.isEmpty }
+      viewModel.selectedPacketHash = viewModel.arrivals[0].packetHash
+      viewModel.enterReplay()
+      _ = viewModel.route(for: viewModel.arrivals[0])
+      #expect(viewModel.mode.isReplay)
+      #expect(viewModel.routeCacheCountForTesting > 0)
+
+      current.value = servicesB.rxLogService
+      await viewModel.subscribe()
+
+      #expect(viewModel.mode == .live)
+      #expect(viewModel.selectedPacketHash == nil)
+      #expect(viewModel.selectedArrivals.isEmpty)
+      #expect(viewModel.scheduler.animations.isEmpty)
+      #expect(!viewModel.scheduler.hasTrails)
+      #expect(viewModel.routeCacheCountForTesting == 0)
+      #expect(viewModel.arrivals.isEmpty)
+      viewModel.unsubscribe()
+      _ = await managerA.disconnect(reason: .userInitiated)
+      containerA.shutdown()
+    } catch {
+      _ = await managerA.disconnect(reason: .userInitiated)
+      containerA.shutdown()
+      throw error
+    }
   }
 
   @Test

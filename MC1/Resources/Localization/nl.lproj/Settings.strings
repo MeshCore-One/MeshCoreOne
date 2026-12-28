@@ -2347,6 +2347,9 @@
 /* Import success done button */
 "settings.backup.import.success.done" = "Gereed";
 
+/* Export failure title */
+"settings.backup.export.error.title" = "Export mislukt";
+
 /* Import failure title */
 "settings.backup.import.error.title" = "Import mislukt";
 
@@ -2401,6 +2404,24 @@
 
 /* Backup error: import failed; %@ is underlying error */
 "settings.backup.error.import_failed" = "Back-up importeren mislukt: %@";
+
+/* Backup error: device storage is full */
+"settings.backup.error.disk_full" = "Er is niet genoeg opslagruimte beschikbaar op dit apparaat.";
+
+/* Backup error: device is locked during backup operation */
+"settings.backup.error.device_locked" = "Ontgrendel dit apparaat voordat je een back-up exporteert of importeert.";
+
+/* Backup error: pending radio erase blocks backup operation */
+"settings.backup.error.radio_erase_pending" = "Maak het wissen van de radio af voordat je een back-up exporteert of importeert.";
+
+/* Legacy migration error: insufficient storage space */
+"settings.backup.migration.error.insufficient_storage" = "Niet genoeg opslagruimte voor de migratie van app-gegevens. Maak ruimte vrij en probeer het opnieuw.";
+
+/* Legacy migration error: migration cancelled */
+"settings.backup.migration.error.cancelled" = "De migratie van app-gegevens is geannuleerd.";
+
+/* Legacy migration error: migration failed; %@ is underlying error */
+"settings.backup.migration.error.failed" = "App-gegevens migreren mislukt: %@";
 
 // MARK: - Export success
 

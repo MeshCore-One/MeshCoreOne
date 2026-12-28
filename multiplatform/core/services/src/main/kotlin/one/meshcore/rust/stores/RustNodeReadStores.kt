@@ -69,8 +69,6 @@ import one.meshcore.textrules.TextRulesPreference
 import one.meshcore.textrules.toDomainRuleMatch
 import one.meshcore.textrules.toFfiKind
 import one.meshcore.textrules.toFfiPreference
-import one.meshcore.textrules.toFfiRule
-import one.meshcore.textrules.utf16HighlightToUtf8Span
 import one.meshcore.tools.DecryptStatus
 import one.meshcore.tools.MAX_RX_LOG_ENTRIES
 import one.meshcore.tools.PacketRate
@@ -84,7 +82,6 @@ import uniffi.mc1_ffi.FfiDeviceQuery
 import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiNodeSnapshotQuery
 import uniffi.mc1_ffi.FfiRemoteSessionQuery
-import uniffi.mc1_ffi.FfiRemoteSessionRow
 import uniffi.mc1_ffi.FfiSavedTracePathQuery
 import uniffi.mc1_ffi.FfiSessionAction
 import uniffi.mc1_ffi.FfiStoreMutation
@@ -99,12 +96,11 @@ import uniffi.mc1_store.DeviceDto as RustDeviceRow
 import uniffi.mc1_store.LinkPreviewDataDto as RustLinkPreviewRow
 import uniffi.mc1_store.MessagePageCursor as RustMessagePageCursor
 import uniffi.mc1_store.NodeStatusSnapshotDto as RustNodeSnapshotRow
-import uniffi.mc1_store.RecentlyBlockedMessageDto as RustRecentlyBlockedMessageRow
+import uniffi.mc1_store.RemoteNodeSessionDto as RustRemoteSessionRow
 import uniffi.mc1_store.RoomMessageDto as RustRoomMessageRow
 import uniffi.mc1_store.RxLogEntryDto as RustRxLogRow
 import uniffi.mc1_store.SearchConversationKind as RustSearchConversationKind
 import uniffi.mc1_store.TelemetrySnapshotEntryDto as RustTelemetrySnapshotEntry
-import uniffi.mc1_store.TextRuleMatch as RustTextRuleMatch
 import uniffi.mc1_store.TextRulesKind as RustTextRulesKind
 import uniffi.mc1_store.TextRulesOverride as RustTextRulesOverride
 import uniffi.mc1_store.TracePathRunDto as RustTracePathRunRow
@@ -173,33 +169,30 @@ fun RustDeviceRow.toDomainDto(): DeviceDto = DeviceDto(
     appliedRadioPresetID = appliedRadioPresetId,
 )
 
-fun FfiRemoteSessionRow.toDomainDto(): RemoteNodeSessionDto {
-    val s = meta.session
-    return RemoteNodeSessionDto(
-        id = s.id.toMc1Uuid(),
-        radioID = s.radioId.toMc1Uuid(),
-        publicKey = s.publicKey,
-        name = s.name,
-        role = RemoteNodeRole.fromRaw(s.role.toInt()) ?: RemoteNodeRole.REPEATER,
-        latitude = s.latitude,
-        longitude = s.longitude,
-        isConnected = isConnected,
-        permissionLevel = RoomPermissionLevel.fromRaw(s.permissionLevel.toInt()) ?: RoomPermissionLevel.GUEST,
-        unreadCount = s.unreadCount.toInt(),
-        notificationLevel = NotificationLevel.fromRaw(s.notificationLevel.toInt()) ?: NotificationLevel.ALL,
-        isPinned = s.isPinned,
-        neighborCount = s.neighborCount.toInt(),
-        lastSyncTimestamp = s.lastSyncTimestamp.toLong(),
-        lastConnectedDate = s.lastConnectedDate,
-        lastBatteryMillivolts = s.lastBatteryMillivolts?.toInt(),
-        lastUptimeSeconds = s.lastUptimeSeconds?.toLong(),
-        lastNoiseFloor = s.lastNoiseFloor?.toInt(),
-        lastRxAirtimeSeconds = s.lastRxAirtimeSeconds?.toLong(),
-        lastMessageDate = s.lastMessageDate,
-        textRulesId = s.id.toMc1Uuid(),
-        textRulesOverride = meta.textRulesOverride.toDomainOverride(),
-    )
-}
+fun RustRemoteSessionRow.toDomainDto(): RemoteNodeSessionDto = RemoteNodeSessionDto(
+    id = id.toMc1Uuid(),
+    radioID = radioId.toMc1Uuid(),
+    publicKey = publicKey,
+    name = name,
+    role = RemoteNodeRole.fromRaw(role.toInt()) ?: RemoteNodeRole.REPEATER,
+    latitude = latitude,
+    longitude = longitude,
+    isConnected = isConnected,
+    permissionLevel = RoomPermissionLevel.fromRaw(permissionLevel.toInt()) ?: RoomPermissionLevel.GUEST,
+    unreadCount = unreadCount.toInt(),
+    notificationLevel = NotificationLevel.fromRaw(notificationLevel.toInt()) ?: NotificationLevel.ALL,
+    isPinned = isPinned,
+    neighborCount = neighborCount.toInt(),
+    lastSyncTimestamp = lastSyncTimestamp.toLong(),
+    lastConnectedDate = lastConnectedDate,
+    lastBatteryMillivolts = lastBatteryMillivolts?.toInt(),
+    lastUptimeSeconds = lastUptimeSeconds?.toLong(),
+    lastNoiseFloor = lastNoiseFloor?.toInt(),
+    lastRxAirtimeSeconds = lastRxAirtimeSeconds?.toLong(),
+    lastMessageDate = lastMessageDate,
+    textRulesId = id.toMc1Uuid(),
+    textRulesOverride = textRulesOverride.toDomainOverride(),
+)
 
 fun RustRoomMessageRow.toDomainDto(): RoomMessageDto = RoomMessageDto(
     id = id.toMc1Uuid(),
@@ -767,14 +760,8 @@ class RustRoomReadStore(
         FfiStoreMutation.MarkFailedSendsSeen(FfiConversationMutationKey.Room(sessionID.toFfiBytes())),
     )
 
-    override suspend fun markSessionDisconnected(sessionID: Uuid) =
-        hostProvider.mutate(FfiStoreMutation.MarkSessionDisconnected(sessionID.toFfiBytes()))
-
-    override suspend fun disconnectAllSessions(radioID: Uuid) =
-        hostProvider.mutate(FfiStoreMutation.DisconnectRadioSessions(radioID.toFfiBytes()))
-
     override suspend fun findContactNameByKeyPrefix(keyPrefix: ByteArray): String? = hostProvider.io {
-        val c = it.fetchContact(FfiContactQuery.ByPublicKeyPrefix(requireRadioId().toFfiBytes(), keyPrefix))?.contact
+        val c = it.fetchContact(FfiContactQuery.ByPublicKeyPrefix(requireRadioId().toFfiBytes(), keyPrefix))
             ?: return@io null
         c.nickname?.takeIf { n -> n.isNotBlank() } ?: c.name
     }
@@ -882,69 +869,6 @@ class RustTextRulesRepository(private val hostProvider: RustRuntimeHostProvider)
                 )
             }
         }
-
-    suspend fun setOverride(
-        kind: TextRulesPreference.Kind,
-        key: TextRulesPreference.Key,
-        choice: TextRulesPreference.Override,
-    ) = hostProvider.mutate(
-        FfiStoreMutation.SetTextRulesOverride(
-            key.radioId.toFfiBytes(),
-            key.conversationId.toFfiBytes(),
-            kind.toFfiKind(),
-            when (choice) {
-                TextRulesPreference.Override.INHERIT -> RustTextRulesOverride.INHERIT
-                TextRulesPreference.Override.ON -> RustTextRulesOverride.ON
-                TextRulesPreference.Override.OFF -> RustTextRulesOverride.OFF
-            },
-        ),
-    )
-
-    suspend fun hasRecentlyBlocked(identity: RecentlyBlockedMessageDto.Identity): Boolean = hostProvider.io { rt ->
-        rt.hasRecentlyBlockedIdentity(
-            identity.radioId.toFfiBytes(),
-            identity.conversationId?.toFfiBytes(),
-            identity.senderPrefix,
-            identity.senderTimestamp.coerceAtLeast(0L).toUInt(),
-            identity.textType?.toUByte(),
-            identity.wireText,
-        )
-    }
-
-    suspend fun hasRecentlyBlockedMessages(radioID: Uuid, conversationID: Uuid): Boolean = hostProvider.io {
-        it.hasRecentlyBlockedMessages(radioID.toFfiBytes(), conversationID.toFfiBytes())
-    }
-
-    suspend fun recordRecentlyBlocked(entry: RecentlyBlockedMessageDto) = hostProvider.mutate(
-        FfiStoreMutation.RecordRecentlyBlockedMessage(
-            RustRecentlyBlockedMessageRow(
-                entry.id.toFfiBytes(),
-                entry.identity.radioId.toFfiBytes(),
-                entry.identity.conversationId?.toFfiBytes(),
-                entry.identity.senderPrefix,
-                entry.identity.senderTimestamp.coerceAtLeast(0L).toUInt(),
-                entry.identity.textType?.toUByte(),
-                entry.identity.wireText,
-                entry.arrivedAt,
-                entry.body,
-                entry.sender,
-                entry.conversationName,
-                entry.radioName,
-                RustTextRuleMatch(
-                    rule = entry.match.rule.toFfiRule(),
-                    bodyHighlights = entry.match.bodyHighlights.mapNotNull { h ->
-                        utf16HighlightToUtf8Span(entry.body, h)
-                    },
-                    senderHighlights = entry.sender?.let { sender ->
-                        entry.match.senderHighlights.mapNotNull { h ->
-                            utf16HighlightToUtf8Span(sender, h)
-                        }
-                    }.orEmpty(),
-                ),
-                entry.contactId?.toFfiBytes(),
-            ),
-        ),
-    )
 }
 
 private suspend fun RustRuntimeHostProvider.applyBestEffort(mutation: FfiStoreMutation) {

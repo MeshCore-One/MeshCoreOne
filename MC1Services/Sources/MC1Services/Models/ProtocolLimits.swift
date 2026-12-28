@@ -22,6 +22,18 @@ public enum ProtocolLimits {
   public static let maxMessageLength = 160
   public static let maxRemotePasswordBytes = 15
 
+  public static let floodPathSentinel: UInt8 = 0xFF
+  public static let channelDataMaxPayloadBytes = 163
+  public static let channelDataMaxReceiveBytes = 165
+  public static let latitudeRange: ClosedRange<Double> = -90...90
+  public static let longitudeRange: ClosedRange<Double> = -180...180
+  public static let frequencyRangeKHz: ClosedRange<UInt32> = 150_000...2_500_000
+  public static let bandwidthRangeHz: ClosedRange<UInt32> = 7000...500_000
+  public static let spreadingFactorRange: ClosedRange<UInt8> = 5...12
+  public static let codingRateRange: ClosedRange<UInt8> = 5...8
+  public static let txPowerFloor: Int8 = -9
+  public static let powerOffCommand = "poweroff"
+
   /// Maximum usable bytes for names (firmware char[32] minus null terminator)
   public static let maxUsableNameBytes = 31
 

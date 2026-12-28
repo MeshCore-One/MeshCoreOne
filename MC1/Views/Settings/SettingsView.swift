@@ -5,7 +5,6 @@ import SwiftUI
 /// nested subpages live on the detail stack.
 struct SettingsView: View {
   private enum IdentitySheet: Identifiable {
-    case recovery
     case importKey
     case regenerateIdentity
 
@@ -25,7 +24,6 @@ struct SettingsView: View {
   @State private var backupPresentation: SettingsBackupPresentation?
   @State private var configImport = NodeConfigImportViewModel()
   @State private var activeIdentitySheet: IdentitySheet?
-  @State private var queuedIdentitySheet: IdentitySheet?
   private var demoModeManager = DemoModeManager.shared
 
   private var tabBarVisibility: Visibility {
@@ -107,10 +105,7 @@ struct SettingsView: View {
       SettingsListContent(
         showingDeviceSelection: $showingDeviceSelection,
         demoModeManager: demoModeManager,
-        isSidebar: sizeClass == .regular,
-        requestIdentityRecovery: { recovery in
-          if configImport.beginRecovery(recovery) { activeIdentitySheet = .recovery }
-        }
+        isSidebar: sizeClass == .regular
       )
       .sectionSplitColumnChrome()
     } detail: {
@@ -135,27 +130,12 @@ struct SettingsView: View {
       }
       .id(appState.navigation.selectedSetting)
     }
-    .sheet(item: $activeIdentitySheet, onDismiss: presentQueuedIdentitySheet) { sheet in
+    .sheet(item: $activeIdentitySheet) { sheet in
       switch sheet {
-      case .recovery:
-        NavigationStack {
-          NodeConfigImportView(viewModel: configImport)
-            .toolbar {
-              ToolbarItem(placement: .confirmationAction) {
-                Button(L10n.Localizable.Common.done) { activeIdentitySheet = nil }
-                  .disabled(configImport.recoverySheetDismissalDisabled)
-              }
-            }
-            .interactiveDismissDisabled(configImport.recoverySheetDismissalDisabled)
-        }
       case .importKey:
-        ImportKeySheet { recovery, keyHex in
-          handoffToRecovery(recovery, keyHex: keyHex)
-        }
+        ImportKeySheet()
       case .regenerateIdentity:
-        RegenerateIdentitySheet { recovery, keyHex in
-          handoffToRecovery(recovery, keyHex: keyHex)
-        }
+        RegenerateIdentitySheet()
       }
     }
     .onAppear { configureConfigImport() }
@@ -207,18 +187,6 @@ struct SettingsView: View {
       },
       set: { _ in appState.offlineMapService.clearError() }
     ))
-  }
-
-  private func handoffToRecovery(_ recovery: IdentityImportRecovery, keyHex: String) {
-    guard configImport.beginRecovery(recovery, prefilledKeyHex: keyHex) else { return }
-    queuedIdentitySheet = .recovery
-    activeIdentitySheet = nil
-  }
-
-  private func presentQueuedIdentitySheet() {
-    guard let queuedIdentitySheet else { return }
-    self.queuedIdentitySheet = nil
-    activeIdentitySheet = queuedIdentitySheet
   }
 
   private func configureConfigImport() {

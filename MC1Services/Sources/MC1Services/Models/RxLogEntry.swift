@@ -1,117 +1,5 @@
 // MC1Services/Sources/MC1Services/Models/RxLogEntry.swift
 import Foundation
-import MeshCore
-import SwiftData
-
-/// SwiftData model for persisted RX log packets.
-@Model
-final class RxLogEntry {
-  #Index<RxLogEntry>(
-    [\.channelIndex, \.senderTimestamp],
-    [\.radioID, \.receivedAt]
-  )
-
-  @Attribute(.unique)
-  var id: UUID
-
-  @Attribute(originalName: "deviceID")
-  var radioID: UUID
-
-  var receivedAt: Date
-
-  // From MeshCore ParsedRxLogData
-  var snr: Double?
-  var rssi: Int?
-  var routeType: Int
-  var payloadType: Int
-  var payloadVersion: Int
-  var transportCode: Data?
-  var pathLength: Int
-  var pathNodes: Data // Raw bytes, 1 byte per hop
-  var packetPayload: Data
-  var rawPayload: Data
-
-  /// Correlation key for "heard repeats"
-  var packetHash: String
-
-  // App-level decoding
-  @Attribute(originalName: "channelHash")
-  var channelIndex: Int?
-  var channelName: String?
-  var decryptStatus: Int
-  var fromContactName: String?
-  var toContactName: String?
-
-  /// Sender's timestamp from decrypted payload (Unix epoch seconds).
-  /// Only available for successfully decrypted channel messages.
-  var senderTimestamp: Int?
-
-  /// Confident single flood-region name, or nil when unresolved or ambiguous.
-  /// Local-only. Read via `RegionScopeSemantics.coalesce` with matches.
-  var regionScope: String?
-
-  /// Sorted multi-match set for this packet. Local-only.
-  var regionScopeMatches: [String] = []
-
-  /// Raw 4-bit payload-type nibble from the wire header. Persisted so the
-  /// region resolver can replay the exact firmware HMAC input on back-fill,
-  /// even for header values that map to `PayloadType.unknown`.
-  var payloadTypeBits: Int = 0
-
-  // Privacy: Never persisted — decrypted on demand
-  @Transient
-  var decodedText: String?
-
-  init(
-    id: UUID = UUID(),
-    radioID: UUID,
-    receivedAt: Date = Date(),
-    snr: Double? = nil,
-    rssi: Int? = nil,
-    routeType: Int,
-    payloadType: Int,
-    payloadVersion: Int,
-    transportCode: Data? = nil,
-    pathLength: Int,
-    pathNodes: Data,
-    packetPayload: Data,
-    rawPayload: Data,
-    packetHash: String,
-    channelIndex: Int? = nil,
-    channelName: String? = nil,
-    decryptStatus: Int = DecryptStatus.notApplicable.rawValue,
-    fromContactName: String? = nil,
-    toContactName: String? = nil,
-    senderTimestamp: Int? = nil,
-    regionScope: String? = nil,
-    regionScopeMatches: [String] = [],
-    payloadTypeBits: Int = 0
-  ) {
-    self.id = id
-    self.radioID = radioID
-    self.receivedAt = receivedAt
-    self.snr = snr
-    self.rssi = rssi
-    self.routeType = routeType
-    self.payloadType = payloadType
-    self.payloadVersion = payloadVersion
-    self.transportCode = transportCode
-    self.pathLength = pathLength
-    self.pathNodes = pathNodes
-    self.packetPayload = packetPayload
-    self.rawPayload = rawPayload
-    self.packetHash = packetHash
-    self.channelIndex = channelIndex
-    self.channelName = channelName
-    self.decryptStatus = decryptStatus
-    self.fromContactName = fromContactName
-    self.toContactName = toContactName
-    self.senderTimestamp = senderTimestamp
-    self.regionScope = regionScope
-    self.regionScopeMatches = regionScopeMatches
-    self.payloadTypeBits = payloadTypeBits
-  }
-}
 
 /// Sendable DTO for cross-actor transfer of RxLogEntry data.
 public struct RxLogEntryDTO: Sendable, Identifiable, Equatable, Hashable {
@@ -164,38 +52,6 @@ public struct RxLogEntryDTO: Sendable, Identifiable, Equatable, Hashable {
   /// Group-datagram data field. Filled by decryption and not stored.
   public var datagramData: Data?
 
-  /// Initialize from SwiftData model.
-  init(from model: RxLogEntry) {
-    id = model.id
-    radioID = model.radioID
-    receivedAt = model.receivedAt
-    snr = model.snr
-    rssi = model.rssi
-    // Narrow each stored Int through the failable initializer so a corrupt or
-    // out-of-range row falls back instead of trapping inside the ModelActor.
-    routeType = UInt8(exactly: model.routeType).flatMap(RouteType.init(rawValue:)) ?? .flood
-    payloadType = UInt8(exactly: model.payloadType).flatMap(PayloadType.init(rawValue:)) ?? .unknown
-    payloadVersion = UInt8(exactly: model.payloadVersion) ?? 0
-    transportCode = model.transportCode
-    pathLength = UInt8(exactly: model.pathLength) ?? 0
-    pathNodes = model.pathNodes
-    packetPayload = model.packetPayload
-    rawPayload = model.rawPayload
-    packetHash = model.packetHash
-    channelIndex = model.channelIndex.flatMap { UInt8(exactly: $0) }
-    channelName = model.channelName
-    decryptStatus = DecryptStatus(rawValue: model.decryptStatus) ?? .notApplicable
-    fromContactName = model.fromContactName
-    toContactName = model.toContactName
-    senderTimestamp = model.senderTimestamp.flatMap { UInt32(exactly: $0) }
-    regionScope = model.regionScope
-    regionScopeMatches = model.regionScopeMatches
-    payloadTypeBits = UInt8(model.payloadTypeBits & 0x0F)
-    decodedText = model.decodedText
-    datagramDataType = nil
-    datagramData = nil
-  }
-
   /// Initialize from ParsedRxLogData (for new entries).
   public init(
     id: UUID = UUID(),
@@ -237,6 +93,62 @@ public struct RxLogEntryDTO: Sendable, Identifiable, Equatable, Hashable {
     self.regionScope = regionScope
     self.regionScopeMatches = regionScopeMatches
     payloadTypeBits = parsed.payloadTypeBits
+    self.decodedText = decodedText
+    self.datagramDataType = datagramDataType
+    self.datagramData = datagramData
+  }
+
+  init(
+    id: UUID,
+    radioID: UUID,
+    receivedAt: Date,
+    snr: Double?,
+    rssi: Int?,
+    routeType: RouteType,
+    payloadType: PayloadType,
+    payloadVersion: UInt8,
+    transportCode: Data?,
+    pathLength: UInt8,
+    pathNodes: Data,
+    packetPayload: Data,
+    rawPayload: Data,
+    packetHash: String,
+    channelIndex: UInt8?,
+    channelName: String?,
+    decryptStatus: DecryptStatus,
+    fromContactName: String?,
+    toContactName: String?,
+    senderTimestamp: UInt32?,
+    regionScope: String?,
+    regionScopeMatches: [String],
+    payloadTypeBits: UInt8,
+    decodedText: String?,
+    datagramDataType: UInt16?,
+    datagramData: Data?
+  ) {
+    self.id = id
+    self.radioID = radioID
+    self.receivedAt = receivedAt
+    self.snr = snr
+    self.rssi = rssi
+    self.routeType = routeType
+    self.payloadType = payloadType
+    self.payloadVersion = payloadVersion
+    self.transportCode = transportCode
+    self.pathLength = pathLength
+    self.pathNodes = pathNodes
+    self.packetPayload = packetPayload
+    self.rawPayload = rawPayload
+    self.packetHash = packetHash
+    self.channelIndex = channelIndex
+    self.channelName = channelName
+    self.decryptStatus = decryptStatus
+    self.fromContactName = fromContactName
+    self.toContactName = toContactName
+    self.senderTimestamp = senderTimestamp
+    self.regionScope = regionScope
+    self.regionScopeMatches = regionScopeMatches
+    self.payloadTypeBits = payloadTypeBits
     self.decodedText = decodedText
     self.datagramDataType = datagramDataType
     self.datagramData = datagramData

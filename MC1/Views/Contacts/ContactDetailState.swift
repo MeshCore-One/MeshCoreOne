@@ -148,7 +148,7 @@ final class ContactDetailState {
     self.onClose = onClose
     let dependencies = Dependencies(
       contactService: { [weak appState] in appState?.services?.contactService },
-      dataStore: { [weak appState] in appState?.services?.dataStore },
+      dataStore: { [weak appState] in appState?.services?.dataStore ?? appState?.offlineDataStore },
       notifications: { [weak appState] in appState?.services?.notificationService },
       connectedDevice: { [weak appState] in appState?.connectedDevice }
     )
@@ -185,10 +185,18 @@ final class ContactDetailState {
         }
         await pathViewModel.loadContacts(radioID: currentContact.radioID)
         guard accepts(context), isActive else { return }
-        if let fresh = try? await contactService?.getContact(
-          radioID: currentContact.radioID,
-          publicKey: currentContact.publicKey
-        ) {
+        let fresh: ContactDTO? = if let contactService {
+          try? await contactService.getContact(
+            radioID: currentContact.radioID,
+            publicKey: currentContact.publicKey
+          )
+        } else {
+          try? await dataStore?.fetchContact(
+            radioID: currentContact.radioID,
+            publicKey: currentContact.publicKey
+          )
+        }
+        if let fresh {
           guard accepts(context), isActive else { return }
           updateContact(fresh)
         }

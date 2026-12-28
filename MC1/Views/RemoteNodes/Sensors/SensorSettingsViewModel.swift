@@ -202,7 +202,7 @@ final class SensorSettingsViewModel {
       let response = try await service.sendRawCLICommand(sessionID: session.id, command: command, timeout: timeout)
       try Task.checkCancellation()
       guard ticket.isCurrent(in: epoch), remoteNodeService === service else { throw CancellationError() }
-      if let noReply = RemoteCLINoReplyCommand.sensorCommand(command) {
+      if let noReply = RemoteCLINoReplyCommand(command) {
         currentSession = nil
         statusMessage = noReply == .reboot
           ? L10n.RemoteNodes.RemoteNodes.Sensor.rebootSent : L10n.RemoteNodes.RemoteNodes.NodeCli.powerOffSent

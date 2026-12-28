@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 /// Advertisement and discovery notifications broadcast by `AdvertisementService`.
 ///

@@ -1,6 +1,5 @@
 import CoreLocation
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("NodeLocationFix Tests")

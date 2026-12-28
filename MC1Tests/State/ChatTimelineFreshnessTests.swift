@@ -1,13 +1,12 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import Testing
 
 /// Freshness guarantees for the shared populate path and the arrival-time
 /// prewarm chain.
 ///
-/// The populate tests pin that `ChatTimelinePopulator` bakes the divider from
+/// The populate tests pin that `ChatTimeline.open` bakes the divider from
 /// the store's current unread count, not the navigation-time DTO's, which can
 /// be stale by the time populate runs.
 ///
@@ -123,8 +122,6 @@ struct ChatTimelineFreshnessTests {
     )
   }
 
-  private final class WriterOwner {}
-
   // MARK: - Populate unread-count freshness
 
   @Test
@@ -145,23 +142,18 @@ struct ChatTimelineFreshnessTests {
     let staleContact = makeContact(radioID: radioID, id: contactID, unreadCount: 0)
 
     let coordinator = registry.coordinator(for: .dm(radioID: radioID, contactID: contactID))
-    let owner = WriterOwner()
-    let writer = try #require(coordinator.bindWriter(owner: owner, role: .prime))
-    let bake = ChatMessageBakeState()
-
-    let result = await ChatTimelinePopulator.populate(
-      .dm(staleContact),
-      writer: writer,
-      dataStore: dataStore,
-      bake: bake,
-      envInputs: .default,
+    let timeline = ChatTimeline(role: .prime)
+    let bound = timeline.bind(
+      coordinator,
+      dataStore: { dataStore },
       senderTables: { .empty },
-      postApply: nil,
-      strategy: .live(anchorSortDate: nil),
-      isCurrent: { writer.isCurrent }
+      postApply: nil
     )
-    guard case .loaded = result.outcome else {
-      Issue.record("populate outcome was \(result.outcome), expected .loaded")
+    #expect(bound)
+
+    let outcome = await timeline.open(.dm(staleContact), populateMode: .replace)
+    guard case .loaded = outcome else {
+      Issue.record("populate outcome was \(outcome), expected .loaded")
       return
     }
 
@@ -204,9 +196,14 @@ struct ChatTimelineFreshnessTests {
     )
 
     let coordinator = registry.coordinator(for: .channel(radioID: radioID, channelIndex: channel.index))
-    let owner = WriterOwner()
-    let writer = try #require(coordinator.bindWriter(owner: owner, role: .prime))
-    let bake = ChatMessageBakeState()
+    let timeline = ChatTimeline(role: .prime)
+    let bound = timeline.bind(
+      coordinator,
+      dataStore: { dataStore },
+      senderTables: { tables },
+      postApply: nil
+    )
+    #expect(bound)
 
     coordinator.testPopulateAfterFetchHook = {
       tables = ChatSenderTables(
@@ -217,19 +214,9 @@ struct ChatTimelineFreshnessTests {
     }
     defer { coordinator.testPopulateAfterFetchHook = nil }
 
-    let result = await ChatTimelinePopulator.populate(
-      .channel(channel),
-      writer: writer,
-      dataStore: dataStore,
-      bake: bake,
-      envInputs: .default,
-      senderTables: { tables },
-      postApply: nil,
-      strategy: .live(anchorSortDate: nil),
-      isCurrent: { writer.isCurrent }
-    )
-    guard case .loaded = result.outcome else {
-      Issue.record("populate outcome was \(result.outcome), expected .loaded")
+    let outcome = await timeline.open(.channel(channel), populateMode: .replace)
+    guard case .loaded = outcome else {
+      Issue.record("populate outcome was \(outcome), expected .loaded")
       return
     }
 
@@ -242,7 +229,12 @@ struct ChatTimelineFreshnessTests {
 
   @Test
   func `production AppState hook chain refreshes a warm closed channel on arrival`() async throws {
-    let appState = AppState()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true)
+    defer {
+      appState.shutdown()
+      container.shutdown()
+    }
     appState.connectionManager.testLastConnectedDeviceID = UUID()
     let store = try #require(appState.offlineDataStore)
 
@@ -290,7 +282,12 @@ struct ChatTimelineFreshnessTests {
 
   @Test
   func `production AppState hook chain refreshes a warm closed DM on arrival`() async throws {
-    let appState = AppState()
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true)
+    defer {
+      appState.shutdown()
+      container.shutdown()
+    }
     appState.connectionManager.testLastConnectedDeviceID = UUID()
     let store = try #require(appState.offlineDataStore)
 
@@ -338,8 +335,12 @@ struct ChatTimelineFreshnessTests {
     let suiteName = "test.timeline-source.\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
-    let appState = AppState(defaults: defaults)
-    defer { appState.shutdown() }
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
+    defer {
+      appState.shutdown()
+      container.shutdown()
+    }
     let radioID = UUID()
     appState.connectionManager.persistConnection(deviceID: UUID(), radioID: radioID, deviceName: "Fixture")
     let store = try #require(appState.offlineDataStore)
@@ -378,7 +379,7 @@ struct ChatTimelineFreshnessTests {
     // The chat closes while the view model stays strongly referenced (SwiftUI
     // can keep a popped destination's state alive), so only the explicit
     // release can vacate the writer slot.
-    viewModel.releaseTimelineWriter()
+    viewModel.timeline.releaseOwnership()
 
     let newMessage = makeDirectMessage(radioID: radioID, contactID: contact.id, timestamp: 2000, text: "new")
     try await store.saveMessage(newMessage)

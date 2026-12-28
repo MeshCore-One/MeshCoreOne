@@ -1,3 +1,3 @@
 public enum MCOImageWireBudget {
-  public static let maximumChannelDataBytes = PacketBuilder.channelDataMaxPayloadBytes
+  public static let maximumChannelDataBytes = ProtocolLimits.channelDataMaxPayloadBytes
 }

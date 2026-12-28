@@ -2347,6 +2347,9 @@
 /* Import success done button */
 "settings.backup.import.success.done" = "Готово";
 
+/* Export failure title */
+"settings.backup.export.error.title" = "Помилка експорту";
+
 /* Import failure title */
 "settings.backup.import.error.title" = "Помилка імпорту";
 
@@ -2401,6 +2404,24 @@
 
 /* Backup error: import failed; %@ is underlying error */
 "settings.backup.error.import_failed" = "Не вдалося імпортувати резервну копію: %@";
+
+/* Backup error: device storage is full */
+"settings.backup.error.disk_full" = "Недостатньо місця на цьому пристрої.";
+
+/* Backup error: device is locked during backup operation */
+"settings.backup.error.device_locked" = "Розблокуйте пристрій перед експортом або імпортом резервної копії.";
+
+/* Backup error: pending radio erase blocks backup operation */
+"settings.backup.error.radio_erase_pending" = "Завершіть розпочате скидання рації до заводських налаштувань перед експортом або імпортом резервної копії.";
+
+/* Legacy migration error: insufficient storage space */
+"settings.backup.migration.error.insufficient_storage" = "Недостатньо місця для перенесення даних застосунку. Звільніть місце і спробуйте знову.";
+
+/* Legacy migration error: migration cancelled */
+"settings.backup.migration.error.cancelled" = "Перенесення даних застосунку скасовано.";
+
+/* Legacy migration error: migration failed; %@ is underlying error */
+"settings.backup.migration.error.failed" = "Не вдалося перенести дані застосунку: %@";
 
 // MARK: - Export success
 

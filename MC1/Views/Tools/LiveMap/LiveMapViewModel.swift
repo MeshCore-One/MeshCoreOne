@@ -132,7 +132,7 @@ final class LiveMapViewModel {
   // MARK: - Dependencies
 
   private var rxLogServiceProvider: @MainActor () -> RxLogService? = { nil }
-  private var dataStoreProvider: @MainActor () -> (any PersistenceStoreProtocol)? = { nil }
+  private var dataStoreProvider: @MainActor () -> DataStore? = { nil }
   private var radioIDProvider: @MainActor () -> UUID? = { nil }
   private var radioLocationProvider: @MainActor () -> CLLocationCoordinate2D? = { nil }
 
@@ -140,7 +140,7 @@ final class LiveMapViewModel {
     rxLogServiceProvider()
   }
 
-  var dataStore: (any PersistenceStoreProtocol)? {
+  var dataStore: DataStore? {
     dataStoreProvider()
   }
 
@@ -156,7 +156,7 @@ final class LiveMapViewModel {
   /// Each provider is read live at its point of use; nil means disconnected.
   func configure(
     rxLogService: @escaping @MainActor () -> RxLogService?,
-    dataStore: @escaping @MainActor () -> (any PersistenceStoreProtocol)?,
+    dataStore: @escaping @MainActor () -> DataStore?,
     radioID: @escaping @MainActor () -> UUID?,
     radioLocation: @escaping @MainActor () -> CLLocationCoordinate2D?
   ) {

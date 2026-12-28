@@ -1,73 +1,68 @@
 import Foundation
 
-/// Internal: reached from app code only via `ChatTimelineWriter.rebuildItems`,
-/// because scheduling a bake is a write (last-scheduled-wins) and must be
-/// owner-gated.
 extension ChatCoordinator {
-  /// Rebuild `renderState` from a snapshot of inputs already assembled on
-  /// the main actor. Runs the per-message builder loop off the main actor
-  /// inside a `Task { @concurrent }` hop, then applies the result on main
-  /// when the captured `renderStateID` still matches.
-  ///
-  /// The caller supplies the `(MessageDTO, MessageBuildInputs)` pairs so
-  /// per-message inputs that depend on `ChatViewModel` state (preview
-  /// states, cached URLs, image decode results) can be assembled on the
-  /// main actor where that state lives. `MessageFragmentBuilder.makeItem`
-  /// is pure over `Sendable` inputs, so the off-actor portion captures
-  /// only `Sendable` values.
-  ///
-  /// `postApply` runs on the main actor after a successful apply. The
-  /// view model uses it to kick off URL detection and legacy preview
-  /// decoding without needing to know about the off-main hop.
-  func rebuildItems(
-    inputs: [(MessageDTO, MessageBuildInputs)],
-    envInputs: EnvInputs,
+  /// Schedules an off-main Bake pass fenced by `renderStateID`, superseding any
+  /// earlier pass and dropping silently if `owner` no longer holds ownership.
+  public func scheduleBake<Output: Sendable>(
+    owner: AnyObject,
     priority: TaskPriority = .userInitiated,
+    work: @escaping @Sendable () async -> Output?,
+    apply: @escaping @MainActor (Output) -> ChatRenderState,
     postApply: (@MainActor () -> Void)? = nil
   ) {
-    // Bump the generation before capturing it so two back-to-back
-    // rebuilds (link-preview load + URL detection, for example) cannot
-    // share the same `capturedID`. Without this, an older build that
-    // finished after a newer one would still pass `setRenderState`'s
-    // guard and clobber state. Last-scheduled-wins.
-    renderStateID &+= 1
-    let capturedID = renderStateID
-    let snapshot = inputs
-
-    // Run off the MainActor; `MessageFragmentBuilder` is pure over
-    // Sendable inputs so the snapshot is safe to consume from a
-    // detached task.
-    buildItemsTask?.cancel()
-    buildItemsTask = Task(priority: priority) { @concurrent [weak self] in
-      var built: [MessageItem] = []
-      built.reserveCapacity(snapshot.count)
-      for (message, perMessageInputs) in snapshot {
-        if Task.isCancelled { return }
-        built.append(MessageFragmentBuilder.makeItem(
-          for: message,
-          inputs: perMessageInputs,
-          envInputs: envInputs
-        ))
-      }
-      await self?.applyRebuiltItems(built, capturedID: capturedID, postApply: postApply)
+    ifCurrentOwner(owner, operation: "scheduleBake") {
+      scheduleBakeInternal(
+        priority: priority,
+        ownerCheck: { [weak self, weak owner] in
+          guard let self, let owner else { return false }
+          return self.isCurrentOwner(owner)
+        },
+        work: work,
+        apply: apply,
+        postApply: postApply
+      )
     }
   }
 
-  /// Reached via `await self?.…` from the `@concurrent` builder task.
-  /// Inlining as `MainActor.run { guard let self else … }` trips
-  /// Swift 6 region isolation on the `weak self` transfer.
-  private func applyRebuiltItems(
-    _ built: [MessageItem],
+  func scheduleBakeInternal<Output: Sendable>(
+    priority: TaskPriority = .userInitiated,
+    ownerCheck: (@MainActor () -> Bool)? = nil,
+    work: @escaping @Sendable () async -> Output?,
+    apply: @escaping @MainActor (Output) -> ChatRenderState,
+    postApply: (@MainActor () -> Void)? = nil
+  ) {
+    renderStateID &+= 1
+    let capturedID = renderStateID
+
+    buildItemsTask?.cancel()
+    buildItemsTask = Task(priority: priority) { @concurrent [weak self] in
+      guard let output = await work() else { return }
+      await self?.applyBakedOutput(
+        output,
+        capturedID: capturedID,
+        ownerCheck: ownerCheck,
+        apply: apply,
+        postApply: postApply
+      )
+    }
+  }
+
+  private func applyBakedOutput<Output: Sendable>(
+    _ output: Output,
     capturedID: UInt64,
+    ownerCheck: (@MainActor () -> Bool)?,
+    apply: @MainActor (Output) -> ChatRenderState,
     postApply: (@MainActor () -> Void)?
   ) {
     guard !Task.isCancelled else { return }
-    let new = renderState.with(items: built, itemIndexByID: built.indexByID())
-    let applied = setRenderState(new, capturedID: capturedID)
+    if let ownerCheck, !ownerCheck() { return }
+    guard capturedID == renderStateID else {
+      renderStateInvalidated?(false)
+      return
+    }
+    let newState = apply(output)
+    let applied = setRenderState(newState, capturedID: capturedID)
     if !applied {
-      // A fresher mutation landed mid-flight. Notify the bound
-      // view model so it can reassemble per-message inputs and
-      // call rebuildItems again.
       renderStateInvalidated?(false)
       return
     }

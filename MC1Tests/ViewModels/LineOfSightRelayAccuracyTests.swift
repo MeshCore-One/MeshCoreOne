@@ -116,12 +116,12 @@ struct LineOfSightRelayAccuracyTests {
   }
 
   @Test
-  func `Direct analysis rejects a profile without measured interior terrain`() async {
+  func `Direct analysis rejects a profile without measured interior terrain`() async throws {
     let profile = [sample(0, 0), sample(100_000, 0)]
     let model = self.model(profile: profile, service: FixedProfileService(profile: profile))
 
     model.analyze()
-    await model.analysisTaskForTesting?.value
+    try await waitUntil("direct analysis should finish") { !model.isAnalyzing }
 
     #expect(model.analysisStatus == .error(ElevationServiceError.noData.localizedDescription))
     #expect(!model.isAnalyzing)

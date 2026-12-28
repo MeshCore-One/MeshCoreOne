@@ -1,11 +1,10 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import Testing
 
 /// Primer owns the sole `.prime` writer role and composes with the
-/// `ChatCoordinator.bindWriter` seam: stale post-resume writes drop, binds deny
+/// `ChatCoordinator.bindOwner` seam: stale post-resume writes drop, binds deny
 /// under an open interactive owner, and channel primes resolve senders through
 /// contacts.
 @Suite("ChatTimelinePrimer", .serialized, .isolatedIncomingAvatarJPEGStore)
@@ -26,7 +25,6 @@ struct ChatTimelinePrimerTests {
     ChatTimelinePrimer.Dependencies(
       registry: { registry },
       dataStore: { dataStore },
-      reactionService: { nil },
       connectedDeviceNodeName: { nil },
       inlineImageDimensionsStore: { nil },
       prefetchDataStore: { nil }
@@ -145,24 +143,13 @@ struct ChatTimelinePrimerTests {
   }
 
   /// Binds `viewModel` to `coordinator` the way `bindCoordinator` does:
-  /// writer and rebuild hooks installed as one act.
+  /// ownership and rebuild hooks installed as one act.
   private func bind(
     _ viewModel: ChatViewModel,
     to coordinator: ChatCoordinator,
     role: ChatWriterRole = .interactive
   ) {
-    viewModel.attachCoordinator(coordinator)
-    let writer = coordinator.bindWriter(
-      owner: viewModel,
-      role: role,
-      renderItemRebuilder: { [weak viewModel] messageID in
-        viewModel?.rebuildDisplayItem(for: messageID)
-      },
-      renderStateInvalidated: { [weak viewModel] _ in
-        viewModel?.buildItems()
-      }
-    )
-    viewModel.timeline.adoptForTesting(coordinator: coordinator, writer: writer)
+    viewModel.bindCoordinatorForTesting(coordinator, role: role)
   }
 
   // MARK: - Tests
@@ -195,11 +182,10 @@ struct ChatTimelinePrimerTests {
     }
     await Task.yield()
 
-    // Live open supersedes the prime writer.
+    // Live open supersedes the prime owner.
     let liveVM = ChatViewModel()
     bind(liveVM, to: coordinator, role: .interactive)
-    let liveWriter = try #require(liveVM.timelineWriter)
-    #expect(liveWriter.isCurrent)
+    #expect(liveVM.timeline.isOwner)
 
     let liveMessage = makeDirectMessage(
       radioID: radioID,
@@ -207,7 +193,7 @@ struct ChatTimelinePrimerTests {
       timestamp: 2000,
       text: "live"
     )
-    liveWriter.replaceAll([liveMessage])
+    coordinator.replaceAll([liveMessage], owner: liveVM.timeline)
     liveVM.buildItems()
     await coordinator.buildItemsTask?.value
 
@@ -327,8 +313,8 @@ struct ChatTimelinePrimerTests {
 
     let liveVM = ChatViewModel()
     bind(liveVM, to: coordinator, role: .interactive)
-    let liveWriter = try #require(liveVM.timelineWriter)
-    liveWriter.replaceAll([message])
+    #expect(liveVM.timeline.isOwner)
+    coordinator.replaceAll([message], owner: liveVM.timeline)
     liveVM.buildItems()
     await coordinator.buildItemsTask?.value
 
@@ -402,7 +388,6 @@ struct ChatTimelinePrimerTests {
       dependencies: ChatTimelinePrimer.Dependencies(
         registry: { registry },
         dataStore: { dataStore },
-        reactionService: { nil },
         connectedDeviceNodeName: { nil },
         inlineImageDimensionsStore: { dimensionsStore },
         prefetchDataStore: { dataStore }
@@ -449,7 +434,7 @@ private actor PreviewSpyCache: LinkPreviewCaching {
 
   func preview(
     for url: URL,
-    using dataStore: any PersistenceStoreProtocol,
+    using dataStore: MC1Services.DataStore,
     isChannelMessage: Bool
   ) async -> LinkPreviewResult {
     fetchedURLs.append(url)
@@ -458,7 +443,7 @@ private actor PreviewSpyCache: LinkPreviewCaching {
 
   func manualFetch(
     for url: URL,
-    using dataStore: any PersistenceStoreProtocol
+    using dataStore: MC1Services.DataStore
   ) async -> LinkPreviewResult {
     .noPreviewAvailable
   }

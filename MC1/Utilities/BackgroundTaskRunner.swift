@@ -1,3 +1,4 @@
+import MC1Services
 import UIKit
 
 /// Holds a background task open while `run` executes so the system does not suspend the
@@ -6,6 +7,8 @@ import UIKit
 struct BackgroundTaskRunner {
   typealias Begin = @MainActor (_ name: String, _ onExpiration: @escaping @MainActor () -> Void) -> UIBackgroundTaskIdentifier
   typealias End = @MainActor (UIBackgroundTaskIdentifier) -> Void
+
+  static var activeRuntimeHostProvider: (@MainActor () -> RustRuntimeHost?)?
 
   let begin: Begin
   let end: End
@@ -19,9 +22,16 @@ struct BackgroundTaskRunner {
 
   private final class Assertion {
     var identifier = UIBackgroundTaskIdentifier.invalid
+    var expired = false
   }
 
-  func run(named name: String, operation: () async -> Void) async {
+  @discardableResult
+  func run<T>(
+    named name: String,
+    host: RustRuntimeHost? = nil,
+    onExpiration: (@MainActor () -> Void)? = nil,
+    operation: () async throws -> T
+  ) async rethrows -> T {
     let assertion = Assertion()
     let end = end
     let release: @MainActor () -> Void = {
@@ -29,8 +39,16 @@ struct BackgroundTaskRunner {
       end(assertion.identifier)
       assertion.identifier = .invalid
     }
-    assertion.identifier = begin(name, release)
-    await operation()
-    release()
+    assertion.identifier = begin(name) {
+      assertion.expired = true
+      (host ?? Self.activeRuntimeHostProvider?())?.cancelBackgroundWork()
+      onExpiration?()
+      release()
+    }
+    if assertion.expired {
+      release()
+    }
+    defer { release() }
+    return try await operation()
   }
 }

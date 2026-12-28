@@ -8,42 +8,14 @@ use crate::migration::local_store::{
 use crate::migration::records::{
     ChannelMigrationRow, ContactAvatarMigrationRow, ContactMigrationRow, DeviceMigrationRow,
 };
-use crate::store::devices::{insert_radio_regions_tx, replace_radio_endpoints_tx};
+use crate::store::devices::{
+    clear_locally_paired_radio_tx, insert_radio_regions_tx, mark_locally_paired_radio_tx,
+    replace_radio_endpoints_tx,
+};
 use crate::store::text_rules::migration_override_to_db;
 use meshcore::decode_hex;
 use rusqlite::{TransactionBehavior, params};
 use std::sync::atomic::AtomicBool;
-
-fn cascade_delete_colliding_radio_tx(
-    tx: &rusqlite::Transaction<'_>,
-    old_rid: &[u8],
-) -> Result<(), StorageError> {
-    for sql in [
-        "DELETE FROM message_repeats WHERE message_id IN (SELECT id FROM messages WHERE radio_id = ?1);",
-        "DELETE FROM legacy_message_preview_blobs WHERE radio_id = ?1 OR message_id IN (SELECT id FROM messages WHERE radio_id = ?1);",
-        "DELETE FROM reactions WHERE radio_id = ?1 OR message_id IN (SELECT id FROM messages WHERE radio_id = ?1);",
-        "DELETE FROM room_messages WHERE session_id IN (SELECT id FROM remote_node_sessions WHERE radio_id = ?1);",
-        "DELETE FROM trace_path_runs WHERE saved_path_id IN (SELECT id FROM saved_trace_paths WHERE radio_id = ?1);",
-        "DELETE FROM node_status_snapshots WHERE self_radio_id = ?1;",
-        "DELETE FROM pending_sends WHERE radio_id = ?1;",
-        "DELETE FROM radio_endpoints WHERE radio_id = ?1;",
-        "DELETE FROM radio_regions WHERE radio_id = ?1;",
-        "DELETE FROM contacts WHERE radio_id = ?1;",
-        "DELETE FROM channels WHERE radio_id = ?1;",
-        "DELETE FROM messages WHERE radio_id = ?1;",
-        "DELETE FROM remote_node_sessions WHERE radio_id = ?1;",
-        "DELETE FROM saved_trace_paths WHERE radio_id = ?1;",
-        "DELETE FROM blocked_channel_senders WHERE radio_id = ?1;",
-        "DELETE FROM discovered_nodes WHERE radio_id = ?1;",
-        "DELETE FROM rx_log_entries WHERE radio_id = ?1;",
-        "DELETE FROM recently_blocked_messages WHERE radio_id = ?1;",
-        "DELETE FROM watchlist_failures WHERE radio_id = ?1;",
-        "DELETE FROM radios WHERE radio_id = ?1;",
-    ] {
-        tx.execute(sql, [old_rid])?;
-    }
-    Ok(())
-}
 
 impl LocalMigrationWriter {
     pub fn ingest_devices_batch(
@@ -59,13 +31,9 @@ impl LocalMigrationWriter {
             .conn_mut()?
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
-            let mut find_colliding = tx.prepare(
-                "SELECT radio_id FROM radios WHERE radio_id = ?1 OR public_key = ?2 OR device_id = ?3;",
-            )?;
             let mut del_endpoints =
                 tx.prepare("DELETE FROM radio_endpoints WHERE radio_id = ?1;")?;
             let mut del_regions = tx.prepare("DELETE FROM radio_regions WHERE radio_id = ?1;")?;
-            let mut del_radio = tx.prepare("DELETE FROM radios WHERE radio_id = ?1;")?;
             let mut stmt = tx.prepare(
                 "INSERT OR REPLACE INTO radios (device_id, radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, client_repeat, path_hash_mode, default_flood_scope_name, pre_repeat_frequency, pre_repeat_bandwidth, pre_repeat_spreading_factor, pre_repeat_coding_rate, manual_add_contacts, auto_add_config, auto_add_max_hops, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, is_active, ocv_preset, applied_radio_preset_id, custom_ocv_array_string) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40);",
             )?;
@@ -74,21 +42,9 @@ impl LocalMigrationWriter {
                 check_finite(row.latitude, "latitude")?;
                 check_finite(row.longitude, "longitude")?;
                 check_finite(row.last_connected, "last_connected")?;
-                let colliding: Vec<Vec<u8>> = find_colliding
-                    .query_map(
-                        params![&row.radio_id[..], &row.public_key, &row.id[..]],
-                        |r| r.get(0),
-                    )?
-                    .collect::<Result<_, _>>()?;
-                for old_rid in &colliding {
-                    if old_rid.as_slice() == row.radio_id.as_slice() {
-                        del_endpoints.execute([old_rid.as_slice()])?;
-                        del_regions.execute([old_rid.as_slice()])?;
-                        del_radio.execute([old_rid.as_slice()])?;
-                    } else {
-                        cascade_delete_colliding_radio_tx(&tx, old_rid.as_slice())?;
-                    }
-                }
+                del_endpoints.execute([&row.radio_id[..]])?;
+                del_regions.execute([&row.radio_id[..]])?;
+                clear_locally_paired_radio_tx(&tx, &row.radio_id)?;
                 if row.is_active {
                     tx.execute(
                         "UPDATE radios SET is_active = 0 WHERE is_active != 0 AND radio_id != ?1;",
@@ -97,8 +53,14 @@ impl LocalMigrationWriter {
                 }
                 stmt.execute(crate::store::devices::radio_params!(row))?;
                 replace_radio_endpoints_tx(&tx, &row.radio_id, &row.connection_methods)?;
-                del_regions.execute([&row.radio_id[..]])?;
                 insert_radio_regions_tx(&tx, &row.radio_id, &row.known_regions)?;
+                if row.connection_methods.iter().any(|m| !m.is_bluetooth())
+                    && (row.is_active
+                        || (!row.public_key.is_empty()
+                            && row.id == mc1_codecs::derive_device_uuid_bytes(&row.public_key)))
+                {
+                    mark_locally_paired_radio_tx(&tx, &row.radio_id)?;
+                }
             }
         }
         tx.commit()?;
@@ -174,7 +136,7 @@ impl LocalMigrationWriter {
                 let flags = if row.is_favorite {
                     row.flags | meshcore::ContactFlags::FAVORITE.0
                 } else {
-                    row.flags
+                    row.flags & !meshcore::ContactFlags::FAVORITE.0
                 };
                 let unread_count =
                     if row.type_raw_value == meshcore::ContactType::Repeater.as_byte() {

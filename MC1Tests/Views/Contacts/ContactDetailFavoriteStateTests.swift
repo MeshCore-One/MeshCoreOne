@@ -61,13 +61,13 @@ struct ContactDetailFavoriteStateTests {
   }
 
   private func makeContact(isFavorite: Bool) -> ContactDTO {
-    ContactDTO(from: Contact(
+    ContactDTO.testFixture(
       radioID: UUID(),
       publicKey: Data(repeating: 0x42, count: ProtocolLimits.publicKeySize),
       name: "Test Contact",
       typeRawValue: ContactType.chat.rawValue,
       lastHeardTimestamp: 0,
       isFavorite: isFavorite
-    ))
+    )
   }
 }

@@ -102,7 +102,7 @@ struct AddContactConfirmationSheet: View {
         publicKey: contactResult.publicKey,
         type: contactResult.contactType,
         flags: 0,
-        outPathLength: PacketBuilder.floodPathSentinel,
+        outPathLength: ProtocolLimits.floodPathSentinel,
         outPath: Data(),
         name: contactResult.name,
         lastAdvertTimestamp: 0,

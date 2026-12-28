@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @MainActor
@@ -53,10 +52,9 @@ final class RetainedConversationPartitionHarness {
     do {
       let radio = live == .bluetooth ? env.bluetooth : env.wifi
       await radio.setConnectError(nil)
-      let source = env.manager.currentConnection
-      let sourceAvailable = source != nil
+      let sourceAvailable = env.manager.currentConnection != nil
       try #require(sourceAvailable)
-      guard let source else { throw HarnessError.sourceUnavailable }
+      guard env.manager.currentConnection != nil else { throw HarnessError.sourceUnavailable }
       let store = env.manager.persistenceStore
       let ghost = env.device.copy {
         $0.id = UUID()
@@ -81,11 +79,23 @@ final class RetainedConversationPartitionHarness {
         role: .roomServer, isConnected: true, permissionLevel: .readWrite
       )
       try await store.saveRemoteNodeSessionDTO(room)
-      let directMessage = try await source.services.messageService.createPendingMessage(text: "Retained A DM", to: contact)
-        .copy { $0.status = .failed; $0.timestamp = originalTimestamp }
-      let channelMessage = try await source.services.messageService.createPendingChannelMessage(
-        text: "Retained A channel", channelIndex: channelIndex, radioID: env.device.radioID
-      ).copy { $0.status = .failed; $0.timestamp = originalTimestamp }
+      let directMessage = MessageDTO(
+        id: UUID(), radioID: env.device.radioID, contactID: contact.id, channelIndex: nil,
+        text: "Retained A DM", timestamp: originalTimestamp,
+        createdAt: Date(timeIntervalSince1970: TimeInterval(originalTimestamp)),
+        direction: .outgoing, status: .failed, textType: .plain, ackCode: nil, pathLength: 0,
+        snr: nil, senderKeyPrefix: nil, senderNodeName: nil, isRead: true, replyToID: nil,
+        roundTripTime: nil, heardRepeats: 0, retryAttempt: 0, maxRetryAttempts: 0,
+        transportRawValue: MessageTransport.text.rawValue
+      )
+      let channelMessage = MessageDTO(
+        id: UUID(), radioID: env.device.radioID, contactID: nil, channelIndex: channelIndex,
+        text: "Retained A channel", timestamp: originalTimestamp,
+        createdAt: Date(timeIntervalSince1970: TimeInterval(originalTimestamp)),
+        direction: .outgoing, status: .failed, textType: .plain, ackCode: nil, pathLength: 0,
+        snr: nil, senderKeyPrefix: nil, senderNodeName: nil, isRead: true, replyToID: nil,
+        roundTripTime: nil, heardRepeats: 0, retryAttempt: 0, maxRetryAttempts: 0
+      )
       try await store.saveMessage(directMessage)
       try await store.saveMessage(channelMessage)
       let roomMessage = RoomMessageDTO(
@@ -139,7 +149,7 @@ final class RetainedConversationPartitionHarness {
   }
 
   func seedDirectPending() async throws -> PendingSendDTO {
-    await joinCurrentChatDrain()
+    try await joinCurrentChatDrain()
     let pending = PendingSendDTO(
       id: UUID(), radioID: contact.radioID, messageID: directMessage.id, kind: .dm,
       contactID: contact.id, channelIndex: nil, isResend: true, messageText: "Retained prior pending text",
@@ -156,22 +166,26 @@ final class RetainedConversationPartitionHarness {
     }.count
   }
 
-  func joinCurrentChatDrain() async {
-    await manager.services?.chatSendQueueService.awaitDrainCompletion()
+  func joinCurrentChatDrain() async throws {
+    await Task.yield()
+    guard let activeRadioID = manager.connectedDevice?.radioID else { return }
+    try await waitUntil {
+      try await self.store.fetchPendingSends(radioID: activeRadioID).isEmpty
+    }
   }
 
   func proveLaterIO() async throws {
-    let time = try await manager.session?.getTime()
+    let time = try await manager.services?.settingsService.getTime()
     let exchangeCompleted = (time?.timeIntervalSince1970 ?? 0) > 0
     #expect(exchangeCompleted)
-    let info = try await manager.session?.sendAppStart()
+    let info = try await manager.services?.settingsService.getSelfInfo()
     let currentRadioAnswered = info != nil && info?.publicKey == manager.connectedDevice?.publicKey
     #expect(currentRadioAnswered)
   }
 
-  func waitUntil(_ predicate: @escaping @MainActor () async -> Bool) async throws {
+  func waitUntil(_ predicate: @escaping @MainActor () async throws -> Bool) async throws {
     let deadline = ContinuousClock.now + Timing.timeout
-    while await !predicate() {
+    while try await !predicate() {
       guard ContinuousClock.now < deadline else { throw HarnessError.timedOut }
       try await Task.sleep(for: Timing.pollInterval)
     }
@@ -222,7 +236,10 @@ final class RetainedConversationPartitionHarness {
   private static let pendingSequence = 17
   private static let pendingAttempts = 3
   private static let selectedTailMultiAcks: UInt8 = 1
-  private static let canonicalPublicKey = Data(repeating: 0xD5, count: ProtocolLimits.publicKeySize)
+  private static let canonicalPublicKey = Data([
+    0x1E, 0xC7, 0x71, 0x75, 0xB0, 0x91, 0x8E, 0xD2, 0x06, 0xF9, 0xAE, 0x04, 0xEC, 0x13, 0x6D, 0x6D,
+    0x5D, 0x43, 0x15, 0xBB, 0x26, 0x30, 0x54, 0x27, 0xF6, 0x45, 0xB4, 0x92, 0xE9, 0x35, 0x0C, 0x10
+  ])
   private static let privateKey = "7065e18fd9fabb70c1ed90dca19907de698c88b709ea146eafd93d9b830c7b60"
     + "c4681193c79bbc39945ba8064104bb618f8fd7a84a0af6f57033d6e8ddcd6471"
 }

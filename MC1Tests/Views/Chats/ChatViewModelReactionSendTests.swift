@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
 import Testing
 
 @Suite("ChatViewModel reaction sends")
@@ -10,40 +9,38 @@ struct ChatViewModelReactionSendTests {
   @Test
   func `reaction still sends after an earlier request times out`() async throws {
     let radio = ConnectionTestRadioTransport()
-    let clock = TestClock()
-    let session = MeshCoreSession(transport: radio, clock: clock)
-    try await session.start()
-    let environment = try await makeEnvironment(isChannel: true)
+    let clock = TestRustClock()
+    let container = try TestRustContainer(clock: clock)
+    defer { container.shutdown() }
+    await radio.setChannel(index: 0, name: "test", secret: Data(repeating: 1, count: 16))
+    let (bridge, liveRadioID) = try await container.connectTestRadio(radio)
+    defer { bridge.close() }
+    let store = PersistenceStore(modelContainer: container)
+    let environment = try await makeEnvironment(isChannel: true, store: store, radioID: liveRadioID)
     let channel = try #require(environment.viewModel.currentChannel)
-    let device = DeviceDTO(from: Device(
-      radioID: channel.radioID, publicKey: radio.publicKey, nodeName: "Test Radio",
-      firmwareVersion: radio.firmwareVersion
-    ))
-    try await environment.store.saveDevice(device)
-    await radio.setChannel(index: channel.index, name: channel.name, secret: channel.secret)
-    let reactions = ReactionService()
-    let messageService = MessageService(session: session, dataStore: environment.store, contactService: nil)
-    let channelService = ChannelService(session: session, dataStore: environment.store, rxLogService: nil)
-    let queue = ChatSendQueueService(
-      radioID: channel.radioID, dataStore: environment.store, messageService: messageService,
-      channelService: channelService, reactionService: reactions
-    )
+    let device = try #require(try await store.fetchDevice(radioID: liveRadioID))
+    let services = ServiceContainer.forTesting(host: container.host, radioID: liveRadioID, dataStore: store)
+    defer { Task { await services.tearDown() } }
     let viewModel = environment.viewModel
     viewModel.configureForTesting(dependencies: .testDefaults(
-      dataStore: { environment.store }, messageService: { messageService }, channelService: { channelService },
-      connectionState: { .ready }, connectedDevice: { device }, currentRadioID: { channel.radioID },
-      reactionService: { reactions }, chatSendQueueService: { queue }
+      dataStore: { environment.store },
+      messageService: { services.messageService },
+      channelService: { services.channelService },
+      connectionState: { .ready },
+      connectedDevice: { device },
+      currentRadioID: { channel.radioID },
+      chatSendQueueService: { services.chatSendQueueService }
     ))
 
     do {
       await radio.holdReplies(for: .getBattery)
-      let battery = Task { try await session.getBattery() }
+      let battery = Task { try await services.settingsService.getBattery() }
       try await waitUntil("battery query should be awaiting its reply") {
-        await radio.heldReplyCount(for: .getBattery) == 1 && clock.sleeperCount == 1
+        await radio.heldReplyCount(for: .getBattery) == 1 && clock.sleeperCount > 0
       }
-      clock.advance(by: .seconds(SessionConfiguration.default.defaultTimeout))
+      clock.advance(by: .seconds(31))
       await #expect { try await battery.value } throws: { error in
-        if case MeshCoreError.timeout = error { return true }
+        if case SettingsServiceError.sessionError(.timeout) = error { return true }
         return false
       }
 
@@ -56,14 +53,11 @@ struct ChatViewModelReactionSendTests {
       #expect(viewModel.errorMessage == nil)
       #expect(viewModel.sendErrorMessage == nil)
 
-      viewModel.releaseTimelineWriter()
-      await queue.shutdown()
-      await queue.awaitDrainCompletion()
-      await session.stop()
+      viewModel.timeline.releaseOwnership()
+      await services.chatSendQueueService.shutdown()
       await radio.releaseAllGates()
     } catch {
-      await queue.shutdown()
-      await session.stop()
+      await services.chatSendQueueService.shutdown()
       await radio.releaseAllGates()
       throw error
     }
@@ -131,9 +125,8 @@ struct ChatViewModelReactionSendTests {
   @Test
   func `channel reaction retry rejection restores its failed row`() async throws {
     let environment = try await makeEnvironment(isChannel: true)
-    let service = MessageService(
-      session: MeshCoreSession(transport: MockTransport()), dataStore: environment.store, contactService: nil
-    )
+    let host = try #require(environment.store.attachedHost)
+    let service = MessageService(host: host, dataStore: environment.store)
     let viewModel = environment.viewModel
     viewModel.configureForTesting(dependencies: .testDefaults(
       dataStore: { environment.store }, messageService: { service }, currentRadioID: { environment.target.radioID }
@@ -205,7 +198,7 @@ struct ChatViewModelReactionSendTests {
     let reaction = makeReaction(to: environment.target)
     try await environment.store.saveMessage(reaction)
     try await environment.store.updateMessageStatus(id: reaction.id, status: .failed)
-    environment.viewModel.releaseTimelineWriter()
+    environment.viewModel.timeline.releaseOwnership()
 
     await environment.viewModel.handle(.messageFailed(messageID: reaction.id))
 
@@ -214,9 +207,13 @@ struct ChatViewModelReactionSendTests {
     #expect(try await environment.store.fetchMessage(id: reaction.id)?.failureSeen == false)
   }
 
-  private func makeEnvironment(isChannel: Bool) async throws -> (viewModel: ChatViewModel, store: PersistenceStore, target: MessageDTO) {
-    let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
-    let radioID = UUID()
+  private func makeEnvironment(
+    isChannel: Bool,
+    store providedStore: PersistenceStore? = nil,
+    radioID providedRadioID: UUID? = nil
+  ) async throws -> (viewModel: ChatViewModel, store: PersistenceStore, target: MessageDTO) {
+    let store = try providedStore ?? PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
+    let radioID = providedRadioID ?? UUID()
     let viewModel = ChatViewModel()
     viewModel.configureForTesting(dependencies: .testDefaults(dataStore: { store }, currentRadioID: { radioID }))
     let target: MessageDTO
@@ -230,11 +227,13 @@ struct ChatViewModelReactionSendTests {
       try await store.saveChannel(channel)
       viewModel.currentChannel = channel
       conversationID = .channel(radioID: radioID, channelIndex: channel.index)
-      target = MessageDTO(from: Message(
+      target = MessageDTO.testFixture(
         radioID: radioID, channelIndex: channel.index, text: "1 hop to STP",
-        timestamp: 1_700_000_000, directionRawValue: MessageDirection.incoming.rawValue,
-        statusRawValue: MessageStatus.delivered.rawValue, senderNodeName: "Melody"
-      ))
+        timestamp: 1_700_000_000,
+        createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+        direction: .incoming,
+        status: .delivered, senderNodeName: "Melody"
+      )
     } else {
       let contact = ContactDTO(
         id: UUID(), radioID: radioID, publicKey: Data(repeating: 2, count: 32),
@@ -247,11 +246,13 @@ struct ChatViewModelReactionSendTests {
       try await store.saveContact(contact)
       viewModel.currentContact = contact
       conversationID = .dm(radioID: radioID, contactID: contact.id)
-      target = MessageDTO(from: Message(
+      target = MessageDTO.testFixture(
         radioID: radioID, contactID: contact.id, text: "1 hop to STP",
-        timestamp: 1_700_000_000, directionRawValue: MessageDirection.incoming.rawValue,
-        statusRawValue: MessageStatus.delivered.rawValue
-      ))
+        timestamp: 1_700_000_000,
+        createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+        direction: .incoming,
+        status: .delivered
+      )
     }
     try await store.saveMessage(target)
     viewModel.bindCoordinatorForTesting(ChatCoordinator(conversationID: conversationID, dataStore: store))
@@ -268,19 +269,19 @@ struct ChatViewModelReactionSendTests {
   }
 
   private func makeReaction(to target: MessageDTO) -> MessageDTO {
-    let service = ReactionService()
     let text = if target.contactID != nil {
-      service.buildDMReactionText(emoji: "👀", targetText: target.text, targetTimestamp: target.reactionTimestamp)
+      ReactionParser.buildDMReactionText(emoji: "👀", targetText: target.text, targetTimestamp: target.reactionTimestamp)
     } else {
-      service.buildReactionText(
+      ReactionParser.buildReactionText(
         emoji: "👀", targetSender: "Melody", targetText: target.text, targetTimestamp: target.reactionTimestamp
       )
     }
-    return MessageDTO(from: Message(
+    return MessageDTO.testFixture(
       radioID: target.radioID, contactID: target.contactID, channelIndex: target.channelIndex,
       text: text, timestamp: target.timestamp + 1,
-      directionRawValue: MessageDirection.outgoing.rawValue, statusRawValue: MessageStatus.pending.rawValue,
+      createdAt: Date(timeIntervalSince1970: TimeInterval(target.timestamp + 1)),
+      direction: .outgoing, status: .pending,
       reactionTargetMessageID: target.id, reactionSenderName: "Test Radio"
-    ))
+    )
   }
 }

@@ -33,17 +33,14 @@ extension CLIToolViewModel {
   }
 
   /// Sends an unmapped local line via Radio CLI and prints the UTF-8 reply.
-  func runRadioCLI(_ raw: String, intent: RadioCLIIntent?) async {
-    guard let intent else { return notConnected() }
-    guard isCurrent(intent), let settingsService else { return }
+  func runRadioCLI(_ raw: String) async {
+    guard let settingsService else { return notConnected() }
     do {
-      let reply = try await settingsService.runCliCommand(raw, expectedContextID: intent.contextID)
-      guard isCurrent(intent) else { return }
+      let reply = try await settingsService.runCliCommand(raw)
       output(reply)
     } catch is CancellationError {
       return
     } catch {
-      guard isCurrent(intent) else { return }
       renderError(error)
     }
   }
@@ -245,7 +242,7 @@ extension CLIToolViewModel {
     do {
       try await powerOffRadio()
       output(LocalCommandOutput.okPoweringOff)
-    } catch is PowerOffSuperseded {
+    } catch is CancellationError {
       return
     } catch {
       guard !Task.isCancelled else { return }

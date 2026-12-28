@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import SwiftUI
 import Testing
 
@@ -10,9 +9,8 @@ import Testing
 @Suite("AppState environment default", .serialized)
 @MainActor
 struct AppStateEnvironmentDefaultTests {
-  private static func inMemoryContainer() throws -> ModelContainer {
-    let config = ModelConfiguration(isStoredInMemoryOnly: true)
-    return try ModelContainer(for: PersistenceStore.schema, configurations: [config])
+  private static func inMemoryContainer() throws -> TestRustContainer {
+    try PersistenceStore.createContainer(inMemory: true)
   }
 
   @Test

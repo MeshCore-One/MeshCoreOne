@@ -206,7 +206,8 @@ pub fn channel_reaction_target(
     local_node_name: Option<&str>,
 ) -> Option<ChannelReactionTarget> {
     let is_outgoing = msg.direction == MESSAGE_DIRECTION_OUTGOING;
-    let transport = MessageTransport::infer(
+    let transport = MessageTransport::resolve(
+        msg.transport_raw_value,
         msg.channel_index,
         is_outgoing,
         &msg.text,

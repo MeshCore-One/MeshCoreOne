@@ -33,7 +33,7 @@ struct ChatOpenAnchorStateTests {
 
   @Test
   func `terminal Populate without a divider presents at the bottom`() {
-    let outcomes: [ChatTimelinePopulator.Outcome] = [.loaded, .unavailable, .failed(FetchError.failed)]
+    let outcomes: [ChatTimeline.Outcome] = [.loaded, .unavailable, .failed(FetchError.failed)]
     for outcome in outcomes {
       var state = ChatOpenAnchorState(unreadCount: Self.unreadCount)
       #expect(state.firstSnapshot(dividerMessageID: nil, dividerRowOnScreen: false) == .withhold)

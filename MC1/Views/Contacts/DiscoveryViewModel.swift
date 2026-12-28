@@ -77,13 +77,6 @@ final class DiscoveryViewModel {
   @ObservationIgnored private var pendingSnapshot: (nodes: [DiscoveredNodeDTO], addedKeys: Set<Data>)?
   @ObservationIgnored var onVisibleNodesChanged: (@MainActor () -> Void)?
 
-  #if DEBUG
-    var loadDiscoveredNodesBeforeFetchForTesting: (@MainActor () async -> Void)?
-    var reloadTaskForTesting: Task<Void, Never>? {
-      reloadTask
-    }
-  #endif
-
   // MARK: - Initialization
 
   init(reloadDebounce: Duration = DiscoveryViewModel.defaultReloadDebounce) {
@@ -123,17 +116,13 @@ final class DiscoveryViewModel {
     }
 
     do {
-      #if DEBUG
-        await loadDiscoveredNodesBeforeFetchForTesting?()
-      #endif
       try Task.checkCancellation()
       guard generation == loadGeneration, entry == entryGeneration, self.radioID == radioID else { return }
       let nodes = try await dataStore.fetchDiscoveredNodes(radioID: radioID)
       try Task.checkCancellation()
       guard generation == loadGeneration, entry == entryGeneration, self.radioID == radioID else { return }
 
-      // One batch query for all contact public keys (not one round-trip per node).
-      let addedKeys = try await dataStore.fetchContactPublicKeys(radioID: radioID)
+      let addedKeys = try await Set(dataStore.fetchContacts(radioID: radioID).map(\.publicKey))
       try Task.checkCancellation()
       guard generation == loadGeneration, entry == entryGeneration, self.radioID == radioID else { return }
 
@@ -207,13 +196,14 @@ final class DiscoveryViewModel {
     guard let dataStore else { return }
     let entry = entryGeneration
     let radioID = self.radioID
+    let targetRadioID = radioID ?? node.radioID
 
     pendingSnapshot = nil
     discoveredNodes.removeAll { $0.id == node.id }
     applyFilter()
 
     do {
-      try await dataStore.deleteDiscoveredNode(id: node.id)
+      try await dataStore.deleteDiscoveredNode(radioID: targetRadioID, publicKey: node.publicKey)
     } catch {
       guard !Task.isCancelled, entry == entryGeneration, self.radioID == radioID else { return }
       errorMessage = error.userFacingMessage

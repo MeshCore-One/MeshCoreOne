@@ -16,9 +16,8 @@ extension ChatViewModel {
   @discardableResult
   func returnToLiveTail() async -> Bool {
     let channel = currentChannel
-    let reactions = makeReactionIndexing(contact: currentContact, channel: channel)
 
-    let outcome = await timeline.returnToLiveTail(reactions: reactions)
+    let outcome = await timeline.returnToLiveTail()
     switch outcome {
     case .loaded:
       if let channel {
@@ -36,12 +35,10 @@ extension ChatViewModel {
 
   func openTimelineWithCenteredFallback(
     _ conversation: ChatConversationType,
-    reactions: ChatTimeline.ReactionIndexing?,
     populateMode: ChatPopulateMode
-  ) async -> ChatTimelinePopulator.Outcome {
+  ) async -> ChatTimeline.Outcome {
     var outcome = await timeline.open(
       conversation,
-      reactions: reactions,
       populateMode: populateMode
     )
     if case .messageNotFound = outcome,
@@ -49,7 +46,6 @@ extension ChatViewModel {
        !Task.isCancelled {
       outcome = await timeline.open(
         conversation,
-        reactions: reactions,
         populateMode: .replace
       )
     }
@@ -71,23 +67,6 @@ extension ChatViewModel {
     }
   }
 
-  func makeReactionIndexing(
-    contact: ContactDTO?,
-    channel: ChannelDTO?
-  ) -> ChatTimeline.ReactionIndexing? {
-    guard let service = reactionServiceProvider() else { return nil }
-    if let channel {
-      return ChatTimeline.ReactionIndexing(
-        service: service,
-        scope: .channel(channel, localNodeName: connectedDeviceProvider()?.nodeName)
-      )
-    }
-    if let contact {
-      return ChatTimeline.ReactionIndexing(service: service, scope: .direct(contact))
-    }
-    return nil
-  }
-
   func reassertActiveConversationForReconnect(_ conversation: ChatConversationType) {
     switch conversation {
     case let .dm(contact):
@@ -98,7 +77,7 @@ extension ChatViewModel {
         channelRadioID: channel.radioID
       )
     }
-    timeline.writer?.updateRenderState {
+    timeline.updateRenderState {
       $0.with(isLoadingOlder: false, isLoadingNewer: false)
     }
   }

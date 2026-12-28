@@ -42,6 +42,7 @@ import one.meshcore.rust.bridge.RustEngineBridgeProvider
 import one.meshcore.rust.generationOrNull
 import one.meshcore.rust.stores.RustDeviceStore
 import one.meshcore.rust.stores.RustNodeSnapshotStore
+import one.meshcore.rust.toMeshBridgeException
 import one.meshcore.rustffi.toFfiBytes
 import one.meshcore.rustffi.toMc1Uuid
 import one.meshcore.settings.PersistentLogger
@@ -860,7 +861,7 @@ class AndroidRadioTransport(
             }
             is PushEvent.IdentityImportFailed -> {
                 identityImportDeferred?.completeExceptionally(
-                    MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, "Identity import failed (${event.v1})"),
+                    event.v1.toMeshBridgeException(),
                 )
             }
             else -> Unit

@@ -14,14 +14,6 @@ extension NodeConfigImportViewModel {
     state.input?.source
   }
 
-  var inputReceiptID: UUID? {
-    (state.input != nil || !recoveryKeyHex.isEmpty) ? recovery?.receiptID : nil
-  }
-
-  var recovery: IdentityImportRecovery? {
-    state.recovery
-  }
-
   var isParsing: Bool {
     currentParseID != nil
   }
@@ -37,12 +29,7 @@ extension NodeConfigImportViewModel {
   }
 
   var importComplete: Bool {
-    if case .completed = state { return recovery == nil }
-    return false
-  }
-
-  var identityRecoveryComplete: Bool {
-    if case .completed = state { return recovery != nil }
+    if case .completed = state { return true }
     return false
   }
 
@@ -82,36 +69,26 @@ extension NodeConfigImportViewModel {
   }
 
   var confirmTitle: String {
-    if recovery != nil { return L10n.Settings.ConfigImport.confirmTitleIdentityRecovery }
     switch (hasOverwriteSections, hasAdditiveSections) {
-    case (false, true): return L10n.Settings.ConfigImport.confirmTitleAdd
-    case (true, false): return L10n.Settings.ConfigImport.confirmTitleOverwrite
-    default: return L10n.Settings.ConfigImport.confirmTitle
+    case (false, true): L10n.Settings.ConfigImport.confirmTitleAdd
+    case (true, false): L10n.Settings.ConfigImport.confirmTitleOverwrite
+    default: L10n.Settings.ConfigImport.confirmTitle
     }
   }
 
   var confirmButtonRole: ButtonRole? {
-    recovery == nil ? nil : .destructive
-  }
-
-  /// The recovery sheet stays up while the identity write is in flight, so its result stays visible.
-  var recoverySheetDismissalDisabled: Bool {
-    recovery != nil && isApplying
+    nil
   }
 
   var applyButtonLabel: String {
-    if recovery != nil { return L10n.Settings.ConfigImport.retryIdentityImport }
     switch (hasOverwriteSections, hasAdditiveSections) {
-    case (false, true): return L10n.Settings.ConfigImport.applyButtonAdd
-    case (true, false): return L10n.Settings.ConfigImport.applyButtonOverwrite
-    default: return L10n.Settings.ConfigImport.applyButton
+    case (false, true): L10n.Settings.ConfigImport.applyButtonAdd
+    case (true, false): L10n.Settings.ConfigImport.applyButtonOverwrite
+    default: L10n.Settings.ConfigImport.applyButton
     }
   }
 
   var confirmMessage: String {
-    if case let .recovery(summary, _, _) = confirmation {
-      return L10n.Settings.ConfigImport.confirmIdentityRecovery("\(summary.sourceName) (\(summary.targetDescription))")
-    }
     guard case let .config(preview) = confirmation else { return "" }
     switch (hasOverwriteSections, hasAdditiveSections) {
     case (false, true): return L10n.Settings.ConfigImport.confirmMessageAdd(preview.source.name)

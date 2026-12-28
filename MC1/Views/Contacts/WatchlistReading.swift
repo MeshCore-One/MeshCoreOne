@@ -58,25 +58,14 @@ enum WatchlistReading {
       : L10n.Contacts.Contacts.Detail.routePrefix(contact.pathString)
   }
 
-  static func phaseText(_ phase: WatchlistRefreshCoordinator.RefreshPhase) -> String {
+  static func phaseText(_ phase: RustRuntimeHost.WatchlistPhase) -> String {
     switch phase {
     case .checkingStatus: L10n.Contacts.Contacts.Watchlist.phaseCheckingStatus
     case .loggingInDirect: L10n.Contacts.Contacts.Watchlist.phaseLoggingInDirect
-    case .loggingInFlood: L10n.Contacts.Contacts.Watchlist.phaseLoggingInFlood
-    case .retryingViaFlood: L10n.Contacts.Contacts.Watchlist.phaseRetryingViaFlood
     case .fetchingStatus: L10n.Contacts.Contacts.Watchlist.phaseFetchingStatus
     case .fetchingFirmware: L10n.Contacts.Contacts.Watchlist.phaseFetchingFirmware
     case .fetchingTelemetry: L10n.Contacts.Contacts.Watchlist.phaseFetchingTelemetry
     }
-  }
-
-  static func remainingSeconds(until deadline: Date, at now: Date) -> Int? {
-    let remaining = Int(deadline.timeIntervalSince(now).rounded(.up))
-    return remaining > 0 ? remaining : nil
-  }
-
-  static func countdownText(seconds: Int) -> String {
-    Duration.seconds(seconds).formatted(.units(allowed: [.seconds], width: .narrow))
   }
 
   static func heardTimestamp(_ contact: ContactDTO) -> UInt32? {

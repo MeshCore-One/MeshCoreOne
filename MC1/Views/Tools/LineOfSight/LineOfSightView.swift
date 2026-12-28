@@ -463,7 +463,7 @@ extension LineOfSightView {
     name: "Test Contact",
     typeRawValue: 0,
     flags: 0,
-    outPathLength: PacketBuilder.floodPathSentinel,
+    outPathLength: ProtocolLimits.floodPathSentinel,
     outPath: Data(),
     lastAdvertTimestamp: 0,
     latitude: 37.7749,

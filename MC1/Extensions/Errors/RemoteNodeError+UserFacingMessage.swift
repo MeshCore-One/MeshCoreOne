@@ -31,8 +31,6 @@ extension RemoteNodeError {
       L10n.Localizable.Error.RemoteNode.passwordNotFound
     case .floodRouted:
       L10n.Localizable.Error.RemoteNode.floodRouted
-    case .pathDiscoveryFailed:
-      L10n.Localizable.Error.RemoteNode.pathDiscoveryFailed
     case .contactNotFound:
       L10n.Localizable.Error.RemoteNode.contactNotFound
     case .radioContactsFull:

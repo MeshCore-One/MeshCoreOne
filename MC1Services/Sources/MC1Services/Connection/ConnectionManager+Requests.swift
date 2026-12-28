@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 private enum AdmissionWorkerInstallation {
   @TaskLocal static var isActive = false
@@ -61,10 +60,10 @@ extension ConnectionManager {
     let forceRecovery = origin == .recovery && forceReconnect
     if !forceRecovery,
        let request = desiredRequest, request.target == targets.first,
-       let cycle = reconnectionCoordinator.currentCycle, cycle.requestID == request.id,
-       !forceReconnect || connectionState != .disconnected || reconnectionCoordinator.isRebuilding(cycle) {
-      if connectionState == .connecting, !reconnectionCoordinator.isRebuilding(cycle) {
-        reconnectionCoordinator.restartTimeout(deviceID: cycle.deviceID)
+       let recovery = activeBLERecovery, recovery.requestID == request.id,
+       !forceReconnect || connectionState != .disconnected || isRebuildingBLERecovery(recovery) {
+      if connectionState == .connecting, !isRebuildingBLERecovery(recovery) {
+        restartBLERecoveryTimeout(deviceID: recovery.deviceID)
       }
       return .handoff(requestID: request.id)
     }
@@ -78,14 +77,11 @@ extension ConnectionManager {
       targets: targets, origin: origin, forceFullSync: forceFullSync, forceReconnect: forceReconnect,
       continuing: origin == .recovery || origin == .launch ? previous : nil
     )
-    if origin == .explicit || origin == .pairing { cancelExpectedWiFiReboots() }
     desiredRequest = request
     logLifecycle("admitted", context: lifecycleContext(request: request, attempt: nil, link: nil))
-    invalidatePowerOffForConnectionChange()
-    previous?.binding?.revoke()
+    previous?.revokeAttempt()
     previous?.worker?.cancel()
-    reconnectionCoordinator.cancelTimeout()
-    reconnectionCoordinator.clear()
+    clearBLERecovery()
     stopReconnectionWatchdog()
     cancelWiFiReconnection()
     connectionIntent = .wantsConnection(forceFullSync: forceFullSync)
@@ -131,15 +127,8 @@ extension ConnectionManager {
       Task { @MainActor [weak self] in
         guard let self, self.owns(request), request.committedGeneration == nil else { return }
         request.worker?.cancel()
-        #if DEBUG
-          self.testAdmissionCancellationFinished = false
-          await self.testAdmissionCancellationHandler?()
-        #endif
         guard self.owns(request), request.committedGeneration == nil else { return }
-        request.admissionBinding?.revoke()
-        #if DEBUG
-          self.testAdmissionCancellationFinished = true
-        #endif
+        request.admissionAttempt?.revoke()
       }
     }
   }
@@ -147,13 +136,12 @@ extension ConnectionManager {
   func installAttempt(_ attempt: ConnectionAttempt, on request: ConnectionRequest, ownedByAdmissionWorker: Bool) {
     request.attempt = attempt
     if ownedByAdmissionWorker {
-      request.admissionBinding = attempt.binding
+      request.admissionAttempt = attempt
     }
   }
 
   private func runConnectionRequest(_ request: ConnectionRequest) async throws -> ConnectionResult {
     var lastError: any Error = ConnectionError.deviceNotFound
-    var lastBluetoothError: (any Error)?
     for index in request.targets.indices {
       request.targetIndex = index
       do {
@@ -188,16 +176,9 @@ extension ConnectionManager {
         if error is CancellationError || Task.isCancelled {
           return await settleCurrentCancellation(request)
         }
-        if case .bluetooth = request.target { lastBluetoothError = error }
       }
     }
     guard owns(request) else { return .superseded }
-    if let lastBluetoothError {
-      switch lastBluetoothError {
-      case BLEError.bluetoothPoweredOff, BLEError.bluetoothUnavailable, BLEError.bluetoothUnauthorized: break
-      default: recordConnectionFailure()
-      }
-    }
     if request.origin == .launch,
        let bluetoothIndex = request.targets.firstIndex(where: { $0.transportType == .bluetooth }) {
       request.targetIndex = bluetoothIndex
@@ -246,42 +227,27 @@ extension ConnectionManager {
     try requireOwnership(request)
     await metadataCommitTask?.value
     try requireOwnership(request)
+    guard let host = rustHost, let bridge = engineBridge else {
+      throw ConnectionError.notConnected
+    }
     let attempt = ConnectionAttempt(target: request.target)
     installAttempt(attempt, on: request, ownedByAdmissionWorker: AdmissionWorkerInstallation.isActive)
     logLifecycle("attemptStarted", context: lifecycleContext(request: request, attempt: attempt, link: nil))
-    let binding = attempt.binding
     do {
-      let resource = try await openConnectionResource(request, attempt: attempt, preservePhysicalBLE: preservePhysicalBLE)
-      let newSession = resource.session
-      let (selfInfo, capabilities) = try await initializeSession(newSession, attempt: attempt)
-      attempt.identity.publicKey = selfInfo.publicKey
-      try requireAttemptOwnership(request, attempt)
-      if attempt.target.transportType == .bluetooth {
-        guard let deviceID = attempt.target.deviceID else { throw CancellationError() }
-        await recordBondVerification(deviceID: deviceID, binding: binding)
-        try requireAttemptOwnership(request, attempt)
-        await configureBLEPacing(for: capabilities, binding: binding)
-      } else {
-        detectAndStorePlatform(model: capabilities.model, transportType: .wifi)
-      }
-      try requireAttemptOwnership(request, attempt)
-      let prepared = try await prepareConnection(request, attempt: attempt, resource: resource, selfInfo: selfInfo, capabilities: capabilities)
-      try requireAttemptOwnership(request, attempt)
-      let link = ConnectionLink(
-        requestID: request.id, target: attempt.target, resource: resource, services: prepared.services, device: prepared.device
+      let resource = try await openRustConnectionResource(
+        request,
+        attempt: attempt,
+        host: host,
+        bridge: bridge,
+        preservePhysicalBLE: preservePhysicalBLE
       )
-      try await commitConnection(request, attempt: attempt, link: link, repeatRanges: prepared.repeatRanges)
-      try requireAttemptOwnership(request, attempt)
-      guard owns(request), installedLink === link else { return resultForRetiredLink(request) }
-      let setup = beginConnectionSetup(request, link: link)
-      await setup.value
-      #if DEBUG
-        await testPostSetupResultHandler?(link.generation)
-      #endif
-      guard owns(request), installedLink === link else { return resultForRetiredLink(request) }
-      recordConnectionSuccess()
-      stopReconnectionWatchdog()
-      return .operational(link.snapshot)
+      return try await driveRustAttemptEstablishment(
+        request,
+        attempt: attempt,
+        resource: resource,
+        host: host,
+        synthetic: false
+      )
     } catch {
       // Preserve the peripheral only after the handoff adopts it. A false
       // return still retires the attempt and closes the link.
@@ -291,59 +257,41 @@ extension ConnectionManager {
          await (try? handOffToOwningBluetoothLink(request, deviceID: deviceID)) == true {
         request.handedOff = true
       }
-      // Retirement revokes every binding, so classify an already-lost owned attempt before cleanup.
-      let establishmentError: any Error = if error is CancellationError, !binding.isActive, owns(request), request.attempt === attempt,
+      if attempt.preservePhysicalOnDrop,
+         owns(request),
+         !request.handedOff,
+         attempt.target.transportType == .bluetooth,
+         let deviceID = attempt.target.deviceID,
+         !radioEraseBlocksReconnect,
+         !shouldDeferOpportunisticReconnect || request.origin == .pairing {
+        let autoReconnecting = await stateMachine.isAutoReconnecting
+        let connectedID = await stateMachine.connectedDeviceID
+        let origin = await transport.lifecycleOrigin
+        if owns(request), !request.handedOff, autoReconnecting, connectedID == deviceID,
+           let origin, origin.deviceID == deviceID {
+          await enterBLERecovery(request, origin: origin)
+        }
+      }
+      let establishmentError: any Error = if error is CancellationError, !attempt.isActive, owns(request), request.attempt === attempt,
                                              !Task.isCancelled, request.worker?.isCancelled != true, !request.handedOff {
         ConnectionError.notConnected
       } else {
         error
       }
       let handedOff = owns(request) && request.handedOff && attempt.target.transportType == .bluetooth
-      await retireCandidate(request, attempt: attempt, closePhysical: !preservePhysicalBLE && !handedOff)
-      if isTerminalIdentityError(error) {
-        let failureRequestID = owns(request) ? beginDisconnect(reason: .userInitiated).receipt.requestID : request.id
-        throw ConnectionRequestFailure(requestID: failureRequestID, underlying: identityFailureForPresentation(error))
-      }
+      let preserveOnDrop = attempt.preservePhysicalOnDrop && attempt.target.transportType == .bluetooth
+      await retireFailedAttempt(
+        request,
+        attempt: attempt,
+        closePhysical: !preservePhysicalBLE && !handedOff && !preserveOnDrop
+      )
       throw establishmentError
     }
   }
 
-  func beginConnectionSetup(_ request: ConnectionRequest, link: ConnectionLink) -> Task<Void, Never> {
-    let setup = Task { @MainActor in
-      guard self.ownsRuntime(link), !Task.isCancelled else { return }
-      await link.services.chatSendQueueService.hydrate()
-      guard self.ownsRuntime(link), !Task.isCancelled else { return }
-      await self.onConnectionReady?(link.snapshot)
-      guard self.ownsRuntime(link), self.owns(request), !Task.isCancelled else { return }
-      let forceFullSync = request.forceFullSync
-      request.forceFullSync = false
-      self.connectionIntent = .wantsConnection()
-      let syncResult = await self.performInitialSync(
-        radioID: link.device.radioID, services: link.services, transportType: link.target.transportType,
-        forceFullSync: forceFullSync
-      )
-      _ = await self.completeSync(link, syncResult: syncResult)
-    }
-    link.setupWorker = setup
-    return setup
-  }
-
-  private func resultForRetiredLink(_ request: ConnectionRequest) -> ConnectionResult {
+  func resultForRetiredLink(_ request: ConnectionRequest) -> ConnectionResult {
     guard owns(request) else { return .superseded }
     if let link = installedLink, link.requestID == request.id { return .operational(link.snapshot) }
     return .handoff(requestID: request.id)
-  }
-
-  func wireSocketLoss(_ resource: ConnectionResource) async {
-    guard let socket = resource.wifi else { return }
-    let binding = resource.binding
-    await socket.setDisconnectionHandler { [weak self, weak resource, weak socket] error, eventTime in
-      binding.revoke()
-      Task { @MainActor in
-        guard let self, let resource, let socket,
-              self.installedLink?.resource === resource else { return }
-        await self.handleWiFiDisconnection(error: error, remoteLossAt: eventTime, source: socket)
-      }
-    }
   }
 }

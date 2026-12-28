@@ -56,14 +56,14 @@ suspend fun SettingsService.setLatitudeVerified(
     latitude: Double,
     @Suppress("UNUSED_PARAMETER") verifyLogger: PersistentLogger? = logger,
 ) {
-    host.execRadioWrite(FfiRadioWrite.SetLatitude(latitude))
+    host.execRadioWrite(FfiRadioWrite.SetLocation(latitude = latitude, longitude = null, manual = true))
 }
 
 suspend fun SettingsService.setLongitudeVerified(
     longitude: Double,
     @Suppress("UNUSED_PARAMETER") verifyLogger: PersistentLogger? = logger,
 ) {
-    host.execRadioWrite(FfiRadioWrite.SetLongitude(longitude))
+    host.execRadioWrite(FfiRadioWrite.SetLocation(latitude = null, longitude = longitude, manual = true))
 }
 
 internal suspend fun SettingsService.writeImportedCoordinates(latitude: Double, longitude: Double) {
@@ -72,6 +72,19 @@ internal suspend fun SettingsService.writeImportedCoordinates(latitude: Double, 
 
 suspend fun SettingsService.writeAdvertisedCoordinates(latitude: Double, longitude: Double) {
     writeImportedCoordinates(latitude, longitude)
+}
+
+suspend fun SettingsService.refreshAutoAddConfig() {
+    if (deviceRow()?.toNodesAutoAddSnapshot()?.supportsAutoAddConfig != true) return
+    try {
+        host.runAsyncOp { rt, c -> rt.getAutoAddConfig(c) }
+    } catch (cancelled: FfiException.Cancelled) {
+        throw CancellationException(cancelled.message, cancelled)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: FfiException) {
+        return
+    }
 }
 
 suspend fun SettingsService.refreshDefaultFloodScope() {

@@ -1,6 +1,5 @@
 import Foundation
 import OSLog
-import SwiftData
 
 /// Connection mode for simulator and demo mode on device.
 /// Provides mock data and simulated connections without requiring real hardware.
@@ -32,100 +31,99 @@ final class SimulatorConnectionMode {
     isConnected = false
   }
 
-  /// Seeds the data store with mock data. Each message is saved before its
-  /// link-preview, reaction, and repeat rows: `saveMessage` does not persist the
-  /// link-preview or `reactionSummary` columns, and `saveMessageRepeat` needs the
-  /// parent present. Re-seeding upserts on each row's unique `id`, so it is idempotent.
-  func seedDataStore(_ dataStore: PersistenceStore) async throws {
-    try await dataStore.saveDevice(MockDataProvider.simulatorDevice)
+  /// Seeds the Rust runtime database via `.mc1backup` staging and commit.
+  /// Assigns deterministic `deduplicationKey` values so re-seeding across
+  /// different timestamps stays idempotent without duplicating incoming rows.
+  @discardableResult
+  func seedRuntime(_ host: RustRuntimeHost, now: Date = .now) async throws -> ImportResult {
+    let dataStore = RustDataStore(host: host)
+    let backupService = RustBackupService(host: host)
+    let includeSnapshots = try await dataStore.fetchLatestNodeStatusSnapshot(
+      nodePublicKey: MockDataProvider.locationHistoryNodePublicKey
+    ) == nil
 
-    for contact in MockDataProvider.contacts {
-      try await dataStore.saveContact(contact)
-    }
+    let envelope = buildDemoBackupEnvelope(exportDate: now, includeSnapshots: includeSnapshots)
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .secondsSince1970
+    encoder.outputFormatting = .sortedKeys
+    let jsonData = try encoder.encode(envelope)
+    let compressed = try (jsonData as NSData).compressed(using: .zlib) as Data
+    let staged = try await backupService.stageImport(data: compressed)
+    let (result, _) = try await backupService.commitImport(staged)
 
-    for channel in MockDataProvider.channels {
-      try await dataStore.saveChannel(channel)
-    }
-
-    for contact in MockDataProvider.contacts {
-      for message in MockDataProvider.messages(for: contact.id) {
-        try await dataStore.saveMessage(message)
-      }
-    }
-
-    for channel in MockDataProvider.channels {
-      for message in MockDataProvider.channelMessages(for: channel.index) {
-        try await dataStore.saveMessage(message)
-      }
-    }
-
-    // Link previews render offline from the message-owned columns, which saveMessage drops.
     for seed in MockDataProvider.linkPreviewSeeds {
-      try await dataStore.updateMessageLinkPreview(
-        id: seed.messageID,
-        url: seed.url,
-        title: seed.title,
-        imageData: seed.imageData,
-        iconData: nil,
-        fetched: true
+      try await dataStore.saveLinkPreview(
+        LinkPreviewDataDTO(
+          url: seed.url,
+          title: seed.title,
+          imageData: seed.imageData,
+          fetchedAt: now
+        )
       )
     }
-
-    // Reaction rows feed the reactor-detail list; the summary drives the badge.
-    for reacted in MockDataProvider.reactedMessages {
-      for reaction in MockDataProvider.reactions(for: reacted.messageID) {
-        try await dataStore.saveReaction(reaction)
-      }
-      try await dataStore.updateMessageReactionSummary(
-        messageID: reacted.messageID,
-        summary: reacted.summary
-      )
-    }
-
-    for messageID in MockDataProvider.messagesWithRepeats {
-      for repeatRow in MockDataProvider.messageRepeats(for: messageID) {
-        try await dataStore.saveMessageRepeat(repeatRow)
-      }
-    }
-
-    try await seedRxLogEntries(dataStore)
-    try await seedNodeStatusSnapshots(dataStore)
 
     logger.info(
-      "Simulator: seeded \(MockDataProvider.contacts.count) contacts and " +
-        "\(MockDataProvider.channels.count) channels with messages"
+      "Simulator: seeded Rust runtime via .mc1backup " +
+        "(\(result.totalInserted) inserted, \(result.totalSkipped) skipped)"
     )
+    return result
   }
 
-  /// Inserts the two flood-region RX-log fixtures when they are missing.
-  /// `saveRxLogEntry` is insert-only, so a second connect must skip existing ids.
-  private func seedRxLogEntries(_ dataStore: PersistenceStore) async throws {
-    let existingIDs = try await Set(
-      dataStore.fetchRxLogEntries(
-        radioID: MockDataProvider.simulatorDeviceID
-      ).map(\.id)
-    )
-    for entry in MockDataProvider.rxLogEntries where !existingIDs.contains(entry.id) {
-      try await dataStore.saveRxLogEntry(entry)
+  private func buildDemoBackupEnvelope(exportDate: Date, includeSnapshots: Bool) -> AppBackupEnvelope {
+    let contacts = MockDataProvider.contacts
+    let channels = MockDataProvider.channels
+    var messages: [MessageDTO] = []
+    for contact in contacts {
+      messages.append(contentsOf: MockDataProvider.messages(for: contact.id))
     }
-  }
+    for channel in channels {
+      messages.append(contentsOf: MockDataProvider.channelMessages(for: channel.index))
+    }
 
-  /// Seeds a node's GPS track once so the location History list and map have
-  /// content to render. Skipped when the node already has a snapshot, so the
-  /// now-relative timestamps aren't restacked into a duplicate track on every
-  /// reconnect. Unlike the message seed, snapshot rows carry no deterministic id
-  /// (their unique key is nodePublicKey + timestamp), so re-seeding would append.
-  private func seedNodeStatusSnapshots(_ dataStore: PersistenceStore) async throws {
-    let nodeKey = MockDataProvider.locationHistoryNodePublicKey
-    guard try await dataStore.fetchLatestNodeStatusSnapshot(nodePublicKey: nodeKey) == nil else {
-      return
-    }
-    let identity = try await dataStore.existingNodeStatusSnapshotIdentity()
-    try await dataStore.batchInsertNodeStatusSnapshots(
-      MockDataProvider.nodeStatusSnapshots,
-      existingKeys: identity.keys,
-      existingIDs: identity.ids,
-      radioIDMapping: [:]
+    let previewByMessageID = Dictionary(
+      uniqueKeysWithValues: MockDataProvider.linkPreviewSeeds.map { ($0.messageID, $0) }
     )
+    let summaryByMessageID = Dictionary(
+      uniqueKeysWithValues: MockDataProvider.reactedMessages.map { ($0.messageID, $0.summary) }
+    )
+    for index in messages.indices {
+      let id = messages[index].id
+      if messages[index].direction == .incoming, messages[index].deduplicationKey == nil {
+        messages[index].deduplicationKey = "demo:\(id.uuidString)"
+      }
+      if let preview = previewByMessageID[id] {
+        messages[index].linkPreviewURL = preview.url
+        messages[index].linkPreviewTitle = preview.title
+        messages[index].linkPreviewImageData = preview.imageData
+        messages[index].linkPreviewFetched = true
+      }
+      if let summary = summaryByMessageID[id] {
+        messages[index].reactionSummary = summary
+      }
+    }
+
+    let messageRepeats = MockDataProvider.messagesWithRepeats.flatMap {
+      MockDataProvider.messageRepeats(for: $0)
+    }
+    let reactions = MockDataProvider.reactedMessages.flatMap {
+      MockDataProvider.reactions(for: $0.messageID)
+    }
+    let snapshots = includeSnapshots ? MockDataProvider.nodeStatusSnapshots : []
+
+    var envelope = AppBackupEnvelope(
+      version: AppBackupEnvelope.currentVersion,
+      exportDate: exportDate,
+      appVersion: Bundle.main.appVersion,
+      appBuild: Bundle.main.appBuild,
+      devices: [MockDataProvider.simulatorDevice],
+      contacts: contacts,
+      channels: channels,
+      messages: messages,
+      messageRepeats: messageRepeats,
+      reactions: reactions,
+      nodeStatusSnapshots: snapshots
+    )
+    envelope.manifest = BackupManifest(from: envelope)
+    return envelope
   }
 }

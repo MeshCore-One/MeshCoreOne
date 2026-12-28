@@ -28,7 +28,6 @@ import uniffi.mc1_ffi.FfiAffectedChannelSlots
 import uniffi.mc1_ffi.FfiImportResult
 import uniffi.mc1_store.BackupModelKind
 import uniffi.mc1_store.ImportedDeviceSummary
-import uniffi.mc1_store.MessageSummaryRow
 import uniffi.mc1_store.PerTypeCounts
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -113,10 +112,18 @@ class BackupFixtureDecodeTest {
         assertEquals("specific", channel.getValue("floodScopeModeRawValue").jsonPrimitive.content)
         assertEquals("US", channel.getValue("regionScope").jsonPrimitive.content)
         assertEquals(NotificationLevel.MENTIONS_ONLY.raw, channel.getValue("notificationLevel").jsonPrimitive.int)
+        assertFalse("textRulesOverride" in channel)
 
         val contact = root.getValue("contacts").jsonArray.single().jsonObject
         assertContentEquals(contactPublicKey, Base64.decode(contact.getValue("publicKey").jsonPrimitive.content))
         assertEquals("Field Ops", contact.getValue("nickname").jsonPrimitive.content)
+        assertFalse("hasAvatar" in contact)
+        assertFalse("avatarUpdatedAt" in contact)
+        assertFalse("textRulesOverride" in contact)
+
+        val session = root.getValue("remoteNodeSessions").jsonArray.single().jsonObject
+        assertFalse("textRulesOverride" in session)
+        assertFalse(session.getValue("isConnected").jsonPrimitive.boolean)
 
         val reaction = root.getValue("reactions").jsonArray.single().jsonObject
         assertEquals("👍", reaction.getValue("emoji").jsonPrimitive.content)
@@ -272,9 +279,8 @@ class BackupFixtureEncodeTest {
             timestampCorrected = false,
             transportRawValue = null,
         )
-        val row = MessageSummaryRow(message = msg, hasLegacyPreviewBlobs = false)
-        assertEquals(-92, row.toDomainDto().rssi)
-        assertNull(row.copy(message = msg.copy(rssi = null)).toDomainDto().rssi)
+        assertEquals(-92, msg.toDomainDto().rssi)
+        assertNull(msg.copy(rssi = null).toDomainDto().rssi)
     }
 }
 

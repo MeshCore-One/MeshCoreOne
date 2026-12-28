@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 /// Scoped setting changes and explicit full device observations.
 /// Write completions carry only their changed fields so unrelated values stay current.
@@ -36,14 +35,13 @@ public enum SettingsEvent: Sendable {
   case nameUpdated(String)
   case coordinatesUpdated(latitude: Double, longitude: Double)
   /// Full self info from an explicit refresh. Scoped writes keep their own events.
-  case deviceObserved(MeshCore.SelfInfo)
+  case deviceObserved(SelfInfo)
   case radioUpdated(RadioChange)
   case txPowerUpdated(Int8)
   case otherParamsUpdated(OtherParamsIntent)
-  case autoAddConfigUpdated(MeshCore.AutoAddConfig)
+  case autoAddConfigUpdated(AutoAddConfig)
   case clientRepeatUpdated(Bool)
   case pathHashModeUpdated(UInt8)
-  case allowedRepeatFreqUpdated([MeshCore.FrequencyRange])
+  case allowedRepeatFreqUpdated([FrequencyRange])
   case defaultFloodScopeUpdated(String?)
-  case radioWiFiChanged(revision: UInt64)
 }

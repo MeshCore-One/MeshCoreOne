@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 /// Represents the auto-add behavior for discovered nodes.
 public enum AutoAddMode: String, Codable, Sendable, CaseIterable {

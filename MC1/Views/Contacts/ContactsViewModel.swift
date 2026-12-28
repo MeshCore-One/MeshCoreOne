@@ -104,6 +104,7 @@ final class ContactsViewModel {
   private var dataStoreProvider: @MainActor () -> DataStore? = { nil }
   private var contactServiceProvider: @MainActor () -> ContactService? = { nil }
   private var advertisementServiceProvider: @MainActor () -> AdvertisementService? = { nil }
+  private var onOfflineMutation: @MainActor () -> Void = {}
 
   private var dataStore: DataStore? {
     dataStoreProvider()
@@ -125,11 +126,13 @@ final class ContactsViewModel {
   func configure(
     dataStore: @escaping @MainActor () -> DataStore?,
     contactService: @escaping @MainActor () -> ContactService?,
-    advertisementService: @escaping @MainActor () -> AdvertisementService?
+    advertisementService: @escaping @MainActor () -> AdvertisementService?,
+    onOfflineMutation: @escaping @MainActor () -> Void
   ) {
     dataStoreProvider = dataStore
     contactServiceProvider = contactService
     advertisementServiceProvider = advertisementService
+    self.onOfflineMutation = onOfflineMutation
   }
 
   func loadedPublicKey(for radioID: UUID) -> Data? {
@@ -138,6 +141,18 @@ final class ContactsViewModel {
   }
 
   // MARK: - Load Contacts
+
+  func clearContacts() {
+    loadGeneration += 1
+    contacts = []
+    inboundHopByKey = [:]
+    loadedRadioIdentity = nil
+    pendingAdmissions = [:]
+    pendingRemovalIDs = []
+    deletingIDs = []
+    isLoading = false
+    hasLoadedOnce = true
+  }
 
   /// Load contacts from local database
   func loadContacts(radioID: UUID) async {
@@ -254,12 +269,6 @@ final class ContactsViewModel {
     syncProgress = nil
     errorMessage = nil
 
-    // `setSyncingContacts(true)` then `syncContactsForRefresh` so an advert-driven
-    // sync cannot interleave progress events with this refresh.
-    if let advertisementService {
-      await advertisementService.setSyncingContacts(true)
-    }
-
     // Subscribed synchronously before the sync starts so no progress event
     // is missed; scoped to this sync and cancelled when it completes.
     let events = contactService.events()
@@ -284,12 +293,6 @@ final class ContactsViewModel {
       // Pull-to-refresh interrupted (tab switch, view teardown); not a failure to report.
     } catch {
       errorMessage = error.userFacingMessage
-    }
-
-    // Awaited rather than deferred to an unstructured Task so this sync's reset cannot
-    // land after a later sync's setSyncingContacts(true) and clear the flag mid-sync.
-    if let advertisementService {
-      await advertisementService.setSyncingContacts(false)
     }
 
     isSyncing = false
@@ -340,14 +343,27 @@ final class ContactsViewModel {
 
   /// Toggle blocked status
   func toggleBlocked(contact: ContactDTO) async {
-    guard let contactService else { return }
     guard let current = contacts.first(where: { $0.id == contact.id }) else { return }
+    let newBlocked = !current.isBlocked
 
     do {
-      try await contactService.updateContactPreferences(
-        contactID: contact.id,
-        isBlocked: !current.isBlocked
-      )
+      if let contactService {
+        try await contactService.updateContactPreferences(
+          contactID: contact.id,
+          isBlocked: newBlocked
+        )
+      } else if let dataStore {
+        try await dataStore.updateContactLocalPreferences(
+          contactID: contact.id,
+          nickname: .unchanged,
+          isBlocked: newBlocked,
+          isFavorite: nil,
+          clearRemoteCLI: newBlocked
+        )
+        onOfflineMutation()
+      } else {
+        return
+      }
 
       // Update local list
       await loadContacts(radioID: contact.radioID)
@@ -358,13 +374,26 @@ final class ContactsViewModel {
 
   /// Update nickname
   func updateNickname(contact: ContactDTO, nickname: String?) async {
-    guard let contactService else { return }
-
     do {
-      try await contactService.updateContactPreferences(
-        contactID: contact.id,
-        nickname: nickname?.isEmpty == true ? nil : nickname
-      )
+      if let contactService {
+        try await contactService.updateContactPreferences(
+          contactID: contact.id,
+          nickname: nickname?.isEmpty == true ? nil : nickname
+        )
+      } else if let dataStore {
+        let cleaned = nickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let update: ContactNicknameUpdate = cleaned.isEmpty ? .clear : .set(cleaned)
+        try await dataStore.updateContactLocalPreferences(
+          contactID: contact.id,
+          nickname: update,
+          isBlocked: nil,
+          isFavorite: nil,
+          clearRemoteCLI: false
+        )
+        onOfflineMutation()
+      } else {
+        return
+      }
 
       // Update local list
       await loadContacts(radioID: contact.radioID)

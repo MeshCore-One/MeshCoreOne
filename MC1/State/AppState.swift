@@ -1,10 +1,9 @@
 import CoreLocation
 import MapKit
 import MC1Services
-import MeshCore
 import MessagingUI
+import os
 import OSLog
-import SwiftData
 import SwiftUI
 import TipKit
 import UserNotifications
@@ -166,6 +165,7 @@ final class AppState {
   let storeState: StoreState
   let themeService: ThemeService
   let quickRepliesStore: QuickRepliesStore
+  let avatarStore: AvatarStore
 
   /// App-lifetime synthesizer audio controller for standalone `sq1:` messages and composer audition.
   let meshSeqPlaybackController: MeshSeqPlaybackController
@@ -244,12 +244,15 @@ final class AppState {
     return connectionManager.persistenceStore
   }
 
-  var textRulesPreference: TextRulesPreference? {
-    connectionManager.textRulesPreference
+  private(set) var textRulesPreference: TextRulesPreference?
+  private(set) var isTextRulesLoading = true
+
+  func updateTextRules(_ update: (inout TextRulesPreference) -> Void) throws {
+    try connectionManager.persistenceStore.updateTextRules(update)
   }
 
-  var isTextRulesLoading: Bool {
-    connectionManager.isTextRulesLoading
+  func retryTextRulesLoad() async {
+    await connectionManager.persistenceStore.retryTextRulesLoad()
   }
 
   /// Sole lazy factory for the process-lifetime registry. Bound to the
@@ -273,6 +276,7 @@ final class AppState {
   @ObservationIgnored private var pendingConversationsRefresh = false
   @ObservationIgnored private var pendingContactsRefresh = false
   @ObservationIgnored private var unreadRefreshGeneration: UInt64 = 0
+  @ObservationIgnored private(set) var unreadRefreshTask: Task<Void, Never>?
 
   /// Incremented when a remote-node session changes connection state.
   /// `RoomConversationView` observes this counter via `.onChange` to refresh
@@ -299,17 +303,21 @@ final class AppState {
       pendingConversationsRefresh = true
     }
     guard conversationUnreadOperations.shouldPublish(liveActivityManager) else {
-      return Task {}
+      let emptyTask = Task {}
+      unreadRefreshTask = emptyTask
+      return emptyTask
     }
     let capturedServices = services
     let radioID = currentRadioID
-    return Task { @MainActor [weak self] in
+    let task = Task { @MainActor [weak self] in
       guard let self, let capturedServices, let radioID else { return }
       let total = await conversationUnreadOperations.read(capturedServices.dataStore, radioID)
       guard !Task.isCancelled, services === capturedServices,
             currentRadioID == radioID, unreadRefreshGeneration == generation else { return }
       await conversationUnreadOperations.publish(liveActivityManager, total)
     }
+    unreadRefreshTask = task
+    return task
   }
 
   func noteContactsChanged() {
@@ -345,6 +353,7 @@ final class AppState {
     // Empties entries; the registry stays so later opens mint fresh coordinators.
     chatPrewarmRefresher?.cancelAll()
     chatCoordinatorRegistry?.clear()
+    avatarStore.removeAll()
     bumpServicesVersion()
     return Task { [weak self] in
       await self?.publishShortcutRecipientsIfChanged(expectedServices: nil)
@@ -385,10 +394,6 @@ final class AppState {
   /// Task chain that joins each BLE lifecycle transition before starting the next.
   var bleLifecycleTransitionTask: Task<Void, Never>?
 
-  /// Fallback task that re-runs foreground recovery shortly after activation when the
-  /// app is still disconnected. Covers edge cases where scene-phase callbacks are missed.
-  var activeRecoveryFallbackTask: Task<Void, Never>?
-
   var staleNodeCleanupTask: Task<Void, Never>?
   var staleNodeCleanupServiceID: ObjectIdentifier?
   var staleNodeCleanupRadioID: UUID?
@@ -399,18 +404,11 @@ final class AppState {
   /// Nil until the first publish. A new process starts nil again.
   @ObservationIgnored var lastPublishedRecipientIDs: Set<String>?
 
-  #if DEBUG
-    @ObservationIgnored var updateShortcutParametersForTesting: (@MainActor () -> Void)?
-    @ObservationIgnored var beforeShortcutRecipientRereadForTesting: (@MainActor () -> Void)?
-    @ObservationIgnored var beforeShortcutRecipientCleanupAwaitForTesting: (@MainActor () -> Void)?
-  #endif
-
   /// Task consuming SettingsService event stream, canceled on disconnect
   var settingsEventsTask: Task<Void, Never>?
 
-  private var connectionWiringJob: AppConnectionWiringJob?
+  private var connectionWiringTask: (generation: UUID, task: Task<Void, Never>)?
   private var wiredConnectionGeneration: UUID?
-  var radioWiFiSettingsRevision: UInt64 = 0
 
   /// Task consuming SyncCoordinator's data event stream, canceled on disconnect
   var syncDataEventsTask: Task<Void, Never>?
@@ -457,7 +455,6 @@ final class AppState {
     var bleBecomeActiveOverride: (@MainActor () async -> Void)?
     /// Parks power-off cleanup at the Live Activity await. Nil uses the real activity end.
     var powerOffEndActivityOverride: (@MainActor () async -> Void)?
-    var connectionWiringAfterCallbacks: (@MainActor (ConnectionSnapshot) async -> Void)?
   #endif
 
   // MARK: - Onboarding State
@@ -546,11 +543,19 @@ final class AppState {
   @ObservationIgnored private let isPlaceholder: Bool
   @ObservationIgnored private var hasRequestedStoreLoad = false
   @ObservationIgnored let conversationUnreadOperations: ConversationUnreadOperations
+  @ObservationIgnored private let protectedDataHostBox = OSAllocatedUnfairLock<RustRuntimeHost?>(initialState: nil)
+  @ObservationIgnored private var protectedDataObservers: [any NSObjectProtocol] = []
+  @ObservationIgnored private weak var protectedDataNotificationCenter: NotificationCenter?
+  @ObservationIgnored private var deviceLockStreamContinuation: AsyncStream<Bool>.Continuation?
+  @ObservationIgnored private var deviceLockObservationTask: Task<Void, Never>?
+  @ObservationIgnored private var liveActivityBootstrapTask: Task<Void, Never>?
+  @ObservationIgnored private var runtimeActivationTask: Task<Void, Never>?
+  @ObservationIgnored private var hasActivatedForBluetoothRestoration = false
 
   // MARK: - Initialization
 
   init(
-    modelContainer: ModelContainer,
+    host: RustRuntimeHost? = nil,
     isPlaceholder: Bool = false,
     defaults: UserDefaults = .standard,
     injectedConnectionManager: ConnectionManager? = nil,
@@ -573,11 +578,17 @@ final class AppState {
     meshSeqPlaybackController = MeshSeqPlaybackController()
 
     connectionManager = injectedConnectionManager
-      ?? ConnectionManager(modelContainer: modelContainer, defaults: defaults)
+      ?? ConnectionManager(host: host, defaults: defaults)
+    avatarStore = AvatarStore { [weak connectionManager] in
+      guard !isPlaceholder, let connectionManager else { return nil }
+      return connectionManager.services?.dataStore ?? connectionManager.persistenceStore
+    }
     connectionUI = injectedConnectionUI ?? ConnectionUIState()
     connectionUI.hasSystemPairingRegistry = connectionManager.hasSystemPairingRegistry
     batteryMonitor = BatteryMonitor(defaults: defaults)
-    batteryMonitor.configure(connectionManager: connectionManager)
+
+    textRulesPreference = connectionManager.persistenceStore.textRulesPreference
+    isTextRulesLoading = connectionManager.persistenceStore.isTextRulesLoading
 
     let bootstrapBuffer = DebugLogBuffer(dataStore: connectionManager.persistenceStore)
     bootstrapDebugLogBuffer = bootstrapBuffer
@@ -585,39 +596,38 @@ final class AppState {
     // or it would displace the live one and route logs into a discarded in-memory store.
     if !isPlaceholder {
       DebugLogBuffer.shared = bootstrapBuffer
+      let manager = connectionManager
+      BackgroundTaskRunner.activeRuntimeHostProvider = { [weak manager] in
+        manager?.rustHost
+      }
     }
 
-    // Provide LiveActivityManager with current radio connection state so
-    // its restart/recovery/stale paths consult ground truth instead of
-    // the LA's last cached `isConnected`. Read from connectionState (a
-    // transport-link predicate) rather than connectedDevice: during iOS
-    // auto-reconnect connectedDevice is intentionally retained while the
-    // transport link is down, and using identity as a liveness signal
-    // would resurrect a "Connected" LA mid-reconnect.
-    liveActivityManager.connectionStateProvider = { [weak self] in
-      self?.connectionState.isConnected ?? false
+    connectionManager.persistenceStore.setTextRulesObserver { [weak self] in
+      let applyCurrentState: @MainActor @Sendable () -> Void = { [weak self] in
+        guard let self else { return }
+        textRulesPreference = connectionManager.persistenceStore.textRulesPreference
+        isTextRulesLoading = connectionManager.persistenceStore.isTextRulesLoading
+      }
+      if Thread.isMainThread {
+        MainActor.assumeIsolated(applyCurrentState)
+      } else {
+        Task { @MainActor in
+          applyCurrentState()
+        }
+      }
     }
 
-    // Live radioID for the stale-activity self-heal. Gated on the same
-    // transport-link predicate as `connectionStateProvider`, so it returns a
-    // radioID only while genuinely connected, never mid-reconnect.
-    liveActivityManager.connectedRadioIDProvider = { [weak self] in
-      guard let self, self.connectionState.isConnected else { return nil }
-      return self.connectedDevice?.radioID
-    }
-    liveActivityManager.scenePhaseProvider = { [weak self] in
-      self?.effectiveScenePhase ?? .background
-    }
-    liveActivityManager.onActivityStateChanged = { [weak self] _ in
-      self?.reconcileLiveActivityMonitoring()
-    }
-    batteryMonitor.shouldRunRefreshLoopProvider = { [weak self] in
-      self?.isInForeground ?? false
-    }
-
-    // Wire app state provider for incremental sync support
-    connectionManager.appStateProvider = AppStateProviderImpl(
-      isInForeground: { [weak self] in self?.isInForeground ?? false }
+    batteryMonitor.configure(
+      connectionManager: connectionManager,
+      shouldRunRefreshLoop: { [weak self] in
+        self?.isInForeground ?? false
+      }
+    )
+    liveActivityManager.configure(
+      connectionManager: connectionManager,
+      scenePhaseProvider: { [weak self] in
+        self?.effectiveScenePhase ?? .background
+      }
     )
 
     // Wire connection ready callback - automatically updates UI when connection completes
@@ -680,21 +690,16 @@ final class AppState {
 
     watchlistRefreshCoordinator.configure(
       store: connectionManager.persistenceStore,
-      failureStore: WatchlistFailureStore(defaults: defaults),
       now: { Date() },
       onContactsChanged: { [weak self] in
         self?.noteContactsChanged()
       },
       dependencies: WatchlistRefreshCoordinator.Dependencies(
-        operations: { [weak self] in
-          self?.services.map(WatchlistRefreshCoordinator.Operations.init(services:))
-        },
+        host: { [weak self] in self?.connectionManager.rustHost },
+        contactService: { [weak self] in self?.services?.contactService },
         radioID: { [weak self] in self?.connectedDevice?.radioID },
         selfPublicKey: { [weak self] in self?.connectedDevice?.publicKey },
         connectionState: { [weak self] in self?.connectionState ?? .disconnected },
-        sessionIdentity: { [weak self] in
-          self?.services.map { ObjectIdentifier($0.session) }
-        },
         connectionStates: { [weak self] in
           guard let self else {
             return AsyncStream { $0.finish() }
@@ -703,6 +708,12 @@ final class AppState {
         }
       )
     )
+
+    if !isPlaceholder {
+      let attachedHost = connectionManager.rustHost
+      protectedDataHostBox.withLock { $0 = attachedHost }
+      installProtectedDataObservers()
+    }
 
     // The placeholder has no scene to navigate and completed onboarding never resumes,
     // so skipping both keeps background launches from touching CoreLocation.
@@ -734,11 +745,82 @@ final class AppState {
     #endif
   }
 
+  func attachRuntime(_ host: RustRuntimeHost) {
+    connectionManager.attachRuntime(host)
+    if !isPlaceholder {
+      protectedDataHostBox.withLock { $0 = host }
+      if protectedDataObservers.isEmpty {
+        installProtectedDataObservers()
+      }
+    }
+    watchlistRefreshCoordinator.noteRuntimeAttached(host)
+  }
+
+  func installProtectedDataObservers(
+    notificationCenter: NotificationCenter = .default,
+    initiallyLocked: Bool? = nil
+  ) {
+    removeProtectedDataObservers()
+    let locked = initiallyLocked ?? !UIApplication.shared.isProtectedDataAvailable
+    liveActivityManager.syncInitialDeviceLockState(locked)
+
+    let (stream, continuation) = AsyncStream<Bool>.makeStream()
+    deviceLockStreamContinuation = continuation
+    protectedDataNotificationCenter = notificationCenter
+    let hostBox = protectedDataHostBox
+    let willLock = notificationCenter.addObserver(
+      forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
+      object: nil,
+      queue: nil
+    ) { _ in
+      hostBox.withLock { $0 }?.enqueueDeviceLockedNotification()
+      continuation.yield(true)
+    }
+    let didUnlock = notificationCenter.addObserver(
+      forName: UIApplication.protectedDataDidBecomeAvailableNotification,
+      object: nil,
+      queue: nil
+    ) { _ in
+      hostBox.withLock { $0 }?.enqueueProtectedDataAvailableNotification()
+      continuation.yield(false)
+    }
+    protectedDataObservers = [willLock, didUnlock]
+    deviceLockObservationTask = Task { [weak self] in
+      for await locked in stream {
+        guard let self, !Task.isCancelled else { break }
+        if locked {
+          await self.liveActivityManager.handleDeviceDidLock()
+        } else {
+          await self.liveActivityManager.handleDeviceDidUnlock()
+        }
+      }
+    }
+  }
+
+  private func removeProtectedDataObservers() {
+    if let center = protectedDataNotificationCenter {
+      for token in protectedDataObservers {
+        center.removeObserver(token)
+      }
+    }
+    protectedDataObservers.removeAll()
+    protectedDataNotificationCenter = nil
+    deviceLockStreamContinuation?.finish()
+    deviceLockStreamContinuation = nil
+    deviceLockObservationTask?.cancel()
+    deviceLockObservationTask = nil
+  }
+
   /// Flushes and retires chat drafts, then cancels `StoreService`'s `Transaction.updates`
   /// listener, which otherwise leaks across a before-first-unlock `AppState` swap.
   /// Connection teardown stays on `ConnectionManager`.
   func shutdown() {
-    liveActivityManager.stopObservingDeviceLockState()
+    runtimeActivationTask?.cancel()
+    runtimeActivationTask = nil
+    liveActivityBootstrapTask?.cancel()
+    liveActivityBootstrapTask = nil
+    hasActivatedForBluetoothRestoration = false
+    removeProtectedDataObservers()
     watchlistRefreshCoordinator.shutdown()
     chatPrewarmRefresher?.cancelAll()
     cancelFreshPairingOperation()
@@ -753,6 +835,38 @@ final class AppState {
   }
 
   // MARK: - Lifecycle
+
+  private func ensureLiveActivityBootstrapped() async {
+    if let existing = liveActivityBootstrapTask {
+      await existing.value
+      return
+    }
+    let task = Task { @MainActor in
+      await liveActivityManager.recoverExistingActivity()
+      liveActivityManager.startObservingEnablement()
+    }
+    liveActivityBootstrapTask = task
+    await task.value
+  }
+
+  func activateForBluetoothRestoration() async {
+    if let existing = runtimeActivationTask {
+      await ensureLiveActivityBootstrapped()
+      if !hasActivatedForBluetoothRestoration {
+        hasActivatedForBluetoothRestoration = true
+        await connectionManager.activateForBluetoothRestoration()
+      }
+      await existing.value
+      return
+    }
+    hasActivatedForBluetoothRestoration = true
+    let task = Task { @MainActor in
+      await ensureLiveActivityBootstrapped()
+      await connectionManager.activateForBluetoothRestoration()
+    }
+    runtimeActivationTask = task
+    await task.value
+  }
 
   /// Initialize on app launch
   func initialize() async {
@@ -771,12 +885,18 @@ final class AppState {
       isScreenshotMode: isScreenshotMode
     )
 
-    // Recover any existing Live Activity before activate() so that onConnectionReady
-    // (which fires during activate) finds currentActivity populated and can update it.
-    await liveActivityManager.recoverExistingActivity()
-    liveActivityManager.startObservingEnablement()
-    liveActivityManager.startObservingDeviceLockState()
-    await connectionManager.activate()
+    if let existing = runtimeActivationTask {
+      await existing.value
+    } else {
+      let task = Task { @MainActor in
+        // Recover any existing Live Activity before activate() so onConnectionReady finds currentActivity populated.
+        await ensureLiveActivityBootstrapped()
+        await connectionManager.activate()
+      }
+      runtimeActivationTask = task
+      await task.value
+    }
+
     // Check if disconnected pill should show (for fresh launch after termination)
     connectionUI.updateDisconnectedPillState(
       connectionState: connectionState,
@@ -789,8 +909,8 @@ final class AppState {
   /// Cancels event tasks; the coordinator registry stays so an open chat
   /// keeps its timeline.
   func tearDownAppStateSessionState(clearNavigationLinks: Bool = true) {
-    connectionWiringJob?.cancel()
-    connectionWiringJob = nil
+    connectionWiringTask?.task.cancel()
+    connectionWiringTask = nil
     wiredConnectionGeneration = nil
     cleanRecipientServiceID = nil
     cancelStaleNodeCleanup()
@@ -865,24 +985,24 @@ final class AppState {
       await restartLiveActivityIfMissing()
       return
     }
-    if let job = connectionWiringJob, job.generation == snapshot.generation {
-      await job.wait()
+    if let active = connectionWiringTask, active.generation == snapshot.generation {
+      await active.task.value
       return
     }
-    connectionWiringJob?.cancel()
-    let jobID = UUID()
-    let job = AppConnectionWiringJob(id: jobID, generation: snapshot.generation) { [weak self] in
+    connectionWiringTask?.task.cancel()
+    let generation = snapshot.generation
+    let task = Task { @MainActor [weak self] in
       guard let self else { return }
       defer {
-        if connectionWiringJob?.id == jobID { connectionWiringJob = nil }
+        if connectionWiringTask?.generation == generation { connectionWiringTask = nil }
       }
       guard !Task.isCancelled, connectionManager.isCurrent(snapshot) else { return }
       await performConnectionWiring(snapshot)
       guard !Task.isCancelled, connectionManager.isCurrent(snapshot) else { return }
       wiredConnectionGeneration = snapshot.generation
     }
-    connectionWiringJob = job
-    await job.wait()
+    connectionWiringTask = (generation, task)
+    await task.value
   }
 
   func handleConnectionLoss(_ receipt: ConnectionLossReceipt) async {
@@ -918,9 +1038,6 @@ final class AppState {
     }
     connectionUI.clearPairingFailure()
     await connectionUI.wireCallbacks(snapshot: snapshot, connectionManager: connectionManager)
-    #if DEBUG
-      await connectionWiringAfterCallbacks?(snapshot)
-    #endif
     guard !Task.isCancelled, context.isCurrent(connectionManager) else { return }
 
     if let previous = lastWiredDevice,
@@ -929,8 +1046,6 @@ final class AppState {
       navigation.clearPerRadioSelection(preservingConnection: connectionLinkSwitch?.target != nil)
     }
     lastWiredDevice = (snapshot.device.id, snapshot.device.radioID)
-    tracePathViewModel?.reattachIfWaiting()
-    nodeDiscoveryViewModel?.reattachIfWaiting()
     let radioID = snapshot.device.radioID
     await remoteAdminWorkspaces.rebind(
       radioID: radioID,
@@ -946,9 +1061,9 @@ final class AppState {
         guard let self, context.isCurrent(self.connectionManager) else { return nil }
         return self.connectionSnapshot(for: radioID)?.services.contactService
       },
-      nodeSnapshotService: { [weak self] in
+      snapshotDataStore: { [weak self] in
         guard let self, context.isCurrent(self.connectionManager) else { return nil }
-        return self.connectionSnapshot(for: radioID)?.services.nodeSnapshotService
+        return self.connectionSnapshot(for: radioID)?.services.dataStore
       },
       deviceHashSize: { [weak self] in
         guard let self, context.isCurrent(self.connectionManager) else { return nil }
@@ -1161,27 +1276,12 @@ final class AppState {
 // MARK: - Preview Support
 
 extension AppState {
-  /// Creates an AppState for previews using an in-memory container
-  @MainActor
-  convenience init(defaults: UserDefaults = .standard) {
-    self.init(modelContainer: Self.makeInMemoryContainer(), defaults: defaults)
-  }
-
-  /// In-memory container over the canonical `PersistenceStore.schema`, shared by preview and
-  /// placeholder instances. Built directly rather than via `createContainer(inMemory:)`, which
-  /// interns its container and would share one store across otherwise independent instances.
-  private static func makeInMemoryContainer() -> ModelContainer {
-    let config = ModelConfiguration(isStoredInMemoryOnly: true)
-    // swiftlint:disable:next force_try
-    return try! ModelContainer(for: PersistenceStore.schema, configurations: [config])
-  }
-
   /// Shared inert stand-in backing the `appState` environment default. Built once and never
   /// wired to a connection: its services are nil, and it publishes no process-global state.
   static let placeholder = makePlaceholder()
 
   private static func makePlaceholder() -> AppState {
-    let state = AppState(modelContainer: makeInMemoryContainer(), isPlaceholder: true)
+    let state = AppState(host: nil, isPlaceholder: true)
     // The placeholder never runs a scene, so release anything its init started.
     state.shutdown()
     return state

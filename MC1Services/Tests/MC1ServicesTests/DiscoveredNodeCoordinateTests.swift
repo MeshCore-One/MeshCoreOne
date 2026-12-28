@@ -1,6 +1,5 @@
 import Foundation
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Discovered node coordinates")
@@ -16,7 +15,7 @@ struct DiscoveredNodeCoordinateTests {
       lastAdvertTimestamp: 1000,
       latitude: latitude,
       longitude: longitude,
-      outPathLength: PacketBuilder.floodPathSentinel,
+      outPathLength: ProtocolLimits.floodPathSentinel,
       outPath: Data(),
       inboundHopCount: nil,
       inboundHopAdvertTimestamp: nil

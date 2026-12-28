@@ -78,16 +78,25 @@ struct ContactCalloutContent: View {
 #Preview {
   ContactCalloutContent(
     contact: ContactDTO(
-      from: Contact(
-        radioID: UUID(),
-        publicKey: Data(repeating: 0x01, count: 32),
-        name: "Alice",
-        typeRawValue: 0,
-        latitude: 37.7749,
-        longitude: -122.4194,
-        lastHeardTimestamp: 0,
-        isFavorite: true
-      )
+      id: UUID(),
+      radioID: UUID(),
+      publicKey: Data(repeating: 0x01, count: 32),
+      name: "Alice",
+      typeRawValue: 0,
+      flags: 0,
+      outPathLength: ProtocolLimits.floodPathSentinel,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
+      latitude: 37.7749,
+      longitude: -122.4194,
+      lastModified: 0,
+      lastHeardTimestamp: 0,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: true,
+      lastMessageDate: nil,
+      unreadCount: 0
     ),
     onDetail: {},
     onMessage: {}

@@ -1,6 +1,5 @@
 import Foundation
 @testable import MC1Services
-@testable import MeshCore
 import Testing
 
 @Suite("ContactDTO Path Hops")
@@ -43,7 +42,7 @@ struct ContactDTOPathTests {
   @Test
   func `A flood-routed contact has no hops`() {
     let contact = ContactDTO.testContact(
-      outPathLength: PacketBuilder.floodPathSentinel,
+      outPathLength: ProtocolLimits.floodPathSentinel,
       outPath: Data([0x1A, 0x2B])
     )
 
@@ -73,21 +72,21 @@ struct ContactDTOPathTests {
 
   @Test
   func `A flood-routed contact falls back to the inbound advert hops`() {
-    let contact = ContactDTO.testContact(outPathLength: PacketBuilder.floodPathSentinel)
+    let contact = ContactDTO.testContact(outPathLength: ProtocolLimits.floodPathSentinel)
 
     #expect(contact.displayedHopCount(inboundHopCount: 2) == 2)
   }
 
   @Test
   func `An inbound zero is a real value, not nil`() {
-    let contact = ContactDTO.testContact(outPathLength: PacketBuilder.floodPathSentinel)
+    let contact = ContactDTO.testContact(outPathLength: ProtocolLimits.floodPathSentinel)
 
     #expect(contact.displayedHopCount(inboundHopCount: 0) == 0)
   }
 
   @Test
   func `Flood-routed with no inbound reception has no displayed hops`() {
-    let contact = ContactDTO.testContact(outPathLength: PacketBuilder.floodPathSentinel)
+    let contact = ContactDTO.testContact(outPathLength: ProtocolLimits.floodPathSentinel)
 
     #expect(contact.displayedHopCount(inboundHopCount: nil) == nil)
   }

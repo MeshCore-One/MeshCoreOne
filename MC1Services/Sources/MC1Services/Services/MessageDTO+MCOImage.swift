@@ -1,4 +1,5 @@
 import Foundation
+internal import MC1FFIBindings
 
 public extension MessageDTO {
   var mcoImage: MCOImageContent? {
@@ -13,16 +14,17 @@ public extension MessageDTO {
   /// An incoming row stores sender time 0 and a key that is not the group-text key at wire time 0.
   var isDatagramMCOImage: Bool {
     guard isChannelMCOImage, let channelIndex else { return false }
-    if isOutgoing { return MCOImageCodec.isChannelDataText(text) }
-    guard senderTimestamp == 0 else { return false }
-    let groupTextKey = DeduplicationKey.contentBased(
-      contactID: nil,
+    if let resolvedTransport {
+      return resolvedTransport == .channelDataMCOImage
+    }
+    return inferMessageTransport(
       channelIndex: channelIndex,
+      isOutgoing: isOutgoing,
+      text: text,
+      senderTimestamp: senderTimestamp,
       senderNodeName: senderNodeName,
-      timestamp: 0,
-      content: text
-    )
-    return deduplicationKey != groupTextKey
+      deduplicationKey: deduplicationKey
+    ) == .channelDataMcoImage
   }
 
   var isChannelDatagram: Bool {

@@ -11,17 +11,27 @@ private enum AvatarImageCache {
 }
 
 struct ContactAvatar: View {
+  @Environment(\.appState) private var appState
   @Environment(\.appTheme) private var theme
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.colorSchemeContrast) private var colorSchemeContrast
   let name: String
   let size: CGFloat
   let imageData: Data?
+  private let avatarKey: AvatarStore.Key?
+  private let needsAvatarHydration: Bool
 
   init(contact: ContactDTO, size: CGFloat) {
     name = contact.displayName
     self.size = size
     imageData = contact.avatarImageData
+    if contact.avatarImageData == nil, contact.hasAvatar, !contact.publicKey.isEmpty {
+      avatarKey = AvatarStore.Key(publicKey: contact.publicKey, updatedAt: contact.avatarUpdatedAt)
+      needsAvatarHydration = true
+    } else {
+      avatarKey = nil
+      needsAvatarHydration = false
+    }
   }
 
   init(name: String, size: CGFloat) {
@@ -32,22 +42,36 @@ struct ContactAvatar: View {
     self.name = name
     self.size = size
     self.imageData = imageData
+    avatarKey = nil
+    needsAvatarHydration = false
   }
 
   var body: some View {
-    if let imageData, let uiImage = cachedImage(for: imageData) {
-      Image(uiImage: uiImage)
-        .resizable()
-        .scaledToFill()
-        .frame(width: size, height: size)
-        .clipShape(.circle)
-    } else {
-      Text(initials)
-        .font(.system(size: size * 0.4, weight: .semibold))
-        .foregroundStyle(glyphColor)
-        .frame(width: size, height: size)
-        .background(avatarColor, in: .circle)
+    Group {
+      if let resolvedData = resolvedImageData, let uiImage = cachedImage(for: resolvedData) {
+        Image(uiImage: uiImage)
+          .resizable()
+          .scaledToFill()
+          .frame(width: size, height: size)
+          .clipShape(.circle)
+      } else {
+        Text(initials)
+          .font(.system(size: size * 0.4, weight: .semibold))
+          .foregroundStyle(glyphColor)
+          .frame(width: size, height: size)
+          .background(avatarColor, in: .circle)
+      }
     }
+    .task(id: avatarKey) {
+      guard needsAvatarHydration, let avatarKey else { return }
+      await appState.avatarStore.loadIfNeeded(for: avatarKey)
+    }
+  }
+
+  private var resolvedImageData: Data? {
+    if let imageData { return imageData }
+    guard let avatarKey else { return nil }
+    return appState.avatarStore.cachedData(for: avatarKey)
   }
 
   private func cachedImage(for data: Data) -> UIImage? {

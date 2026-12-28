@@ -94,7 +94,7 @@ extension AppState {
     finishFreshPairingOperation(actionID)
   }
 
-  private func finishFreshPairingOperation(_ actionID: UUID) {
+  func finishFreshPairingOperation(_ actionID: UUID) {
     guard freshPairingOperation?.actionID == actionID else { return }
     freshPairingOperation = nil
     freshPairingForegroundRetryTask?.cancel()
@@ -137,8 +137,6 @@ extension AppState {
     guard ownsFreshPairingOperation(actionID), !Task.isCancelled,
           case let .operational(snapshot) = result, connectionManager.isCurrent(snapshot) else { return }
     freshPairingOperation?.requestID = snapshot.requestID
-    await wireServices(for: snapshot)
-    guard ownsFreshPairingOperation(actionID), connectionManager.isCurrent(snapshot) else { return }
     if !onboarding.hasCompletedOnboarding {
       onboarding.onboardingPath.append(.region)
     }

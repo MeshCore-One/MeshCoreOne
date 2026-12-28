@@ -15,6 +15,10 @@ public extension MessageDTO {
 
   var isDatagramMeshSeq: Bool {
     guard let channelIndex else { return false }
+    if let resolvedTransport {
+      return resolvedTransport == .channelDataMeshSeq
+        && (try? MeshSeqCodec.rawPayload(fromText: text)) != nil
+    }
     if isOutgoing {
       return senderNodeName != nil && (try? MeshSeqCodec.rawPayload(fromText: text)) != nil
     }

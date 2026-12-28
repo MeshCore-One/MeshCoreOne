@@ -3,6 +3,14 @@ import MC1Services
 import OSLog
 
 extension NodeConfigImportViewModel {
+  func beginImport() {
+    guard !isApplying else { return }
+    let source = connectionManager?.currentConnection.map { ImportSource($0) }
+    if inputSource != source {
+      resetToFileSelection()
+    }
+  }
+
   /// File reads can wait on iCloud Drive, so decoding stays off the main actor.
   func parseFile(at url: URL) {
     guard !isApplying else { return }
@@ -11,7 +19,6 @@ extension NodeConfigImportViewModel {
     errorMessage = nil
     let taskID = UUID()
     currentParseID = taskID
-    let selectedRecovery = recovery
     let source = connectionManager?.currentConnection.map { ImportSource($0) }
     let didAccessSecurityScope = url.startAccessingSecurityScopedResource()
     parseTask = Task.detached(priority: .userInitiated) { [weak self, url, didAccessSecurityScope] in
@@ -23,7 +30,7 @@ extension NodeConfigImportViewModel {
         try Task.checkCancellation()
         let config = try JSONDecoder().decode(MeshCoreNodeConfig.self, from: data)
         try Task.checkCancellation()
-        await self?.applyParseSuccess(config, for: taskID, recovery: selectedRecovery, source: source)
+        await self?.applyParseSuccess(config, for: taskID, source: source)
       } catch is CancellationError {
         return
       } catch {
@@ -33,9 +40,9 @@ extension NodeConfigImportViewModel {
   }
 
   private func applyParseSuccess(
-    _ config: MeshCoreNodeConfig, for taskID: UUID, recovery: IdentityImportRecovery?, source: ImportSource?
+    _ config: MeshCoreNodeConfig, for taskID: UUID, source: ImportSource?
   ) {
-    guard currentParseID == taskID, self.recovery?.receiptID == recovery?.receiptID else { return }
+    guard currentParseID == taskID else { return }
     currentParseID = nil
     acceptInput(config, source: source)
   }
@@ -43,13 +50,8 @@ extension NodeConfigImportViewModel {
   func acceptInput(_ config: MeshCoreNodeConfig, source: ImportSource?) {
     guard !isApplying else { return }
     retireInputWork()
-    recoveryKeyHex = ""
     let input = NodeConfigImportState.Input(id: UUID(), config: config, source: source)
-    if let recovery {
-      state = .recovery(recovery, input: input)
-    } else {
-      state = .preview(input)
-    }
+    state = .preview(input)
     errorMessage = nil
     sections.nodeIdentity = config.name != nil || config.publicKey != nil || config.privateKey != nil
     sections.radioSettings = config.radioSettings != nil
@@ -67,7 +69,7 @@ extension NodeConfigImportViewModel {
   }
 
   func loadCurrentDeviceState() async {
-    guard recovery == nil, let settingsService,
+    guard let settingsService,
           let source = connectionManager?.currentConnection else { return }
     do {
       let info = try await settingsService.getSelfInfo()
@@ -84,10 +86,6 @@ extension NodeConfigImportViewModel {
     retireInputWork()
     showFilePicker = false
     guard !isApplying else { return }
-    if let inputReceiptID,
-       connectionManager?.identityImportRecoveries.contains(where: { $0.receiptID == inputReceiptID }) == true {
-      return
-    }
     resetToFileSelection()
   }
 
@@ -102,7 +100,6 @@ extension NodeConfigImportViewModel {
   func resetToFileSelection() {
     guard !isApplying else { return }
     retireInputWork()
-    recoveryKeyHex = ""
     state = .selectingFile
     errorMessage = nil
     sections = ConfigSections()

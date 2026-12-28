@@ -1,20 +1,26 @@
-// Semantic protocol enums that add iOS-specific value over MeshCore
-// (TextType, RemoteNodeRole, RoomPermissionLevel) plus ContactType re-exports.
-//
-// Types that are direct duplicates of MeshCore types have been removed.
-// Use MeshCore types directly: SelfInfo, DeviceCapabilities, ChannelInfo,
-// ContactMessage, ChannelMessage, MessageSentInfo, BatteryInfo,
-// ContactType, ContactFlags.
-
 import Foundation
-import MeshCore
 
-// MARK: - Contact Type Re-exports
+public enum ContactType: UInt8, Sendable, Codable {
+  case chat = 0x01
+  case repeater = 0x02
+  case room = 0x03
+  case sensor = 0x04
+}
 
-/// Re-exported from MeshCore for backward compatibility. MeshContact now uses these
-/// types directly, eliminating the need for rawValue conversions at the boundary.
-public typealias ContactType = MeshCore.ContactType
-typealias ContactFlags = MeshCore.ContactFlags
+public struct ContactFlags: OptionSet, Sendable, Equatable, Hashable, Codable {
+  public let rawValue: UInt8
+
+  public init(rawValue: UInt8) {
+    self.rawValue = rawValue
+  }
+
+  public static let favorite = ContactFlags(rawValue: 0x01)
+  public static let telemetryBase = ContactFlags(rawValue: 0x02)
+  public static let telemetryLocation = ContactFlags(rawValue: 0x04)
+  public static let telemetryEnvironment = ContactFlags(rawValue: 0x08)
+  public static let telemetryAll: ContactFlags = [.telemetryBase, .telemetryLocation, .telemetryEnvironment]
+  public static let remoteCLIAllowed = ContactFlags(rawValue: 0x10)
+}
 
 // MARK: - Contact Type UI Extensions
 

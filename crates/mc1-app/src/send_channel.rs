@@ -3,9 +3,7 @@ use crate::error::{AppRes, CmdOut, Cx};
 use crate::link_dispatch::CommandTag;
 use crate::link_types::SessionError;
 use crate::radio_link::CommandHandle;
-use crate::send_queue::{
-    QueuedChannelItem, enqueue_err_to_session, is_transient_channel_session_error,
-};
+use crate::send_queue::{QueuedChannelItem, enqueue_err_to_session, is_transport_error};
 use crate::types::{
     CHANNEL_DATA_MIN_FIRMWARE_VERSION, EngineEffect, FLOOD_SCOPE_MIN_FIRMWARE_VERSION,
     UNSCOPED_FLOOD_SEND_MIN_FIRMWARE_VERSION,
@@ -13,7 +11,7 @@ use crate::types::{
 use mc1_codecs::MonotonicMillis;
 use mc1_codecs::media::{
     MAXIMUM_CHANNEL_DATA_BYTES, MessageTransport, classify_channel_datagram_for_transport,
-    is_mco_image_channel_data_text, max_channel_text_bytes, mesh_seq_raw_payload_from_text,
+    max_channel_text_bytes,
 };
 use mc1_store::backup::dto::{ChannelDto, MessageDto};
 use mc1_store::codec::uuid_v4::UuidBytes;
@@ -40,6 +38,23 @@ pub(crate) struct ActiveChannelSend {
     pub(crate) handle: Option<CommandHandle>,
 }
 
+fn resolve_outgoing_channel_transport(
+    channel_index: u8,
+    msg: &MessageDto,
+    local_node_name: Option<&str>,
+) -> MessageTransport {
+    let sender = msg.sender_node_name.as_deref().or(local_node_name);
+    MessageTransport::resolve(
+        msg.transport_raw_value,
+        Some(channel_index),
+        true,
+        &msg.text,
+        None,
+        sender,
+        msg.deduplication_key.as_deref(),
+    )
+}
+
 pub(crate) fn classify_outgoing_channel_datagram(
     channel_index: u8,
     fw: u8,
@@ -47,23 +62,11 @@ pub(crate) fn classify_outgoing_channel_datagram(
     local_node_name: Option<&str>,
     wire_ts: u32,
 ) -> Option<(u16, Vec<u8>)> {
-    let special = mesh_seq_raw_payload_from_text(&msg.text).is_some()
-        || is_mco_image_channel_data_text(&msg.text);
-    let sender = if special {
-        (fw >= CHANNEL_DATA_MIN_FIRMWARE_VERSION)
-            .then_some(msg.sender_node_name.as_deref())
-            .flatten()
-    } else {
-        msg.sender_node_name.as_deref().or(local_node_name)
-    };
-    let transport = MessageTransport::infer(
-        Some(channel_index),
-        true,
-        &msg.text,
-        None,
-        sender,
-        msg.deduplication_key.as_deref(),
-    );
+    let transport = resolve_outgoing_channel_transport(channel_index, msg, local_node_name);
+    if transport == MessageTransport::Text || fw < CHANNEL_DATA_MIN_FIRMWARE_VERSION {
+        return None;
+    }
+    let sender = msg.sender_node_name.as_deref().or(local_node_name);
     classify_channel_datagram_for_transport(transport, &msg.text, wire_ts, None, sender)
 }
 
@@ -128,10 +131,14 @@ impl AppEngine {
                 self.store.delete_pending_send(ps_id)?;
                 continue;
             };
-            let (initial_ts, is_im4) = (msg.timestamp, is_mco_image_channel_data_text(&msg.text));
-            let is_mesh_seq = mesh_seq_raw_payload_from_text(&msg.text).is_some()
-                && fw >= CHANNEL_DATA_MIN_FIRMWARE_VERSION
-                && msg.sender_node_name.is_some();
+            let initial_ts = msg.timestamp;
+            let transport = resolve_outgoing_channel_transport(
+                item.channel_index,
+                &msg,
+                item.local_node_name.as_deref(),
+            );
+            let is_mesh_seq = transport == MessageTransport::ChannelDataMeshSeq
+                && fw >= CHANNEL_DATA_MIN_FIRMWARE_VERSION;
             let wire_ts = if bumps > 1 {
                 initial_ts
             } else if item.is_resend && is_mesh_seq && cx.clock.unix.0 == initial_ts {
@@ -151,8 +158,7 @@ impl AppEngine {
                     fw < CHANNEL_DATA_MIN_FIRMWARE_VERSION || p.len() > MAXIMUM_CHANNEL_DATA_BYTES
                 }
                 None => {
-                    (is_im4
-                        && msg.sender_node_name.is_some()
+                    (transport == MessageTransport::ChannelDataMcoImage
                         && fw < CHANNEL_DATA_MIN_FIRMWARE_VERSION)
                         || msg.text.len() > max_channel_text_bytes(&self_name)
                 }
@@ -334,12 +340,17 @@ impl AppEngine {
         cx: &mut Cx,
     ) -> AppRes {
         let is_datagram = matches!(ch.payload, ChannelPayload::Datagram { .. });
-        let backoff_code = if is_datagram {
-            ErrorCode::TableFull.as_byte()
+        let retryable_pool_err = if is_datagram {
+            matches!(err, SessionError::DeviceError { code } if code == ErrorCode::TableFull.as_byte())
         } else {
-            ErrorCode::NotFound.as_byte()
+            let valid_slot = self
+                .active
+                .as_ref()
+                .is_some_and(|a| ch.item.channel_index < a.max_channels);
+            valid_slot
+                && matches!(err, SessionError::DeviceError { code } if code == ErrorCode::NotFound.as_byte())
         };
-        if matches!(err, SessionError::DeviceError { code } if code == backoff_code) {
+        if retryable_pool_err {
             if let Some(dl) =
                 self.next_pool_backoff(&mut ch.pool_backoff_retries, cx.clock.monotonic)
             {
@@ -349,17 +360,19 @@ impl AppEngine {
                 }
                 return Ok(());
             }
-        } else if is_transient_channel_session_error(&err, is_datagram) {
+        } else if is_transport_error(&err) {
             if self
                 .store
                 .fetch_pending_sends_for_message(ch.item.message_id)?
                 .iter()
                 .any(|r| r.id == ch.item.pending_send_id)
             {
-                let _ = self.store.update_message_status_unless_delivered(
-                    ch.item.message_id,
-                    MESSAGE_STATUS_PENDING,
-                )?;
+                let _ = self
+                    .store
+                    .update_message_status_unless_delivered_with_reaction(
+                        ch.item.message_id,
+                        MESSAGE_STATUS_PENDING,
+                    )?;
                 if let Some(a) = self.active.as_mut() {
                     a.send_queue.channel_queue.push_front(ch.item);
                     a.send_queue.channel_park_until = Some(Self::park_deadline_from(cx.clock));

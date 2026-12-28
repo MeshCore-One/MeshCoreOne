@@ -2,23 +2,19 @@ use crate::backup::{
     commit::AvatarRank,
     dto::{NOTIFICATION_LEVEL_ALL, NOTIFICATION_LEVEL_MENTIONS_ONLY, NOTIFICATION_LEVEL_MUTED},
 };
-use crate::codec::uuid_v4::UuidBytes;
 use crate::db::{
-    BUSY_TIMEOUT_MS, MIGRATION_COPY_DIR_PREFIX, MigrationLockGuard, ROLLBACK_ARCHIVE_PREFIX,
-    SCHEMA_VERSION, SqliteStore, StoragePaths, acquire_migration_guard, create_all_tables,
-    query_all,
+    MigrationLockGuard, SCHEMA_VERSION, StoragePaths, acquire_migration_guard,
+    schema::create_migration_base_tables,
+    schema_indexes::{FTS_INDEXES_DDL, OPERATIONAL_INDEXES_DDL},
+    sweep_orphan_staging_files,
 };
 use crate::error::StorageError;
-use crate::store::text_rules::bind_recently_blocked_contacts_tx;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
-
-static ARCHIVE_NONCE: AtomicU64 = AtomicU64::new(0);
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const STORE_META_MIGRATION_FINGERPRINT_KEY: &str = "migration_fingerprint";
 pub const SWIFT_DISTANT_PAST_MAX_EPOCH_SECS: f64 = -60_000_000_000.0;
@@ -86,6 +82,7 @@ impl LocalMigrationWriter {
         fs::create_dir_all(paths.db_dir())?;
         fs::create_dir_all(paths.staging_dir())?;
         let lock = acquire_migration_guard(paths)?;
+        sweep_orphan_staging_files(paths)?;
         remove_staging_files(paths)?;
 
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -95,7 +92,7 @@ impl LocalMigrationWriter {
         conn.execute_batch(
             "PRAGMA journal_mode = OFF;\nPRAGMA synchronous = OFF;\nPRAGMA foreign_keys = OFF;\nPRAGMA recursive_triggers = ON;",
         )?;
-        create_all_tables(&conn)?;
+        create_migration_base_tables(&conn)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
 
         Ok(Self {
@@ -156,42 +153,34 @@ impl LocalMigrationWriter {
             .ok_or_else(|| StorageError::Io(std::io::Error::other("migration closed")))
     }
 
-    pub fn finalize(self, fingerprint: &str, cancel: &AtomicBool) -> Result<(), StorageError> {
-        let _ = self.finalize_with_archive(fingerprint, None, cancel)?;
-        Ok(())
-    }
-
-    pub fn finalize_with_archive(
-        mut self,
-        fingerprint: &str,
-        archive_prior_epoch_secs: Option<i64>,
-        cancel: &AtomicBool,
-    ) -> Result<Option<String>, StorageError> {
+    pub fn finalize(mut self, fingerprint: &str, cancel: &AtomicBool) -> Result<(), StorageError> {
         check_cancel(cancel)?;
         let mut conn = self
             .conn
             .take()
             .ok_or_else(|| StorageError::Io(std::io::Error::other("migration closed")))?;
 
+        conn.execute_batch(OPERATIONAL_INDEXES_DDL)?;
+        check_cancel(cancel)?;
+
         {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             prune_dangling_radio_rows_tx(&tx)?;
-            let radios: HashSet<UuidBytes> = query_all(
-                &tx,
-                "SELECT DISTINCT radio_id FROM recently_blocked_messages WHERE conversation_id IS NULL AND contact_id IS NULL AND sender_prefix IS NOT NULL;",
-                [],
-                |r| {
-                    let bytes: Vec<u8> = r.get(0)?;
-                    bytes.try_into().map_err(|_| StorageError::Io(std::io::Error::new(ErrorKind::InvalidData, "invalid radio_id")))
-                },
-            )?.into_iter().collect();
-            bind_recently_blocked_contacts_tx(&tx, &radios)?;
+            check_cancel(cancel)?;
             tx.execute(
                 "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?1, ?2);",
                 params![STORE_META_MIGRATION_FINGERPRINT_KEY, fingerprint],
             )?;
             tx.commit()?;
         }
+
+        check_cancel(cancel)?;
+        conn.execute_batch(FTS_INDEXES_DDL)?;
+        check_cancel(cancel)?;
+        conn.execute_batch(
+            "INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');\nINSERT INTO room_messages_fts(room_messages_fts) VALUES ('rebuild');",
+        )?;
+        check_cancel(cancel)?;
 
         check_foreign_keys(&conn)?;
         conn.execute_batch("PRAGMA journal_mode = WAL;\nPRAGMA synchronous = NORMAL;")?;
@@ -204,107 +193,30 @@ impl LocalMigrationWriter {
         )?;
         unlink_if_exists(&self.paths.db_dir().join("mc1.sqlite.staging-journal"))?;
 
-        // Flush pages written while synchronous = OFF before atomically swapping over the live DB.
+        // Flush pages written while synchronous = OFF before atomically installing the DB.
         sync_file(&self.paths.local_migration_staging_path())?;
-
-        let archived_name = if let Some(epoch_secs) = archive_prior_epoch_secs {
-            archive_prior_db_if_present(&self.paths, epoch_secs)?
-        } else {
-            None
-        };
+        check_cancel(cancel)?;
 
         remove_wal_pair(&self.paths.wal_path(), &self.paths.shm_path())?;
-
         fs::rename(
             self.paths.local_migration_staging_path(),
             self.paths.db_path(),
         )?;
         sync_dir(self.paths.db_dir())?;
         self.finalized = true;
-        Ok(archived_name)
+        Ok(())
     }
-}
-
-pub fn read_migration_fingerprint(store: &SqliteStore) -> Result<Option<String>, StorageError> {
-    store.with_read(|conn| {
-        let val = conn
-            .query_row(
-                "SELECT value FROM store_meta WHERE key = ?1;",
-                [STORE_META_MIGRATION_FINGERPRINT_KEY],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(val)
-    })
-}
-
-pub fn read_migration_fingerprint_at_path(
-    paths: &StoragePaths,
-) -> Result<Option<String>, StorageError> {
-    let db_path = paths.db_path();
-    if !db_path.exists() {
-        return Ok(None);
-    }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(&db_path, flags)?;
-    conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
-    conn.execute_batch("PRAGMA query_only = ON;")?;
-    let has_store_meta: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_meta' LIMIT 1;",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if has_store_meta.is_none() {
-        return Ok(None);
-    }
-    let val = conn
-        .query_row(
-            "SELECT value FROM store_meta WHERE key = ?1;",
-            [STORE_META_MIGRATION_FINGERPRINT_KEY],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(val)
 }
 
 fn prune_dangling_radio_rows_tx(tx: &Connection) -> Result<(), StorageError> {
-    tx.execute_batch(
-        "DELETE FROM message_repeats
-         WHERE message_id IN (
-             SELECT id FROM messages
-             WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = messages.radio_id)
-         );
-         DELETE FROM legacy_message_preview_blobs
-         WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = legacy_message_preview_blobs.radio_id)
-            OR message_id IN (
-                SELECT id FROM messages
-                WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = messages.radio_id)
-            );
-         DELETE FROM reactions
-         WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = reactions.radio_id)
-            OR message_id IN (
-                SELECT id FROM messages
-                WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = messages.radio_id)
-            );
-         DELETE FROM room_messages
-         WHERE session_id IN (
-             SELECT id FROM remote_node_sessions
-             WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = remote_node_sessions.radio_id)
-         );
-         DELETE FROM trace_path_runs
-         WHERE saved_path_id IN (
-             SELECT id FROM saved_trace_paths
-             WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = saved_trace_paths.radio_id)
-         );",
-    )?;
     for table in [
         "radio_endpoints",
         "radio_regions",
         "contacts",
         "channels",
         "messages",
+        "reactions",
+        "pending_sends",
         "remote_node_sessions",
         "saved_trace_paths",
         "blocked_channel_senders",
@@ -321,16 +233,17 @@ fn prune_dangling_radio_rows_tx(tx: &Connection) -> Result<(), StorageError> {
         )?;
     }
     tx.execute(
-        "DELETE FROM pending_sends
-         WHERE NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = pending_sends.radio_id)
-            OR NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = pending_sends.message_id AND m.radio_id = pending_sends.radio_id);",
-        [],
-    )?;
-    tx.execute(
         "DELETE FROM node_status_snapshots
          WHERE self_radio_id IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM radios d WHERE d.radio_id = node_status_snapshots.self_radio_id);",
         [],
+    )?;
+    tx.execute_batch(
+        "DELETE FROM message_repeats WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = message_repeats.message_id);
+         DELETE FROM reactions WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = reactions.message_id);
+         DELETE FROM pending_sends WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = pending_sends.message_id AND m.radio_id = pending_sends.radio_id);
+         DELETE FROM room_messages WHERE NOT EXISTS (SELECT 1 FROM remote_node_sessions s WHERE s.id = room_messages.session_id);
+         DELETE FROM trace_path_runs WHERE NOT EXISTS (SELECT 1 FROM saved_trace_paths p WHERE p.id = trace_path_runs.saved_path_id);",
     )?;
     Ok(())
 }
@@ -394,90 +307,10 @@ fn sync_dir(_path: &Path) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn archive_prior_db_if_present(
-    paths: &StoragePaths,
-    epoch_secs: i64,
-) -> Result<Option<String>, StorageError> {
-    let live_db = paths.db_path();
-    if !live_db.exists() {
-        return Ok(None);
-    }
-    fs::create_dir_all(paths.staging_dir())?;
-    let nonce = ARCHIVE_NONCE.fetch_add(1, Ordering::Relaxed);
-    let tmp_dir = paths.staging_dir().join(format!(
-        "{MIGRATION_COPY_DIR_PREFIX}archive-{epoch_secs}-{nonce}"
-    ));
-    fs::create_dir_all(&tmp_dir)?;
-
-    let copy_result = (|| -> Result<(), StorageError> {
-        let archived_db = tmp_dir.join("mc1.sqlite");
-        let archived_db_str = archived_db.to_str().ok_or_else(|| {
-            StorageError::Io(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                "non-utf8 archive path",
-            ))
-        })?;
-        // Use VACUUM INTO for an atomic, WAL-consistent single-file snapshot.
-        let src = Connection::open_with_flags(
-            &live_db,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        src.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
-        src.execute("VACUUM INTO ?1;", [archived_db_str])?;
-        src.close().map_err(|(_, e)| StorageError::Sqlite(e))?;
-        sync_file(&archived_db)?;
-        sync_dir(&tmp_dir)?;
-        Ok(())
-    })();
-    if let Err(err) = copy_result {
-        let _ = fs::remove_dir_all(&tmp_dir);
-        return Err(err);
-    }
-
-    let final_name = format!("{ROLLBACK_ARCHIVE_PREFIX}{epoch_secs}");
-    let final_dir = paths.staging_dir().join(&final_name);
-    let displaced_dir = if final_dir.exists() {
-        let displaced = paths.staging_dir().join(format!(
-            "{MIGRATION_COPY_DIR_PREFIX}displaced-{epoch_secs}-{nonce}"
-        ));
-        fs::rename(&final_dir, &displaced)?;
-        Some(displaced)
-    } else {
-        None
-    };
-
-    if let Err(err) = fs::rename(&tmp_dir, &final_dir) {
-        if let Some(ref displaced) = displaced_dir {
-            let _ = fs::rename(displaced, &final_dir);
-        }
-        let _ = fs::remove_dir_all(&tmp_dir);
-        return Err(StorageError::Io(err));
-    }
-
-    if let Some(displaced) = displaced_dir {
-        let _ = fs::remove_dir_all(displaced);
-    }
-    for entry in fs::read_dir(paths.staging_dir())? {
-        let entry = entry?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if name.starts_with(ROLLBACK_ARCHIVE_PREFIX) && name != final_name {
-            let path = entry.path();
-            if path.is_dir() {
-                let _ = fs::remove_dir_all(path);
-            } else {
-                let _ = fs::remove_file(path);
-            }
-        }
-    }
-    sync_dir(paths.staging_dir())?;
-    Ok(Some(final_name))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::create_all_tables;
 
     #[test]
     fn check_foreign_keys_reports_table_and_parent() {

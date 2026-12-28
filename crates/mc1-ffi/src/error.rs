@@ -27,6 +27,8 @@ pub enum FfiError {
     NotFound { detail: String },
     #[error("storage error: {detail}")]
     Storage { detail: String },
+    #[error("disk full")]
+    DiskFull,
     #[error("background drain timed out with {active_readers} active reader(s)")]
     BackgroundDrainTimeout { active_readers: u32 },
     #[error("unsupported schema version {found} > {max_supported}")]
@@ -71,6 +73,9 @@ impl From<OpError> for FfiError {
 
 impl From<StorageError> for FfiError {
     fn from(err: StorageError) -> Self {
+        if err.is_disk_full() {
+            return Self::DiskFull;
+        }
         use StorageError as S;
         match err {
             S::Cancelled => Self::Cancelled,
@@ -107,6 +112,9 @@ impl From<StorageError> for FfiError {
 
 impl From<BackupError> for FfiError {
     fn from(err: BackupError) -> Self {
+        if err.is_disk_full() {
+            return Self::DiskFull;
+        }
         use BackupError as B;
         match err {
             B::Cancelled => Self::Cancelled,
@@ -194,6 +202,9 @@ impl From<mc1_codecs::media::ChannelMessagePreflightError> for FfiError {
 
 impl From<std::io::Error> for FfiError {
     fn from(err: std::io::Error) -> Self {
+        if err.kind() == std::io::ErrorKind::StorageFull {
+            return Self::DiskFull;
+        }
         Self::Io {
             detail: err.to_string(),
         }

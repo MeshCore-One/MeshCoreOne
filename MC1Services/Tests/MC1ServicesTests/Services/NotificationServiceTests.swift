@@ -130,6 +130,37 @@ struct NotificationServiceTests {
 
   @Test
   @MainActor
+  func `onActiveConversationChanged emits exact tuples across DM, channel, room, and clear transitions`() {
+    struct Snapshot: Equatable {
+      let contactID: UUID?
+      let channelIndex: UInt8?
+      let channelRadioID: UUID?
+    }
+
+    let service = NotificationService()
+    let contactID = UUID()
+    let channelRadioID = UUID()
+    let roomSessionID = UUID()
+    var recorded: [Snapshot] = []
+    service.onActiveConversationChanged = { contact, channel, radio in
+      recorded.append(Snapshot(contactID: contact, channelIndex: channel, channelRadioID: radio))
+    }
+
+    service.setActiveConversation(contactID: contactID)
+    service.setActiveConversation(channelIndex: 4, channelRadioID: channelRadioID)
+    service.setActiveConversation(roomSessionID: roomSessionID)
+    service.setActiveConversation()
+
+    #expect(recorded == [
+      Snapshot(contactID: contactID, channelIndex: nil, channelRadioID: nil),
+      Snapshot(contactID: nil, channelIndex: 4, channelRadioID: channelRadioID),
+      Snapshot(contactID: nil, channelIndex: nil, channelRadioID: nil),
+      Snapshot(contactID: nil, channelIndex: nil, channelRadioID: nil)
+    ])
+  }
+
+  @Test
+  @MainActor
   func `low battery notification is keyed by radio and uses the current message`() async throws {
     let fixture = try LowBatteryNotificationFixture()
     defer { fixture.cleanup() }
@@ -196,6 +227,49 @@ struct NotificationServiceTests {
     )
     #expect(!rejected)
     #expect(fixture.recorder.requests.isEmpty)
+  }
+
+  @Test
+  @MainActor
+  func `checkAuthorizationStatus refreshes cached status and isAuthorized`() async throws {
+    let suiteName = "test.notification-auth-refresh.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defaults.removePersistentDomain(forName: suiteName)
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let box = AuthorizationStatusBox(status: .notDetermined)
+    let service = NotificationService(
+      notificationDefaults: defaults,
+      systemOperations: NotificationService.SystemOperations(
+        setBadgeCount: { _ in },
+        deliveredRequests: { [] },
+        removeDeliveredNotifications: { _ in },
+        authorizationStatus: { box.status }
+      )
+    )
+
+    await service.checkAuthorizationStatus()
+    #expect(service.authorizationStatus == .notDetermined)
+    #expect(!service.isAuthorized)
+
+    box.status = .authorized
+    await service.checkAuthorizationStatus()
+    #expect(service.authorizationStatus == .authorized)
+    #expect(service.isAuthorized)
+
+    box.status = .denied
+    await service.checkAuthorizationStatus()
+    #expect(service.authorizationStatus == .denied)
+    #expect(!service.isAuthorized)
+  }
+}
+
+@MainActor
+private final class AuthorizationStatusBox {
+  var status: UNAuthorizationStatus
+
+  init(status: UNAuthorizationStatus) {
+    self.status = status
   }
 }
 

@@ -22,11 +22,6 @@ struct ContentView: View {
         hasEnteredForeground = true
       }
     }
-    .onChange(of: scenePhase) { _, newPhase in
-      if newPhase == .active {
-        appState.handleBecameActive()
-      }
-    }
   }
 }
 

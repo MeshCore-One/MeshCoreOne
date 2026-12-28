@@ -41,9 +41,6 @@ final class RepeaterStatusViewModel {
   var discoverySecondsRemaining = 0
   private var discoverTask: Task<Void, Never>?
   private var statusEpoch = Epoch()
-  private var neighborsEpoch = Epoch()
-  private var telemetryEpoch = Epoch()
-  private var ownerInfoEpoch = Epoch()
   private var discoveryEpoch = Epoch()
   private var pollsEnabled = false
 
@@ -110,14 +107,14 @@ final class RepeaterStatusViewModel {
   func configure(
     repeaterAdminService: @escaping @MainActor () -> RepeaterAdminService?,
     contactService: @escaping @MainActor () -> ContactService?,
-    nodeSnapshotService: @escaping @MainActor () -> NodeSnapshotService?,
+    dataStore: @escaping @MainActor () -> PersistenceStore?,
     deviceHashSize: @escaping @MainActor () -> Int?
   ) {
     repeaterAdminServiceProvider = repeaterAdminService
     deviceHashSizeProvider = deviceHashSize
     helper.configure(
       contactService: contactService,
-      nodeSnapshotService: nodeSnapshotService
+      dataStore: dataStore
     )
   }
 
@@ -144,16 +141,12 @@ final class RepeaterStatusViewModel {
     }
   }
 
-  /// Clear every handler slot on the shared admin service. Only for true
-  /// surface teardown (sheet dismiss); calling it on a segment switch would
-  /// wipe the CLI handler the settings view model relies on.
+  /// Clears this view model's handler slots on the shared admin service.
   func cleanup() async {
-    guard let repeaterAdminService else { return }
-    await repeaterAdminService.clearHandlers()
+    await clearStatusHandlers()
   }
 
-  /// Clear only this view model's status/neighbours/telemetry handler slots, leaving the
-  /// settings view model's CLI handler intact. For the merged admin surface's status-segment teardown.
+  /// Clears only this view model's status/neighbours/telemetry handler slots.
   func clearStatusHandlers() async {
     guard let repeaterAdminService else { return }
     await repeaterAdminService.clearStatusHandlers()
@@ -171,7 +164,7 @@ final class RepeaterStatusViewModel {
       operationName: "status",
       setLoading: { self.helper.isLoadingStatus = $0 },
       setError: { self.helper.statusSectionError = $0 },
-      operation: { [repeaterAdminService] _ in
+      operation: { [repeaterAdminService] in
         try await repeaterAdminService.requestStatus(sessionID: session.id, priority: .interactive)
       },
       onSuccess: { [ticket] response in
@@ -210,7 +203,7 @@ final class RepeaterStatusViewModel {
       operationName: "neighbors",
       setLoading: { self.isLoadingNeighbors = $0 },
       setError: { self.neighborsSectionError = $0 },
-      operation: { [repeaterAdminService] _ in
+      operation: { [repeaterAdminService] in
         try await repeaterAdminService.fetchAllNeighbors(
           sessionID: session.id,
           priority: .interactive
@@ -307,9 +300,6 @@ final class RepeaterStatusViewModel {
 
   func reset() {
     statusEpoch.bump()
-    neighborsEpoch.bump()
-    telemetryEpoch.bump()
-    ownerInfoEpoch.bump()
     stopDiscovery()
     helper.status = nil
     helper.statusSectionError = nil
@@ -327,7 +317,7 @@ final class RepeaterStatusViewModel {
       operationName: "telemetry",
       setLoading: { self.helper.isLoadingTelemetry = $0 },
       setError: { self.helper.telemetrySectionError = $0 },
-      operation: { [repeaterAdminService] _ in
+      operation: { [repeaterAdminService] in
         try await repeaterAdminService.requestTelemetry(sessionID: session.id, priority: .interactive)
       },
       onSuccess: { await self.helper.handleTelemetryResponse($0) }
@@ -344,7 +334,7 @@ final class RepeaterStatusViewModel {
       operationName: "ownerInfo",
       setLoading: { self.isLoadingOwnerInfo = $0 },
       setError: { self.ownerInfoError = $0 },
-      operation: { [repeaterAdminService] _ in
+      operation: { [repeaterAdminService] in
         try await repeaterAdminService.requestOwnerInfo(sessionID: session.id, priority: .interactive)
       },
       onSuccess: { self.applyOwnerInfo($0) }

@@ -1,9 +1,85 @@
 import Foundation
 
-/// Mutation methods are internal: app code mutates a timeline only through
-/// a `ChatTimelineWriter` minted by `bindWriter(owner:role:...)`, which
-/// closes the stale-writer clobber class at the module boundary.
+/// App-layer callers mutate a timeline through the owner-gated `public`
+/// methods below, which drop writes from any superseded or released owner.
 extension ChatCoordinator {
+  // MARK: - Owner-gated public mutations
+
+  public func replaceAll(_ newMessages: [MessageDTO], owner: AnyObject) {
+    ifCurrentOwner(owner, operation: "replaceAll") { replaceAll(newMessages) }
+  }
+
+  public func beginLoading(owner: AnyObject) {
+    ifCurrentOwner(owner, operation: "beginLoading") { beginLoading() }
+  }
+
+  public func markLoaded(owner: AnyObject) {
+    ifCurrentOwner(owner, operation: "markLoaded") { markLoaded() }
+  }
+
+  public func prepend(_ older: [MessageDTO], owner: AnyObject) {
+    ifCurrentOwner(owner, operation: "prepend") { prepend(older) }
+  }
+
+  public func appendBatch(_ newer: [MessageDTO], owner: AnyObject) {
+    ifCurrentOwner(owner, operation: "appendBatch") { appendBatch(newer) }
+  }
+
+  @discardableResult
+  public func append(_ message: MessageDTO, owner: AnyObject) -> Bool {
+    var appended = false
+    ifCurrentOwner(owner, operation: "append") { appended = append(message) }
+    return appended
+  }
+
+  public func update(messageID: UUID, owner: AnyObject, _ transform: (inout MessageDTO) -> Void) {
+    ifCurrentOwner(owner, operation: "update") { update(messageID: messageID, transform) }
+  }
+
+  public func remove(messageID: UUID, owner: AnyObject) {
+    ifCurrentOwner(owner, operation: "remove") { remove(messageID: messageID) }
+  }
+
+  public func replaceMessagesPreservingByID(_ reordered: [MessageDTO], owner: AnyObject) {
+    ifCurrentOwner(owner, operation: "replaceMessagesPreservingByID") {
+      replaceMessagesPreservingByID(reordered)
+    }
+  }
+
+  public func updateRenderState(owner: AnyObject, _ transform: (ChatRenderState) -> ChatRenderState) {
+    ifCurrentOwner(owner, operation: "updateRenderState") { updateRenderState(transform) }
+  }
+
+  public func updateRenderItem(id: UUID, owner: AnyObject, _ transform: (MessageItem) -> MessageItem) {
+    ifCurrentOwner(owner, operation: "updateRenderItem") { updateRenderItem(id: id, transform) }
+  }
+
+  public func applyStatusUpdate(
+    messageID: UUID,
+    status: MessageStatus,
+    roundTripTime: UInt32? = nil,
+    userInitiated: Bool = false,
+    owner: AnyObject
+  ) {
+    ifCurrentOwner(owner, operation: "applyStatusUpdate") {
+      applyStatusUpdate(
+        messageID: messageID,
+        status: status,
+        roundTripTime: roundTripTime,
+        userInitiated: userInitiated
+      )
+    }
+  }
+
+  public func invalidateBake(owner: AnyObject) {
+    ifCurrentOwner(owner, operation: "invalidateBake") {
+      buildItemsTask?.cancel()
+      renderStateID &+= 1
+    }
+  }
+
+  // MARK: - Internal mutations
+
   /// Replace the entire canonical messages list. Rebuilds the lookup
   /// dictionary and bumps `renderStateID` so any in-flight off-main
   /// build discards on apply. Settles `renderState.phase` to `.loaded`,
@@ -191,13 +267,6 @@ extension ChatCoordinator {
     Task { @MainActor in
       waiter.resume()
     }
-  }
-
-  /// Append a fully built `MessageItem` to the render state. Used by the
-  /// single-row append path so the new bubble is visible immediately
-  /// without waiting for the next off-main build.
-  func appendRenderItem(_ item: MessageItem) {
-    updateRenderState { $0.appendingItem(item) }
   }
 
   /// Replace a single render-state item by ID via `transform`. No-op on

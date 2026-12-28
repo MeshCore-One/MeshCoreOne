@@ -425,7 +425,7 @@ class Mc1FfiContractTest {
                 assertThrows(FfiException.ChannelDataUnsupported::class.java) {
                     runtime.prepareChannelMessage(radioId, "im4:AB", false)
                 }
-                assertEquals(128, runtime.fetchContactAvatars(listOf(contacts[0].contact.publicKey)).single().imageData.size)
+                assertEquals(128, runtime.fetchContactAvatars(listOf(contacts[0].publicKey)).single().imageData.size)
                 val dmKey = FfiConversationKey.Direct(radioId, contactId)
                 assertEquals(1, runtime.fetchMessageWindow(dmKey, null, 50u).messages.size)
                 assertEquals(1, runtime.fetchRoomMessages(radioId, roomId, null, null).size)
@@ -531,6 +531,14 @@ class Mc1FfiContractTest {
                 assertEquals(1u.toUByte(), rxRows[0].summary.pathHashSize)
                 assertEquals(0u.toUByte(), rxRows[0].summary.hopCount)
 
+                runtime.dispatchSessionAction(
+                    FfiSessionAction.SetDmSendBudget(3u, 2u),
+                    EngineClock(5_038UL, 1_700_001_012u),
+                )
+                assertTrue(contentBasedDedupKey(ByteArray(16) { 0x22 }, null, null, 10u, "hi").startsWith("dm-"))
+                assertThrows(FfiException.InvalidArgument::class.java) {
+                    contentBasedDedupKey(ByteArray(15) { 0x22 }, null, null, 10u, "hi")
+                }
                 assertThrows(FfiException.InvalidState::class.java) {
                     runtime.dispatchSessionAction(
                         FfiSessionAction.StageDirectMessageRetry(
@@ -540,7 +548,6 @@ class Mc1FfiContractTest {
                     )
                 }
                 runtime.clearDiagnosticsLogRing()
-                sweepOrphanStagingFiles(dbDir, stagingDir)
             } finally {
                 runtime.shutdown()
                 assertThrows(FfiException.Closed::class.java) { runtime.fetchDevices() }

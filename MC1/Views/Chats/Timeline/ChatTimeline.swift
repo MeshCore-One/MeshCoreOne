@@ -7,30 +7,57 @@ import OSLog
 @Observable
 @MainActor
 final class ChatTimeline {
-  struct ReactionIndexing {
-    let service: ReactionService
-    let scope: ReactionIndexScope
+  enum Outcome {
+    case loaded
+    case messageNotFound
+    case cancelled
+    case unavailable
+    case failed(Error)
   }
 
   @ObservationIgnored
   let logger = Logger(subsystem: "com.mc1", category: "ChatTimeline")
 
-  /// Role every `bind` claims the coordinator's writer slot with.
+  /// Role every `bind` claims the coordinator's owner slot with.
   @ObservationIgnored
-  let role: ChatWriterRole
+  private(set) var role: ChatWriterRole
 
-  /// Per-message bake state (preview/image caches, divider) feeding item
-  /// builds. Not observed: redraw is decided by the `Equatable MessageItem`.
+  /// Fallback bake state used until a coordinator is attached and its shared
+  /// `bakeStateStorage` takes over.
   @ObservationIgnored
-  let bake = ChatMessageBakeState()
+  private let fallbackBake = ChatMessageBakeState()
+
+  /// Shared per-conversation bake state (preview/image caches, divider) feeding
+  /// item builds. Not observed: redraw is decided by the `Equatable MessageItem`.
+  var bake: ChatMessageBakeState {
+    guard let coordinator else { return fallbackBake }
+    if let shared = coordinator.bakeStateStorage as? ChatMessageBakeState {
+      return shared
+    }
+    let shared = ChatMessageBakeState()
+    coordinator.bakeStateStorage = shared
+    return shared
+  }
+
+  /// Tracks whether `stageOpen` requested a divider reset that has not yet been
+  /// applied to the owned shared bake state.
+  @ObservationIgnored
+  var pendingDividerReset = false
+
+  @ObservationIgnored
+  private var hasBoundDimensionsStore = false
+
+  @ObservationIgnored
+  private var inlineImageDimensionsStoreProvider: @MainActor () -> InlineImageDimensionsStore? = { nil }
 
   /// Shared per-conversation source of truth. Set by `attach` (read-only,
-  /// safe pre-`configure`) or `bind` (with write capability).
+  /// safe pre-`configure`) or `bind` (with write ownership).
   private(set) var coordinator: ChatCoordinator?
 
-  /// The last bound write capability; stale writers no-op at the coordinator.
-  @ObservationIgnored
-  private(set) var writer: ChatTimelineWriter?
+  /// Whether this timeline currently holds write ownership on its coordinator.
+  var isOwner: Bool {
+    coordinator?.isCurrentOwner(self) ?? false
+  }
 
   /// Environment-derived inputs baked into every `MessageItem`.
   var envInputs: EnvInputs = .default
@@ -45,23 +72,11 @@ final class ChatTimeline {
     /// When set, `open` returns populate's failure contract without a process-global hook.
     var testPopulateError: Error?
 
-    /// Awaited in `loadOlder` after the fetch so a test can queue populate behind it.
-    @ObservationIgnored
-    var loadOlderInterleaveHook: (@MainActor () async -> Void)?
-
-    /// When set, `loadOlder` throws this after the interleave hook.
+    /// When set, `loadOlder` throws this after the fetch.
     var loadOlderTestError: Error?
 
-    /// Awaited in `loadNewer` after the fetch so tests can interleave mid-fetch arrivals.
-    @ObservationIgnored
-    var loadNewerInterleaveHook: (@MainActor () async -> Void)?
-
-    /// When set, `loadNewer` throws this after the interleave hook.
+    /// When set, `loadNewer` throws this after the fetch.
     var loadNewerTestError: Error?
-
-    /// Awaited immediately after `precomputeOffMain` and before cancellation checks during page loads.
-    @ObservationIgnored
-    var loadPageAfterPrecomputeHook: (@MainActor () async -> Void)?
 
     /// When set, populate throws this after the entry spinner clear.
     var testPopulateFetchError: Error?
@@ -116,28 +131,44 @@ final class ChatTimeline {
     renderState.itemIndexByID
   }
 
+  func bindInlineImageDimensionsStore(
+    _ provider: @escaping @MainActor () -> InlineImageDimensionsStore?
+  ) {
+    inlineImageDimensionsStoreProvider = provider
+    hasBoundDimensionsStore = true
+    if coordinator == nil || isOwner {
+      bake.bindInlineImageDimensionsStore(provider)
+    }
+  }
+
   // MARK: - Binding
 
-  /// Exposes cached messages before binding without claiming writer authority,
+  /// Exposes cached messages before binding without claiming ownership,
   /// so transient view instances cannot displace a live owner.
   func attach(_ coordinator: ChatCoordinator) {
     self.coordinator = coordinator
   }
 
-  /// Claims this timeline's writer role and installs weakly captured Bake hooks.
+  /// Claims this timeline's owner role and installs weakly captured Bake hooks.
   /// A denied Prime retains read access; hooks no-op when their owner is gone.
   @discardableResult
   func bind(
     _ coordinator: ChatCoordinator,
     dataStore: @escaping @MainActor () -> DataStore?,
     senderTables: @escaping @MainActor () -> ChatSenderTables,
-    postApply: (@MainActor () -> Void)?
+    postApply: (@MainActor () -> Void)?,
+    roleOverride: ChatWriterRole? = nil
   ) -> Bool {
+    if let roleOverride {
+      role = roleOverride
+    }
     dataStoreProvider = dataStore
     senderTablesProvider = senderTables
     self.postApply = postApply
-    writer = coordinator.bindWriter(
-      owner: self,
+    self.coordinator = coordinator
+    let wasAlreadyOwner = coordinator.isCurrentOwner(self)
+    let bound = coordinator.bindOwner(
+      self,
       role: role,
       renderItemRebuilder: { [weak self] messageID in
         self?.rebakeRow(messageID)
@@ -146,8 +177,21 @@ final class ChatTimeline {
         self?.handleRenderStateInvalidated(didReplaceWindow: didReplaceWindow)
       }
     )
-    self.coordinator = coordinator
-    return writer != nil
+    if bound {
+      syncSharedBakeAfterBind(resetDivider: pendingDividerReset || role == .prime || !wasAlreadyOwner)
+    }
+    return bound
+  }
+
+  private func syncSharedBakeAfterBind(resetDivider: Bool) {
+    if hasBoundDimensionsStore {
+      bake.bindInlineImageDimensionsStore(inlineImageDimensionsStoreProvider)
+    }
+    if resetDivider {
+      bake.newMessagesDividerMessageID = nil
+      bake.dividerComputed = false
+      pendingDividerReset = false
+    }
   }
 
   private func handleRenderStateInvalidated(didReplaceWindow: Bool) {
@@ -159,24 +203,13 @@ final class ChatTimeline {
     rebakeAll()
   }
 
-  /// Releases writer authority for Prime while off screen, because SwiftUI can
+  /// Releases ownership for Prime while off screen, because SwiftUI can
   /// retain a popped destination's state beyond its visible lifetime.
-  func releaseWriter() {
-    if let coordinator {
-      coordinator.releaseWriter(owner: self)
-    }
-    writer = nil
+  func releaseOwnership() {
+    coordinator?.releaseOwner(self)
     isBufferingTailArrivals = false
     pendingTailArrivals.removeAll()
   }
-
-  #if DEBUG
-    /// Adopts a writer with custom hooks so tests can represent a stale holder.
-    func adoptForTesting(coordinator: ChatCoordinator, writer: ChatTimelineWriter?) {
-      self.coordinator = coordinator
-      self.writer = writer
-    }
-  #endif
 
   // MARK: - Environment
 
@@ -192,7 +225,10 @@ final class ChatTimeline {
     }
     envInputs = new
     if new.textFormattingChangedFrom(old) {
-      bake.invalidateFormattedTextCache()
+      if coordinator == nil || isOwner {
+        bake.invalidateFormattedTextCache()
+      }
+      coordinator?.invalidateBake(owner: self)
     }
     guard !messages.isEmpty else { return }
     if new.differsOnlyInMapAppearanceOrOffline(from: old),
@@ -206,16 +242,16 @@ final class ChatTimeline {
 
   // MARK: - Open anchor
 
-  /// Captures this open's unread count and resets its divider so the Anchor cannot
-  /// come from a previous open's cached rows.
+  /// Captures this open's unread count and defers the shared divider reset until
+  /// this timeline owns the coordinator so read-only transient instances cannot
+  /// clobber an active conversation's divider.
   func stageOpen(_ conversation: ChatConversationType) {
     self.conversation = conversation
     openAnchorState = ChatOpenAnchorState(unreadCount: conversation.unreadCount)
-    bake.newMessagesDividerMessageID = nil
-    bake.dividerComputed = false
+    pendingDividerReset = true
   }
 
-  func completePopulate(_ outcome: ChatTimelinePopulator.Outcome) {
+  func completePopulate(_ outcome: ChatTimeline.Outcome) {
     openAnchorState.completePopulate(outcome)
   }
 
@@ -229,7 +265,7 @@ final class ChatTimeline {
     hasPendingScrollTarget: Bool,
     resolvedScrollTargetID: UUID?
   ) -> ChatOpenAnchorState.FirstSnapshotDecision {
-    let dividerMessageID = bake.newMessagesDividerMessageID
+    let dividerMessageID = pendingDividerReset ? nil : bake.newMessagesDividerMessageID
     let dividerRowOnScreen = dividerMessageID.flatMap { id -> Bool? in
       guard let index = itemIndexByID[id], items.indices.contains(index) else { return nil }
       return items[index].grouping.showNewMessagesDivider

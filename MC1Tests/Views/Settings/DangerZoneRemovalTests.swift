@@ -4,7 +4,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Danger Zone removal ownership")
@@ -56,7 +55,7 @@ struct DangerZoneRemovalTests {
       } else {
         #expect(env.manager.isCurrent(current))
         #expect(try await env.manager.persistenceStore.fetchDevice(id: current.device.id)?.radioID == current.device.radioID)
-        let observedTime = try await current.services.session.getTime()
+        let observedTime = try await current.services.settingsService.getTime()
         #expect(observedTime.timeIntervalSince1970 > 0)
       }
     } catch {
@@ -105,7 +104,7 @@ struct DangerZoneRemovalTests {
       #expect(ghost.radioID == env.device.radioID)
       #expect(ghost.nodeName == "Accepted before removal")
       #expect(ghost.connectionMethods.isEmpty)
-      let observedTime = try await #require(env.manager.session).getTime()
+      let observedTime = try await #require(env.manager.services).settingsService.getTime()
       #expect(observedTime.timeIntervalSince1970 > 0)
     } catch {
       gate.release()
@@ -126,17 +125,25 @@ struct DangerZoneRemovalTests {
       settingsService: { env.manager.services?.settingsService },
       connectedDevice: { env.manager.connectedDevice }, connectionManager: env.manager
     )
+    var blockingRead: Task<Void, Never>?
     var resetting: Task<Bool, Never>?
     do {
       let source = try #require(env.manager.currentConnection)
       await env.bluetooth.setConnectError(nil)
-      await env.bluetooth.holdNextSendCompletion()
+      await env.bluetooth.holdReplies(for: .getBattery)
+      let batteryRead = Task { _ = try? await source.services.settingsService.getBattery() }
+      blockingRead = batteryRead
+      try await waitUntil { await env.bluetooth.heldReplyCount(for: .getBattery) == 1 }
       let reset = Task { await model.factoryReset() }
       resetting = reset
-      try await waitUntil { await env.bluetooth.sentData.contains { $0.first == CommandCode.factoryReset.rawValue } }
+      try await waitUntil {
+        await (try? env.manager.persistenceStore.fetchPendingRadioErases())?.isEmpty == false
+      }
       await env.bluetooth.simulateAutoReconnecting(deviceID: source.device.id)
       try await waitUntil { env.manager.currentConnection == nil }
-      await env.bluetooth.releaseSendCompletion()
+      await env.bluetooth.discardHeldReplies(for: .getBattery)
+      await env.bluetooth.releaseReplies(for: .getBattery)
+      await batteryRead.value
       try await waitUntil { env.manager.connectionTeardownCount == 0 }
       await env.bluetooth.simulateReconnected()
       try await waitUntil {
@@ -158,16 +165,17 @@ struct DangerZoneRemovalTests {
         try await waitUntil {
           env.manager.connectionState == .ready && env.manager.currentConnection?.generation != successor.generation
         }
-        let observedTime = try await #require(env.manager.session).getTime()
+        let observedTime = try await #require(env.manager.services).settingsService.getTime()
         #expect(observedTime.timeIntervalSince1970 > 0)
       } else if !loseSuccessor {
         let successorIsCurrent = env.manager.isCurrent(successor)
         #expect(successorIsCurrent)
-        let observedTime = try await successor.services.session.getTime()
+        let observedTime = try await successor.services.settingsService.getTime()
         #expect(observedTime.timeIntervalSince1970 > 0)
       }
     } catch {
       await env.bluetooth.releaseAllGates()
+      _ = await blockingRead?.value
       _ = await resetting?.value
       await env.close()
       throw error
@@ -198,7 +206,7 @@ struct DangerZoneRemovalTests {
       let result = try await connect.value
       #expect(env.manager.isCurrent(result))
       let successor = try #require(env.manager.currentConnection)
-      let observedTime = try await successor.services.session.getTime()
+      let observedTime = try await successor.services.settingsService.getTime()
       #expect(observedTime.timeIntervalSince1970 > 0)
       #expect(await reset.value == false, "A superseded reset cannot dismiss the successor page")
       let successorIsCurrent = env.manager.isCurrent(successor)

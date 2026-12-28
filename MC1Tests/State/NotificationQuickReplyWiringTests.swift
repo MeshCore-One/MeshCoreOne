@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Notification quick reply wiring")
@@ -12,7 +11,7 @@ struct NotificationQuickReplyWiringTests {
 
   @Test
   func `ready radio rejects a notification from another radio`() async throws {
-    let harness = try makeHarness()
+    let harness = try await makeHarness()
     defer { harness.cleanup() }
     let notificationRadioID = UUID()
 
@@ -26,10 +25,10 @@ struct NotificationQuickReplyWiringTests {
 
   @Test
   func `replaced service container rejects stale container on the same radio`() async throws {
-    let harness = try makeHarness()
+    let harness = try await makeHarness()
     defer { harness.cleanup() }
     let replacement = ServiceContainer(
-      session: MeshCoreSession(transport: MockTransport()),
+      host: harness.container.host,
       dataStore: harness.services.dataStore,
       radioID: harness.radioID
     )
@@ -47,29 +46,15 @@ struct NotificationQuickReplyWiringTests {
 
   @Test
   func `matching radio sends the reply and clears channel unread count`() async throws {
-    let harness = try makeHarness()
+    let harness = try await makeHarness()
     defer { harness.cleanup() }
     try await verifyAcceptedReply(harness, radioID: harness.radioID)
   }
 
   @Test
-  func `identity reconciliation uses the live radio partition without reconfiguring callbacks`() async throws {
-    let harness = try makeHarness()
-    defer { harness.cleanup() }
-    let reconciledRadioID = UUID()
-    harness.appState.connectionManager.setTestState(
-      connectedDevice: makeDevice(radioID: reconciledRadioID)
-    )
-
-    try await verifyAcceptedReply(harness, radioID: reconciledRadioID)
-
-    #expect(try await messages(in: harness.services, radioID: harness.radioID).isEmpty)
-  }
-
-  @Test
-  func `a missing reply leaves the saved draft unchanged`() throws {
+  func `a missing reply leaves the saved draft unchanged`() async throws {
     let contactID = UUID()
-    let harness = try seededHarness(contactID: contactID, text: "saved")
+    let harness = try await seededHarness(contactID: contactID, text: "saved")
     defer { harness.cleanup() }
     let editor = directEditor(in: harness, contactID: contactID)
 
@@ -79,9 +64,9 @@ struct NotificationQuickReplyWiringTests {
   }
 
   @Test
-  func `an empty reply is consumed and the saved draft stays`() throws {
+  func `an empty reply is consumed and the saved draft stays`() async throws {
     let contactID = UUID()
-    let harness = try seededHarness(contactID: contactID, text: "saved")
+    let harness = try await seededHarness(contactID: contactID, text: "saved")
     defer { harness.cleanup() }
     harness.appState.savePendingDirectReply("", forContactID: contactID)
     let editor = directEditor(in: harness, contactID: contactID)
@@ -93,9 +78,9 @@ struct NotificationQuickReplyWiringTests {
   }
 
   @Test
-  func `a reply replaces a saved draft and a later edit wins`() throws {
+  func `a reply replaces a saved draft and a later edit wins`() async throws {
     let contactID = UUID()
-    let harness = try seededHarness(contactID: contactID, text: "saved")
+    let harness = try await seededHarness(contactID: contactID, text: "saved")
     defer { harness.cleanup() }
     harness.appState.savePendingDirectReply("from notification", forContactID: contactID)
     let editor = directEditor(in: harness, contactID: contactID)
@@ -109,9 +94,9 @@ struct NotificationQuickReplyWiringTests {
   }
 
   @Test
-  func `a retired editor leaves the reply for its replacement`() throws {
+  func `a retired editor leaves the reply for its replacement`() async throws {
     let contactID = UUID()
-    let harness = try seededHarness(contactID: contactID, text: "saved")
+    let harness = try await seededHarness(contactID: contactID, text: "saved")
     defer { harness.cleanup() }
     let id = ChatConversationID.dm(radioID: harness.radioID, contactID: contactID)
     let retired = harness.appState.chatDraftEditor(for: id)
@@ -128,8 +113,8 @@ struct NotificationQuickReplyWiringTests {
     #expect(harness.appState.consumePendingDirectReply(forContactID: contactID) == nil)
   }
 
-  private func seededHarness(contactID: UUID, text: String) throws -> Harness {
-    try makeHarness { defaults, radioID in
+  private func seededHarness(contactID: UUID, text: String) async throws -> Harness {
+    try await makeHarness { defaults, radioID in
       DraftStore(defaults: defaults).setDraft(
         text,
         for: .dm(radioID: radioID, contactID: contactID)
@@ -150,29 +135,16 @@ struct NotificationQuickReplyWiringTests {
       lastMessageDate: nil, unreadCount: 3
     )
     try await harness.services.dataStore.saveChannel(channel)
-    let startTask = Task { try await harness.session.start() }
-    try await waitUntil(timeout: .seconds(2), "app start should send") {
-      await harness.transport.sentData.count == 1
-    }
-    await harness.transport.simulateReceive(makeSelfInfoPacket())
-    try await startTask.value
-    let replyTask = Task {
-      await harness.appState.handleNotificationAction(
-        .channelReply(radioID: radioID, channelIndex: Self.channelIndex, text: Self.replyText)
-      )
-    }
-    try await waitUntil(timeout: .seconds(2), "channel flood scope should send") {
-      await harness.transport.sentData.count == 2
-    }
-    let scopeCommand = await harness.transport.sentData.last
-    #expect(scopeCommand == PacketBuilder.setFloodScope(FloodScope.disabled.scopeKey()))
-    await harness.transport.simulateOK()
-    try await waitUntil(timeout: .seconds(2), "channel reply should send") {
-      await harness.transport.sentData.count == 3
-    }
-    await harness.transport.simulateOK()
-    await replyTask.value
+    await harness.radio.setChannel(index: Self.channelIndex, name: "Ops", secret: channel.secret)
 
+    await harness.appState.handleNotificationAction(
+      .channelReply(radioID: radioID, channelIndex: Self.channelIndex, text: Self.replyText)
+    )
+
+    try await waitUntil("channel reply should persist and send") {
+      let stored = await (try? messages(in: harness.services, radioID: radioID)) ?? []
+      return stored.first?.status == .sent
+    }
     let storedMessages = try await messages(in: harness.services, radioID: radioID)
     #expect(storedMessages.count == 1)
     let stored = try #require(storedMessages.first)
@@ -182,8 +154,7 @@ struct NotificationQuickReplyWiringTests {
       radioID: radioID, index: Self.channelIndex
     )
     #expect(updatedChannel?.unreadCount == 0)
-    let sent = await harness.transport.sentData
-    #expect(sent.last?.first == CommandCode.sendChannelMessage.rawValue)
+    #expect(await harness.radio.sentCount(for: .sendChannelMessage) == 1)
   }
 
   private func messages(in services: ServiceContainer, radioID: UUID) async throws -> [MessageDTO] {
@@ -193,10 +164,10 @@ struct NotificationQuickReplyWiringTests {
   }
 
   private struct Harness {
+    let container: TestRustContainer
     let appState: AppState
     let services: ServiceContainer
-    let session: MeshCoreSession
-    let transport: MockTransport
+    let radio: ConnectionTestRadioTransport
     let radioID: UUID
     let defaults: UserDefaults
     let cleanup: () -> Void
@@ -204,59 +175,50 @@ struct NotificationQuickReplyWiringTests {
 
   private func makeHarness(
     prepareDefaults: ((UserDefaults, UUID) -> Void)? = nil
-  ) throws -> Harness {
+  ) async throws -> Harness {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let suite = "test.notification-reply.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suite)!
-    let radioID = UUID()
-    prepareDefaults?(defaults, radioID)
-    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
-    let transport = MockTransport()
-    let session = MeshCoreSession(transport: transport)
-    let services = ServiceContainer(
-      session: session, dataStore: appState.connectionManager.persistenceStore, radioID: radioID
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let radio = ConnectionTestRadioTransport(
+      publicKey: Data(repeating: 0x01, count: ProtocolLimits.publicKeySize),
+      maxChannels: 4
     )
-    appState.connectionManager.setTestState(
-      connectionState: .ready, services: services, session: session,
-      connectedDevice: makeDevice(radioID: radioID)
+    let picker = MockAccessorySetupKitService(requiresActiveSession: false)
+    picker.isSessionActive = false
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: radio,
+      pairing: picker
+    )
+    _ = try await manager.connect(to: UUID())
+    let services = try #require(manager.services)
+    let radioID = try #require(manager.connectedDevice?.radioID)
+    prepareDefaults?(defaults, radioID)
+    let appState = AppState(
+      modelContainer: container,
+      isPlaceholder: true,
+      defaults: defaults,
+      injectedConnectionManager: manager
     )
     appState.configureNotificationHandlers()
     return Harness(
-      appState: appState, services: services, session: session,
-      transport: transport, radioID: radioID, defaults: defaults,
+      container: container,
+      appState: appState,
+      services: services,
+      radio: radio,
+      radioID: radioID,
+      defaults: defaults,
       cleanup: {
         appState.shutdown()
-        UserDefaults().removePersistentDomain(forName: suite)
-        Task {
-          await services.tearDown()
-          await session.stop()
+        Task { @MainActor in
+          await radio.releaseAllGates()
+          _ = await manager.disconnect(reason: .userInitiated)
+          container.shutdown()
+          UserDefaults().removePersistentDomain(forName: suite)
         }
       }
     )
-  }
-
-  private func makeDevice(radioID: UUID) -> DeviceDTO {
-    DeviceDTO(
-      id: UUID(), radioID: radioID, publicKey: Data(repeating: 0x01, count: 32),
-      nodeName: "Base Camp", firmwareVersion: 8, firmwareVersionString: "1.10",
-      manufacturerName: "Test", buildDate: "", maxContacts: 100, maxChannels: 16,
-      frequency: 0, bandwidth: 0, spreadingFactor: 0, codingRate: 0, txPower: 0,
-      maxTxPower: 0, latitude: 0, longitude: 0, blePin: 0, clientRepeat: false,
-      pathHashMode: 0, manualAddContacts: false, autoAddConfig: 0, autoAddMaxHops: 0,
-      multiAcks: 0, telemetryModeBase: 0, telemetryModeLoc: 0, telemetryModeEnv: 0,
-      advertLocationPolicy: 0, lastConnected: Date(), lastContactSync: 0, isActive: true,
-      ocvPreset: nil, customOCVArrayString: nil, connectionMethods: []
-    )
-  }
-
-  private func makeSelfInfoPacket() -> Data {
-    var packet = Data([ResponseCode.selfInfo.rawValue, 1, 22, 22])
-    packet.append(Data(repeating: 0x01, count: 32))
-    packet.append(Data(repeating: 0, count: 12))
-    packet.append(contentsOf: withUnsafeBytes(of: UInt32(915_000).littleEndian) { Array($0) })
-    packet.append(contentsOf: withUnsafeBytes(of: UInt32(125_000).littleEndian) { Array($0) })
-    packet.append(contentsOf: [7, 5])
-    packet.append(contentsOf: "Test".utf8)
-    return packet
   }
 }

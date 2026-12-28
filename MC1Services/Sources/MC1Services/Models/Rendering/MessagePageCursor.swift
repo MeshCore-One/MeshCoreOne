@@ -22,15 +22,6 @@ public struct MessagePageCursor: Sendable, Equatable {
     )
   }
 
-  init(from message: Message) {
-    self.init(
-      sortDate: message.sortDate,
-      timestamp: message.timestamp,
-      createdAt: message.createdAt,
-      id: message.id
-    )
-  }
-
   public func isOlder(than other: MessagePageCursor) -> Bool {
     if sortDate != other.sortDate { return sortDate < other.sortDate }
     if timestamp != other.timestamp { return timestamp < other.timestamp }

@@ -1,8 +1,10 @@
 package one.meshcore.mcoimg
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import one.meshcore.backup.DeviceDto
 import one.meshcore.chat.ChannelMessageEnvelope
 import one.meshcore.chat.MessageService
@@ -13,6 +15,7 @@ import one.meshcore.chat.enqueueChannel
 import one.meshcore.chat.prepareMCOImageForResend
 import one.meshcore.chat.sendChannelMessage
 import one.meshcore.model.Uuid
+import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
 import one.meshcore.rust.stores.RustMessageStore
 import one.meshcore.rustffi.toMc1Uuid
@@ -129,15 +132,110 @@ class McoImageSendAndDrainTest {
     }
 
     @Test
-    fun `prepareMCOImageForResend refreshes nonce and persists updated text`() = runTest {
-        withRustChannelService(firmwareVersion = MODERN_FW) { runtime, device, service, store, _ ->
+    fun `prepareMCOImageForResend refreshes nonce without mutating store until enqueueChannel admits`() = runTest {
+        val device = testDevice(MODERN_FW, NODE_NAME)
+        val link = TestMeshLink(
+            publicKey = device.publicKey,
+            nodeName = NODE_NAME,
+            firmwareVersion = MODERN_FW,
+            initialChannels = mapOf(CHANNEL_INDEX to ("Ops" to ByteArray(16) { 0x11 })),
+        )
+        TestRustRuntime(
+            "mc1-mcoimg-resend-",
+            initialDevices = listOf(device),
+        ).use { runtime ->
+            val store = RustMessageStore(runtime.hostProvider)
+            val service = MessageService(
+                store = store,
+                host = runtime.host,
+                activeRadioId = { ChatFixtures.RADIO },
+                identity = MessageServiceIdentity(now = { NOW_SECONDS }, newMessageId = Uuid::random),
+            )
             val pending = service.createPendingChannelMessage(sampleIm4, CHANNEL_INDEX, ChatFixtures.RADIO).message
-            runtime.seedBackup(devices = listOf(device), messages = listOf(pending))
+            runtime.seedBackup(messages = listOf(pending))
+            val radioId = runtime.connectLink(link)
+            assertEquals(ChatFixtures.RADIO, radioId)
 
             val refreshed = service.prepareMCOImageForResend(pending)
             assertNotEquals(pending.text, refreshed.text)
             assertEquals(NODE_NAME, refreshed.senderNodeName)
+            assertEquals(pending.text, store.fetchMessage(pending.id)?.text)
+
+            service.enqueueChannel(
+                ChannelMessageEnvelope(
+                    messageID = pending.id,
+                    channelIndex = CHANNEL_INDEX,
+                    messageText = refreshed.text,
+                    messageTimestamp = pending.timestamp,
+                    localNodeName = NODE_NAME,
+                    isResend = true,
+                ),
+            )
             assertEquals(refreshed.text, store.fetchMessage(pending.id)?.text)
+            awaitChannelDataFrame(link)
+        }
+    }
+
+    @Test
+    fun `channel MCO1 resend succeeds after lengthening radio nodeName when stored senderNodeName fits`() = runTest {
+        val payloadSize = MCOImageCodec.appPayload(fromText = sampleIm4).size
+        val longName = "L".repeat(MCOImageWireBudget.MAXIMUM_CHANNEL_DATA_BYTES - payloadSize)
+        val device = testDevice(MODERN_FW, NODE_NAME)
+        val link = TestMeshLink(
+            publicKey = device.publicKey,
+            nodeName = longName,
+            firmwareVersion = MODERN_FW,
+            initialChannels = mapOf(CHANNEL_INDEX to ("Ops" to ByteArray(16) { 0x11 })),
+        )
+        TestRustRuntime(
+            "mc1-mcoimg-resend-rename-",
+            initialDevices = listOf(device),
+        ).use { runtime ->
+            val store = RustMessageStore(runtime.hostProvider)
+            val service = MessageService(
+                store = store,
+                host = runtime.host,
+                activeRadioId = { ChatFixtures.RADIO },
+                identity = MessageServiceIdentity(now = { NOW_SECONDS }, newMessageId = Uuid::random),
+            )
+            val pending = service.createPendingChannelMessage(sampleIm4, CHANNEL_INDEX, ChatFixtures.RADIO).message
+            runtime.seedBackup(messages = listOf(pending))
+
+            val radioId = runtime.connectLink(link)
+            assertEquals(ChatFixtures.RADIO, radioId)
+            assertEquals(longName, store.fetchDevice(radioId)?.nodeName)
+            assertFailsWith<MessageServiceException.MessageTooLong> {
+                service.sendChannelMessage(sampleIm4, CHANNEL_INDEX, radioId)
+            }
+
+            val refreshed = service.prepareMCOImageForResend(pending)
+            assertNotEquals(pending.text, refreshed.text)
+            assertEquals(NODE_NAME, refreshed.senderNodeName)
+            assertEquals(pending.text, store.fetchMessage(pending.id)?.text)
+
+            service.enqueueChannel(
+                ChannelMessageEnvelope(
+                    messageID = pending.id,
+                    channelIndex = CHANNEL_INDEX,
+                    messageText = refreshed.text,
+                    messageTimestamp = pending.timestamp,
+                    localNodeName = longName,
+                    isResend = true,
+                ),
+            )
+            assertEquals(refreshed.text, store.fetchMessage(pending.id)?.text)
+            awaitChannelDataFrame(link)
+        }
+    }
+
+    private suspend fun awaitChannelDataFrame(link: TestMeshLink) {
+        withTimeout(5_000L) {
+            while (link.sentFrames.none { frame ->
+                    frame.firstOrNull()?.toInt()?.and(0xFF) == TestMeshLink.CMD_SEND_CHANNEL_DATA
+                }
+            ) {
+                delay(10)
+            }
         }
     }
 

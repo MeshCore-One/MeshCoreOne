@@ -5,13 +5,9 @@ extension ConnectionManager {
     await stateMachine.activate()
     try requireOwnership(request)
     if try await handOffToOwningBluetoothLink(request, deviceID: deviceID) { return true }
-    if try await startAdoptingSystemLink(request, deviceID: deviceID) { return true }
-    // willRestoreState can claim the peripheral after the idle sample that let
-    // adoption start. Dialing then cancels that restored link on teardown.
-    if try await handOffToOwningBluetoothLink(request, deviceID: deviceID) { return true }
     let heldElsewhere = await isDeviceConnectedToOtherApp(deviceID)
     try requireOwnership(request)
-    if heldElsewhere, !isOwnedSystemConnectedLink(deviceID) || request.origin == .recovery {
+    if heldElsewhere {
       persistDisconnectDiagnostic("source=ble.otherAppConnected, device=\(deviceID.uuidString.prefix(8))")
       throw BLEError.deviceConnectedToOtherApp
     }
@@ -28,61 +24,30 @@ extension ConnectionManager {
     try requireOwnership(request)
     if let accepted = request.physicalOrigin, accepted.generation > origin.generation { return true }
     await enterBLERecovery(request, origin: origin)
-    if let cycle = reconnectionCoordinator.currentCycle, cycle.requestID == request.id {
-      try await reconcileBLERecoveryCompletion(request, cycle: cycle, origin: origin)
-    }
-    return true
-  }
-
-  private func startAdoptingSystemLink(_ request: ConnectionRequest, deviceID: UUID) async throws -> Bool {
-    guard isOwnedSystemConnectedLink(deviceID) else { return false }
-    let diagnostics = await stateMachine.linkDiagnostics
-    try requireOwnership(request)
-    guard diagnostics.phase == .idle else { return false }
-    let systemConnected = await stateMachine.isDeviceConnectedToSystem(deviceID)
-    try requireOwnership(request)
-    guard systemConnected else { return false }
-    persistDisconnectDiagnostic("source=ble.adoptSystemConnectedPeripheral, device=\(deviceID.uuidString.prefix(8))")
-    request.handedOff = true
-    let cycle = reconnectionCoordinator.begin(deviceID: deviceID, requestID: request.id)
-    publishPending(request, phase: .connecting)
-    let started = await stateMachine.startAdoptingSystemConnectedPeripheral(deviceID)
-    try requireOwnership(request)
-    if !started {
-      request.handedOff = false
-      reconnectionCoordinator.clear()
-      return false
-    }
-    let origin = await transport.lifecycleOrigin
-    try requireOwnership(request)
-    guard reconnectionCoordinator.isCurrent(cycle) else { return true }
-    if let origin, origin.deviceID == deviceID {
-      request.physicalOrigin = origin
-      try await reconcileBLERecoveryCompletion(request, cycle: cycle, origin: origin)
-    } else {
-      reconnectionCoordinator.armTimeout(cycle)
+    if let recovery = activeBLERecovery, recovery.requestID == request.id {
+      try await reconcileBLERecoveryCompletion(request, recovery: recovery, origin: origin)
     }
     return true
   }
 
   private func reconcileBLERecoveryCompletion(
     _ request: ConnectionRequest,
-    cycle: BLEReconnectionCoordinator.Cycle,
+    recovery: ActiveBLERecovery,
     origin: BLELifecycleOrigin
   ) async throws {
     let connected = await stateMachine.isConnected
     let currentOrigin = await transport.lifecycleOrigin
     try requireOwnership(request)
-    guard reconnectionCoordinator.isCurrent(cycle), cycle.requestID == request.id,
-          cycle.deviceID == origin.deviceID,
+    guard isCurrentBLERecovery(recovery), recovery.requestID == request.id,
+          recovery.deviceID == origin.deviceID,
           request.physicalOrigin?.deviceID == origin.deviceID,
           request.physicalOrigin?.generation == origin.generation,
           currentOrigin?.deviceID == origin.deviceID,
           currentOrigin?.generation == origin.generation else { return }
     if connected {
-      Task { await self.reconnectionCoordinator.complete(cycle) }
+      Task { await self.completeBLERecovery(recovery) }
     } else {
-      reconnectionCoordinator.armTimeout(cycle)
+      armBLERecoveryTimeout(recovery)
     }
   }
 
@@ -97,7 +62,9 @@ extension ConnectionManager {
     guard canReconcileBLEHealth(deviceID: deviceID, requestID: observedRequest) else { return }
     if connected, connectedID == deviceID {
       if let link = installedLink {
-        _ = await reconcileConnectedListeners(for: link)
+        if !link.services.isEventMonitoringActive {
+          await link.services.startEventMonitoring(radioID: link.device.radioID)
+        }
         return
       }
       let origin = await transport.lifecycleOrigin
@@ -113,8 +80,8 @@ extension ConnectionManager {
         desiredRequest = request
       }
       await enterBLERecovery(request, origin: origin)
-      guard let cycle = reconnectionCoordinator.currentCycle, owns(request) else { return }
-      await reconnectionCoordinator.complete(cycle)
+      guard let recovery = activeBLERecovery, owns(request) else { return }
+      await completeBLERecovery(recovery)
       return
     }
     let autoReconnecting = await stateMachine.isAutoReconnecting
@@ -138,7 +105,7 @@ extension ConnectionManager {
       } else if connectionIntent.wantsConnection {
         startReconnectionWatchdog()
       }
-    } catch { logger.warning("BLE health recovery failed: \(error.localizedDescription)") }
+    } catch { logger.warning("BLE health recovery failed: \(RustErrorBridge.describeError(error))") }
   }
 
   private var shouldDeferBLEHealthReconciliation: Bool {
@@ -151,7 +118,7 @@ extension ConnectionManager {
   private func canReconcileBLEHealth(deviceID: UUID, requestID: UUID?) -> Bool {
     desiredRequest?.id == requestID && !shouldDeferBLEHealthReconciliation
       && connectionIntent.wantsConnection && currentTransportType != .wifi
-      && reconnectionCoordinator.currentCycle == nil
+      && activeBLERecovery == nil
       && (desiredRequest == nil || desiredRequest?.target == .bluetooth(deviceID))
   }
 
@@ -173,9 +140,6 @@ extension ConnectionManager {
   /// Bluetooth radio came back while the user still wants a connection.
   /// Follows the admitted Bluetooth choice, or saved selection without a request.
   func handleBluetoothPoweredOn() async {
-    #if DEBUG
-      defer { testBluetoothPoweredOnHandlerRuns += 1 }
-    #endif
     guard connectionIntent.wantsConnection,
           connectionState == .disconnected,
           let deviceID = opportunisticBluetoothDeviceID else { return }
@@ -224,7 +188,7 @@ extension ConnectionManager {
       }
       logger.warning("Opportunistic reconnect (\(reason)) failed: \(failure.localizedDescription)")
     } catch {
-      logger.warning("Opportunistic reconnect (\(reason)) failed: \(error.localizedDescription)")
+      logger.warning("Opportunistic reconnect (\(reason)) failed: \(RustErrorBridge.describeError(error))")
     }
   }
 

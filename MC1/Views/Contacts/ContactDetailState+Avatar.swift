@@ -84,6 +84,9 @@ extension ContactDetailState {
   }
 
   private func saveAvatar(image: UIImage) async {
+    guard requireWriteBackend(allowOfflineStore: true) else { return }
+    let service = contactService
+    let store = dataStore
     let context = operationContext
     isSavingAvatar = true
     let processed = await Task.detached(priority: .userInitiated) {
@@ -97,10 +100,19 @@ extension ContactDetailState {
     }
     do {
       try await runWriteCommand(.avatar) {
-        try await contactService?.updateContactAvatar(contactID: currentContact.id, imageData: processed)
+        if let service {
+          try await service.updateContactAvatar(contactID: currentContact.id, imageData: processed)
+        } else if let store {
+          try await store.updateContactAvatar(contactID: currentContact.id, imageData: processed)
+          appState?.noteContactsChanged()
+          appState?.refreshConversations()
+        }
       }
       guard accepts(context) else { return }
+      appState?.avatarStore.invalidate(publicKey: currentContact.publicKey)
       await refreshContact()
+      guard accepts(context) else { return }
+      appState?.avatarStore.cache(processed, for: currentContact.publicKey, updatedAt: currentContact.avatarUpdatedAt)
     } catch {
       guard accepts(context) else { return }
       errorMessage = error.userFacingMessage
@@ -110,14 +122,26 @@ extension ContactDetailState {
   }
 
   private func removeAvatar() async {
+    guard requireWriteBackend(allowOfflineStore: true) else { return }
+    let service = contactService
+    let store = dataStore
     let context = operationContext
     isSavingAvatar = true
     do {
       try await runWriteCommand(.avatar) {
-        try await contactService?.updateContactAvatar(contactID: currentContact.id, imageData: nil)
+        if let service {
+          try await service.updateContactAvatar(contactID: currentContact.id, imageData: nil)
+        } else if let store {
+          try await store.updateContactAvatar(contactID: currentContact.id, imageData: nil)
+          appState?.noteContactsChanged()
+          appState?.refreshConversations()
+        }
       }
       guard accepts(context) else { return }
+      appState?.avatarStore.invalidate(publicKey: currentContact.publicKey)
       await refreshContact()
+      guard accepts(context) else { return }
+      appState?.avatarStore.cache(nil, for: currentContact.publicKey, updatedAt: currentContact.avatarUpdatedAt)
     } catch {
       guard accepts(context) else { return }
       errorMessage = error.userFacingMessage

@@ -1,6 +1,5 @@
 import Foundation
 @testable import MC1Services
-import MeshCore
 
 extension ContactDTO {
   /// Creates a ContactDTO with sensible test defaults.

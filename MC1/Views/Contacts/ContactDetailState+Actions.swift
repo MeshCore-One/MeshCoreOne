@@ -58,19 +58,16 @@ extension ContactDetailState {
     guard currentContact.supportsWatchlist, currentContact.isMyNode != isMember, !(isMember && isVContact) else { return }
     guard appState?.connectionState == .ready,
           let radioID = connectedDevice?.radioID,
-          radioID == currentContact.radioID,
-          contactService != nil || hasCommandOverrideForTesting else { return }
+          radioID == currentContact.radioID else { return }
+    guard canExecuteWrite() else { return }
     guard operationContext.radioID == radioID else { return }
     isSettingWatchlistMembership = true
     perform(.watchlistMembership(isMember))
   }
 
   func setWatchlistMembership(_ isMember: Bool) async {
+    guard requireWriteBackend() else { return }
     let service = contactService
-    guard service != nil || hasCommandOverrideForTesting else {
-      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
-      return
-    }
     let context = operationContext
     errorMessage = nil
     do {
@@ -95,11 +92,8 @@ extension ContactDetailState {
   }
 
   func setFavorite(_ favorite: Bool) async {
+    guard requireWriteBackend() else { return }
     let service = contactService
-    guard service != nil || hasCommandOverrideForTesting else {
-      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
-      return
-    }
     let context = operationContext
     errorMessage = nil
     do {
@@ -118,12 +112,31 @@ extension ContactDetailState {
   }
 
   func toggleBlocked() async {
+    let service = contactService
+    let store = dataStore
+    guard service != nil || store != nil else {
+      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
+      return
+    }
     let context = operationContext
+    let newBlocked = !currentContact.isBlocked
     do {
-      try await contactService?.updateContactPreferences(
-        contactID: currentContact.id,
-        isBlocked: !currentContact.isBlocked
-      )
+      if let service {
+        try await service.updateContactPreferences(
+          contactID: currentContact.id,
+          isBlocked: newBlocked
+        )
+      } else if let store {
+        try await store.updateContactLocalPreferences(
+          contactID: currentContact.id,
+          nickname: .unchanged,
+          isBlocked: newBlocked,
+          isFavorite: nil,
+          clearRemoteCLI: newBlocked
+        )
+        appState?.noteContactsChanged()
+        appState?.refreshConversations()
+      }
       guard accepts(context) else { return }
       await refreshContact()
     } catch {
@@ -153,11 +166,9 @@ extension ContactDetailState {
   }
 
   func clearMessages() async {
+    guard requireWriteBackend(allowOfflineStore: true) else { return }
     let service = contactService
-    guard service != nil || hasCommandOverrideForTesting else {
-      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
-      return
-    }
+    let store = dataStore
     let context = operationContext
     let contactID = currentContact.id
     let notifications = notificationService
@@ -165,7 +176,14 @@ extension ContactDetailState {
     errorMessage = nil
     do {
       try await runWriteCommand(.clearMessages) {
-        try await service?.clearContactMessages(contactID: contactID)
+        if let service {
+          try await service.clearContactMessages(contactID: contactID)
+        } else if let store {
+          try await store.deleteMessagesForContact(contactID: contactID)
+          try await store.clearUnreadCount(contactID: contactID)
+          try await store.clearUnreadMentionCount(contactID: contactID)
+          appState?.refreshConversations()
+        }
       }
       await notifications?.removeDeliveredNotifications(forContactID: contactID)
       await notifications?.updateBadgeCount()
@@ -240,12 +258,29 @@ extension ContactDetailState {
 
   func saveNickname() async {
     guard !isSaving else { return }
+    guard requireWriteBackend(allowOfflineStore: true) else { return }
+    let service = contactService
+    let store = dataStore
     let context = operationContext
     let draft = nickname
     isSaving = true
     do {
       try await runWriteCommand(.nickname) {
-        try await contactService?.updateContactPreferences(contactID: currentContact.id, nickname: draft)
+        if let service {
+          try await service.updateContactPreferences(contactID: currentContact.id, nickname: draft)
+        } else if let store {
+          let cleaned = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+          let update: ContactNicknameUpdate = cleaned.isEmpty ? .clear : .set(cleaned)
+          try await store.updateContactLocalPreferences(
+            contactID: currentContact.id,
+            nickname: update,
+            isBlocked: nil,
+            isFavorite: nil,
+            clearRemoteCLI: false
+          )
+          appState?.noteContactsChanged()
+          appState?.refreshConversations()
+        }
       }
       guard accepts(context) else { return }
       await refreshContact()

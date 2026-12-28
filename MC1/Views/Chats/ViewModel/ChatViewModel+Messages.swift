@@ -22,24 +22,30 @@ extension ChatViewModel {
 
     guard case .channel = timeline.conversation else { return }
     guard !Task.isCancelled, generation == incomingAvatarLoadGeneration else { return }
-    let contacts = allContacts
+    let contacts: [ContactDTO]
+    do {
+      contacts = try await dataStore.hydrateAvatars(for: allContacts)
+    } catch {
+      contacts = allContacts
+    }
+    guard !Task.isCancelled, generation == incomingAvatarLoadGeneration else { return }
+    allContacts = contacts
     let newMap = await incomingAvatarIdentitiesOffMain(from: contacts)
     guard !Task.isCancelled, generation == incomingAvatarLoadGeneration else { return }
     IncomingAvatarJPEGStore.replace(contacts: contacts, identities: Array(newMap.values))
     guard newMap != incomingAvatarIdentitiesByLoweredName else { return }
     incomingAvatarIdentitiesByLoweredName = newMap
     let didChange = patchIncomingAvatarRows(using: newMap)
-    if !didChange, timeline.writer != nil {
-      // Bump renderStateID so an in-flight applyRebuiltItems misses and
-      // rebakeAll reads live senderTablesProvider().
-      timeline.writer?.updateRenderState { $0 }
+    if !didChange, timeline.isOwner {
+      // Bump renderStateID so an in-flight bake misses and rebakeAll reads live senderTablesProvider().
+      timeline.updateRenderState { $0 }
     }
   }
 
   /// Rewrites cluster-end identities after a channel contact-table change.
   @discardableResult
   private func patchIncomingAvatarRows(using map: [String: IncomingAvatarIdentity]) -> Bool {
-    guard let writer = timeline.writer else { return false }
+    guard timeline.isOwner else { return false }
     var didChange = false
     for item in items where item.envelope.incomingAvatar != nil {
       let identity = IncomingAvatarIdentity.resolve(
@@ -48,7 +54,7 @@ extension ChatViewModel {
         table: map
       )
       guard item.envelope.incomingAvatar != identity else { continue }
-      writer.updateRenderItem(id: item.id) { item in
+      timeline.updateRenderItem(id: item.id) { item in
         item.with(envelope: item.envelope.with(incomingAvatar: identity))
       }
       didChange = true
@@ -131,11 +137,8 @@ extension ChatViewModel {
     errorMessage = nil
     errorBannerMessage = nil
 
-    let reactions = makeReactionIndexing(contact: contact, channel: nil)
-
     let outcome = await openTimelineWithCenteredFallback(
       .dm(contact),
-      reactions: reactions,
       populateMode: populateMode
     )
 

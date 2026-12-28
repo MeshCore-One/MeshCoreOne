@@ -1,7 +1,6 @@
 @preconcurrency import CoreBluetooth
 import Foundation
 @testable import MC1Services
-import MeshCore
 import os
 import Testing
 
@@ -38,7 +37,7 @@ struct BLEStateMachineWriteSubmissionTests {
   }
 
   @Test
-  func `notifyingSubmitted waits for pacing and write queue and skips if revoked before writeValue`() async throws {
+  func `notifyingSubmitted waits for pacing and write queue and skips if cancelled before writeValue`() async throws {
     let harness = BLETransportHarness()
     let clock = BLETestOperationClock()
     let pacing: TimeInterval = 1
@@ -49,17 +48,12 @@ struct BLEStateMachineWriteSubmissionTests {
     )
     _ = try await harness.connect(machine)
 
-    let binding = SessionTransportBinding()
-    await machine.setSessionBinding(binding)
-    let bleTransport = iOSBLETransport(stateMachine: machine)
-    let boundTransport = await bleTransport.makeSessionTransport(deviceID: harness.deviceID, binding: binding)
-
     let first = Task { try await machine.send(Data([0x01])) }
     try #require(await harness.awaitCondition { harness.writePayloads == [Data([0x01])] })
 
     let queuedNotified = OSAllocatedUnfairLock(initialState: false)
     let queued = Task {
-      try await boundTransport.send(Data([0x02])) {
+      try await machine.send(Data([0x02])) {
         queuedNotified.withLock { $0 = true }
       }
     }
@@ -80,18 +74,18 @@ struct BLEStateMachineWriteSubmissionTests {
     try await queued.value
 
     let pacingNotified = OSAllocatedUnfairLock(initialState: false)
-    let revokedDuringPacing = Task {
-      try await boundTransport.send(Data([0x03])) {
+    let cancelledDuringPacing = Task {
+      try await machine.send(Data([0x03])) {
         pacingNotified.withLock { $0 = true }
       }
     }
     try #require(await harness.awaitCondition { clock.sleeperCount == 1 })
     #expect(!pacingNotified.withLock { $0 })
 
-    binding.revoke()
+    cancelledDuringPacing.cancel()
     clock.advance(by: .seconds(pacing))
     await #expect(throws: CancellationError.self) {
-      try await revokedDuringPacing.value
+      try await cancelledDuringPacing.value
     }
     #expect(!pacingNotified.withLock { $0 })
     #expect(harness.writePayloads == [Data([0x01]), Data([0x02])])

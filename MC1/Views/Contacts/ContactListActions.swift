@@ -40,11 +40,18 @@ struct ContactListActions {
   }
 
   func loadContacts() async {
-    guard let deviceID = appState.currentRadioID else { return }
+    guard let deviceID = appState.currentRadioID else {
+      viewModel.clearContacts()
+      return
+    }
     viewModel.configure(
-      dataStore: { [appState] in appState.offlineDataStore },
+      dataStore: { [appState] in appState.services?.dataStore ?? appState.offlineDataStore },
       contactService: { [appState] in appState.services?.contactService },
-      advertisementService: { [appState] in appState.services?.advertisementService }
+      advertisementService: { [appState] in appState.services?.advertisementService },
+      onOfflineMutation: { [weak appState] in
+        appState?.noteContactsChanged()
+        appState?.refreshConversations()
+      }
     )
     await viewModel.loadContacts(radioID: deviceID)
   }

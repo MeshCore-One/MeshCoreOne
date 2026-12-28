@@ -1,9 +1,8 @@
 import Foundation
 import MC1Services
 
-/// The resolved, validated send target carried across the actor boundary as a
-/// Sendable DTO. The raw `@Model` never leaves `PersistenceStore`, so the intent
-/// works with these DTOs.
+/// The resolved, validated send target carried across isolation boundaries as a
+/// Sendable DTO returned by `RustDataStore`.
 enum MessageRecipient {
   case contact(ContactDTO)
   case channel(ChannelDTO)

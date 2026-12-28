@@ -25,7 +25,7 @@ private struct NodeDiscoveryWorkspace: View {
   @Environment(\.appState) private var appState
 
   private var isConnected: Bool {
-    appState.services?.session != nil
+    appState.services != nil
   }
 
   private var isWorkspaceActive: Bool {
@@ -61,7 +61,7 @@ private struct NodeDiscoveryWorkspace: View {
     .sensoryFeedback(.error, trigger: viewModel.addErrorHapticTrigger)
     .task(id: appState.servicesVersion) {
       viewModel.configure(dependencies: NodeDiscoveryViewModel.Dependencies(
-        session: { [appState] in appState.services?.session },
+        services: { [appState] in appState.services },
         dataStore: { [appState] in appState.offlineDataStore },
         radioID: { [appState] in appState.connectedDevice?.radioID },
         contactService: { [appState] in appState.services?.contactService },

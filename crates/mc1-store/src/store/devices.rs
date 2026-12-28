@@ -4,9 +4,12 @@ use crate::db::{SqliteStore, blob_uuid, opt_blob_uuid, query_all, query_exists, 
 use crate::error::StorageError;
 use crate::store::{PendingRadioEraseDto, UnreadCounts, bluetooth_peripheral_id, check_finite};
 use mc1_codecs::PublicKey;
-use meshcore::{DeviceCapabilities, SelfInfo};
+use meshcore::{DeviceCapabilities, SelfInfo, decode_hex, encode_hex_lower};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use std::collections::BTreeSet;
+
+const PENDING_IDENTITY_IMPORT_META_KEY: &str = "pending_identity_import";
+const LOCALLY_PAIRED_RADIO_META_PREFIX: &str = "locally_paired_radio:";
 
 pub(crate) const RADIO_SELECT_COLS: &str = "device_id, radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, client_repeat, path_hash_mode, default_flood_scope_name, pre_repeat_frequency, pre_repeat_bandwidth, pre_repeat_spreading_factor, pre_repeat_coding_rate, manual_add_contacts, auto_add_config, auto_add_max_hops, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, is_active, ocv_preset, applied_radio_preset_id, custom_ocv_array_string";
 
@@ -190,6 +193,62 @@ pub(crate) fn replace_radio_regions_tx(
     insert_radio_regions_tx(tx, radio_id, regions)
 }
 
+fn locally_paired_radio_meta_key(radio_id: &UuidBytes) -> String {
+    format!(
+        "{LOCALLY_PAIRED_RADIO_META_PREFIX}{}",
+        encode_hex_lower(radio_id)
+    )
+}
+
+pub(crate) fn mark_locally_paired_radio_tx(
+    conn: &Connection,
+    radio_id: &UuidBytes,
+) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?1, '1');",
+        [locally_paired_radio_meta_key(radio_id)],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn clear_locally_paired_radio_tx(
+    conn: &Connection,
+    radio_id: &UuidBytes,
+) -> Result<(), StorageError> {
+    conn.execute(
+        "DELETE FROM store_meta WHERE key = ?1;",
+        [locally_paired_radio_meta_key(radio_id)],
+    )?;
+    Ok(())
+}
+
+fn is_locally_paired_radio_tx(
+    conn: &Connection,
+    radio_id: &UuidBytes,
+) -> Result<bool, StorageError> {
+    query_exists(
+        conn,
+        "SELECT EXISTS(SELECT 1 FROM store_meta WHERE key = ?1 AND value = '1');",
+        [locally_paired_radio_meta_key(radio_id)],
+    )
+}
+
+fn is_paired_non_ghost_tx(conn: &Connection, row: &DeviceDto) -> Result<bool, StorageError> {
+    Ok(row.is_active
+        || has_bluetooth_endpoint_tx(conn, &row.radio_id)?
+        || is_locally_paired_radio_tx(conn, &row.radio_id)?)
+}
+
+fn device_matches_wifi_endpoint(dev: &DeviceDto, in_host: &str, in_port: u16) -> bool {
+    let norm_in = in_host.trim();
+    dev.connection_methods.iter().any(|m| match m {
+        ConnectionMethodDto::Wifi { host, port, .. } => {
+            *port == in_port && host.trim().eq_ignore_ascii_case(norm_in)
+        }
+        ConnectionMethodDto::Bluetooth { .. } => false,
+    })
+}
+
 fn has_bluetooth_endpoint_tx(
     conn: &Connection,
     radio_id: &UuidBytes,
@@ -214,6 +273,50 @@ fn radio_ble_peripheral_id_tx(
     .flatten()
     .map(Ok)
     .transpose()
+}
+
+fn load_pending_identity_import_tx(
+    conn: &Connection,
+) -> Result<Option<(UuidBytes, [u8; 32])>, StorageError> {
+    let Some(hex) = conn
+        .query_row(
+            "SELECT value FROM store_meta WHERE key = ?1;",
+            [PENDING_IDENTITY_IMPORT_META_KEY],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let Ok(bytes) = decode_hex(&hex) else {
+        return Ok(None);
+    };
+    if bytes.len() != 48 {
+        return Ok(None);
+    }
+    let mut rid = [0u8; 16];
+    let mut pk = [0u8; 32];
+    rid.copy_from_slice(&bytes[..16]);
+    pk.copy_from_slice(&bytes[16..]);
+    Ok(Some((rid, pk)))
+}
+
+fn clear_pending_identity_import_tx(conn: &Connection) -> Result<(), StorageError> {
+    conn.execute(
+        "DELETE FROM store_meta WHERE key = ?1;",
+        [PENDING_IDENTITY_IMPORT_META_KEY],
+    )?;
+    Ok(())
+}
+
+fn clear_pending_identity_import_for_radio_tx(
+    conn: &Connection,
+    radio_id: &UuidBytes,
+) -> Result<(), StorageError> {
+    if load_pending_identity_import_tx(conn)?.is_some_and(|(rid, _)| &rid == radio_id) {
+        clear_pending_identity_import_tx(conn)?;
+    }
+    Ok(())
 }
 
 macro_rules! radio_params {
@@ -526,6 +629,7 @@ impl SqliteStore {
         let crate::db::pool::WriterState {
             conn,
             pending_inbound_hops,
+            rx_log_inserts,
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some(radio_id) = radio_id_by_device_id(&tx, &id)? else {
@@ -537,6 +641,7 @@ impl SqliteStore {
         let _ = delete_radio_and_cleanup_shared_tx(&tx, &radio_id)?;
         tx.commit()?;
         pending_inbound_hops.clear_for_radio(&radio_id);
+        rx_log_inserts.remove(&radio_id);
         Ok(true)
     }
 
@@ -615,17 +720,55 @@ impl SqliteStore {
         check_finite(self_info.longitude(), "longitude")?;
         check_finite(now_secs, "last_connected")?;
         self.with_write_tx(|tx| {
-            let is_wifi = matches!(connection_method, Some(ConnectionMethodDto::Wifi { .. }));
-            let by_pk = query_device_opt(tx, "public_key = ?1", &&self_info.public_key[..])?;
-            let resolved_device_id = if is_wifi {
-                match by_pk.as_ref() {
-                    Some(row) => radio_ble_peripheral_id_tx(tx, &row.radio_id)?.unwrap_or(row.id),
-                    None => mc1_codecs::derive_device_id(&PublicKey(self_info.public_key)).0,
-                }
-            } else {
-                transport_id
+            let incoming_wifi = match connection_method.as_ref() {
+                Some(ConnectionMethodDto::Wifi { host, port, .. }) => Some((host.as_str(), *port)),
+                _ => None,
             };
-            let by_dev = query_device_opt(tx, "device_id = ?1", &&resolved_device_id[..])?;
+            let is_wifi = incoming_wifi.is_some();
+            let pending = load_pending_identity_import_tx(tx)?;
+            let by_pk = query_device_opt(tx, "public_key = ?1", &&self_info.public_key[..])?;
+            let mut pending_cur = None;
+            let mut pending_endpoint_matched = false;
+            if let (Some((pending_rid, target_pk)), Some((in_host, in_port))) =
+                (pending, incoming_wifi)
+                && self_info.public_key == target_pk
+                && !is_radio_erase_pending_tx(tx, &pending_rid)?
+                && let Some(cur) = query_device_opt(tx, "radio_id = ?1", &&pending_rid[..])?
+                && device_matches_wifi_endpoint(&cur, in_host, in_port)
+            {
+                pending_endpoint_matched = true;
+                let can_adopt_by_pk = match by_pk.as_ref() {
+                    None => true,
+                    Some(target) if target.radio_id == cur.radio_id => true,
+                    Some(target) => match check_adoptable_target_tx(tx, target) {
+                        Ok(()) => true,
+                        Err(StorageError::RadioErasePending | StorageError::InvalidData(_)) => {
+                            false
+                        }
+                        Err(err) => return Err(err),
+                    },
+                };
+                if can_adopt_by_pk {
+                    pending_cur = Some(cur);
+                }
+            }
+            let (resolved_device_id, by_dev) = if let Some(cur) = pending_cur {
+                let dev_id = radio_ble_peripheral_id_tx(tx, &cur.radio_id)?.unwrap_or(cur.id);
+                (dev_id, Some(cur))
+            } else {
+                let dev_id = if is_wifi {
+                    match by_pk.as_ref() {
+                        Some(row) => {
+                            radio_ble_peripheral_id_tx(tx, &row.radio_id)?.unwrap_or(row.id)
+                        }
+                        None => mc1_codecs::derive_device_id(&PublicKey(self_info.public_key)).0,
+                    }
+                } else {
+                    transport_id
+                };
+                let by_dev = query_device_opt(tx, "device_id = ?1", &&dev_id[..])?;
+                (dev_id, by_dev)
+            };
 
             let (radio_id, previous_radio_id, previous_public_key) = match (by_dev, by_pk) {
                 (None, None) => {
@@ -664,6 +807,18 @@ impl SqliteStore {
                     (rid, Some(rid), prev_pk)
                 }
             };
+
+            mark_locally_paired_radio_tx(tx, &radio_id)?;
+
+            if pending_endpoint_matched
+                || pending.is_some_and(|(pending_rid, target_pk)| {
+                    radio_id == pending_rid
+                        || previous_radio_id == Some(pending_rid)
+                        || (!is_wifi && self_info.public_key == target_pk)
+                })
+            {
+                clear_pending_identity_import_tx(tx)?;
+            }
 
             if let Some(ref method) = connection_method {
                 upsert_radio_endpoint_tx(tx, &radio_id, method)?;
@@ -760,26 +915,50 @@ impl SqliteStore {
     }
 }
 
+fn load_identity_import_source_tx(
+    conn: &Connection,
+    device_id: UuidBytes,
+    expected_radio_id: UuidBytes,
+    expected_public_key: [u8; 32],
+) -> Result<Option<DeviceDto>, StorageError> {
+    let Some(cur) = query_device_opt(conn, "device_id = ?1", &&device_id[..])? else {
+        return Ok(None);
+    };
+    if cur.radio_id != expected_radio_id
+        || cur.public_key.as_slice() != expected_public_key.as_slice()
+        || cur.connection_methods.is_empty()
+    {
+        return Ok(None);
+    }
+    if is_radio_erase_pending_tx(conn, &cur.radio_id)? {
+        return Err(StorageError::RadioErasePending);
+    }
+    Ok(Some(cur))
+}
+
+fn check_adoptable_target_tx(conn: &Connection, target: &DeviceDto) -> Result<(), StorageError> {
+    if is_radio_erase_pending_tx(conn, &target.radio_id)? {
+        return Err(StorageError::RadioErasePending);
+    }
+    if is_paired_non_ghost_tx(conn, target)? {
+        return Err(StorageError::InvalidData(
+            "public key belongs to another paired radio",
+        ));
+    }
+    Ok(())
+}
+
 fn adopt_ghost_tx(
     tx: &Transaction<'_>,
     cur: &DeviceDto,
     updated_ghost: &DeviceDto,
 ) -> Result<(), StorageError> {
-    if is_radio_erase_pending_tx(tx, &cur.radio_id)?
-        || is_radio_erase_pending_tx(tx, &updated_ghost.radio_id)?
-    {
+    if is_radio_erase_pending_tx(tx, &cur.radio_id)? {
         return Err(StorageError::RadioErasePending);
     }
-    let ghost_is_active: bool = tx.query_row(
-        "SELECT is_active FROM radios WHERE radio_id = ?1;",
-        [&updated_ghost.radio_id[..]],
-        |r| r.get(0),
-    )?;
-    if ghost_is_active || has_bluetooth_endpoint_tx(tx, &updated_ghost.radio_id)? {
-        return Err(StorageError::InvalidData(
-            "public key belongs to another paired bluetooth radio",
-        ));
-    }
+    let stored_ghost = query_device_opt(tx, "radio_id = ?1", &&updated_ghost.radio_id[..])?
+        .ok_or(StorageError::DeviceNotFound)?;
+    check_adoptable_target_tx(tx, &stored_ghost)?;
     let mut merged_endpoints = cur.connection_methods.clone();
     if !merged_endpoints.is_empty()
         && !merged_endpoints.iter().any(|m| !m.is_bluetooth())
@@ -796,7 +975,8 @@ fn adopt_ghost_tx(
     )?;
     let _ = delete_radio_and_cleanup_shared_tx(tx, &cur.radio_id)?;
     upsert_radio_row_tx(tx, updated_ghost)?;
-    replace_radio_endpoints_tx(tx, &updated_ghost.radio_id, &merged_endpoints)
+    replace_radio_endpoints_tx(tx, &updated_ghost.radio_id, &merged_endpoints)?;
+    mark_locally_paired_radio_tx(tx, &updated_ghost.radio_id)
 }
 
 fn copy_missing_local_presets(cur: &DeviceDto, target: &mut DeviceDto) {
@@ -842,7 +1022,56 @@ impl SqliteStore {
                 "DELETE FROM radio_endpoints WHERE radio_id = ?1;",
                 [&radio_id[..]],
             )?;
+            clear_locally_paired_radio_tx(tx, &radio_id)?;
+            clear_pending_identity_import_for_radio_tx(tx, &radio_id)?;
             Ok(Some(new_id))
+        })
+    }
+
+    pub fn set_pending_identity_import(
+        &self,
+        source_radio_id: UuidBytes,
+        target_public_key: [u8; 32],
+    ) -> Result<(), StorageError> {
+        let mut buf = [0u8; 48];
+        buf[..16].copy_from_slice(&source_radio_id);
+        buf[16..].copy_from_slice(&target_public_key);
+        self.exec_write(
+            "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?1, ?2);",
+            params![PENDING_IDENTITY_IMPORT_META_KEY, encode_hex_lower(&buf)],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_pending_identity_import(&self) -> Result<(), StorageError> {
+        self.with_write_tx(|tx| clear_pending_identity_import_tx(tx))
+    }
+
+    pub fn pending_identity_import(&self) -> Result<Option<(UuidBytes, [u8; 32])>, StorageError> {
+        self.with_read(load_pending_identity_import_tx)
+    }
+
+    pub fn validate_identity_import_target(
+        &self,
+        device_id: UuidBytes,
+        expected_radio_id: UuidBytes,
+        expected_public_key: [u8; 32],
+        target_public_key: [u8; 32],
+    ) -> Result<(), StorageError> {
+        self.with_read_tx(|tx| {
+            let cur = load_identity_import_source_tx(
+                tx,
+                device_id,
+                expected_radio_id,
+                expected_public_key,
+            )?
+            .ok_or(StorageError::DeviceNotFound)?;
+            if let Some(target) = query_device_opt(tx, "public_key = ?1", &&target_public_key[..])?
+                && target.radio_id != cur.radio_id
+            {
+                check_adoptable_target_tx(tx, &target)?;
+            }
+            Ok(())
         })
     }
 
@@ -861,18 +1090,15 @@ impl SqliteStore {
             check_finite(now, "last_connected")?;
         }
         self.with_write_tx(|tx| {
-            let Some(mut cur) = query_device_opt(tx, "device_id = ?1", &&device_id[..])? else {
+            let Some(mut cur) = load_identity_import_source_tx(
+                tx,
+                device_id,
+                expected_radio_id,
+                expected_public_key,
+            )?
+            else {
                 return Ok(None);
             };
-            if cur.radio_id != expected_radio_id
-                || cur.public_key.as_slice() != expected_public_key.as_slice()
-                || cur.connection_methods.is_empty()
-            {
-                return Ok(None);
-            }
-            if is_radio_erase_pending_tx(tx, &cur.radio_id)? {
-                return Err(StorageError::RadioErasePending);
-            }
 
             let target_radio_id =
                 match query_device_opt(tx, "public_key = ?1", &&self_info.public_key[..])? {
@@ -892,6 +1118,7 @@ impl SqliteStore {
             if let Some(ref method) = connection_method {
                 upsert_radio_endpoint_tx(tx, &target_radio_id, method)?;
             }
+            mark_locally_paired_radio_tx(tx, &target_radio_id)?;
             if let Some(now) = now_secs {
                 tx.execute(
                     "UPDATE radios SET is_active = 0 WHERE is_active != 0 AND radio_id != ?1;",
@@ -902,6 +1129,7 @@ impl SqliteStore {
                     params![&target_radio_id[..], now],
                 )?;
             }
+            clear_pending_identity_import_for_radio_tx(tx, &expected_radio_id)?;
             query_device_opt(tx, "radio_id = ?1", &&target_radio_id[..])
         })
     }
@@ -949,6 +1177,8 @@ pub(crate) fn delete_radio_and_cleanup_shared_tx(
     )?;
 
     tx.execute("DELETE FROM radios WHERE radio_id = ?1;", [&radio_id[..]])?;
+    clear_locally_paired_radio_tx(tx, radio_id)?;
+    clear_pending_identity_import_for_radio_tx(tx, radio_id)?;
 
     let has_pk = |tbl: &str, pk: &[u8]| {
         query_exists(
@@ -1024,6 +1254,7 @@ impl SqliteStore {
         let crate::db::pool::WriterState {
             conn,
             pending_inbound_hops,
+            ..
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let existing = query_opt(
@@ -1059,6 +1290,7 @@ impl SqliteStore {
                     target.is_factory_reset,
                 ],
             )?;
+            clear_pending_identity_import_for_radio_tx(&tx, &device.radio_id)?;
             tx.commit()?;
             target
         };
@@ -1079,6 +1311,7 @@ impl SqliteStore {
         let crate::db::pool::WriterState {
             conn,
             pending_inbound_hops,
+            rx_log_inserts,
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !is_radio_erase_pending_tx(&tx, &radio_id)? {
@@ -1091,6 +1324,7 @@ impl SqliteStore {
         )?;
         tx.commit()?;
         pending_inbound_hops.clear_for_radio(&radio_id);
+        rx_log_inserts.remove(&radio_id);
         Ok(orphaned_session_keys)
     }
 }

@@ -86,7 +86,7 @@ struct DeviceSelectionConnectionTests {
       defaults: defaults,
       stateMachine: MockBLEStateMachine(),
       transport: MockMeshTransport(),
-      pairing: AccessorySetupPairingService(accessorySetupKit: mockASK),
+      pairing: mockASK,
       makeWiFiTransport: { wifi }
     )
     let appState = AppState(
@@ -102,15 +102,14 @@ struct DeviceSelectionConnectionTests {
   }
 
   private func makeDevice() -> DeviceDTO {
-    let device = Device(
+    DeviceDTO.testFixture(
       id: UUID(),
       publicKey: Data(repeating: 0x01, count: ProtocolLimits.publicKeySize),
-      nodeName: "Radio"
+      nodeName: "Radio",
+      connectionMethods: [
+        .wifi(host: "radio.local", port: 4242, displayName: nil),
+        .bluetooth(peripheralUUID: UUID(), displayName: nil)
+      ]
     )
-    device.connectionMethods = [
-      .wifi(host: "radio.local", port: 4242, displayName: nil),
-      .bluetooth(peripheralUUID: UUID(), displayName: nil)
-    ]
-    return DeviceDTO(from: device)
   }
 }

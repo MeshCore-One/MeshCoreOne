@@ -2527,6 +2527,7 @@
     <string name="settings_backup_import_success_dropped_footer_discovered_nodes">Эти обнаруженные узлы не удалось восстановить, потому что список обнаружения этой рации заполнен (%1$d узлов). Существующие локальные узлы сохранены; сеть mesh повторно объявит отсутствующие.</string>
     <string name="settings_backup_import_success_dropped_footer_mixed">Некоторые элементы не удалось восстановить: каналы без свободного слота на рации и обнаруженные узлы, превысившие ёмкость списка обнаружения (%1$d узлов). Освободите слот канала и повторно импортируйте каналы; сеть mesh повторно объявит отсутствующие обнаруженные узлы.</string>
     <string name="settings_backup_import_success_done">Готово</string>
+    <string name="settings_backup_export_error_title">Ошибка экспорта</string>
     <string name="settings_backup_import_error_title">Ошибка импорта</string>
     <string name="settings_backup_import_error_dismiss">Закрыть</string>
     <string name="settings_backup_import_cancelled_title">Импорт отменён</string>
@@ -2545,6 +2546,12 @@
     <string name="settings_backup_error_corrupted_manifest">Файл резервной копии повреждён. Заявленное количество записей не совпадает с фактическими данными.</string>
     <string name="settings_backup_error_export_failed">Не удалось создать резервную копию: %1$s</string>
     <string name="settings_backup_error_import_failed">Не удалось импортировать резервную копию: %1$s</string>
+    <string name="settings_backup_error_disk_full">Недостаточно места на этом устройстве.</string>
+    <string name="settings_backup_error_device_locked">Разблокируйте устройство перед экспортом или импортом резервной копии.</string>
+    <string name="settings_backup_error_radio_erase_pending">Завершите начатый сброс рации до заводских настроек перед экспортом или импортом резервной копии.</string>
+    <string name="settings_backup_migration_error_insufficient_storage">Недостаточно места для переноса данных приложения. Освободите место и попробуйте снова.</string>
+    <string name="settings_backup_migration_error_cancelled">Перенос данных отменён.</string>
+    <string name="settings_backup_migration_error_failed">Не удалось перенести данные приложения: %1$s</string>
     <string name="settings_backup_export_success_title">Резервная копия сохранена</string>
     <string name="settings_backup_export_success_included_section">Содержимое резервной копии</string>
     <string name="settings_backup_export_success_done">Готово</string>

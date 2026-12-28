@@ -8,7 +8,10 @@ use crate::types::{
     DATAGRAM_RX_CORRELATION_WINDOW_SECS, EngineClock, EngineEffect, PENDING_REACTIONS_CAP,
     REACTION_CANDIDATE_QUERY_LIMIT,
 };
-use mc1_codecs::media::{MCO_IMAGE_APP_DATA_TYPE, MESH_SEQ_APP_DATA_TYPE, encode_base91};
+use mc1_codecs::media::{
+    MCO_IMAGE_APP_DATA_TYPE, MESH_SEQ_APP_DATA_TYPE, MessageTransport, encode_base91,
+    is_valid_v4_song,
+};
 use mc1_codecs::reactions::{
     compute_mco_reaction_hash, generate_untimed_hash, parse_dm_reaction, parse_mco_reaction,
 };
@@ -129,7 +132,10 @@ fn decode_channel_datagram_payload(
             ))
         }
         MESH_SEQ_APP_DATA_TYPE => {
-            if app_payload.len() <= 5 || app_payload[0] != MESH_SEQ_FORMAT_BYTE {
+            if app_payload.len() <= 5
+                || app_payload[0] != MESH_SEQ_FORMAT_BYTE
+                || !is_valid_v4_song(&app_payload[5..])
+            {
                 return None;
             }
             let ts = u32::from_le_bytes(app_payload[1..5].try_into().ok()?);
@@ -338,9 +344,7 @@ impl AppEngine {
             )?
         {
             if recorded {
-                fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-                    crate::types::DirtyScopes::SETTINGS,
-                )));
+                fx.push(EngineEffect::Dirty(crate::types::DirtyScopes::SETTINGS));
             }
             return Ok(());
         }
@@ -366,6 +370,14 @@ impl AppEngine {
         dto.snr = Some(dgram.snr());
         dto.sender_node_name = sender_node_name;
         dto.deduplication_key = Some(dedup_key.clone());
+        dto.transport_raw_value = Some(
+            match dgram.data_type {
+                MCO_IMAGE_APP_DATA_TYPE => MessageTransport::ChannelDataMcoImage,
+                MESH_SEQ_APP_DATA_TYPE => MessageTransport::ChannelDataMeshSeq,
+                _ => MessageTransport::Text,
+            }
+            .as_i64() as u8,
+        );
         if matches!(
             self.store.save_received_channel_message(&dto)?,
             ChannelMessageSaveOutcome::Duplicate(_)

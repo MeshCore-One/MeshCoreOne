@@ -1,6 +1,7 @@
 import Foundation
 import ImageIO
 @testable import MC1
+@testable import MC1Services
 import os
 import Testing
 import UIKit
@@ -507,6 +508,46 @@ struct LinkPreviewServiceTests {
     let data = await service.loadImageData(from: url)
     let image = try #require(data.flatMap(UIImage.init(data:)))
     #expect(image.size.width > 0)
+  }
+
+  @Test
+  func `pruneCache removes entries older than maxAge and enforces maxRows`() async throws {
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let dataStore = PersistenceStore(modelContainer: container)
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+    try await dataStore.saveLinkPreview(LinkPreviewDataDTO(
+      url: "https://example.com/expired",
+      title: "Expired",
+      fetchedAt: now.addingTimeInterval(-(LinkPreviewService.diskTTLSeconds + 10))
+    ))
+    try await dataStore.saveLinkPreview(LinkPreviewDataDTO(
+      url: "https://example.com/older",
+      title: "Older",
+      fetchedAt: now.addingTimeInterval(-30)
+    ))
+    try await dataStore.saveLinkPreview(LinkPreviewDataDTO(
+      url: "https://example.com/newer",
+      title: "Newer",
+      fetchedAt: now.addingTimeInterval(-10)
+    ))
+    try await dataStore.saveLinkPreview(LinkPreviewDataDTO(
+      url: "https://example.com/newest",
+      title: "Newest",
+      fetchedAt: now
+    ))
+
+    try await LinkPreviewService.pruneCache(
+      using: dataStore,
+      now: now,
+      maxAge: LinkPreviewService.diskTTLSeconds,
+      maxRows: 2
+    )
+
+    #expect(try await dataStore.fetchLinkPreview(url: "https://example.com/expired") == nil)
+    #expect(try await dataStore.fetchLinkPreview(url: "https://example.com/older") == nil)
+    #expect(try await dataStore.fetchLinkPreview(url: "https://example.com/newer")?.title == "Newer")
+    #expect(try await dataStore.fetchLinkPreview(url: "https://example.com/newest")?.title == "Newest")
   }
 }
 

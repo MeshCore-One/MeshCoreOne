@@ -36,6 +36,7 @@ struct ChatOpenAtDividerCompositionTests {
     let reopenedViewModel = ChatViewModel()
     reopenedViewModel.attachCoordinator(coordinator)
     reopenedViewModel.timeline.stageOpen(makeConversation(unreadCount: newMessages.count))
+    reopenedViewModel.bindCoordinatorForTesting(coordinator)
     reopenedViewModel.bake.computeDividerPosition(
       from: currentMessages,
       unreadCount: newMessages.count,
@@ -46,7 +47,6 @@ struct ChatOpenAtDividerCompositionTests {
     reopenedViewModel.timeline.completePopulate(.loaded)
 
     #expect(reopenedViewModel.timeline.firstSnapshot == .withhold)
-    reopenedViewModel.bindCoordinatorForTesting(coordinator)
     coordinator.replaceAllForTesting(currentMessages)
     reopenedViewModel.buildItems()
     await coordinator.buildItemsTask?.value
@@ -65,6 +65,7 @@ struct ChatOpenAtDividerCompositionTests {
     let reopenedViewModel = ChatViewModel()
     reopenedViewModel.attachCoordinator(coordinator)
     reopenedViewModel.timeline.stageOpen(makeConversation(unreadCount: 8))
+    reopenedViewModel.bindCoordinatorForTesting(coordinator)
     reopenedViewModel.bake.computeDividerPosition(from: staleMessages, unreadCount: 8, isDM: false)
     #expect(reopenedViewModel.bake.newMessagesDividerMessageID == staleMessages[42].id)
 

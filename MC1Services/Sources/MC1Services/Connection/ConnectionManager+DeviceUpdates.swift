@@ -1,8 +1,7 @@
 import Foundation
-import MeshCore
 
 public extension ConnectionManager {
-  func updateDevice(from selfInfo: MeshCore.SelfInfo, appliedRadioPresetID: String?) {
+  func updateDevice(from selfInfo: SelfInfo, appliedRadioPresetID: String?) {
     applyDeviceUpdate { device in
       var updated = device.updating(from: selfInfo)
       if let appliedRadioPresetID {
@@ -20,10 +19,16 @@ public extension ConnectionManager {
     }
   }
 
-  func applyDeviceObservation(_ info: MeshCore.SelfInfo, from producer: ServiceContainer) async {
+  func applyDeviceObservation(_ info: SelfInfo, from producer: ServiceContainer) async {
     guard services === producer, let device = connectedDevice else { return }
+    let refreshed = try? await persistenceStore.fetchDevice(radioID: device.radioID)
+    guard services === producer, let current = connectedDevice, current.radioID == device.radioID else { return }
+    if let refreshed, current.id == refreshed.id {
+      setPublishedDevice(refreshed)
+      return
+    }
     let radio = NodeConfigService.buildRadioSettings(from: info)
-    var mapped = device.updating(from: info)
+    var mapped = current.updating(from: info)
     mapped.frequency = radio.frequency
     mapped.bandwidth = radio.bandwidth
     mapped.spreadingFactor = radio.spreadingFactor
@@ -32,26 +37,8 @@ public extension ConnectionManager {
     mapped.appliedRadioPresetID = catalogID(for: .init(
       frequencyKHz: radio.frequency, bandwidthHz: radio.bandwidth,
       spreadingFactor: radio.spreadingFactor, codingRate: radio.codingRate, catalogStamp: .reconcile
-    ), on: device)
-    let snapshot = mapped
-    let source = installedLink
-    let work = enqueueMetadata { store in
-      try await store.updateConnectionDevice(id: device.id) { current in
-        guard current.id == device.id, current.publicKey == device.publicKey,
-              current.radioID == device.radioID else { return nil }
-        return current.applyingRefresh(snapshot)
-      }
-    }
-    do {
-      guard try await work.value else { return }
-    } catch {
-      logger.error("Failed to persist device observation: \(error.localizedDescription)")
-      return
-    }
-    guard let source, owns(source), services === producer, let current = connectedDevice,
-          current.id == device.id, current.publicKey == device.publicKey,
-          current.radioID == device.radioID else { return }
-    setPublishedDevice(current.applyingRefresh(snapshot))
+    ), on: current)
+    setPublishedDevice(current.applyingRefresh(mapped))
   }
 
   func applyNodeName(_ name: String) async {
@@ -79,13 +66,14 @@ public extension ConnectionManager {
   }
 
   func applyOtherParams(_ intent: OtherParamsIntent) async {
+    let normalized = intent.normalized()
     await applySettingsUpdate { $0.copy {
-      if let value = intent.manualAddContacts { $0.manualAddContacts = value }
-      if let value = intent.telemetryModeBase { $0.telemetryModeBase = value }
-      if let value = intent.telemetryModeLocation { $0.telemetryModeLoc = value }
-      if let value = intent.telemetryModeEnvironment { $0.telemetryModeEnv = value }
-      if let value = intent.advertisementLocationPolicy { $0.advertLocationPolicy = value }
-      if let value = intent.multiAcks { $0.multiAcks = value }
+      if let value = normalized.manualAddContacts { $0.manualAddContacts = value }
+      if let value = normalized.telemetryModeBase { $0.telemetryModeBase = value }
+      if let value = normalized.telemetryModeLocation { $0.telemetryModeLoc = value }
+      if let value = normalized.telemetryModeEnvironment { $0.telemetryModeEnv = value }
+      if let value = normalized.advertisementLocationPolicy { $0.advertLocationPolicy = value }
+      if let value = normalized.multiAcks { $0.multiAcks = value }
     } }
   }
 
@@ -111,7 +99,7 @@ public extension ConnectionManager {
     setPublishedDevice(device)
   }
 
-  func updateAutoAddConfig(_ config: MeshCore.AutoAddConfig) {
+  func updateAutoAddConfig(_ config: AutoAddConfig) {
     applyDeviceUpdate { device in device.copy {
       $0.autoAddConfig = config.bitmask
       $0.autoAddMaxHops = config.maxHops
@@ -131,15 +119,11 @@ public extension ConnectionManager {
   }
 
   func addKnownRegion(_ region: String) {
-    guard let device = connectedDevice, !device.knownRegions.contains(region), let services else { return }
-    let source = installedLink
+    guard let device = connectedDevice, !device.knownRegions.contains(region), services != nil else { return }
     let updated = device.copy { $0.knownRegions.append(region) }
     setPublishedDevice(updated)
-    let work = enqueueMetadata { store in try await store.addDeviceKnownRegion(radioID: updated.radioID, region: region) }
-    Task {
-      _ = await work.result
-      guard let source, self.owns(source) else { return }
-      await services.rxLogService.updateKnownRegions(updated.knownRegions)
+    _ = enqueueMetadata { store in
+      try await store.addDeviceKnownRegion(radioID: updated.radioID, region: region)
     }
   }
 
@@ -152,26 +136,48 @@ public extension ConnectionManager {
       if wasDefault { $0.defaultFloodScopeName = nil }
     }
     setPublishedDevice(updated)
-    let work = enqueueMetadata { store in try await store.removeDeviceKnownRegion(radioID: updated.radioID, region: region) }
+    let work = enqueueMetadata { store in
+      try await store.removeDeviceKnownRegion(radioID: updated.radioID, region: region)
+    }
     Task {
       _ = await work.result
-      guard let source, self.owns(source) else { return }
-      if wasDefault {
-        do { _ = try await services.settingsService.setDefaultFloodScopeVerified(name: nil) } catch {
-          self.logger.error("Failed to clear default flood scope after region removal: \(error)")
-        }
+      guard let source, self.owns(source), wasDefault else { return }
+      do {
+        _ = try await services.settingsService.setDefaultFloodScopeVerified(name: nil)
+      } catch {
+        self.logger.error("Failed to clear default flood scope after region removal: \(error)")
       }
-      guard self.owns(source) else { return }
-      await services.rxLogService.updateKnownRegions(updated.knownRegions)
     }
   }
 
   func savePreRepeatSettings() {
-    applyDeviceUpdate { $0.savingPreRepeatSettings() }
+    guard let device = connectedDevice else { return }
+    let updated = device.savingPreRepeatSettings()
+    setPublishedDevice(updated)
+    _ = enqueueMetadata { store in
+      try await store.updateDevicePreRepeatParams(
+        id: updated.id,
+        frequency: updated.preRepeatFrequency,
+        bandwidth: updated.preRepeatBandwidth,
+        spreadingFactor: updated.preRepeatSpreadingFactor,
+        codingRate: updated.preRepeatCodingRate
+      )
+    }
   }
 
   func clearPreRepeatSettings() {
-    applyDeviceUpdate { $0.clearingPreRepeatSettings() }
+    guard let device = connectedDevice else { return }
+    let updated = device.clearingPreRepeatSettings()
+    setPublishedDevice(updated)
+    _ = enqueueMetadata { store in
+      try await store.updateDevicePreRepeatParams(
+        id: updated.id,
+        frequency: nil,
+        bandwidth: nil,
+        spreadingFactor: nil,
+        codingRate: nil
+      )
+    }
   }
 }
 
@@ -179,25 +185,10 @@ private extension ConnectionManager {
   func applySettingsUpdate(_ update: @escaping @Sendable (DeviceDTO) -> DeviceDTO) async {
     guard let device = connectedDevice else { return }
     setPublishedDevice(update(device))
-    let work = enqueueMetadata { store in
-      try await store.updateConnectionDevice(id: device.id) { current in
-        guard current.id == device.id, current.publicKey == device.publicKey,
-              current.radioID == device.radioID else { return nil }
-        return update(current)
-      }
-    }
-    _ = await work.result
   }
 
   func applyDeviceUpdate(_ update: @escaping @Sendable (DeviceDTO) -> DeviceDTO) {
     guard let device = connectedDevice else { return }
     setPublishedDevice(update(device))
-    _ = enqueueMetadata { store in
-      try await store.updateConnectionDevice(id: device.id) { current in
-        guard current.id == device.id, current.publicKey == device.publicKey,
-              current.radioID == device.radioID else { return nil }
-        return update(current)
-      }
-    }
   }
 }

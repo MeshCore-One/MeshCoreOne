@@ -1,125 +1,64 @@
 import Foundation
-import MeshCore
-import SwiftData
+internal import MC1FFIBindings
+import Synchronization
 
 /// Owns the service graph for one connection; retirement joins `tearDown()` before replacement.
-/// `ConnectionManager` injects its process-lifetime `PersistenceStore` so reconnects share one store.
+/// `ConnectionManager` injects its process-lifetime `RustDataStore` so reconnects share one store.
 @Observable
 @MainActor
 public final class ServiceContainer {
+  private static let snapshotRetentionYears = -1
+
   // MARK: - Core Infrastructure
 
-  /// The MeshCore session for device communication
-  public let session: MeshCoreSession
+  public let host: RustRuntimeHost
+  public let radioID: UUID
+  public let connectionGeneration: UInt64
 
-  /// The persistence store for SwiftData operations
   public let dataStore: PersistenceStore
-  let receiveLifetime = ReceiveScope.Lifetime()
+  let cancellationToken = CancellationToken()
 
-  /// Persists inline-image aspect ratios for chat link previews. Built early
-  /// because downstream caches and the prefetcher depend on it.
   public let inlineImageDimensionsStore: InlineImageDimensionsStore
 
   // MARK: - Independent Services
 
-  /// Keychain service for secure credential storage
-  let keychainService: KeychainService
-
-  /// Notification service for local notifications
   public let notificationService: NotificationService
 
   // MARK: - Core Services
 
-  /// Service for managing contacts
   public let contactService: ContactService
-
-  /// Service for sending messages, retry logic, and ACK/delivery tracking.
-  /// It does not receive: inbound messages arrive through `MessagePollingService`
-  /// and the handlers `SyncCoordinator.wireMessageHandlers` installs there.
   public let messageService: MessageService
-
-  /// Service for managing channels (groups)
   public let channelService: ChannelService
-
-  /// Service for device settings management
   public let settingsService: SettingsService
-
-  /// Service for device data persistence
   public let deviceService: DeviceService
-
-  /// Service for advertisements and path discovery
   public let advertisementService: AdvertisementService
-
-  /// Service for polling and routing messages
-  let messagePollingService: MessagePollingService
-
-  /// Service for binary protocol operations (telemetry, status, etc.)
   public let binaryProtocolService: BinaryProtocolService
-
-  /// Service for RX log packet capture
   public let rxLogService: RxLogService
-
-  /// Service for tracking heard repeats of sent messages
   public let heardRepeatsService: HeardRepeatsService
-
-  /// Buffer for batching debug log entries to persistence
   public let debugLogBuffer: DebugLogBuffer
-
-  /// Service for handling emoji reactions on channel messages
-  public let reactionService: ReactionService
-
-  /// Service for exporting/importing node configuration
   public let nodeConfigService: NodeConfigService
-
-  /// Service for node status history snapshots
-  public let nodeSnapshotService: NodeSnapshotService
 
   // MARK: - Remote Node Services
 
-  /// Service for remote node session management
   public let remoteNodeService: RemoteNodeService
-
-  /// Service for repeater administration
-  public let repeaterAdminService: RepeaterAdminService
-
-  /// Service for room server administration (telemetry, settings)
-  public let roomAdminService: RoomAdminService
-
-  /// Service for room server operations
+  public let repeaterAdminService: RemoteAdminService
+  public let roomAdminService: RemoteAdminService
   public let roomServerService: RoomServerService
 
   // MARK: - Sync Coordination
 
-  /// Sync coordinator for managing sync lifecycle
   public let syncCoordinator: SyncCoordinator
 
   // MARK: - Chat Send Queue
 
-  /// Hydrates this Radio ID's `PendingSend` rows during connection setup.
-  /// Connection-state events wake parked sends when the connection becomes ready.
   public let chatSendQueueService: ChatSendQueueService
-
-  let plainTextSendGate: PlainTextSendGate
 
   // MARK: - Notification Actions
 
-  /// Executes the multi-service transactions behind notification actions
-  /// (quick reply, mark-as-read, reactions). App notification routing delegates
-  /// here and injects app-layer inputs via `configure(isConnectionReady:localNodeName:onSaveDraft:)`.
   public let notificationActionHandler: NotificationActionHandler
-
-  // MARK: - App State
-
-  /// Provider for checking app foreground/background state
-  /// Used to determine sync behavior (full vs incremental)
-  let appStateProvider: AppStateProvider?
 
   // MARK: - State
 
-  /// Event-monitoring lifecycle. Tri-state (not a Bool) so start and stop can
-  /// claim the transition synchronously before their first await; two callers
-  /// interleaving at those suspension points must not double-start or
-  /// double-stop every per-service monitor.
   private enum EventMonitoringState {
     case stopped
     case starting
@@ -131,212 +70,181 @@ public final class ServiceContainer {
   private var eventMonitoringStartTask: Task<Void, Never>?
   private var eventMonitoringStopTask: Task<Void, Never>?
   private var tearDownTask: Task<Void, Never>?
-  private var isTornDown = false
+  private var activeConversationSyncTask: Task<Void, Never>?
+  private var pushRouterTask: Task<Void, Never>?
+  private let discoverHub = StreamBroadcastHub<DiscoverResponse>(bufferingPolicy: .unbounded)
 
   public var isAcceptingRuntimeWork: Bool {
-    !isTornDown
+    cancellationToken.isActive && !host.isClosed
   }
 
-  #if DEBUG
-    var testEventMonitoringStartHandler: (@MainActor () async -> Void)?
-  #endif
-
-  /// Whether service event listeners are active or currently starting.
   var isEventMonitoringActive: Bool {
     eventMonitoringState == .starting || eventMonitoringState == .active
   }
 
   // MARK: - Initialization
 
-  /// Constructs the connection's services around the shared store and resolved Radio ID.
-  /// An initially ready connection or a later ready event wakes parked sends.
-  init(
-    session: MeshCoreSession,
-    dataStore: PersistenceStore,
+  public init(
+    host: RustRuntimeHost,
+    dataStore: PersistenceStore? = nil,
     radioID: UUID,
-    appStateProvider: AppStateProvider? = nil,
-    connectionStateEvents: EventBroadcaster<DeviceConnectionState>? = nil,
-    initialConnectionState: DeviceConnectionState = .disconnected,
-    radioWiFiState: RadioWiFiState? = nil,
+    connectionGeneration: UInt64 = 0,
     notificationService suppliedNotificationService: NotificationService? = nil,
-    ackEvents: AsyncStream<MeshEvent>? = nil,
-    messageConfig: MessageServiceConfig = .default,
-    textRulesPreference: @escaping @Sendable () async -> TextRulesPreference? = { nil },
-    onDeferredRouteRestore: (@Sendable (PendingRouteRestore) async -> Void)? = nil
+    assignSharedDebugLogBuffer: Bool = true
   ) {
-    self.session = session
-    self.appStateProvider = appStateProvider
-    self.dataStore = dataStore
+    let resolvedStore = dataStore ?? RustDataStore(host: host)
+    let pushStream = host.pushEvents()
+
+    self.host = host
+    self.radioID = radioID
+    self.connectionGeneration = connectionGeneration
+    self.dataStore = resolvedStore
     inlineImageDimensionsStore = InlineImageDimensionsStore()
 
-    // Independent services (no dependencies)
-    keychainService = KeychainService()
-    notificationService = suppliedNotificationService ?? NotificationService()
-    syncCoordinator = SyncCoordinator()
+    let resolvedNotificationService = suppliedNotificationService ?? NotificationService()
+    notificationService = resolvedNotificationService
+    let resolvedSyncCoordinator = SyncCoordinator(
+      host: host,
+      dataStore: resolvedStore,
+      radioID: radioID,
+      notificationService: resolvedNotificationService,
+      cancellationToken: cancellationToken,
+      autoMonitorPushEvents: false
+    )
+    resolvedNotificationService.isSuppressingNotifications = resolvedSyncCoordinator.initialSyncStage != .idle
+    syncCoordinator = resolvedSyncCoordinator
 
-    // Core services, constructed so every dependency exists before its consumer
-    heardRepeatsService = HeardRepeatsService(dataStore: dataStore)
-    rxLogService = RxLogService(
-      session: session,
-      dataStore: dataStore,
-      heardRepeatsService: heardRepeatsService
+    let resolvedHeardRepeatsService = HeardRepeatsService(
+      host: host,
+      dataStore: resolvedStore
     )
-    let contactRadioOwner = ContactRadioOwner()
-    remoteNodeService = RemoteNodeService(
-      session: session,
-      clock: session.clock,
-      dataStore: dataStore,
-      keychainService: keychainService,
-      contactRadioOwner: contactRadioOwner,
-      textRulesPreference: textRulesPreference,
-      receiveLifetime: receiveLifetime,
-      radioID: radioID
-    )
-    let cleanupCoordinator = ContactCleanupCoordinator(
-      dataStore: dataStore,
-      syncCoordinator: syncCoordinator,
-      notificationService: notificationService,
-      remoteNodeService: remoteNodeService,
-      radioID: radioID
-    )
-    contactService = ContactService(
-      session: session,
-      dataStore: dataStore,
-      syncCoordinator: syncCoordinator,
-      cleanupCoordinator: cleanupCoordinator,
-      clock: session.clock,
-      onDeferredRouteRestore: onDeferredRouteRestore
-    )
-    contactRadioOwner.bind(contactService)
-    let plainTextSendGate = PlainTextSendGate()
-    self.plainTextSendGate = plainTextSendGate
-    let repeats = heardRepeatsService
-    let rxLog = rxLogService
-    let store = dataStore
-    messageService = MessageService(
-      session: session,
-      dataStore: dataStore,
-      contactService: contactService,
-      config: messageConfig,
-      ackEvents: ackEvents,
-      dmSendBudget: { DMSendBudget.current() },
-      plainTextSendGate: plainTextSendGate,
-      heardRepeatsService: heardRepeatsService,
-      datagramPathHarvest: { message in
-        guard let channelIndex = message.channelIndex else { return }
-        let raw = await (try? store.fetchRxLogEntries(
-          radioID: message.radioID,
-          channelIndex: channelIndex,
-          payloadType: .groupData,
-          receivedWithin: ChannelAppDataEnvelope.datagramReceiveWindow(around: message.timestamp)
-        )) ?? []
-        let decoded = await rxLog.decodedEntries(raw)
-        await repeats.harvestDatagramPaths(for: message, decodedCandidates: decoded)
-      }
-    )
-    channelService = ChannelService(
-      session: session,
-      dataStore: dataStore,
-      rxLogService: rxLogService
-    )
-    settingsService = SettingsService(session: session, radioWiFiState: radioWiFiState ?? RadioWiFiState(radioID: radioID))
-    deviceService = DeviceService(dataStore: dataStore)
-    advertisementService = AdvertisementService(
-      session: session,
-      dataStore: dataStore,
-      contactService: contactService,
-      appStateProvider: appStateProvider,
-      cleanupCoordinator: cleanupCoordinator,
-      clock: session.clock
-    )
-    messagePollingService = MessagePollingService(
-      session: session,
-      dataStore: dataStore,
+    heardRepeatsService = resolvedHeardRepeatsService
+    let resolvedRxLogService = RxLogService(
+      host: host,
       radioID: radioID,
-      textRulesPreference: textRulesPreference,
-      receiveLifetime: receiveLifetime
+      dataStore: resolvedStore
     )
-    binaryProtocolService = BinaryProtocolService(
-      session: session,
+    rxLogService = resolvedRxLogService
+    let resolvedRemoteNodeService = RemoteNodeService(
+      host: host,
+      dataStore: resolvedStore
+    )
+    remoteNodeService = resolvedRemoteNodeService
+    let resolvedContactService = ContactService(
+      host: host,
+      dataStore: resolvedStore,
+      syncCoordinator: resolvedSyncCoordinator
+    )
+    contactService = resolvedContactService
+    let resolvedMessageService = MessageService(
+      host: host,
+      dataStore: resolvedStore
+    )
+    messageService = resolvedMessageService
+    let resolvedChannelService = ChannelService(
+      host: host,
+      dataStore: resolvedStore
+    )
+    channelService = resolvedChannelService
+    let resolvedSettingsService = SettingsService(
+      host: host,
       radioID: radioID,
-      contactRadio: contactService
+      dataStore: resolvedStore,
+      cancellationToken: cancellationToken
     )
-    debugLogBuffer = DebugLogBuffer(dataStore: dataStore)
-    DebugLogBuffer.shared = debugLogBuffer
-    reactionService = ReactionService()
-    nodeConfigService = NodeConfigService(
-      session: session,
-      settingsService: settingsService,
-      channelService: channelService,
-      dataStore: dataStore,
-      syncCoordinator: syncCoordinator,
-      contactRadio: contactService
+    settingsService = resolvedSettingsService
+    deviceService = DeviceService(dataStore: resolvedStore, radioID: radioID)
+    let resolvedAdvertisementService = AdvertisementService(
+      host: host,
+      radioID: radioID,
+      dataStore: resolvedStore,
+      notificationService: resolvedNotificationService
     )
-    nodeSnapshotService = NodeSnapshotService(dataStore: dataStore)
+    advertisementService = resolvedAdvertisementService
+    binaryProtocolService = BinaryProtocolService(host: host, radioID: radioID)
+    let resolvedDebugLogBuffer = DebugLogBuffer(dataStore: resolvedStore)
+    debugLogBuffer = resolvedDebugLogBuffer
+    if assignSharedDebugLogBuffer {
+      DebugLogBuffer.shared = resolvedDebugLogBuffer
+    }
+    nodeConfigService = NodeConfigService(host: host, cancellationToken: cancellationToken)
 
-    // Higher-level services (depend on other services)
-    repeaterAdminService = RepeaterAdminService(
-      session: session,
-      remoteNodeService: remoteNodeService,
-      dataStore: dataStore,
-      radioID: radioID
-    )
-    roomAdminService = RoomAdminService(
-      remoteNodeService: remoteNodeService,
-      dataStore: dataStore,
-      radioID: radioID
-    )
-    roomServerService = RoomServerService(
-      session: session,
-      remoteNodeService: remoteNodeService,
-      contactService: contactService,
-      dataStore: dataStore,
+    let resolvedRepeaterAdminService = RemoteAdminService(
+      host: host,
+      remoteNodeService: resolvedRemoteNodeService,
+      dataStore: resolvedStore,
       radioID: radioID,
-      plainTextSendGate: plainTextSendGate,
-      textRulesPreference: textRulesPreference,
-      receiveLifetime: receiveLifetime
+      role: .repeater
     )
+    repeaterAdminService = resolvedRepeaterAdminService
+    let resolvedRoomAdminService = RemoteAdminService(
+      host: host,
+      remoteNodeService: resolvedRemoteNodeService,
+      dataStore: resolvedStore,
+      radioID: radioID,
+      role: .roomServer
+    )
+    roomAdminService = resolvedRoomAdminService
+    let resolvedRoomServerService = RoomServerService(
+      host: host,
+      dataStore: resolvedStore,
+      radioID: radioID
+    )
+    roomServerService = resolvedRoomServerService
 
     chatSendQueueService = ChatSendQueueService(
       radioID: radioID,
-      dataStore: dataStore,
-      messageService: messageService,
-      channelService: channelService,
-      reactionService: reactionService,
-      plainTextSendGate: plainTextSendGate
+      host: host,
+      dataStore: resolvedStore
     )
     notificationActionHandler = NotificationActionHandler(
-      dataStore: dataStore,
-      messageService: messageService,
-      notificationService: notificationService,
-      roomServerService: roomServerService,
-      syncCoordinator: syncCoordinator
+      dataStore: resolvedStore,
+      messageService: resolvedMessageService,
+      notificationService: resolvedNotificationService,
+      syncCoordinator: resolvedSyncCoordinator
     )
-    if let connectionStateEvents {
-      chatSendQueueService.observeConnectionState(
-        initial: initialConnectionState,
-        events: connectionStateEvents.subscribe()
-      )
+
+    let routerTargets = PushRouterTargets(
+      radioID: radioID,
+      connectionGeneration: connectionGeneration,
+      discoverHub: discoverHub,
+      syncCoordinator: resolvedSyncCoordinator,
+      advertisementService: resolvedAdvertisementService,
+      contactService: resolvedContactService,
+      channelService: resolvedChannelService,
+      messageService: resolvedMessageService,
+      settingsService: resolvedSettingsService,
+      rxLogService: resolvedRxLogService,
+      heardRepeatsService: resolvedHeardRepeatsService,
+      remoteNodeService: resolvedRemoteNodeService,
+      repeaterAdminService: resolvedRepeaterAdminService,
+      roomAdminService: resolvedRoomAdminService,
+      roomServerService: resolvedRoomServerService
+    )
+    pushRouterTask = Self.startPushEventRouter(pushStream: pushStream, targets: routerTargets)
+
+    resolvedNotificationService.onActiveConversationChanged = { [weak self] contactID, channelIndex, channelRadioID in
+      guard let self, isAcceptingRuntimeWork, host.connectionState.radioIDOrNil == self.radioID else { return }
+      let scopedChannelIndex = channelRadioID == self.radioID ? channelIndex : nil
+      let previous = activeConversationSyncTask
+      previous?.cancel()
+      activeConversationSyncTask = Task { [host = self.host] in
+        await previous?.value
+        guard !Task.isCancelled else { return }
+        try? await host.dispatch(
+          .setActiveConversation(
+            contactId: contactID?.ffiBytes,
+            channelIndex: scopedChannelIndex
+          )
+        )
+      }
     }
   }
 
   // MARK: - Event Monitoring
 
-  /// Starts event monitoring for all services.
-  ///
-  /// Call this after a device is connected to begin processing events
-  /// from the MeshCoreSession.
-  ///
-  /// - Parameters:
-  ///   - radioID: The connected device's radio ID for data scoping
-  ///   - enableAutoFetch: Whether to start message auto-fetch immediately (default true)
-  ///   - enableAdvertisementMonitoring: Whether to start advertisement monitoring immediately (default true)
-  func startEventMonitoring(
-    radioID: UUID,
-    enableAutoFetch: Bool = true,
-    enableAdvertisementMonitoring: Bool = true
-  ) async {
-    guard !isTornDown else { return }
+  public func startEventMonitoring(radioID: UUID) async {
+    guard isAcceptingRuntimeWork else { return }
     if let eventMonitoringStartTask {
       await eventMonitoringStartTask.value
       return
@@ -344,57 +252,20 @@ public final class ServiceContainer {
     guard eventMonitoringState == .stopped else { return }
     eventMonitoringState = .starting
     let worker = Task {
-      await performEventMonitoringStart(
-        radioID: radioID,
-        enableAutoFetch: enableAutoFetch,
-        enableAdvertisementMonitoring: enableAdvertisementMonitoring
-      )
+      await performEventMonitoringStart(radioID: radioID)
     }
     eventMonitoringStartTask = worker
     await worker.value
     eventMonitoringStartTask = nil
   }
 
-  private func performEventMonitoringStart(
-    radioID: UUID,
-    enableAutoFetch: Bool,
-    enableAdvertisementMonitoring: Bool
-  ) async {
-    guard eventMonitoringState == .starting else { return }
-    await heardRepeatsService.configure(radioID: radioID)
-    #if DEBUG
-      await testEventMonitoringStartHandler?()
-    #endif
-    guard eventMonitoringState == .starting, !isTornDown else { return }
-
-    // Start event monitoring for services that need it
-    let adverts = advertisementService
-    await contactService.setRadioContactMutationHandler { [weak adverts] in
-      await adverts?.noteRadioContactMutation()
-    }
-    if enableAdvertisementMonitoring {
-      await advertisementService.startEventMonitoring(radioID: radioID)
-      guard eventMonitoringState == .starting, !isTornDown else { return }
-    }
+  private func performEventMonitoringStart(radioID: UUID) async {
+    guard eventMonitoringState == .starting, isAcceptingRuntimeWork else { return }
+    await advertisementService.startEventMonitoring(radioID: radioID)
+    guard eventMonitoringState == .starting, isAcceptingRuntimeWork else { return }
     await rxLogService.startEventMonitoring(radioID: radioID)
-    guard eventMonitoringState == .starting, !isTornDown else { return }
-    await messageService.startEventMonitoring()
-    guard eventMonitoringState == .starting, !isTornDown else { return }
-    await messageService.startAckExpiryChecking()
-    guard eventMonitoringState == .starting, !isTornDown else { return }
+    guard eventMonitoringState == .starting, isAcceptingRuntimeWork else { return }
 
-    await remoteNodeService.startEventMonitoring()
-    guard eventMonitoringState == .starting, !isTornDown else { return }
-
-    // Always start message event monitoring so handlers are ready for polled messages
-    await messagePollingService.startMessageEventMonitoring(radioID: radioID)
-    guard eventMonitoringState == .starting, !isTornDown else { return }
-    if enableAutoFetch {
-      await messagePollingService.startAutoFetch(radioID: radioID)
-      guard eventMonitoringState == .starting, !isTornDown else { return }
-    }
-
-    // Prune debug logs on connection
     Task {
       try? await dataStore.pruneDebugLogEntries(
         olderThan: Date().addingTimeInterval(-DebugLogRetention.window),
@@ -402,19 +273,20 @@ public final class ServiceContainer {
       )
     }
 
-    // Prune node status snapshots older than 1 year
     Task {
-      let oneYearAgo = Calendar.current.date(byAdding: .year, value: -1, to: .now)!
-      await nodeSnapshotService.pruneOldSnapshots(olderThan: oneYearAgo)
+      if let cutoff = Calendar.current.date(
+        byAdding: .year,
+        value: Self.snapshotRetentionYears,
+        to: .now
+      ) {
+        try? await dataStore.deleteOldNodeStatusSnapshots(olderThan: cutoff)
+      }
     }
 
     eventMonitoringState = .active
   }
 
-  /// Stops event monitoring for all services.
-  ///
-  /// Call this when disconnecting from a device.
-  func stopEventMonitoring() async {
+  public func stopEventMonitoring() async {
     if let eventMonitoringStopTask {
       await eventMonitoringStopTask.value
       return
@@ -434,29 +306,13 @@ public final class ServiceContainer {
   private func performEventMonitoringStop() async {
     await advertisementService.stopEventMonitoring()
     await rxLogService.stopEventMonitoring()
-    try? await dataStore.flushPendingRxLogEntries()
-    await messageService.stopEventMonitoring()
-    // Do not fail in-flight DMs on disconnect. The firmware retains the
-    // expected ACK and re-emits the delivery confirmation whenever it
-    // returns, so a routine BLE cycle must not mark a delivered message
-    // `.failed`. Stop only the expiry checker; pending entries resolve on
-    // reconnect within the same session or expire via `ackGiveUpWindow`.
-    await messageService.stopAckExpiryChecking()
-    await messagePollingService.stopMessageEventMonitoring()
     await remoteNodeService.stopEventMonitoring()
-
-    // Flush debug log buffer
     await debugLogBuffer.shutdown()
-
     eventMonitoringState = .stopped
   }
 
-  /// Full container teardown. Must be awaited before nulling the container
-  /// so the chat send queue drains. `stopEventMonitoring()` alone does not
-  /// cover that.
-  func tearDown() async {
-    receiveLifetime.retire()
-    isTornDown = true
+  public func tearDown() async {
+    cancellationToken.cancel()
     if let tearDownTask {
       await tearDownTask.value
       return
@@ -467,92 +323,279 @@ public final class ServiceContainer {
   }
 
   private func performTearDown() async {
-    await plainTextSendGate.invalidate()
-    await remoteNodeService.beginRetirement()
-    await roomServerService.retire()
-    await messageService.retireInlineSends()
-    await messageService.waitForAcknowledgementSaves()
+    let router = pushRouterTask
+    pushRouterTask = nil
+    router?.cancel()
+    await router?.value
+    discoverHub.close()
+
+    settingsService.closeEvents()
+    roomServerService.closeEvents()
+    messageService.closeEventStreams()
+    await repeaterAdminService.stopEventMonitoring()
+    await roomAdminService.stopEventMonitoring()
+    await contactService.stopEventMonitoring()
+    await channelService.stopEventMonitoring()
+    await deviceService.stopMonitoring()
+    await heardRepeatsService.stopEventMonitoring()
     await stopEventMonitoring()
-    await remoteNodeService.retire()
+    await advertisementService.stopEventMonitoring()
+    await syncCoordinator.retire()
 
-    // Break the retain cycles the wired handlers form. The message
-    // closures and the discovery event task capture this container's
-    // services strongly (via SyncDependencies), so without this the whole
-    // service graph leaks on every reconnect. Cleared after
-    // `stopEventMonitoring()` so the event tasks reading them are cancelled.
-    await contactService.setRadioContactMutationHandler(nil)
-    await messagePollingService.clearMessageHandlers()
-    await syncCoordinator.cancelDiscoveryEventMonitoring()
-
-    // Finishing the event streams ends every consumer's for-await loop,
-    // releasing the strong service references those loops hold.
-    syncCoordinator.finishDataEvents()
-    advertisementService.finishEvents()
-    messageService.finishStatusEvents()
-    heardRepeatsService.finishEvents()
-    remoteNodeService.finishEvents()
-    roomServerService.finishEvents()
-    contactService.finishEvents()
-    rxLogService.finishEntryStream()
-
+    notificationService.onActiveConversationChanged = nil
+    activeConversationSyncTask?.cancel()
+    activeConversationSyncTask = nil
+    notificationService.isSuppressingNotifications = false
     notificationService.cancelPendingBadgeUpdate()
     notificationService.getBadgeCount = nil
-
-    await chatSendQueueService.shutdown()
   }
 
-  func prepareForIdentityImport() async {
-    isTornDown = true
-    await plainTextSendGate.invalidate()
-    await messageService.retireInlineSends()
-    await roomServerService.retire()
-    await remoteNodeService.retire()
-    await chatSendQueueService.shutdown()
-    await stopEventMonitoring()
-    await syncCoordinator.cancelDiscoveryEventMonitoring()
+  // MARK: - Session Operations
+
+  public func getStatsRadio() async throws -> RadioStats {
+    try await settingsService.getStatsRadio()
   }
 
-  // MARK: - Convenience Methods
-
-  /// Performs initial database warm-up.
-  ///
-  /// Call this early during app launch to avoid lazy initialization delays.
-  func warmUp() async throws {
-    await messageService.captureAcknowledgementEvents()
-    try await dataStore.warmUp()
-    try await messageService.restorePendingAcknowledgements(radioID: chatSendQueueService.radioID)
+  public func sendTrace(
+    tag: UInt32,
+    authCode: UInt32 = 0,
+    flags: UInt8,
+    path: Data
+  ) async throws -> MessageSentInfo {
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw MeshCoreError.notConnected
+    }
+    do {
+      let sent = try await host.runCancellableAsyncOp { runtime, clock, cancel in
+        try await runtime.sendTrace(
+          tag: tag,
+          authCode: authCode,
+          flags: flags,
+          path: path,
+          clock: clock,
+          cancel: cancel
+        )
+      }
+      return MessageSentInfo(ffi: sent)
+    } catch {
+      throw RustErrorBridge.mapMeshCoreError(error)
+    }
   }
 
-  /// Resets all remote node session connections.
-  ///
-  /// Call this on app launch since connections don't persist across app restarts.
-  func resetRemoteNodeConnections() async throws {
-    try await dataStore.resetAllRemoteNodeSessionConnections()
+  public func sendNodeDiscoverRequest(
+    filter: UInt8,
+    prefixOnly: Bool = false,
+    tag: UInt32
+  ) async throws -> UInt32 {
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw MeshCoreError.notConnected
+    }
+    do {
+      return try await host.runCancellableAsyncOp { runtime, clock, cancel in
+        try await runtime.sendNodeDiscoverRequest(
+          filter: filter,
+          prefixOnly: prefixOnly,
+          tag: tag,
+          sinceSecs: nil,
+          clock: clock,
+          cancel: cancel
+        )
+      }
+    } catch {
+      throw RustErrorBridge.mapMeshCoreError(error)
+    }
+  }
+
+  public func discoverResponses() async -> AsyncStream<DiscoverResponse> {
+    guard isAcceptingRuntimeWork else {
+      return AsyncStream { $0.finish() }
+    }
+    return discoverHub.makeStream()
+  }
+
+  public func discoverRegions(
+    radioID: UUID,
+    knownRegions: [String]
+  ) async -> RegionDiscoveryService.Outcome {
+    guard isAcceptingRuntimeWork, host.connectionState.radioIDOrNil == radioID else {
+      return .sendFailed
+    }
+    let tag = host.nextTraceTag()
+    do {
+      let outcome = try await host.runCancellableAsyncOp { runtime, clock, cancel in
+        try await runtime.discoverRegions(
+          knownRegions: knownRegions,
+          tag: tag,
+          clock: clock,
+          cancel: cancel
+        )
+      }
+      return RegionDiscoveryService.Outcome(ffi: outcome)
+    } catch {
+      return .sendFailed
+    }
+  }
+
+  // MARK: - Central PushEvent Router
+
+  private struct PushRouterTargets: Sendable {
+    let radioID: UUID
+    let connectionGeneration: UInt64
+    let discoverHub: StreamBroadcastHub<DiscoverResponse>
+    let syncCoordinator: SyncCoordinator
+    let advertisementService: AdvertisementService
+    let contactService: ContactService
+    let channelService: ChannelService
+    let messageService: MessageService
+    let settingsService: SettingsService
+    let rxLogService: RxLogService
+    let heardRepeatsService: HeardRepeatsService
+    let remoteNodeService: RemoteNodeService
+    let repeaterAdminService: RemoteAdminService
+    let roomAdminService: RemoteAdminService
+    let roomServerService: RoomServerService
+  }
+
+  private nonisolated static func startPushEventRouter(
+    pushStream: AsyncStream<PushEvent>,
+    targets: PushRouterTargets
+  ) -> Task<Void, Never> {
+    Task.detached {
+      for await event in pushStream {
+        guard !Task.isCancelled else { break }
+        await routePushEvent(event, targets: targets)
+      }
+    }
+  }
+
+  private nonisolated static func routePushEvent(
+    _ event: PushEvent,
+    targets: PushRouterTargets
+  ) async {
+    switch event {
+    case let .connectionStateChanged(state):
+      if case let .disconnected(gen) = state,
+         targets.connectionGeneration == 0 || gen == nil || gen == targets.connectionGeneration {
+        targets.discoverHub.close()
+      }
+
+    case let .meshDiscoverResponse(ffiResponse):
+      targets.discoverHub.publish(DiscoverResponse(ffi: ffiResponse))
+
+    case let .channelSlotOccupantsChanged(rawRadioID, changedSlots):
+      if let eventRadioID = UUID(ffiBytes: rawRadioID), !changedSlots.isEmpty {
+        await targets.channelService.handleSlotOccupantsChanged(
+          radioID: eventRadioID,
+          slots: Set(changedSlots)
+        )
+      }
+      await targets.syncCoordinator.handlePushEvent(event)
+
+    case let .messagesRegionUpdated(rawIDs):
+      targets.rxLogService.publishRegionUpdates(rawIDs: rawIDs)
+
+    case let .heardRepeatRecorded(rawMessageID, count):
+      targets.heardRepeatsService.publish(rawMessageID: rawMessageID, count: count)
+
+    case let .messageStatusResolved(rawID, rawStatus, roundTripTime, timestampUpdated):
+      targets.messageService.publishStatusResolved(
+        rawID: rawID,
+        rawStatus: rawStatus,
+        roundTripTime: roundTripTime,
+        timestampUpdated: timestampUpdated
+      )
+
+    case let .messageRetrying(rawID, attempt, maxAttempts):
+      if let messageID = UUID(ffiBytes: rawID) {
+        targets.messageService.publishStatusEvent(
+          .retrying(messageID: messageID, attempt: Int(attempt), maxAttempts: Int(maxAttempts))
+        )
+      }
+
+    case let .messageResent(rawID):
+      if let messageID = UUID(ffiBytes: rawID) {
+        targets.messageService.publishStatusEvent(.resent(messageID: messageID))
+      }
+
+    case let .routingChanged(rawContactID):
+      await targets.messageService.handleRoutingChanged(rawContactID: rawContactID)
+
+    case let .reactionCommitted(_, rawMessageID, summary, _, _):
+      if let messageID = UUID(ffiBytes: rawMessageID) {
+        targets.messageService.publishStatusEvent(.reactionAccepted(messageID: messageID, summary: summary))
+      }
+      await targets.syncCoordinator.handlePushEvent(event)
+
+    case .inboundMessageCommitted, .roomMessageCommitted, .syncActivityEnded, .syncCompleted:
+      await targets.syncCoordinator.handlePushEvent(event)
+
+    case let .inboundCliResponse(rawRadioID, senderPrefix, text):
+      guard UUID(ffiBytes: rawRadioID) == targets.radioID else { return }
+      await targets.repeaterAdminService.handleInboundCLI(senderPrefix: senderPrefix, text: text)
+      await targets.roomAdminService.handleInboundCLI(senderPrefix: senderPrefix, text: text)
+
+    case let .remoteSessionUpdated(rawSessionID, isConnected, _):
+      targets.remoteNodeService.publishSessionState(rawSessionID: rawSessionID, isConnected: isConnected)
+      await targets.syncCoordinator.handlePushEvent(event)
+
+    case let .remoteSessionRemoved(rawSessionID):
+      targets.remoteNodeService.publishSessionState(rawSessionID: rawSessionID, isConnected: false)
+      await targets.syncCoordinator.handlePushEvent(event)
+
+    case let .roomMessageStatusUpdated(_, rawMessageID, rawStatus):
+      targets.roomServerService.publishMessageStatus(rawMessageID: rawMessageID, rawStatus: rawStatus)
+
+    case let .roomConnectionRecovered(rawSessionID):
+      targets.roomServerService.publishConnectionRecovered(rawSessionID: rawSessionID)
+
+    case let .contactsDeleted(_, _, clearStorageFull):
+      if clearStorageFull {
+        targets.contactService.publishNodeDeleted()
+      }
+      await targets.advertisementService.handlePushEvent(event)
+      await targets.syncCoordinator.handlePushEvent(event)
+
+    case .contactAdvertisementApplied, .nodeStorageFullChanged, .meshTraceData, .traceSnrObserved:
+      await targets.advertisementService.handlePushEvent(event)
+
+    case .newContactDiscovered, .orphanDirectMessagesAdopted:
+      await targets.advertisementService.handlePushEvent(event)
+      await targets.syncCoordinator.handlePushEvent(event)
+
+    case let .radioWiFiChanged(rawRadioID, rebootPending):
+      if let eventRadioID = UUID(ffiBytes: rawRadioID) {
+        targets.settingsService.publishRadioWiFiChanged(radioID: eventRadioID, rebootPending: rebootPending)
+      }
+
+    case .identityImportSucceeded, .identityImportFailed,
+         .syncActivityStarted, .syncExhausted, .radioEraseDeferred,
+         .watchlistRefreshStarted, .watchlistPhaseChanged, .watchlistTargetCompleted,
+         .watchlistFailuresUpdated, .watchlistRefreshFinished,
+         .meshBattery, .rxLogEntryRecorded:
+      break
+    }
   }
 }
 
 // MARK: - Factory Methods
 
-extension ServiceContainer {
-  /// Creates a service container with a new in-memory model container.
-  ///
-  /// Useful for testing and previews. The container is fully wired by `init`,
-  /// matching production behavior.
-  ///
-  /// - Parameters:
-  ///   - session: The MeshCoreSession for device communication
-  ///   - radioID: Radio ID to scope the chat send queue (default: synthesized `UUID()`)
-  /// - Returns: A configured ServiceContainer with in-memory storage
-  static func forTesting(
-    session: MeshCoreSession,
-    radioID: UUID = UUID()
-  ) async throws -> ServiceContainer {
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let store = PersistenceStore(modelContainer: container)
-    return ServiceContainer(
-      session: session,
-      dataStore: store,
-      radioID: radioID
-    )
+#if DEBUG
+  public extension ServiceContainer {
+    static func forTesting(
+      host: RustRuntimeHost,
+      radioID: UUID = UUID(),
+      connectionGeneration: UInt64 = 0,
+      dataStore: PersistenceStore? = nil,
+      notificationService: NotificationService? = nil
+    ) -> ServiceContainer {
+      ServiceContainer(
+        host: host,
+        dataStore: dataStore,
+        radioID: radioID,
+        connectionGeneration: connectionGeneration,
+        notificationService: notificationService,
+        assignSharedDebugLogBuffer: false
+      )
+    }
   }
-}
+#endif

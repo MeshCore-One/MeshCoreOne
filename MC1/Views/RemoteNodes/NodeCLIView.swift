@@ -17,11 +17,7 @@ struct NodeCLIView: View {
       tabSuggestions: viewModel.tabSuggestions,
       tabSelectionIndex: viewModel.tabSelectionIndex,
       isWaitingForResponse: viewModel.isWaitingForResponse,
-      canCancelCommand: viewModel.canCancelCurrentCommand && CLICommandCancel.allows(
-        isWaiting: viewModel.isWaitingForResponse,
-        powerOffActive: false,
-        powerOffCanStillPreventSend: true
-      ),
+      canCancelCommand: viewModel.canCancelCurrentCommand && viewModel.isWaitingForResponse,
       showSessionsButton: false,
       currentInput: $viewModel.currentInput,
       scrollPosition: $scrollPosition,

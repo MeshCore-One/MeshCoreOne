@@ -27,7 +27,9 @@ struct ContactsSidebarPresenter: ViewModifier {
         state.updateLocation(for: sortOrder, appState: appState)
       }
       .onChange(of: state.viewModel.hasLoadedOnce) { _, loaded in
-        if loaded { state.firstLoadCompleted() }
+        if loaded, appState.currentRadioID != nil {
+          state.firstLoadCompleted()
+        }
       }
       .onChange(of: appState.navigation.nodesSelection?.rootContact) { _, _ in
         state.admitSelection(appState: appState)

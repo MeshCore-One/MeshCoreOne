@@ -4,7 +4,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Danger Zone overlapping removal ownership")
@@ -82,7 +81,7 @@ struct DangerZoneRemovalOverlapTests {
       #expect(env.manager.removalOperationID == operation)
       #expect(try await env.manager.persistenceStore.fetchDevice(id: current.device.id) != nil)
       #expect(model.errorMessage == nil)
-      let time = try await current.services.session.getTime()
+      let time = try await current.services.settingsService.getTime()
       #expect(time.timeIntervalSince1970 > 0)
       gate.release()
       #expect(await forget.value)

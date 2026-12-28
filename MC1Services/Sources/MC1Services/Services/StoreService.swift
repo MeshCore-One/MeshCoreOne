@@ -1,5 +1,6 @@
 import Foundation
 import StoreKit
+import Synchronization
 
 /// App-lifetime StoreKit 2 purchase engine. Radio-independent: owned directly by the app
 /// (wired in a later plan), not by the per-connection `ServiceContainer`.
@@ -22,8 +23,12 @@ public final class StoreService {
   /// `pendingPurchase` when an Ask-to-Buy tip is approved out-of-band.
   public var onConsumablePurchased: (@MainActor (String) -> Void)?
 
-  /// Internal (not private) so `@testable` tests can assert listener teardown.
-  private(set) var transactionListenerTask: Task<Void, Never>?
+  @ObservationIgnored private let transactionListenerTaskBox = Mutex<Task<Void, Never>?>(nil)
+
+  var transactionListenerTask: Task<Void, Never>? {
+    transactionListenerTaskBox.withLock { $0 }
+  }
+
   private var loggedUnverifiedIDs: Set<UInt64> = []
   /// Caps the unverified-log dedup set on an app-lifetime service. Distinct unverified
   /// transaction IDs are tiny in practice; this is a backstop against unbounded growth.
@@ -33,36 +38,43 @@ public final class StoreService {
   /// trace the purchase and entitlement flow.
   private let logger = PersistentLogger(subsystem: "com.mc1", category: "Store")
 
-  /// Test seam: when non-nil, `restorePurchases()` invokes this closure instead of
-  /// `AppStore.sync()`. Exists because SKTestSession exposes no way to drive
-  /// `AppStore.sync()` into either of `restorePurchases()`'s two cancel paths
-  /// (`CancellationError` or `StoreKitError.userCancelled`), and without this the
-  /// `.cancelled` arm of `RestoreOutcome` is unreachable from tests. Nil in production.
-  var appStoreSyncForTesting: (@Sendable () async throws -> Void)?
+  @ObservationIgnored private let syncAppStore: @Sendable () async throws -> Void
 
   /// `startObservingTransactions: false` defers the `Transaction.updates` listener until
   /// `startObservingTransactionsIfNeeded()`, so a background launch never starts StoreKit.
-  public init(startObservingTransactions: Bool = true) {
+  public init(
+    startObservingTransactions: Bool = true,
+    syncAppStore: @escaping @Sendable () async throws -> Void = { try await AppStore.sync() }
+  ) {
+    self.syncAppStore = syncAppStore
     if startObservingTransactions {
       startObservingTransactionsIfNeeded()
     }
   }
 
-  public func startObservingTransactionsIfNeeded() {
-    guard transactionListenerTask == nil else { return }
-    transactionListenerTask = Task { [weak self] in
-      await self?.observeTransactionUpdates()
-    }
+  deinit {
+    transactionListenerTaskBox.withLock { $0?.cancel() }
   }
 
-  /// Cancels the listener task. There is no reliable SwiftUI app-teardown hook to call this
-  /// from, so in production the listener dies with the process; this exists for deterministic
-  /// test teardown. `deinit` is avoided because a non-isolated `deinit` cannot touch
-  /// `@MainActor` state under strict concurrency, and `isolated deinit` requires iOS 18.4+
-  /// (the project floor is 18.0).
+  public func startObservingTransactionsIfNeeded() {
+    guard transactionListenerTask == nil else { return }
+    let task = Task { [weak self] in
+      guard !Task.isCancelled else { return }
+      for await update in Transaction.updates {
+        guard !Task.isCancelled, let self else { break }
+        await self.applyTransactionUpdate(update)
+      }
+    }
+    transactionListenerTaskBox.withLock { $0 = task }
+  }
+
   public func shutdown() {
-    transactionListenerTask?.cancel()
-    transactionListenerTask = nil
+    let task = transactionListenerTaskBox.withLock { task -> Task<Void, Never>? in
+      let current = task
+      task = nil
+      return current
+    }
+    task?.cancel()
   }
 
   /// Loads the catalog and walks current entitlements. Non-throwing: surfaces failure via
@@ -148,11 +160,7 @@ public final class StoreService {
   @discardableResult
   public func restorePurchases() async throws -> RestoreOutcome {
     do {
-      if let appStoreSyncForTesting {
-        try await appStoreSyncForTesting()
-      } else {
-        try await AppStore.sync()
-      }
+      try await syncAppStore()
     } catch is CancellationError {
       return .cancelled // view dismissal mid-sync is not an error; surface as cancel.
     } catch let error as StoreKitError {
@@ -171,12 +179,6 @@ public final class StoreService {
     await refreshEntitlements()
     logger.notice("[IAP] restore complete, owned=\(ownedThemeIDs.count)")
     return .completed
-  }
-
-  private nonisolated func observeTransactionUpdates() async {
-    for await update in Transaction.updates {
-      await applyTransactionUpdate(update)
-    }
   }
 
   private func applyTransactionUpdate(_ result: VerificationResult<Transaction>) async {

@@ -19,10 +19,10 @@ public final class ChatCoordinatorRegistry {
 
   private var entries: [(id: ChatConversationID, coordinator: ChatCoordinator)] = []
   private let capacity: Int
-  private let dataStore: PersistenceStore
+  private let dataStore: RustDataStore
 
   public init(
-    dataStore: PersistenceStore,
+    dataStore: RustDataStore,
     capacity: Int = ChatCoordinatorRegistry.defaultCapacity
   ) {
     self.dataStore = dataStore

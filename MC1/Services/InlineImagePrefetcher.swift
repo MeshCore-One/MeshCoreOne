@@ -17,13 +17,13 @@ final class InlineImagePrefetcher {
   private let imageCache: any InlineImageDimensionProbing
   private let linkPreviewCache: any LinkPreviewCaching
   private let dimensionsStore: InlineImageDimensionsStore
-  private let dataStore: any PersistenceStoreProtocol
+  private let dataStore: DataStore
 
   init(
     imageCache: any InlineImageDimensionProbing,
     linkPreviewCache: any LinkPreviewCaching,
     dimensionsStore: InlineImageDimensionsStore,
-    dataStore: any PersistenceStoreProtocol
+    dataStore: DataStore
   ) {
     self.imageCache = imageCache
     self.linkPreviewCache = linkPreviewCache

@@ -34,14 +34,14 @@ final class BlockedContactsState {
 
   func configure(appState: AppState) {
     guard !isEnded else { return }
-    dataStoreProvider = { [appState] in appState.services?.dataStore }
-    radioIDProvider = { [appState] in appState.connectedDevice?.radioID }
+    dataStoreProvider = { [appState] in appState.services?.dataStore ?? appState.offlineDataStore }
+    radioIDProvider = { [appState] in appState.currentRadioID }
   }
 
   func reloadIfNeeded(appState: AppState) {
     guard !isEnded else { return }
     let nextID = LoadID(
-      radioID: appState.connectedDevice?.radioID,
+      radioID: appState.currentRadioID,
       servicesVersion: appState.servicesVersion,
       contactsVersion: appState.contactsVersion
     )

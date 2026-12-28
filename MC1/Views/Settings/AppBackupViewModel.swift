@@ -1,6 +1,7 @@
 import Foundation
 import MC1Services
 import os
+import UIKit
 
 /// Import flow state. Collapsing the five overlapping booleans the view
 /// model used to carry into a single enum makes invalid combinations
@@ -9,7 +10,7 @@ import os
 enum ImportState {
   case idle
   case parsing
-  case preview(AppBackupEnvelope)
+  case preview(RustStagedBackup)
   case importing
   case success(ImportResult)
   case failed(String)
@@ -95,8 +96,12 @@ final class AppBackupViewModel {
     if case .cancelled = importState { true } else { false }
   }
 
-  var previewEnvelope: AppBackupEnvelope? {
-    if case let .preview(env) = importState { env } else { nil }
+  var stagedBackup: RustStagedBackup? {
+    if case let .preview(staged) = importState { staged } else { nil }
+  }
+
+  var backupPreview: RustBackupPreview? {
+    if case let .preview(staged) = importState { staged.preview } else { nil }
   }
 
   var importResult: ImportResult? {
@@ -113,17 +118,19 @@ final class AppBackupViewModel {
   // MARK: - Dependencies
 
   private let connectionManager: ConnectionManager
+  private let backgroundTaskRunner: BackgroundTaskRunner
   private let onImportRestoredData: (@MainActor () -> Void)?
   private let onChannelDraftSlotsAffected: (@MainActor ([UUID: Set<UInt8>]) -> Void)?
-  private let backupService = AppBackupService()
   private let logger = Logger(subsystem: "com.mc1", category: "AppBackupViewModel")
 
   init(
     connectionManager: ConnectionManager,
+    backgroundTaskRunner: BackgroundTaskRunner = .live,
     onImportRestoredData: (@MainActor () -> Void)? = nil,
     onChannelDraftSlotsAffected: (@MainActor ([UUID: Set<UInt8>]) -> Void)? = nil
   ) {
     self.connectionManager = connectionManager
+    self.backgroundTaskRunner = backgroundTaskRunner
     self.onImportRestoredData = onImportRestoredData
     self.onChannelDraftSlotsAffected = onChannelDraftSlotsAffected
   }
@@ -134,13 +141,23 @@ final class AppBackupViewModel {
     guard case .idle = exportState else { return }
     exportState = .exporting
     errorMessage = nil
+    let store = preferredPersistenceStore()
 
     Task {
+      let wasIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
+      UIApplication.shared.isIdleTimerDisabled = true
+      defer { UIApplication.shared.isIdleTimerDisabled = wasIdleTimerDisabled }
       do {
-        let result = try await backupService.export(
-          persistenceStore: preferredPersistenceStore()
-        )
+        let result = try await backgroundTaskRunner.run(
+          named: "ExportAppBackup",
+          host: store.attachedHost
+        ) {
+          let backupService = try store.backupService()
+          return try await backupService.export()
+        }
         exportState = .pending(PendingExport(data: result.data, manifest: result.manifest))
+      } catch is CancellationError {
+        exportState = .idle
       } catch {
         exportState = .idle
         errorMessage = error.userFacingMessage
@@ -184,55 +201,63 @@ final class AppBackupViewModel {
   }
 
   func loadAndParseBackup(from url: URL) {
+    guard !isImporting else { return }
     parseTask?.cancel()
+    discardStagedPreviewIfPresent()
     importState = .parsing
     let taskID = UUID()
     currentParseID = taskID
-    let didAccessSecurityScope = url.startAccessingSecurityScopedResource()
+    let store = preferredPersistenceStore()
 
-    parseTask = Task.detached(priority: .userInitiated) { [weak self, url, didAccessSecurityScope] in
-      defer {
-        if didAccessSecurityScope {
-          url.stopAccessingSecurityScopedResource()
-        }
-      }
+    parseTask = Task { [weak self] in
       do {
-        // .mappedIfSafe lets the OS page-cache the read rather than
-        // copying the whole file into the heap.
-        let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        try Task.checkCancellation()
-        let envelope = try parseBackup(data: data)
-        try Task.checkCancellation()
-        await self?.applyParseSuccess(envelope, for: taskID)
+        let backupService = try store.backupService()
+        let staged = try await backupService.stageImport(from: url)
+        guard let self, !Task.isCancelled, self.currentParseID == taskID else {
+          staged.discard()
+          return
+        }
+        self.applyStageSuccess(staged, for: taskID)
       } catch is CancellationError {
-        // The new invocation owns importState; don't clobber it
-        return
+        guard let self, self.currentParseID == taskID else { return }
+        self.currentParseID = nil
+        self.importState = .idle
       } catch {
-        await self?.applyParseFailure(error.userFacingMessage, for: taskID)
+        guard let self, !Task.isCancelled else { return }
+        self.applyStageFailure(error.userFacingMessage, for: taskID)
       }
     }
   }
 
-  private func applyParseSuccess(_ envelope: AppBackupEnvelope, for taskID: UUID) {
-    guard currentParseID == taskID else { return }
-    importState = .preview(envelope)
+  private func applyStageSuccess(_ staged: RustStagedBackup, for taskID: UUID) {
+    guard currentParseID == taskID else {
+      staged.discard()
+      return
+    }
+    discardStagedPreviewIfPresent()
+    importState = .preview(staged)
     errorMessage = nil
   }
 
-  /// Parse failure happens before the sheet opens, so surface via the top-level
+  /// Stage failure happens before the sheet opens, so surface via the top-level
   /// alert, not the in-sheet error view.
-  private func applyParseFailure(_ message: String, for taskID: UUID) {
+  private func applyStageFailure(_ message: String, for taskID: UUID) {
     guard currentParseID == taskID else { return }
+    discardStagedPreviewIfPresent()
     importState = .idle
     errorMessage = message
   }
 
+  private func discardStagedPreviewIfPresent() {
+    if case let .preview(staged) = importState {
+      staged.discard()
+    }
+  }
+
   func performImport() {
-    guard case let .preview(envelope) = importState else { return }
+    guard case let .preview(staged) = importState else { return }
     // Re-check the connection at the commit point, not only via the disabled import row:
     // a foreground auto-reconnect can connect the radio while the user reads the preview.
-    // Import runs in one store-actor turn. Per-operation saves leave no
-    // foreign pending writes, so rollback can only discard this import.
     guard !connectionManager.connectionState.isConnected else {
       dismissImportSheet()
       return
@@ -242,12 +267,22 @@ final class AppBackupViewModel {
     importState = .importing
 
     importTask = Task {
-      defer { importTask = nil }
+      let wasIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
+      UIApplication.shared.isIdleTimerDisabled = true
+      defer {
+        UIApplication.shared.isIdleTimerDisabled = wasIdleTimerDisabled
+        staged.discard()
+        importTask = nil
+      }
       do {
-        let result = try await backupService.importBackup(
-          envelope: envelope,
-          into: store
-        )
+        let (result, _) = try await backgroundTaskRunner.run(
+          named: "CommitAppBackupImport",
+          host: store.attachedHost,
+          onExpiration: { [weak self] in self?.cancelImport() }
+        ) {
+          let backupService = try store.backupService()
+          return try await backupService.commitImport(staged)
+        }
         importState = .success(result)
         // Channel relocation during import can change which channel occupies a
         // slot; clear drafts for the affected slots before they are re-entered.
@@ -260,21 +295,8 @@ final class AppBackupViewModel {
           // versions. Fire the notifier so any mounted chat/contact tabs
           // reload their data rather than show the pre-restore snapshot.
           onImportRestoredData?()
-          // SyncCoordinator caches blocked names at connect time; restored
-          // BlockedChannelSender rows and blocked contacts would otherwise be
-          // ignored by the incoming-message filter until reconnect.
-          if let services = connectionManager.services,
-             let radioID = connectionManager.lastConnectedRadioID {
-            await services.syncCoordinator.refreshBlockedContactsCache(
-              radioID: radioID,
-              dataStore: services.dataStore
-            )
-          }
         }
       } catch is CancellationError {
-        // Rollback is guaranteed by the `defer` in `importBackupDatabase`.
-        // Surface a terminal cancelled state so the user sees that nothing
-        // was changed instead of the sheet closing silently.
         importState = .cancelled
       } catch {
         importState = .failed(error.userFacingMessage)
@@ -293,6 +315,7 @@ final class AppBackupViewModel {
     parseTask?.cancel()
     parseTask = nil
     currentParseID = nil
+    discardStagedPreviewIfPresent()
     importState = .idle
     isCancellingImport = false
     errorMessage = nil

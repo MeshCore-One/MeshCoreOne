@@ -44,6 +44,7 @@ import one.meshcore.settings.SettingsServiceError
 import one.meshcore.settings.applyDefaultFloodScope
 import one.meshcore.settings.disableClientRepeat
 import one.meshcore.settings.enableClientRepeat
+import one.meshcore.settings.refreshAutoAddConfig
 import one.meshcore.settings.refreshDefaultFloodScope
 import one.meshcore.settings.refreshDeviceSettings
 import one.meshcore.settings.setNodeName
@@ -178,6 +179,7 @@ class RadioSettingsCommandController(
 
     suspend fun refreshDeviceSettings() {
         requireSettingsService().refreshDeviceSettings()
+        radioTransport.value.services?.settingsService?.refreshAutoAddConfig()
         radioTransport.value.services?.settingsService?.refreshDefaultFloodScope()
     }
 

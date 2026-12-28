@@ -97,11 +97,13 @@ public extension NotificationService {
     return [.banner, .sound, .badge]
   }
 
-  static func registerCategories(stringProvider: (any NotificationStringProvider)? = nil) {
+  nonisolated static func notificationCategories(
+    stringProvider: (any NotificationStringProvider)? = nil
+  ) -> Set<UNNotificationCategory> {
     let replyAction = UNTextInputNotificationAction(
       identifier: NotificationAction.reply.rawValue,
       title: stringProvider?.replyActionTitle ?? "Reply",
-      options: [],
+      options: [.authenticationRequired],
       textInputButtonTitle: stringProvider?.sendButtonTitle ?? "Send",
       textInputPlaceholder: stringProvider?.messagePlaceholder ?? "Message..."
     )
@@ -147,15 +149,19 @@ public extension NotificationService {
       options: []
     )
 
-    let categories: Set<UNNotificationCategory> = [
+    return [
       directMessageCategory,
       channelMessageCategory,
       roomMessageCategory,
       reactionCategory,
       lowBatteryCategory
     ]
+  }
 
-    UNUserNotificationCenter.current().setNotificationCategories(categories)
+  static func registerCategories(stringProvider: (any NotificationStringProvider)? = nil) {
+    UNUserNotificationCenter.current().setNotificationCategories(
+      notificationCategories(stringProvider: stringProvider)
+    )
   }
 
   static func postQuickReplyFailedNotification(

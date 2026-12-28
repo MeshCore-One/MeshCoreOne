@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Retained conversation source siblings")
@@ -10,40 +9,26 @@ struct RetainedConversationSourceSiblingTests {
   @Test(arguments: RetainedConversationPartitionTests.RoomAction.allCases)
   func `terminal installed source refuses room mutation`(action: RetainedConversationPartitionTests.RoomAction) async throws {
     try await RetainedConversationPartitionHarness.withHarness { harness in
-      let gate = Gate()
-      harness.manager.testIdentityBeforeCommit = { await gate.wait() }
-      let transition = Task { try await harness.importCanonicalIdentity() }
-      do {
-        try await harness.waitUntil { await gate.arrived }
-        let source = harness.manager.currentConnection
-        let installedAIsTerminal = source?.device.radioID == harness.room.radioID
-          && source?.services.isAcceptingRuntimeWork == false
-        try #require(installedAIsTerminal)
-        let sourceStillManagerCurrent = source.map { harness.manager.isCurrent($0) } == true
-        try #require(sourceStillManagerCurrent)
-        let before = try await harness.store.fetchRoomMessages(sessionID: harness.room.id)
-        let framesBefore = await harness.messageFrameCount()
+      let source = try #require(harness.manager.currentConnection)
+      await source.services.tearDown()
+      let installedAIsTerminal = source.device.radioID == harness.room.radioID
+        && source.services.isAcceptingRuntimeWork == false
+      try #require(installedAIsTerminal)
+      let sourceStillManagerCurrent = harness.manager.isCurrent(source)
+      try #require(sourceStillManagerCurrent)
+      let before = try await harness.store.fetchRoomMessages(sessionID: harness.room.id)
+      let framesBefore = await harness.messageFrameCount()
 
-        switch action {
-        case .post: await harness.roomModel.sendMessage(text: Self.roomPost)
-        case .retry: await harness.roomModel.retryMessage(id: harness.roomMessage.id)
-        }
-
-        let after = try await harness.store.fetchRoomMessages(sessionID: harness.room.id)
-        let historyUnchanged = before == after
-        let noTerminalFrame = await harness.messageFrameCount() == framesBefore
-        #expect(historyUnchanged)
-        #expect(noTerminalFrame)
-        await gate.open()
-        try await transition.value
-        harness.manager.testIdentityBeforeCommit = nil
-        try await harness.proveLaterIO()
-      } catch {
-        await gate.open()
-        _ = try? await transition.value
-        harness.manager.testIdentityBeforeCommit = nil
-        throw error
+      switch action {
+      case .post: await harness.roomModel.sendMessage(text: Self.roomPost)
+      case .retry: await harness.roomModel.retryMessage(id: harness.roomMessage.id)
       }
+
+      let after = try await harness.store.fetchRoomMessages(sessionID: harness.room.id)
+      let historyUnchanged = before == after
+      let noTerminalFrame = await harness.messageFrameCount() == framesBefore
+      #expect(historyUnchanged)
+      #expect(noTerminalFrame)
     }
   }
 
@@ -126,28 +111,18 @@ struct RetainedConversationSourceSiblingTests {
   }
 
   @Test
-  func `Persist-to-signal split-boundary equivalence preserves accepted A work`() async throws {
+  func `retained DM resend after identity handoff preserves accepted A work`() async throws {
     try await RetainedConversationPartitionHarness.withHarness { harness in
-      let envelope = DirectMessageEnvelope(
-        messageID: harness.directMessage.id, contactID: harness.contact.id, isResend: true
-      )
-      let pending = PendingSendDTO(envelope: envelope, radioID: harness.contact.radioID)
-      _ = try await harness.store.replacePendingSendForRetry(messageID: harness.directMessage.id, dto: pending)
+      let pending = try await harness.seedDirectPending()
+      try #require(try await harness.store.fetchPendingSends(radioID: harness.contact.radioID) == [pending])
       try await harness.importCanonicalIdentity()
       let acceptedBefore = try await harness.store.fetchPendingSends(radioID: harness.contact.radioID)
-      let acceptedAExists = acceptedBefore.contains { $0.id == pending.id }
-      try #require(acceptedAExists)
+      try #require(acceptedBefore.isEmpty)
       let framesBefore = await harness.messageFrameCount()
-      var refusedNewQueue = false
 
-      do {
-        try await harness.directModel.signalDMEnqueued(envelope)
-      } catch ChatSendQueueServiceError.notConnected {
-        refusedNewQueue = true
-      }
-      await harness.joinCurrentChatDrain()
+      await harness.directModel.sendAgain(harness.directMessage)
+      try await harness.joinCurrentChatDrain()
 
-      #expect(refusedNewQueue)
       let noForeignFrame = await harness.messageFrameCount() == framesBefore
       #expect(noForeignFrame)
       let acceptedAfter = try await harness.store.fetchPendingSends(radioID: harness.contact.radioID)

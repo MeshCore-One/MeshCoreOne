@@ -57,16 +57,4 @@ public struct RecentlyBlockedMessageDTO: Identifiable, Sendable, Equatable {
     self.match = match
     self.contactID = contactID
   }
-
-  init(from entry: RecentlyBlockedMessage) throws {
-    id = entry.id
-    identity = entry.identity
-    arrivedAt = entry.arrivedAt
-    body = entry.body
-    sender = entry.sender
-    conversationName = entry.conversationName
-    radioName = entry.radioName
-    match = try JSONDecoder().decode(TextRulesPreference.RuleMatch.self, from: entry.matchData)
-    contactID = entry.contactID
-  }
 }

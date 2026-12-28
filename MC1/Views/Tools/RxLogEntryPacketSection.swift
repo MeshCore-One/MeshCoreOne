@@ -55,7 +55,7 @@ struct RxLogEntryPacketSection: View {
     guard entry.decryptStatus == .success,
           let transportCode = entry.transportCode,
           !transportCode.isEmpty else { return nil }
-    if TransportCodeRegionResolver.isUnscoped(transportCode) {
+    if RegionScopeSemantics.isUnscoped(transportCode) {
       return L10n.Tools.Tools.RxLog.regionUnscoped
     }
     switch RegionScopeSemantics.coalesce(scope: entry.regionScope, matches: entry.regionScopeMatches) {

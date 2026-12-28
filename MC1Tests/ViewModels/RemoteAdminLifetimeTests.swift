@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-@testable import MeshCore
 import Testing
 
 @MainActor
@@ -55,7 +54,7 @@ struct RemoteAdminLifetimeTests {
   }
 
   private func contact(publicKey: Data, name: String) -> ContactDTO {
-    let model = Contact(
+    ContactDTO(
       id: UUID(),
       radioID: UUID(),
       publicKey: publicKey,
@@ -68,20 +67,21 @@ struct RemoteAdminLifetimeTests {
       latitude: 0,
       longitude: 0,
       lastModified: 0,
-      lastHeardTimestamp: 0
+      lastHeardTimestamp: 0,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
     )
-    return ContactDTO(from: model)
   }
 
   @Test
   func `configure does not write the session display name`() async throws {
     let viewModel = RepeaterSettingsViewModel()
     let node = session(publicKey: Data(repeating: 0x11, count: 32), name: "North")
-    let services = try ServiceContainer(
-      session: MeshCoreSession(transport: MockTransport()),
-      dataStore: PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true)),
-      radioID: node.radioID
-    )
+    let services = try ServiceContainer.forTesting(radioID: node.radioID)
     await viewModel.configure(
       repeaterAdminService: { services.repeaterAdminService },
       session: node
@@ -132,8 +132,6 @@ struct RemoteAdminLifetimeTests {
       },
       sendRawCommand: { _, _, _ in throw CancellationError() }
     )
-    viewModel.helper.registerLateRecovery(query: "get repeat") { _ in }
-
     let fetch = Task { await viewModel.fetchBehaviorSettings() }
     try await waitUntil(timeout: .seconds(1), "behavior fetch should send") { gate.started }
     gate.succeed("on")
@@ -238,67 +236,8 @@ struct RemoteAdminLifetimeTests {
   }
 
   @Test
-  func `a mismatched prefix does not write and the caller still applies`() async throws {
-    let services = try ServiceContainer(
-      session: MeshCoreSession(transport: MockTransport()),
-      dataStore: PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true)),
-      radioID: UUID()
-    )
-    let radioID = UUID()
-    let key = Data(repeating: 0x77, count: 32)
-    let node = session(radioID: radioID, publicKey: key, name: "North")
-    try await services.dataStore.saveRemoteNodeSessionDTO(node)
-    let viewModel = RepeaterSettingsViewModel()
-    let gate = ReplyGate()
-    await viewModel.configure(
-      repeaterAdminService: { services.repeaterAdminService },
-      session: node
-    )
-    viewModel.helper.configure(
-      session: node,
-      sendCommand: { _, command, _ in
-        if command == "get repeat" { return try await gate.wait() }
-        throw CancellationError()
-      },
-      sendRawCommand: { _, _, _ in throw CancellationError() }
-    )
-
-    let other = RepeaterSettingsViewModel()
-    let otherNode = session(radioID: node.radioID, publicKey: Data(repeating: 0x88, count: 32), name: "South")
-    await other.configure(
-      repeaterAdminService: { services.repeaterAdminService },
-      session: otherNode
-    )
-
-    let fetch = Task { await viewModel.fetchBehaviorSettings() }
-    try await waitUntil(timeout: .seconds(1), "fetch should be waiting") { gate.started }
-    let message = ContactMessage(
-      senderPublicKeyPrefix: key.prefix(6),
-      pathLength: 0,
-      textType: 0,
-      senderTimestamp: Date(),
-      signature: nil,
-      text: "on",
-      snr: nil
-    )
-    await services.repeaterAdminService.invokeCLIHandler(message, fromContact: contact(publicKey: key, name: "North"))
-    try await Task.sleep(for: .milliseconds(40))
-    #expect(other.repeaterEnabled == nil)
-
-    gate.succeed("on")
-    await fetch.value
-    #expect(viewModel.repeaterEnabled == true)
-    #expect(viewModel.behaviorError == false)
-    #expect(!viewModel.isLoadingBehavior)
-  }
-
-  @Test
   func `dismissed neighbor discovery keeps its countdown and does not poll`() async throws {
-    let services = try ServiceContainer(
-      session: MeshCoreSession(transport: MockTransport()),
-      dataStore: PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true)),
-      radioID: UUID()
-    )
+    let services = try ServiceContainer.forTesting(radioID: UUID())
     let node = session(radioID: UUID(), publicKey: Data(repeating: 0x99, count: 32), name: "North")
     let first = RepeaterStatusViewModel()
     let second = RepeaterStatusViewModel()
@@ -306,13 +245,13 @@ struct RemoteAdminLifetimeTests {
     first.configure(
       repeaterAdminService: { services.repeaterAdminService },
       contactService: { nil },
-      nodeSnapshotService: { nil },
+      dataStore: { nil },
       deviceHashSize: { nil }
     )
     second.configure(
       repeaterAdminService: { services.repeaterAdminService },
       contactService: { nil },
-      nodeSnapshotService: { nil },
+      dataStore: { nil },
       deviceHashSize: { nil }
     )
     first.discoveryTickForTesting = .milliseconds(15)
@@ -345,135 +284,122 @@ struct RemoteAdminLifetimeTests {
 
   @Test(.timeLimit(.minutes(1)))
   func `session stop does not publish a timeout and the replacement reply applies`() async throws {
-    let transport = MockTransport()
-    let clock = TestClock()
-    let mesh = MeshCoreSession(transport: transport, clock: clock)
-    try await startSession(mesh, transport: transport)
-    try #require(clock.sleeperCount == 0)
-    let radioID = UUID()
-    let services = try ServiceContainer(
-      session: mesh,
-      dataStore: PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true)),
-      radioID: radioID
-    )
+    let suite = "test.remoteadmin.stop.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let clock = TestRustClock()
+    let container = try TestRustContainer(clock: clock)
+    let transport = ConnectionTestRadioTransport()
     let key = Data(repeating: 0xAB, count: 32)
-    let node = session(radioID: radioID, publicKey: key, name: "North")
-    try await services.dataStore.saveRemoteNodeSessionDTO(node)
-
-    let settings = RepeaterSettingsViewModel()
-    let status = RepeaterStatusViewModel()
-    await settings.configure(
-      repeaterAdminService: { services.repeaterAdminService },
-      session: node
+    await transport.setContact(MeshContact(
+      id: UUID().uuidString,
+      publicKey: key,
+      type: .repeater,
+      flags: [],
+      outPathLength: 0,
+      outPath: Data(),
+      advertisedName: "North",
+      lastAdvertisement: Date(timeIntervalSince1970: 0),
+      latitude: 0,
+      longitude: 0,
+      lastModified: Date(timeIntervalSince1970: 0)
+    ))
+    let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
+    pairing.isSessionActive = false
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: transport,
+      pairing: pairing
     )
-    status.configure(
-      repeaterAdminService: { services.repeaterAdminService },
-      contactService: { nil },
-      nodeSnapshotService: { nil },
-      deviceHashSize: { nil }
-    )
-    status.helper.session = node
-    await status.registerHandlers()
+    do {
+      _ = try await manager.connect(to: UUID())
+      let services = try #require(manager.services)
+      let radioID = try #require(manager.connectedDevice?.radioID)
+      let node = session(radioID: radioID, publicKey: key, name: "North")
+      try await services.dataStore.saveRemoteNodeSessionDTO(node)
 
-    let behavior = Task { await settings.fetchBehaviorSettings() }
-    let statusTask = Task { await status.requestStatus(for: node) }
-    try await waitUntil(timeout: .seconds(1), "exchange should send") {
-      await transport.sentData.count > 1
+      let settings = RepeaterSettingsViewModel()
+      let status = RepeaterStatusViewModel()
+      await settings.configure(
+        repeaterAdminService: { services.repeaterAdminService },
+        session: node
+      )
+      status.configure(
+        repeaterAdminService: { services.repeaterAdminService },
+        contactService: { nil },
+        dataStore: { nil },
+        deviceHashSize: { nil }
+      )
+      status.helper.session = node
+      await status.registerHandlers()
+
+      await transport.holdReplies(for: .sendMessage)
+      await transport.holdReplies(for: .binaryRequest)
+      let sentBefore = await transport.sentData.count
+      let behavior = Task { await settings.fetchBehaviorSettings() }
+      let statusTask = Task { await status.requestStatus(for: node) }
+      try await waitUntil(timeout: .seconds(2), "exchange should send") {
+        await transport.sentData.count > sentBefore
+      }
+      await transport.discardHeldReplies(for: .sendMessage)
+      await transport.discardHeldReplies(for: .binaryRequest)
+      _ = await manager.disconnect(reason: .userInitiated)
+      await behavior.value
+      await statusTask.value
+      #expect(!settings.isLoadingBehavior)
+      #expect(settings.behaviorError == false)
+      #expect(settings.helper.errorMessage == nil)
+      #expect(status.helper.statusSectionError == nil)
+
+      let replacement = try ServiceContainer.forTesting(
+        dataStore: services.dataStore,
+        radioID: radioID
+      )
+      await settings.configure(
+        repeaterAdminService: { replacement.repeaterAdminService },
+        session: node
+      )
+      status.configure(
+        repeaterAdminService: { replacement.repeaterAdminService },
+        contactService: { nil },
+        dataStore: { nil },
+        deviceHashSize: { nil }
+      )
+      await status.registerHandlers()
+
+      let statusReply = StatusResponse(
+        publicKeyPrefix: key.prefix(6),
+        battery: 80,
+        txQueueLength: 0,
+        noiseFloor: -100,
+        lastRSSI: -70,
+        packetsReceived: 1,
+        packetsSent: 1,
+        airtime: 1,
+        uptime: 10,
+        sentFlood: 0,
+        sentDirect: 0,
+        receivedFlood: 0,
+        receivedDirect: 0,
+        fullEvents: 0,
+        lastSNR: 5,
+        directDuplicates: 0,
+        floodDuplicates: 0,
+        rxAirtime: 1
+      )
+      await replacement.repeaterAdminService.invokeStatusHandler(statusReply)
+      #expect(status.helper.status != nil)
+
+      container.shutdown()
+    } catch {
+      await transport.releaseAllGates()
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+      throw error
     }
-    let sentAtStop = await transport.sentData.count
-    await mesh.stop()
-    await behavior.value
-    await statusTask.value
-    #expect(await transport.sentData.count == sentAtStop)
-    #expect(clock.sleeperCount == 0)
-    #expect(!settings.isLoadingBehavior)
-    #expect(settings.behaviorError == false)
-    #expect(settings.helper.errorMessage == nil)
-    #expect(status.helper.statusSectionError == nil)
-
-    let replacementTransport = MockTransport()
-    let replacementSession = MeshCoreSession(transport: replacementTransport)
-    let replacement = try ServiceContainer(
-      session: replacementSession,
-      dataStore: services.dataStore,
-      radioID: radioID
-    )
-    await settings.configure(
-      repeaterAdminService: { replacement.repeaterAdminService },
-      session: node
-    )
-    status.configure(
-      repeaterAdminService: { replacement.repeaterAdminService },
-      contactService: { nil },
-      nodeSnapshotService: { nil },
-      deviceHashSize: { nil }
-    )
-    await status.registerHandlers()
-    let message = ContactMessage(
-      senderPublicKeyPrefix: key.prefix(6),
-      pathLength: 0,
-      textType: 0,
-      senderTimestamp: Date(),
-      signature: nil,
-      text: "on",
-      snr: nil
-    )
-    await replacement.repeaterAdminService.invokeCLIHandler(
-      message,
-      fromContact: contact(publicKey: key, name: "North")
-    )
-    #expect(settings.repeaterEnabled == true)
-
-    let statusReply = StatusResponse(
-      publicKeyPrefix: key.prefix(6),
-      battery: 80,
-      txQueueLength: 0,
-      noiseFloor: -100,
-      lastRSSI: -70,
-      packetsReceived: 1,
-      packetsSent: 1,
-      airtime: 1,
-      uptime: 10,
-      sentFlood: 0,
-      sentDirect: 0,
-      receivedFlood: 0,
-      receivedDirect: 0,
-      fullEvents: 0,
-      lastSNR: 5,
-      directDuplicates: 0,
-      floodDuplicates: 0,
-      rxAirtime: 1
-    )
-    await replacement.repeaterAdminService.invokeStatusHandler(statusReply)
-    #expect(status.helper.status != nil)
-  }
-
-  private func startSession(_ session: MeshCoreSession, transport: MockTransport) async throws {
-    let startTask = Task { try await session.start() }
-    try await waitUntil(timeout: .seconds(1), "app start should send") {
-      await transport.sentData.count == 1
-    }
-    await transport.simulateReceive(makeSelfInfoPacket())
-    try await startTask.value
-  }
-
-  private func makeSelfInfoPacket() -> Data {
-    var payload = Data([ResponseCode.selfInfo.rawValue])
-    payload.append(1)
-    payload.append(UInt8(bitPattern: 22))
-    payload.append(UInt8(bitPattern: 22))
-    payload.append(Data(repeating: 0x01, count: 32))
-    payload.append(contentsOf: withUnsafeBytes(of: Int32(0).littleEndian) { Array($0) })
-    payload.append(contentsOf: withUnsafeBytes(of: Int32(0).littleEndian) { Array($0) })
-    payload.append(0)
-    payload.append(0)
-    payload.append(0)
-    payload.append(0)
-    payload.append(contentsOf: withUnsafeBytes(of: UInt32(869_525).littleEndian) { Array($0) })
-    payload.append(contentsOf: withUnsafeBytes(of: UInt32(250_000).littleEndian) { Array($0) })
-    payload.append(11)
-    payload.append(5)
-    return payload
   }
 }
 

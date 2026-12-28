@@ -71,9 +71,12 @@ struct RecentlyBlockedRowTests {
     phrase: String = "spare",
     arrivedAt: Date = Date(timeIntervalSince1970: 1_700_000_000)
   ) throws -> RecentlyBlockedMessageDTO {
-    var preference = TextRulesPreference()
-    preference.append(.init(phrase: phrase, lookIn: .message, match: .contains))
-    let match = try #require(preference.firstMatch(body: body, sender: sender))
+    let rule = TextRulesPreference.Rule(phrase: phrase, lookIn: .message, match: .contains)
+    let match = TextRulesPreference.RuleMatch(
+      rule: rule,
+      bodyHighlights: [.init((body as NSString).range(of: phrase))],
+      senderHighlights: []
+    )
     return RecentlyBlockedMessageDTO(
       identity: .init(
         radioID: radioID,

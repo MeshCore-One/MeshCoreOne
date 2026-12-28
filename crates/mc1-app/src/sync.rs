@@ -20,14 +20,7 @@ use tracing::Level;
 const AUTO_ADD_MAX_HOPS_LIMIT: u8 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PendingOrdinarySync {
-    pub(crate) force_full_sync: bool,
-    pub(crate) is_initial_connection: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AutoResyncState {
-    pub(crate) force_full_sync: bool,
     pub(crate) retries_used: u8,
     pub(crate) next_retry_at: Option<MonotonicMillis>,
 }
@@ -37,14 +30,13 @@ pub(crate) enum SyncRunStage {
     SyncingClockSetTime,
     GettingAutoAddConfig,
     ExportingPrivateKey,
-    SyncingContacts(Option<u32>),
+    SyncingContacts,
     SyncingChannels(Box<ChannelSyncProgress>),
     PollingMessages { anchor: UnixSeconds },
     StartingAutoFetch,
 }
 
 pub(crate) struct ActiveSyncRun {
-    pub(crate) force_full_sync: bool,
     pub(crate) is_auto_resync_retry: bool,
     pub(crate) stage: SyncRunStage,
     pub(crate) contacts_status: SyncPhaseStatus,
@@ -54,9 +46,8 @@ pub(crate) struct ActiveSyncRun {
 }
 
 impl ActiveSyncRun {
-    fn new(force_full_sync: bool, is_auto_resync_retry: bool, stage: SyncRunStage) -> Self {
+    fn new(is_auto_resync_retry: bool, stage: SyncRunStage) -> Self {
         Self {
-            force_full_sync,
             is_auto_resync_retry,
             stage,
             contacts_status: SyncPhaseStatus::Skipped,
@@ -78,15 +69,14 @@ pub(crate) enum ActiveSyncWork {
 #[derive(Default)]
 pub(crate) struct SyncState {
     pub(crate) work: ActiveSyncWork,
-    pub(crate) waiting_ordinary_sync: Option<PendingOrdinarySync>,
+    pub(crate) waiting_ordinary_sync: bool,
     pub(crate) suppress_notifications: bool,
     pub(crate) blocked_names: BTreeSet<String>,
     pub(crate) sync_activity_active: bool,
-    pub(crate) full_contact_sync_completed: bool,
     pub(crate) last_clock_sync_at: Option<MonotonicMillis>,
     pub(crate) auto_add_config_synced: bool,
     pub(crate) contacts_iter_may_be_dirty: bool,
-    pub(crate) message_drain_retry: Option<(Option<MonotonicMillis>, u8)>,
+    pub(crate) message_drain_retry: Option<(MonotonicMillis, u8)>,
     pub(crate) resync_budget: Option<AutoResyncState>,
     pub(crate) active_conversation_contact: Option<UuidBytes>,
     pub(crate) active_conversation_channel: Option<u8>,
@@ -117,7 +107,7 @@ impl SyncState {
         }
         [
             self.resync_budget.and_then(|s| s.next_retry_at),
-            self.message_drain_retry.and_then(|(dl, _)| dl),
+            self.message_drain_retry.map(|(dl, _)| dl),
         ]
         .into_iter()
         .flatten()
@@ -135,7 +125,7 @@ impl SyncState {
         matches!(
             &self.work,
             ActiveSyncWork::Ordinary(ActiveSyncRun {
-                stage: SyncRunStage::SyncingContacts(_),
+                stage: SyncRunStage::SyncingContacts,
                 ..
             }) | ActiveSyncWork::Advert(_)
         )
@@ -149,10 +139,10 @@ impl SyncState {
 
 impl AppEngine {
     pub(crate) fn start_connection_established_sync(&mut self, cx: &mut Cx) -> AppRes {
-        let Some((generation, radio_id, force_full_sync)) = self
+        let Some((generation, radio_id)) = self
             .active
             .as_ref()
-            .and_then(|a| Some((a.generation, a.radio_id?, a.initial_force_full_sync)))
+            .and_then(|a| Some((a.generation, a.radio_id?)))
         else {
             return Ok(());
         };
@@ -165,7 +155,7 @@ impl AppEngine {
                 radio_id,
             }),
         ));
-        self.begin_ordinary_sync(force_full_sync, true, cx)
+        self.begin_ordinary_sync(cx)
     }
 
     pub(crate) fn handle_trigger_full_sync(
@@ -174,24 +164,18 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        self.with_sq(clock, fx, |this, cx| {
-            this.begin_ordinary_sync(force_full_sync, false, cx)
-        })
+        if force_full_sync && let Some(a) = self.active.as_mut() {
+            a.sync.auto_add_config_synced = false;
+        }
+        self.with_sq(clock, fx, |this, cx| this.begin_ordinary_sync(cx))
     }
 
-    pub(crate) fn begin_ordinary_sync(
-        &mut self,
-        force_full_sync: bool,
-        is_initial_connection: bool,
-        cx: &mut Cx,
-    ) -> AppRes {
-        self.begin_ordinary_sync_internal(force_full_sync, is_initial_connection, false, cx)
+    pub(crate) fn begin_ordinary_sync(&mut self, cx: &mut Cx) -> AppRes {
+        self.begin_ordinary_sync_internal(false, cx)
     }
 
     pub(crate) fn begin_ordinary_sync_internal(
         &mut self,
-        force_full_sync: bool,
-        is_initial_connection: bool,
         is_auto_resync_retry: bool,
         cx: &mut Cx,
     ) -> AppRes {
@@ -209,12 +193,7 @@ impl AppEngine {
             Some(ActiveSyncWork::Ordinary(_)) => return Ok(()),
             Some(ActiveSyncWork::Advert(_)) => {
                 if let Some(a) = self.active.as_mut() {
-                    let prev = a.sync.waiting_ordinary_sync;
-                    a.sync.waiting_ordinary_sync = Some(PendingOrdinarySync {
-                        force_full_sync: force_full_sync || prev.is_some_and(|w| w.force_full_sync),
-                        is_initial_connection: is_initial_connection
-                            || prev.is_some_and(|w| w.is_initial_connection),
-                    });
+                    a.sync.waiting_ordinary_sync = true;
                 }
                 return Ok(());
             }
@@ -223,14 +202,13 @@ impl AppEngine {
         self.load_and_sweep_blocked_names(radio_id)?;
         if let Some(a) = self.active.as_mut() {
             let s = &mut a.sync;
-            s.waiting_ordinary_sync = None;
+            s.waiting_ordinary_sync = false;
             if !is_auto_resync_retry {
                 s.resync_budget = None;
             }
             s.suppress_notifications = true;
             s.sync_activity_active = true;
             s.work = ActiveSyncWork::Ordinary(ActiveSyncRun::new(
-                force_full_sync,
                 is_auto_resync_retry,
                 SyncRunStage::SyncingClockGetTime,
             ));
@@ -334,9 +312,7 @@ impl AppEngine {
 
     fn start_auto_add_config_stage(&mut self, cx: &mut Cx) -> AppRes {
         let should_query = self.active.as_ref().is_some_and(|a| {
-            let supports = a.firmware_version >= AUTO_ADD_MIN_FIRMWARE_VERSION;
-            let force = a.sync.active_run().is_some_and(|r| r.force_full_sync);
-            supports && (!a.sync.auto_add_config_synced || force)
+            a.firmware_version >= AUTO_ADD_MIN_FIRMWARE_VERSION && !a.sync.auto_add_config_synced
         });
         if !should_query {
             return self.start_export_private_key_stage(cx);
@@ -383,10 +359,9 @@ impl AppEngine {
                     if let Some(a) = self.active.as_mut() {
                         a.sync.auto_add_config_synced = true;
                     }
-                    cx.fx
-                        .push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-                            DirtyScopes::DEVICES | DirtyScopes::SETTINGS,
-                        )));
+                    cx.fx.push(EngineEffect::Dirty(
+                        DirtyScopes::DEVICES | DirtyScopes::SETTINGS,
+                    ));
                 }
             }
             Err(SessionError::FeatureDisabled) => {
@@ -441,12 +416,9 @@ impl AppEngine {
 
     pub(crate) fn load_and_sweep_blocked_names(&mut self, radio_id: RadioId) -> AppRes {
         let mut blocked = BTreeSet::new();
-        for c in self
-            .store
-            .fetch_blocked_contacts_with_avatar_meta(radio_id.0)?
-        {
-            if !c.contact.name.is_empty() {
-                blocked.insert(c.contact.name);
+        for c in self.store.fetch_blocked_contacts(radio_id.0)? {
+            if !c.name.is_empty() {
+                blocked.insert(c.name);
             }
         }
         for s in self.store.fetch_blocked_channel_senders(radio_id.0)? {
@@ -522,7 +494,6 @@ impl AppEngine {
             failed_channel_indices: run.failed_channel_indices,
         };
         let usable = result.is_connection_usable();
-        let force_full_sync = run.force_full_sync;
         let is_auto_resync_retry = run.is_auto_resync_retry;
         cx.fx
             .push(EngineEffect::Push(crate::types::PushEvent::SyncCompleted {
@@ -570,7 +541,6 @@ impl AppEngine {
                     return true;
                 }
                 a.sync.resync_budget = Some(AutoResyncState {
-                    force_full_sync,
                     retries_used,
                     next_retry_at: Some(MonotonicMillis(
                         cx.clock
@@ -602,45 +572,43 @@ impl AppEngine {
                 && a.sync.is_idle()
                 && a.sync
                     .message_drain_retry
-                    .and_then(|(dl, _)| dl)
-                    .is_some_and(|dl| clock.monotonic >= dl)
+                    .is_some_and(|(dl, _)| clock.monotonic >= dl)
         }) {
             self.with_sq(clock, fx, |this, cx| this.fire_message_drain_retry(cx))?;
         }
-        if let Some(force_full_sync) = self.active.as_mut().and_then(|a| {
+        let fire_resync = self.active.as_mut().is_some_and(|a| {
             if !matches!(
                 a.lifecycle,
                 ConnectionLifecycle::Syncing | ConnectionLifecycle::Ready
             ) || !a.sync.is_idle()
             {
-                return None;
+                return false;
             }
-            let budget = a.sync.resync_budget.as_mut()?;
-            if clock.monotonic < budget.next_retry_at? {
-                return None;
+            let Some(budget) = a.sync.resync_budget.as_mut() else {
+                return false;
+            };
+            if budget.next_retry_at.is_none_or(|due| clock.monotonic < due) {
+                return false;
             }
             budget.next_retry_at = None;
             budget.retries_used = budget.retries_used.saturating_add(1);
-            Some(budget.force_full_sync)
-        }) {
+            true
+        });
+        if fire_resync {
             return self.with_sq(clock, fx, |this, cx| {
-                this.begin_ordinary_sync_internal(force_full_sync, false, true, cx)
+                this.begin_ordinary_sync_internal(true, cx)
             });
         }
         Ok(())
     }
 
     pub(crate) fn maybe_promote_waiting_ordinary_sync(&mut self, cx: &mut Cx) -> AppRes {
-        if let Some(pending) = self
+        if self
             .active
             .as_mut()
-            .and_then(|a| a.sync.waiting_ordinary_sync.take())
+            .is_some_and(|a| std::mem::take(&mut a.sync.waiting_ordinary_sync))
         {
-            return self.begin_ordinary_sync(
-                pending.force_full_sync,
-                pending.is_initial_connection,
-                cx,
-            );
+            return self.begin_ordinary_sync(cx);
         }
         self.maybe_rearm_or_fire_live_delta_sync(cx)
     }

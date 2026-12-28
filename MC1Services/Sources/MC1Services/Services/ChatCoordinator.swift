@@ -61,7 +61,7 @@ public final class ChatCoordinator {
   ///
   /// Pairing invariant: every `messagesByID` mutation must trigger a
   /// downstream `renderState.items` change — typically via the
-  /// `renderStateID` bump + off-main `rebuildItems` → `setRenderState`
+  /// `renderStateID` bump + off-main `scheduleBake` → `setRenderState`
   /// apply chain on `ChatCoordinator`. View-body callers reach this map
   /// only transitively through observation-tracked `renderState.items`;
   /// cells re-render when items change. Any mutation that bypasses the
@@ -111,7 +111,7 @@ public final class ChatCoordinator {
   var hardResetInFlight = false
 
   /// In-flight off-main batch build. Cancelled before each new
-  /// `rebuildItems` call so successive rebuilds do not pile up concurrent
+  /// `scheduleBake` call so successive bakes do not pile up concurrent
   /// work. Mirrors the cancel-and-reassign pattern used by URL detection.
   @ObservationIgnored
   public internal(set) var buildItemsTask: Task<Void, Never>?
@@ -143,9 +143,8 @@ public final class ChatCoordinator {
   var windowOperationTask: Task<Void, Never>?
 
   /// Runs `operation` after prior window operations finish, in the caller's
-  /// task so cancellation and errors propagate. `hardReset` mutates the
-  /// coordinator directly; populate and loadOlder still use a writer.
-  func performWindowOperation<T>(
+  /// task so cancellation and errors propagate.
+  public func performWindowOperation<T>(
     _ operation: @MainActor () async throws -> T
   ) async rethrows -> T {
     let prior = windowOperationTask
@@ -160,119 +159,100 @@ public final class ChatCoordinator {
   /// construction by the registry. `@ObservationIgnored` — never read
   /// from a view body.
   @ObservationIgnored
-  let dataStore: PersistenceStore
+  let dataStore: RustDataStore
 
   /// Per-ID render-item rebuild hook invoked by `applyReloadedIDs` after a
-  /// successful DTO refresh. The bound `ChatViewModel` rebuilds the
-  /// corresponding `MessageItem` using its main-actor-only inputs
-  /// (preview state, cached URLs, decoded images). Stays `nil` when no
-  /// view model is bound — `applyReloadedIDs` then refreshes DTOs without
-  /// rebuilding render items, which matches headless and test usage.
-  /// Installed only through `bindWriter(owner:role:...)` so hook ownership
-  /// and write ownership are one atomic act.
-  /// `@ObservationIgnored` because no view body reads this closure.
+  /// successful DTO refresh. Installed only through `bindOwner(_:role:...)`.
   @ObservationIgnored
   public internal(set) var renderItemRebuilder: (@MainActor (UUID) -> Void)?
 
-  /// Fires when the coordinator's `renderState.items` no longer reflects
-  /// canonical `messages` and the bound view model must reassemble per-message
-  /// inputs (preview state, cached URLs, decoded images live on main and are
-  /// owned by the VM) before `rebuildItems` can be called again. Triggered
-  /// when a fresher mutation lands mid-flight and `setRenderState` rejects
-  /// the stale rebuild, and after `hardReset`'s `replaceAll`. Installed only
-  /// through `bindWriter(owner:role:...)`.
+  /// Fires when `renderState.items` no longer reflects canonical `messages`
+  /// and the bound owner must rebake. Installed only through `bindOwner(_:role:...)`.
   @ObservationIgnored
   public internal(set) var renderStateInvalidated: (@MainActor (Bool) -> Void)?
 
-  // MARK: - Writer ownership
-
-  /// Generation stamp of the most recent `bindWriter` call. Every
-  /// `ChatTimelineWriter` carries the generation it was minted with; a
-  /// writer whose generation no longer matches is stale and its mutations
-  /// no-op. `@ObservationIgnored`: never read from a view body.
+  /// Type-erased per-conversation bake cache owned by the app layer so split-view
+  /// panes and navigation transitions sharing this coordinator reuse cached state.
   @ObservationIgnored
-  private(set) var writerGeneration: UInt64 = 0
+  public var bakeStateStorage: AnyObject?
 
-  /// The object (view model) holding the current writer. Owners vacate the
-  /// slot explicitly via `releaseWriter(owner:)` when their view leaves the
-  /// screen; the weak reference is the fallback, freeing the slot for the
-  /// next `.prime` bind when an owner deallocates without releasing.
+  // MARK: - Ownership
+
+  /// Current write owner. Owners release explicitly via `releaseOwner(_:)` on
+  /// teardown; weak storage frees the slot if an owner deallocates without releasing.
   @ObservationIgnored
-  private(set) weak var writerOwner: AnyObject?
+  private(set) weak var currentOwner: AnyObject?
 
-  /// Role of the current writer. Meaningful only while `writerOwner` is
-  /// non-nil; a deallocated owner leaves a stale role behind, which
-  /// `bindWriter` treats as vacant.
+  /// Role of `currentOwner` while non-nil; a deallocated owner is treated as vacant.
   @ObservationIgnored
-  private(set) var writerRole: ChatWriterRole = .prime
+  public private(set) var ownerRole: ChatWriterRole = .prime
 
-  /// Claims write access to this timeline and installs the rebuild hooks.
-  ///
-  /// `.interactive` always succeeds, bumping the generation so every
-  /// previously minted writer goes stale. `.prime` succeeds only while no
-  /// live interactive owner exists (vacant slot, deallocated owner, or a
-  /// prior prime), and returns nil otherwise: a speculative warm must
-  /// never write over an open conversation.
-  ///
-  /// Reads (`messages`, `messagesByID`, `renderState`) stay unrestricted:
-  /// a superseded view model can still render the shared state.
-  public func bindWriter(
-    owner: AnyObject,
+  /// Whether `owner` currently holds write access to this coordinator.
+  public func isCurrentOwner(_ owner: AnyObject) -> Bool {
+    currentOwner === owner
+  }
+
+  /// Claims write access and installs rebuild hooks; `.interactive` supersedes any
+  /// prior owner while `.prime` succeeds only while no `.interactive` owner is live.
+  @discardableResult
+  public func bindOwner(
+    _ owner: AnyObject,
     role: ChatWriterRole,
     renderItemRebuilder: (@MainActor (UUID) -> Void)? = nil,
     renderStateInvalidated: (@MainActor (Bool) -> Void)? = nil
-  ) -> ChatTimelineWriter? {
-    if role == .prime, writerRole == .interactive, writerOwner != nil {
-      logger.info("bindWriter: prime bind denied; interactive owner active for \(String(describing: self.conversationID), privacy: .public)")
-      return nil
+  ) -> Bool {
+    if role == .prime, ownerRole == .interactive, currentOwner != nil {
+      logger.info("bindOwner: prime bind denied; interactive owner active for \(String(describing: self.conversationID), privacy: .public)")
+      return false
     }
-    writerGeneration &+= 1
-    writerOwner = owner
-    writerRole = role
+    if currentOwner !== owner {
+      buildItemsTask?.cancel()
+    }
+    currentOwner = owner
+    ownerRole = role
     self.renderItemRebuilder = renderItemRebuilder
     self.renderStateInvalidated = renderStateInvalidated
-    return ChatTimelineWriter(coordinator: self, generation: writerGeneration, role: role)
+    return true
   }
 
-  /// Vacates the writer slot if `owner` still holds it, clearing the rebuild
-  /// hooks with it. Owner deallocation cannot free the slot reliably (SwiftUI
-  /// can keep a popped destination's state alive), and a slot that never
-  /// vacates starves every arrival-time `.prime` refresh. The identity check
-  /// keeps a stale view's teardown from evicting a successor that has already
-  /// bound; no generation bump, so the next bind revokes writers as usual.
-  public func releaseWriter(owner: AnyObject) {
-    guard writerOwner === owner else { return }
-    writerOwner = nil
-    writerRole = .prime
+  /// Vacates the owner slot if `owner` still holds it, clearing rebuild hooks.
+  public func releaseOwner(_ owner: AnyObject) {
+    guard currentOwner === owner else { return }
+    currentOwner = nil
+    ownerRole = .prime
     renderItemRebuilder = nil
     renderStateInvalidated = nil
   }
 
+  func ifCurrentOwner(_ owner: AnyObject, operation: String, _ body: () -> Void) {
+    guard currentOwner === owner else {
+      logger.info("stale owner dropped \(operation, privacy: .public)")
+      return
+    }
+    body()
+  }
+
   init(
     conversationID: ChatConversationID,
-    dataStore: PersistenceStore
+    dataStore: RustDataStore
   ) {
     self.conversationID = conversationID
     self.dataStore = dataStore
   }
 
   #if DEBUG
-    /// Test-only factory that builds a standalone coordinator backed by
-    /// an in-memory `PersistenceStore`. Lets unit tests exercise mutation
-    /// behaviour without bringing up a `ServiceContainer`.
     public static func makeForTesting(
       conversationID: ChatConversationID = .dm(radioID: UUID(), contactID: UUID())
     ) -> ChatCoordinator {
+      let rootURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mc1-chat-coordinator-tests-\(UUID().uuidString)", isDirectory: true)
       // swiftlint:disable:next force_try
-      let container = try! PersistenceStore.createContainer(inMemory: true)
-      let store = PersistenceStore(modelContainer: container)
+      let host = try! RustRuntimeHost.open(rootDirectory: rootURL)
+      let store = RustDataStore(host: host)
       return ChatCoordinator(conversationID: conversationID, dataStore: store)
     }
 
-    /// Test-only fixture seam: seeds the timeline without minting a writer,
-    /// so fixture setup neither steals the bound view model's hooks nor
-    /// revokes its write capability. Release code mutates timelines only
-    /// through `ChatTimelineWriter`.
+    /// Test-only fixture seam: seeds the timeline without claiming ownership.
     public func replaceAllForTesting(_ newMessages: [MessageDTO]) {
       replaceAll(newMessages)
     }

@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("NodeSettingsViewModel identity validation")
@@ -297,20 +296,13 @@ struct NodeSettingsClockSyncTests {
   }
 
   @Test
-  func `syncTime sends the host epoch as time not bare clock sync`() async throws {
+  func `syncTime dispatches clock sync for remote admin rewriting`() async {
     let recorder = CommandRecorder()
     let viewModel = makeConfiguredViewModel(recorder: recorder)
-    let before = UInt32(Date().timeIntervalSince1970)
 
     await viewModel.syncTime()
 
-    let after = UInt32(Date().timeIntervalSince1970)
-    #expect(recorder.commands.count == 1)
-    let command = try #require(recorder.commands.first)
-    #expect(command.hasPrefix("time "))
-    let epochText = String(command.dropFirst(5))
-    let epoch = try #require(UInt32(epochText))
-    #expect(epoch >= before && epoch <= after)
+    #expect(recorder.commands == ["clock sync"])
   }
 
   @Test

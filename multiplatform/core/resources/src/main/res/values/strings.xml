@@ -2505,6 +2505,7 @@
     <string name="settings_backup_import_success_dropped_footer_discovered_nodes">These discovered nodes could not be restored because this radio’s discover list is full (%1$d nodes). Existing local nodes were kept; the mesh will re-advertise missing ones.</string>
     <string name="settings_backup_import_success_dropped_footer_mixed">Some items couldn’t be restored: channels with no free radio slot, and discovered nodes that exceeded this radio’s discover-list capacity (%1$d nodes). Free a channel slot and re-import for channels; the mesh will re-advertise missing discovered nodes.</string>
     <string name="settings_backup_import_success_done">Done</string>
+    <string name="settings_backup_export_error_title">Export Failed</string>
     <string name="settings_backup_import_error_title">Import Failed</string>
     <string name="settings_backup_import_error_dismiss">Dismiss</string>
     <string name="settings_backup_import_cancelled_title">Import Cancelled</string>
@@ -2523,6 +2524,12 @@
     <string name="settings_backup_error_corrupted_manifest">The backup file appears to be corrupted. The declared item counts do not match the actual data.</string>
     <string name="settings_backup_error_export_failed">Failed to create backup: %1$s</string>
     <string name="settings_backup_error_import_failed">Failed to import backup: %1$s</string>
+    <string name="settings_backup_error_disk_full">Not enough storage space is available on this device.</string>
+    <string name="settings_backup_error_device_locked">Unlock the device before exporting or importing a backup.</string>
+    <string name="settings_backup_error_radio_erase_pending">Finish erasing the pending radio before exporting or importing a backup.</string>
+    <string name="settings_backup_migration_error_insufficient_storage">Insufficient storage space for migration. Free up space and try again.</string>
+    <string name="settings_backup_migration_error_cancelled">Data migration was cancelled.</string>
+    <string name="settings_backup_migration_error_failed">Failed to migrate app data: %1$s</string>
     <string name="settings_backup_export_success_title">Backup saved</string>
     <string name="settings_backup_export_success_included_section">Included in backup</string>
     <string name="settings_backup_export_success_done">Done</string>

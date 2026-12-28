@@ -302,12 +302,12 @@ extension ChatViewModel {
 
       bake.legacyPreviewDecodeInFlight.insert(id)
       Task { [weak self] in
-        async let heroResult: UIImage? = if needsImageDecode, let imageData {
+        async let heroResult: UIImage? = if let imageData, existing?.image == nil {
           await Task.detached { ImageURLDetector.downsampledImage(from: imageData) }.value
         } else {
           existing?.image
         }
-        async let iconResult: UIImage? = if needsIconDecode, let iconData {
+        async let iconResult: UIImage? = if let iconData, existing?.icon == nil {
           await Task.detached { ImageURLDetector.downsampledImage(from: iconData) }.value
         } else {
           existing?.icon

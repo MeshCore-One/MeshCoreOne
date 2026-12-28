@@ -943,9 +943,6 @@ internal class ChatThreadSend(private val host: ChatThreadViewModel, private val
                 withContext(NonCancellable) {
                     val store = host.dependencies.store()
                     if (store != null && !store.hasPendingSend(messageID)) {
-                        runChatThreadStatusWrite(host.scope) {
-                            store.markMessageFailedUnlessDelivered(messageID)
-                        }
                         host.writer?.applyStatusUpdate(messageID, MessageStatus.FAILED)
                         host.publish()
                         host.markFailedSendSeenIfCurrent(messageID)
@@ -958,9 +955,6 @@ internal class ChatThreadSend(private val host: ChatThreadViewModel, private val
             error
         } ?: return
         if (!preserveSentStatus) {
-            runChatThreadStatusWrite(host.scope) {
-                host.dependencies.store()?.markMessageFailedUnlessDelivered(messageID)
-            }
             host.writer?.applyStatusUpdate(messageID, MessageStatus.FAILED)
         }
         host.sendErrorMessage = when (failure) {

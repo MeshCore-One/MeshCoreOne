@@ -118,9 +118,13 @@ public struct TextRulesPreference: Sendable, Codable, Equatable {
       let location: Int
       let length: Int
 
-      init(_ range: NSRange) {
+      public init(_ range: NSRange) {
         location = range.location
         length = range.length
+      }
+
+      public var nsRange: NSRange {
+        NSRange(location: location, length: length)
       }
 
       public func range(in text: String) -> Range<String.Index>? {
@@ -131,9 +135,13 @@ public struct TextRulesPreference: Sendable, Codable, Equatable {
     public let rule: Rule
     public let bodyHighlights: [Highlight]
     public let senderHighlights: [Highlight]
-  }
 
-  private static let comparisonLocale = Locale(identifier: "en_US_POSIX")
+    public init(rule: Rule, bodyHighlights: [Highlight], senderHighlights: [Highlight]) {
+      self.rule = rule
+      self.bodyHighlights = bodyHighlights
+      self.senderHighlights = senderHighlights
+    }
+  }
 
   public private(set) var rules: [Rule] = []
   private var selections: [Kind: Selection] = [
@@ -184,52 +192,10 @@ public struct TextRulesPreference: Sendable, Codable, Equatable {
     }
   }
 
-  /// An MCOimg or MeshSeq body is Base91, not words, so it matches on its sender only.
-  public func firstMatch(body: String?, sender: String?) -> RuleMatch? {
-    let body = body.flatMap { raw -> String? in
-      guard !MCOImageCodec.isMCOImageText(raw) else { return nil }
-      let prose = MeshSeqCodec.proseExcludingSequences(from: raw)
-      return prose.isEmpty ? nil : prose
-    }
-    for rule in rules {
-      let bodyHighlights = rule.lookIn == .sender ? [] : Self.highlights(in: body, for: rule)
-      let senderHighlights = rule.lookIn == .message ? [] : Self.highlights(in: sender, for: rule)
-      if !bodyHighlights.isEmpty || !senderHighlights.isEmpty {
-        return RuleMatch(rule: rule, bodyHighlights: bodyHighlights, senderHighlights: senderHighlights)
-      }
-    }
-    return nil
-  }
-
   var isValid: Bool {
     selections.count == Kind.allCases.count &&
       rules.allSatisfy(\.isValid) &&
       Set(rules.map(\.id)).count == rules.count
-  }
-
-  private static func highlights(in field: String?, for rule: Rule) -> [RuleMatch.Highlight] {
-    guard let field, !field.isEmpty, !rule.phrase.isEmpty else { return [] }
-    let text = field as NSString
-    let entireField = NSRange(location: 0, length: text.length)
-    let options: String.CompareOptions = [.literal, .caseInsensitive]
-    if rule.match == .wholeField {
-      let equal = text.compare(rule.phrase, options: options, range: entireField, locale: comparisonLocale)
-      return equal == .orderedSame ? [RuleMatch.Highlight(entireField)] : []
-    }
-
-    var highlights: [RuleMatch.Highlight] = []
-    var start = 0
-    while start < text.length {
-      let searchRange = NSRange(location: start, length: text.length - start)
-      let match = text.range(of: rule.phrase, options: options, range: searchRange, locale: comparisonLocale)
-      guard match.location != NSNotFound else { break }
-      let highlight = RuleMatch.Highlight(text.rangeOfComposedCharacterSequences(for: match))
-      if highlights.last != highlight {
-        highlights.append(highlight)
-      }
-      start = NSMaxRange(match)
-    }
-    return highlights
   }
 }
 

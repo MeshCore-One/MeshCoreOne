@@ -4,7 +4,6 @@ use crate::link_types::{MeshRequestPriority, WriteError, WriteId};
 use crate::node_config_planner::{
     ConfigImportPreview, ConfigImportStep, ConfigSections, NodeConfig,
 };
-use crate::radio_wifi::{RadioWiFiCredentials, RadioWiFiStatus};
 use crate::region_discovery::RegionDiscoveryOutcome;
 use crate::remote_admin::BinaryQueryRequest;
 use crate::remote_login::LoginPasswordPersistence;
@@ -157,6 +156,8 @@ pub struct OtherParamsIntent {
 }
 
 impl OtherParamsIntent {
+    pub const TELEMETRY_MODE_MASK: u8 = 0b11;
+
     pub const fn is_empty(&self) -> bool {
         self.manual_add_contacts.is_none()
             && self.telemetry_mode_base.is_none()
@@ -166,24 +167,43 @@ impl OtherParamsIntent {
             && self.multi_acks.is_none()
     }
 
-    pub fn apply_to(&self, current: OtherParamsConfig) -> OtherParamsConfig {
-        OtherParamsConfig {
-            manual_add_contacts: self
-                .manual_add_contacts
-                .unwrap_or(current.manual_add_contacts),
+    #[must_use]
+    pub fn normalized(self) -> Self {
+        Self {
+            manual_add_contacts: self.manual_add_contacts,
             telemetry_mode_base: self
                 .telemetry_mode_base
-                .unwrap_or(current.telemetry_mode_base),
+                .map(|m| m & Self::TELEMETRY_MODE_MASK),
             telemetry_mode_location: self
                 .telemetry_mode_location
-                .unwrap_or(current.telemetry_mode_location),
+                .map(|m| m & Self::TELEMETRY_MODE_MASK),
             telemetry_mode_environment: self
                 .telemetry_mode_environment
+                .map(|m| m & Self::TELEMETRY_MODE_MASK),
+            advertisement_location_policy: self.advertisement_location_policy,
+            multi_acks: self.multi_acks,
+        }
+    }
+
+    pub fn apply_to(&self, current: OtherParamsConfig) -> OtherParamsConfig {
+        let intent = self.normalized();
+        OtherParamsConfig {
+            manual_add_contacts: intent
+                .manual_add_contacts
+                .unwrap_or(current.manual_add_contacts),
+            telemetry_mode_base: intent
+                .telemetry_mode_base
+                .unwrap_or(current.telemetry_mode_base),
+            telemetry_mode_location: intent
+                .telemetry_mode_location
+                .unwrap_or(current.telemetry_mode_location),
+            telemetry_mode_environment: intent
+                .telemetry_mode_environment
                 .unwrap_or(current.telemetry_mode_environment),
-            advertisement_location_policy: self
+            advertisement_location_policy: intent
                 .advertisement_location_policy
                 .unwrap_or(current.advertisement_location_policy),
-            multi_acks: self.multi_acks.unwrap_or(current.multi_acks),
+            multi_acks: intent.multi_acks.unwrap_or(current.multi_acks),
         }
     }
 }
@@ -312,6 +332,8 @@ pub enum ContactWatermarkKind {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum IdentityReceiptFailure {
     StaleSource,
+    DeviceError { code: u8 },
+    FeatureDisabled,
     IdentityImportFailed,
 }
 
@@ -319,6 +341,8 @@ impl std::fmt::Display for IdentityReceiptFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::StaleSource => f.write_str("stale source"),
+            Self::DeviceError { code } => write!(f, "device returned error code {code}"),
+            Self::FeatureDisabled => f.write_str("feature disabled"),
             Self::IdentityImportFailed => f.write_str("identity import failed"),
         }
     }
@@ -340,6 +364,13 @@ impl Default for DmSendBudget {
 }
 
 impl DmSendBudget {
+    pub fn clamped(direct_attempts: u8, flood_attempts: u8) -> Self {
+        Self {
+            direct_attempts: direct_attempts.clamp(1, 4),
+            flood_attempts: flood_attempts.min(4),
+        }
+    }
+
     pub const fn single_attempt() -> Self {
         Self {
             direct_attempts: 1,
@@ -358,7 +389,6 @@ pub enum EngineInput {
         transport_id: DeviceId,
         connection_method: Option<ConnectionMethodDto>,
         utc_offset_secs: Option<i32>,
-        force_full_sync: bool,
     },
     TransportDisconnected {
         generation: LinkGeneration,
@@ -445,6 +475,10 @@ pub enum EngineInput {
     BackupImportCommitted,
     ProtectedDataWillBecomeUnavailable,
     SetRemoteFloodFallbackEnabled(bool),
+    SetDmSendBudget {
+        direct_attempts: u8,
+        flood_attempts: u8,
+    },
     LoginRemoteNode {
         op_id: RemoteOpId,
         public_key: PublicKey,
@@ -730,10 +764,6 @@ pub enum PushEvent {
         radio_id: RadioId,
         generation: LinkGeneration,
     },
-    AdvertContactSyncCompleted {
-        radio_id: RadioId,
-        outcome: AdvertContactSyncOutcome,
-    },
     NewContactDiscovered {
         radio_id: RadioId,
         contact_id: UuidBytes,
@@ -827,10 +857,6 @@ pub enum PushEvent {
         radio_id: RadioId,
         reboot_pending: bool,
     },
-    ContactsChanged {
-        radio_id: RadioId,
-    },
-    DirtyScopes(DirtyScopes),
     RemoteSessionRemoved {
         session_id: UuidBytes,
     },
@@ -851,17 +877,14 @@ pub enum PushEvent {
 impl PushEvent {
     pub fn dirty_scopes(&self) -> DirtyScopes {
         match self {
-            Self::DirtyScopes(scopes) => *scopes,
             Self::SyncCompleted { .. } => {
                 DirtyScopes::MESSAGES
                     | DirtyScopes::CONTACTS
                     | DirtyScopes::CHANNELS
                     | DirtyScopes::DEVICES
             }
-            Self::AdvertContactSyncCompleted { .. }
-            | Self::NewContactDiscovered { .. }
+            Self::NewContactDiscovered { .. }
             | Self::RoutingChanged { .. }
-            | Self::ContactsChanged { .. }
             | Self::ContactAdvertisementApplied { .. } => DirtyScopes::CONTACTS,
             Self::IdentityImportSucceeded { .. } | Self::RadioWiFiChanged { .. } => {
                 DirtyScopes::DEVICES | DirtyScopes::SETTINGS
@@ -974,18 +997,6 @@ pub enum OpCompletion {
         session_id: UuidBytes,
         result: Result<(), OpError>,
     },
-    RadioWiFiStatusRead {
-        op_id: RemoteOpId,
-        result: Result<RadioWiFiStatus, OpError>,
-    },
-    RadioWiFiCredentialsRead {
-        op_id: RemoteOpId,
-        result: Result<RadioWiFiCredentials, OpError>,
-    },
-    RadioCliCompleted {
-        op_id: RemoteOpId,
-        result: Result<String, OpError>,
-    },
     SettingsOpCompleted {
         op_id: RemoteOpId,
         result: Result<SettingsOutput, OpError>,
@@ -1030,9 +1041,6 @@ impl OpCompletion {
             | Self::RoomSendRejected { op_id, .. }
             | Self::RoomRefreshCompleted { op_id, .. }
             | Self::RoomLeft { op_id, .. }
-            | Self::RadioWiFiStatusRead { op_id, .. }
-            | Self::RadioWiFiCredentialsRead { op_id, .. }
-            | Self::RadioCliCompleted { op_id, .. }
             | Self::SettingsOpCompleted { op_id, .. }
             | Self::RadioCommandCompleted { op_id, .. }
             | Self::NodeConfigExported { op_id, .. }
@@ -1071,10 +1079,6 @@ impl OpCompletion {
                     DirtyScopes::NONE
                 }
             }
-            Self::RadioCommandCompleted { result, .. } => match result {
-                Ok(RadioCommandOutput::Unit) => DirtyScopes::DEVICES | DirtyScopes::SETTINGS,
-                Ok(_) | Err(_) => DirtyScopes::NONE,
-            },
             Self::NodeConfigImported { .. } => {
                 DirtyScopes::CONTACTS
                     | DirtyScopes::CHANNELS
@@ -1092,6 +1096,7 @@ pub enum EngineEffect {
     Transport(TransportDirective),
     Push(PushEvent),
     Op(OpCompletion),
+    Dirty(DirtyScopes),
 }
 
 impl From<TransportDirective> for EngineEffect {
@@ -1116,7 +1121,7 @@ impl EngineEffect {
     pub fn completion_op_id(&self) -> Option<RemoteOpId> {
         match self {
             Self::Op(op) => op.completion_op_id(),
-            Self::Transport(_) | Self::Push(_) => None,
+            Self::Transport(_) | Self::Push(_) | Self::Dirty(_) => None,
         }
     }
 
@@ -1125,6 +1130,7 @@ impl EngineEffect {
             Self::Transport(d) => d.dirty_scopes(),
             Self::Push(e) => e.dirty_scopes(),
             Self::Op(o) => o.dirty_scopes(),
+            Self::Dirty(scopes) => *scopes,
         }
     }
 }

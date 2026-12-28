@@ -5,17 +5,16 @@ use crate::db::{
 };
 use crate::error::StorageError;
 use crate::store::{
-    CHUNK_BIND_LIMIT, PendingSendDto, RecentlyBlockedMessageDto, TextRulesKey, TextRulesKind,
-    TextRulesOverride, TextRulesPreference, blob_uuid, check_finite, check_opt_finite,
-    clamp_sql_limit,
+    CHUNK_BIND_LIMIT, PendingSendDto, TextRulesKind, TextRulesOverride, TextRulesPreference,
+    blob_uuid, check_finite, check_opt_finite, clamp_sql_limit,
     contacts::{CONTACT_SELECT_COLS, map_contact_row},
     opt_blob_uuid,
     reactions::{
         ReactionAdmission, admit_reaction_tx, is_hidden_reaction_row, stage_outgoing_reaction_tx,
     },
     text_rules::{
-        delete_outgoing_reactions_cascade_tx, fetch_device_node_name_tx, has_recently_blocked_tx,
-        parse_opt_override, record_recently_blocked_message_tx,
+        TextRuleEvaluation, delete_outgoing_reactions_cascade_tx, evaluate_and_record_text_rule_tx,
+        has_recently_blocked_tx, parse_opt_override,
     },
 };
 use mc1_codecs::media::MessageTransport;
@@ -73,26 +72,8 @@ macro_rules! message_select_no_preview {
     };
 }
 
-#[cfg(feature = "apple-swiftdata-migration")]
-macro_rules! message_select_no_preview_with_blob_flag {
-    ($tail:literal) => {
-        $crate::store::messages::message_select_cols!(
-            ", EXISTS (SELECT 1 FROM legacy_message_preview_blobs b WHERE b.message_id = messages.id)",
-            $tail
-        )
-    };
-}
-
-#[cfg(not(feature = "apple-swiftdata-migration"))]
-macro_rules! message_select_no_preview_with_blob_flag {
-    ($tail:literal) => {
-        $crate::store::messages::message_select_cols!(", 0", $tail)
-    };
-}
-
 pub(crate) use message_select_cols;
 pub(crate) use message_select_no_preview;
-pub(crate) use message_select_no_preview_with_blob_flag;
 
 pub(crate) const UPDATE_MESSAGE_REGION_SQL: &str = "UPDATE messages SET region_scope = ?2, region_scope_matches_json = ?3, route_type_raw_value = CASE WHEN direction_raw_value = 0 AND (route_type_raw_value IS NULL OR route_type_raw_value < 0) THEN ?4 ELSE route_type_raw_value END WHERE id = ?1;";
 
@@ -102,30 +83,6 @@ const PENDING_SEND_COLS: &str = "id, radio_id, message_id, kind_raw_value, conta
 pub struct MessageStatusUpdate {
     pub updated: bool,
     pub reaction: Option<ReactionAdmission>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct MessageSummaryRow {
-    pub message: MessageDto,
-    pub has_legacy_preview_blobs: bool,
-}
-
-#[cfg(feature = "apple-swiftdata-migration")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct LegacyMessagePreviewBlobs {
-    pub image_data: Option<Vec<u8>>,
-    pub icon_data: Option<Vec<u8>>,
-}
-
-pub(crate) fn map_message_summary_row(row: &Row<'_>) -> Result<MessageSummaryRow, StorageError> {
-    let message = map_message_row(row)?;
-    let has_legacy_preview_blobs: bool = row.get(40)?;
-    Ok(MessageSummaryRow {
-        message,
-        has_legacy_preview_blobs,
-    })
 }
 
 pub(crate) fn map_message_row(row: &Row<'_>) -> Result<MessageDto, StorageError> {
@@ -314,27 +271,6 @@ fn query_messages_for_contact(
     )
 }
 
-fn query_messages_for_contact_in_radio(
-    conn: &Connection,
-    radio_id: UuidBytes,
-    contact_id: UuidBytes,
-    limit: usize,
-    offset: usize,
-) -> Result<Vec<MessageDto>, StorageError> {
-    query_messages_page(
-        conn,
-        message_select_no_preview!(
-            "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_index IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3 OFFSET ?4;"
-        ),
-        params![
-            &contact_id[..],
-            &radio_id[..],
-            clamp_sql_limit(limit),
-            clamp_sql_limit(offset)
-        ],
-    )
-}
-
 fn query_messages_for_channel(
     conn: &Connection,
     radio_id: UuidBytes,
@@ -368,22 +304,6 @@ impl SqliteStore {
                 message_select_no_preview!("WHERE id = ?1 LIMIT 1;"),
                 [&id[..]],
                 map_message_row,
-            )
-        })
-    }
-
-    pub fn fetch_message_summary_by_id(
-        &self,
-        id: UuidBytes,
-    ) -> Result<Option<MessageSummaryRow>, StorageError> {
-        self.with_read(|conn| {
-            query_opt(
-                conn,
-                message_select_no_preview_with_blob_flag!(
-                    "WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM pending_radio_erases p WHERE p.radio_id = messages.radio_id) LIMIT 1;"
-                ),
-                [&id[..]],
-                map_message_summary_row,
             )
         })
     }
@@ -432,16 +352,25 @@ impl SqliteStore {
         contact_ids: &[UuidBytes],
         limit: usize,
     ) -> Result<BTreeMap<UuidBytes, Vec<MessageDto>>, StorageError> {
+        let lim = clamp_sql_limit(limit);
+        let sql = message_select_no_preview!(
+            "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_index IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
+        );
         self.with_read_tx(|tx| {
-            contact_ids
-                .iter()
-                .map(|&cid| {
-                    Ok((
+            query_last_messages(
+                tx,
+                sql,
+                contact_ids.iter().map(|&cid| {
+                    (
                         cid,
-                        query_messages_for_contact_in_radio(tx, radio_id, cid, limit, 0)?,
-                    ))
-                })
-                .collect()
+                        [
+                            Value::Blob(cid.to_vec()),
+                            Value::Blob(radio_id.to_vec()),
+                            Value::Integer(lim),
+                        ],
+                    )
+                }),
+            )
         })
     }
 
@@ -467,61 +396,17 @@ impl SqliteStore {
         })
     }
 
-    #[cfg(feature = "apple-swiftdata-migration")]
-    pub fn fetch_legacy_message_preview_blobs(
-        &self,
-        radio_id: UuidBytes,
-        message_id: UuidBytes,
-    ) -> Result<Option<LegacyMessagePreviewBlobs>, StorageError> {
-        self.with_read(|conn| {
-            query_opt(
-                conn,
-                "SELECT image_data, icon_data FROM legacy_message_preview_blobs WHERE message_id = ?1 AND radio_id = ?2 LIMIT 1;",
-                params![&message_id[..], &radio_id[..]],
-                |r| crate::db::row_dto!(r => LegacyMessagePreviewBlobs { image_data: g 0, icon_data: g 1 }),
-            )
-        })
-    }
-
-    pub fn fetch_last_messages_for_radio_no_preview(
-        &self,
-        radio_id: UuidBytes,
-        contact_ids: &[UuidBytes],
-        limit: usize,
-    ) -> Result<BTreeMap<UuidBytes, Vec<MessageSummaryRow>>, StorageError> {
-        let lim = clamp_sql_limit(limit);
-        let sql = message_select_no_preview_with_blob_flag!(
-            "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_index IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
-        );
-        self.with_read_tx(|tx| {
-            query_last_summaries(
-                tx,
-                sql,
-                contact_ids.iter().map(|&cid| {
-                    (
-                        cid,
-                        [
-                            Value::Blob(cid.to_vec()),
-                            Value::Blob(radio_id.to_vec()),
-                            Value::Integer(lim),
-                        ],
-                    )
-                }),
-            )
-        })
-    }
-
-    pub fn fetch_last_channel_messages_no_preview(
+    pub fn fetch_last_channel_messages(
         &self,
         channels: &[(UuidBytes, u8, UuidBytes)],
         limit: usize,
-    ) -> Result<BTreeMap<UuidBytes, Vec<MessageSummaryRow>>, StorageError> {
+    ) -> Result<BTreeMap<UuidBytes, Vec<MessageDto>>, StorageError> {
         let lim = clamp_sql_limit(limit);
-        let sql = message_select_no_preview_with_blob_flag!(
+        let sql = message_select_no_preview!(
             "WHERE radio_id = ?1 AND channel_index = ?2 ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
         );
         self.with_read_tx(|tx| {
-            query_last_summaries(
+            query_last_messages(
                 tx,
                 sql,
                 channels.iter().map(|&(rid, ch, cid)| {
@@ -630,18 +515,18 @@ impl SqliteStore {
     }
 }
 
-fn query_last_summaries<K: Ord>(
+fn query_last_messages<K: Ord>(
     tx: &rusqlite::Connection,
     sql: &str,
     items: impl IntoIterator<Item = (K, [Value; 3])>,
-) -> Result<BTreeMap<K, Vec<MessageSummaryRow>>, StorageError> {
+) -> Result<BTreeMap<K, Vec<MessageDto>>, StorageError> {
     let mut stmt = tx.prepare(sql)?;
     let mut out = BTreeMap::new();
     for (key, vals) in items {
         let mut rows = stmt.query(rusqlite::params_from_iter(vals))?;
         let mut msgs = Vec::new();
         while let Some(r) = rows.next()? {
-            msgs.push(map_message_summary_row(r)?);
+            msgs.push(map_message_row(r)?);
         }
         msgs.reverse();
         out.insert(key, msgs);
@@ -710,16 +595,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    pub fn update_message_status_unless_delivered(
-        &self,
-        id: UuidBytes,
-        status: i64,
-    ) -> Result<bool, StorageError> {
-        Ok(self
-            .update_message_status_unless_delivered_with_reaction(id, status)?
-            .updated)
-    }
-
     pub fn update_message_status_unless_delivered_with_reaction(
         &self,
         id: UuidBytes,
@@ -766,14 +641,6 @@ impl SqliteStore {
         let _ = self.exec_write(
             "UPDATE messages SET status_raw_value = ?2, retry_attempt = ?3, max_retry_attempts = ?4 WHERE id = ?1 AND status_raw_value NOT IN (?5, ?6);",
             params![&id[..], status, retry_attempt, max_retry_attempts, MESSAGE_STATUS_DELIVERED, MESSAGE_STATUS_FAILED],
-        )?;
-        Ok(())
-    }
-
-    pub fn update_message_text(&self, id: UuidBytes, text: &str) -> Result<(), StorageError> {
-        let _ = self.exec_write(
-            "UPDATE messages SET text = ?2 WHERE id = ?1;",
-            params![&id[..], text],
         )?;
         Ok(())
     }
@@ -1285,6 +1152,7 @@ impl SqliteStore {
         wire_text_type: u8,
         captured_contact: Option<&ContactDto>,
         preference: Option<&TextRulesPreference>,
+        is_viewing_contact: bool,
     ) -> Result<(DirectMessageAdmission, bool), StorageError> {
         check_finite(message.created_at, "created_at")?;
         self.with_write_tx(|tx| {
@@ -1318,53 +1186,46 @@ impl SqliteStore {
                 None => (None, TextRulesOverride::Inherit),
             };
             let is_reaction = contact.is_some() && is_reaction_text(&message.text, true);
-            if let Some(pref) = preference
-                && !pref.rules().is_empty()
-                && contact.as_ref().is_none_or(|c| !c.is_blocked)
-            {
-                let key = contact.as_ref().map(|c| TextRulesKey {
-                    radio_id: message.radio_id,
-                    conversation_id: c.id,
+            if contact.as_ref().is_none_or(|c| !c.is_blocked) {
+                let conv_name = contact.as_ref().map(|c| {
+                    c.nickname
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&c.name)
+                        .to_owned()
                 });
-                if pref.effective(TextRulesKind::DirectMessage, key, contact_override) {
-                    let unique_sender = match message.sender_key_prefix.as_deref() {
-                        Some(prefix) => unique_dm_sender_tx(tx, message.radio_id, prefix)?,
-                        None => None,
-                    };
-                    let sender_name = unique_sender.as_ref().map(|(_, n)| n.as_str());
-                    let body_for_match = (!is_reaction).then_some(message.text.as_str());
-                    if let Some(rule_match) = pref.first_match(body_for_match, sender_name) {
-                        let recorded = if !is_reaction {
-                            let conv_name = contact.as_ref().map(|c| {
-                                c.nickname
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or(&c.name)
-                                    .to_owned()
-                            });
-                            let entry = RecentlyBlockedMessageDto {
-                                id: new_uuid_v4()?,
-                                radio_id: message.radio_id,
-                                conversation_id: None,
-                                sender_prefix: message.sender_key_prefix.clone(),
-                                sender_timestamp: wire_timestamp,
-                                text_type_raw_value: Some(wire_text_type),
-                                wire_text: message.text.as_bytes().to_vec(),
-                                arrived_at: message.created_at,
-                                body: message.text.clone(),
-                                sender: unique_sender.as_ref().map(|(_, n)| n.clone()),
-                                conversation_name: conv_name,
-                                radio_name: fetch_device_node_name_tx(tx, &message.radio_id)?,
-                                rule_match: Some(rule_match),
-                                contact_id: unique_sender.map(|(id, _)| id),
-                            };
-                            record_recently_blocked_message_tx(tx, &entry)?
-                        } else {
-                            false
+                if let Some(recorded) = evaluate_and_record_text_rule_tx(
+                    tx,
+                    preference,
+                    TextRuleEvaluation {
+                        radio_id: message.radio_id,
+                        kind: TextRulesKind::DirectMessage,
+                        conversation_id: contact.as_ref().map(|c| c.id),
+                        recorded_conversation_id: None,
+                        text_rules_override: contact_override,
+                        sender_prefix: message.sender_key_prefix.as_deref(),
+                        sender_timestamp: wire_timestamp,
+                        wire_text_type,
+                        wire_text: message.text.as_bytes(),
+                        arrived_at: message.created_at,
+                        body: &message.text,
+                        conversation_name: conv_name,
+                        is_reaction,
+                    },
+                    |tx| {
+                        let unique_sender = match message.sender_key_prefix.as_deref() {
+                            Some(prefix) => unique_dm_sender_tx(tx, message.radio_id, prefix)?,
+                            None => None,
                         };
-                        return Ok((DirectMessageAdmission::Discarded, recorded));
-                    }
+                        let (cid, name) = match unique_sender {
+                            Some((id, n)) => (Some(id), Some(n)),
+                            None => (None, None),
+                        };
+                        Ok((name.clone(), name, cid))
+                    },
+                )? {
+                    return Ok((DirectMessageAdmission::Discarded, recorded));
                 }
             }
 
@@ -1373,8 +1234,25 @@ impl SqliteStore {
                     return Ok((DirectMessageAdmission::Reaction(Box::new(current)), false));
                 }
                 insert_message_tx(tx, message)?;
+                tx.execute(
+                    "UPDATE contacts SET last_message_date = CASE WHEN last_message_date IS NULL OR last_message_date < ?2 THEN ?2 ELSE last_message_date END WHERE id = ?1;",
+                    params![&current.id[..], message.created_at],
+                )?;
+                if !is_viewing_contact && !current.is_blocked {
+                    let mention_inc: i64 = i64::from(message.contains_self_mention);
+                    tx.execute(
+                        "UPDATE contacts
+                         SET unread_count = unread_count + 1,
+                             unread_mention_count = unread_mention_count + ?2
+                         WHERE id = ?1;",
+                        params![&current.id[..], mention_inc],
+                    )?;
+                }
+                let updated = fetch_current_dm_contact_tx(tx, &current, message.radio_id)?
+                    .map(|(c, _)| c)
+                    .unwrap_or(current);
                 return Ok((
-                    DirectMessageAdmission::Saved(Some(Box::new(current))),
+                    DirectMessageAdmission::Saved(Some(Box::new(updated))),
                     false,
                 ));
             }
@@ -1400,36 +1278,6 @@ impl SqliteStore {
             }
             insert_message_tx(tx, dto)?;
             Ok(ChannelMessageSaveOutcome::Saved)
-        })
-    }
-
-    pub fn update_contact_after_direct_message(
-        &self,
-        message: &MessageDto,
-        contact: &ContactDto,
-        is_viewing_contact: bool,
-    ) -> Result<Option<ContactDto>, StorageError> {
-        check_finite(message.created_at, "created_at")?;
-        self.with_write_tx(|tx| {
-            let Some((current, _)) = fetch_current_dm_contact_tx(tx, contact, message.radio_id)?
-            else {
-                return Ok(None);
-            };
-            tx.execute(
-                "UPDATE contacts SET last_message_date = CASE WHEN last_message_date IS NULL OR last_message_date < ?2 THEN ?2 ELSE last_message_date END WHERE id = ?1;",
-                params![&current.id[..], message.created_at],
-            )?;
-            if !is_viewing_contact && !current.is_blocked {
-                let mention_inc: i64 = i64::from(message.contains_self_mention);
-                tx.execute(
-                    "UPDATE contacts
-                     SET unread_count = unread_count + 1,
-                         unread_mention_count = unread_mention_count + ?2
-                     WHERE id = ?1;",
-                    params![&current.id[..], mention_inc],
-                )?;
-            }
-            Ok(Some(current))
         })
     }
 

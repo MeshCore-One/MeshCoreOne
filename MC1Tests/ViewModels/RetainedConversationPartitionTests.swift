@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import Testing
 
 @Suite("Retained conversation partition admission")
@@ -23,7 +22,7 @@ struct RetainedConversationPartitionTests {
       case (.retry, false): await model.retryMessage(message)
       case (.retry, true): await model.retryChannelMessage(message)
       }
-      await harness.joinCurrentChatDrain()
+      try await harness.joinCurrentChatDrain()
 
       let framesAfter = await harness.messageFrameCount()
       let noForeignFrame = framesAfter == framesBefore
@@ -80,7 +79,7 @@ struct RetainedConversationPartitionTests {
       await harness.radio.rejectNext(.sendMessage)
 
       await model.sendAgain(message)
-      await harness.joinCurrentChatDrain()
+      try await harness.joinCurrentChatDrain()
 
       let framesAfter = await harness.messageFrameCount()
       let realSendEntered = framesAfter == framesBefore + 1

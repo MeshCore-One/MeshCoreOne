@@ -44,7 +44,6 @@ import one.meshcore.testing.testDeviceDto
 import one.meshcore.testing.testMessageDto
 import one.meshcore.testing.testRoomMessageDto
 import one.meshcore.testing.testRoomSessionDto
-import one.meshcore.textrules.RecentlyBlockedMessageDto
 import one.meshcore.textrules.TextRulesPreference
 import one.meshcore.textrules.utf16HighlightToUtf8Span
 import one.meshcore.textrules.utf8SpanToUtf16Highlight
@@ -265,57 +264,41 @@ class RustStoreAdaptersTest {
         assertNull(utf8SpanToUtf16Highlight(body, Int.MAX_VALUE, 1))
         assertNull(utf16HighlightToUtf8Span(body, TextRulesPreference.RuleMatch.Highlight(Int.MAX_VALUE, 1)))
 
-        TestRustRuntime("mc1-rust-text-rules-utf8-").use { rt ->
-            val radioId = Uuid("30000000-0000-4000-8000-000000000001")
-            val contactId = Uuid("30000000-0000-4000-8000-000000000003")
-            rt.seedBackup(
-                devices = listOf(testDeviceDto(radioID = radioId, publicKey = ByteArray(32) { 0x11 })),
-                contacts = listOf(
-                    testContactDto(id = contactId, radioID = radioId, publicKey = ByteArray(32) { 0x44 }),
-                ),
-            )
+        TestRustRuntime("mc1-rust-text-rules-utf16-").use { rt ->
+            val link = TestMeshLink(publicKey = ByteArray(32) { 0x61 }, nodeName = "RulesRadio")
+            rt.connectLink(link)
             val repo = RustTextRulesRepository(rt.hostProvider)
             val rule = TextRulesPreference.Rule(
+                id = Uuid("20000000-0000-4000-8000-000000000099"),
                 phrase = "你好",
                 lookIn = TextRulesPreference.Rule.LookIn.MESSAGE_OR_SENDER,
                 match = TextRulesPreference.Rule.Match.CONTAINS,
             )
-            repo.recordRecentlyBlocked(
-                RecentlyBlockedMessageDto(
-                    identity = RecentlyBlockedMessageDto.Identity(
-                        radioId = radioId,
-                        conversationId = contactId,
-                        senderPrefix = null,
-                        senderTimestamp = 1_700_000_777L,
-                        textType = 0,
-                        wireText = body.encodeToByteArray(),
-                    ),
-                    arrivedAt = 1_700_000_777.0,
-                    body = body,
-                    sender = sender,
-                    conversationName = "Alice",
-                    radioName = "Self",
-                    match = TextRulesPreference.RuleMatch(
-                        rule = rule,
-                        bodyHighlights = listOf(
-                            TextRulesPreference.RuleMatch.Highlight(cafeStart, "café*".length),
-                            TextRulesPreference.RuleMatch.Highlight(cjkStart, "你好".length),
-                        ),
-                        senderHighlights = listOf(
-                            TextRulesPreference.RuleMatch.Highlight(senderCjkStart, "你好".length),
-                        ),
-                    ),
-                ),
+            repo.setPreference(TextRulesPreference(rules = listOf(rule)))
+            val ts = 1_700_000_200
+            val hdr = byteArrayOf(
+                0x08,
+                0,
+                0,
+                0,
+                ts.toByte(),
+                (ts ushr 8).toByte(),
+                (ts ushr 16).toByte(),
+                (ts ushr 24).toByte(),
             )
-            val observed = withTimeout(5_000L) { repo.observeRecentlyBlocked().first { it.isNotEmpty() } }
-            val entry = observed.single()
+            link.pushQueuedMessage(hdr + "$sender: $body".encodeToByteArray())
+            val entry = withTimeout(5_000L) { repo.observeRecentlyBlocked().first { it.isNotEmpty() } }.single()
+            assertEquals(body, entry.body)
+            assertEquals(sender, entry.sender)
+            val expectedBody = TextRulesPreference.RuleMatch.Highlight(cjkStart, "你好".length)
+            val expectedSender = TextRulesPreference.RuleMatch.Highlight(senderCjkStart, "你好".length)
+            assertEquals(listOf(expectedBody), entry.match.bodyHighlights)
+            assertEquals(listOf(expectedSender), entry.match.senderHighlights)
+            assertEquals("你好", entry.body.substring(expectedBody.location, expectedBody.location + expectedBody.length))
+            val entrySender = assertNotNull(entry.sender)
             assertEquals(
-                listOf("café*", "你好"),
-                entry.match.bodyHighlights.map { entry.body.substring(it.location, it.location + it.length) },
-            )
-            assertEquals(
-                listOf("你好"),
-                entry.match.senderHighlights.map { entry.sender!!.substring(it.location, it.location + it.length) },
+                "你好",
+                entrySender.substring(expectedSender.location, expectedSender.location + expectedSender.length),
             )
         }
     }

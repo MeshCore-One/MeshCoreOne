@@ -2347,6 +2347,9 @@
 /* Import success done button */
 "settings.backup.import.success.done" = "Gotowe";
 
+/* Export failure title */
+"settings.backup.export.error.title" = "Błąd eksportu";
+
 /* Import failure title */
 "settings.backup.import.error.title" = "Błąd importu";
 
@@ -2401,6 +2404,24 @@
 
 /* Backup error: import failed; %@ is underlying error */
 "settings.backup.error.import_failed" = "Nie udało się zaimportować kopii zapasowej: %@";
+
+/* Backup error: device storage is full */
+"settings.backup.error.disk_full" = "Za mało miejsca na tym urządzeniu.";
+
+/* Backup error: device is locked during backup operation */
+"settings.backup.error.device_locked" = "Odblokuj urządzenie przed wyeksportowaniem lub zaimportowaniem kopii zapasowej.";
+
+/* Backup error: pending radio erase blocks backup operation */
+"settings.backup.error.radio_erase_pending" = "Dokończ oczekujące usuwanie radia przed wyeksportowaniem lub zaimportowaniem kopii zapasowej.";
+
+/* Legacy migration error: insufficient storage space */
+"settings.backup.migration.error.insufficient_storage" = "Za mało miejsca na migrację danych aplikacji. Zwolnij miejsce i spróbuj ponownie.";
+
+/* Legacy migration error: migration cancelled */
+"settings.backup.migration.error.cancelled" = "Anulowano migrację danych.";
+
+/* Legacy migration error: migration failed; %@ is underlying error */
+"settings.backup.migration.error.failed" = "Nie udało się zmigrować danych aplikacji: %@";
 
 // MARK: - Export success
 

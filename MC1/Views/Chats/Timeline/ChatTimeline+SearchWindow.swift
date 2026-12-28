@@ -14,15 +14,14 @@ extension ChatTimeline {
   /// Ensures a target message from search is loaded and baked in an O(1) centered window.
   func jumpToMessageForSearch(id: UUID) async -> TimelineJumpOutcome {
     guard !Task.isCancelled else { return .cancelled }
-    guard let coordinator, let writer, let conversation else { return .cancelled }
+    guard let coordinator, coordinator.isCurrentOwner(self), let conversation else { return .cancelled }
     if itemIndexByID[id] != nil { return .loaded }
     if messagesByID[id] != nil {
-      return await awaitBakedItem(id: id, coordinator: coordinator, writer: writer) ? .loaded : .cancelled
+      return await awaitBakedItem(id: id, coordinator: coordinator) ? .loaded : .cancelled
     }
 
     let outcome = await open(
       conversation,
-      reactions: nil,
       populateMode: .centered(messageID: id),
       pruneOffWindowCaches: true
     )
@@ -30,7 +29,7 @@ extension ChatTimeline {
     switch outcome {
     case .loaded:
       guard !Task.isCancelled else { return .cancelled }
-      let baked = await awaitBakedItem(id: id, coordinator: coordinator, writer: writer)
+      let baked = await awaitBakedItem(id: id, coordinator: coordinator)
       if baked { return .loaded }
       return messagesByID[id] == nil ? .messageNotFound : .cancelled
     case .messageNotFound:
@@ -43,17 +42,16 @@ extension ChatTimeline {
   }
 
   /// Replaces a detached historical window with the live newest page and awaits its baked items.
-  func returnToLiveTail(reactions: ReactionIndexing?) async -> ChatTimelinePopulator.Outcome {
+  func returnToLiveTail() async -> ChatTimeline.Outcome {
     guard !Task.isCancelled else { return .cancelled }
-    guard let coordinator, let writer, let conversation else { return .cancelled }
+    guard let coordinator, coordinator.isCurrentOwner(self), let conversation else { return .cancelled }
     let outcome = await open(
       conversation,
-      reactions: reactions,
       populateMode: .replace,
       pruneOffWindowCaches: true
     )
     if case .loaded = outcome {
-      await awaitBakedItems(coordinator: coordinator, writer: writer)
+      await awaitBakedItems(coordinator: coordinator)
     }
     return outcome
   }
@@ -112,18 +110,17 @@ extension ChatTimeline {
   /// Awaits rendered items while draining any tail arrivals buffered during bake before clearing `hasNewerMessages`.
   func reattachLiveTailWhenBaked(
     coordinator: ChatCoordinator,
-    writer: ChatTimelineWriter,
     isDM: Bool
   ) async -> [MessageDTO] {
     var drainedMessages: [MessageDTO] = []
     while true {
-      await awaitBakedItems(coordinator: coordinator, writer: writer)
-      guard !Task.isCancelled, self.writer === writer, writer.isCurrent else {
+      await awaitBakedItems(coordinator: coordinator)
+      guard !Task.isCancelled, self.coordinator === coordinator, coordinator.isCurrentOwner(self) else {
         return drainedMessages
       }
       guard !pendingTailArrivals.isEmpty else {
         isBufferingTailArrivals = false
-        writer.updateRenderState { $0.with(hasNewerMessages: false) }
+        coordinator.updateRenderState(owner: self) { $0.with(hasNewerMessages: false) }
         return drainedMessages
       }
 
@@ -139,50 +136,27 @@ extension ChatTimeline {
       )
       guard !merged.added.isEmpty else { continue }
 
-      await bake.precomputeOffMain(for: merged.added, envInputs: envInputs, priority: .userInitiated)
-      guard !Task.isCancelled, self.writer === writer, writer.isCurrent else {
-        return drainedMessages
-      }
-
-      let currentMerge = Self.mergeBufferedTailArrivals(
-        into: coordinator.messages,
-        buffered: merged.added,
-        isDM: isDM,
-        bake: bake,
-        oldestCursor: coordinator.renderState.oldestCursor,
-        newestCursor: coordinator.renderState.newestCursor
-      )
-      guard !currentMerge.added.isEmpty else { continue }
-
-      let reordered = MessageDTO.reorderSameSenderClusters(currentMerge.merged)
-      writer.replaceMessagesPreservingByID(reordered)
-      writer.updateRenderState { current in
+      let reordered = MessageDTO.reorderSameSenderClusters(merged.merged)
+      coordinator.replaceMessagesPreservingByID(reordered, owner: self)
+      coordinator.updateRenderState(owner: self) { current in
         current.with(
-          oldestCursor: .some(currentMerge.oldestCursor),
-          newestCursor: .some(currentMerge.newestCursor),
-          totalFetchedCount: current.totalFetchedCount + currentMerge.added.count
+          oldestCursor: .some(merged.oldestCursor),
+          newestCursor: .some(merged.newestCursor),
+          totalFetchedCount: current.totalFetchedCount + merged.added.count
         )
       }
-      bake.bakeAll(
-        messages: coordinator.messages,
-        writer: writer,
-        envInputs: envInputs,
-        senderTables: senderTablesProvider(),
-        postApply: postApply
-      )
-      drainedMessages.append(contentsOf: currentMerge.added)
+      rebakeAll()
+      drainedMessages.append(contentsOf: merged.added)
     }
   }
 
   func awaitBakedItem(
     id: UUID,
     coordinator: ChatCoordinator,
-    writer: ChatTimelineWriter,
     canContinue: @MainActor () -> Bool = { true }
   ) async -> Bool {
     await awaitBaked(
       coordinator: coordinator,
-      writer: writer,
       canContinue: canContinue,
       hasWorkRemaining: { messagesByID[id] != nil },
       isReady: { itemIndexByID[id] != nil }
@@ -190,12 +164,10 @@ extension ChatTimeline {
   }
 
   func awaitBakedItems(
-    coordinator: ChatCoordinator,
-    writer: ChatTimelineWriter
+    coordinator: ChatCoordinator
   ) async {
     _ = await awaitBaked(
       coordinator: coordinator,
-      writer: writer,
       canContinue: { true },
       hasWorkRemaining: { true },
       isReady: { itemsMatchLoadedMessages(coordinator) }
@@ -204,7 +176,6 @@ extension ChatTimeline {
 
   private func awaitBaked(
     coordinator: ChatCoordinator,
-    writer: ChatTimelineWriter,
     canContinue: @MainActor () -> Bool,
     hasWorkRemaining: @MainActor () -> Bool,
     isReady: @MainActor () -> Bool
@@ -212,8 +183,7 @@ extension ChatTimeline {
     while !Task.isCancelled,
           canContinue(),
           self.coordinator === coordinator,
-          self.writer === writer,
-          writer.isCurrent {
+          coordinator.isCurrentOwner(self) {
       if isReady() { return true }
       guard hasWorkRemaining() else { return false }
       let generation = coordinator.renderStateID

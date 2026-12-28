@@ -1,4 +1,4 @@
-import MeshCore
+import MC1Services
 import SwiftUI
 
 extension ContactType {

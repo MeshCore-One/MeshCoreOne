@@ -10,8 +10,8 @@ use crate::types::{
     SEND_QUEUE_PARK_TIMEOUT_MS,
 };
 use mc1_codecs::media::{
-    ChannelMessagePreflightError, is_mco_image_channel_data_text, parse_channel_mesh_seq,
-    prepare_channel_message,
+    ChannelMessagePreflightError, MessageTransport, is_mco_image_channel_data_text,
+    parse_channel_mesh_seq, prepare_channel_message,
 };
 use mc1_codecs::reactions::generate_message_hash;
 use mc1_codecs::{MonotonicMillis, PublicKey, RadioId};
@@ -23,8 +23,8 @@ use mc1_store::store::messages::{
     MESSAGE_STATUS_PENDING, PENDING_SEND_KIND_CHANNEL, PENDING_SEND_KIND_DM,
 };
 use mc1_store::store::reactions::channel_reaction_target;
+use meshcore::ContactType;
 use meshcore::protocol_limits::{MAX_DIRECT_MESSAGE_LENGTH, MAX_DM_TEXT_BYTES};
-use meshcore::{ContactType, ErrorCode};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 fn emit_msg_enqueued(fx: &mut Fx, has_contact: bool, has_channel: bool) {
@@ -35,9 +35,7 @@ fn emit_msg_enqueued(fx: &mut Fx, has_contact: bool, has_channel: bool) {
     if has_channel {
         scopes |= crate::types::DirtyScopes::CHANNELS;
     }
-    fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-        scopes,
-    )));
+    fx.push(EngineEffect::Dirty(scopes));
 }
 
 pub(crate) fn enqueue_err_to_session(err: AppEngineError) -> SessionError {
@@ -55,21 +53,6 @@ pub(crate) const fn is_transport_error(err: &SessionError) -> bool {
             | SessionError::ConnectionLost
             | SessionError::WriteFailed(WriteError::Failed)
     )
-}
-
-pub const fn is_transient_dm_session_error(err: &SessionError) -> bool {
-    is_transport_error(err)
-        || matches!(err, SessionError::DeviceError { code } if *code == ErrorCode::TableFull.as_byte())
-}
-
-pub const fn is_transient_channel_session_error(err: &SessionError, sent_datagram: bool) -> bool {
-    let retryable = if sent_datagram {
-        ErrorCode::TableFull.as_byte()
-    } else {
-        ErrorCode::NotFound.as_byte()
-    };
-    is_transport_error(err)
-        || matches!(err, SessionError::DeviceError { code } if *code == retryable)
 }
 
 #[derive(Debug, Clone)]
@@ -247,7 +230,7 @@ pub(crate) fn outgoing_message_dto(
         text_type: 0,
         timestamp,
         timestamp_corrected: false,
-        transport_raw_value: None,
+        transport_raw_value: Some(MessageTransport::Text.as_i64() as u8),
     }
 }
 
@@ -292,7 +275,7 @@ fn reject_repeater_or_sensor(type_raw_value: u8) -> Result<(), AppEngineError> {
 
 impl AppEngine {
     pub(crate) fn effective_max_dm_bytes(&self, is_single_attempt: bool) -> usize {
-        if !is_single_attempt && crate::types::DmSendBudget::default().total_attempts() > 4 {
+        if !is_single_attempt && self.dm_send_budget.total_attempts() > 4 {
             MAX_DM_TEXT_BYTES
         } else {
             MAX_DIRECT_MESSAGE_LENGTH
@@ -533,7 +516,22 @@ impl AppEngine {
             .and_then(|a| Some((a.radio_id?, a.node_name().to_owned(), a.firmware_version)))
             .ok_or(AppEngineError::NotConnected)?;
         let local_node_name = (!self_name.is_empty()).then_some(self_name.clone());
-        let prepared = prepare_channel_message(&req.text, &self_name, fw, req.force_group_text)
+        let existing = self.store.fetch_message(req.message_id)?;
+        let preflight_name = if req.is_resend
+            && !req.force_group_text
+            && fw >= crate::types::CHANNEL_DATA_MIN_FIRMWARE_VERSION
+            && (mc1_codecs::media::is_mco_image_text(&req.text)
+                || parse_channel_mesh_seq(&req.text).is_some())
+        {
+            existing
+                .as_ref()
+                .and_then(|m| m.sender_node_name.as_deref())
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&self_name)
+        } else {
+            &self_name
+        };
+        let prepared = prepare_channel_message(&req.text, preflight_name, fw, req.force_group_text)
             .map_err(|err| match err {
                 ChannelMessagePreflightError::MessageTooLong { .. } => {
                     AppEngineError::InvalidState("channel message exceeds maximum length")
@@ -547,16 +545,19 @@ impl AppEngine {
                 ChannelMessagePreflightError::NotConnected => AppEngineError::NotConnected,
             })?;
         let text = prepared.canonical_text;
-        let sender_name = if prepared.force_group_text
-            && (parse_channel_mesh_seq(&text).is_some() || is_mco_image_channel_data_text(&text))
-        {
-            None
+        let transport = if prepared.force_group_text {
+            MessageTransport::Text
+        } else if is_mco_image_channel_data_text(&text) {
+            MessageTransport::ChannelDataMcoImage
+        } else if parse_channel_mesh_seq(&text).is_some() {
+            MessageTransport::ChannelDataMeshSeq
         } else {
-            prepared
-                .sender_node_name
-                .or_else(|| local_node_name.clone())
+            MessageTransport::Text
         };
-        let existed = self.store.fetch_message(req.message_id)?.is_some();
+        let sender_name = prepared
+            .sender_node_name
+            .or_else(|| local_node_name.clone());
+        let existed = existing.is_some();
         let is_replacement = existed || req.is_resend;
         if !existed {
             let mut msg =
@@ -564,6 +565,7 @@ impl AppEngine {
             msg.channel_index = Some(req.channel_index);
             msg.text_type = req.text_type;
             msg.sender_node_name = sender_name;
+            msg.transport_raw_value = Some(transport.as_i64() as u8);
             let datagram = classify_outgoing_channel_datagram(
                 req.channel_index,
                 fw,
@@ -583,7 +585,6 @@ impl AppEngine {
                 self.harvest_datagram_paths(radio_id, &msg, dt, &df, f64::from(msg.timestamp), fx)?;
             }
         }
-        emit_msg_enqueued(fx, false, true);
         let pending_id = self.stage_pending_send(
             radio_id,
             req.message_id,
@@ -597,6 +598,7 @@ impl AppEngine {
             is_replacement.then_some(text.as_str()),
             clock.unix.0,
         )?;
+        emit_msg_enqueued(fx, false, true);
         let mut replaced_handle = None;
         if let Some(a) = self.active.as_mut() {
             if is_replacement {
@@ -763,7 +765,11 @@ impl AppEngine {
         }
         let updated = self
             .store
-            .update_message_status_unless_delivered(message_id, MESSAGE_STATUS_FAILED)?;
+            .update_message_status_unless_delivered_with_reaction(
+                message_id,
+                MESSAGE_STATUS_FAILED,
+            )?
+            .updated;
         if updated {
             fx.push(EngineEffect::Push(
                 crate::types::PushEvent::MessageStatusResolved {

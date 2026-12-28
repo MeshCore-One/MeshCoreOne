@@ -63,17 +63,19 @@ suspend fun MessageService.sendDirectMessage(
             replyToID = replyToID,
         ),
     )
-    dispatchSessionAction(
-        FfiSessionAction.EnqueueDirectMessage(
-            messageId = messageID.toFfiBytes(),
-            contactId = to.id.toFfiBytes(),
-            text = preparedText,
-            textType = textType.raw.toUByte(),
-            replyToId = replyToID?.toFfiBytes(),
-            isResend = false,
-            isSingleAttempt = false,
-        ),
-    )
+    callRustSendAction {
+        dispatchSessionAction(
+            FfiSessionAction.EnqueueDirectMessage(
+                messageId = messageID.toFfiBytes(),
+                contactId = to.id.toFfiBytes(),
+                text = preparedText,
+                textType = textType.raw.toUByte(),
+                replyToId = replyToID?.toFfiBytes(),
+                isResend = false,
+                isSingleAttempt = false,
+            ),
+        )
+    }
     return store.fetchMessage(messageID) ?: draft
 }
 

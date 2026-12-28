@@ -91,7 +91,6 @@ final class RepeaterSettingsViewModel {
   // MARK: - Cleanup
 
   func cleanup() async {
-    await repeaterAdminService?.setCLIHandler { _, _ in }
     helper.cleanup()
   }
 
@@ -117,15 +116,6 @@ final class RepeaterSettingsViewModel {
       await self?.fetchNodeInfo()
     }
 
-    registerBehaviorLateRecovery()
-
-    // Register CLI handler for late responses
-    await repeaterAdminService.setCLIHandler { [weak self] message, contact in
-      await MainActor.run {
-        guard let self, self.matches(contact) else { return }
-        self.helper.handleCommonLateResponse(message.text)
-      }
-    }
     guard !Task.isCancelled else { return }
 
     // Detached so configure returns immediately and the node CLI send
@@ -137,15 +127,8 @@ final class RepeaterSettingsViewModel {
     }
   }
 
-  private func matches(_ contact: ContactDTO) -> Bool {
-    guard let session = helper.session else { return false }
-    return session.publicKey.prefix(6) == contact.publicKey.prefix(6)
-  }
-
   func reset() {
     behaviorEpoch.bump()
-    behaviorTicket = nil
-    regionsEpoch.bump()
     helper.reset()
     repeaterEnabled = nil
     originalRepeaterEnabled = nil
@@ -178,8 +161,6 @@ final class RepeaterSettingsViewModel {
   private var isLoadingNodeInfo = false
   private var didScheduleNodeInfo = false
   private var behaviorEpoch = Epoch()
-  private var behaviorTicket: Epoch.Ticket?
-  private var regionsEpoch = Epoch()
 
   private func fetchNodeInfo() async {
     guard !isLoadingNodeInfo, let session = helper.session, let repeaterAdminService else { return }
@@ -197,57 +178,11 @@ final class RepeaterSettingsViewModel {
     }
   }
 
-  // MARK: - Late Reply Recovery
-
-  private var behaviorSectionComplete: Bool {
-    originalRepeaterEnabled != nil && originalAdvertIntervalMinutes != nil
-      && originalFloodAdvertIntervalHours != nil && originalFloodMaxHops != nil
-  }
-
-  private func registerBehaviorLateRecovery() {
-    helper.registerLateRecovery(query: "get repeat") { [weak self] value in
-      guard let self, let behaviorTicket, behaviorTicket.isCurrent(in: behaviorEpoch) else { return }
-      guard case let .repeatMode(enabled) = value else { return }
-      _ = behaviorTicket.publish(enabled, current: &repeaterEnabled, baseline: &originalRepeaterEnabled, in: behaviorEpoch)
-      behaviorError = false
-      if behaviorSectionComplete { isLoadingBehavior = false }
-    }
-    helper.registerLateRecovery(query: "get advert.interval") { [weak self] value in
-      guard let self, let behaviorTicket, behaviorTicket.isCurrent(in: behaviorEpoch) else { return }
-      guard case let .advertInterval(minutes) = value else { return }
-      _ = behaviorTicket.publish(
-        minutes,
-        current: &advertIntervalMinutes,
-        baseline: &originalAdvertIntervalMinutes,
-        in: behaviorEpoch
-      )
-      if behaviorSectionComplete { isLoadingBehavior = false }
-    }
-    helper.registerLateRecovery(query: "get flood.advert.interval") { [weak self] value in
-      guard let self, let behaviorTicket, behaviorTicket.isCurrent(in: behaviorEpoch) else { return }
-      guard case let .floodAdvertInterval(hours) = value else { return }
-      _ = behaviorTicket.publish(
-        hours,
-        current: &floodAdvertIntervalHours,
-        baseline: &originalFloodAdvertIntervalHours,
-        in: behaviorEpoch
-      )
-      if behaviorSectionComplete { isLoadingBehavior = false }
-    }
-    helper.registerLateRecovery(query: "get flood.max") { [weak self] value in
-      guard let self, let behaviorTicket, behaviorTicket.isCurrent(in: behaviorEpoch) else { return }
-      guard case let .floodMax(hops) = value else { return }
-      _ = behaviorTicket.publish(hops, current: &floodMaxHops, baseline: &originalFloodMaxHops, in: behaviorEpoch)
-      if behaviorSectionComplete { isLoadingBehavior = false }
-    }
-  }
-
   // MARK: - Behavior Fetch/Apply
 
   func fetchBehaviorSettings() async {
     behaviorEpoch.bump()
     let ticket = behaviorEpoch.ticket()
-    behaviorTicket = ticket
     isLoadingBehavior = true
     behaviorError = false
     defer {
@@ -255,75 +190,49 @@ final class RepeaterSettingsViewModel {
         isLoadingBehavior = false
       }
     }
+    let isCurrent = { ticket.isCurrent(in: self.behaviorEpoch) }
     var hadTimeout = false
 
-    do {
-      let response = try await helper.sendAndWait("get repeat")
-      guard ticket.isCurrent(in: behaviorEpoch) else { return }
-      if case let .repeatMode(enabled) = CLIResponse.parse(response, forQuery: "get repeat") {
-        _ = ticket.publish(enabled, current: &repeaterEnabled, baseline: &originalRepeaterEnabled, in: behaviorEpoch)
-      }
-    } catch is CancellationError {
-      return
-    } catch {
-      guard ticket.isCurrent(in: behaviorEpoch) else { return }
-      if case RemoteNodeError.timeout = error { hadTimeout = true }
-      logger.warning("Failed to get repeat mode: \(error)")
-    }
+    hadTimeout = await helper.fetchBehaviorFieldTimedOut(
+      "get repeat",
+      parse: { if case let .repeatMode(v) = $0 { v } else { nil } },
+      isCurrent: isCurrent,
+      apply: { _ = ticket.publish($0, current: &repeaterEnabled, baseline: &originalRepeaterEnabled, in: behaviorEpoch) }
+    ) || hadTimeout
+    guard isCurrent() else { return }
 
-    do {
-      let response = try await helper.sendAndWait("get advert.interval")
-      guard ticket.isCurrent(in: behaviorEpoch) else { return }
-      if case let .advertInterval(minutes) = CLIResponse.parse(response, forQuery: "get advert.interval") {
+    hadTimeout = await helper.fetchBehaviorFieldTimedOut(
+      "get advert.interval",
+      parse: { if case let .advertInterval(v) = $0 { v } else { nil } },
+      isCurrent: isCurrent,
+      apply: {
         _ = ticket.publish(
-          minutes,
-          current: &advertIntervalMinutes,
-          baseline: &originalAdvertIntervalMinutes,
-          in: behaviorEpoch
+          $0, current: &advertIntervalMinutes, baseline: &originalAdvertIntervalMinutes, in: behaviorEpoch
         )
       }
-    } catch is CancellationError {
-      return
-    } catch {
-      guard ticket.isCurrent(in: behaviorEpoch) else { return }
-      if case RemoteNodeError.timeout = error { hadTimeout = true }
-      logger.warning("Failed to get advert interval: \(error)")
-    }
+    ) || hadTimeout
+    guard isCurrent() else { return }
 
-    do {
-      let response = try await helper.sendAndWait("get flood.advert.interval")
-      guard ticket.isCurrent(in: behaviorEpoch) else { return }
-      if case let .floodAdvertInterval(hours) = CLIResponse.parse(response, forQuery: "get flood.advert.interval") {
+    hadTimeout = await helper.fetchBehaviorFieldTimedOut(
+      "get flood.advert.interval",
+      parse: { if case let .floodAdvertInterval(v) = $0 { v } else { nil } },
+      isCurrent: isCurrent,
+      apply: {
         _ = ticket.publish(
-          hours,
-          current: &floodAdvertIntervalHours,
-          baseline: &originalFloodAdvertIntervalHours,
-          in: behaviorEpoch
+          $0, current: &floodAdvertIntervalHours, baseline: &originalFloodAdvertIntervalHours, in: behaviorEpoch
         )
       }
-    } catch is CancellationError {
-      return
-    } catch {
-      guard ticket.isCurrent(in: behaviorEpoch) else { return }
-      if case RemoteNodeError.timeout = error { hadTimeout = true }
-      logger.warning("Failed to get flood advert interval: \(error)")
-    }
+    ) || hadTimeout
+    guard isCurrent() else { return }
 
-    do {
-      let response = try await helper.sendAndWait("get flood.max")
-      guard ticket.isCurrent(in: behaviorEpoch) else { return }
-      if case let .floodMax(hops) = CLIResponse.parse(response, forQuery: "get flood.max") {
-        _ = ticket.publish(hops, current: &floodMaxHops, baseline: &originalFloodMaxHops, in: behaviorEpoch)
-      }
-    } catch is CancellationError {
-      return
-    } catch {
-      guard ticket.isCurrent(in: behaviorEpoch) else { return }
-      if case RemoteNodeError.timeout = error { hadTimeout = true }
-      logger.warning("Failed to get flood max: \(error)")
-    }
+    hadTimeout = await helper.fetchBehaviorFieldTimedOut(
+      "get flood.max",
+      parse: { if case let .floodMax(v) = $0 { v } else { nil } },
+      isCurrent: isCurrent,
+      apply: { _ = ticket.publish($0, current: &floodMaxHops, baseline: &originalFloodMaxHops, in: behaviorEpoch) }
+    ) || hadTimeout
+    guard isCurrent() else { return }
 
-    guard ticket.isCurrent(in: behaviorEpoch) else { return }
     if hadTimeout {
       behaviorError = true
     }
@@ -343,72 +252,65 @@ final class RepeaterSettingsViewModel {
 
     helper.applyEpoch.bump()
     let ticket = helper.applyEpoch.ticket()
-    let sentRepeaterEnabled = repeaterEnabled
-    let sentAdvert = advertIntervalMinutes
-    let sentFloodAdvert = floodAdvertIntervalHours
-    let sentFloodMax = floodMaxHops
+    let isCurrent = { ticket.isCurrent(in: self.helper.applyEpoch) }
     helper.isApplying = true
     helper.errorMessage = nil
 
     do {
       var allSucceeded = true
-
-      if let repeaterEnabled, repeaterEnabled != originalRepeaterEnabled {
-        let response = try await helper.sendAndWait("set repeat \(repeaterEnabled ? "on" : "off")")
-        guard ticket.isCurrent(in: helper.applyEpoch) else { return }
-        if case .ok = CLIResponse.parse(response) {
+      allSucceeded = try await helper.applyBehaviorField(
+        command: "set repeat",
+        value: repeaterEnabled,
+        original: originalRepeaterEnabled,
+        format: { $0 ? "on" : "off" },
+        isCurrent: isCurrent,
+        onApplied: { applied in
           _ = ticket.adoptApplied(
-            sentRepeaterEnabled,
-            current: repeaterEnabled,
-            baseline: &originalRepeaterEnabled,
-            in: helper.applyEpoch
+            applied, current: repeaterEnabled, baseline: &originalRepeaterEnabled, in: helper.applyEpoch
           )
-        } else {
-          allSucceeded = false
         }
-      }
-
-      if let advertIntervalMinutes, advertIntervalMinutes != originalAdvertIntervalMinutes {
-        let response = try await helper.sendAndWait("set advert.interval \(advertIntervalMinutes)")
-        guard ticket.isCurrent(in: helper.applyEpoch) else { return }
-        if case .ok = CLIResponse.parse(response) {
+      ) && allSucceeded
+      allSucceeded = try await helper.applyBehaviorField(
+        command: "set advert.interval",
+        value: advertIntervalMinutes,
+        original: originalAdvertIntervalMinutes,
+        format: String.init,
+        isCurrent: isCurrent,
+        onApplied: { applied in
           _ = ticket.adoptApplied(
-            sentAdvert,
-            current: advertIntervalMinutes,
-            baseline: &originalAdvertIntervalMinutes,
-            in: helper.applyEpoch
+            applied, current: advertIntervalMinutes, baseline: &originalAdvertIntervalMinutes, in: helper.applyEpoch
           )
-        } else {
-          allSucceeded = false
         }
-      }
-
-      if let floodAdvertIntervalHours, floodAdvertIntervalHours != originalFloodAdvertIntervalHours {
-        let response = try await helper.sendAndWait("set flood.advert.interval \(floodAdvertIntervalHours)")
-        guard ticket.isCurrent(in: helper.applyEpoch) else { return }
-        if case .ok = CLIResponse.parse(response) {
+      ) && allSucceeded
+      allSucceeded = try await helper.applyBehaviorField(
+        command: "set flood.advert.interval",
+        value: floodAdvertIntervalHours,
+        original: originalFloodAdvertIntervalHours,
+        format: String.init,
+        isCurrent: isCurrent,
+        onApplied: { applied in
           _ = ticket.adoptApplied(
-            sentFloodAdvert,
+            applied,
             current: floodAdvertIntervalHours,
             baseline: &originalFloodAdvertIntervalHours,
             in: helper.applyEpoch
           )
-        } else {
-          allSucceeded = false
         }
-      }
-
-      if let floodMaxHops, floodMaxHops != originalFloodMaxHops {
-        let response = try await helper.sendAndWait("set flood.max \(floodMaxHops)")
-        guard ticket.isCurrent(in: helper.applyEpoch) else { return }
-        if case .ok = CLIResponse.parse(response) {
-          _ = ticket.adoptApplied(sentFloodMax, current: floodMaxHops, baseline: &originalFloodMaxHops, in: helper.applyEpoch)
-        } else {
-          allSucceeded = false
+      ) && allSucceeded
+      allSucceeded = try await helper.applyBehaviorField(
+        command: "set flood.max",
+        value: floodMaxHops,
+        original: originalFloodMaxHops,
+        format: String.init,
+        isCurrent: isCurrent,
+        onApplied: { applied in
+          _ = ticket.adoptApplied(
+            applied, current: floodMaxHops, baseline: &originalFloodMaxHops, in: helper.applyEpoch
+          )
         }
-      }
+      ) && allSucceeded
 
-      guard ticket.isCurrent(in: helper.applyEpoch) else { return }
+      guard isCurrent() else { return }
       if allSucceeded {
         await helper.flashSuccess(
           setApplying: { helper.isApplying = $0 },
@@ -419,13 +321,13 @@ final class RepeaterSettingsViewModel {
         helper.errorMessage = L10n.RemoteNodes.RemoteNodes.Settings.someSettingsFailedToApply
       }
     } catch is CancellationError {
-      guard ticket.isCurrent(in: helper.applyEpoch) else { return }
+      guard isCurrent() else { return }
     } catch {
-      guard ticket.isCurrent(in: helper.applyEpoch) else { return }
+      guard isCurrent() else { return }
       helper.errorMessage = error.userFacingMessage
     }
 
-    guard ticket.isCurrent(in: helper.applyEpoch) else { return }
+    guard isCurrent() else { return }
     helper.isApplying = false
   }
 }

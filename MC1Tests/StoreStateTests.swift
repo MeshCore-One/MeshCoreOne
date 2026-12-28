@@ -225,11 +225,8 @@ final class StoreStatePurchaseTests {
 
   @Test
   func `restore that the user cancels maps to .cancelled, not .completed`() async {
-    let service = StoreService()
+    let service = StoreService(syncAppStore: { throw StoreKitError.userCancelled })
     await service.load()
-    // AppStore.sync() cannot be made to throw userCancelled from SKTestSession; the seam
-    // throws on its behalf so the `.cancelled` arm of `RestoreOutcome` is reachable.
-    service.appStoreSyncForTesting = { throw StoreKitError.userCancelled }
     let state = StoreState(service: service, defaults: freshDefaults())
 
     await state.restorePurchases()

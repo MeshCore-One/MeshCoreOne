@@ -9,9 +9,6 @@ final class RoomStatusViewModel {
 
   var helper = NodeStatusViewModel()
   private var statusEpoch = Epoch()
-  #if DEBUG
-    var requestStatusForTesting: (@Sendable (UUID) async throws -> StatusResponse)?
-  #endif
 
   func reset() {
     statusEpoch.bump()
@@ -35,12 +32,12 @@ final class RoomStatusViewModel {
   func configure(
     roomAdminService: @escaping @MainActor () -> RoomAdminService?,
     contactService: @escaping @MainActor () -> ContactService?,
-    nodeSnapshotService: @escaping @MainActor () -> NodeSnapshotService?
+    dataStore: @escaping @MainActor () -> PersistenceStore?
   ) {
     roomAdminServiceProvider = roomAdminService
     helper.configure(
       contactService: contactService,
-      nodeSnapshotService: nodeSnapshotService
+      dataStore: dataStore
     )
   }
 
@@ -85,20 +82,12 @@ final class RoomStatusViewModel {
 
     statusEpoch.bump()
     let ticket = statusEpoch.ticket()
-    #if DEBUG
-      let hookedStatus = requestStatusForTesting
-    #endif
     await helper.runRetryingSectionRequest(
       operationName: "status",
       setLoading: { self.helper.isLoadingStatus = $0 },
       setError: { self.helper.statusSectionError = $0 },
-      operation: { [roomAdminService] _ in
-        #if DEBUG
-          if let hookedStatus {
-            return try await hookedStatus(session.id)
-          }
-        #endif
-        return try await roomAdminService.requestStatus(sessionID: session.id, priority: .interactive)
+      operation: { [roomAdminService] in
+        try await roomAdminService.requestStatus(sessionID: session.id, priority: .interactive)
       },
       onSuccess: { [ticket] response in
         guard ticket.isCurrent(in: self.statusEpoch) else { return }
@@ -125,7 +114,7 @@ final class RoomStatusViewModel {
       operationName: "telemetry",
       setLoading: { self.helper.isLoadingTelemetry = $0 },
       setError: { self.helper.telemetrySectionError = $0 },
-      operation: { [roomAdminService] _ in
+      operation: { [roomAdminService] in
         try await roomAdminService.requestTelemetry(sessionID: session.id, priority: .interactive)
       },
       onSuccess: { await self.helper.handleTelemetryResponse($0) }

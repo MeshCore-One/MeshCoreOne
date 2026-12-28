@@ -1,5 +1,4 @@
 import Foundation
-import MeshCore
 
 public enum RemoteNodeError: Error, LocalizedError, Sendable {
   case notConnected
@@ -15,7 +14,6 @@ public enum RemoteNodeError: Error, LocalizedError, Sendable {
   case sessionNotFound
   case passwordNotFound
   case floodRouted // Keep-alive requires direct path
-  case pathDiscoveryFailed
   case contactNotFound
   case radioContactsFull // Radio's contact table is full; cannot auto-add a missing node
   case cancelled // Login cancelled due to duplicate attempt or shutdown
@@ -49,8 +47,6 @@ public enum RemoteNodeError: Error, LocalizedError, Sendable {
       "Password not found in keychain"
     case .floodRouted:
       "Keep-alive requires direct routing path"
-    case .pathDiscoveryFailed:
-      "Failed to establish direct path"
     case .contactNotFound:
       "Contact not found in database"
     case .radioContactsFull:

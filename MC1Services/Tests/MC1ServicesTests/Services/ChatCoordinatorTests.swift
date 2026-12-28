@@ -77,12 +77,8 @@ struct ChatCoordinatorTests {
     #expect(coordinator.renderStateID == renderIDBefore &+ 1)
   }
 
-  /// Regression: when `rebuildItems` completes but a fresher mutation has
-  /// advanced `renderStateID`, `setRenderState` rejects the build and the
-  /// `renderStateInvalidated` callback must fire so the view model knows
-  /// to reassemble inputs and call `rebuildItems` again.
   @Test
-  func `rebuildItems fires renderStateInvalidated when setRenderState rejects stale build`() async {
+  func `scheduleBake fires renderStateInvalidated when setRenderState rejects stale build`() async {
     let coordinator = ChatCoordinator.makeForTesting()
     let message = MessageDTO.testDirectMessage()
     _ = coordinator.append(message)
@@ -92,45 +88,40 @@ struct ChatCoordinatorTests {
       invalidatedBox.value += 1
     }
 
-    // Build minimal inputs for a single message. The off-main builder
-    // loop must complete (not be cancelled) so the stale-reject path runs.
-    let inputs: [(MessageDTO, MessageBuildInputs)] = [
-      (message, MessageBuildInputs(
-        messageID: message.id,
-        previewState: .idle,
-        loadedPreview: nil,
-        cachedURL: nil,
-        isInlineImageURL: false,
-        hasInlineImageRef: false,
-        hasPreviewImageRef: false,
-        hasPreviewIconRef: false,
-        imageIsGIF: false,
-        formattedText: nil,
-        baseColor: .incoming,
-        formattedPath: nil,
-        senderResolution: NodeNameResolution(displayName: "", matchKind: .unresolved),
-        showTimestamp: false,
-        showDirectionGap: false,
-        showSenderName: false,
-        showNewMessagesDivider: false
-      ))
-    ]
+    let inputs = MessageBuildInputs(
+      messageID: message.id,
+      previewState: .idle,
+      loadedPreview: nil,
+      cachedURL: nil,
+      isInlineImageURL: false,
+      hasInlineImageRef: false,
+      hasPreviewImageRef: false,
+      hasPreviewIconRef: false,
+      imageIsGIF: false,
+      formattedText: nil,
+      baseColor: .incoming,
+      formattedPath: nil,
+      senderResolution: NodeNameResolution(displayName: "", matchKind: .unresolved),
+      showTimestamp: false,
+      showDirectionGap: false,
+      showSenderName: false,
+      showNewMessagesDivider: false
+    )
 
-    // Kick off rebuildItems, which captures the current renderStateID.
-    coordinator.rebuildItems(inputs: inputs, envInputs: .default)
+    coordinator.scheduleBakeInternal(
+      work: { @concurrent in
+        [MessageFragmentBuilder.makeItem(for: message, inputs: inputs, envInputs: .default)]
+      },
+      apply: { items in
+        coordinator.renderState.with(items: items, itemIndexByID: items.indexByID())
+      }
+    )
 
-    // Advance renderStateID before the off-main build lands on main,
-    // so setRenderState will reject the result.
+    // Advance renderStateID before the off-main bake lands on main.
     _ = coordinator.append(MessageDTO.testDirectMessage())
 
-    // Wait for the in-flight build task to finish. The off-main loop
-    // and the trailing MainActor.run (which fires the invalidation
-    // callback on the stale-reject path) both complete before `.value`
-    // returns.
     await coordinator.buildItemsTask?.value
 
-    // The off-main build finished; renderState must be unchanged (reject)
-    // and the invalidation callback must have fired exactly once.
     #expect(coordinator.renderState.items.isEmpty)
     #expect(invalidatedBox.value == 1)
   }
@@ -190,22 +181,32 @@ struct ChatCoordinatorTests {
   /// an unrelated event forced a full timeline rebuild.
   @Test
   func `applyReloadedIDs invokes renderItemRebuilder after refreshing a DTO`() async throws {
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let dataStore = PersistenceStore(modelContainer: container)
-    let registry = ChatCoordinatorRegistry(dataStore: dataStore)
-
     let radioID = UUID()
     let contactID = UUID()
-    let conversationID = ChatConversationID.dm(radioID: radioID, contactID: contactID)
-    let coordinator = registry.coordinator(for: conversationID)
-
     let initial = MessageDTO.testDirectMessage(
       radioID: radioID,
       contactID: contactID,
       text: "before",
       status: .sending
     )
-    try await dataStore.saveMessage(initial)
+    let (runtime, dataStore) = try TestRustSeed.open(
+      devices: [.init(radioID: radioID)],
+      contacts: [.init(id: contactID, radioID: radioID)],
+      messages: [
+        .init(
+          id: initial.id,
+          radioID: radioID,
+          contactID: contactID,
+          text: initial.text,
+          status: .failed
+        )
+      ]
+    )
+    defer { runtime.shutdown() }
+    let registry = ChatCoordinatorRegistry(dataStore: dataStore)
+
+    let conversationID = ChatConversationID.dm(radioID: radioID, contactID: contactID)
+    let coordinator = registry.coordinator(for: conversationID)
     _ = coordinator.append(initial)
 
     let rebuiltIDs = MainActorBox<[UUID]>(value: [])
@@ -213,15 +214,8 @@ struct ChatCoordinatorTests {
       rebuiltIDs.value.append(id)
     }
 
-    // Simulate an ack landing in the store after the coordinator has
-    // already loaded the message: status flips from `.sending` to
-    // `.sent` via the normal update path.
-    try await dataStore.updateMessageStatus(id: initial.id, status: .sent)
-
     coordinator.enqueueReload(messageID: initial.id)
 
-    // Drain the coalesced reload. The implementation schedules a
-    // detached Task, so poll until `reloadInFlight` clears.
     let deadline = ContinuousClock.now + .seconds(10)
     while coordinator.reloadInFlight, ContinuousClock.now < deadline {
       try? await Task.sleep(for: .milliseconds(10))
@@ -229,7 +223,7 @@ struct ChatCoordinatorTests {
 
     #expect(!coordinator.reloadInFlight)
     #expect(rebuiltIDs.value == [initial.id])
-    #expect(coordinator.messagesByID[initial.id]?.status == .sent)
+    #expect(coordinator.messagesByID[initial.id]?.status == .failed)
   }
 
   /// Regression: once a row has flipped to `.failed`, a stale event-stream
@@ -304,22 +298,32 @@ struct ChatCoordinatorTests {
   /// corresponding `MessageItem` to refresh.
   @Test
   func `applyReloadedIDs skips renderItemRebuilder for unknown IDs`() async throws {
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let dataStore = PersistenceStore(modelContainer: container)
-    let registry = ChatCoordinatorRegistry(dataStore: dataStore)
-
     let radioID = UUID()
     let contactID = UUID()
-    let conversationID = ChatConversationID.dm(radioID: radioID, contactID: contactID)
-    let coordinator = registry.coordinator(for: conversationID)
-
     let pagedOut = MessageDTO.testDirectMessage(
       radioID: radioID,
       contactID: contactID,
       text: "paged out",
       status: .sent
     )
-    try await dataStore.saveMessage(pagedOut)
+    let (runtime, dataStore) = try TestRustSeed.open(
+      devices: [.init(radioID: radioID)],
+      contacts: [.init(id: contactID, radioID: radioID)],
+      messages: [
+        .init(
+          id: pagedOut.id,
+          radioID: radioID,
+          contactID: contactID,
+          text: pagedOut.text,
+          status: .sent
+        )
+      ]
+    )
+    defer { runtime.shutdown() }
+    let registry = ChatCoordinatorRegistry(dataStore: dataStore)
+
+    let conversationID = ChatConversationID.dm(radioID: radioID, contactID: contactID)
+    let coordinator = registry.coordinator(for: conversationID)
 
     let rebuiltIDs = MainActorBox<[UUID]>(value: [])
     coordinator.renderItemRebuilder = { id in
@@ -333,9 +337,189 @@ struct ChatCoordinatorTests {
       try? await Task.sleep(for: .milliseconds(10))
     }
 
+    #expect(!coordinator.reloadInFlight)
     #expect(rebuiltIDs.value.isEmpty)
   }
+
+  // MARK: - Ownership arbitration
+
+  @Test
+  func `interactive owner supersedes prime and drops stale mutations and bakes`() {
+    let coordinator = ChatCoordinator.makeForTesting()
+    let primeOwner = TestOwner()
+    let interactiveOwner = TestOwner()
+    let seeded = MessageDTO.testDirectMessage(text: "seeded")
+
+    #expect(coordinator.bindOwner(primeOwner, role: .prime))
+    #expect(coordinator.isCurrentOwner(primeOwner))
+    coordinator.replaceAll([seeded], owner: primeOwner)
+    #expect(coordinator.messages.count == 1)
+
+    var rebuilderHits: [String] = []
+    let bound = coordinator.bindOwner(
+      interactiveOwner,
+      role: .interactive,
+      renderItemRebuilder: { _ in rebuilderHits.append("interactive") }
+    )
+    #expect(bound)
+    #expect(coordinator.isCurrentOwner(interactiveOwner))
+    #expect(!coordinator.isCurrentOwner(primeOwner))
+    #expect(!coordinator.bindOwner(primeOwner, role: .prime))
+
+    let renderStateIDBefore = coordinator.renderStateID
+    let messagesBefore = coordinator.messages
+    let renderStateBefore = coordinator.renderState
+    let extra = MessageDTO.testDirectMessage(text: "stale")
+
+    coordinator.replaceAll([], owner: primeOwner)
+    #expect(!coordinator.append(extra, owner: primeOwner))
+    coordinator.prepend([extra], owner: primeOwner)
+    coordinator.appendBatch([extra], owner: primeOwner)
+    coordinator.update(messageID: seeded.id, owner: primeOwner) { $0.text = "clobber" }
+    coordinator.remove(messageID: seeded.id, owner: primeOwner)
+    coordinator.replaceMessagesPreservingByID([], owner: primeOwner)
+    coordinator.beginLoading(owner: primeOwner)
+    coordinator.markLoaded(owner: primeOwner)
+    coordinator.updateRenderState(owner: primeOwner) { $0.with(isLoadingOlder: true) }
+    coordinator.updateRenderItem(id: seeded.id, owner: primeOwner) { $0 }
+    coordinator.applyStatusUpdate(messageID: seeded.id, status: .failed, owner: primeOwner)
+    coordinator.scheduleBake(
+      owner: primeOwner,
+      work: { @concurrent in [MessageItem]() },
+      apply: { _ in .empty }
+    )
+    coordinator.enqueueReload(messageID: seeded.id, owner: primeOwner)
+
+    #expect(coordinator.renderStateID == renderStateIDBefore)
+    #expect(coordinator.messages == messagesBefore)
+    #expect(coordinator.renderState == renderStateBefore)
+    #expect(coordinator.buildItemsTask == nil)
+    #expect(!coordinator.reloadInFlight)
+
+    coordinator.renderItemRebuilder?(seeded.id)
+    #expect(rebuilderHits == ["interactive"])
+  }
+
+  @Test
+  func `releaseOwner vacates slot for prime without letting a superseded owner evict successor`() {
+    let coordinator = ChatCoordinator.makeForTesting()
+    let ownerA = TestOwner()
+    let ownerB = TestOwner()
+    let primeOwner = TestOwner()
+
+    #expect(coordinator.bindOwner(ownerA, role: .interactive))
+    #expect(coordinator.bindOwner(ownerB, role: .interactive))
+
+    // Stale owner release must not evict ownerB.
+    coordinator.releaseOwner(ownerA)
+    #expect(coordinator.isCurrentOwner(ownerB))
+    #expect(!coordinator.bindOwner(primeOwner, role: .prime))
+
+    // Active owner release vacates slot for prime.
+    coordinator.releaseOwner(ownerB)
+    #expect(!coordinator.isCurrentOwner(ownerB))
+    #expect(coordinator.bindOwner(primeOwner, role: .prime))
+    #expect(coordinator.isCurrentOwner(primeOwner))
+
+    // Deallocated interactive owner also vacates the slot.
+    do {
+      let transientOwner = TestOwner()
+      #expect(coordinator.bindOwner(transientOwner, role: .interactive))
+    }
+    let secondPrime = TestOwner()
+    #expect(coordinator.bindOwner(secondPrime, role: .prime))
+    #expect(coordinator.isCurrentOwner(secondPrime))
+  }
+
+  // MARK: - Batch reload
+
+  @Test
+  func `applyReloadedIDs batch refreshes multiple messages in timeline order and skips unknown IDs`() async throws {
+    let radioID = UUID()
+    let contactID = UUID()
+    let first = MessageDTO.testDirectMessage(
+      radioID: radioID,
+      contactID: contactID,
+      text: "first",
+      timestamp: 1000,
+      status: .sending
+    )
+    let second = MessageDTO.testDirectMessage(
+      radioID: radioID,
+      contactID: contactID,
+      text: "second",
+      timestamp: 2000,
+      status: .sent
+    )
+    let third = MessageDTO.testDirectMessage(
+      radioID: radioID,
+      contactID: contactID,
+      text: "third",
+      timestamp: 3000,
+      status: .sent
+    )
+    let pagedOutID = UUID()
+
+    let (runtime, dataStore) = try TestRustSeed.open(
+      devices: [.init(radioID: radioID)],
+      contacts: [.init(id: contactID, radioID: radioID)],
+      messages: [
+        .init(
+          id: first.id,
+          radioID: radioID,
+          contactID: contactID,
+          text: first.text,
+          timestamp: first.timestamp,
+          status: .delivered
+        ),
+        .init(
+          id: second.id,
+          radioID: radioID,
+          contactID: contactID,
+          text: second.text,
+          timestamp: second.timestamp,
+          status: .sent,
+          heardRepeats: 3,
+          reactionSummary: "👍:2"
+        ),
+        .init(
+          id: third.id,
+          radioID: radioID,
+          contactID: contactID,
+          text: third.text,
+          timestamp: third.timestamp,
+          status: .failed
+        ),
+      ]
+    )
+    defer { runtime.shutdown() }
+
+    let registry = ChatCoordinatorRegistry(dataStore: dataStore)
+    let coordinator = registry.coordinator(for: .dm(radioID: radioID, contactID: contactID))
+    coordinator.replaceAll([first, second, third])
+
+    let rebuiltIDs = MainActorBox<[UUID]>(value: [])
+    coordinator.renderItemRebuilder = { id in
+      rebuiltIDs.value.append(id)
+    }
+
+    let renderIDBefore = coordinator.renderStateID
+    coordinator.enqueueReload(updatedMessageIDs: [third.id, pagedOutID, first.id, second.id])
+    await coordinator.coalescedReloadTask?.value
+
+    #expect(!coordinator.reloadInFlight)
+    #expect(coordinator.messages.map(\.id) == [first.id, second.id, third.id])
+    #expect(coordinator.messagesByID[first.id]?.status == .delivered)
+    #expect(coordinator.messagesByID[second.id]?.heardRepeats == 3)
+    #expect(coordinator.messagesByID[second.id]?.reactionSummary == "👍:2")
+    #expect(coordinator.messagesByID[third.id]?.status == .failed)
+    #expect(rebuiltIDs.value == [first.id, second.id, third.id])
+    #expect(coordinator.renderStateID == renderIDBefore &+ 1)
+  }
 }
+
+@MainActor
+private final class TestOwner {}
 
 /// Test-only main-actor mutable box for closure-side recording.
 @MainActor

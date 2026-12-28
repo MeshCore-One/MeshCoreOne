@@ -2,10 +2,13 @@ import Foundation
 @testable import MC1Services
 import os
 
-final class BLETestOperationClock: Sendable {
+final class BLETestOperationClock: Clock, @unchecked Sendable {
+  typealias Duration = Swift.Duration
+  typealias Instant = ContinuousClock.Instant
+
   private struct Sleeper {
     let id: UUID
-    let deadline: ContinuousClock.Instant
+    let deadline: Instant
     let continuation: CheckedContinuation<Void, Error>
   }
 
@@ -16,8 +19,16 @@ final class BLETestOperationClock: Sendable {
 
   private let state = OSAllocatedUnfairLock(initialState: State())
 
-  var clock: BLEOperationClock {
-    BLEOperationClock(now: { self.state.withLock { $0.now } }, sleep: { try await self.sleep(for: $0) })
+  var now: Instant {
+    state.withLock { $0.now }
+  }
+
+  var minimumResolution: Duration {
+    .zero
+  }
+
+  var clock: any Clock<Duration> {
+    self
   }
 
   var sleeperCount: Int {
@@ -34,17 +45,21 @@ final class BLETestOperationClock: Sendable {
     ready.forEach { $0.continuation.resume() }
   }
 
-  private func sleep(for duration: Duration) async throws {
-    guard duration > .zero else { return }
+  func sleep(until deadline: Instant, tolerance: Duration? = nil) async throws {
     let id = UUID()
     try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-        let cancelled = state.withLock { state in
-          guard !Task.isCancelled else { return true }
-          state.sleepers.append(Sleeper(id: id, deadline: state.now.advanced(by: duration), continuation: continuation))
-          return false
+        let shouldFinish = state.withLock { state -> Bool? in
+          guard !Task.isCancelled else { return false }
+          if deadline <= state.now { return true }
+          state.sleepers.append(Sleeper(id: id, deadline: deadline, continuation: continuation))
+          return nil
         }
-        if cancelled { continuation.resume(throwing: CancellationError()) }
+        if shouldFinish == false {
+          continuation.resume(throwing: CancellationError())
+        } else if shouldFinish == true {
+          continuation.resume()
+        }
       }
     } onCancel: {
       let sleeper = self.state.withLock { state -> Sleeper? in
@@ -54,18 +69,4 @@ final class BLETestOperationClock: Sendable {
       sleeper?.continuation.resume(throwing: CancellationError())
     }
   }
-}
-
-extension BLEOperationClock {
-  static let instantPacing = BLEOperationClock(
-    now: { .now },
-    sleep: { duration in
-      if duration <= .milliseconds(100) {
-        try Task.checkCancellation()
-        await Task.yield()
-      } else {
-        try await Task.sleep(for: duration)
-      }
-    }
-  )
 }

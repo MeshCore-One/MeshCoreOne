@@ -134,7 +134,7 @@ struct AddContactSheet: View {
   static func resolveExistingContact(
     normalizedPublicKeyHex: String,
     radioID: UUID?,
-    dataStore: (any ContactPersisting)?
+    dataStore: DataStore?
   ) async -> ContactDTO? {
     guard normalizedPublicKeyHex.count == Constants.publicKeyHexLength,
           let radioID,
@@ -183,7 +183,7 @@ struct AddContactSheet: View {
         publicKey: publicKeyData,
         type: selectedType,
         flags: 0,
-        outPathLength: PacketBuilder.floodPathSentinel,
+        outPathLength: ProtocolLimits.floodPathSentinel,
         outPath: Data(),
         name: contactName,
         lastAdvertTimestamp: 0, // Never advertised

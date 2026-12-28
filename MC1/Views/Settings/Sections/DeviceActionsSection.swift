@@ -76,8 +76,6 @@ struct DeviceActionsSection: View {
       defer { isRebooting = false }
       do {
         try await settingsService.reboot()
-      } catch BLEError.operationTimeout {
-        // Expected - device reboots before BLE write callback arrives
       } catch {
         errorMessage = error.userFacingMessage
       }
@@ -90,7 +88,7 @@ struct DeviceActionsSection: View {
       defer { isPoweringOff = false }
       do {
         try await appState.powerOffRadio()
-      } catch is PowerOffSuperseded {
+      } catch is CancellationError {
         return
       } catch {
         errorMessage = error.userFacingMessage

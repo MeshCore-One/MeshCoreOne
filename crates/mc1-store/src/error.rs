@@ -46,6 +46,21 @@ pub enum StorageError {
     InvalidData(&'static str),
 }
 
+impl StorageError {
+    pub fn is_disk_full(&self) -> bool {
+        match self {
+            Self::Sqlite(rusqlite::Error::SqliteFailure(err, _)) => {
+                err.code == rusqlite::ErrorCode::DiskFull
+            }
+            Self::Io(err) => err.kind() == std::io::ErrorKind::StorageFull,
+            Self::Json(err) => err
+                .io_error_kind()
+                .is_some_and(|kind| kind == std::io::ErrorKind::StorageFull),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum BackupError {
     #[error("backup file is invalid or cannot be read")]
@@ -70,6 +85,19 @@ pub enum BackupError {
     Io(#[from] std::io::Error),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+}
+
+impl BackupError {
+    pub fn is_disk_full(&self) -> bool {
+        match self {
+            Self::Storage(err) => err.is_disk_full(),
+            Self::Io(err) => err.kind() == std::io::ErrorKind::StorageFull,
+            Self::Json(err) => err
+                .io_error_kind()
+                .is_some_and(|kind| kind == std::io::ErrorKind::StorageFull),
+            _ => false,
+        }
+    }
 }
 
 impl From<rusqlite::Error> for BackupError {

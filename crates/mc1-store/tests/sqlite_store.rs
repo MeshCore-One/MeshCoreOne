@@ -26,8 +26,6 @@ const EXPECTED_TABLES: &[&str] = &[
     "rx_log_entries",
     "debug_log_entries",
     "link_preview_data",
-    #[cfg(feature = "apple-swiftdata-migration")]
-    "legacy_message_preview_blobs",
     "pending_radio_erases",
     "pending_sends",
     "recently_blocked_messages",
@@ -60,11 +58,6 @@ fn schema_constraints_cascades_and_partial_index() {
     for expected in EXPECTED_TABLES {
         assert!(tables.contains(*expected), "missing table {expected}");
     }
-    #[cfg(not(feature = "apple-swiftdata-migration"))]
-    assert!(
-        !tables.contains("legacy_message_preview_blobs"),
-        "legacy_message_preview_blobs must not exist without apple-swiftdata-migration"
-    );
 
     store
         .with_write(|conn| {
@@ -455,53 +448,221 @@ fn open_v1_db_with_legacy_preview_blobs_table_without_migration_feature() {
     drop(raw);
 
     let reopened = SqliteStore::open(paths).expect("reopen v1 db with legacy table");
-    let summary = reopened
-        .fetch_message_summary_by_id(mid)
-        .expect("fetch summary")
+    let msg = reopened
+        .fetch_message(mid)
+        .expect("fetch message")
         .expect("message present");
-    assert_eq!(summary.message.text, "cross-feature");
-    assert!(!summary.has_legacy_preview_blobs);
+    assert_eq!(msg.text, "cross-feature");
+    assert!(msg.link_preview_image_data.is_none());
+    assert!(msg.link_preview_icon_data.is_none());
 }
 
-#[cfg(feature = "apple-swiftdata-migration")]
 #[test]
-fn open_v1_db_without_legacy_preview_blobs_table_with_migration_feature() {
+fn mecp_candidates_never_evict_older_fts5_text_hits_and_is_disk_full_classifies_errors() {
+    use mc1_store::{BackupError, StorageError};
+    use rusqlite::params;
+    use std::io::{Error, ErrorKind};
+    use std::sync::atomic::AtomicBool;
+
+    let sqlite_full = StorageError::Sqlite(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+        None,
+    ));
+    let sqlite_busy = StorageError::Sqlite(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+        None,
+    ));
+    assert!(sqlite_full.is_disk_full());
+    assert!(!sqlite_busy.is_disk_full());
+    assert!(StorageError::Io(Error::from(ErrorKind::StorageFull)).is_disk_full());
+    assert!(!StorageError::Io(Error::from(ErrorKind::PermissionDenied)).is_disk_full());
+    assert!(
+        StorageError::Json(serde_json::Error::io(Error::from(ErrorKind::StorageFull)))
+            .is_disk_full()
+    );
+    assert!(
+        !StorageError::Json(serde_json::Error::io(Error::from(
+            ErrorKind::PermissionDenied
+        )))
+        .is_disk_full()
+    );
+    assert!(BackupError::Storage(sqlite_full).is_disk_full());
+    assert!(BackupError::Io(Error::from(ErrorKind::StorageFull)).is_disk_full());
+    assert!(
+        BackupError::Json(serde_json::Error::io(Error::from(ErrorKind::StorageFull)))
+            .is_disk_full()
+    );
+    assert!(
+        !BackupError::Json(serde_json::Error::io(Error::from(
+            ErrorKind::PermissionDenied
+        )))
+        .is_disk_full()
+    );
+    assert!(!BackupError::Storage(sqlite_busy).is_disk_full());
+    assert!(!BackupError::InvalidFile.is_disk_full());
+
     let dir = tempdir().expect("tempdir");
-    let paths = StoragePaths::with_single_dir(dir.path());
-    let (rid, mid) = (u16_id(902), u16_id(903));
-    {
-        let store = SqliteStore::open(paths.clone()).expect("initial open");
-        seed_radio_and_message(&store, rid, mid);
-    }
-
-    let raw = Connection::open(paths.db_path()).expect("raw open");
-    raw.execute_batch("DROP TABLE legacy_message_preview_blobs;")
-        .expect("drop legacy_message_preview_blobs");
-    let exists_before: bool = raw
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'legacy_message_preview_blobs');",
-            [],
-            |r| r.get(0),
-        )
-        .expect("check dropped");
-    assert!(!exists_before);
-    drop(raw);
-
-    let reopened = SqliteStore::open(paths).expect("reopen v1 db missing legacy table");
-    let exists_after: bool = reopened
-        .with_read(|conn| {
-            Ok(conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'legacy_message_preview_blobs');",
-                [],
-                |r| r.get(0),
-            )?)
+    let store = SqliteStore::open(StoragePaths::with_single_dir(dir.path())).expect("open store");
+    let (dev_id, rid, ch_id) = (u16_id(910), u16_id(911), u16_id(912));
+    store
+        .with_write_tx(|tx| {
+            tx.execute(
+                "INSERT INTO radios (device_id, radio_id, public_key, node_name, firmware_version,
+                 firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels,
+                 frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power,
+                 latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base,
+                 telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected,
+                 last_contact_sync, is_active)
+                 VALUES (?1,?2,?3,'Radio',14,'1.19','Heltec','2026',100,8,915000,250000,10,5,20,20,
+                         0.0,0.0,0,0,2,2,0,0,0,100.0,0,1);",
+                params![&dev_id[..], &rid[..], &[0x41u8; 32][..]],
+            )?;
+            tx.execute(
+                "INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled, unread_count)
+                 VALUES (?1,?2,0,'Public',?3,1,0);",
+                params![&ch_id[..], &rid[..], &[0x55u8; 16][..]],
+            )?;
+            let mut ins = tx.prepare(
+                "INSERT INTO messages (id, radio_id, channel_index, text, timestamp, created_at, sort_date,
+                 direction_raw_value, status_raw_value, text_type_raw_value, path_length, is_read)
+                 VALUES (?1,?2,0,?3,?4,?5,?5,0,3,0,0,1);",
+            )?;
+            for i in 0u32..5 {
+                let ts = 1_000 + i;
+                ins.execute(params![
+                    &u16_id(1_000 + i)[..],
+                    &rid[..],
+                    format!("Emergency dispatch {i}"),
+                    ts,
+                    f64::from(ts),
+                ])?;
+            }
+            for i in 0u32..250 {
+                let ts = 5_000 + i;
+                ins.execute(params![
+                    &u16_id(2_000 + i)[..],
+                    &rid[..],
+                    format!("MECP/1/HEARTBEAT/{i}"),
+                    ts,
+                    f64::from(ts),
+                ])?;
+            }
+            Ok(())
         })
-        .expect("check recreated");
-    assert!(exists_after);
-    let summary = reopened
-        .fetch_message_summary_by_id(mid)
-        .expect("fetch summary")
-        .expect("message present");
-    assert_eq!(summary.message.text, "cross-feature");
-    assert!(!summary.has_legacy_preview_blobs);
+        .expect("seed");
+
+    let cancel = AtomicBool::new(false);
+    let hits = store
+        .search_channel_messages(rid, 0, "emergency", true, 200, &cancel)
+        .expect("search");
+    assert_eq!(hits.len(), 205);
+    assert_eq!(
+        hits.iter()
+            .filter(|h| h.text.starts_with("Emergency dispatch"))
+            .count(),
+        5
+    );
+}
+
+#[test]
+fn open_recovers_open_store_guard_after_corrupt_notadb_and_bad_wal() {
+    use mc1_store::error::StorageError;
+    use rusqlite::ErrorCode;
+    use std::fs;
+
+    let is_sqlite_code = |err: &StorageError, expected: &[ErrorCode]| {
+        matches!(
+            err,
+            StorageError::Sqlite(rusqlite::Error::SqliteFailure(e, _))
+                if expected.contains(&e.code)
+        )
+    };
+
+    let dir_notadb = tempdir().expect("tempdir notadb");
+    let paths_notadb = StoragePaths::with_single_dir(dir_notadb.path());
+    fs::write(
+        paths_notadb.db_path(),
+        b"this is definitely not a sqlite database file!",
+    )
+    .unwrap();
+    let err_notadb = SqliteStore::open(paths_notadb.clone())
+        .err()
+        .expect("notadb error");
+    assert!(
+        is_sqlite_code(&err_notadb, &[ErrorCode::NotADatabase]),
+        "expected SQLITE_NOTADB, got: {err_notadb:?}"
+    );
+    fs::remove_file(paths_notadb.db_path()).unwrap();
+    let recovered_notadb = SqliteStore::open(paths_notadb).expect("guard released after NOTADB");
+    drop(recovered_notadb);
+
+    let dir_corrupt = tempdir().expect("tempdir corrupt");
+    let paths_corrupt = StoragePaths::with_single_dir(dir_corrupt.path());
+    {
+        let store = SqliteStore::open(paths_corrupt.clone()).expect("init valid db");
+        seed_radio_and_message(&store, u16_id(950), u16_id(951));
+    }
+    let mut db_bytes = fs::read(paths_corrupt.db_path()).expect("read valid db");
+    assert!(db_bytes.len() >= 4096);
+    for b in &mut db_bytes[100..256] {
+        *b = 0xFF;
+    }
+    fs::write(paths_corrupt.db_path(), &db_bytes).unwrap();
+    let err_corrupt = SqliteStore::open(paths_corrupt.clone())
+        .err()
+        .expect("corrupt error");
+    assert!(
+        is_sqlite_code(
+            &err_corrupt,
+            &[ErrorCode::DatabaseCorrupt, ErrorCode::NotADatabase]
+        ),
+        "expected SQLITE_CORRUPT/NOTADB, got: {err_corrupt:?}"
+    );
+    fs::remove_file(paths_corrupt.db_path()).unwrap();
+    let _ = fs::remove_file(paths_corrupt.wal_path());
+    let _ = fs::remove_file(paths_corrupt.shm_path());
+    let recovered_corrupt = SqliteStore::open(paths_corrupt).expect("guard released after CORRUPT");
+    drop(recovered_corrupt);
+
+    let dir_wal = tempdir().expect("tempdir bad wal");
+    let paths_wal = StoragePaths::with_single_dir(dir_wal.path());
+    let valid_wal_bytes = {
+        let store = SqliteStore::open(paths_wal.clone()).expect("init db for wal");
+        seed_radio_and_message(&store, u16_id(960), u16_id(961));
+        fs::read(paths_wal.wal_path()).expect("capture wal before clean drop")
+    };
+    assert!(
+        !valid_wal_bytes.is_empty(),
+        "expected non-empty WAL witness"
+    );
+    let mut bad_wal = vec![0xDEu8; 4096];
+    bad_wal[..4].copy_from_slice(&[0x37, 0x7F, 0x06, 0x82]);
+    fs::write(paths_wal.wal_path(), &bad_wal).unwrap();
+    let _ = fs::remove_file(paths_wal.shm_path());
+    match SqliteStore::open(paths_wal.clone()) {
+        Ok(store) => {
+            store
+                .with_read(|conn| {
+                    let check: String =
+                        conn.query_row("PRAGMA integrity_check;", [], |r| r.get(0))?;
+                    assert_eq!(check, "ok");
+                    Ok(())
+                })
+                .expect("post-bad-wal integrity check");
+            drop(store);
+        }
+        Err(err) => {
+            assert!(
+                is_sqlite_code(&err, &[ErrorCode::DatabaseCorrupt, ErrorCode::NotADatabase]),
+                "expected clean corrupt/notadb error on bad wal, got: {err:?}"
+            );
+            let _ = fs::remove_file(paths_wal.wal_path());
+            let _ = fs::remove_file(paths_wal.shm_path());
+        }
+    }
+    let _ = fs::remove_file(paths_wal.db_path());
+    let _ = fs::remove_file(paths_wal.wal_path());
+    let _ = fs::remove_file(paths_wal.shm_path());
+    let recovered_wal = SqliteStore::open(paths_wal).expect("guard released after bad WAL");
+    drop(recovered_wal);
 }

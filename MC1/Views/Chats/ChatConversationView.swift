@@ -601,13 +601,12 @@ struct ChatConversationView: View {
     switch conversationType {
     case let .dm(contact):
       if service?.activeContactID == contact.id {
-        service?.activeContactID = nil
+        service?.setActiveConversation()
       }
     case let .channel(channel):
       if service?.activeChannelIndex == channel.index,
          service?.activeChannelRadioID == channel.radioID {
-        service?.activeChannelIndex = nil
-        service?.activeChannelRadioID = nil
+        service?.setActiveConversation()
       }
     }
 
@@ -616,7 +615,7 @@ struct ChatConversationView: View {
 
     // Vacate the coordinator's writer slot so arrival-time prime refreshes can
     // service this closed conversation; the load task rebinds on reappearance.
-    chatViewModel.releaseTimelineWriter()
+    chatViewModel.timeline.releaseOwnership()
   }
 
   private func handleIncomingMentionIfNeeded(_ messageID: UUID) {
@@ -629,7 +628,8 @@ struct ChatConversationView: View {
 
   private func refreshContact() async {
     guard case let .dm(contact) = conversationType else { return }
-    if let updated = try? await appState.services?.dataStore.fetchContact(id: contact.id) {
+    let dataStore = appState.services?.dataStore ?? appState.offlineDataStore
+    if let updated = try? await dataStore?.fetchContact(id: contact.id) {
       conversationType = conversationType.replacingContact(updated)
       chatViewModel.currentContact = updated
       chatViewModel.timeline.conversation = .dm(updated)
@@ -672,29 +672,22 @@ struct ChatConversationView: View {
 
   /// Mark unseen mentions as seen on open because chat-list badges track conversation reads, not visible bubbles.
   private func markConversationMentionsSeen() async {
-    guard scenePhase == .active, !Task.isCancelled, let dataStore = appState.services?.dataStore else { return }
+    guard scenePhase == .active, !Task.isCancelled,
+          let dataStore = appState.services?.dataStore ?? appState.offlineDataStore else { return }
     do {
       switch conversationType {
       case let .dm(contact):
-        let ids = try await dataStore.fetchUnseenMentionIDs(contactID: contact.id)
-        for id in ids {
-          guard scenePhase == .active, !Task.isCancelled else { return }
-          try await dataStore.markMentionSeen(messageID: id)
-        }
+        _ = try await dataStore.markMentionsSeen(contactID: contact.id)
         guard scenePhase == .active, !Task.isCancelled else { return }
         try await dataStore.clearUnreadMentionCount(contactID: contact.id)
 
       case let .channel(channel):
-        let ids = try await dataStore.fetchUnseenChannelMentionIDs(
+        _ = try await dataStore.markMentionsSeen(
           radioID: channel.radioID,
           channelIndex: channel.index
         )
-        for id in ids {
-          guard scenePhase == .active, !Task.isCancelled else { return }
-          try await dataStore.markMentionSeen(messageID: id)
-        }
         guard scenePhase == .active, !Task.isCancelled else { return }
-        try await dataStore.clearChannelUnreadMentionCount(channelID: channel.id)
+        try await dataStore.clearChannelUnreadCount(channelID: channel.id)
       }
       parentViewModel?.requestConversationReload()
     } catch {
@@ -707,16 +700,17 @@ struct ChatConversationView: View {
   }
 
   private func persistMentionSeen(messageID: UUID) async -> Bool {
-    guard scenePhase == .active, !Task.isCancelled, let dataStore = appState.services?.dataStore else { return false }
+    guard scenePhase == .active, !Task.isCancelled,
+          let dataStore = appState.services?.dataStore ?? appState.offlineDataStore else { return false }
     do {
       try await dataStore.markMentionSeen(messageID: messageID)
       guard scenePhase == .active, !Task.isCancelled else { return false }
       switch conversationType {
       case let .dm(contact):
-        try await dataStore.decrementUnreadMentionCount(contactID: contact.id)
+        try await dataStore.clearUnreadMentionCount(contactID: contact.id)
         parentViewModel?.requestConversationReload()
       case let .channel(channel):
-        try await dataStore.decrementChannelUnreadMentionCount(channelID: channel.id)
+        try await dataStore.clearChannelUnreadCount(channelID: channel.id)
         parentViewModel?.requestConversationReload()
       }
       return true
@@ -924,43 +918,58 @@ struct ChatConversationView: View {
   // MARK: - Blocking (Channel only)
 
   private func performBlock(senderName: String, radioID: UUID, contactIDs: Set<UUID>) async {
-    guard let services = appState.services else { return }
+    guard let dataStore = appState.services?.dataStore ?? appState.offlineDataStore else { return }
 
     let dto = BlockedChannelSenderDTO(name: senderName, radioID: radioID)
     do {
-      try await services.dataStore.saveBlockedChannelSender(dto)
+      try await dataStore.saveBlockedChannelSender(dto)
     } catch {
       logger.error("Failed to save blocked channel sender: \(error)")
       return
     }
 
     // Delete existing channel messages from the blocked sender
-    try? await services.dataStore.deleteChannelMessages(fromSender: senderName, radioID: radioID)
+    try? await dataStore.deleteChannelMessages(fromSender: senderName, radioID: radioID)
 
+    let contactService = appState.services?.contactService
     for contactID in contactIDs {
       do {
-        try await services.contactService.updateContactPreferences(
-          contactID: contactID,
-          isBlocked: true
-        )
+        if let contactService {
+          try await contactService.updateContactPreferences(
+            contactID: contactID,
+            isBlocked: true
+          )
+        } else {
+          try await dataStore.updateContactLocalPreferences(
+            contactID: contactID,
+            nickname: .unchanged,
+            isBlocked: true,
+            isFavorite: nil,
+            clearRemoteCLI: true
+          )
+        }
       } catch {
         logger.error("Failed to block contact \(contactID): \(error)")
       }
     }
 
-    await services.syncCoordinator.refreshBlockedContactsCache(
-      radioID: radioID,
-      dataStore: services.dataStore
-    )
-
+    let syncCoordinator = appState.services?.syncCoordinator
     if !contactIDs.isEmpty {
-      services.syncCoordinator.notifyContactsChanged()
+      if let syncCoordinator {
+        syncCoordinator.notifyContactsChanged()
+      } else {
+        appState.noteContactsChanged()
+      }
     }
 
     if case let .channel(channel) = conversationType {
       await chatViewModel.loadChannelMessages(for: channel, populateMode: .replace)
     }
-    services.syncCoordinator.notifyConversationsChanged()
+    if let syncCoordinator {
+      syncCoordinator.notifyConversationsChanged()
+    } else {
+      appState.refreshConversations()
+    }
   }
 }
 
@@ -986,12 +995,27 @@ private extension View {
 
 #Preview("DM") {
   let appState = AppState()
-  let contact = ContactDTO(from: Contact(
+  let contact = ContactDTO(
+    id: UUID(),
     radioID: UUID(),
     publicKey: Data(repeating: 0x42, count: 32),
     name: "Alice",
-    lastHeardTimestamp: 0
-  ))
+    typeRawValue: 0,
+    flags: 0,
+    outPathLength: ProtocolLimits.floodPathSentinel,
+    outPath: Data(),
+    lastAdvertTimestamp: 0,
+    latitude: 0,
+    longitude: 0,
+    lastModified: 0,
+    lastHeardTimestamp: 0,
+    nickname: nil,
+    isBlocked: false,
+    isMuted: false,
+    isFavorite: false,
+    lastMessageDate: nil,
+    unreadCount: 0
+  )
   NavigationStack {
     ChatConversationView(
       conversationType: .dm(contact),
@@ -1003,11 +1027,16 @@ private extension View {
 
 #Preview("Channel") {
   let appState = AppState()
-  let channel = ChannelDTO(from: Channel(
+  let channel = ChannelDTO(
+    id: UUID(),
     radioID: UUID(),
     index: 1,
-    name: "General"
-  ))
+    name: "General",
+    secret: Data(),
+    isEnabled: true,
+    lastMessageDate: nil,
+    unreadCount: 0
+  )
   NavigationStack {
     ChatConversationView(
       conversationType: .channel(channel),

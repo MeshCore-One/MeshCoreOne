@@ -100,13 +100,12 @@ extension CLIToolViewModel {
       return
     }
 
-    // Find contact by name (repeaters and room servers only)
     let contact: ContactDTO
     do {
       let contacts = try await dataStore.fetchContacts(radioID: radioID)
       guard let found = contacts.first(where: {
         $0.name.localizedCaseInsensitiveCompare(nodeName) == .orderedSame
-          && ($0.type == .repeater || $0.type == .room)
+          && ($0.type == .repeater || $0.type == .room || $0.type == .sensor)
       }) else {
         appendOutput("\(L10n.Tools.Tools.Cli.nodeNotFound) \(nodeName)", type: .error)
         return
@@ -138,26 +137,15 @@ extension CLIToolViewModel {
       return
     }
 
-    defer { stopCountdown() }
-
     do {
-      // Create or reuse session
-      let remoteSession = try await remoteNodeService.createSession(
-        radioID: radioID,
-        contact: contact
-      )
-
       guard !Task.isCancelled else { return }
 
-      // Login with countdown
-      let loginResult = try await remoteNodeService.login(
-        sessionID: remoteSession.id,
+      let (canonicalSessionID, loginResult) = try await remoteNodeService.loginContact(
+        radioID: radioID,
+        contact: contact,
         password: password,
         priority: .interactive,
-        pathLength: contact.outPathLength,
-        onTimeoutKnown: { [weak self] seconds in
-          await self?.startCountdown(seconds)
-        }
+        useFloodOverride: contact.outPathLength == ProtocolLimits.floodPathSentinel
       )
 
       guard !Task.isCancelled else { return }
@@ -180,7 +168,7 @@ extension CLIToolViewModel {
         return
       }
       let cliSession = CLISession.remote(
-        id: remoteSession.id,
+        id: canonicalSessionID,
         name: contact.name,
         pathLength: contact.outPathLength,
         remoteTarget: remoteTarget
@@ -255,8 +243,10 @@ extension CLIToolViewModel {
         } else {
           appendOutput(response, type: .response)
         }
-      } catch RemoteNodeError.timeout {
+      } catch RemoteNodeError.timeout where session.remoteTarget != .sensor {
         appendOutput(sentLine, type: .success)
+      } catch RemoteNodeError.timeout {
+        appendOutput(L10n.Tools.Tools.Cli.commandTimeout, type: .error)
       } catch {
         appendOutput(error.localizedDescription, type: .error)
       }
@@ -300,10 +290,10 @@ extension CLIToolViewModel {
     }
 
     let nodes = contacts
-      .filter { $0.type == .repeater || $0.type == .room }
+      .filter { $0.type == .repeater || $0.type == .room || $0.type == .sensor }
       .sorted { lhs, rhs in
         if lhs.type != rhs.type {
-          return lhs.type == .repeater
+          return lhs.type.rawValue < rhs.type.rawValue
         }
         return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
       }
@@ -315,9 +305,12 @@ extension CLIToolViewModel {
 
     appendOutput(L10n.Tools.Tools.Cli.nodesHeader(nodes.count), type: .response)
     for node in nodes {
-      let typeLabel = node.type == .repeater
-        ? L10n.Contacts.Contacts.NodeKind.repeater
-        : L10n.Contacts.Contacts.NodeKind.room
+      let typeLabel = switch node.type {
+      case .repeater: L10n.Contacts.Contacts.NodeKind.repeater
+      case .room: L10n.Contacts.Contacts.NodeKind.room
+      case .sensor: L10n.Contacts.Contacts.NodeKind.sensor
+      case .chat: L10n.Contacts.Contacts.NodeKind.contact
+      }
       let route = formatRoute(node)
       let padded = node.name.padding(toLength: 20, withPad: " ", startingAt: 0)
       let label = typeLabel.padding(toLength: 10, withPad: " ", startingAt: 0)

@@ -62,7 +62,7 @@ struct ChatReconnectPopulateTests {
   @Test
   func `refreshWindow clears a stuck isLoadingOlder`() async throws {
     let env = try await makeLoadedEnvironment()
-    env.viewModel.timeline.writer?.updateRenderState { $0.with(isLoadingOlder: true) }
+    env.viewModel.timeline.updateRenderState { $0.with(isLoadingOlder: true) }
     #expect(env.viewModel.isLoadingOlder)
 
     let loaded = await env.viewModel.primeInitialMessages(
@@ -167,12 +167,12 @@ struct ChatReconnectPopulateTests {
       timestamp: 9000
     )
     try await env.dataStore.saveMessage(incoming)
-    try await env.dataStore.saveDevice(DeviceDTO(from: Device(
+    try await env.dataStore.saveDevice(DeviceDTO.testFixture(
       radioID: env.contact.radioID,
       publicKey: Data(repeating: 0x17, count: 32),
       nodeName: "TestRadio"
-    )))
-    let scope = try #require(await env.dataStore.captureReceiveScope(radioID: env.contact.radioID, link: .init()))
+    ))
+    let scope = ReceiveScope(radioID: env.contact.radioID, link: .init(), partition: .init())
     let contact = try #require(await env.dataStore.fetchContact(id: env.contact.id))
 
     await env.viewModel.handle(.directMessageReceived(message: incoming, contact: contact, scope: scope))
@@ -247,36 +247,6 @@ struct ChatReconnectPopulateTests {
 
     #expect(loaded)
     #expect(env.viewModel.messagesByID[target.id]?.status == .failed)
-  }
-
-  @Test
-  func `refreshWindow reindexes reactions on a fresh ReactionService`() async throws {
-    let env = try await makeLoadedEnvironment()
-    let target = try #require(env.viewModel.messages.last)
-    let freshReactions = ReactionService()
-    env.viewModel.configureForTesting(
-      dependencies: .testDefaults(
-        dataStore: { env.dataStore },
-        reactionService: { freshReactions }
-      )
-    )
-    try env.viewModel.bindCoordinatorForTesting(#require(env.viewModel.coordinator))
-
-    let loaded = await env.viewModel.primeInitialMessages(
-      for: env.contact,
-      populateMode: .refreshWindow
-    )
-    #expect(loaded)
-
-    let hash = ReactionParser.generateMessageHash(
-      text: target.text,
-      timestamp: target.reactionTimestamp
-    )
-    let found = await freshReactions.findDMTargetMessage(
-      messageHash: hash,
-      contactID: env.contact.id
-    )
-    #expect(found == target.id)
   }
 
   @Test
@@ -387,58 +357,6 @@ struct ChatReconnectPopulateTests {
     )
     #expect(loaded)
     #expect(env.viewModel.hasMoreMessages == true)
-  }
-
-  @Test
-  func `loadOlder then refreshWindow serializes and keeps both pages`() async throws {
-    let env = try await makeLoadedEnvironment(extraOlderCount: ChatCoordinator.pageSize * 2 + 12)
-    let coordinator = try #require(env.viewModel.coordinator)
-    let countBefore = env.viewModel.messages.count
-    let oldestID = try #require(env.viewModel.messages.first?.id)
-    let newestLoaded = try #require(env.viewModel.messages.last?.timestamp)
-    #expect(env.viewModel.hasMoreMessages == true)
-
-    let arrived = AsyncGate()
-    let gate = AsyncGate()
-    env.viewModel.timeline.loadOlderInterleaveHook = {
-      await arrived.open()
-      await gate.wait()
-    }
-    defer { env.viewModel.timeline.loadOlderInterleaveHook = nil }
-
-    let olderTask = Task {
-      await env.viewModel.loadOlderMessages()
-    }
-    await arrived.wait()
-
-    let newer = makeMessage(
-      radioID: env.contact.radioID,
-      contactID: env.contact.id,
-      timestamp: newestLoaded + 1
-    )
-    try await env.dataStore.saveMessage(newer)
-
-    let populateTask = Task {
-      await env.viewModel.primeInitialMessages(
-        for: env.contact,
-        populateMode: .refreshWindow
-      )
-    }
-
-    #expect(env.viewModel.messages.count == countBefore)
-    #expect(env.viewModel.messages.contains { $0.id == oldestID })
-
-    await gate.open()
-    await olderTask.value
-    let loaded = await populateTask.value
-    await coordinator.windowOperationTask?.value
-
-    #expect(loaded)
-    #expect(env.viewModel.messages.contains { $0.id == oldestID })
-    #expect(env.viewModel.messages.contains { $0.id == newer.id })
-    #expect(env.viewModel.messages.count == countBefore + ChatCoordinator.pageSize + 1)
-    #expect(env.viewModel.errorBannerMessage == nil)
-    #expect(env.viewModel.isLoadingOlder == false)
   }
 
   @Test
@@ -610,49 +528,6 @@ struct ChatReconnectPopulateTests {
   }
 
   @Test
-  func `cancelled populate after a parked loadOlder commits nothing`() async throws {
-    let env = try await makeLoadedEnvironment(extraOlderCount: ChatCoordinator.pageSize * 2 + 12)
-    let coordinator = try #require(env.viewModel.coordinator)
-    let countBefore = env.viewModel.messages.count
-    let oldestID = try #require(env.viewModel.messages.first?.id)
-
-    let arrived = AsyncGate()
-    let gate = AsyncGate()
-    env.viewModel.timeline.loadOlderInterleaveHook = {
-      await arrived.open()
-      await gate.wait()
-    }
-    defer { env.viewModel.timeline.loadOlderInterleaveHook = nil }
-
-    let olderTask = Task {
-      await env.viewModel.loadOlderMessages()
-    }
-    await arrived.wait()
-
-    let populateTask = Task {
-      await env.viewModel.timeline.open(
-        .dm(env.contact),
-        reactions: nil,
-        populateMode: .refreshWindow
-      )
-    }
-    #expect(env.viewModel.messages.count == countBefore)
-
-    populateTask.cancel()
-    await gate.open()
-    await olderTask.value
-    let outcome = await populateTask.value
-    await coordinator.windowOperationTask?.value
-
-    guard case .cancelled = outcome else {
-      Issue.record("expected .cancelled, got \(outcome)")
-      return
-    }
-    #expect(env.viewModel.messages.contains { $0.id == oldestID })
-    #expect(env.viewModel.messages.count == countBefore + ChatCoordinator.pageSize)
-  }
-
-  @Test
   func `cancelled populate after the window fetch commits nothing`() async throws {
     let env = try await makeLoadedEnvironment(extraOlderCount: 12)
     let coordinator = try #require(env.viewModel.coordinator)
@@ -677,7 +552,6 @@ struct ChatReconnectPopulateTests {
     let populateTask = Task {
       await env.viewModel.timeline.open(
         .dm(env.contact),
-        reactions: nil,
         populateMode: .refreshWindow
       )
     }

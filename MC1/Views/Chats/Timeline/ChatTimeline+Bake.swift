@@ -4,14 +4,15 @@ import MC1Services
 extension ChatTimeline {
   // MARK: - Baking
 
-  /// Rebuilds every render item from canonical messages via the shared bake
-  /// pipeline. A no-op while unbound; a stale writer drops the build at the
-  /// coordinator.
+  /// Rebuilds every render item from canonical messages via the single
+  /// `@concurrent` Bake pipeline. Drops silently when unbound or not owner.
   func rebakeAll() {
-    guard let coordinator, let writer else { return }
-    bake.bakeAll(
+    guard let coordinator, coordinator.isCurrentOwner(self) else { return }
+    bake.scheduleBake(
       messages: coordinator.messages,
-      writer: writer,
+      on: coordinator,
+      owner: self,
+      priority: role == .prime ? .utility : .userInitiated,
       envInputs: envInputs,
       senderTables: senderTablesProvider(),
       postApply: postApply
@@ -19,9 +20,9 @@ extension ChatTimeline {
   }
 
   /// Rebuilds a single row's `MessageItem` with current preview, image, and
-  /// message state. No-ops when the message is no longer present.
+  /// message state. No-ops when unbound, not owner, or message is absent.
   func rebakeRow(_ messageID: UUID) {
-    guard let coordinator, let writer else { return }
+    guard let coordinator, coordinator.isCurrentOwner(self) else { return }
     let messages = coordinator.messages
     guard let index = messages.firstIndex(where: { $0.id == messageID }) else {
       logger.warning("rebake requested for missing message id \(messageID)")
@@ -30,15 +31,12 @@ extension ChatTimeline {
     let message = messages[index]
     let previous: MessageDTO? = index > 0 ? messages[index - 1] : nil
     let next: MessageDTO? = index + 1 < messages.count ? messages[index + 1] : nil
-    writer.updateRenderItem(id: messageID) { _ in
+    coordinator.updateRenderItem(id: messageID, owner: self) { _ in
       makeItem(for: message, previous: previous, next: next)
     }
   }
 
-  /// Builds one `MessageItem` from current bake and env state. URL detection
-  /// and decoded-cache rehydration run synchronously inside
-  /// `makeBuildInputs`, so the returned item already carries its preview
-  /// fragment at a stable height.
+  /// Builds one `MessageItem` from current bake and env state.
   func makeItem(for message: MessageDTO, previous: MessageDTO?, next: MessageDTO?) -> MessageItem {
     MessageFragmentBuilder.makeItem(
       for: message,

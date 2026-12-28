@@ -2,7 +2,6 @@
 
 @preconcurrency import CoreBluetooth
 import Foundation
-import MeshCore
 
 /// Protocol for BLE state machine operations used by ConnectionManager.
 /// Enables dependency injection for testing.
@@ -36,61 +35,17 @@ public protocol BLEStateMachineProtocol: Actor {
   /// Used for diagnostics — exposes the raw `retrieveConnectedPeripherals` result.
   func systemConnectedPeripheralIDs() -> [UUID]
 
-  /// Starts a best-effort adoption of an already system-connected peripheral.
-  ///
-  /// This is used to recover from cases where iOS keeps the BLE link alive across app termination
-  /// (e.g., app update) but state restoration did not run. The adoption uses the same discovery
-  /// chain as state restoration/auto-reconnect.
-  ///
-  /// - Parameter deviceID: The UUID of the device to adopt.
-  /// - Returns: `true` if an adoption attempt was started.
-  func startAdoptingSystemConnectedPeripheral(_ deviceID: UUID) -> Bool
-
   /// Activates the central manager if needed.
   func activate()
 
   /// Sets a handler called when Bluetooth powers on
   func setBluetoothPoweredOnHandler(_ handler: @escaping @Sendable () -> Void)
 
-  /// Records that a device's bond completed a verified encrypted session at
-  /// `date`, consulted when classifying an exhausted encryption-timeout retry
-  /// budget. Seeded from persistence at wiring time and refreshed after every
-  /// verified session.
-  func recordBondVerification(deviceID: UUID, at date: Date)
-  func recordBondVerification(deviceID: UUID, at date: Date, sessionBinding: SessionTransportBinding)
-
-  /// Clears a device's bond-verification record when its pairing is
-  /// forgotten, so a stale verification cannot shield the next episode.
-  func clearBondVerification(deviceID: UUID)
-
-  /// Tells the state machine whether a completed app-layer session is live for
-  /// `deviceID` (non-nil) or that no session is live (nil). Awaited from
-  /// ConnectionManager so RSSI bond refresh cannot race a stale flag.
-  func setAppSessionLive(deviceID: UUID?)
-  func setAppSessionLive(deviceID: UUID?, sessionBinding: SessionTransportBinding)
-
-  /// Whether the given device currently has a bond-verification stamp. Used by
-  /// ConnectionManager to re-validate before persisting an RSSI bond refresh.
-  func hasBondVerification(deviceID: UUID) -> Bool
-
-  /// Whether the session-live signal currently matches `deviceID`.
-  func isAppSessionLive(deviceID: UUID) -> Bool
-
-  /// Single-hop check: map has a stamp and session-live matches `deviceID`.
-  /// Used by the MainActor persist hop so a clear between two awaits cannot
-  /// re-persist a forgotten shield.
-  func shouldPersistBondRefresh(deviceID: UUID) -> Bool
-
-  /// Sets a handler called when an existing bond verification was refreshed
-  /// (never created) while a live app session is present — typically from RSSI.
-  func setBondRefreshedHandler(_ handler: (@Sendable (UUID) -> Void)?)
-
   /// Sets a handler for Bluetooth state changes
   func setBluetoothStateChangeHandler(_ handler: @escaping @Sendable (CBManagerState) -> Void)
 
   /// Sets the delay between write operations for pacing.
   func setWritePacingDelay(_ delay: TimeInterval)
-  func setWritePacingDelay(_ delay: TimeInterval, sessionBinding: SessionTransportBinding)
 
   /// Sets a handler called when a device is discovered during scanning.
   func setDeviceDiscoveredHandler(_ handler: @escaping @Sendable (UUID, String?, Int) -> Void)

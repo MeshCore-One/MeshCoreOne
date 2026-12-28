@@ -33,6 +33,8 @@ extension BLEError {
       L10n.Localizable.Error.Ble.pairingFailed(reason)
     case .deviceConnectedToOtherApp:
       L10n.Localizable.Error.Ble.deviceConnectedToOtherApp
+    case let .dataTooLarge(maxSize, actualSize):
+      L10n.Localizable.Error.MeshCore.dataTooLarge(actualSize, maxSize)
     }
   }
 }

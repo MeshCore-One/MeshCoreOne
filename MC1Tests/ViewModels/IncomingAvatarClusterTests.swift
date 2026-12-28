@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SwiftData
 import Testing
 
 @Suite("Incoming avatar cluster", .isolatedIncomingAvatarJPEGStore)
@@ -378,16 +377,29 @@ private func createChannelMessage(
 }
 
 private func createIncomingDM(timestamp: UInt32) -> MessageDTO {
-  let message = Message(
+  MessageDTO(
     id: UUID(),
     radioID: UUID(),
     contactID: UUID(),
+    channelIndex: nil,
     text: "Test",
     timestamp: timestamp,
-    directionRawValue: MessageDirection.incoming.rawValue,
-    statusRawValue: MessageStatus.delivered.rawValue
+    createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
+    direction: .incoming,
+    status: .delivered,
+    textType: .plain,
+    ackCode: nil,
+    pathLength: 0,
+    snr: nil,
+    senderKeyPrefix: nil,
+    senderNodeName: nil,
+    isRead: false,
+    replyToID: nil,
+    roundTripTime: nil,
+    heardRepeats: 0,
+    retryAttempt: 0,
+    maxRetryAttempts: 0
   )
-  return MessageDTO(from: message)
 }
 
 private func makeDate(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {

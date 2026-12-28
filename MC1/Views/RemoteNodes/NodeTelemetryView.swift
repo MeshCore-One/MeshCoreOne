@@ -45,7 +45,7 @@ struct NodeTelemetryView: View {
         viewModel.configure(
           binaryProtocolService: { appState.connectionSnapshot(for: radioID)?.services.binaryProtocolService },
           contactService: { appState.connectionSnapshot(for: radioID)?.services.contactService },
-          nodeSnapshotService: { appState.connectionSnapshot(for: radioID)?.services.nodeSnapshotService },
+          dataStore: { appState.connectionSnapshot(for: radioID)?.services.dataStore },
           contact: contact
         )
 

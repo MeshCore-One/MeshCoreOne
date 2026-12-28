@@ -32,7 +32,7 @@ struct RetainedAdminPartitionSurface {
       models.status.configure(
         roomAdminService: { appState.connectionSnapshot(for: radioID)?.services.roomAdminService },
         contactService: { appState.connectionSnapshot(for: radioID)?.services.contactService },
-        nodeSnapshotService: { appState.connectionSnapshot(for: radioID)?.services.nodeSnapshotService }
+        dataStore: { appState.connectionSnapshot(for: radioID)?.services.dataStore }
       )
       if let send = models.settings.makeNodeCLISendClosure(session: session) {
         models.cli.configure(sessionName: session.name, remoteTarget: .room, sendRawCommand: { command, timeout in
@@ -54,7 +54,7 @@ struct RetainedAdminPartitionSurface {
       models.status.configure(
         repeaterAdminService: { appState.connectionSnapshot(for: radioID)?.services.repeaterAdminService },
         contactService: { appState.connectionSnapshot(for: radioID)?.services.contactService },
-        nodeSnapshotService: { appState.connectionSnapshot(for: radioID)?.services.nodeSnapshotService },
+        dataStore: { appState.connectionSnapshot(for: radioID)?.services.dataStore },
         deviceHashSize: { appState.connectionSnapshot(for: radioID)?.device.hashSize }
       )
       if let send = models.settings.makeNodeCLISendClosure(session: session) {

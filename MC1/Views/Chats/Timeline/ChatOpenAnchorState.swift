@@ -27,7 +27,7 @@ struct ChatOpenAnchorState: Equatable {
     unreadCount > 0
   }
 
-  mutating func completePopulate(_ outcome: ChatTimelinePopulator.Outcome) {
+  mutating func completePopulate(_ outcome: ChatTimeline.Outcome) {
     guard phase == .pendingPopulate else { return }
     switch outcome {
     case .loaded, .messageNotFound, .unavailable, .failed:

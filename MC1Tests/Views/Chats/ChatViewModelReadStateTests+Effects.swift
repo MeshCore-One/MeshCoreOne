@@ -45,7 +45,7 @@ extension ChatViewModelReadStateTests {
     #expect(environment.recorder.badges.isEmpty)
     #expect(environment.recorder.removed.isEmpty)
     #expect(environment.recorder.loads == (isRead ? 1 : 0))
-    #expect(environment.sync.conversationsVersion == 0)
+    #expect(await environment.sync.observedConversationsVersion() == 0)
   }
 
   @Test
@@ -96,7 +96,7 @@ extension ChatViewModelReadStateTests {
     #expect(environment.viewModel.errorMessage == nil)
     #expect(environment.recorder.removed.isEmpty)
     #expect(environment.recorder.badges.isEmpty)
-    #expect(environment.sync.conversationsVersion == 0)
+    #expect(await environment.sync.observedConversationsVersion() == 0)
   }
 
   @Test(arguments: [false, true])
@@ -179,6 +179,6 @@ extension ChatViewModelReadStateTests {
     #expect(environment.recorder.badges.isEmpty)
     #expect(environment.recorder.removed.isEmpty)
     #expect(environment.recorder.loads == 0)
-    #expect(environment.sync.conversationsVersion == 0)
+    #expect(await environment.sync.observedConversationsVersion() == 0)
   }
 }

@@ -1,9 +1,39 @@
 import Foundation
-import MeshCore
 
-// MARK: - MeshCoreError LocalizedError Conformance
+public enum ErrorCode: UInt8, Sendable {
+  case unsupportedCommand = 1
+  case notFound = 2
+  case tableFull = 3
+  case badState = 4
+  case fileIOError = 5
+  case illegalArgument = 6
+}
 
-extension MeshCoreError: @retroactive LocalizedError {
+public enum MeshCoreError: Error, Sendable {
+  case timeout
+  case deviceError(code: UInt8)
+  case parseError(String)
+  case notConnected
+  case invalidResponse(expected: String, got: String)
+  case contactNotFound(publicKeyPrefix: Data)
+  case dataTooLarge(maxSize: Int, actualSize: Int)
+  case invalidInput(String)
+  case unknown(String)
+  case bluetoothUnavailable
+  case bluetoothUnauthorized
+  case bluetoothPoweredOff
+  case connectionLost(underlying: (any Error)?)
+  case sessionNotStarted
+  case featureDisabled
+  case preempted(afterHandOff: Bool)
+
+  public var deviceErrorCode: ErrorCode? {
+    guard case let .deviceError(code) = self else { return nil }
+    return ErrorCode(rawValue: code)
+  }
+}
+
+extension MeshCoreError: LocalizedError {
   public var errorDescription: String? {
     switch self {
     case .timeout:
@@ -14,16 +44,12 @@ extension MeshCoreError: @retroactive LocalizedError {
       "Failed to parse device response: \(detail)"
     case .notConnected:
       "Not connected to device."
-    case let .commandFailed(_, reason):
-      "Command failed: \(reason)"
     case let .invalidResponse(expected, got):
       "Unexpected response from device (expected \(expected), got \(got))."
     case .contactNotFound:
       "Contact not found on device."
     case let .dataTooLarge(maxSize, actualSize):
       "Data too large (\(actualSize) bytes, maximum is \(maxSize))."
-    case let .signingFailed(reason):
-      "Signing failed: \(reason)"
     case let .invalidInput(detail):
       "Invalid input: \(detail)"
     case let .unknown(detail):

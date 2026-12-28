@@ -180,7 +180,6 @@ class ChatThreadRetryPersistenceTest {
         viewModel.retryMessage(sent.id, isResend = true)
         runCurrent()
 
-        assertEquals(emptyList(), store.failedIds)
         assertEquals(MessageStatus.SENT, viewModel.renderState.value.items.single().footer.status)
         assertEquals(
             ChatErrorMessages.developerEnglish().unableToSend,

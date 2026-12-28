@@ -31,7 +31,7 @@ extension ChatViewModel {
     do {
       try await dataStore?.clearChannelUnreadCount(channelID: channel.id)
       guard !Task.isCancelled else { return }
-      try await dataStore?.clearChannelUnreadMentionCount(channelID: channel.id)
+      _ = try await dataStore?.markMentionsSeen(radioID: channel.radioID, channelIndex: channel.index)
       guard !Task.isCancelled else { return }
       try await dataStore?.markFailedSendsSeen(radioID: channel.radioID, channelIndex: channel.index)
     } catch {
@@ -73,11 +73,8 @@ extension ChatViewModel {
     errorMessage = nil
     errorBannerMessage = nil
 
-    let reactions = makeReactionIndexing(contact: nil, channel: channel)
-
     let outcome = await openTimelineWithCenteredFallback(
       .channel(channel),
-      reactions: reactions,
       populateMode: populateMode
     )
 
@@ -154,32 +151,11 @@ extension ChatViewModel {
     retryInFlight = true
     defer { retryInFlight = false }
 
-    // Stand in for the surfaces loadChannelMessages would have reset.
     errorMessage = nil
     errorBannerMessage = nil
 
     guard let message = await messagePreparedForResend(message) else { return }
 
-    // Capture once so the three status-update writes below all target the
-    // same container even if a reconnect fires between the awaits.
-    let dataStore = dataStore
-
-    // Release any prior queue ownership before enqueuing a fresh
-    // envelope. Channel sends never reach `.delivered` (no end-to-end
-    // ACK), so the `.delivered` clobber risk that motivates the DM
-    // guard doesn't apply here — but the queue's `hasPendingSend` gate
-    // and the symmetric call shape with `retryMessage` are worth the
-    // extra delete. Best-effort; the gate self-corrects.
-    try? await dataStore?.deletePendingSendsForMessage(messageID: message.id)
-
-    // Flip the row in place for instant "Sending" feedback rather than a
-    // full loadChannelMessages refetch, which would also reset paging
-    // state. The coordinator's applyStatusUpdate guards against
-    // downgrading a row that resolved concurrently. Swap to the
-    // unless-delivered variant for shape symmetry with `retryMessage`
-    // and so a stray ACK landing doesn't get clobbered if a future
-    // refactor introduces channel-side delivery.
-    _ = try? await dataStore?.updateMessageStatusUnlessDelivered(id: message.id, status: .pending)
     timeline.applyStatusUpdate(messageID: message.id, status: .pending, userInitiated: true)
 
     let envelope = ChannelMessageEnvelope(
@@ -265,7 +241,7 @@ extension ChatViewModel {
       name: name,
       typeRawValue: ContactType.chat.rawValue,
       flags: 0,
-      outPathLength: PacketBuilder.floodPathSentinel,
+      outPathLength: ProtocolLimits.floodPathSentinel,
       outPath: Data(),
       lastAdvertTimestamp: 0,
       latitude: 0.0,

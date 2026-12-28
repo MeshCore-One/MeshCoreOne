@@ -348,80 +348,6 @@ struct ChatViewModelFailedSendTests {
     ))
   }
 
-  /// Refresh #1 fetches empty keys and parks; #2 then fetches the saved failed
-  /// send and applies it. #1 must drop its empty result instead of wiping #2.
-  @Test
-  func `stale empty refresh does not overwrite a newer apply`() async throws {
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let store = PersistenceStore(modelContainer: container)
-    let radioID = UUID()
-    let contact = makeContact(radioID: radioID)
-    let viewModel = makeViewModel()
-    viewModel.configureForTesting(
-      dependencies: .testDefaults(
-        dataStore: { store },
-        currentRadioID: { radioID }
-      )
-    )
-    viewModel.conversations = [contact]
-
-    let arrived = AsyncGate()
-    let gate = AsyncGate()
-    viewModel.failedSendRefreshInterleaveHook = {
-      await arrived.open()
-      await gate.wait()
-    }
-
-    let first = Task { await viewModel.refreshFailedSendIndicators() }
-    await arrived.wait()
-
-    viewModel.failedSendRefreshInterleaveHook = nil
-    try await store.saveMessage(
-      makeMessage(radioID: radioID, contactID: contact.id, status: .failed)
-    )
-    await viewModel.refreshFailedSendIndicators()
-    #expect(viewModel.conversationHasFailedSend(contact.id))
-
-    await gate.open()
-    await first.value
-
-    #expect(viewModel.conversationHasFailedSend(contact.id))
-  }
-
-  @Test
-  func `cancelled in-flight refresh does not apply fetched keys`() async throws {
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let store = PersistenceStore(modelContainer: container)
-    let radioID = UUID()
-    let contact = makeContact(radioID: radioID)
-    try await store.saveMessage(
-      makeMessage(radioID: radioID, contactID: contact.id, status: .failed)
-    )
-    let viewModel = makeViewModel()
-    viewModel.configureForTesting(
-      dependencies: .testDefaults(
-        dataStore: { store },
-        currentRadioID: { radioID }
-      )
-    )
-    viewModel.conversations = [contact]
-
-    let arrived = AsyncGate()
-    let gate = AsyncGate()
-    viewModel.failedSendRefreshInterleaveHook = {
-      await arrived.open()
-      await gate.wait()
-    }
-
-    let task = Task { await viewModel.refreshFailedSendIndicators() }
-    await arrived.wait()
-    task.cancel()
-    await gate.open()
-    await task.value
-
-    #expect(viewModel.failedSendConversationIDs.isEmpty)
-  }
-
   @Test
   func `store throw leaves last-known badges`() async throws {
     let container = try PersistenceStore.createContainer(inMemory: true)
@@ -442,44 +368,6 @@ struct ChatViewModelFailedSendTests {
     await viewModel.refreshFailedSendIndicators()
 
     #expect(viewModel.conversationHasFailedSend(contact.id))
-  }
-
-  /// Event-driven refresh is not `reloadTask`; clear must bump generation so a
-  /// parked fetch cannot re-dirty `failedSendConversationIDs` after disconnect.
-  @Test
-  func `clearConversations drops an in-flight refresh apply`() async throws {
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let store = PersistenceStore(modelContainer: container)
-    let radioID = UUID()
-    let contact = makeContact(radioID: radioID)
-    try await store.saveMessage(
-      makeMessage(radioID: radioID, contactID: contact.id, status: .failed)
-    )
-    let viewModel = makeViewModel()
-    viewModel.configureForTesting(
-      dependencies: .testDefaults(
-        dataStore: { store },
-        currentRadioID: { radioID }
-      )
-    )
-    viewModel.conversations = [contact]
-
-    let arrived = AsyncGate()
-    let gate = AsyncGate()
-    viewModel.failedSendRefreshInterleaveHook = {
-      await arrived.open()
-      await gate.wait()
-    }
-
-    let task = Task { await viewModel.refreshFailedSendIndicators() }
-    await arrived.wait()
-    viewModel.clearConversations()
-    #expect(viewModel.failedSendConversationIDs.isEmpty)
-
-    await gate.open()
-    await task.value
-
-    #expect(viewModel.failedSendConversationIDs.isEmpty)
   }
 
   @Test
@@ -594,12 +482,12 @@ struct ChatViewModelFailedSendTests {
   }
 
   @Test
-  func `recordLocalEnqueueFailure marks the current contact seen`() async throws {
+  func `recordLocalEnqueueFailure surfaces send error without mutating stored status`() async throws {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let store = PersistenceStore(modelContainer: container)
     let radioID = UUID()
     let contact = makeContact(radioID: radioID)
-    let message = makeMessage(radioID: radioID, contactID: contact.id, status: .pending)
+    let message = makeMessage(radioID: radioID, contactID: contact.id, status: .sent)
     try await store.saveContact(contact)
     try await store.saveMessage(message)
 
@@ -615,33 +503,14 @@ struct ChatViewModelFailedSendTests {
 
     await viewModel.recordLocalEnqueueFailure(
       messageID: message.id,
-      error: ChatSendQueueServiceError.notConnected
+      error: ChatSendQueueServiceError.notConnected,
+      preserveSentStatus: true
     )
-    await viewModel.refreshFailedSendIndicators()
 
-    #expect(!viewModel.conversationHasFailedSend(contact.id))
     #expect(viewModel.sendErrorMessage == L10n.Chats.Chats.Alert.UnableToSend.message)
     let stored = try await store.fetchMessage(id: message.id)
-    #expect(stored?.status == .failed)
-    #expect(stored?.failureSeen == true)
+    #expect(stored?.status == .sent)
   }
 }
 
 private struct TestStoreError: Error {}
-
-/// Parks a failed-send refresh between its fetch and apply.
-private actor AsyncGate {
-  private var waiter: CheckedContinuation<Void, Never>?
-  private var opened = false
-
-  func wait() async {
-    if opened { return }
-    await withCheckedContinuation { waiter = $0 }
-  }
-
-  func open() {
-    opened = true
-    waiter?.resume()
-    waiter = nil
-  }
-}

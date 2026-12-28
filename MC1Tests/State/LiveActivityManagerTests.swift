@@ -1,7 +1,6 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import MeshCore
 import SwiftUI
 import Testing
 import UIKit
@@ -124,12 +123,10 @@ struct LiveActivityManagerTests {
     var phase: ScenePhase = .background
     manager.scenePhaseProvider = { phase }
 
-    let device = DeviceDTO(
-      from: Device(
-        radioID: UUID(),
-        publicKey: Data(repeating: 0x11, count: 32),
-        nodeName: "TestRadio"
-      )
+    let device = DeviceDTO.testFixture(
+      radioID: UUID(),
+      publicKey: Data(repeating: 0x11, count: 32),
+      nodeName: "TestRadio"
     )
 
     var unreadLookups = 0
@@ -211,9 +208,10 @@ struct LiveActivityManagerTests {
   @Test
   func `device lock notifications pause rate updates while still tracking rx timestamps`() async throws {
     let center = NotificationCenter()
-    let manager = LiveActivityManager()
-    manager.startObservingDeviceLockState(notificationCenter: center, initiallyLocked: false)
-    defer { manager.stopObservingDeviceLockState() }
+    let appState = AppState(isPlaceholder: true)
+    appState.installProtectedDataObservers(notificationCenter: center, initiallyLocked: false)
+    defer { appState.shutdown() }
+    let manager = appState.liveActivityManager
 
     #expect(!manager.isDeviceLocked)
     center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)

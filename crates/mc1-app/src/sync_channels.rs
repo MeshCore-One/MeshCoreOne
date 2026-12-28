@@ -194,9 +194,7 @@ impl AppEngine {
                 },
             ));
         } else if !plan.upserts.is_empty() || !plan.deletions.is_empty() {
-            fx.push(EngineEffect::Push(crate::types::PushEvent::DirtyScopes(
-                DirtyScopes::CHANNELS,
-            )));
+            fx.push(EngineEffect::Dirty(DirtyScopes::CHANNELS));
         }
         Ok(())
     }

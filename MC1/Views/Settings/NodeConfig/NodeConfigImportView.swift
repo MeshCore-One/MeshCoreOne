@@ -6,15 +6,13 @@ struct NodeConfigImportView: View {
 
   var body: some View {
     Group {
-      if let recovery = viewModel.recovery {
-        NodeConfigImportRecoveryList(viewModel: viewModel, recovery: recovery)
-      } else if let config = viewModel.importedConfig {
+      if let config = viewModel.importedConfig {
         ImportPreviewList(viewModel: viewModel, config: config)
       } else {
         SelectFileList(viewModel: viewModel)
       }
     }
-    .navigationTitle(viewModel.recovery == nil ? L10n.Settings.ConfigImport.title : L10n.Settings.ConfigImport.retryIdentityImport)
+    .navigationTitle(L10n.Settings.ConfigImport.title)
     .onDisappear { viewModel.handleDismissal() }
     .fileImporter(
       isPresented: $viewModel.showFilePicker,

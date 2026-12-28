@@ -1,36 +1,82 @@
 import Foundation
 @testable import MC1Services
-@testable import MeshCore
 import Testing
 
 extension ContactCleanupTests {
-  struct Environment {
+  @MainActor
+  final class Environment {
+    let container: TestRustContainer
     let manager: ConnectionManager
     let services: ServiceContainer
-    let session: MeshCoreSession
-    let transport: MockTransport
+    let radio: ConnectionTestRadioTransport
     let radioID: UUID
     let contactIDs: [UUID]
+    private(set) var contactsChangedCount = 0
+    private(set) var conversationsChangedCount = 0
+    private var eventTask: Task<Void, Never>?
 
-    @MainActor
+    init(
+      container: TestRustContainer,
+      manager: ConnectionManager,
+      services: ServiceContainer,
+      radio: ConnectionTestRadioTransport,
+      radioID: UUID,
+      contactIDs: [UUID]
+    ) {
+      self.container = container
+      self.manager = manager
+      self.services = services
+      self.radio = radio
+      self.radioID = radioID
+      self.contactIDs = contactIDs
+      let events = services.syncCoordinator.dataEvents()
+      eventTask = Task { @MainActor [weak self] in
+        for await event in events {
+          guard let self, !Task.isCancelled else { return }
+          switch event {
+          case .contactsChanged:
+            self.contactsChangedCount += 1
+          case .conversationsChanged:
+            self.conversationsChangedCount += 1
+          default:
+            break
+          }
+        }
+      }
+    }
+
     func stop() {
-      Task {
-        await services.tearDown()
-        await session.stop()
+      eventTask?.cancel()
+      eventTask = nil
+      manager.stopReconnectionWatchdog()
+      let radio = radio
+      let manager = manager
+      let container = container
+      Task { @MainActor in
+        await radio.releaseAllGates()
+        _ = await manager.disconnect(reason: .userInitiated)
+        container.shutdown()
       }
     }
   }
 
   func makeEnvironment() async throws -> Environment {
     let container = try PersistenceStore.createContainer(inMemory: true)
-    let manager = ConnectionManager(modelContainer: container, defaults: defaults)
-    let radioID = UUID()
+    let radio = ConnectionTestRadioTransport(publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize))
+    let picker = MockAccessorySetupKitService(requiresActiveSession: false)
+    picker.isSessionActive = false
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: radio,
+      pairing: picker
+    )
+    _ = try await manager.connect(to: UUID())
+    let services = try #require(manager.services)
+    let device = try #require(manager.connectedDevice)
+    let radioID = device.radioID
     let store = manager.persistenceStore
-    try await store.saveDevice(DeviceDTO(from: Device(
-      radioID: radioID, publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize), nodeName: "Test"
-    )))
-    let (session, transport) = try await makeSession()
-    let services = ServiceContainer(session: session, dataStore: store, radioID: radioID)
     var ids: [UUID] = []
     for byte: UInt8 in [2, 3, 4] {
       let saved = try await store.saveContact(radioID: radioID, from: ContactFrame(
@@ -40,43 +86,54 @@ extension ContactCleanupTests {
         latitude: 0, longitude: 0, lastModified: 0
       ))
       ids.append(saved.id)
-      try await store.saveMessage(MessageDTO(from: Message(
-        radioID: radioID, contactID: saved.id, text: "History", timestamp: 0
-      )))
+      try await store.saveMessage(MessageDTO(
+        id: UUID(),
+        radioID: radioID,
+        contactID: saved.id,
+        channelIndex: nil,
+        text: "History",
+        timestamp: 0,
+        createdAt: Date(timeIntervalSince1970: 0),
+        direction: .incoming,
+        status: .delivered,
+        textType: .plain,
+        ackCode: nil,
+        pathLength: 0,
+        snr: nil,
+        senderKeyPrefix: nil,
+        senderNodeName: nil,
+        isRead: true,
+        replyToID: nil,
+        roundTripTime: nil,
+        heardRepeats: 0,
+        retryAttempt: 0,
+        maxRetryAttempts: 0
+      ))
     }
-    try await manager.setTestState(
-      connectionState: .ready, services: services,
-      connectedDevice: store.fetchDevice(radioID: radioID)
-    )
+    await radio.holdReplies(for: .removeContact)
     return Environment(
-      manager: manager, services: services, session: session, transport: transport,
-      radioID: radioID, contactIDs: ids
+      container: container,
+      manager: manager,
+      services: services,
+      radio: radio,
+      radioID: radioID,
+      contactIDs: ids
     )
   }
 
-  func makeSession() async throws -> (MeshCoreSession, MockTransport) {
-    let transport = MockTransport()
-    let session = MeshCoreSession(transport: transport)
-    let start = Task { try await session.start() }
-    try await waitForCommands(1, transport: transport)
-    var packet = Data([ResponseCode.selfInfo.rawValue, 1, 22, 22])
-    packet.append(Data(repeating: 1, count: ProtocolLimits.publicKeySize))
-    packet.append(Data(repeating: 0, count: 11))
-    packet.append(contentsOf: withUnsafeBytes(of: UInt32(915_000).littleEndian) { Array($0) })
-    packet.append(contentsOf: withUnsafeBytes(of: UInt32(125_000).littleEndian) { Array($0) })
-    packet.append(contentsOf: [7, 5])
-    packet.append(contentsOf: "Test".utf8)
-    await transport.simulateReceive(packet)
-    try await start.value
-    await transport.clearSentData()
-    return (session, transport)
+  func waitForRemoveCommands(_ count: Int, radio: ConnectionTestRadioTransport) async throws {
+    try await waitUntil(timeout: .seconds(5), "Remove contact command did not arrive") {
+      await radio.sentCount(for: .removeContact) >= count
+    }
   }
 
-  func waitForCommands(_ count: Int, transport: MockTransport) async throws {
-    let deadline = ContinuousClock.now + .seconds(3)
-    while await transport.sentData.count < count {
-      try #require(ContinuousClock.now < deadline, "Radio command did not arrive")
-      try await Task.sleep(for: .milliseconds(5))
-    }
+  func replyOK(on radio: ConnectionTestRadioTransport) async {
+    await radio.discardHeldReplies(for: .removeContact)
+    await radio.inject(Data([ResponseCode.ok.rawValue]))
+  }
+
+  func replyError(code: UInt8, on radio: ConnectionTestRadioTransport) async {
+    await radio.discardHeldReplies(for: .removeContact)
+    await radio.inject(Data([ResponseCode.error.rawValue, code]))
   }
 }

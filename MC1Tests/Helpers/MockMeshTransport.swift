@@ -1,6 +1,5 @@
 import Foundation
 @testable import MC1Services
-@testable import MeshCore
 
 /// Records pairing dispatch and source lifecycle events; session bytes are injected explicitly.
 public actor MockMeshTransport: iOSMeshTransport {
@@ -13,7 +12,6 @@ public actor MockMeshTransport: iOSMeshTransport {
   public private(set) var disconnectInvocations = 0
   public private(set) var sentData: [Data] = []
   private var currentDeviceID: UUID?
-  private var currentBinding: SessionTransportBinding?
   private var lifecycleHandler: (@Sendable (BLELifecycleEvent) -> Void)?
   private var lifecycleGeneration: UInt64 = 0
   private var lifecycleEventTime = CFAbsoluteTimeGetCurrent()
@@ -32,13 +30,19 @@ public actor MockMeshTransport: iOSMeshTransport {
 
   // MARK: - MeshTransport
 
-  public var receivedData: AsyncStream<Data> {
-    dataStream
-  }
-
   public var isConnected: Bool {
     connected
   }
+
+  public func disconnect() async {
+    disconnectInvocations += 1
+    connected = false
+    recovering = false
+  }
+
+  // Connect completes in one actor turn, so this fixture has no pending setup to cancel.
+  public func cancelPendingEstablishment() {}
+  public func cancelUnsubmittedWrites() {}
 
   public func connect() async throws {
     connectInvocations.append(ConnectInvocation(deviceID: currentDeviceID, timestamp: Date()))
@@ -49,55 +53,21 @@ public actor MockMeshTransport: iOSMeshTransport {
     connected = true
   }
 
-  public func disconnect() async {
-    disconnectInvocations += 1
-    connected = false
-    recovering = false
+  public func send(
+    _ data: Data,
+    notifyingSubmitted: (@Sendable () -> Void)?
+  ) throws {
+    notifyingSubmitted?()
+    sentData.append(data)
   }
 
-  public func makeSessionTransport(deviceID: UUID, binding: SessionTransportBinding) -> SessionBoundTransport {
-    try? binding.performIfActive {
-      if currentBinding !== binding { currentBinding?.revoke() }
-      currentDeviceID = deviceID
-      currentBinding = binding
-    }
-    return SessionBoundTransport(transport: self, binding: binding)
+  public var receivedData: AsyncStream<Data> {
+    dataStream
   }
 
-  public func disconnect(sessionBinding: SessionTransportBinding) async {
-    guard currentBinding === sessionBinding else { return }
-    await disconnect()
-  }
-
-  // Connect completes in one actor turn, so this fixture has no pending setup to cancel.
-  public func cancelPendingEstablishment(sessionBinding: SessionTransportBinding) {}
-  public func cancelUnsubmittedWrites(sessionBinding: SessionTransportBinding) {}
-
-  public func connect(sessionBinding: SessionTransportBinding) async throws {
-    guard currentBinding === sessionBinding else { throw CancellationError() }
-    try sessionBinding.performIfActive {
-      connectInvocations.append(ConnectInvocation(deviceID: currentDeviceID, timestamp: Date()))
-      if let connectError { throw connectError }
-      lifecycleGeneration += 1
-      lifecycleEventTime = CFAbsoluteTimeGetCurrent()
-      recovering = false
-      connected = true
-    }
-  }
-
-  public func send(_ data: Data, sessionBinding: SessionTransportBinding) throws {
-    guard currentBinding === sessionBinding else { throw CancellationError() }
-    try sessionBinding.performIfActive { sentData.append(data) }
-  }
-
-  public func receivedData(sessionBinding: SessionTransportBinding) -> AsyncStream<Data> {
-    guard currentBinding === sessionBinding, sessionBinding.isActive else { return AsyncStream { $0.finish() } }
-    return dataStream
-  }
-
-  public func refreshDataStream(sessionBinding: SessionTransportBinding) {
-    guard currentBinding === sessionBinding, sessionBinding.isActive else { return }
-    refreshDataStream()
+  public func refreshDataStream() {
+    dataContinuation.finish()
+    (dataStream, dataContinuation) = AsyncStream.makeStream(of: Data.self)
   }
 
   public var lifecycleOrigin: BLELifecycleOrigin? {
@@ -113,19 +83,10 @@ public actor MockMeshTransport: iOSMeshTransport {
     lifecycleHandler = handler
   }
 
-  public func send(_ data: Data) async throws {
-    sentData.append(data)
-  }
-
   // MARK: - iOSMeshTransport
 
   public func setDeviceID(_ id: UUID) {
     currentDeviceID = id
-  }
-
-  public func refreshDataStream() {
-    dataContinuation.finish()
-    (dataStream, dataContinuation) = AsyncStream.makeStream(of: Data.self)
   }
 
   public func primePhysicalLink(deviceID: UUID, generation: UInt64 = 1, recovering: Bool = false) {
@@ -154,12 +115,11 @@ public actor MockMeshTransport: iOSMeshTransport {
     connected = true
     recovering = false
     refreshDataStream()
-    let origin = BLELifecycleOrigin(deviceID: deviceID, generation: lifecycleGeneration, eventTime: CFAbsoluteTimeGetCurrent())
+    let origin = BLELifecycleOrigin(deviceID: deviceID, generation: lifecycleGeneration, eventTime: lifecycleEventTime)
     lifecycleHandler?(.reconnected(origin))
   }
 
   public func simulateAutoReconnecting(deviceID: UUID, errorInfo: String = "none") {
-    currentBinding?.revoke()
     currentDeviceID = deviceID
     lifecycleGeneration += 1
     lifecycleEventTime = CFAbsoluteTimeGetCurrent()
@@ -170,10 +130,9 @@ public actor MockMeshTransport: iOSMeshTransport {
   }
 
   public func simulateDisconnection(deviceID: UUID, error: BLEError? = nil) {
-    currentBinding?.revoke()
     connected = false
     recovering = false
-    let origin = BLELifecycleOrigin(deviceID: deviceID, generation: lifecycleGeneration, eventTime: CFAbsoluteTimeGetCurrent())
+    let origin = BLELifecycleOrigin(deviceID: deviceID, generation: lifecycleGeneration, eventTime: lifecycleEventTime)
     lifecycleHandler?(.disconnected(origin, error: error))
   }
 }

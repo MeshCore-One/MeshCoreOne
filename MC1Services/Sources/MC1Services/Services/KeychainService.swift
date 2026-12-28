@@ -1,12 +1,7 @@
 import Foundation
-import os
 import Security
 
-// MARK: - KeychainService
-
-/// Secure password storage for remote node authentication.
-/// Passwords are stored device-only (not synced to iCloud).
-actor KeychainService {
+enum KeychainService {
   struct Client: Sendable {
     var copyMatching: @Sendable (_ service: String, _ account: String, _ returnData: Bool) -> (status: OSStatus, data: Data?)
     var add: @Sendable (_ service: String, _ account: String, _ data: Data) -> OSStatus
@@ -62,119 +57,6 @@ actor KeychainService {
         return SecItemDelete(query as CFDictionary)
       }
     )
-  }
-
-  static let shared = KeychainService()
-
-  private let service = "com.pocketmesh.nodepasswords"
-  private let logger = PersistentLogger(subsystem: "com.mc1", category: "Keychain")
-  private let maxRetries = 3
-  private let retryDelay: Duration = .milliseconds(100)
-  private let client: Client
-  private let sleep: @Sendable (Duration) async throws -> Void
-
-  init(
-    client: Client = .live,
-    sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
-  ) {
-    self.client = client
-    self.sleep = sleep
-  }
-
-  /// Store a password for a remote node.
-  /// - Parameters:
-  ///   - password: The password to store
-  ///   - publicKey: The 32-byte public key of the remote node
-  func storePassword(_ password: String, forNodeKey publicKey: Data) async throws {
-    let account = publicKey.base64EncodedString()
-    guard let passwordData = password.data(using: .utf8) else {
-      throw KeychainError.encodingFailed
-    }
-
-    let updateStatus = client.update(service, account, passwordData)
-    switch updateStatus {
-    case errSecSuccess:
-      logger.debug("Password stored for node")
-      return
-    case errSecInteractionNotAllowed:
-      throw KeychainError.deviceLocked(.store)
-    case errSecItemNotFound:
-      break
-    default:
-      throw KeychainError.storageFailed(updateStatus)
-    }
-
-    var lastStatus: OSStatus = errSecSuccess
-    for attempt in 1...maxRetries {
-      lastStatus = client.add(service, account, passwordData)
-      if lastStatus == errSecSuccess {
-        logger.debug("Password stored for node")
-        return
-      }
-      if lastStatus == errSecInteractionNotAllowed {
-        throw KeychainError.deviceLocked(.store)
-      }
-      if lastStatus == errSecDuplicateItem {
-        let retryStatus = client.update(service, account, passwordData)
-        if retryStatus == errSecSuccess {
-          logger.debug("Password stored for node")
-          return
-        }
-        if retryStatus == errSecInteractionNotAllowed {
-          throw KeychainError.deviceLocked(.store)
-        }
-        lastStatus = retryStatus
-      }
-      if attempt < maxRetries {
-        try await sleep(retryDelay)
-      }
-    }
-
-    throw KeychainError.storageFailed(lastStatus)
-  }
-
-  /// Retrieve a stored password for a remote node.
-  /// - Parameter publicKey: The 32-byte public key of the remote node
-  /// - Returns: The stored password, or nil if not found
-  func retrievePassword(forNodeKey publicKey: Data) async throws -> String? {
-    let account = publicKey.base64EncodedString()
-    let (status, data) = client.copyMatching(service, account, true)
-
-    if status == errSecItemNotFound {
-      return nil
-    }
-    if status == errSecInteractionNotAllowed {
-      throw KeychainError.deviceLocked(.retrieve)
-    }
-
-    guard status == errSecSuccess,
-          let data,
-          let password = String(data: data, encoding: .utf8) else {
-      throw KeychainError.retrievalFailed(status)
-    }
-
-    return password
-  }
-
-  /// Delete a stored password for a remote node.
-  /// - Parameter publicKey: The 32-byte public key of the remote node
-  func deletePassword(forNodeKey publicKey: Data) async throws {
-    let account = publicKey.base64EncodedString()
-    let status = client.delete(service, account)
-    if status == errSecInteractionNotAllowed {
-      throw KeychainError.deviceLocked(.delete)
-    }
-    if status != errSecSuccess, status != errSecItemNotFound {
-      throw KeychainError.deletionFailed(status)
-    }
-  }
-
-  /// Check if a password exists for a remote node.
-  /// - Parameter publicKey: The 32-byte public key of the remote node
-  /// - Returns: True if a password is stored
-  func hasPassword(forNodeKey publicKey: Data) async -> Bool {
-    let account = publicKey.base64EncodedString()
-    return client.copyMatching(service, account, false).status == errSecSuccess
   }
 }
 

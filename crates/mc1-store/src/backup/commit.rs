@@ -18,7 +18,6 @@ use crate::store::{
     messages::{MESSAGE_COLS, MESSAGE_REPEAT_SELECT_COLS},
     reactions::REACTION_SELECT_COLS,
     rooms::{ROOM_MESSAGE_REPLAY_SQL, ROOM_MESSAGE_SELECT_COLS, SESSION_SELECT_COLS},
-    text_rules::bind_recently_blocked_contacts_tx,
     watchlist::zc_vcontact_public_key,
 };
 use crate::{
@@ -381,6 +380,14 @@ fn execute_import_dag(
     cancel: &AtomicBool,
 ) -> Result<ImportResult, BackupError> {
     check_cancel(cancel)?;
+    let has_erase: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pending_radio_erases);",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_erase {
+        return Err(StorageError::RadioErasePending.into());
+    }
     let mut result = ImportResult::default();
     let (radio_plan, max_ch_by_radio, valid_radios) = commit_devices(tx, cancel, &mut result)?;
     let mut ctx = CommitCtx {
@@ -756,7 +763,7 @@ fn commit_contacts_and_avatars(
     let fav_bit = i64::from(ContactFlags::FAVORITE.0);
     let upper_heard = now_unix.saturating_add(LAST_HEARD_CLAMP_WINDOW_SECONDS);
     let (mut inserted, mut merged, mut skipped) = (0usize, 0usize, 0usize);
-    let (mut contact_id_map, mut contact_radios) = (HashMap::new(), HashSet::new());
+    let mut contact_id_map = HashMap::new();
     for_each_row(
         tx,
         "SELECT rowid, id, radio_id, public_key, flags, last_heard_timestamp, is_my_node, is_favorite FROM staging.contacts ORDER BY rowid ASC;",
@@ -780,7 +787,6 @@ fn commit_contacts_and_avatars(
             let is_v = v_keys
                 .get(&rid)
                 .is_some_and(|vk| vk.as_slice() == pk.as_slice());
-            contact_radios.insert(rid);
             let mut try_insert_avatar = || -> Result<bool, BackupError> {
                 if !pk.is_empty()
                     && let Some(&win_rowid) = avatar_winners.get(&pk)
@@ -831,9 +837,6 @@ fn commit_contacts_and_avatars(
         },
     )?;
 
-    if !contact_radios.is_empty() {
-        bind_recently_blocked_contacts_tx(tx, &contact_radios)?;
-    }
     ctx.result
         .record(BackupModelKind::Contacts, inserted, merged, skipped, 0);
     Ok(contact_id_map)

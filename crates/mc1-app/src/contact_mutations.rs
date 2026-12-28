@@ -120,7 +120,7 @@ fn apply_action_to_live_contact(live: &mut MeshContact, action: &ContactMutation
                 *is_favorite,
             ));
         }
-        A::SetWatchlistWrite { is_member: true } => {
+        A::SetWatchlistWrite { .. } => {
             live.flags = ContactFlags(flags_with_bit(live.flags.0, ContactFlags::FAVORITE.0, true));
         }
         A::SetTelemetryPermissions {
@@ -140,7 +140,7 @@ fn apply_action_to_live_contact(live: &mut MeshContact, action: &ContactMutation
                 *allowed,
             ));
         }
-        A::ResetPath | A::SetWatchlistWrite { is_member: false } | A::RemoveContact => {}
+        A::ResetPath | A::RemoveContact => {}
     }
 }
 
@@ -217,18 +217,6 @@ impl AppEngine {
         };
         let public_key = PublicKey(pk_bytes);
         if let A::SetWatchlistWrite { is_member } = action {
-            let self_pk = self.active.as_ref().and_then(|a| a.public_key);
-            let eligible = if is_member {
-                is_watchlist_eligible(&contact, self_pk.as_ref().map(|pk| pk.0.as_slice()))
-            } else {
-                matches!(
-                    ContactType::from_byte(contact.type_raw_value),
-                    ContactType::Chat | ContactType::Repeater
-                )
-            };
-            if !eligible {
-                return emit_cm_done(fx, op_id, contact_id, Err(E::InvalidResponse));
-            }
             if !is_member {
                 self.store
                     .update_watchlist_membership(contact_id, radio_id.0, false)?;
@@ -236,6 +224,10 @@ impl AppEngine {
                     this.cancel_watchlist_for_contacts_into(radio_id, &[contact_id], cx)?;
                     emit_cm_done(cx.fx, op_id, contact_id, Ok(()))
                 });
+            }
+            let self_pk = self.active.as_ref().and_then(|a| a.public_key);
+            if !is_watchlist_eligible(&contact, self_pk.as_ref().map(|pk| pk.0.as_slice())) {
+                return emit_cm_done(fx, op_id, contact_id, Err(E::InvalidResponse));
             }
         }
         if matches!(action, A::RemoveContact)
@@ -265,7 +257,6 @@ impl AppEngine {
                     public_key: pk_bytes,
                 },
             ),
-            A::SetWatchlistWrite { is_member: false } => return Ok(()),
             _ => (
                 ContactMutationStage::PreReading,
                 Command::GetContactByKey {
@@ -299,18 +290,19 @@ impl AppEngine {
     ) -> AppRes {
         use {ContactMutationAction as A, ContactMutationStage as S, OpError as E};
         let (radio_id, public_key, cid) = (m.radio_id, m.public_key, m.contact_id);
-        match (m.stage, out) {
+        let result = match (m.stage, out) {
             (S::PreReading, Ok(CommandOutput::Contact(Some(mut live)))) => {
                 apply_action_to_live_contact(&mut live, &m.action);
                 m.stage = S::Writing;
                 self.enqueue_contact_mutation_step(op_id, m, Command::UpdateContact(live), cx);
-                Ok(())
+                return Ok(());
             }
-            (S::PreReading, Ok(CommandOutput::Contact(None))) => {
-                emit_cm_done(cx.fx, op_id, cid, Err(E::ContactNotFound))
-            }
-            (S::PreReading, Ok(_)) => emit_cm_done(cx.fx, op_id, cid, Err(E::InvalidResponse)),
+            (S::PreReading, Ok(CommandOutput::Contact(None))) => Err(E::ContactNotFound),
+            (S::PreReading, Ok(_)) => Err(E::InvalidResponse),
             (S::Writing, Ok(_)) => {
+                if let Some(a) = self.active.as_mut() {
+                    a.note_contact_write(cx.clock.monotonic);
+                }
                 match m.action {
                     A::SetPath {
                         out_path_length,
@@ -328,12 +320,11 @@ impl AppEngine {
                     A::SetFavorite { is_favorite } => {
                         self.store.update_contact_favorite(cid, is_favorite)?;
                     }
-                    A::SetWatchlistWrite { is_member: true } => {
+                    A::SetWatchlistWrite { .. } => {
                         self.store.update_contact_favorite(cid, true)?;
                         self.store
                             .update_watchlist_membership(cid, radio_id.0, true)?;
                     }
-                    A::SetWatchlistWrite { is_member: false } => return Ok(()),
                     A::SetTelemetryPermissions {
                         share_location,
                         share_environment,
@@ -355,22 +346,27 @@ impl AppEngine {
                         self.finish_remove_contact_locally(radio_id, public_key, cid, cx)?;
                     }
                 }
-                emit_cm_done(cx.fx, op_id, cid, Ok(()))
+                Ok(())
             }
             (S::Writing, Err(SessionError::DeviceError { code }))
                 if matches!(m.action, A::RemoveContact)
                     && code == meshcore::ErrorCode::NotFound.as_byte() =>
             {
+                if let Some(a) = self.active.as_mut() {
+                    a.note_contact_write(cx.clock.monotonic);
+                }
                 self.finish_remove_contact_locally(radio_id, public_key, cid, cx)?;
-                emit_cm_done(cx.fx, op_id, cid, Ok(()))
+                Ok(())
             }
             (_, Err(SessionError::DeviceError { code }))
                 if code == meshcore::ErrorCode::TableFull.as_byte() =>
             {
-                emit_cm_done(cx.fx, op_id, cid, Err(E::RadioContactsFull))
+                Err(E::RadioContactsFull)
             }
-            (_, Err(err)) => emit_cm_done(cx.fx, op_id, cid, Err(E::from_session_error(err))),
-        }
+            (_, Err(err)) => Err(E::from_session_error(err)),
+        };
+        emit_cm_done(cx.fx, op_id, cid, result)?;
+        self.resume_live_delta_sync_after_contact_mutation(cx)
     }
 
     fn finish_remove_contact_locally(
