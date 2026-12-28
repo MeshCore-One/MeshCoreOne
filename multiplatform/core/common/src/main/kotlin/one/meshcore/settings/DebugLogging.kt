@@ -13,9 +13,12 @@ import one.meshcore.model.Uuid
 import one.meshcore.model.toLowercaseHex
 import one.meshcore.remotenode.formatFixed
 import one.meshcore.suspendRunCatchingException
-import one.meshcore.text.prefixExtendedGraphemes
 import one.meshcore.time.formatUtcIso8601Platform
 import one.meshcore.time.formatUtcLogTimestampPlatform
+import uniffi.mc1_ffi.redactCliCommand
+import uniffi.mc1_ffi.redactCliResponse
+import uniffi.mc1_ffi.redactLogText
+import uniffi.mc1_ffi.redactNodeName
 import kotlin.concurrent.Volatile
 import kotlin.math.round
 import kotlin.time.Clock
@@ -391,99 +394,19 @@ object LogRedaction {
     const val PASSWORD_PLACEHOLDER: String = "[REDACTED]"
 
     private const val PUBLIC_KEY_PREFIX_BYTES = 6
-    private const val NODE_NAME_VISIBLE_CHARS = 3
     private const val CLI_TRUNCATE_LENGTH = 40
-    private val CLI_WHITESPACE_REGEX = Regex("\\s+")
-    private val SENSITIVE_CLI_KEYS = setOf(
-        "password",
-        "pin",
-        "wifi.pwd",
-        "wifi.password",
-        "guest.password",
-        "admin.password",
-        "prv.key",
-        "bridge.secret",
-        "ro.password",
-    )
-    private val BARE_PRIVATE_KEY_HEX_REGEX = Regex("(?i)^(?:>\\s*)?[0-9a-f]{64,}$")
-    private val BARE_PRIVATE_KEY_HEX_INLINE_REGEX = Regex("(?i)\\b[0-9a-f]{64,}\\b")
-    private val BARE_CHANNEL_SECRET_HEX_INLINE_REGEX = Regex("(?i)(?<![0-9a-f-])[0-9a-f]{32}(?![0-9a-f-])")
-    private val MESHCORE_URI_REGEX = Regex("(?i)meshcore://[^\\s\"'<>),;\\]}]+")
-    private val MESHCORE_URI_PARAM_SECRET_REGEX =
-        Regex("(?i)([?&#](?:secret|key|psk|password)=)[^\\s&#\"'<>),;\\]}]+")
-    private val SENSITIVE_KV_REGEX = Regex(
-        "(?i)\\b(prv\\.key|wifi\\.(?:pwd|password)|guest\\.password|admin\\.password|" +
-            "bridge\\.secret|password|pin|secret)\\b(\\s*[:=]\\s*)" +
-            "(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s\"'<>),;\\]}]+)",
-    )
 
     fun publicKeyHex(key: ByteArray, prefixLength: Int = PUBLIC_KEY_PREFIX_BYTES): String =
         key.take(prefixLength).toByteArray().toLowercaseHex()
 
-    fun nodeName(name: String): String {
-        val visible = prefixExtendedGraphemes(name, NODE_NAME_VISIBLE_CHARS)
-        return if (visible.length == name.length) "***" else visible + "***"
-    }
+    fun nodeName(name: String): String = redactNodeName(name)
 
-    fun cliCommand(command: String): String {
-        val tokens = command.trim().split(CLI_WHITESPACE_REGEX)
-        val first = tokens.firstOrNull()?.lowercase()
-        if (first == "password" && tokens.size >= 2) {
-            return "${tokens[0]} $PASSWORD_PLACEHOLDER"
-        }
-        if (first == "set" && tokens.size >= SET_COMMAND_MIN_TOKENS && tokens[1].lowercase() in SENSITIVE_CLI_KEYS) {
-            return "${tokens[0]} ${tokens[1]} $PASSWORD_PLACEHOLDER"
-        }
-        val visible = prefixExtendedGraphemes(command, CLI_TRUNCATE_LENGTH)
-        return if (visible.length == command.length) command else visible + "..."
-    }
+    fun cliCommand(command: String): String = redactCliCommand(command)
 
-    fun cliResponse(response: String, command: String? = null, maxGraphemes: Int = CLI_TRUNCATE_LENGTH): String {
-        val commandTokens = command?.trim()?.split(CLI_WHITESPACE_REGEX)
-        if (commandTokens?.firstOrNull()?.lowercase() == "get" &&
-            commandTokens.getOrNull(1)?.lowercase() in SENSITIVE_CLI_KEYS
-        ) {
-            return if (response.trimStart().startsWith(">")) "> $PASSWORD_PLACEHOLDER" else PASSWORD_PLACEHOLDER
-        }
-        val trimmed = response.trim()
-        val sanitized = when {
-            BARE_PRIVATE_KEY_HEX_REGEX.matches(trimmed) ->
-                if (trimmed.startsWith(">")) "> $PASSWORD_PLACEHOLDER" else PASSWORD_PLACEHOLDER
-            else -> SENSITIVE_KV_REGEX.replace(response) { match ->
-                "${match.groupValues[1]}${match.groupValues[2]}$PASSWORD_PLACEHOLDER"
-            }
-        }
-        val visible = prefixExtendedGraphemes(sanitized, maxGraphemes)
-        return if (visible.length == sanitized.length) sanitized else visible + "..."
-    }
+    fun cliResponse(response: String, command: String? = null, maxGraphemes: Int = CLI_TRUNCATE_LENGTH): String =
+        redactCliResponse(response, command, maxGraphemes.coerceAtLeast(0).toUInt())
 
-    fun redactText(text: String): String {
-        val scrubbed = buildString(text.length) {
-            var cursor = 0
-            for (uriMatch in MESHCORE_URI_REGEX.findAll(text)) {
-                if (uriMatch.range.first > cursor) {
-                    append(scrubSensitiveKv(text.substring(cursor, uriMatch.range.first)))
-                }
-                append(
-                    MESHCORE_URI_PARAM_SECRET_REGEX.replace(uriMatch.value) { paramMatch ->
-                        "${paramMatch.groupValues[1]}$PASSWORD_PLACEHOLDER"
-                    },
-                )
-                cursor = uriMatch.range.last + 1
-            }
-            if (cursor < text.length) {
-                append(scrubSensitiveKv(text.substring(cursor)))
-            }
-        }
-        val longHexScrubbed = BARE_PRIVATE_KEY_HEX_INLINE_REGEX.replace(scrubbed, PASSWORD_PLACEHOLDER)
-        return BARE_CHANNEL_SECRET_HEX_INLINE_REGEX.replace(longHexScrubbed, PASSWORD_PLACEHOLDER)
-    }
-
-    private fun scrubSensitiveKv(segment: String): String = SENSITIVE_KV_REGEX.replace(segment) { match ->
-        "${match.groupValues[1]}${match.groupValues[2]}$PASSWORD_PLACEHOLDER"
-    }
-
-    private const val SET_COMMAND_MIN_TOKENS = 3
+    fun redactText(text: String): String = redactLogText(text)
 }
 
 @OptIn(ExperimentalTime::class)

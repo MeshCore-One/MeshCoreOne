@@ -1,0 +1,406 @@
+{
+  "cli_command": [
+    {
+      "label": "bare-password-single",
+      "input": "password secret123",
+      "expected": "password [REDACTED]"
+    },
+    {
+      "label": "bare-password-multi-word",
+      "input": "password first second",
+      "expected": "password [REDACTED]"
+    },
+    {
+      "label": "bare-password-uppercase",
+      "input": "PASSWORD abc",
+      "expected": "PASSWORD [REDACTED]"
+    },
+    {
+      "label": "bare-password-no-arg",
+      "input": "password",
+      "expected": "password"
+    },
+    {
+      "label": "set-password-whitespace",
+      "input": "  set   password   s3cr3t  ",
+      "expected": "set password [REDACTED]"
+    },
+    {
+      "label": "set-guest-password-multi",
+      "input": "set guest.password correct horse battery",
+      "expected": "set guest.password [REDACTED]"
+    },
+    {
+      "label": "set-admin-password-drift",
+      "input": "set admin.password adminpw",
+      "expected": "set admin.password [REDACTED]"
+    },
+    {
+      "label": "set-ro-password-drift",
+      "input": "set ro.password openSesame",
+      "expected": "set ro.password [REDACTED]"
+    },
+    {
+      "label": "set-ro-password-uppercase",
+      "input": "SET RO.PASSWORD secret",
+      "expected": "SET RO.PASSWORD [REDACTED]"
+    },
+    {
+      "label": "set-ro-password-missing-arg-preserves-whitespace",
+      "input": "  set ro.password   ",
+      "expected": "  set ro.password   "
+    },
+    {
+      "label": "set-wifi-pwd-tab",
+      "input": "set\twifi.pwd hunter2",
+      "expected": "set wifi.pwd [REDACTED]"
+    },
+    {
+      "label": "set-wifi-password-drift",
+      "input": "set wifi.password hunter2",
+      "expected": "set wifi.password [REDACTED]"
+    },
+    {
+      "label": "set-wifi-ssid-drift",
+      "input": "set wifi.ssid MyHomeNet",
+      "expected": "set wifi.ssid [REDACTED]"
+    },
+    {
+      "label": "set-pin-leading-tab",
+      "input": "  \tset pin 123456",
+      "expected": "set pin [REDACTED]"
+    },
+    {
+      "label": "set-bridge-secret",
+      "input": "set bridge.secret myBridgeSecret",
+      "expected": "set bridge.secret [REDACTED]"
+    },
+    {
+      "label": "set-prv-key",
+      "input": "set prv.key deadbeef01234567",
+      "expected": "set prv.key [REDACTED]"
+    },
+    {
+      "label": "wire-tag-password",
+      "input": "00|password hunter2",
+      "expected": "00|password [REDACTED]"
+    },
+    {
+      "label": "wire-tag-wifi-pwd-spaces",
+      "input": "AF|  set wifi.pwd MySecretPass",
+      "expected": "AF|set wifi.pwd [REDACTED]"
+    },
+    {
+      "label": "wire-tag-wifi-ssid-uppercase",
+      "input": "0A|SET WIFI.SSID MyHomeNet",
+      "expected": "0A|SET WIFI.SSID [REDACTED]"
+    },
+    {
+      "label": "wire-tag-guest-password",
+      "input": "z9|set guest.password supersecret",
+      "expected": "z9|set guest.password [REDACTED]"
+    },
+    {
+      "label": "wire-tag-admin-password",
+      "input": "1F|set admin.password topsecret",
+      "expected": "1F|set admin.password [REDACTED]"
+    },
+    {
+      "label": "wire-tag-ro-password",
+      "input": "02|set ro.password ropass",
+      "expected": "02|set ro.password [REDACTED]"
+    },
+    {
+      "label": "wire-tag-bridge-secret",
+      "input": "!!|set bridge.secret tok123",
+      "expected": "!!|set bridge.secret [REDACTED]"
+    },
+    {
+      "label": "wire-tag-prv-key",
+      "input": "aB|set prv.key deadbeef",
+      "expected": "aB|set prv.key [REDACTED]"
+    },
+    {
+      "label": "wire-tag-non-secret-get",
+      "input": "01|get name",
+      "expected": "01|get name"
+    },
+    {
+      "label": "get-sensitive-command-unchanged",
+      "input": "get wifi.pwd",
+      "expected": "get wifi.pwd"
+    },
+    {
+      "label": "set-non-secret-unchanged",
+      "input": "set name RepeaterOne",
+      "expected": "set name RepeaterOne"
+    },
+    {
+      "label": "truncate-ascii-exact-40",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "label": "truncate-ascii-45",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa..."
+    },
+    {
+      "label": "truncate-emoji-exact-40",
+      "input": "🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥",
+      "expected": "🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥"
+    },
+    {
+      "label": "truncate-emoji-41",
+      "input": "🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥",
+      "expected": "🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥..."
+    },
+    {
+      "label": "truncate-combining-acute-41",
+      "input": "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301",
+      "expected": "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301..."
+    },
+    {
+      "label": "truncate-flag-emoji-41",
+      "input": "🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸",
+      "expected": "🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸..."
+    }
+  ],
+  "cli_response": [
+    {
+      "label": "get-prv-key-prompt",
+      "response": "> deadbeef1234",
+      "command": "get prv.key",
+      "max_graphemes": 40,
+      "expected": "> [REDACTED]"
+    },
+    {
+      "label": "get-wifi-pwd-plain",
+      "response": "hunter2",
+      "command": "get wifi.pwd",
+      "max_graphemes": 40,
+      "expected": "[REDACTED]"
+    },
+    {
+      "label": "get-wifi-ssid-wire-tag",
+      "response": "> MyHomeNet",
+      "command": "0A|  GET  WIFI.SSID",
+      "max_graphemes": 40,
+      "expected": "> [REDACTED]"
+    },
+    {
+      "label": "get-admin-password-wire-tag",
+      "response": "adminSecret",
+      "command": "1F|get admin.password",
+      "max_graphemes": 40,
+      "expected": "[REDACTED]"
+    },
+    {
+      "label": "get-ro-password-wire-tag-small-limit",
+      "response": "> roSecret",
+      "command": "02|get ro.password",
+      "max_graphemes": 4,
+      "expected": "> [REDACTED]"
+    },
+    {
+      "label": "get-wifi-password-plain",
+      "response": "wifiSecret",
+      "command": "get wifi.password",
+      "max_graphemes": 40,
+      "expected": "[REDACTED]"
+    },
+    {
+      "label": "bare-64-hex-with-prompt",
+      "response": "> abababababababababababababababababababababababababababababababab",
+      "command": null,
+      "max_graphemes": 40,
+      "expected": "> [REDACTED]"
+    },
+    {
+      "label": "bare-64-hex-without-prompt",
+      "response": "  abababababababababababababababababababababababababababababababab  ",
+      "command": null,
+      "max_graphemes": 40,
+      "expected": "[REDACTED]"
+    },
+    {
+      "label": "inline-kv-wifi-password",
+      "response": "wifi.password = hunter2",
+      "command": null,
+      "max_graphemes": 40,
+      "expected": "wifi.password = [REDACTED]"
+    },
+    {
+      "label": "inline-kv-ro-password-and-ssid",
+      "response": "ro.password=ro1 wifi.ssid=MeshNet",
+      "command": null,
+      "max_graphemes": 60,
+      "expected": "ro.password=[REDACTED] wifi.ssid=[REDACTED]"
+    },
+    {
+      "label": "inline-meshcore-uri",
+      "response": "meshcore://channel?name=ops&psk=secret123",
+      "command": null,
+      "max_graphemes": 60,
+      "expected": "meshcore://channel?name=ops&psk=[REDACTED]"
+    },
+    {
+      "label": "non-secret-get-name",
+      "response": "ok",
+      "command": "get name",
+      "max_graphemes": 40,
+      "expected": "ok"
+    },
+    {
+      "label": "truncate-long-emoji-response",
+      "response": "🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥",
+      "command": null,
+      "max_graphemes": 5,
+      "expected": "🔥🔥🔥🔥🔥..."
+    }
+  ],
+  "redact_text": [
+    {
+      "label": "meshcore-uri-multi-params",
+      "input": "share meshcore://channel?name=ops&key=deadbeef01234567&psk=cafebabe99887766#secret=topsecret",
+      "expected": "share meshcore://channel?name=ops&key=[REDACTED]&psk=[REDACTED]#secret=[REDACTED]"
+    },
+    {
+      "label": "meshcore-uri-uppercase-password",
+      "input": "MESHCORE://invite?PASSWORD=secret1&Name=ops",
+      "expected": "MESHCORE://invite?PASSWORD=[REDACTED]&Name=ops"
+    },
+    {
+      "label": "meshcore-uri-quoted",
+      "input": "\"meshcore://channel?key=secret\"",
+      "expected": "\"meshcore://channel?key=[REDACTED]\""
+    },
+    {
+      "label": "meshcore-uri-followed-by-kv",
+      "input": "Channel(uri=meshcore://channel?name=ops,password=hunter2)",
+      "expected": "Channel(uri=meshcore://channel?name=ops,password=[REDACTED])"
+    },
+    {
+      "label": "meshcore-uri-followed-by-quoted-kv",
+      "input": "Channel(uri=meshcore://channel?name=ops,password=\"hunter2\")",
+      "expected": "Channel(uri=meshcore://channel?name=ops,password=[REDACTED])"
+    },
+    {
+      "label": "all-eleven-kv-keys",
+      "input": "prv.key=abcdef wifi.pwd: hunter2 wifi.password=\"space pass\" wifi.ssid='My Net' guest.password='single pass' admin.password=admSecret ro.password=readonly bridge.secret=brg password=pwSecret pin=1234 secret=shh",
+      "expected": "prv.key=[REDACTED] wifi.pwd: [REDACTED] wifi.password=[REDACTED] wifi.ssid=[REDACTED] guest.password=[REDACTED] admin.password=[REDACTED] ro.password=[REDACTED] bridge.secret=[REDACTED] password=[REDACTED] pin=[REDACTED] secret=[REDACTED]"
+    },
+    {
+      "label": "kv-word-boundaries",
+      "input": "my_password=visible mypassword=visible foo.password=hidden",
+      "expected": "my_password=visible mypassword=visible foo.password=[REDACTED]"
+    },
+    {
+      "label": "bare-64-and-32-hex-preserve-uuid",
+      "input": "k=abababababababababababababababababababababababababababababababab raw=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd id=12345678-1234-5678-1234-567812345678",
+      "expected": "k=[REDACTED] raw=[REDACTED] id=12345678-1234-5678-1234-567812345678"
+    },
+    {
+      "label": "bare-32-hex-hyphen-adjacent-preserved",
+      "input": "foo-0123456789abcdef0123456789abcdef 0123456789abcdef0123456789abcdef-bar",
+      "expected": "foo-0123456789abcdef0123456789abcdef 0123456789abcdef0123456789abcdef-bar"
+    },
+    {
+      "label": "bare-64-hex-word-adjacent-preserved",
+      "input": "prefix_abababababababababababababababababababababababababababababababab",
+      "expected": "prefix_abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "label": "private-placeholder-preserved",
+      "input": "radio login password=<private> ble_pin=<private> ok=true",
+      "expected": "radio login password=<private> ble_pin=<private> ok=true"
+    },
+    {
+      "label": "idempotent-already-redacted-kv-and-uri",
+      "input": "password=[REDACTED] meshcore://channel?key=[REDACTED]&name=ops [password=[REDACTED]]",
+      "expected": "password=[REDACTED] meshcore://channel?key=[REDACTED]&name=ops [password=[REDACTED]]"
+    },
+    {
+      "label": "enclosing-delimiters-preserved",
+      "input": "[password=abc] (pin=1234) {secret: \"xyz\"}",
+      "expected": "[password=[REDACTED]] (pin=[REDACTED]) {secret: [REDACTED]}"
+    },
+    {
+      "label": "unclosed-quote-does-not-swallow-next-line",
+      "input": "password=\"unclosed\npin=1234",
+      "expected": "password=\"unclosed\npin=[REDACTED]"
+    },
+    {
+      "label": "hex32-glued-before-kv-is-idempotent",
+      "input": "0123456789abcdef0123456789abcdefpassword=secret",
+      "expected": "[REDACTED]password=[REDACTED]"
+    },
+    {
+      "label": "quoted-kv-followed-by-text-is-idempotent",
+      "input": "password=\"abc\"def",
+      "expected": "password=[REDACTED]def"
+    }
+  ],
+  "node_name": [
+    {
+      "label": "empty",
+      "input": "",
+      "expected": "***"
+    },
+    {
+      "label": "two-chars",
+      "input": "ab",
+      "expected": "***"
+    },
+    {
+      "label": "three-chars",
+      "input": "abc",
+      "expected": "***"
+    },
+    {
+      "label": "four-chars",
+      "input": "abcd",
+      "expected": "abc***"
+    },
+    {
+      "label": "mesh-testing",
+      "input": "mesh-testing",
+      "expected": "mes***"
+    },
+    {
+      "label": "two-fire-emoji",
+      "input": "🔥🔥",
+      "expected": "***"
+    },
+    {
+      "label": "three-fire-emoji",
+      "input": "🔥🔥🔥",
+      "expected": "***"
+    },
+    {
+      "label": "four-fire-emoji",
+      "input": "🔥🔥🔥🔥",
+      "expected": "🔥🔥🔥***"
+    },
+    {
+      "label": "single-flag-emoji",
+      "input": "🇺🇸",
+      "expected": "***"
+    },
+    {
+      "label": "four-flag-emoji",
+      "input": "🇺🇸🇺🇸🇺🇸🇺🇸",
+      "expected": "🇺🇸🇺🇸🇺🇸***"
+    },
+    {
+      "label": "three-combining-acute",
+      "input": "e\u0301e\u0301e\u0301",
+      "expected": "***"
+    },
+    {
+      "label": "four-combining-acute",
+      "input": "e\u0301e\u0301e\u0301e\u0301",
+      "expected": "e\u0301e\u0301e\u0301***"
+    }
+  ]
+}

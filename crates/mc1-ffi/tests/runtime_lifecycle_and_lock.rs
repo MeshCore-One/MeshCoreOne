@@ -548,6 +548,7 @@ fn mc1_log_redacts_unmarked_fields_including_numerics_and_preserves_public_and_t
             "radio login",
             pub node = %pub_tag,
             pub cli = %cmd,
+            pub detail = "uri=meshcore://channel?name=ops&psk=leaked-psk wifi.password=leaked-wifi",
             password = %secret_pw,
             ble_pin = 654321_u64,
             lat = 37.7749_f64,
@@ -572,7 +573,7 @@ fn mc1_log_redacts_unmarked_fields_including_numerics_and_preserves_public_and_t
             tracing::metadata::Kind::EVENT,
         );
         let fields = META.fields();
-        let msg = format_args!("standard warning message");
+        let msg = format_args!("standard warning message ro.password=leaked-msg");
         let secret_num = 999999_u64;
         let f_msg = fields.field("message").unwrap();
         let f_secret = fields.field("secret_num").unwrap();
@@ -588,6 +589,9 @@ fn mc1_log_redacts_unmarked_fields_including_numerics_and_preserves_public_and_t
         line.contains("[INFO]") && line.contains("radio login") && line.contains("node=node-alpha")
     );
     assert!(line.contains("cli=set wifi.pwd [REDACTED]") && line.contains("password=<private>"));
+    assert!(line.contains(
+        "detail=uri=meshcore://channel?name=ops&psk=[REDACTED] wifi.password=[REDACTED]"
+    ));
     assert!(
         line.contains("ble_pin=<private>")
             && line.contains("lat=<private>")
@@ -598,14 +602,23 @@ fn mc1_log_redacts_unmarked_fields_including_numerics_and_preserves_public_and_t
     assert!(
         !line.contains("hunter2-secret")
             && !line.contains("supersecret")
+            && !line.contains("leaked-psk")
+            && !line.contains("leaked-wifi")
             && !line.contains("654321")
             && !line.contains("37.7749")
             && !line.contains("-42")
             && !line.contains("secret-body")
     );
     let warn_line = &entries[1];
-    assert!(warn_line.contains("[WARN]") && warn_line.contains("standard warning message"));
-    assert!(warn_line.contains("secret_num=<private>") && !warn_line.contains("999999"));
+    assert!(
+        warn_line.contains("[WARN]")
+            && warn_line.contains("standard warning message ro.password=[REDACTED]")
+    );
+    assert!(
+        warn_line.contains("secret_num=<private>")
+            && !warn_line.contains("999999")
+            && !warn_line.contains("leaked-msg")
+    );
 }
 
 #[test]

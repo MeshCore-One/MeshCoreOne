@@ -16,7 +16,7 @@ use crate::error::FfiError;
 use crate::runtime::FfiCancelToken;
 use mc1_app::radio_presets::{self as presets, RadioRegionFilter};
 use mc1_app::{NoReplyCommandKind, RadioPresetCatalog, RadioRegion, SensorSettingsPage};
-use mc1_codecs::{ContactId, dedup, media, reactions};
+use mc1_codecs::{ContactId, dedup, log_redaction, media, reactions};
 use meshcore::{CliResponse, generate_identity_seeded};
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -408,4 +408,32 @@ pub fn parse_sensor_settings_page(
 #[uniffi::export]
 pub fn validate_sensor_setting_reply(response: String) -> Result<(), FfiError> {
     Ok(mc1_app::validate_sensor_setting_reply(&response)?)
+}
+
+#[uniffi::export]
+pub fn redact_log_text(text: String) -> String {
+    log_redaction::redact_text(&text)
+}
+
+#[uniffi::export]
+pub fn redact_cli_command(command: String) -> String {
+    log_redaction::cli_command(&command)
+}
+
+#[uniffi::export]
+pub fn redact_cli_response(
+    response: String,
+    command: Option<String>,
+    max_graphemes: u32,
+) -> String {
+    log_redaction::cli_response(
+        &response,
+        command.as_deref(),
+        usize::try_from(max_graphemes).unwrap_or(usize::MAX),
+    )
+}
+
+#[uniffi::export]
+pub fn redact_node_name(name: String) -> String {
+    log_redaction::node_name(&name)
 }

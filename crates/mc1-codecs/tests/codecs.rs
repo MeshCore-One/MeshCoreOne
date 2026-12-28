@@ -373,3 +373,82 @@ fn matches_derive_uuid_and_channel_dedup_vectors() {
         "dm-unknown-1702500000-64EC88CA"
     );
 }
+
+#[test]
+fn matches_log_redaction_vectors_and_idempotency() {
+    use mc1_codecs::log_redaction::{
+        LogRedaction, cli_command, cli_response, node_name, redact_text,
+    };
+    use serde_json::Value;
+
+    let raw = include_str!("../../../fixtures/logging/redaction-vectors.json");
+    let root: Value = serde_json::from_str(raw).unwrap();
+
+    let cli_commands = root["cli_command"].as_array().unwrap();
+    assert!(!cli_commands.is_empty());
+    for entry in cli_commands {
+        let label = entry["label"].as_str().unwrap();
+        let input = entry["input"].as_str().unwrap();
+        let expected = entry["expected"].as_str().unwrap();
+        assert_eq!(cli_command(input), expected, "cli_command:{label}");
+        assert_eq!(
+            LogRedaction::cli_command(input),
+            expected,
+            "LogRedaction::cli_command:{label}"
+        );
+    }
+
+    let cli_responses = root["cli_response"].as_array().unwrap();
+    assert!(!cli_responses.is_empty());
+    for entry in cli_responses {
+        let label = entry["label"].as_str().unwrap();
+        let response = entry["response"].as_str().unwrap();
+        let command = entry["command"].as_str();
+        let max_graphemes = usize::try_from(entry["max_graphemes"].as_u64().unwrap()).unwrap();
+        let expected = entry["expected"].as_str().unwrap();
+        assert_eq!(
+            cli_response(response, command, max_graphemes),
+            expected,
+            "cli_response:{label}"
+        );
+        assert_eq!(
+            LogRedaction::cli_response(response, command, max_graphemes),
+            expected,
+            "LogRedaction::cli_response:{label}"
+        );
+    }
+
+    let redact_cases = root["redact_text"].as_array().unwrap();
+    assert!(!redact_cases.is_empty());
+    for entry in redact_cases {
+        let label = entry["label"].as_str().unwrap();
+        let input = entry["input"].as_str().unwrap();
+        let expected = entry["expected"].as_str().unwrap();
+        let first = redact_text(input);
+        assert_eq!(first, expected, "redact_text:{label}");
+        assert_eq!(
+            LogRedaction::redact_text(input),
+            expected,
+            "LogRedaction::redact_text:{label}"
+        );
+        assert_eq!(
+            redact_text(&first),
+            first,
+            "redact_text idempotency:{label}"
+        );
+    }
+
+    let node_names = root["node_name"].as_array().unwrap();
+    assert!(!node_names.is_empty());
+    for entry in node_names {
+        let label = entry["label"].as_str().unwrap();
+        let input = entry["input"].as_str().unwrap();
+        let expected = entry["expected"].as_str().unwrap();
+        assert_eq!(node_name(input), expected, "node_name:{label}");
+        assert_eq!(
+            LogRedaction::node_name(input),
+            expected,
+            "LogRedaction::node_name:{label}"
+        );
+    }
+}

@@ -119,7 +119,8 @@ impl RedactingLayer {
             }
             line.push_str(&format!("{k}={val}"));
         }
-        (*event.metadata().level(), line)
+        let scrubbed = mc1_codecs::log_redaction::redact_text(&line);
+        (*event.metadata().level(), scrubbed)
     }
 
     fn format_ring_entry(level: Level, line: &str) -> String {
