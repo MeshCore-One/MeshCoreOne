@@ -717,6 +717,42 @@ class MessageBubbleLongPressUiTest {
         )
     }
 
+    @Test
+    fun failedDirectMessageStatusLabelIncludesNoReceiptAndRepeatCount() = runComposeUiTest {
+        fun failedFooter(heardRepeats: Int, isChannelMessage: Boolean = false) = MessageFooter(
+            showStatusRow = true,
+            status = MessageStatus.FAILED,
+            isChannelMessage = isChannelMessage,
+            heardRepeats = heardRepeats,
+            retryAttempt = 0,
+            maxRetryAttempts = 0,
+            sendCount = 1,
+            sendTimeToShowEpochSeconds = null,
+            sendTimeWasCorrected = false,
+            showHop = false,
+            hopCount = 0,
+            formattedPath = null,
+            regionToShow = null,
+        )
+        lateinit var pluralLabel: String
+        lateinit var singularLabel: String
+        lateinit var zeroRepeatsLabel: String
+        lateinit var channelLabel: String
+        setContent {
+            MaterialTheme {
+                pluralLabel = statusAccessibilityLabel(failedFooter(heardRepeats = 3))
+                singularLabel = statusAccessibilityLabel(failedFooter(heardRepeats = 1))
+                zeroRepeatsLabel = statusAccessibilityLabel(failedFooter(heardRepeats = 0))
+                channelLabel = statusAccessibilityLabel(failedFooter(heardRepeats = 3, isChannelMessage = true))
+            }
+        }
+        waitForIdle()
+        assertEquals("Failed • No receipt • 3 repeats", pluralLabel)
+        assertEquals("Failed • No receipt • 1 repeat", singularLabel)
+        assertEquals("Failed", zeroRepeatsLabel)
+        assertEquals("Failed", channelLabel)
+    }
+
     private fun ComposeUiTest.assertBubblePixels(scaled: Boolean) {
         val pixels = onNodeWithTag(FRAME_TAG).captureToImage().toPixelMap()
         val corner = pixels[0, 0]

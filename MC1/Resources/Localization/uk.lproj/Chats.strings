@@ -754,6 +754,10 @@
 /* Location: UnifiedMessageBubble.swift - Message status sent multiple times - %d is count */
 "chats.message.status.sentMultiple" = "Надіслано %d разів";
 
+/* Location: BubbleFooterRow.swift - Failed DM chip when a repeater was heard forwarding it but no delivery receipt arrived */
+/* AI-translated - please verify with native speakers. */
+"chats.message.status.noReceipt" = "Немає підтвердження";
+
 /* Location: UnifiedMessageBubble.swift - Message status delivered */
 "chats.message.status.delivered" = "Доставлено";
 

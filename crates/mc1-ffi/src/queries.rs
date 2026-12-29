@@ -140,6 +140,9 @@ pub struct FfiFailedSendConversationKeys {
     pub contact_ids: Vec<UuidBytes>,
     pub channel_ids: Vec<UuidBytes>,
     pub room_session_ids: Vec<UuidBytes>,
+    pub unseen_failed_dm_count: i64,
+    pub newest_failed_dm_repeats_heard: i64,
+    pub newest_failed_dm_contact_id: Option<UuidBytes>,
 }
 
 impl From<FailedSendConversationKeys> for FfiFailedSendConversationKeys {
@@ -148,6 +151,9 @@ impl From<FailedSendConversationKeys> for FfiFailedSendConversationKeys {
             contact_ids: k.contact_ids.into_iter().collect(),
             channel_ids: k.channel_ids.into_iter().collect(),
             room_session_ids: k.room_session_ids.into_iter().collect(),
+            unseen_failed_dm_count: k.unseen_failed_dm_count,
+            newest_failed_dm_repeats_heard: k.newest_failed_dm_repeats_heard,
+            newest_failed_dm_contact_id: k.newest_failed_dm_contact_id,
         }
     }
 }

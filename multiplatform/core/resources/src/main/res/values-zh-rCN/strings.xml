@@ -255,6 +255,7 @@
     <string name="chats_message_status_sending">发送中...</string>
     <string name="chats_message_status_sent">已发送</string>
     <string name="chats_message_status_sent_multiple">已发送 %1$d 次</string>
+    <string name="chats_message_status_no_receipt">无回执</string>
     <string name="chats_message_status_delivered">已送达</string>
     <string name="chats_message_status_failed">失败</string>
     <string name="chats_message_status_retrying">重试中...</string>

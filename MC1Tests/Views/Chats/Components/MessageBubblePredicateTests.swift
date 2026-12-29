@@ -280,6 +280,72 @@ struct MessageBubblePredicateTests {
     #expect(bubble.accessibilityMessageLabel.contains("de-hh"))
   }
 
+  @Test(arguments: [
+    (MessageStatus.failed, MessageDirection.outgoing, nil as UInt8?, 1, true),
+    (MessageStatus.failed, MessageDirection.outgoing, nil as UInt8?, 3, true),
+    (MessageStatus.failed, MessageDirection.outgoing, nil as UInt8?, 0, false),
+    (MessageStatus.failed, MessageDirection.outgoing, 0 as UInt8?, 2, false),
+    (MessageStatus.failed, MessageDirection.incoming, nil as UInt8?, 2, false),
+    (MessageStatus.pending, MessageDirection.outgoing, nil as UInt8?, 2, false),
+    (MessageStatus.sending, MessageDirection.outgoing, nil as UInt8?, 2, false),
+    (MessageStatus.retrying, MessageDirection.outgoing, nil as UInt8?, 2, false),
+    (MessageStatus.sent, MessageDirection.outgoing, nil as UInt8?, 2, false),
+    (MessageStatus.delivered, MessageDirection.outgoing, nil as UInt8?, 2, false),
+  ])
+  func `showsNoReceipt: true only for failed outgoing DMs with heard repeats`(
+    status: MessageStatus,
+    direction: MessageDirection,
+    channelIndex: UInt8?,
+    heardRepeats: Int,
+    expected: Bool
+  ) {
+    let message = makeMessage(
+      channelIndex: channelIndex,
+      direction: direction,
+      status: status,
+      heardRepeats: heardRepeats
+    )
+    let bundle = MessageBubbleTestData.messageItem(message: message)
+    #expect(bundle.item.footer.showsNoReceipt == expected)
+  }
+
+  @Test
+  func `failed DM status text and accessibility label include no receipt and repeat count`() {
+    let heard = makeMessage(direction: .outgoing, status: .failed, heardRepeats: 3)
+    let heardBundle = MessageBubbleTestData.messageItem(message: heard)
+    let expectedHeard = [
+      L10n.Chats.Chats.Message.Status.failed,
+      L10n.Chats.Chats.Message.Status.noReceipt,
+      "3 \(L10n.Chats.Chats.Message.Repeat.plural)"
+    ].joined(separator: " • ")
+    #expect(MessageStatusText.text(for: heardBundle.item.footer) == expectedHeard)
+
+    let heardBubble = UnifiedMessageBubble(
+      message: heard,
+      contactName: "Alice",
+      configuration: .directMessage,
+      item: heardBundle.item,
+      layout: FragmentLayout(content: heardBundle.item.content),
+      imageResolver: heardBundle.imageResolver
+    )
+    #expect(heardBubble.accessibilityMessageLabel.contains(L10n.Chats.Chats.Message.Status.failed))
+    #expect(heardBubble.accessibilityMessageLabel.contains(L10n.Chats.Chats.Message.Status.noReceipt))
+    #expect(heardBubble.accessibilityMessageLabel.contains("3 \(L10n.Chats.Chats.Message.Repeat.plural)"))
+
+    let single = makeMessage(direction: .outgoing, status: .failed, heardRepeats: 1)
+    let singleBundle = MessageBubbleTestData.messageItem(message: single)
+    let expectedSingle = [
+      L10n.Chats.Chats.Message.Status.failed,
+      L10n.Chats.Chats.Message.Status.noReceipt,
+      "1 \(L10n.Chats.Chats.Message.Repeat.singular)"
+    ].joined(separator: " • ")
+    #expect(MessageStatusText.text(for: singleBundle.item.footer) == expectedSingle)
+
+    let unheard = makeMessage(direction: .outgoing, status: .failed, heardRepeats: 0)
+    let unheardBundle = MessageBubbleTestData.messageItem(message: unheard)
+    #expect(MessageStatusText.text(for: unheardBundle.item.footer) == L10n.Chats.Chats.Message.Status.failed)
+  }
+
   // MARK: - Helpers
 
   private func makeMessage(
@@ -287,6 +353,7 @@ struct MessageBubblePredicateTests {
     pathLength: UInt8 = 0x02,
     pathNodes: Data? = Data([0xA3, 0x7F]),
     direction: MessageDirection = .incoming,
+    status: MessageStatus = .delivered,
     heardRepeats: Int = 0,
     routeType: RouteType? = nil,
     regionScope: String? = nil,
@@ -301,7 +368,7 @@ struct MessageBubblePredicateTests {
       timestamp: 0,
       createdAt: Date(),
       direction: direction,
-      status: .delivered,
+      status: status,
       textType: .plain,
       ackCode: nil,
       pathLength: pathLength,

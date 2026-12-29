@@ -7,6 +7,8 @@ import UIKit
 private let correctedClockBadgeSymbol = "clock.badge.exclamationmark"
 private let incomingHeardCountSymbol = "ear"
 private let outgoingHeardRepeatsSymbol = "repeat"
+private let noReceiptChipFillOpacity = 0.14
+private let footerChipBorderOpacity = 0.35
 
 /// Renders the in-bubble footer from a `MessageFooter`: send time, then the
 /// incoming network slots (hop / path / region) or the outgoing status slots
@@ -76,6 +78,9 @@ struct BubbleFooterRow: View {
         usesHeardTimesAccessibility: !footer.showStatusRow
       )))
     }
+    if footer.showsNoReceipt {
+      badges.append(AnyView(BubbleNoReceiptFooter(color: timeColor)))
+    }
     if footer.sendCount > 1, footer.showStatusRow {
       badges.append(AnyView(BubbleSendCountFooter(count: footer.sendCount, color: timeColor)))
     }
@@ -136,7 +141,7 @@ private extension View {
   func footerChip(color: Color) -> some View {
     padding(.horizontal, 6)
       .padding(.vertical, 2)
-      .overlay(Capsule().strokeBorder(color.opacity(0.35), lineWidth: 1))
+      .overlay(Capsule().strokeBorder(color.opacity(footerChipBorderOpacity), lineWidth: 1))
   }
 }
 
@@ -253,6 +258,21 @@ private struct BubbleRepeatFooter: View {
     .footerChip(color: color)
     .accessibilityElement(children: .combine)
     .accessibilityLabel(accessibilityLabel)
+  }
+}
+
+private struct BubbleNoReceiptFooter: View {
+  let color: Color
+
+  var body: some View {
+    Text(L10n.Chats.Chats.Message.Status.noReceipt)
+      .font(.caption2)
+      .foregroundStyle(color)
+      .padding(.horizontal, 6)
+      .padding(.vertical, 2)
+      .background(color.opacity(noReceiptChipFillOpacity), in: .capsule)
+      .overlay(Capsule().strokeBorder(color.opacity(footerChipBorderOpacity), lineWidth: 1))
+      .accessibilityHidden(true)
   }
 }
 
@@ -464,7 +484,17 @@ enum MessageStatusText {
       }
       return parts.joined(separator: " • ")
     case .failed:
-      return L10n.Chats.Chats.Message.Status.failed
+      guard footer.showsNoReceipt else {
+        return L10n.Chats.Chats.Message.Status.failed
+      }
+      let repeatWord = footer.heardRepeats == 1
+        ? L10n.Chats.Chats.Message.Repeat.singular
+        : L10n.Chats.Chats.Message.Repeat.plural
+      return [
+        L10n.Chats.Chats.Message.Status.failed,
+        L10n.Chats.Chats.Message.Status.noReceipt,
+        "\(footer.heardRepeats) \(repeatWord)"
+      ].joined(separator: " • ")
     case .retrying:
       if let progress = footer.sendAttemptProgress {
         return L10n.Chats.Chats.Message.Status.retryingAttempt(progress.attempt, progress.total)

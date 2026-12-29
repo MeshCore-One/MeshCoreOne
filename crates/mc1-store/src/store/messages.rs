@@ -753,6 +753,36 @@ impl SqliteStore {
             )
         })
     }
+
+    pub fn find_active_outgoing_dm(
+        &self,
+        radio_id: UuidBytes,
+        recipient_hash: u8,
+    ) -> Result<Option<(UuidBytes, u32)>, StorageError> {
+        self.with_read(|conn| {
+            query_opt(
+                conn,
+                "SELECT m.id, m.timestamp FROM messages m \
+                 JOIN contacts c ON c.id = m.contact_id AND c.radio_id = m.radio_id \
+                 WHERE m.radio_id = ?1 \
+                   AND m.contact_id IS NOT NULL \
+                   AND m.direction_raw_value = ?2 \
+                   AND m.status_raw_value IN (?3, ?4, ?5, ?6) \
+                   AND substr(c.public_key, 1, 1) = ?7 \
+                 ORDER BY m.created_at DESC LIMIT 1;",
+                params![
+                    &radio_id[..],
+                    MESSAGE_DIRECTION_OUTGOING,
+                    MESSAGE_STATUS_PENDING,
+                    MESSAGE_STATUS_SENDING,
+                    MESSAGE_STATUS_SENT,
+                    MESSAGE_STATUS_RETRYING,
+                    &[recipient_hash][..],
+                ],
+                |r| Ok((blob_uuid(r, 0)?, r.get::<_, u32>(1)?)),
+            )
+        })
+    }
 }
 
 const DM_SENDER_PREFIX_LEN: usize = 6;
@@ -1289,28 +1319,48 @@ impl SqliteStore {
         message_id: UuidBytes,
         refreshed_text: Option<&str>,
         dto: &PendingSendDto,
-    ) -> Result<i64, StorageError> {
+    ) -> Result<(i64, bool), StorageError> {
         self.with_write_tx(|tx| {
             tx.execute(
                 "DELETE FROM pending_sends WHERE message_id = ?1;",
                 [&message_id[..]],
             )?;
-            let current = query_opt(tx, "SELECT status_raw_value FROM messages WHERE id = ?1 LIMIT 1;", [&message_id[..]], |r| Ok(r.get::<_, i64>(0)?))?;
-            match current {
-                Some(MESSAGE_STATUS_FAILED) => {
-                    tx.execute("UPDATE messages SET status_raw_value = ?2, retry_attempt = 0, max_retry_attempts = 0, ack_code = NULL, round_trip_time = NULL, failure_seen = 0, text = COALESCE(?3, text) WHERE id = ?1;", params![&message_id[..], MESSAGE_STATUS_PENDING, refreshed_text])?;
-                }
-                Some(status) if status != MESSAGE_STATUS_DELIVERED => {
-                    tx.execute("UPDATE messages SET status_raw_value = ?2, text = COALESCE(?3, text) WHERE id = ?1;", params![&message_id[..], MESSAGE_STATUS_PENDING, refreshed_text])?;
-                }
-                Some(_) => {
-                    if let Some(new_text) = refreshed_text {
-                        tx.execute("UPDATE messages SET text = ?2 WHERE id = ?1;", params![&message_id[..], new_text])?;
+            let current = query_opt(
+                tx,
+                "SELECT status_raw_value, heard_repeats FROM messages WHERE id = ?1 LIMIT 1;",
+                [&message_id[..]],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )?;
+            let mut cleared_repeats = false;
+            if let Some((status, heard_repeats)) = current {
+                let deleted_repeats = tx.execute(
+                    "DELETE FROM message_repeats WHERE message_id = ?1;",
+                    [&message_id[..]],
+                )?;
+                cleared_repeats = deleted_repeats > 0 || heard_repeats > 0;
+                match status {
+                    MESSAGE_STATUS_FAILED => {
+                        tx.execute(
+                            "UPDATE messages SET status_raw_value = ?2, retry_attempt = 0, max_retry_attempts = 0, ack_code = NULL, round_trip_time = NULL, failure_seen = 0, heard_repeats = 0, text = COALESCE(?3, text) WHERE id = ?1;",
+                            params![&message_id[..], MESSAGE_STATUS_PENDING, refreshed_text],
+                        )?;
+                    }
+                    status if status != MESSAGE_STATUS_DELIVERED => {
+                        tx.execute(
+                            "UPDATE messages SET status_raw_value = ?2, heard_repeats = 0, text = COALESCE(?3, text) WHERE id = ?1;",
+                            params![&message_id[..], MESSAGE_STATUS_PENDING, refreshed_text],
+                        )?;
+                    }
+                    _ => {
+                        tx.execute(
+                            "UPDATE messages SET heard_repeats = 0, text = COALESCE(?2, text) WHERE id = ?1;",
+                            params![&message_id[..], refreshed_text],
+                        )?;
                     }
                 }
-                None => {}
             }
-            insert_pending_send_assigning_sequence_tx(tx, dto)
+            let seq = insert_pending_send_assigning_sequence_tx(tx, dto)?;
+            Ok((seq, cleared_repeats))
         })
     }
 
@@ -1605,11 +1655,17 @@ impl SqliteStore {
             {
                 return Ok(None);
             }
-            if query_exists(
-                tx,
-                "SELECT EXISTS(SELECT 1 FROM message_repeats WHERE message_id = ?1 AND path_nodes = ?2);",
-                params![&message_id[..], path_nodes],
-            )? {
+            if path_length != meshcore::FLOOD_PATH_LEN_SENTINEL
+                && query_exists(
+                    tx,
+                    "SELECT EXISTS(SELECT 1 FROM message_repeats WHERE message_id = ?1 AND path_nodes = ?2 AND path_length != ?3);",
+                    params![
+                        &message_id[..],
+                        path_nodes,
+                        i64::from(meshcore::FLOOD_PATH_LEN_SENTINEL),
+                    ],
+                )?
+            {
                 return Ok(None);
             }
             Ok(Some(record_repeat_and_bump_tx(
@@ -1659,6 +1715,9 @@ pub struct FailedSendConversationKeys {
     pub contact_ids: BTreeSet<UuidBytes>,
     pub channel_ids: BTreeSet<UuidBytes>,
     pub room_session_ids: BTreeSet<UuidBytes>,
+    pub unseen_failed_dm_count: i64,
+    pub newest_failed_dm_repeats_heard: i64,
+    pub newest_failed_dm_contact_id: Option<UuidBytes>,
 }
 
 fn set_read_state(
@@ -1734,8 +1793,29 @@ impl SqliteStore {
     ) -> Result<FailedSendConversationKeys, StorageError> {
         self.with_read_tx(|tx| {
             let (mut contact_ids, mut ch_indices) = (BTreeSet::new(), BTreeSet::new());
-            for (cid, ch_idx) in query_all(tx, "SELECT contact_id, channel_index FROM messages WHERE radio_id = ?1 AND status_raw_value = ?2 AND direction_raw_value = ?3 AND failure_seen = 0;", params![&radio_id[..], MESSAGE_STATUS_FAILED, MESSAGE_DIRECTION_OUTGOING], |r| Ok((opt_blob_uuid(r, 0)?, r.get::<_, Option<u8>>(1)?)))? {
-                contact_ids.extend(cid);
+            let mut unseen_failed_dm_count = 0i64;
+            let mut newest_failed_dm_repeats_heard = 0i64;
+            let mut newest_failed_dm_contact_id = None;
+            for (cid, ch_idx, heard_repeats) in query_all(
+                tx,
+                "SELECT contact_id, channel_index, heard_repeats FROM messages WHERE radio_id = ?1 AND status_raw_value = ?2 AND direction_raw_value = ?3 AND failure_seen = 0 ORDER BY created_at DESC;",
+                params![&radio_id[..], MESSAGE_STATUS_FAILED, MESSAGE_DIRECTION_OUTGOING],
+                |r| {
+                    Ok((
+                        opt_blob_uuid(r, 0)?,
+                        r.get::<_, Option<u8>>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )? {
+                if let Some(contact_id) = cid {
+                    contact_ids.insert(contact_id);
+                    if unseen_failed_dm_count == 0 {
+                        newest_failed_dm_repeats_heard = heard_repeats;
+                        newest_failed_dm_contact_id = Some(contact_id);
+                    }
+                    unseen_failed_dm_count += 1;
+                }
                 ch_indices.extend(ch_idx);
             }
             let channel_ids = if ch_indices.is_empty() {
@@ -1751,7 +1831,14 @@ impl SqliteStore {
                 let vals = std::iter::once(Value::Integer(MESSAGE_STATUS_FAILED)).chain(chunk.iter().map(|s| Value::Blob(s.to_vec())));
                 room_session_ids.extend(query_all(tx, &sql, rusqlite::params_from_iter(vals), |r| Ok(blob_uuid(r, 0)?))?);
             }
-            Ok(FailedSendConversationKeys { contact_ids, channel_ids, room_session_ids })
+            Ok(FailedSendConversationKeys {
+                contact_ids,
+                channel_ids,
+                room_session_ids,
+                unseen_failed_dm_count,
+                newest_failed_dm_repeats_heard,
+                newest_failed_dm_contact_id,
+            })
         })
     }
 

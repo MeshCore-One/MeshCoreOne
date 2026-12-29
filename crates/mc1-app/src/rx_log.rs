@@ -863,17 +863,41 @@ impl AppEngine {
             datagram_data,
             summary,
         };
-        let repeat_meta = decoded_channel
-            .as_ref()
-            .map(|_| RxRepeatMeta::from_entry(&entry));
+        let outgoing_dm_recipient_hash = (parsed.payload_type == PayloadType::TextMessage
+            && parsed.packet_payload.len() >= DM_ADDR_PREFIX_LEN
+            && self
+                .active
+                .as_ref()
+                .and_then(|a| a.public_key)
+                .is_some_and(|self_pk| self_pk.0[0] == parsed.packet_payload[1]))
+        .then(|| parsed.packet_payload[0]);
+        let repeat_meta = (decoded_channel.is_some() || outgoing_dm_recipient_hash.is_some())
+            .then(|| RxRepeatMeta::from_entry(&entry));
         self.store.save_rx_log_entry(entry.clone())?;
         fx.push(EngineEffect::Push(
             crate::types::PushEvent::RxLogEntryRecorded {
                 entry: Box::new(entry),
             },
         ));
-        if let (Some((ch_idx, decoded)), Some(meta)) = (decoded_channel, repeat_meta) {
-            self.process_rx_entry_for_repeats(radio_id, &meta, ch_idx, &decoded, fx)?;
+        if let (Some((ch_idx, decoded)), Some(meta)) = (decoded_channel, repeat_meta.as_ref()) {
+            self.process_rx_entry_for_repeats(radio_id, meta, ch_idx, &decoded, fx)?;
+        } else if let (Some(recipient_hash), Some(mut meta)) =
+            (outgoing_dm_recipient_hash, repeat_meta)
+            && let Some((msg_id, msg_ts)) = self
+                .store
+                .find_active_outgoing_dm(radio_id.0, recipient_hash)?
+        {
+            let path_len = if parsed.route_type.is_flood() {
+                let Ok(len) = u8::try_from(meta.path_length) else {
+                    return Ok(());
+                };
+                len
+            } else {
+                // Repeaters strip themselves from direct routes before forwarding.
+                meta.path_nodes.clear();
+                meshcore::FLOOD_PATH_LEN_SENTINEL
+            };
+            self.admit_repeat_path_for_message(msg_id, msg_ts, true, &meta, path_len, None, fx)?;
         }
         Ok(())
     }

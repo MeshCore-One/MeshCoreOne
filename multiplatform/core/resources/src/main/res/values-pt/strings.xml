@@ -256,6 +256,7 @@
     <string name="chats_message_status_sending">A enviar...</string>
     <string name="chats_message_status_sent">Enviado</string>
     <string name="chats_message_status_sent_multiple">Enviado %1$d vezes</string>
+    <string name="chats_message_status_no_receipt">Sem recibo</string>
     <string name="chats_message_status_delivered">Entregue</string>
     <string name="chats_message_status_failed">Falhou</string>
     <string name="chats_message_status_retrying">A tentar novamente...</string>

@@ -310,6 +310,7 @@ impl AppEngine {
         is_replacement: bool,
         refreshed_text: Option<&str>,
         now_unix: u32,
+        fx: &mut Fx,
     ) -> AppRes<UuidBytes> {
         let id = mc1_store::codec::uuid_v4::new_uuid_v4()?;
         let pending = PendingSendDto {
@@ -333,8 +334,17 @@ impl AppEngine {
             ack_deadline: None,
         };
         if is_replacement {
-            self.store
-                .stage_pending_send_for_retry(message_id, refreshed_text, &pending)?;
+            let (_, cleared_repeats) =
+                self.store
+                    .stage_pending_send_for_retry(message_id, refreshed_text, &pending)?;
+            if cleared_repeats {
+                fx.push(EngineEffect::Push(
+                    crate::types::PushEvent::HeardRepeatRecorded {
+                        message_id,
+                        count: 0,
+                    },
+                ));
+            }
         } else {
             self.store
                 .insert_pending_send_assigning_sequence(&pending)?;
@@ -463,6 +473,7 @@ impl AppEngine {
             is_replacement,
             refreshed_text.as_deref(),
             clock.unix.0,
+            fx,
         )?;
         emit_msg_enqueued(fx, true, false);
         let mut replaced_handle = None;
@@ -579,6 +590,7 @@ impl AppEngine {
             is_replacement,
             is_replacement.then_some(text.as_str()),
             clock.unix.0,
+            fx,
         )?;
         emit_msg_enqueued(fx, false, true);
         let mut replaced_handle = None;

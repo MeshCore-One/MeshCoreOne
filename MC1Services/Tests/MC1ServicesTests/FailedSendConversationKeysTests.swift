@@ -298,4 +298,121 @@ struct FailedSendConversationKeysTests {
 
     #expect(keys.roomSessionIDs == [otherID])
   }
+
+  @Test
+  func `unseen failed DM summary is zero and nil when no failed DMs exist`() async throws {
+    let radioID = UUID()
+    let otherRadioID = UUID()
+    let contactID = UUID()
+    let otherContactID = UUID()
+    let channelID = UUID()
+    let (runtime, store) = try TestRustSeed.open(
+      devices: [
+        .init(radioID: radioID, publicKey: Data(repeating: 0x11, count: 32)),
+        .init(radioID: otherRadioID, publicKey: Data(repeating: 0x12, count: 32), isActive: false)
+      ],
+      contacts: [
+        .init(id: contactID, radioID: radioID, publicKey: Data(repeating: 0x21, count: 32)),
+        .init(id: otherContactID, radioID: otherRadioID, publicKey: Data(repeating: 0x22, count: 32))
+      ],
+      channels: [.init(id: channelID, radioID: radioID, index: 1)],
+      messages: [
+        .init(radioID: radioID, contactID: contactID, direction: .incoming, status: .failed, heardRepeats: 3),
+        .init(radioID: radioID, contactID: contactID, status: .sending, heardRepeats: 2),
+        .init(radioID: radioID, contactID: contactID, status: .retrying, heardRepeats: 2),
+        .init(radioID: radioID, contactID: contactID, status: .pending, heardRepeats: 1),
+        .init(radioID: radioID, channelIndex: 1, status: .failed, heardRepeats: 4),
+        .init(radioID: otherRadioID, contactID: otherContactID, status: .failed, heardRepeats: 5)
+      ]
+    )
+    defer { runtime.shutdown() }
+
+    let keys = try await store.fetchFailedSendConversationKeys(radioID: radioID)
+    let otherKeys = try await store.fetchFailedSendConversationKeys(radioID: otherRadioID)
+
+    #expect(keys.channelIDs.count == 1)
+    #expect(otherKeys.unseenFailedDMCount == 1)
+    #expect(keys.unseenFailedDMCount == 0)
+    #expect(keys.newestFailedDMRepeatsHeard == 0)
+    #expect(keys.newestFailedDMContactID == nil)
+  }
+
+  @Test
+  func `unseen failed DM summary counts all unseen failed DMs and reports newest repeats and contact`() async throws {
+    let radioID = UUID()
+    let olderContactID = UUID()
+    let newestContactID = UUID()
+    let (runtime, store) = try TestRustSeed.open(
+      devices: [.init(radioID: radioID)],
+      contacts: [
+        .init(id: olderContactID, radioID: radioID, publicKey: Data(repeating: 0x21, count: 32)),
+        .init(id: newestContactID, radioID: radioID, publicKey: Data(repeating: 0x22, count: 32))
+      ],
+      messages: [
+        .init(
+          radioID: radioID,
+          contactID: olderContactID,
+          text: "first",
+          timestamp: 1_700_000_100,
+          status: .failed,
+          heardRepeats: 1
+        ),
+        .init(
+          radioID: radioID,
+          contactID: olderContactID,
+          text: "second",
+          timestamp: 1_700_000_200,
+          status: .failed,
+          heardRepeats: 0
+        ),
+        .init(
+          radioID: radioID,
+          contactID: newestContactID,
+          text: "newest",
+          timestamp: 1_700_000_300,
+          status: .failed,
+          heardRepeats: 4
+        )
+      ]
+    )
+    defer { runtime.shutdown() }
+
+    let keys = try await store.fetchFailedSendConversationKeys(radioID: radioID)
+
+    #expect(keys.unseenFailedDMCount == 3)
+    #expect(keys.newestFailedDMRepeatsHeard == 4)
+    #expect(keys.newestFailedDMContactID == newestContactID)
+  }
+
+  @Test
+  func `markFailedSendsSeen clears unseen failed DM summary`() async throws {
+    let radioID = UUID()
+    let contactID = UUID()
+    let (runtime, store) = try TestRustSeed.open(
+      devices: [.init(radioID: radioID)],
+      contacts: [.init(id: contactID, radioID: radioID)],
+      messages: [
+        .init(
+          radioID: radioID,
+          contactID: contactID,
+          timestamp: 1_700_000_100,
+          status: .failed,
+          heardRepeats: 2
+        )
+      ]
+    )
+    defer { runtime.shutdown() }
+
+    let before = try await store.fetchFailedSendConversationKeys(radioID: radioID)
+    #expect(before.unseenFailedDMCount == 1)
+    #expect(before.newestFailedDMRepeatsHeard == 2)
+    #expect(before.newestFailedDMContactID == contactID)
+
+    try await store.markFailedSendsSeen(contactID: contactID)
+    let after = try await store.fetchFailedSendConversationKeys(radioID: radioID)
+
+    #expect(after.unseenFailedDMCount == 0)
+    #expect(after.newestFailedDMRepeatsHeard == 0)
+    #expect(after.newestFailedDMContactID == nil)
+  }
 }

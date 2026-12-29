@@ -248,6 +248,7 @@
     <string name="chats_message_status_sending">Надсилання...</string>
     <string name="chats_message_status_sent">Надіслано</string>
     <string name="chats_message_status_sent_multiple">Надіслано %1$d разів</string>
+    <string name="chats_message_status_no_receipt">Немає підтвердження</string>
     <string name="chats_message_status_delivered">Доставлено</string>
     <string name="chats_message_status_failed">Помилка</string>
     <string name="chats_message_status_retrying">Повторна спроба...</string>

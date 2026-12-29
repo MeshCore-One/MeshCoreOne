@@ -246,6 +246,7 @@
     <string name="chats_message_status_sending">Verzenden...</string>
     <string name="chats_message_status_sent">Verzonden</string>
     <string name="chats_message_status_sent_multiple">%1$d keer verzonden</string>
+    <string name="chats_message_status_no_receipt">Geen ontvangstbewijs</string>
     <string name="chats_message_status_delivered">Afgeleverd</string>
     <string name="chats_message_status_failed">Mislukt</string>
     <string name="chats_message_status_retrying">Opnieuw proberen...</string>

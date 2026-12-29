@@ -637,9 +637,12 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
     override suspend fun fetchFailedSendConversationKeys(radioID: Uuid): FailedSendConversationKeys =
         hostProvider.io { it.fetchFailedSendConversationKeys(radioID.toFfiBytes()) }.let { k ->
             FailedSendConversationKeys(
-                k.contactIds.mapTo(mutableSetOf()) { it.toMc1Uuid() },
-                k.channelIds.mapTo(mutableSetOf()) { it.toMc1Uuid() },
-                k.roomSessionIds.mapTo(mutableSetOf()) { it.toMc1Uuid() },
+                contactIDs = k.contactIds.mapTo(mutableSetOf()) { it.toMc1Uuid() },
+                channelIDs = k.channelIds.mapTo(mutableSetOf()) { it.toMc1Uuid() },
+                roomSessionIDs = k.roomSessionIds.mapTo(mutableSetOf()) { it.toMc1Uuid() },
+                unseenFailedDMCount = k.unseenFailedDmCount.toInt(),
+                newestFailedDMRepeatsHeard = k.newestFailedDmRepeatsHeard.toInt(),
+                newestFailedDMContactID = k.newestFailedDmContactId?.toMc1Uuid(),
             )
         }
 

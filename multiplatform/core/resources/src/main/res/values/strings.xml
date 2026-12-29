@@ -256,6 +256,7 @@
     <string name="chats_message_status_sending">Sending...</string>
     <string name="chats_message_status_sent">Sent</string>
     <string name="chats_message_status_sent_multiple">Sent %1$d times</string>
+    <string name="chats_message_status_no_receipt">No receipt</string>
     <string name="chats_message_status_delivered">Delivered</string>
     <string name="chats_message_status_failed">Failed</string>
     <string name="chats_message_status_retrying">Retrying...</string>

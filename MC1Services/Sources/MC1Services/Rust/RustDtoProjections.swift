@@ -913,7 +913,10 @@ extension FailedSendConversationKeys {
     self.init(
       contactIDs: Set(ffi.contactIds.compactMap(UUID.init(ffiBytes:))),
       channelIDs: Set(ffi.channelIds.compactMap(UUID.init(ffiBytes:))),
-      roomSessionIDs: Set(ffi.roomSessionIds.compactMap(UUID.init(ffiBytes:)))
+      roomSessionIDs: Set(ffi.roomSessionIds.compactMap(UUID.init(ffiBytes:))),
+      unseenFailedDMCount: Int(clamping: ffi.unseenFailedDmCount),
+      newestFailedDMRepeatsHeard: Int(clamping: ffi.newestFailedDmRepeatsHeard),
+      newestFailedDMContactID: ffi.newestFailedDmContactId.flatMap(UUID.init(ffiBytes:))
     )
   }
 }

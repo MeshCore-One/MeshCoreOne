@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -617,6 +618,7 @@ internal fun ColumnScope.OutgoingBubbleFooter(item: MessageItem, onRetry: () -> 
                         text = outgoingSendCountChipText(footer.sendCount),
                         color = tint,
                     )
+                OutgoingFooterSegment.NO_RECEIPT -> BubbleNoReceiptChip(color = tint)
                 OutgoingFooterSegment.HEARD -> FooterCaption(
                     icon = AppIcons.Repeat,
                     text = footer.heardRepeats.toString(),
@@ -671,7 +673,7 @@ private fun BubbleSendTimeFooter(
     }
 }
 
-internal enum class OutgoingFooterSegment { SEND_COUNT, HEARD, TIME, STATUS }
+internal enum class OutgoingFooterSegment { SEND_COUNT, NO_RECEIPT, HEARD, TIME, STATUS }
 
 internal enum class IncomingFooterSegment { TIME, HEARD, HOP, PATH, REGION }
 
@@ -685,6 +687,7 @@ internal fun incomingFooterSegments(footer: one.meshcore.chat.MessageFooter): Li
 
 internal fun outgoingFooterSegments(footer: one.meshcore.chat.MessageFooter): List<OutgoingFooterSegment> = buildList {
     if (footer.sendCount > 1) add(OutgoingFooterSegment.SEND_COUNT)
+    if (footer.showsNoReceipt) add(OutgoingFooterSegment.NO_RECEIPT)
     if (footer.heardRepeats > 0) add(OutgoingFooterSegment.HEARD)
     if (footer.sendTimeToShowEpochSeconds != null) add(OutgoingFooterSegment.TIME)
     add(OutgoingFooterSegment.STATUS)
@@ -776,6 +779,27 @@ private fun IncomingBubbleFooterContent(
 }
 
 @Composable
+private fun BubbleNoReceiptChip(color: Color) {
+    Text(
+        text = stringResource(R.string.chats_message_status_no_receipt),
+        style = MaterialTheme.typography.labelSmall,
+        color = color,
+        maxLines = 1,
+        modifier = Modifier
+            .background(color.copy(alpha = FOOTER_CHIP_TINT_ALPHA), CircleShape)
+            .border(
+                width = FOOTER_CHIP_STROKE_DP.dp,
+                color = color.copy(alpha = FOOTER_CHIP_STROKE_ALPHA),
+                shape = CircleShape,
+            )
+            .padding(
+                horizontal = FOOTER_CHIP_HORIZONTAL_PADDING_DP.dp,
+                vertical = FOOTER_CHIP_VERTICAL_PADDING_DP.dp,
+            ),
+    )
+}
+
+@Composable
 private fun FooterCaption(
     @DrawableRes icon: Int,
     text: String,
@@ -841,6 +865,7 @@ internal fun footerCaptionIsInteractive(regionMatchCount: Int): Boolean = region
 
 internal const val FOOTER_CHIP_HORIZONTAL_PADDING_DP = 6
 internal const val FOOTER_CHIP_VERTICAL_PADDING_DP = 2
+internal const val FOOTER_CHIP_TINT_ALPHA = 0.14f
 internal const val FOOTER_CHIP_STROKE_DP = 1
 internal const val FOOTER_CHIP_STROKE_ALPHA = 0.35f
 
@@ -1259,9 +1284,22 @@ internal fun statusAccessibilityLabel(footer: MessageFooter): String = when (sta
     StatusLabelKind.SENT_MULTIPLE ->
         stringResource(R.string.chats_message_status_sent_multiple, footer.sendCount)
     StatusLabelKind.DELIVERED -> stringResource(R.string.chats_message_status_delivered)
-    StatusLabelKind.FAILED -> stringResource(R.string.chats_message_status_failed)
+    StatusLabelKind.FAILED -> failedStatusAccessibilityLabel(footer)
     StatusLabelKind.RETRYING -> stringResource(R.string.chats_message_status_retrying)
     StatusLabelKind.RETRYING_ATTEMPT -> retryingAttemptLabel(footer)
+}
+
+@Composable
+private fun failedStatusAccessibilityLabel(footer: MessageFooter): String {
+    val failed = stringResource(R.string.chats_message_status_failed)
+    if (!footer.showsNoReceipt) return failed
+    val noReceipt = stringResource(R.string.chats_message_status_no_receipt)
+    val repeatWord = if (footer.heardRepeats == 1) {
+        stringResource(R.string.chats_message_repeat_singular)
+    } else {
+        stringResource(R.string.chats_message_repeat_plural)
+    }
+    return listOf(failed, noReceipt, "${footer.heardRepeats} $repeatWord").joinToString(" • ")
 }
 
 @Composable

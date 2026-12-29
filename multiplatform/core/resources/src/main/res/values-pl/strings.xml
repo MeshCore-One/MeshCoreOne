@@ -248,6 +248,7 @@
     <string name="chats_message_status_sending">Wysyłanie...</string>
     <string name="chats_message_status_sent">Wysłano</string>
     <string name="chats_message_status_sent_multiple">Wysłano %1$d razy</string>
+    <string name="chats_message_status_no_receipt">Brak potwierdzenia</string>
     <string name="chats_message_status_delivered">Dostarczono</string>
     <string name="chats_message_status_failed">Niepowodzenie</string>
     <string name="chats_message_status_retrying">Ponawianie...</string>

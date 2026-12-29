@@ -255,6 +255,7 @@
     <string name="chats_message_status_sending">보내는 중...</string>
     <string name="chats_message_status_sent">보냄</string>
     <string name="chats_message_status_sent_multiple">%1$d회 보냄</string>
+    <string name="chats_message_status_no_receipt">수신 확인 없음</string>
     <string name="chats_message_status_delivered">전달됨</string>
     <string name="chats_message_status_failed">실패</string>
     <string name="chats_message_status_retrying">재시도 중...</string>

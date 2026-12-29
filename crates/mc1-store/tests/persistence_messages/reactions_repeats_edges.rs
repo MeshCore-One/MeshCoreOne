@@ -1,14 +1,19 @@
 use crate::common::persistence_seeds::{
-    make_device, make_msg as seed_msg, open_temp_store, seed_date, seed_pubkey, seed_uuid,
+    make_contact_frame, make_device, make_msg as seed_msg, open_temp_store, seed_date, seed_pubkey,
+    seed_uuid,
 };
 use mc1_store::backup::dto::MessageDto;
+use mc1_store::channel_slots::{ChannelBatchSyncPlan, ChannelSlotUpsert};
 use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::store::PendingSendDto;
 use mc1_store::store::diagnostics::{ChannelMessageRegionUpdate, DmMessageRegionUpdate};
 use mc1_store::store::messages::{
     IncomingCanonicalContext, IncomingPathAdmission, MESSAGE_DIRECTION_INCOMING,
-    MESSAGE_DIRECTION_OUTGOING, MESSAGE_STATUS_DELIVERED,
+    MESSAGE_DIRECTION_OUTGOING, MESSAGE_STATUS_DELIVERED, MESSAGE_STATUS_FAILED,
+    MESSAGE_STATUS_PENDING, MESSAGE_STATUS_RETRYING, MESSAGE_STATUS_SENDING, MESSAGE_STATUS_SENT,
 };
-use meshcore::RouteType;
+use meshcore::{ContactType, FLOOD_PATH_LEN_SENTINEL, RouteType};
+use std::collections::BTreeSet;
 
 fn make_msg(id: UuidBytes, radio_id: UuidBytes, text: &str, ts: u32, epoch: f64) -> MessageDto {
     let mut m = seed_msg(
@@ -328,4 +333,509 @@ fn outgoing_admit_sent_echo_deduplicates_identical_path_repeats_without_rx_log()
         store.fetch_message(inc_id).unwrap().unwrap().heard_repeats,
         1
     );
+}
+
+#[test]
+fn find_active_outgoing_dm_matches_active_statuses_newest_and_isolates_radio() {
+    let (_dir, store) = open_temp_store();
+    let (rid1, rid2) = (seed_uuid(810), seed_uuid(811));
+    store
+        .save_device(&make_device(
+            seed_uuid(812),
+            rid1,
+            seed_pubkey(0x10, 0).to_vec(),
+            "Radio1",
+            true,
+            Vec::new(),
+            Vec::new(),
+        ))
+        .unwrap();
+    store
+        .save_device(&make_device(
+            seed_uuid(813),
+            rid2,
+            seed_pubkey(0x20, 0).to_vec(),
+            "Radio2",
+            false,
+            Vec::new(),
+            Vec::new(),
+        ))
+        .unwrap();
+
+    let alice_r1 = store
+        .save_contact_from_frame(
+            rid1,
+            &make_contact_frame(seed_pubkey(0xAA, 1), "Alice", ContactType::Chat, 0, 100),
+        )
+        .unwrap()
+        .0;
+    let bob_r1 = store
+        .save_contact_from_frame(
+            rid1,
+            &make_contact_frame(seed_pubkey(0xBB, 2), "Bob", ContactType::Chat, 0, 100),
+        )
+        .unwrap()
+        .0;
+    let alice_r2 = store
+        .save_contact_from_frame(
+            rid2,
+            &make_contact_frame(seed_pubkey(0xAA, 3), "Alice2", ContactType::Chat, 0, 100),
+        )
+        .unwrap()
+        .0;
+
+    let save_dm = |id, rid, cid, ts, dt, dir, status| {
+        store
+            .save_message(&seed_msg(
+                id,
+                rid,
+                Some(cid),
+                None,
+                "dm",
+                ts,
+                seed_date(dt),
+                dir,
+                status,
+            ))
+            .unwrap();
+    };
+
+    save_dm(
+        seed_uuid(820),
+        rid1,
+        alice_r1,
+        1001,
+        10,
+        MESSAGE_DIRECTION_OUTGOING,
+        MESSAGE_STATUS_DELIVERED,
+    );
+    save_dm(
+        seed_uuid(821),
+        rid1,
+        alice_r1,
+        1002,
+        20,
+        MESSAGE_DIRECTION_OUTGOING,
+        MESSAGE_STATUS_FAILED,
+    );
+    save_dm(
+        seed_uuid(822),
+        rid1,
+        alice_r1,
+        1003,
+        30,
+        MESSAGE_DIRECTION_INCOMING,
+        MESSAGE_STATUS_PENDING,
+    );
+    save_dm(
+        seed_uuid(823),
+        rid1,
+        bob_r1,
+        1004,
+        40,
+        MESSAGE_DIRECTION_OUTGOING,
+        MESSAGE_STATUS_SENT,
+    );
+    save_dm(
+        seed_uuid(824),
+        rid2,
+        alice_r2,
+        1005,
+        50,
+        MESSAGE_DIRECTION_OUTGOING,
+        MESSAGE_STATUS_SENT,
+    );
+
+    assert_eq!(store.find_active_outgoing_dm(rid1, 0xAA).unwrap(), None);
+    assert_eq!(
+        store.find_active_outgoing_dm(rid1, 0xBB).unwrap(),
+        Some((seed_uuid(823), 1004))
+    );
+    assert_eq!(
+        store.find_active_outgoing_dm(rid2, 0xAA).unwrap(),
+        Some((seed_uuid(824), 1005))
+    );
+
+    for (idx, status) in [
+        MESSAGE_STATUS_PENDING,
+        MESSAGE_STATUS_SENDING,
+        MESSAGE_STATUS_SENT,
+        MESSAGE_STATUS_RETRYING,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mid = seed_uuid(830 + idx as u32);
+        let ts = 2000 + idx as u32;
+        save_dm(
+            mid,
+            rid1,
+            alice_r1,
+            ts,
+            60 + idx as i64,
+            MESSAGE_DIRECTION_OUTGOING,
+            status,
+        );
+        assert_eq!(
+            store.find_active_outgoing_dm(rid1, 0xAA).unwrap(),
+            Some((mid, ts))
+        );
+    }
+}
+
+#[test]
+fn admit_sent_echo_allows_multiple_unknown_path_direct_echoes_without_colliding_zero_hop_flood() {
+    let (_dir, store) = open_temp_store();
+    let rid = seed_uuid(840);
+    store
+        .save_device(&make_device(
+            seed_uuid(841),
+            rid,
+            seed_pubkey(3, 0).to_vec(),
+            "Radio",
+            true,
+            Vec::new(),
+            Vec::new(),
+        ))
+        .unwrap();
+
+    let msg_id = seed_uuid(842);
+    store
+        .save_message(&seed_msg(
+            msg_id,
+            rid,
+            Some(seed_uuid(843)),
+            None,
+            "direct dm",
+            1_703_950_001,
+            seed_date(1),
+            MESSAGE_DIRECTION_OUTGOING,
+            MESSAGE_STATUS_SENT,
+        ))
+        .unwrap();
+
+    let rx1 = seed_uuid(844);
+    let rx2 = seed_uuid(845);
+    let rx3 = seed_uuid(846);
+    let rx4 = seed_uuid(847);
+
+    assert_eq!(
+        store
+            .admit_sent_echo(
+                msg_id,
+                1_703_950_001,
+                seed_date(2),
+                &[],
+                FLOOD_PATH_LEN_SENTINEL,
+                Some(5.0),
+                Some(-70),
+                Some(rx1),
+            )
+            .unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        store
+            .admit_sent_echo(
+                msg_id,
+                1_703_950_001,
+                seed_date(2),
+                &[],
+                FLOOD_PATH_LEN_SENTINEL,
+                Some(5.0),
+                Some(-70),
+                Some(rx1),
+            )
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .admit_sent_echo(
+                msg_id,
+                1_703_950_001,
+                seed_date(3),
+                &[],
+                FLOOD_PATH_LEN_SENTINEL,
+                Some(4.5),
+                Some(-72),
+                Some(rx2),
+            )
+            .unwrap(),
+        Some(2)
+    );
+
+    assert_eq!(
+        store
+            .admit_sent_echo(
+                msg_id,
+                1_703_950_001,
+                seed_date(4),
+                &[],
+                0,
+                Some(6.0),
+                Some(-65),
+                Some(rx3),
+            )
+            .unwrap(),
+        Some(3)
+    );
+    assert_eq!(
+        store
+            .admit_sent_echo(
+                msg_id,
+                1_703_950_001,
+                seed_date(5),
+                &[],
+                0,
+                Some(6.0),
+                Some(-65),
+                Some(rx4),
+            )
+            .unwrap(),
+        None
+    );
+    assert_eq!(store.fetch_message_repeats(msg_id).unwrap().len(), 3);
+    assert_eq!(
+        store.fetch_message(msg_id).unwrap().unwrap().heard_repeats,
+        3
+    );
+}
+
+#[test]
+fn stage_pending_send_for_retry_clears_repeats_across_statuses_and_reports_flag() {
+    let (_dir, store) = open_temp_store();
+    let rid = seed_uuid(850);
+    let cid = seed_uuid(851);
+    store
+        .save_device(&make_device(
+            seed_uuid(852),
+            rid,
+            seed_pubkey(4, 0).to_vec(),
+            "Radio",
+            true,
+            Vec::new(),
+            Vec::new(),
+        ))
+        .unwrap();
+
+    let make_pending = |pid, mid| PendingSendDto {
+        id: pid,
+        radio_id: rid,
+        message_id: mid,
+        kind_raw_value: 0,
+        contact_id: Some(cid),
+        channel_index: None,
+        is_resend: true,
+        is_single_attempt: false,
+        message_text: String::new(),
+        message_timestamp: 0,
+        local_node_name: None,
+        sequence: 0,
+        enqueued_at: seed_date(10),
+        attempt_count: Some(0),
+        next_wire_attempt: 0,
+        ack_codes: None,
+        ack_sent_at: None,
+        ack_deadline: None,
+    };
+
+    for (idx, status) in [
+        MESSAGE_STATUS_FAILED,
+        MESSAGE_STATUS_SENT,
+        MESSAGE_STATUS_DELIVERED,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mid = seed_uuid(860 + idx as u32);
+        let ts = 1_703_960_000 + idx as u32;
+        store
+            .save_message(&seed_msg(
+                mid,
+                rid,
+                Some(cid),
+                None,
+                "retry me",
+                ts,
+                seed_date(idx as i64),
+                MESSAGE_DIRECTION_OUTGOING,
+                status,
+            ))
+            .unwrap();
+        assert_eq!(
+            store
+                .admit_sent_echo(
+                    mid,
+                    ts,
+                    seed_date(5),
+                    &[0xAA],
+                    1,
+                    Some(3.0),
+                    Some(-80),
+                    None
+                )
+                .unwrap(),
+            Some(1)
+        );
+        assert_eq!(store.fetch_message_repeats(mid).unwrap().len(), 1);
+
+        let (_seq, cleared) = store
+            .stage_pending_send_for_retry(
+                mid,
+                None,
+                &make_pending(seed_uuid(870 + idx as u32), mid),
+            )
+            .unwrap();
+        assert!(cleared);
+        assert!(store.fetch_message_repeats(mid).unwrap().is_empty());
+        assert_eq!(store.fetch_message(mid).unwrap().unwrap().heard_repeats, 0);
+
+        let (_seq2, cleared_again) = store
+            .stage_pending_send_for_retry(
+                mid,
+                None,
+                &make_pending(seed_uuid(880 + idx as u32), mid),
+            )
+            .unwrap();
+        assert!(!cleared_again);
+    }
+}
+
+#[test]
+fn fetch_failed_send_conversation_keys_tracks_unseen_failed_dm_summary() {
+    let (_dir, store) = open_temp_store();
+    let (rid1, rid2) = (seed_uuid(890), seed_uuid(891));
+    store
+        .save_device(&make_device(
+            seed_uuid(892),
+            rid1,
+            seed_pubkey(5, 0).to_vec(),
+            "Radio1",
+            true,
+            Vec::new(),
+            Vec::new(),
+        ))
+        .unwrap();
+    store
+        .save_device(&make_device(
+            seed_uuid(893),
+            rid2,
+            seed_pubkey(6, 0).to_vec(),
+            "Radio2",
+            false,
+            Vec::new(),
+            Vec::new(),
+        ))
+        .unwrap();
+    store
+        .apply_channel_batch_sync_plan(
+            rid1,
+            &ChannelBatchSyncPlan {
+                upserts: vec![ChannelSlotUpsert::InsertNew {
+                    slot: mc1_codecs::ChannelSlotIndex(0),
+                    name: "Public".to_owned(),
+                    secret: meshcore::Secret::new([0x11; 16]),
+                }],
+                deletions: Vec::new(),
+                message_wipes: Vec::new(),
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap();
+    let ch_id = store.fetch_channel_by_index(rid1, 0).unwrap().unwrap().id;
+
+    let (c_old, c_new, c_other) = (seed_uuid(895), seed_uuid(896), seed_uuid(897));
+
+    let mut older_dm = seed_msg(
+        seed_uuid(900),
+        rid1,
+        Some(c_old),
+        None,
+        "older fail",
+        100,
+        seed_date(10),
+        MESSAGE_DIRECTION_OUTGOING,
+        MESSAGE_STATUS_FAILED,
+    );
+    older_dm.heard_repeats = 1;
+    let mut newer_dm = seed_msg(
+        seed_uuid(901),
+        rid1,
+        Some(c_new),
+        None,
+        "newer fail",
+        101,
+        seed_date(20),
+        MESSAGE_DIRECTION_OUTGOING,
+        MESSAGE_STATUS_FAILED,
+    );
+    newer_dm.heard_repeats = 3;
+    let mut failed_channel = seed_msg(
+        seed_uuid(902),
+        rid1,
+        None,
+        Some(0),
+        "ch fail",
+        102,
+        seed_date(30),
+        MESSAGE_DIRECTION_OUTGOING,
+        MESSAGE_STATUS_FAILED,
+    );
+    failed_channel.heard_repeats = 9;
+    let mut incoming_failed = seed_msg(
+        seed_uuid(903),
+        rid1,
+        Some(c_old),
+        None,
+        "inc fail",
+        103,
+        seed_date(40),
+        MESSAGE_DIRECTION_INCOMING,
+        MESSAGE_STATUS_FAILED,
+    );
+    incoming_failed.heard_repeats = 7;
+    let mut other_radio_dm = seed_msg(
+        seed_uuid(904),
+        rid2,
+        Some(c_other),
+        None,
+        "other radio fail",
+        104,
+        seed_date(50),
+        MESSAGE_DIRECTION_OUTGOING,
+        MESSAGE_STATUS_FAILED,
+    );
+    other_radio_dm.heard_repeats = 5;
+
+    for m in [
+        older_dm,
+        newer_dm,
+        failed_channel,
+        incoming_failed,
+        other_radio_dm,
+    ] {
+        store.save_message(&m).unwrap();
+    }
+
+    let keys = store.fetch_failed_send_conversation_keys(rid1).unwrap();
+    assert_eq!(keys.unseen_failed_dm_count, 2);
+    assert_eq!(keys.newest_failed_dm_repeats_heard, 3);
+    assert_eq!(keys.newest_failed_dm_contact_id, Some(c_new));
+    assert!(keys.contact_ids.contains(&c_old));
+    assert!(keys.contact_ids.contains(&c_new));
+    assert!(keys.channel_ids.contains(&ch_id));
+
+    store.mark_failed_sends_seen_for_contact(c_new).unwrap();
+    let after_one = store.fetch_failed_send_conversation_keys(rid1).unwrap();
+    assert_eq!(after_one.unseen_failed_dm_count, 1);
+    assert_eq!(after_one.newest_failed_dm_repeats_heard, 1);
+    assert_eq!(after_one.newest_failed_dm_contact_id, Some(c_old));
+
+    store.mark_failed_sends_seen_for_contact(c_old).unwrap();
+    let after_all = store.fetch_failed_send_conversation_keys(rid1).unwrap();
+    assert_eq!(after_all.unseen_failed_dm_count, 0);
+    assert_eq!(after_all.newest_failed_dm_repeats_heard, 0);
+    assert_eq!(after_all.newest_failed_dm_contact_id, None);
+    assert!(after_all.channel_ids.contains(&ch_id));
 }

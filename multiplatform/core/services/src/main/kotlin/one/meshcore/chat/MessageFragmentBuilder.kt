@@ -375,6 +375,9 @@ data class MessageFooter(
     val regionMatchNames: List<String> = emptyList(),
 ) {
     val incomingHeardTotal: Int get() = 1 + heardRepeats
+
+    val showsNoReceipt: Boolean
+        get() = status == MessageStatus.FAILED && !isChannelMessage && showStatusRow && heardRepeats > 0
 }
 
 @Immutable

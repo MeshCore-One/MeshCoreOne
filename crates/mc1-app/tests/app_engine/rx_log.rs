@@ -905,3 +905,217 @@ fn verified_rx_log_advert_dm_region_echo_path_update_trace_and_lastmod_zero() {
         "orphan contact must be pruned even when a lastmod==0 contact exists"
     );
 }
+
+#[test]
+fn outgoing_dm_echoes_record_flood_and_direct_repeats_and_retry_clears_them() {
+    use mc1_store::store::messages::{
+        MESSAGE_DIRECTION_OUTGOING, MESSAGE_STATUS_FAILED, MESSAGE_STATUS_SENT,
+    };
+    use meshcore::FLOOD_PATH_LEN_SENTINEL;
+
+    let (_d, store, mut e) = open_engine();
+    let (dev, rid) = (DeviceId(seed_uuid(8901)), RadioId(seed_uuid(8902)));
+    let mut self_pk = [0x11u8; 32];
+    self_pk[0] = 0x5A;
+    let mut alice_pk = [0x22u8; 32];
+    alice_pk[0] = 0xA1;
+    store
+        .save_device(&seed_device(dev.0, rid.0, self_pk, "MyNode", false))
+        .unwrap();
+
+    let alice = mesh_contact_for(alice_pk, "Alice", ContactType::Chat, 0xFF, Vec::new(), 0);
+    let (g, cur, _, _) = drive_to_ready_with(
+        &mut e,
+        dev,
+        self_pk,
+        "MyNode",
+        14,
+        "RAK 4631",
+        None,
+        &[alice],
+        &[],
+        clock(1_000, 10),
+    );
+    let alice_id = store
+        .fetch_contact_without_avatar_by_public_key(rid.0, &alice_pk)
+        .unwrap()
+        .unwrap()
+        .id;
+
+    let build_dm_packet = |route: RouteType, path: &[u8], dest_hash: u8, src_hash: u8, tag: u8| {
+        let mut raw = vec![
+            (route.as_byte() & 0x03) | ((PayloadType::TextMessage.as_byte() & 0x0F) << 2),
+            path.len() as u8,
+        ];
+        raw.extend_from_slice(path);
+        raw.extend_from_slice(&[dest_hash, src_hash, 0x01, 0x02, tag]);
+        raw
+    };
+
+    let delivered_id = seed_uuid(8910);
+    store
+        .save_message(&make_test_message_dto(
+            delivered_id,
+            rid,
+            Some(alice_id),
+            None,
+            "already delivered",
+            FIXED_EPOCH + 1,
+            MESSAGE_DIRECTION_OUTGOING,
+            MESSAGE_STATUS_DELIVERED,
+        ))
+        .unwrap();
+    let failed_id = seed_uuid(8911);
+    store
+        .save_message(&make_test_message_dto(
+            failed_id,
+            rid,
+            Some(alice_id),
+            None,
+            "already failed",
+            FIXED_EPOCH + 2,
+            MESSAGE_DIRECTION_OUTGOING,
+            MESSAGE_STATUS_FAILED,
+        ))
+        .unwrap();
+    let settled_fx = rx(
+        &mut e,
+        g,
+        rx_log_frame(
+            16,
+            -80,
+            &build_dm_packet(RouteType::Flood, &[0x99], 0xA1, 0x5A, 1),
+        ),
+        clock(cur.monotonic.0 + 10, 20),
+    );
+    assert!(
+        !settled_fx.iter().any(|fx| matches!(
+            fx,
+            EngineEffect::Push(mc1_app::PushEvent::HeardRepeatRecorded { .. })
+        )),
+        "settled DMs must not receive echo repeats"
+    );
+
+    let active_id = seed_uuid(8912);
+    store
+        .save_message(&make_test_message_dto(
+            active_id,
+            rid,
+            Some(alice_id),
+            None,
+            "hello alice",
+            FIXED_EPOCH + 3,
+            MESSAGE_DIRECTION_OUTGOING,
+            MESSAGE_STATUS_SENT,
+        ))
+        .unwrap();
+
+    let foreign_fx = rx(
+        &mut e,
+        g,
+        rx_log_frame(
+            16,
+            -80,
+            &build_dm_packet(RouteType::Flood, &[0x88], 0xA1, 0x77, 2),
+        ),
+        clock(cur.monotonic.0 + 20, 21),
+    );
+    assert!(
+        !foreign_fx.iter().any(|fx| matches!(
+            fx,
+            EngineEffect::Push(mc1_app::PushEvent::HeardRepeatRecorded { .. })
+        )),
+        "foreign sender hash must not attribute echo to our outgoing DM"
+    );
+
+    let flood_fx = rx(
+        &mut e,
+        g,
+        rx_log_frame(
+            16,
+            -78,
+            &build_dm_packet(RouteType::Flood, &[0xC1, 0xC2], 0xA1, 0x5A, 3),
+        ),
+        clock(cur.monotonic.0 + 30, 22),
+    );
+    assert!(flood_fx.iter().any(|fx| matches!(
+        fx,
+        EngineEffect::Push(mc1_app::PushEvent::HeardRepeatRecorded { message_id, count: 1 })
+            if *message_id == active_id
+    )));
+
+    let direct_fx1 = rx(
+        &mut e,
+        g,
+        rx_log_frame(
+            12,
+            -84,
+            &build_dm_packet(RouteType::Direct, &[0xD1], 0xA1, 0x5A, 4),
+        ),
+        clock(cur.monotonic.0 + 40, 23),
+    );
+    assert!(direct_fx1.iter().any(|fx| matches!(
+        fx,
+        EngineEffect::Push(mc1_app::PushEvent::HeardRepeatRecorded { message_id, count: 2 })
+            if *message_id == active_id
+    )));
+    let direct_fx2 = rx(
+        &mut e,
+        g,
+        rx_log_frame(
+            10,
+            -86,
+            &build_dm_packet(RouteType::Direct, &[0xD2], 0xA1, 0x5A, 5),
+        ),
+        clock(cur.monotonic.0 + 50, 24),
+    );
+    assert!(direct_fx2.iter().any(|fx| matches!(
+        fx,
+        EngineEffect::Push(mc1_app::PushEvent::HeardRepeatRecorded { message_id, count: 3 })
+            if *message_id == active_id
+    )));
+
+    let repeats = store.fetch_message_repeats(active_id).unwrap();
+    assert_eq!(repeats.len(), 3);
+    assert_eq!(repeats[0].path_nodes, vec![0xC1, 0xC2]);
+    assert_eq!(repeats[0].path_length, 2);
+    assert!(repeats[1].path_nodes.is_empty());
+    assert_eq!(repeats[1].path_length, FLOOD_PATH_LEN_SENTINEL);
+    assert!(repeats[2].path_nodes.is_empty());
+    assert_eq!(repeats[2].path_length, FLOOD_PATH_LEN_SENTINEL);
+    assert_eq!(
+        store
+            .fetch_message(active_id)
+            .unwrap()
+            .unwrap()
+            .heard_repeats,
+        3
+    );
+
+    let retry_fx = e
+        .step(
+            EngineInput::StageDirectMessageRetry {
+                message_id: active_id,
+                contact_id: alice_id,
+                is_resend: false,
+                is_single_attempt: false,
+                refreshed_text: None,
+            },
+            clock(cur.monotonic.0 + 60, 25),
+        )
+        .unwrap();
+    assert!(retry_fx.iter().any(|fx| matches!(
+        fx,
+        EngineEffect::Push(mc1_app::PushEvent::HeardRepeatRecorded { message_id, count: 0 })
+            if *message_id == active_id
+    )));
+    assert!(store.fetch_message_repeats(active_id).unwrap().is_empty());
+    assert_eq!(
+        store
+            .fetch_message(active_id)
+            .unwrap()
+            .unwrap()
+            .heard_repeats,
+        0
+    );
+}

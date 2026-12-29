@@ -50,6 +50,10 @@ public struct MessageFooter: Sendable, Hashable {
     regionMatchNames.count > 1
   }
 
+  public var showsNoReceipt: Bool {
+    status == .failed && !isChannelMessage && showStatusRow && heardRepeats > 0
+  }
+
   public init(
     showHop: Bool,
     hopCount: Int,
