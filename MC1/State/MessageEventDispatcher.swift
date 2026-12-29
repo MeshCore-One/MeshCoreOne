@@ -165,6 +165,10 @@ final class MessageEventDispatcher {
       for await event in events {
         guard let appState, !Task.isCancelled, context.isCurrent(appState.connectionManager) else { return }
         stream.send(Self.mapMessageStatusEvent(event))
+        if case .failed = event {
+          // The Live Activity shows unseen failed DMs, so a new failure must refresh it.
+          appState.refreshConversations()
+        }
       }
     }
     tasks.append(task)

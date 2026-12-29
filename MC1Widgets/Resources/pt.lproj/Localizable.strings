@@ -17,3 +17,9 @@
 
 /* Control Center button: opens the app */
 "Open MeshCore One" = "Abrir MeshCore One";
+
+/* Failed DM on the Live Activity: a message went unacknowledged */
+"No ACK" = "Sem ACK";
+
+/* Accessibility: failed DM on the Live Activity */
+"Message not acknowledged" = "Mensagem não confirmada";

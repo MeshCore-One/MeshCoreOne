@@ -8,3 +8,9 @@
 
 /* Control Center button: opens the app */
 "Open MeshCore One" = "Відкрити MeshCore One";
+
+/* Failed DM on the Live Activity: a message went unacknowledged */
+"No ACK" = "Немає ACK";
+
+/* Accessibility: failed DM on the Live Activity */
+"Message not acknowledged" = "Повідомлення не підтверджено";

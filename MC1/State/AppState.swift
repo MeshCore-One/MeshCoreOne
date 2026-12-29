@@ -309,6 +309,10 @@ final class AppState {
       guard !Task.isCancelled, services === capturedServices,
             currentRadioID == radioID, unreadRefreshGeneration == generation else { return }
       await conversationUnreadOperations.publish(liveActivityManager, total)
+      let failed = await unseenFailedSends(from: capturedServices)
+      guard !Task.isCancelled, services === capturedServices,
+            currentRadioID == radioID, unreadRefreshGeneration == generation else { return }
+      await liveActivityManager.handleFailedSendsChanged(failed)
     }
   }
 
