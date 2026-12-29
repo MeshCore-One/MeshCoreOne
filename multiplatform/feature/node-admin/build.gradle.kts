@@ -13,7 +13,6 @@ dependencies {
     implementation(project(":core:resources"))
     implementation(project(":core:services"))
     implementation(project(":core:rust-ffi"))
-    implementation(project(":core:demo"))
     implementation(project(":core:ui"))
     val composeBom = platform(libs.androidx.compose.bom)
     implementation(composeBom)
@@ -22,6 +21,7 @@ dependencies {
     testImplementation(composeBom)
     testImplementation(project(":core:services"))
     testImplementation(project(":core:rust-ffi"))
+    testImplementation(project(":core:demo"))
     testImplementation(project(":core:ui-testing"))
     testImplementation(libs.robolectric)
 }

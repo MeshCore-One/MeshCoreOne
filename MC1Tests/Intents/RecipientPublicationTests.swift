@@ -21,7 +21,7 @@ struct RecipientPublicationTests {
 
   private func makeChannel(radioID: UUID, index: UInt8, name: String, secret: Data) -> ChannelDTO {
     ChannelDTO(
-      id: UUID(), radioID: radioID, index: index, name: name, secret: secret,
+      id: UUID(), radioID: radioID, slotIndex: index, name: name, secret: secret,
       isEnabled: true, lastMessageDate: nil, unreadCount: 0
     )
   }

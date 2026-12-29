@@ -26,8 +26,8 @@ class NavigationNodeRemovalTest {
         val navigation = NavigationCoordinator(backgroundScope)
         navigation.navigateToBlockedContacts()
         navigation.navigateToContactDetail(CONTACT)
-        navigation.clearSelectedContactIfMatching(CONTACT.lowercase())
-        assertNull(navigation.selectedContactId.value)
+        navigation.clearSelectedContactIfMatching(Uuid.normalized(CONTACT.value.lowercase()))
+        assertNull(navigation.selectedContact.value)
         assertEquals(listOf(NavKey.BlockedContacts), navigation.backStackOf(AppTab.NODES))
         assertFalse(navigation.nodesShowingDiscovery.value)
         assertTrue(navigation.nodesShowingBlocked.value)
@@ -40,8 +40,8 @@ class NavigationNodeRemovalTest {
         navigation.navigateToWatchlist()
         navigation.navigateToContactDetail(CONTACT)
         navigation.showSavedHistory(CONTACT)
-        navigation.clearSelectedContactIfMatching(CONTACT.lowercase())
-        assertNull(navigation.selectedContactId.value)
+        navigation.clearSelectedContactIfMatching(Uuid.normalized(CONTACT.value.lowercase()))
+        assertNull(navigation.selectedContact.value)
         assertEquals(listOf(NavKey.Watchlist), navigation.backStackOf(AppTab.NODES))
         assertTrue(navigation.nodesShowingWatchlist.value)
     }
@@ -52,13 +52,16 @@ class NavigationNodeRemovalTest {
         navigation.navigateToChat(CONTACT)
         navigation.navigateToContactDetailFromChat(CONTACT)
         navigation.showSavedHistory(CONTACT)
-        assertNull(navigation.selectedContactId.value)
+        assertNull(navigation.selectedContact.value)
 
-        navigation.clearSelectedContactIfMatching(CONTACT.lowercase())
+        navigation.clearSelectedContactIfMatching(Uuid.normalized(CONTACT.value.lowercase()))
 
-        assertNull(navigation.selectedContactId.value)
-        assertEquals(listOf(NavKey.ChatDetail(ChatRoute.Direct(CONTACT))), navigation.backStackOf(AppTab.CHATS))
-        assertEquals(ChatRoute.Direct(CONTACT), navigation.chatsSelectedRoute.value)
+        assertNull(navigation.selectedContact.value)
+        assertEquals(
+            listOf(NavKey.ChatDetail(ChatRoute.Direct(CONTACT_REF))),
+            navigation.backStackOf(AppTab.CHATS),
+        )
+        assertEquals(ChatRoute.Direct(CONTACT_REF), navigation.chatsSelectedRoute.value)
         assertFalse(navigation.tabBarVisible.value)
     }
 
@@ -69,9 +72,9 @@ class NavigationNodeRemovalTest {
         navigation.navigateToContactDetail(CONTACT)
         navigation.navigateToContactDetail(SECOND_CONTACT)
 
-        assertEquals(SECOND_CONTACT, navigation.selectedContactId.value)
+        assertEquals(SECOND_CONTACT_REF, navigation.selectedContact.value)
         assertEquals(
-            listOf(NavKey.Watchlist, NavKey.ContactDetail(SECOND_CONTACT)),
+            listOf(NavKey.Watchlist, NavKey.ContactDetail(SECOND_CONTACT_REF)),
             navigation.backStackOf(AppTab.NODES),
         )
     }
@@ -81,8 +84,8 @@ class NavigationNodeRemovalTest {
         val navigation = NavigationCoordinator(backgroundScope)
         navigation.navigateToContactDetail(CONTACT)
         val stack = navigation.backStackOf(AppTab.NODES)
-        navigation.clearSelectedContactIfMatching("another-contact")
-        assertEquals(CONTACT, navigation.selectedContactId.value)
+        navigation.clearSelectedContactIfMatching(OTHER_CONTACT)
+        assertEquals(CONTACT_REF, navigation.selectedContact.value)
         assertEquals(stack, navigation.backStackOf(AppTab.NODES))
     }
 
@@ -90,12 +93,15 @@ class NavigationNodeRemovalTest {
     fun inactiveNodesCleanupPreservesChatsAndPendingRequests() = runTest {
         val navigation = NavigationCoordinator(backgroundScope)
         navigation.navigateToContactDetail(CONTACT)
-        navigation.navigateToChat("chat", scrollToMessageId = "message")
+        navigation.navigateToChat(
+            OTHER_CONTACT,
+            scrollToMessageId = Uuid.normalized("10000000-0000-4000-8000-000000000099"),
+        )
         val request = navigation.pendingScrollTarget.value
         val chats = navigation.backStackOf(AppTab.CHATS)
         val route = navigation.chatsSelectedRoute.value
         navigation.clearSelectedContactIfMatching(CONTACT)
-        assertNull(navigation.selectedContactId.value)
+        assertNull(navigation.selectedContact.value)
         assertTrue(navigation.backStackOf(AppTab.NODES).isEmpty())
         assertEquals(AppTab.CHATS, navigation.selectedTab.value)
         assertEquals(chats, navigation.backStackOf(AppTab.CHATS))
@@ -114,8 +120,11 @@ class NavigationNodeRemovalTest {
     }
 
     private companion object {
-        const val CONTACT = "ABC00000-0000-0000-0000-000000000001"
-        const val SECOND_CONTACT = "ABC00000-0000-0000-0000-000000000002"
+        val CONTACT = Uuid.normalized("ABC00000-0000-0000-0000-000000000001")
+        val CONTACT_REF = ContactRef.ById(CONTACT)
+        val SECOND_CONTACT = Uuid.normalized("ABC00000-0000-0000-0000-000000000002")
+        val SECOND_CONTACT_REF = ContactRef.ById(SECOND_CONTACT)
+        val OTHER_CONTACT = Uuid.normalized("ABC00000-0000-0000-0000-000000000003")
     }
 }
 
@@ -123,8 +132,12 @@ class NavigationNodeRemovalTest {
 class NavigationPersistenceTest {
     private val radioA = Uuid.normalized("AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")
     private val radioB = Uuid.normalized("BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")
-    private val contactId = "11111111-1111-1111-1111-111111111111"
-    private val channelId = "22222222-2222-2222-2222-222222222222"
+    private val contactUuid = Uuid.normalized("11111111-1111-1111-1111-111111111111")
+    private val channelUuid = Uuid.normalized("22222222-2222-2222-2222-222222222222")
+    private val contactId = contactUuid.value
+    private val channelId = channelUuid.value
+    private val contactRef = ContactRef.ById(contactUuid)
+    private val channelRef = ChannelRef.ById(channelUuid)
     private val roomSessionId = "33333333-3333-3333-3333-333333333333"
 
     @Test
@@ -133,20 +146,20 @@ class NavigationPersistenceTest {
             radioId = radioA.value,
             selectedTab = AppTab.CHATS.index,
             chats = listOf(
-                NavKey.ChatDetail(ChatRoute.Direct(contactId)),
-                NavKey.ChatDetail(ChatRoute.Channel(channelId)),
+                NavKey.ChatDetail(ChatRoute.Direct(contactRef)),
+                NavKey.ChatDetail(ChatRoute.Channel(channelRef)),
                 NavKey.ChatDetail(ChatRoute.Room(roomSessionId)),
             ),
             nodes = listOf(
                 NavKey.Discovery,
-                NavKey.ContactDetail(contactId, fromDirectChat = false),
+                NavKey.ContactDetail(contactRef, fromDirectChat = false),
             ),
             selectedTool = ToolSelection.LINE_OF_SIGHT,
             selectedSetting = SettingsDestination.Preferences.Appearance,
             modals = listOf(
                 PersistedModalRoute.ShareMyContact,
                 PersistedModalRoute.ConnectRadio,
-                PersistedModalRoute.Overlay(ShellOverlayRoute.ChannelInfo(channelId)),
+                PersistedModalRoute.Overlay(ShellOverlayRoute.ChannelInfo(channelRef)),
             ),
         )
 
@@ -166,6 +179,8 @@ class NavigationPersistenceTest {
             val prefs = InMemoryPreferencesStore()
             val coordinator = NavigationCoordinator(backgroundScope, prefs)
             coordinator.restoreNavigationState(activeRadioId = radioA, isConnected = true)
+            coordinator.navigateToChannel(ChannelRef.bySecret(ByteArray(16) { 0x5A }))
+            coordinator.pushModal(ShellOverlayRoute.ChannelInfo(ChannelRef.bySecret(ByteArray(16) { 0x5A })))
             coordinator.pushModal(
                 ShellSheetRoute.JoinChannelLink(
                     MeshCoreDeepLink.Channel(name = "SecretOps", secret = ByteArray(16) { 0x5A }),
@@ -181,7 +196,7 @@ class NavigationPersistenceTest {
                     ),
                 ),
             )
-            coordinator.pushModal(ShellSheetRoute.ShareContact(testContactDto(id = Uuid.normalized(contactId))))
+            coordinator.pushModal(ShellSheetRoute.ShareContact(testContactDto(id = contactUuid)))
             coordinator.pushModal(
                 ShellSheetRoute.MentionPicker(
                     name = "Alice",
@@ -192,7 +207,7 @@ class NavigationPersistenceTest {
             coordinator.pushModal(ShellSheetRoute.ConnectRadio)
             coordinator.pushModal(ShellSheetRoute.ShareMyContact)
             coordinator.pushModal(ShellSheetRoute.JoinHashtagFromMessage("ops"))
-            coordinator.pushModal(ShellOverlayRoute.ChannelInfo(channelId))
+            coordinator.pushModal(ShellOverlayRoute.ChannelInfo(channelRef))
             coordinator.pushModal(ShellOverlayRoute.SavedPathDetail("path-1"))
             coordinator.pushModal(ShellOverlayRoute.ContactMap(contactId))
 
@@ -205,12 +220,13 @@ class NavigationPersistenceTest {
             val sameRadio = NavigationCoordinator(backgroundScope, prefs)
             sameRadio.seedSavedNavigationJson(savedJson)
             sameRadio.restoreNavigationState(activeRadioId = radioA, isConnected = true)
+            assertNull(sameRadio.chatsSelectedRoute.value)
             assertEquals(
                 listOf(
                     ShellSheetRoute.ConnectRadio,
                     ShellSheetRoute.ShareMyContact,
                     ShellSheetRoute.JoinHashtagFromMessage("ops"),
-                    ShellOverlayRoute.ChannelInfo(channelId),
+                    ShellOverlayRoute.ChannelInfo(channelRef),
                     ShellOverlayRoute.SavedPathDetail("path-1"),
                     ShellOverlayRoute.ContactMap(contactId),
                 ),
@@ -247,26 +263,34 @@ class NavigationPersistenceTest {
     }
 
     @Test
-    fun `restoreDisconnectedPrunesDeviceSettingsRadioToolsAndRoomAuth`() = runTest(UnconfinedTestDispatcher()) {
-        val prefs = InMemoryPreferencesStore()
-        val seed = NavigationCoordinator(backgroundScope, prefs)
-        seed.restoreNavigationState(activeRadioId = radioA, isConnected = true)
-        seed.navigateToRoom(roomSessionId, isConnected = true)
-        seed.selectTool(ToolSelection.RX_LOG)
-        seed.selectSetting(SettingsDestination.Device.DeviceInfo)
-        val savedJson = seed.navigationStateJsonFlow().first()
+    fun `restoreDisconnectedPreservesRoomRouteAndPrunesDeviceSettingsRadioToolsAndRoomAuth`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val prefs = InMemoryPreferencesStore()
+            val seed = NavigationCoordinator(backgroundScope, prefs)
+            seed.restoreNavigationState(activeRadioId = radioA, isConnected = true)
+            seed.navigateToRoom(roomSessionId, isConnected = true)
+            seed.selectTool(ToolSelection.RX_LOG)
+            seed.selectSetting(SettingsDestination.Device.DeviceInfo)
+            val savedJson = seed.navigationStateJsonFlow().first()
 
-        val restoredDisconnected = NavigationCoordinator(backgroundScope, prefs)
-        restoredDisconnected.seedSavedNavigationJson(savedJson)
-        restoredDisconnected.restoreNavigationState(activeRadioId = radioA, isConnected = false)
+            val restoredDisconnected = NavigationCoordinator(backgroundScope, prefs)
+            restoredDisconnected.seedSavedNavigationJson(savedJson)
+            restoredDisconnected.restoreNavigationState(activeRadioId = radioA, isConnected = false)
 
-        assertEquals(AppTab.CHATS, restoredDisconnected.selectedTab.value)
-        assertNull(restoredDisconnected.chatsSelectedRoute.value)
-        assertTrue(restoredDisconnected.backStackOf(AppTab.CHATS).isEmpty())
-        assertTrue(restoredDisconnected.modalStack.value.isEmpty())
-        assertNull(restoredDisconnected.selectedTool.value)
-        assertNull(restoredDisconnected.selectedSetting.value)
-    }
+            val expectedRoom = ChatRoute.Room(roomSessionId, isConnected = false)
+            assertEquals(AppTab.CHATS, restoredDisconnected.selectedTab.value)
+            assertEquals(expectedRoom, restoredDisconnected.chatsSelectedRoute.value)
+            assertEquals(listOf(NavKey.ChatDetail(expectedRoom)), restoredDisconnected.backStackOf(AppTab.CHATS))
+            assertTrue(restoredDisconnected.modalStack.value.isEmpty())
+            assertNull(restoredDisconnected.selectedTool.value)
+            assertNull(restoredDisconnected.selectedSetting.value)
+
+            val switchedRadio = NavigationCoordinator(backgroundScope, prefs)
+            switchedRadio.seedSavedNavigationJson(savedJson)
+            switchedRadio.restoreNavigationState(activeRadioId = radioB, isConnected = false)
+            assertNull(switchedRadio.chatsSelectedRoute.value)
+            assertTrue(switchedRadio.backStackOf(AppTab.CHATS).isEmpty())
+        }
 
     @Test
     fun `restore preserves offline Line of Sight and direct or channel stacks for the same radio`() =
@@ -274,8 +298,8 @@ class NavigationPersistenceTest {
             val prefs = InMemoryPreferencesStore()
             val seed = NavigationCoordinator(backgroundScope, prefs)
             seed.restoreNavigationState(activeRadioId = radioA, isConnected = true)
-            seed.navigateToChat(contactId)
-            seed.navigateToContactDetail(contactId)
+            seed.navigateToChat(contactUuid)
+            seed.navigateToContactDetail(contactUuid)
             seed.selectTool(ToolSelection.LINE_OF_SIGHT)
             seed.selectTab(AppTab.CHATS)
             val savedJson = seed.navigationStateJsonFlow().first()
@@ -284,8 +308,8 @@ class NavigationPersistenceTest {
             restored.seedSavedNavigationJson(savedJson)
             restored.restoreNavigationState(activeRadioId = radioA, isConnected = false)
 
-            assertEquals(ChatRoute.Direct(contactId), restored.chatsSelectedRoute.value)
-            assertEquals(contactId, restored.selectedContactId.value)
+            assertEquals(ChatRoute.Direct(contactRef), restored.chatsSelectedRoute.value)
+            assertEquals(contactRef, restored.selectedContact.value)
             assertEquals(ToolSelection.LINE_OF_SIGHT, restored.selectedTool.value)
 
             val freshLaunch = NavigationCoordinator(backgroundScope, prefs)
@@ -300,8 +324,8 @@ class NavigationPersistenceTest {
         runTest(UnconfinedTestDispatcher()) {
             val coordinator = NavigationCoordinator(backgroundScope, InMemoryPreferencesStore())
             coordinator.setActiveRadioId(radioA)
-            coordinator.navigateToChat(contactId)
-            coordinator.navigateToContactDetail(contactId)
+            coordinator.navigateToChat(contactUuid)
+            coordinator.navigateToContactDetail(contactUuid)
             coordinator.selectTool(ToolSelection.RX_LOG)
             coordinator.selectSetting(SettingsDestination.Device.DeviceInfo)
             val epochBefore = coordinator.radioSheetEpoch.value
@@ -309,7 +333,7 @@ class NavigationPersistenceTest {
             coordinator.setActiveRadioId(radioB)
 
             assertNull(coordinator.chatsSelectedRoute.value)
-            assertNull(coordinator.selectedContactId.value)
+            assertNull(coordinator.selectedContact.value)
             assertNull(coordinator.selectedTool.value)
             assertNull(coordinator.selectedSetting.value)
             assertTrue(coordinator.backStackOf(AppTab.CHATS).isEmpty())
@@ -323,7 +347,7 @@ class NavigationPersistenceTest {
             val coordinator = NavigationCoordinator(backgroundScope)
             val epochBefore = coordinator.radioSheetEpoch.value
             coordinator.navigateToRoom(roomSessionId, isConnected = false)
-            coordinator.navigateToChat(contactId)
+            coordinator.navigateToChat(contactUuid)
 
             coordinator.clearPendingLinks()
 
@@ -555,6 +579,28 @@ class SendMessageShortcutEnqueueTest {
         assertTrue(!enqueued)
     }
 
+    @Test
+    fun unslottedChannelShortcutIsRejected() = runTest {
+        var enqueued = false
+        val outcome = enqueueSendMessageShortcut(
+            ShortcutEnqueue(
+                request = MeshCoreDeepLink.SendMessage(
+                    kind = MeshCoreDeepLink.SendMessage.Kind.CHANNEL,
+                    targetId = channelId.value,
+                    text = "hi",
+                ),
+                radioReady = true,
+                currentRadioId = radio,
+                fetchContact = { null },
+                fetchChannel = { channel(slotIndex = null) },
+                enqueueDm = {},
+                enqueueChannel = { enqueued = true },
+            ),
+        )
+        assertEquals(SendMessageShortcutOutcome.InvalidRecipient, outcome)
+        assertTrue(!enqueued)
+    }
+
     private fun dmRequest() = MeshCoreDeepLink.SendMessage(
         kind = MeshCoreDeepLink.SendMessage.Kind.CONTACT,
         targetId = contactId.value,
@@ -569,13 +615,13 @@ class SendMessageShortcutEnqueueTest {
         typeRawValue = ContactType.CHAT.raw,
     )
 
-    private fun channel() = ChannelDto(
+    private fun channel(slotIndex: Int? = 1) = ChannelDto(
         id = channelId,
         radioID = radio,
-        index = 1,
         name = "Ops",
         secret = ByteArray(16),
         isEnabled = true,
         unreadCount = 0,
+        slotIndex = slotIndex,
     )
 }

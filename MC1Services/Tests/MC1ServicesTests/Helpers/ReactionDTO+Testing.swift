@@ -17,7 +17,6 @@ extension ReactionDTO {
     messageHash: String = "a1b2c3d4",
     rawText: String = "+m:a1b2c3d4:👍",
     receivedAt: Date = Date(),
-    channelIndex: UInt8? = 0,
     contactID: UUID? = nil
   ) -> ReactionDTO {
     ReactionDTO(
@@ -28,7 +27,6 @@ extension ReactionDTO {
       messageHash: messageHash,
       rawText: rawText,
       receivedAt: receivedAt,
-      channelIndex: channelIndex,
       contactID: contactID,
       radioID: radioID
     )

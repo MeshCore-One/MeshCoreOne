@@ -124,7 +124,10 @@ fn protocol_vectors_channel_dm_and_transport_codes() {
     let rr = &root["regionResolver"];
     let sk = derive_scope_key("#seattle").unwrap();
     assert_eq!(sk, derive_scope_key("seattle").unwrap());
+    assert!(derive_scope_key("region").is_some());
     assert_eq!(derive_scope_key("$local"), None);
+    assert_eq!(derive_scope_key("*"), None);
+    assert_eq!(derive_scope_key(" * "), None);
     assert_eq!(encode_hex_lower(&sk), s(rr, "hashSeattleScopeKeyHex"));
     let code = calc_transport_code(
         &ha(rr, "seattleScopeKeyHex"),
@@ -295,4 +298,22 @@ fn ed25519_x25519_hashtag_adversarial_and_channel_text_type() {
             Err(CryptoError::InvalidCiphertext)
         );
     }
+
+    let mut zero_padded = [0u8; 32];
+    zero_padded[..16].copy_from_slice(&raw_secret);
+    let from_padded = ChannelSecret::from_slice(&zero_padded).unwrap();
+    let from_16 = ChannelSecret::from_16(raw_secret);
+    assert_eq!(from_padded, secret);
+    assert_eq!(from_padded, from_16);
+    assert_eq!(from_padded.as_slice(), &raw_secret);
+    assert_eq!(
+        channel_hash_bytes(from_padded.as_slice()),
+        channel_hash_bytes(from_16.as_slice())
+    );
+
+    let mut full_32 = zero_padded;
+    full_32[31] = 1;
+    let from_full_32 = ChannelSecret::from_slice(&full_32).unwrap();
+    assert_ne!(from_full_32, from_16);
+    assert_eq!(from_full_32.as_slice(), &full_32);
 }

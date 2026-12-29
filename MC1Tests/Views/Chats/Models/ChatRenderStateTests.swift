@@ -9,7 +9,7 @@ private func makeMessage(id: UUID = UUID(), index: Int) -> MessageDTO {
     id: id,
     radioID: UUID(),
     contactID: UUID(),
-    channelIndex: nil,
+    channelID: nil,
     text: "message \(index)",
     timestamp: timestamp,
     createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),

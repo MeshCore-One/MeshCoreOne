@@ -49,7 +49,7 @@ internal class ContactIdentityGuard(private val selfPublicKey: suspend (Uuid) ->
     }
 
     suspend fun excludingProtectedVContact(radioID: Uuid, contacts: List<ContactDto>): List<ContactDto> =
-        contacts.filterNot { isProtectedVContact(radioID, it.publicKey) }
+        contacts.filterNot { it.isVirtualLocalCli || isProtectedVContact(radioID, it.publicKey) }
 }
 
 const val MAX_USABLE_NAME_BYTES: Int = 31

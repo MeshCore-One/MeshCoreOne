@@ -51,7 +51,10 @@ import androidx.window.core.layout.computeWindowSizeClass
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import one.meshcore.model.Uuid
 import one.meshcore.navigation.AppTab
+import one.meshcore.navigation.ChatRoute
+import one.meshcore.navigation.ContactRef
 import one.meshcore.navigation.NavigationCoordinator
 import one.meshcore.navigation.ShellDialogRoute
 import one.meshcore.navigation.ShellOverlayRoute
@@ -107,9 +110,9 @@ class AppShellAdaptiveLayoutTest {
             settingsNavNode.assertIsDisplayed()
             assertTrue(settingsNavNode.getUnclippedBoundsInRoot().top > 600.dp)
 
-            coordinator.navigateToChat("alice")
+            coordinator.navigateToChat(ALICE_ID)
             waitForIdle()
-            onNodeWithTag("detail-direct:alice").assertIsDisplayed()
+            onNodeWithTag("detail-${ChatRoute.Direct(ContactRef.ById(ALICE_ID)).conversationId}").assertIsDisplayed()
             settingsNavNode.assertDoesNotExist()
 
             backInput.backCompleted()
@@ -144,9 +147,9 @@ class AppShellAdaptiveLayoutTest {
             settingsNavNode.assertIsDisplayed()
             assertTrue(settingsNavNode.getUnclippedBoundsInRoot().right < 120.dp)
 
-            coordinator.navigateToChat("bob")
+            coordinator.navigateToChat(BOB_ID)
             waitForIdle()
-            onNodeWithTag("detail-direct:bob").assertIsDisplayed()
+            onNodeWithTag("detail-${ChatRoute.Direct(ContactRef.ById(BOB_ID)).conversationId}").assertIsDisplayed()
             onNodeWithTag(CHATS_LIST_TAG).assertDoesNotExist()
             settingsNavNode.assertIsDisplayed()
         }
@@ -175,10 +178,10 @@ class AppShellAdaptiveLayoutTest {
                 }
             }
             waitForIdle()
-            coordinator.navigateToChat("charlie")
+            coordinator.navigateToChat(CHARLIE_ID)
             waitForIdle()
             onNodeWithTag(CHATS_LIST_TAG).assertIsDisplayed()
-            onNodeWithTag("detail-direct:charlie").assertIsDisplayed()
+            onNodeWithTag("detail-${ChatRoute.Direct(ContactRef.ById(CHARLIE_ID)).conversationId}").assertIsDisplayed()
 
             coordinator.selectTab(AppTab.TOOLS)
             coordinator.selectTool(ToolSelection.RX_LOG)
@@ -259,11 +262,12 @@ class AppShellAdaptiveLayoutTest {
                 }
             }
             waitForIdle()
-            coordinator.navigateToChat("hinge-peer")
+            coordinator.navigateToChat(HINGE_PEER_ID)
             waitForIdle()
             assertTrue(coordinator.isSidebarWide.value)
             onNodeWithTag(CHATS_LIST_TAG).assertIsDisplayed()
-            onNodeWithTag("detail-direct:hinge-peer").assertIsDisplayed()
+            val detailTag = "detail-${ChatRoute.Direct(ContactRef.ById(HINGE_PEER_ID)).conversationId}"
+            onNodeWithTag(detailTag).assertIsDisplayed()
 
             coordinator.selectTab(AppTab.MAP)
             waitForIdle()
@@ -305,7 +309,8 @@ class AppShellAdaptiveLayoutTest {
                 }
             }
             waitForIdle()
-            coordinator.navigateToChat("alice")
+            val aliceConvId = ChatRoute.Direct(ContactRef.ById(ALICE_ID)).conversationId
+            coordinator.navigateToChat(ALICE_ID)
             coordinator.presentOverlay(ShellOverlayRoute.ScanContact)
             waitForIdle()
             assertEquals(
@@ -316,12 +321,12 @@ class AppShellAdaptiveLayoutTest {
             backInput.backCompleted()
             waitForIdle()
             assertEquals(listOf(ShellOverlayRoute.AddContact), coordinator.modalStack.value)
-            assertEquals("direct:alice", coordinator.chatsSelectedRoute.value?.conversationId)
+            assertEquals(aliceConvId, coordinator.chatsSelectedRoute.value?.conversationId)
 
             backInput.backCompleted()
             waitForIdle()
             assertTrue(coordinator.modalStack.value.isEmpty())
-            assertEquals("direct:alice", coordinator.chatsSelectedRoute.value?.conversationId)
+            assertEquals(aliceConvId, coordinator.chatsSelectedRoute.value?.conversationId)
 
             backInput.backCompleted()
             waitForIdle()
@@ -384,13 +389,13 @@ class AppShellAdaptiveLayoutTest {
         val coordinator = NavigationCoordinator(hostScope())
         assertTrue(coordinator.tabBarVisible.value)
 
-        coordinator.navigateToChat("alice")
+        coordinator.navigateToChat(ALICE_ID)
         assertFalse(coordinator.tabBarVisible.value)
 
-        coordinator.navigateToContactDetailFromChat("alice")
+        coordinator.navigateToContactDetailFromChat(ALICE_ID)
         assertFalse(coordinator.tabBarVisible.value)
 
-        coordinator.navigateToContactDetail("bob")
+        coordinator.navigateToContactDetail(BOB_ID)
         assertEquals(AppTab.NODES, coordinator.selectedTab.value)
         assertFalse(coordinator.tabBarVisible.value)
 
@@ -426,9 +431,10 @@ class AppShellAdaptiveLayoutTest {
                 }
             }
             waitForIdle()
-            coordinator.navigateToChat("alice")
+            val aliceTag = "detail-${ChatRoute.Direct(ContactRef.ById(ALICE_ID)).conversationId}"
+            coordinator.navigateToChat(ALICE_ID)
             waitForIdle()
-            onNodeWithTag("detail-direct:alice").assertIsDisplayed()
+            onNodeWithTag(aliceTag).assertIsDisplayed()
 
             coordinator.navigateToMap(12.5, -40.25)
             waitForIdle()
@@ -440,7 +446,7 @@ class AppShellAdaptiveLayoutTest {
             backInput.backCompleted()
             waitForIdle()
             assertEquals(AppTab.CHATS, coordinator.selectedTab.value)
-            onNodeWithTag("detail-direct:alice").assertIsDisplayed()
+            onNodeWithTag(aliceTag).assertIsDisplayed()
         }
     }
 
@@ -575,7 +581,7 @@ class AppShellAdaptiveLayoutTest {
                 }
             }
             waitForIdle()
-            coordinator.navigateToChat("alice")
+            coordinator.navigateToChat(ALICE_ID)
             waitForIdle()
             assertTrue(coordinator.isSidebarWide.value)
             onNodeWithText("Segmented list item").assertIsDisplayed()
@@ -646,6 +652,10 @@ class AppShellAdaptiveLayoutTest {
     }
 
     private companion object {
+        val ALICE_ID = Uuid.normalized("B0000000-0000-0000-0000-0000000000A1")
+        val BOB_ID = Uuid.normalized("B0000000-0000-0000-0000-0000000000B2")
+        val CHARLIE_ID = Uuid.normalized("B0000000-0000-0000-0000-0000000000C3")
+        val HINGE_PEER_ID = Uuid.normalized("B0000000-0000-0000-0000-0000000000D4")
         val COMPACT_WIDTH = 400.dp
         val MEDIUM_WIDTH = 700.dp
         val WIDE_BREAKPOINT_WIDTH = 840.dp

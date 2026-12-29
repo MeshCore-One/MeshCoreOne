@@ -8,8 +8,8 @@ use mc1_app::{
     AppEngine, ConnectionPhase, EngineConnectionState, EngineEffect, EngineInput,
     IdentityReceiptFailure, PrivateKeyBytes,
 };
-use mc1_codecs::{DeviceId, LinkGeneration, PublicKey, RadioId};
-use mc1_store::backup::dto::ConnectionMethodDto;
+use mc1_codecs::{LinkGeneration, PublicKey, RadioId};
+use mc1_store::backup::dto::{BluetoothAddress, RadioEndpoint};
 
 fn drive_switchover(
     e: &mut AppEngine,
@@ -66,7 +66,7 @@ fn drive_switchover(
 #[test]
 fn parity_identity_reconciliation_and_preserved_transport_switchover() {
     let (_d, store, mut e) = open_engine();
-    let dev = DeviceId(seed_uuid(1));
+    let ble_addr = BluetoothAddress::CoreBluetoothUuid(seed_uuid(1));
     let pk1 = seed_pubkey(0x11);
     let key2 = make_clamped_key64(0x22);
     let pk2 = ed25519_public_key_from_expanded(&key2);
@@ -74,18 +74,18 @@ fn parity_identity_reconciliation_and_preserved_transport_switchover() {
     let pk3 = ed25519_public_key_from_expanded(&key3);
     let key4 = make_clamped_key64(0x44);
 
-    let (g_dev, g_rid) = (seed_uuid(3), seed_uuid(4));
-    let method = Some(ConnectionMethodDto::Bluetooth {
+    let g_rid = seed_uuid(4);
+    let endpoint = Some(RadioEndpoint::Bluetooth {
+        address: ble_addr,
         display_name: Some("Radio-1".into()),
-        peripheral_uuid: dev.0,
     });
-    let (g, _, _) = complete_handshake(&mut e, dev, pk1, "Radio-1", 14, method, clock(0, 0));
+    let (g, _, _) = complete_handshake(&mut e, pk1, "Radio-1", 14, endpoint, clock(0, 0));
     let rid0 = e.active().unwrap().radio_id().unwrap();
-    let st = store.fetch_device_by_id(dev.0).unwrap().unwrap();
-    assert!(st.is_active && st.public_key == pk1);
+    let st = store.fetch_device_by_radio_id(rid0.0).unwrap().unwrap();
+    assert!(st.bluetooth_address() == Some(ble_addr) && st.public_key == pk1);
 
     store
-        .save_device(&seed_device(g_dev, g_rid, pk2, "Ghost-2", false))
+        .save_device(&seed_device(g_rid, pk2, "Ghost-2"))
         .unwrap();
     let (vk_old, vk_ghost) = (
         seed_vcontact(&store, rid0, pk1),
@@ -112,7 +112,7 @@ fn parity_identity_reconciliation_and_preserved_transport_switchover() {
     };
     assert!(
         store
-            .import_connection_identity(dev.0, rid0.0, seed_pubkey(0x99), &guard_info, None, None)
+            .import_connection_identity(rid0.0, seed_pubkey(0x99), &guard_info, None, None)
             .unwrap()
             .is_none()
     );
@@ -122,7 +122,6 @@ fn parity_identity_reconciliation_and_preserved_transport_switchover() {
         EngineEffect::Push(mc1_app::PushEvent::ConnectionStateChanged(
             EngineConnectionState::Ready {
                 generation: g,
-                device_id: dev,
                 radio_id: RadioId(g_rid),
                 public_key: PublicKey(pk),
             },
@@ -141,7 +140,14 @@ fn parity_identity_reconciliation_and_preserved_transport_switchover() {
     assert!(!has_close(&rot2) && rot2.contains(&ready_ev(pk2)));
     assert_eq!(store.fetch_devices().unwrap().len(), 1);
     assert_eq!(e.active().unwrap().public_key().unwrap().0, pk2);
-    assert!(store.fetch_device_by_id(dev.0).unwrap().unwrap().public_key == pk2);
+    assert!(
+        store
+            .fetch_device_by_bluetooth_address(ble_addr)
+            .unwrap()
+            .unwrap()
+            .public_key
+            == pk2
+    );
     assert!(!is_remote_session_connected(&e, src_s));
     assert!(!is_remote_session_connected(&e, g_s));
     assert!(
@@ -179,6 +185,11 @@ fn parity_identity_reconciliation_and_preserved_transport_switchover() {
             mc1_app::PushEvent::IdentityImportFailed(IdentityReceiptFailure::IdentityImportFailed)
         )) && has_close(&bad)
             && e.active().is_none()
-            && store.fetch_device_by_id(dev.0).unwrap().unwrap().public_key == pk3
+            && store
+                .fetch_device_by_bluetooth_address(ble_addr)
+                .unwrap()
+                .unwrap()
+                .public_key
+                == pk3
     );
 }

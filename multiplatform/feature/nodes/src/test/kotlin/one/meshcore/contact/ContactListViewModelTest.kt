@@ -880,7 +880,7 @@ private fun chat(keyByte: Int, name: String, isFavorite: Boolean = false, isBloc
 
 private suspend fun TestRustRuntime.seedContacts(vararg contacts: ContactDto) {
     seedBackup(
-        devices = listOf(testDeviceDto(radioID = radio, isActive = true)),
+        devices = listOf(testDeviceDto(radioID = radio)),
         contacts = contacts.toList(),
     )
 }
@@ -902,7 +902,7 @@ private suspend fun withConnectedContactRuntime(
     block: suspend (TestRustRuntime, TestMeshLink, ContactService) -> Unit,
 ) {
     val radioPk = ByteArray(32) { 0x55 }
-    val device = testDeviceDto(radioID = radio, publicKey = radioPk, nodeName = "TestRadio", isActive = true)
+    val device = testDeviceDto(radioID = radio, publicKey = radioPk, nodeName = "TestRadio")
     TestRustRuntime(prefix = "mc1-contact-connected-", initialDevices = listOf(device)).use { runtime ->
         if (contacts.isNotEmpty()) {
             runtime.seedBackup(devices = listOf(device), contacts = contacts)

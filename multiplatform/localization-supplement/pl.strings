@@ -191,3 +191,6 @@
 "android_connection_status_accessibility_label" = "Status połączenia radia";
 "android_settings_danger_zone_alert_reset_message" = "Spowoduje to usunięcie wszystkich danych z urządzenia, w tym kontaktów, wiadomości i ustawień.";
 "android_settings_danger_zone_alert_reset_message_ble_settings" = "Spowoduje to usunięcie wszystkich danych z urządzenia, w tym kontaktów, wiadomości i ustawień. Jeśli to radio jest sparowane w ustawieniach Bluetooth systemu Android, zapomnij je tam przed ponownym sparowaniem.";
+"android_chats_channel_not_slotted_banner_title" = "Kanał tylko do odczytu";
+"android_chats_channel_not_slotted_banner_subtitle" = "Nie przypisano do slotu radia. Historia pozostaje dostępna do czasu ponownego dołączenia.";
+"android_localizable_error_channel_not_slotted" = "Ten kanał nie jest przypisany do żadnego slotu radia.";

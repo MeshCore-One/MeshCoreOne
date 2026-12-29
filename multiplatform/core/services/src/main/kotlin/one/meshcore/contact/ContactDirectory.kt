@@ -9,8 +9,8 @@ import one.meshcore.notification.NotificationCoordinator
 import one.meshcore.notification.removeDeliveredForRoom
 import one.meshcore.pathedit.DiscoveredNode
 import one.meshcore.remotenode.toRemoteNodeError
+import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.rust.toException
-import one.meshcore.rustffi.toFfiBytes
 import one.meshcore.settings.PersistentLogger
 import one.meshcore.ui.formatTemplate
 import uniffi.mc1_app.ContactMutationAction
@@ -100,6 +100,10 @@ internal class ContactDirectory(private val dependencies: Dependencies) {
         }
         val existing = dependencies.store.fetchContact(radioID, publicKey)
             ?: throw ContactServiceError.ContactNotFound()
+        if (existing.isVirtualLocalCli) {
+            dependencies.logger?.info(REMOVE_CONTACT_IGNORED_V_CONTACT)
+            return
+        }
         dependencies.backend.execContactOp(errorMapper = ::mapContactRemoteError) {
             mutateContact(existing.id.toFfiBytes(), ContactMutationAction.RemoveContact)
         }
@@ -107,8 +111,11 @@ internal class ContactDirectory(private val dependencies: Dependencies) {
 
     suspend fun removeLocalContact(contactID: Uuid, publicKey: ByteArray) = operationMutex.withLock {
         currentCoroutineContext().ensureActive()
-        val radioID = dependencies.store.fetchContact(contactID)?.radioID
-        if (radioID != null && dependencies.identityGuard.isProtectedVContact(radioID, publicKey)) {
+        val existing = dependencies.store.fetchContact(contactID)
+        val radioID = existing?.radioID
+        if (existing?.isVirtualLocalCli == true ||
+            (radioID != null && dependencies.identityGuard.isProtectedVContact(radioID, publicKey))
+        ) {
             dependencies.logger?.info(REMOVE_LOCAL_CONTACT_IGNORED_V_CONTACT)
             return@withLock
         }
@@ -121,6 +128,7 @@ internal class ContactDirectory(private val dependencies: Dependencies) {
 }
 
 internal fun mapContactSettingsError(error: FfiException): ContactServiceError = when (error) {
+    is FfiException.VirtualLocalCliNotAllowed -> ContactServiceError.VirtualLocalCliNotAllowed()
     is FfiException.Op -> mapContactSettingsError(error.error)
     else -> ContactServiceError.SessionError(error.toException())
 }
@@ -128,6 +136,7 @@ internal fun mapContactSettingsError(error: FfiException): ContactServiceError =
 private fun mapContactSettingsError(error: OpError): ContactServiceError = when (error) {
     OpError.RadioContactsFull -> ContactServiceError.ContactTableFull()
     OpError.ContactNotFound -> ContactServiceError.ContactNotFound()
+    OpError.VirtualLocalCliNotAllowed -> ContactServiceError.VirtualLocalCliNotAllowed()
     is OpError.DeviceError -> when (error.code.toInt()) {
         ContactProtocolErrorCode.TABLE_FULL -> ContactServiceError.ContactTableFull()
         ContactProtocolErrorCode.NOT_FOUND -> ContactServiceError.ContactNotFound()
@@ -137,6 +146,7 @@ private fun mapContactSettingsError(error: OpError): ContactServiceError = when 
 }
 
 internal fun mapContactRemoteError(error: FfiException): ContactServiceError = when (error) {
+    is FfiException.VirtualLocalCliNotAllowed -> ContactServiceError.VirtualLocalCliNotAllowed()
     is FfiException.Op -> mapContactRemoteError(error.error)
     else -> ContactServiceError.SessionError(error.toRemoteNodeError())
 }
@@ -145,6 +155,7 @@ private fun mapContactRemoteError(error: OpError): ContactServiceError = when (e
     OpError.ContactNotFound -> ContactServiceError.ContactNotFound()
     OpError.RadioContactsFull -> ContactServiceError.ContactTableFull()
     OpError.RemoveFromWatchlistBeforeUnfavorite -> ContactServiceError.RemoveFromWatchlistBeforeUnfavorite()
+    OpError.VirtualLocalCliNotAllowed -> ContactServiceError.VirtualLocalCliNotAllowed()
     is OpError.DeviceError -> when (error.code.toInt()) {
         ContactProtocolErrorCode.NOT_FOUND -> ContactServiceError.ContactNotFound()
         ContactProtocolErrorCode.TABLE_FULL -> ContactServiceError.ContactTableFull()

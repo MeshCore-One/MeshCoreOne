@@ -265,7 +265,6 @@ class ConversationListViewModelTest {
             id = ChatFixtures.freshUuid(),
             conversationID = ChatFixtures.CONTACT,
             conversationKind = SearchConversationKind.DIRECT,
-            channelIndex = null,
             conversationTitle = "Alice",
             senderName = "Alice",
             authorKeyPrefix = null,

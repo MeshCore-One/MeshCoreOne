@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -45,9 +46,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -56,6 +59,8 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import one.meshcore.backup.OutgoingReactionRow
+import one.meshcore.backup.ReactionSummary
 import one.meshcore.chat.reactions.EmojiCatalog
 import one.meshcore.chat.reactions.ReactionAggregation
 import one.meshcore.chat.reactions.ReactionDetailGroup
@@ -285,12 +290,12 @@ private const val BADGE_MIN_TOUCH_DP = 48
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReactionBadgesRow(
-    summary: String,
+    entries: List<ReactionSummary>,
     modifier: Modifier = Modifier,
     onTapReaction: (String) -> Unit = {},
     onOpenDetails: () -> Unit = {},
 ) {
-    val badges = remember(summary) { ReactionAggregation.badges(summary) }
+    val badges = remember(entries) { ReactionAggregation.badges(entries) }
     if (badges.visible.isEmpty()) return
     val haptics = rememberAppHaptics()
     val openDetailsFromLongPress: () -> Unit = {
@@ -379,6 +384,76 @@ fun ReactionBadgesRow(
                         .padding(horizontal = BADGE_H_PAD_DP.dp, vertical = BADGE_V_PAD_DP.dp)
                         .clearAndSetSemantics { },
                 )
+            }
+        }
+    }
+}
+
+private const val FAILED_REACTION_ICON_DP = 16
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FailedOutgoingReactionsRow(
+    reactions: List<OutgoingReactionRow>,
+    onRetry: (Uuid) -> Unit,
+    onDelete: (Uuid) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (reactions.isEmpty()) return
+    val retryLabel = stringResource(R.string.chats_message_status_retry)
+    val deleteLabel = stringResource(R.string.chats_message_action_delete)
+    val colors = MaterialTheme.colorScheme
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(BADGE_GAP_DP.dp),
+        verticalArrangement = Arrangement.spacedBy(BADGE_GAP_DP.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (reaction in reactions) {
+            val emojiName = emojiAccessibilityName(reaction.emoji)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(BADGE_CORNER_DP.dp))
+                    .background(colors.errorContainer)
+                    .padding(start = BADGE_H_PAD_DP.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = reaction.emoji,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onErrorContainer,
+                    modifier = Modifier.clearAndSetSemantics { },
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = BADGE_MIN_TOUCH_DP.dp, minHeight = BADGE_MIN_TOUCH_DP.dp)
+                        .clickable(role = Role.Button) { onRetry(reaction.id) }
+                        .testTag("failed-reaction-retry-${reaction.id.value}")
+                        .semantics { contentDescription = "$retryLabel $emojiName" },
+                ) {
+                    Icon(
+                        painter = painterResource(AppIcons.Refresh),
+                        contentDescription = null,
+                        tint = colors.onErrorContainer,
+                        modifier = Modifier.size(FAILED_REACTION_ICON_DP.dp),
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = BADGE_MIN_TOUCH_DP.dp, minHeight = BADGE_MIN_TOUCH_DP.dp)
+                        .clickable(role = Role.Button) { onDelete(reaction.id) }
+                        .testTag("failed-reaction-delete-${reaction.id.value}")
+                        .semantics { contentDescription = "$deleteLabel $emojiName" },
+                ) {
+                    Icon(
+                        painter = painterResource(AppIcons.Delete),
+                        contentDescription = null,
+                        tint = colors.onErrorContainer,
+                        modifier = Modifier.size(FAILED_REACTION_ICON_DP.dp),
+                    )
+                }
             }
         }
     }

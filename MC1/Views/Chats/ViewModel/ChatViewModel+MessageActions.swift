@@ -36,7 +36,7 @@ extension ChatViewModel {
         contactID: contact.id,
         existingText: message.text,
         isResend: false,
-        isSingleAttempt: message.reactionTargetMessageID != nil
+        isSingleAttempt: false
       )
     } catch {
       logger.error("retryMessage: stageDirectMessageRetry failed for messageID=\(message.id, privacy: .public): \(String(describing: error))")
@@ -52,11 +52,12 @@ extension ChatViewModel {
   }
 
   func sendAgain(_ message: MessageDTO) async {
-    if let channelIndex = message.channelIndex {
+    if let channelID = message.channelID {
+      guard currentChannel?.isSlotted == true else { return }
       guard let message = await messagePreparedForResend(message) else { return }
       let envelope = ChannelMessageEnvelope(
         messageID: message.id,
-        channelIndex: channelIndex,
+        channelID: channelID,
         isResend: true,
         messageText: message.text,
         messageTimestamp: message.timestamp,
@@ -88,7 +89,7 @@ extension ChatViewModel {
           contactID: contact.id,
           existingText: message.text,
           isResend: true,
-          isSingleAttempt: message.reactionTargetMessageID != nil
+          isSingleAttempt: false
         )
       } catch {
         logger.error("sendAgain (DM): stageDirectMessageRetry failed for messageID=\(message.id, privacy: .public): \(String(describing: error))")
@@ -108,8 +109,8 @@ extension ChatViewModel {
     guard connectionStateProvider() == .ready, let dataStore else { return }
 
     let loaded = timeline.messagesByID[message.id] ?? message
-    let hasCascaded = loaded.reactionSummary != nil
-      || timeline.messages.contains { $0.reactionTargetMessageID == message.id }
+    let hasCascaded = !loaded.reactionSummaryItems.isEmpty
+      || !activeOutgoingReactions(forMessageID: message.id).isEmpty
 
     do {
       try await dataStore.deleteMessage(id: message.id)
@@ -122,6 +123,7 @@ extension ChatViewModel {
         }
       } else {
         timeline.removeMessage(message.id)
+        await coordinator?.refreshActiveOutgoingReactions()
       }
     } catch {
       errorMessage = error.userFacingMessage

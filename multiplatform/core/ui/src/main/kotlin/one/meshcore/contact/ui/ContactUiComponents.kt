@@ -352,6 +352,8 @@ fun ContactServiceError.userFacingResource(): Int = messageResource() ?: R.strin
         R.string.localizable_error_contact_service_share_contact_unavailable
     is ContactServiceError.RemoveFromWatchlistBeforeUnfavorite ->
         R.string.localizable_error_contact_service_remove_from_watchlist_before_unfavorite
+    is ContactServiceError.VirtualLocalCliNotAllowed ->
+        R.string.localizable_error_contact_service_invalid_response
     is ContactServiceError.SessionError -> when (val cause = this.cause) {
         is MeshBridgeException -> MeshBridgeErrorMessage.resource(cause)
         is ContactDeviceException -> MeshBridgeErrorMessage.deviceResource(cause.firmwareCode)

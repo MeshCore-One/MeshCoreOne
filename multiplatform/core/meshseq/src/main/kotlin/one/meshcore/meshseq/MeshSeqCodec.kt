@@ -6,7 +6,9 @@ import uniffi.mc1_ffi.cleanMeshSeqName
 import uniffi.mc1_ffi.cleanMeshSeqText
 import uniffi.mc1_ffi.encodeBase91
 import uniffi.mc1_ffi.fastMeshSeqDisplaySummary
+import uniffi.mc1_ffi.fastMeshSeqSummaryBytes
 import uniffi.mc1_ffi.inspectMeshSeqPasted
+import uniffi.mc1_ffi.parseMeshSeqBytes
 import uniffi.mc1_ffi.parseMeshSeqChat
 import uniffi.mc1_ffi.proseExcludingMeshSeq
 import java.nio.ByteBuffer
@@ -49,6 +51,14 @@ object MeshSeqCodec {
         return MeshSeqContent.Sequence(parsed.matches[0].summary)
     }
 
+    fun parseBytes(bytes: ByteArray): MeshSeqSummary? =
+        parseMeshSeqBytes(bytes)?.let { makeSummary(it, rawPayload = bytes.copyOf()) }
+
+    fun content(bytes: ByteArray): MeshSeqContent? = parseBytes(bytes)?.let { MeshSeqContent.Sequence(it) }
+
+    fun fastDisplaySummaryBytes(bytes: ByteArray, fallbackTitle: String): String? =
+        fastMeshSeqSummaryBytes(bytes, fallbackTitle)
+
     fun unicastDraftCanSend(text: String, maxBytes: Int): Boolean? = when (val inspected = inspectPasted(text)) {
         null -> null
         is PastedInspection.Oversized -> false
@@ -68,11 +78,12 @@ object MeshSeqCodec {
         if (!text.contains(TEXT_PREFIX)) return null
         val parsed = parseMeshSeqChat(text) ?: return null
         val matches = parsed.matches.map { match ->
+            val rawCopy = match.rawPayload.copyOf()
             MeshSeqTokenMatch(
                 range = match.startUtf16.toInt() until match.endUtf16.toInt(),
                 canonicalText = match.canonicalText,
-                rawPayload = match.rawPayload,
-                summary = makeSummary(match.summary),
+                rawPayload = rawCopy,
+                summary = makeSummary(match.summary, rawPayload = rawCopy.copyOf()),
             )
         }
         if (matches.isEmpty()) return null
@@ -101,19 +112,21 @@ object MeshSeqCodec {
         }
     }
 
-    internal fun makeSummary(record: MeshSeqSummaryRecord): MeshSeqSummary = MeshSeqSummary(
-        canonicalText = record.canonicalText,
-        payloadByteCount = record.payloadByteCount.toInt(),
-        durationSeconds = record.durationSeconds,
-        isPlayable = record.isPlayable,
-        bpm = record.bpm.toInt(),
-        meterLabel = record.meterLabel,
-        voiceCount = record.voiceCount.toInt(),
-        hasDrums = record.hasDrums,
-        loopByDefault = record.loopByDefault,
-        message = record.message,
-        waveformBars = decodeWaveformBars(record.waveformBarsF32Le),
-    )
+    internal fun makeSummary(record: MeshSeqSummaryRecord, rawPayload: ByteArray? = null): MeshSeqSummary =
+        MeshSeqSummary(
+            canonicalText = record.canonicalText,
+            payloadByteCount = record.payloadByteCount.toInt(),
+            durationSeconds = record.durationSeconds,
+            isPlayable = record.isPlayable,
+            bpm = record.bpm.toInt(),
+            meterLabel = record.meterLabel,
+            voiceCount = record.voiceCount.toInt(),
+            hasDrums = record.hasDrums,
+            loopByDefault = record.loopByDefault,
+            message = record.message,
+            waveformBars = decodeWaveformBars(record.waveformBarsF32Le),
+            rawPayload = rawPayload,
+        )
 
     private fun decodeWaveformBars(data: ByteArray): List<Float> {
         val count = data.size / Float.SIZE_BYTES

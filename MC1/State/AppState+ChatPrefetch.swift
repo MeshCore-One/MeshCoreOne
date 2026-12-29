@@ -158,7 +158,7 @@ extension AppState {
     case let .dm(contact):
       return notificationService.activeContactID == contact.id
     case let .channel(channel):
-      return notificationService.activeChannelIndex == channel.index
+      return notificationService.activeChannelID == channel.id
         && notificationService.activeChannelRadioID == channel.radioID
     }
   }
@@ -187,17 +187,17 @@ extension AppState {
         switch kind {
         case let .dm(contact):
           return notificationService.activeContactID == contact.id
-        case let .channel(radioID, channelIndex):
-          return notificationService.activeChannelIndex == channelIndex
+        case let .channel(radioID, channelID):
+          return notificationService.activeChannelID == channelID
             && notificationService.activeChannelRadioID == radioID
         }
       },
       isInForeground: { [weak self] in
         self?.isInForeground ?? false
       },
-      channel: { [weak self] radioID, channelIndex in
+      channel: { [weak self] _, channelID in
         guard let store = self?.offlineDataStore else { return nil }
-        return await (try? store.fetchChannel(radioID: radioID, index: channelIndex)) ?? nil
+        return await (try? store.fetchChannel(id: channelID)) ?? nil
       },
       contact: { [weak self] _, contactID in
         guard let store = self?.offlineDataStore else { return nil }

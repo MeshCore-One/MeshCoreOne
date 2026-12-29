@@ -3,8 +3,10 @@ package one.meshcore.chat
 import androidx.compose.runtime.Immutable
 import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
+import one.meshcore.backup.MessageContent
 import one.meshcore.backup.MessageDto
 import one.meshcore.backup.MessageRepeatDto
+import one.meshcore.backup.OutgoingReactionRow
 import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.chat.linkpreview.LinkPreviewController
 import one.meshcore.chat.linkpreview.LinkPreviewUrlExtractor
@@ -20,7 +22,9 @@ import one.meshcore.chat.text.MessageTextLinkifier
 import one.meshcore.map.MapSnapshotRequest
 import one.meshcore.map.MapSnapshotStore
 import one.meshcore.mcoimg.MCOImageCodec
+import one.meshcore.mcoimg.MCOImageContent
 import one.meshcore.meshseq.MeshSeqCodec
+import one.meshcore.meshseq.ParsedMeshSeqMessage
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.Uuid
 
@@ -70,7 +74,7 @@ interface ChatThreadStore :
 
     suspend fun searchChannelMessages(
         radioID: Uuid,
-        channelIndex: Int,
+        channelID: Uuid,
         query: ChatSearchQuery,
         limit: Int = 200,
     ): List<ConversationSearchHit> = emptyList()
@@ -109,6 +113,7 @@ data class ChatThreadRenderState(
     val hasNewerMessages: Boolean = false,
     val isLoadingNewer: Boolean = false,
     val itemIndexByID: Map<Uuid, Int> = emptyMap(),
+    val failedOutgoingReactionsByMessageID: Map<Uuid, List<OutgoingReactionRow>> = emptyMap(),
 ) {
     val isLoaded: Boolean get() = phase == ChatRenderState.LoadPhase.LOADED
 
@@ -214,13 +219,28 @@ fun buildInputsForMessage(
     resolveSender: SenderNameResolver,
     context: MessageBuildContext = MessageBuildContext(),
 ): MessageBuildInputs {
-    val isMcoImage = MCOImageCodec.isMCOImageText(message.text)
-    val parsedMeshSeq = if (isMcoImage || !message.text.contains(MeshSeqCodec.TEXT_PREFIX)) {
-        null
-    } else {
-        MeshSeqCodec.parsedSequenceMessage(message.text)
+    var decodedMcoImage: MCOImageContent? = null
+    var parsedMeshSeq: ParsedMeshSeqMessage? = null
+    var suppressRichPreviews = false
+    when (val content = message.resolvedContent) {
+        is MessageContent.McoImageBytes -> {
+            decodedMcoImage = MCOImageCodec.decodeBytes(content.bytes)
+            suppressRichPreviews = true
+        }
+        is MessageContent.MeshSeqBytes -> {
+            parsedMeshSeq = MeshSeqCodec.content(content.bytes)?.let { ParsedMeshSeqMessage("", listOf(it)) }
+            suppressRichPreviews = true
+        }
+        is MessageContent.Text -> if (content.hasInlineMedia) {
+            decodedMcoImage = MCOImageCodec.content(content.text)
+            if (decodedMcoImage != null) {
+                suppressRichPreviews = true
+            } else if (content.text.contains(MeshSeqCodec.TEXT_PREFIX)) {
+                parsedMeshSeq = MeshSeqCodec.parsedSequenceMessage(content.text)
+                suppressRichPreviews = parsedMeshSeq?.isPureSequenceMessage == true
+            }
+        }
     }
-    val suppressRichPreviews = isMcoImage || parsedMeshSeq?.isPureSequenceMessage == true
     val proseText = parsedMeshSeq?.proseText ?: message.text
     val linkify = if (suppressRichPreviews) {
         null
@@ -263,6 +283,7 @@ fun buildInputsForMessage(
         incomingAvatar = incomingAvatar,
         formattedPath = formattedPath,
         formattedText = formatted,
+        decodedMcoImage = decodedMcoImage,
         parsedMeshSeq = parsedMeshSeq,
         cachedURL = preview.cachedURL,
         isInlineImageURL = preview.isInlineImage,

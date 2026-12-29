@@ -113,7 +113,7 @@ private fun senderTables(conversation: Conversation): () -> ChannelSenderTables 
 
 private fun Conversation.coordinatorID(): ChatConversationID? = when (this) {
     is Conversation.Direct -> ChatConversationID.dm(contact.radioID, contact.id)
-    is Conversation.Channel -> ChatConversationID.channel(channel.radioID, channel.index)
+    is Conversation.Channel -> ChatConversationID.channel(channel.radioID, channel.id)
     is Conversation.Room -> null
 }
 
@@ -241,8 +241,8 @@ class ChatPrewarmRefresher(
         schedule(ChatConversationID.dm(radioID, contactID))
     }
 
-    suspend fun noteChannelMessage(radioID: Uuid, channelIndex: Int) {
-        schedule(ChatConversationID.channel(radioID, channelIndex))
+    suspend fun noteChannelMessage(radioID: Uuid, channelID: Uuid) {
+        schedule(ChatConversationID.channel(radioID, channelID))
     }
 
     private suspend fun schedule(id: ChatConversationID) {

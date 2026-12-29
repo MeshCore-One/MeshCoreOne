@@ -25,12 +25,12 @@ import one.meshcore.contact.contactType
 import one.meshcore.contact.displayName
 import one.meshcore.core.resources.R
 import one.meshcore.map.ui.rememberMapDisplayChrome
-import one.meshcore.model.Uuid
-import one.meshcore.remotenode.TelemetryHistoryDemo
+import one.meshcore.navigation.ContactRef
 import one.meshcore.remotenode.ui.NeighborPrefixResolver
 import one.meshcore.remotenode.ui.NodeHistoryKind
 import one.meshcore.remotenode.ui.NodeTelemetryScreen
 import one.meshcore.remotenode.ui.TelemetryOverviewScreen
+import one.meshcore.runExceptionFallback
 import kotlin.time.ExperimentalTime
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalTime::class)
@@ -94,15 +94,15 @@ internal fun NodeTelemetrySheetHost(
 
 @Composable
 internal fun ContactSavedHistoryPane(
-    contactId: String,
+    contact: ContactRef,
     onDismiss: () -> Unit,
     rootViewModel: AppRootViewModel? = null,
 ) {
-    var contact by remember(contactId) { mutableStateOf<ContactDto?>(null) }
-    LaunchedEffect(contactId, rootViewModel) {
-        contact = rootViewModel?.fetchContactForActiveRadio(Uuid.normalized(contactId))
+    var resolved by remember(contact) { mutableStateOf<ContactDto?>(null) }
+    LaunchedEffect(contact, rootViewModel) {
+        resolved = rootViewModel?.fetchContactForActiveRadio(contact)
     }
-    val loaded = contact ?: return
+    val loaded = resolved ?: return
     TelemetryHistorySheetHost(
         contact = loaded,
         onDismiss = onDismiss,
@@ -173,16 +173,9 @@ private fun ContactTelemetryHistoryBody(
         currentContactStore,
         currentDiscoveredNodeStore,
     ) {
-        snapshots = telemetryHistorySnapshots(
-            fetch = { currentSnapshotService?.fetchSnapshots(contact.publicKey) },
-            demoEnabled = { rootViewModel?.demoModeStore?.isEnabled?.value == true },
-            demoSnapshots = {
-                TelemetryHistoryDemo.sampleSnapshots(
-                    nodePublicKey = contact.publicKey,
-                    nowEpochSeconds = nowEpochSeconds,
-                )
-            },
-        )
+        snapshots = runExceptionFallback({ emptyList() }) {
+            currentSnapshotService?.fetchSnapshots(contact.publicKey).orEmpty()
+        }
         contacts = loadContacts(currentContactStore, contact.radioID)
         discovered = loadDiscoveredNodes(contact.radioID) { id ->
             currentDiscoveredNodeStore?.list(id).orEmpty()

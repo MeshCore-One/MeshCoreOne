@@ -95,11 +95,17 @@ public extension ConnectionManager {
 
   private func cleanupPartialPairing(deviceID: UUID, requestID: UUID?) async {
     let cleanup = Task { @MainActor in
-      guard self.desiredRequest?.id == requestID, self.connectedDevice?.id != deviceID else { return }
+      guard self.desiredRequest?.id == requestID, self.connectedDevice?.bluetoothPeripheralID != deviceID else { return }
       let admitted = self.desiredRequest?.target == .bluetooth(deviceID)
       guard !admitted || self.installedLink == nil else { return }
-      let device = try? await self.persistenceStore.fetchDevice(id: deviceID)
-      let context = ConnectionRemovalContext(deviceID: deviceID, device: device, requestID: requestID, generation: nil)
+      let device = try? await self.persistenceStore.fetchDevice(bluetoothPeripheralID: deviceID)
+      let context = ConnectionRemovalContext(
+        radioID: device?.radioID,
+        bluetoothPeripheralID: deviceID,
+        device: device,
+        requestID: requestID,
+        generation: nil
+      )
       _ = try? await self.removeDevice(
         context, policy: .bluetoothAssociation(pairingFailed: false), reason: .pairingFailed, systemPolicy: .required
       )
@@ -113,13 +119,13 @@ public extension ConnectionManager {
     guard pairing.hasSystemPairingRegistry else { return [] }
     try await pairing.activate()
     var protectedIDs = Set<UUID>()
-    if let connectedID = connectedDevice?.id { protectedIDs.insert(connectedID) }
+    if let connectedID = connectedDevice?.bluetoothPeripheralID { protectedIDs.insert(connectedID) }
     if let attemptID = activeConnectionAttemptDeviceID { protectedIDs.insert(attemptID) }
     var result: [(id: UUID, name: String)] = []
     for info in pairing.registeredDeviceInfos() where !protectedIDs.contains(info.id) {
       let existing: DeviceDTO?
       do {
-        existing = try await persistenceStore.fetchDevice(id: info.id)
+        existing = try await persistenceStore.fetchDevice(bluetoothPeripheralID: info.id)
       } catch {
         logger.warning(
           "Skipping association \(info.id.uuidString.prefix(8)); device lookup failed: \(RustErrorBridge.describeError(error))"
@@ -144,14 +150,14 @@ public extension ConnectionManager {
           removalDeviceID = previousRemovalDeviceID
         }
       }
-      try await pairing.removeDevice(id)
+      _ = try await pairing.removeDevice(id)
     }
   }
 
   /// Removes the failed Bluetooth association while retaining its radio partition.
   @discardableResult
   func removeFailedPairing(deviceID: UUID) async throws -> ConnectionRemovalResult {
-    let context = try await captureRemoval(id: deviceID)
+    let context = try await captureRemoval(bluetoothPeripheralID: deviceID)
     return try await removeDevice(
       context, policy: .bluetoothAssociation(pairingFailed: false),
       reason: .forgetDevice, systemPolicy: .required
@@ -253,8 +259,8 @@ public extension ConnectionManager {
   }
 
   /// Removes the confirmed subject while preserving its radio partition as a Ghost.
-  func deleteDevice(id: UUID) async throws {
-    let context = try await captureRemoval(id: id)
+  func deleteDevice(radioID: UUID) async throws {
+    let context = try await captureRemoval(radioID: radioID)
     let result = try await removeDevice(
       context, policy: .wholeDevice(deleteData: false), reason: .forgetDevice, systemPolicy: .required
     )
@@ -271,15 +277,15 @@ public extension ConnectionManager {
   /// No-op on macOS, where there is no system rename surface.
   /// - Throws: `ConnectionError.notConnected` if no device is connected
   func renameCurrentDevice() async throws {
-    guard let deviceID = connectedDevice?.id else {
+    guard let peripheralID = connectedDevice?.bluetoothPeripheralID else {
       throw ConnectionError.notConnected
     }
 
-    guard pairing.isDeviceConnectable(deviceID) else {
+    guard pairing.isDeviceConnectable(peripheralID) else {
       throw ConnectionError.deviceNotFound
     }
 
-    try await pairing.renameDevice(deviceID)
+    try await pairing.renameDevice(peripheralID)
   }
 }
 
@@ -298,22 +304,26 @@ extension ConnectionManager: DevicePairingDelegate {
 
   private func isRemovingPairing(_ bluetoothID: UUID) -> Bool {
     removalDeviceID == bluetoothID || radioCleanup.values.contains {
-      $0.target.pairingID == bluetoothID
+      $0.target.bluetoothPeripheralID == bluetoothID
         && (radioEraseTasks[$0.target.radioID] != nil || radioEraseTargets[$0.target.radioID] != nil)
     }
   }
 
   private func handleRegistryRemoval(_ id: UUID, pairingFailed: Bool) {
     guard !isPairingFlowActive || pairingFailed else { return }
-    let identity: ConnectionDeviceIdentity = if let device = connectedDevice, device.id == id {
+    let identity: ConnectionDeviceIdentity = if let device = connectedDevice, device.bluetoothPeripheralID == id {
       ConnectionDeviceIdentity(device)
-    } else if let attempt = desiredRequest?.attempt, attempt.identity.deviceID == id {
+    } else if let attempt = desiredRequest?.attempt, attempt.identity.bluetoothPeripheralID == id {
       attempt.identity
     } else {
-      ConnectionDeviceIdentity(deviceID: id)
+      ConnectionDeviceIdentity(bluetoothPeripheralID: id)
     }
     let context = ConnectionRemovalContext(
-      deviceID: id, identity: identity, requestID: desiredRequest?.id, generation: installedLink?.generation
+      radioID: identity.radioID,
+      bluetoothPeripheralID: id,
+      identity: identity,
+      requestID: desiredRequest?.id,
+      generation: installedLink?.generation
     )
     let work = startRemoval(
       context, policy: .bluetoothAssociation(pairingFailed: pairingFailed),

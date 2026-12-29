@@ -17,20 +17,18 @@ import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import one.meshcore.backup.BackupImportResult
-import one.meshcore.backup.ConnectionMethod
+import one.meshcore.backup.PairingState
 import one.meshcore.backup.SavedBackupDocument
 import one.meshcore.backup.backupUserDefaultsDto
-import one.meshcore.chat.ChatDraftEditors
-import one.meshcore.chat.DraftStore
 import one.meshcore.connection.AndroidRadioTransport
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.lastConnectedDeviceHandle
-import one.meshcore.connection.lastConnectedDeviceId
 import one.meshcore.connection.lastConnectedDeviceName
 import one.meshcore.connection.lastConnectedRadioId
+import one.meshcore.connection.lastConnectedReconnectRadioId
 import one.meshcore.connection.meshLinkFactory
 import one.meshcore.connection.persistLastConnection
 import one.meshcore.di.AppClock
-import one.meshcore.di.AppRuntimeChannels
 import one.meshcore.di.ListInvalidationBus
 import one.meshcore.model.Uuid
 import one.meshcore.notification.ActiveConversationState
@@ -52,7 +50,6 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -82,9 +79,8 @@ class DefaultBackupCoordinatorTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val radio = Uuid.normalized("A0000000-0000-0000-0000-000000000001")
-            val deviceId = Uuid.normalized("D0000000-0000-0000-0000-000000000001")
             val seedFile = writeBackupArchive(
-                devices = listOf(deviceEntity(deviceId, radio)),
+                devices = listOf(deviceEntity(radio)),
                 userDefaults = null,
             )
             val seeded = rustBackup.stageHandleFromPath(seedFile.absolutePath)
@@ -153,7 +149,7 @@ class DefaultBackupCoordinatorTest {
             )
             val radio = Uuid.normalized("A0000000-0000-0000-0000-000000000002")
             val archive = writeBackupArchive(
-                devices = listOf(deviceDto(Uuid.normalized("D0000000-0000-0000-0000-000000000002"), radio)),
+                devices = listOf(deviceDto(radio)),
                 userDefaults = backupUserDefaultsDto(hasCompletedOnboarding = true),
             )
             val staged = rustBackup.stageHandleFromPath(archive.absolutePath)
@@ -189,7 +185,7 @@ class DefaultBackupCoordinatorTest {
             )
             val radio = Uuid.normalized("A0000000-0000-0000-0000-000000000009")
             val archive = writeBackupArchive(
-                devices = listOf(deviceDto(Uuid.normalized("D0000000-0000-0000-0000-000000000009"), radio)),
+                devices = listOf(deviceDto(radio)),
                 userDefaults = backupUserDefaultsDto(hasCompletedOnboarding = true),
             )
             val staged = rustBackup.stageHandleFromPath(archive.absolutePath)
@@ -223,7 +219,7 @@ class DefaultBackupCoordinatorTest {
             )
             val radio = Uuid.normalized("A0000000-0000-0000-0000-000000000010")
             val archive = writeBackupArchive(
-                devices = listOf(deviceDto(Uuid.normalized("D0000000-0000-0000-0000-000000000010"), radio)),
+                devices = listOf(deviceDto(radio)),
                 userDefaults = backupUserDefaultsDto(hasCompletedOnboarding = true),
             )
             val staged = rustBackup.stageHandleFromPath(archive.absolutePath)
@@ -252,11 +248,9 @@ class DefaultBackupCoordinatorTest {
         try {
             val h = createHarness(scope = scope)
             val backupRadio = Uuid.normalized("C28B1B25-0000-4000-8000-000000000001")
-            val backupDeviceId = Uuid.normalized("D28B1B25-0000-4000-8000-000000000001")
             val archive = writeBackupArchive(
                 devices = listOf(
                     deviceDto(
-                        id = backupDeviceId,
                         radio = backupRadio,
                         publicKey = ByteArray(32) { 0x33 },
                         nodeName = "RestoredRadio",
@@ -271,7 +265,7 @@ class DefaultBackupCoordinatorTest {
             assertEquals(backupRadio, h.activePartition.currentRadioId())
             assertEquals(backupRadio, prefs.lastConnectedRadioId())
             assertEquals("RestoredRadio", prefs.lastConnectedDeviceName())
-            assertNull(prefs.lastConnectedDeviceId())
+            assertNull(prefs.lastConnectedReconnectRadioId())
             assertNull(prefs.lastConnectedDeviceHandle())
         } finally {
             scope.cancel()
@@ -283,11 +277,9 @@ class DefaultBackupCoordinatorTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val localRadio = Uuid.normalized("367644AA-0000-4000-8000-000000000001")
-            val localDeviceId = Uuid.normalized("367644AA-0000-4000-8000-000000000002")
             val seedLocal = writeBackupArchive(
                 devices = listOf(
                     deviceDto(
-                        id = localDeviceId,
                         radio = localRadio,
                         publicKey = ByteArray(32) { 0x44 },
                         nodeName = "FactoryResetRadio",
@@ -297,20 +289,18 @@ class DefaultBackupCoordinatorTest {
                 userDefaults = null,
             )
             rustBackup.commitHandle(rustBackup.stageHandleFromPath(seedLocal.absolutePath), null)
-            val seededLocal = checkNotNull(runtime.deviceStore.fetchDeviceByRadioId(localRadio))
-            runtime.deviceStore.updateWifiEndpoint(seededLocal.id, "192.168.1.50", 5000)
+            checkNotNull(runtime.deviceStore.fetchDeviceByRadioId(localRadio))
+            runtime.deviceStore.updateWifiEndpoint(localRadio, "192.168.1.50", 5000)
 
             val h = createHarness(scope = scope)
-            prefs.persistLastConnection(seededLocal.id, localRadio, "FactoryResetRadio", handle = "192.168.1.50:5000")
+            prefs.persistLastConnection(localRadio, "FactoryResetRadio", handle = "192.168.1.50:5000")
             h.activePartition.refresh()
             assertEquals(localRadio, h.activePartition.currentRadioId())
 
             val backupRadio = Uuid.normalized("C28B1B25-0000-4000-8000-000000000001")
-            val backupDeviceId = Uuid.normalized("C28B1B25-0000-4000-8000-000000000002")
             val archive = writeBackupArchive(
                 devices = listOf(
                     deviceDto(
-                        id = backupDeviceId,
                         radio = backupRadio,
                         publicKey = ByteArray(32) { 0x55 },
                         nodeName = "OlderBackupRadio",
@@ -325,14 +315,14 @@ class DefaultBackupCoordinatorTest {
             assertEquals(backupRadio, h.activePartition.currentRadioId())
             assertEquals(backupRadio, prefs.lastConnectedRadioId())
             assertEquals("OlderBackupRadio", prefs.lastConnectedDeviceName())
-            assertNull(prefs.lastConnectedDeviceId())
+            assertNull(prefs.lastConnectedReconnectRadioId())
             assertNull(prefs.lastConnectedDeviceHandle())
 
             val devices = runtime.deviceStore.fetchDevices()
             val localRow = assertNotNull(devices.firstOrNull { it.radioID == localRadio })
-            assertTrue(localRow.connectionMethods.any { it is ConnectionMethod.WiFi && it.host == "192.168.1.50" })
+            assertTrue(localRow.endpoints.any { it is RadioEndpoint.Wifi && it.host == "192.168.1.50" })
             val backupRow = assertNotNull(devices.firstOrNull { it.radioID == backupRadio })
-            assertFalse(backupRow.isActive)
+            assertEquals(PairingState.IMPORTED_UNPAIRED, backupRow.pairingState)
         } finally {
             scope.cancel()
         }
@@ -347,7 +337,6 @@ class DefaultBackupCoordinatorTest {
             val seedLocal = writeBackupArchive(
                 devices = listOf(
                     deviceDto(
-                        id = Uuid.normalized("367644AA-0000-4000-8000-000000000011"),
                         radio = localRadio,
                         publicKey = sharedPubKey,
                         nodeName = "LocalRadio",
@@ -356,17 +345,16 @@ class DefaultBackupCoordinatorTest {
                 userDefaults = null,
             )
             rustBackup.commitHandle(rustBackup.stageHandleFromPath(seedLocal.absolutePath), null)
-            val seededLocal = checkNotNull(runtime.deviceStore.fetchDeviceByRadioId(localRadio))
+            checkNotNull(runtime.deviceStore.fetchDeviceByRadioId(localRadio))
 
             val h = createHarness(scope = scope)
-            prefs.persistLastConnection(seededLocal.id, localRadio, "LocalRadio", handle = "AA:BB:CC:DD:EE:FF")
+            prefs.persistLastConnection(localRadio, "LocalRadio", handle = "AA:BB:CC:DD:EE:FF")
             h.activePartition.refresh()
 
             val foreignRadio = Uuid.normalized("F0000000-0000-4000-8000-000000000010")
             val archive = writeBackupArchive(
                 devices = listOf(
                     deviceDto(
-                        id = Uuid.normalized("F0000000-0000-4000-8000-000000000011"),
                         radio = foreignRadio,
                         publicKey = sharedPubKey,
                         nodeName = "BackupRenamedRadio",
@@ -378,7 +366,7 @@ class DefaultBackupCoordinatorTest {
 
             assertEquals(localRadio, h.activePartition.currentRadioId())
             assertEquals(localRadio, prefs.lastConnectedRadioId())
-            assertEquals(seededLocal.id, prefs.lastConnectedDeviceId())
+            assertEquals(localRadio, prefs.lastConnectedReconnectRadioId())
             assertEquals("AA:BB:CC:DD:EE:FF", prefs.lastConnectedDeviceHandle())
         } finally {
             scope.cancel()
@@ -394,7 +382,6 @@ class DefaultBackupCoordinatorTest {
             val seedLocal = writeBackupArchive(
                 devices = listOf(
                     deviceDto(
-                        id = Uuid.normalized("367644AA-0000-4000-8000-000000000021"),
                         radio = currentRadio,
                         publicKey = currentPubKey,
                         nodeName = "CurrentRadio",
@@ -404,30 +391,26 @@ class DefaultBackupCoordinatorTest {
                 userDefaults = null,
             )
             rustBackup.commitHandle(rustBackup.stageHandleFromPath(seedLocal.absolutePath), null)
-            val seededLocal = checkNotNull(runtime.deviceStore.fetchDeviceByRadioId(currentRadio))
+            checkNotNull(runtime.deviceStore.fetchDeviceByRadioId(currentRadio))
 
             val h = createHarness(scope = scope)
-            prefs.persistLastConnection(seededLocal.id, currentRadio, "CurrentRadio", handle = "11:22:33:44:55:66")
+            prefs.persistLastConnection(currentRadio, "CurrentRadio", handle = "11:22:33:44:55:66")
             h.activePartition.refresh()
 
             val newerRadio = Uuid.normalized("C28B1B25-0000-4000-8000-000000000020")
             val matchingArchive = writeBackupArchive(
                 devices = listOf(
                     deviceDto(
-                        id = Uuid.normalized("C28B1B25-0000-4000-8000-000000000021"),
                         radio = newerRadio,
                         publicKey = ByteArray(32) { 0x72 },
                         nodeName = "NewerBackupRadio",
                         lastConnected = 1_800_000_000.0,
-                        isActive = true,
                     ),
                     deviceDto(
-                        id = Uuid.normalized("367644AA-0000-4000-8000-000000000029"),
                         radio = currentRadio,
                         publicKey = currentPubKey,
                         nodeName = "CurrentRadio",
                         lastConnected = 1_600_000_000.0,
-                        isActive = false,
                     ),
                 ),
                 userDefaults = null,
@@ -435,38 +418,34 @@ class DefaultBackupCoordinatorTest {
             h.coordinator.importStagedBackup(rustBackup.stageHandleFromPath(matchingArchive.absolutePath))
 
             assertEquals(currentRadio, h.activePartition.currentRadioId())
-            assertEquals(seededLocal.id, prefs.lastConnectedDeviceId())
+            assertEquals(currentRadio, prefs.lastConnectedReconnectRadioId())
             assertEquals("11:22:33:44:55:66", prefs.lastConnectedDeviceHandle())
 
-            val olderForeign = Uuid.normalized("E1000000-0000-4000-8000-000000000030")
-            val activeForeign = Uuid.normalized("E2000000-0000-4000-8000-000000000030")
+            val newerForeign = Uuid.normalized("E1000000-0000-4000-8000-000000000030")
+            val olderForeign = Uuid.normalized("E2000000-0000-4000-8000-000000000030")
             val disjointArchive = writeBackupArchive(
                 devices = listOf(
                     deviceDto(
-                        id = Uuid.normalized("E1000000-0000-4000-8000-000000000031"),
                         radio = olderForeign,
-                        publicKey = ByteArray(32) { 0x73 },
-                        nodeName = "InactiveNewerRadio",
-                        lastConnected = 1_900_000_000.0,
-                        isActive = false,
+                        publicKey = ByteArray(32) { 0x74 },
+                        nodeName = "OlderForeignRadio",
+                        lastConnected = 1_750_000_000.0,
                     ),
                     deviceDto(
-                        id = Uuid.normalized("E2000000-0000-4000-8000-000000000031"),
-                        radio = activeForeign,
-                        publicKey = ByteArray(32) { 0x74 },
-                        nodeName = "ActiveForeignRadio",
-                        lastConnected = 1_750_000_000.0,
-                        isActive = true,
+                        radio = newerForeign,
+                        publicKey = ByteArray(32) { 0x73 },
+                        nodeName = "NewerForeignRadio",
+                        lastConnected = 1_900_000_000.0,
                     ),
                 ),
                 userDefaults = null,
             )
             h.coordinator.importStagedBackup(rustBackup.stageHandleFromPath(disjointArchive.absolutePath))
 
-            assertEquals(activeForeign, h.activePartition.currentRadioId())
-            assertEquals(activeForeign, prefs.lastConnectedRadioId())
-            assertEquals("ActiveForeignRadio", prefs.lastConnectedDeviceName())
-            assertNull(prefs.lastConnectedDeviceId())
+            assertEquals(newerForeign, h.activePartition.currentRadioId())
+            assertEquals(newerForeign, prefs.lastConnectedRadioId())
+            assertEquals("NewerForeignRadio", prefs.lastConnectedDeviceName())
+            assertNull(prefs.lastConnectedReconnectRadioId())
             assertNull(prefs.lastConnectedDeviceHandle())
         } finally {
             scope.cancel()
@@ -522,7 +501,6 @@ class DefaultBackupCoordinatorTest {
             preferences = prefs,
             liveRadioId = { manager.radioId },
         )
-        val drafts = DraftStore.loading(prefs, scope)
         val notificationCoordinator = NotificationCoordinator(
             poster = null,
             activeConversation = ActiveConversationState(),
@@ -532,7 +510,6 @@ class DefaultBackupCoordinatorTest {
         val coordinator = DefaultBackupCoordinator(
             appScope = scope,
             ioDispatcher = ioDispatcher,
-            mainDispatcher = Dispatchers.Default,
             clock = object : AppClock {
                 override fun nowEpochMillis(): Long = 1_700_000_000_000L
             },
@@ -540,8 +517,6 @@ class DefaultBackupCoordinatorTest {
             preferences = prefs,
             radioTransport = lazyOf(manager),
             activePartition = lazyOf(activePartition),
-            draftEditors = ChatDraftEditors(drafts, scope),
-            channels = AppRuntimeChannels(),
             notificationCoordinator = notificationCoordinator,
             listInvalidationBus = listInvalidationBus,
             buildInfo = BackupBuildInfo(versionName = "2.4.0", buildNumber = "420"),
@@ -554,14 +529,11 @@ class DefaultBackupCoordinatorTest {
     }
 
     private fun deviceDto(
-        id: Uuid,
         radio: Uuid,
         publicKey: ByteArray = ByteArray(32) { 0x22 },
         nodeName: String = "ImportedNode",
         lastConnected: Double = 1_700_000_000.0,
-        isActive: Boolean = false,
     ) = testDeviceDto(
-        id = id,
         radioID = radio,
         publicKey = publicKey,
         nodeName = nodeName,
@@ -579,11 +551,10 @@ class DefaultBackupCoordinatorTest {
         maxTxPower = 20,
         manualAddContacts = true,
         lastConnected = lastConnected,
-        isActive = isActive,
+        pairingState = PairingState.IMPORTED_UNPAIRED,
     )
 
-    private fun deviceEntity(id: Uuid, radio: Uuid) = testDeviceDto(
-        id = id,
+    private fun deviceEntity(radio: Uuid) = testDeviceDto(
         radioID = radio,
         publicKey = ByteArray(32) { 0x11 },
         nodeName = "ExportNode",

@@ -6,14 +6,14 @@ import MC1Services
 final class ClosedChatTailSync {
   enum ConversationKind {
     case dm(contact: ContactDTO)
-    case channel(radioID: UUID, channelIndex: UInt8)
+    case channel(radioID: UUID, channelID: UUID)
 
     var coordinatorID: ChatConversationID {
       switch self {
       case let .dm(contact):
         .dm(radioID: contact.radioID, contactID: contact.id)
-      case let .channel(radioID, channelIndex):
-        .channel(radioID: radioID, channelIndex: channelIndex)
+      case let .channel(radioID, channelID):
+        .channel(radioID: radioID, channelID: channelID)
       }
     }
   }
@@ -25,7 +25,7 @@ final class ClosedChatTailSync {
     // Open conversations append arrivals directly; re-priming would race optimistic rows.
     var isConversationActive: @MainActor (ConversationKind) -> Bool
     var isInForeground: @MainActor () -> Bool
-    var channel: @MainActor (UUID, UInt8) async -> ChannelDTO?
+    var channel: @MainActor (UUID, UUID) async -> ChannelDTO?
     // Re-fetched at refresh time so the bake reads the post-increment unread count.
     var contact: @MainActor (UUID, UUID) async -> ContactDTO?
     var linkPreviewCache: @MainActor () -> (any LinkPreviewCaching)?
@@ -54,8 +54,8 @@ final class ClosedChatTailSync {
     schedule(.dm(contact: contact))
   }
 
-  func noteChannelMessage(radioID: UUID, channelIndex: UInt8) {
-    schedule(.channel(radioID: radioID, channelIndex: channelIndex))
+  func noteChannelMessage(radioID: UUID, channelID: UUID) {
+    schedule(.channel(radioID: radioID, channelID: channelID))
   }
 
   func handleEnterBackground() {
@@ -129,8 +129,8 @@ final class ClosedChatTailSync {
     let conversation: ChatConversationType? = switch kind {
     case let .dm(contact):
       await hooks.contact(contact.radioID, contact.id).map(ChatConversationType.dm) ?? .dm(contact)
-    case let .channel(radioID, channelIndex):
-      await hooks.channel(radioID, channelIndex).map(ChatConversationType.channel)
+    case let .channel(radioID, channelID):
+      await hooks.channel(radioID, channelID).map(ChatConversationType.channel)
     }
     guard ensureWarmForegroundRegistry(for: kind, id: id) != nil,
           let conversation,

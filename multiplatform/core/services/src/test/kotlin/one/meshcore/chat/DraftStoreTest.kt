@@ -20,10 +20,14 @@ import kotlin.test.assertTrue
 class DraftStoreTest {
     private val radio = Uuid.normalized("AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")
     private val contact = Uuid.normalized("BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")
+    private val channel1 = Uuid.normalized("C0000000-0000-0000-0000-000000000001")
+    private val channel2 = Uuid.normalized("C0000000-0000-0000-0000-000000000002")
+    private val channel3 = Uuid.normalized("C0000000-0000-0000-0000-000000000003")
+    private val channel4 = Uuid.normalized("C0000000-0000-0000-0000-000000000004")
 
     private fun dm(r: Uuid = radio, c: Uuid = contact) = ChatConversationID.dm(r, c)
 
-    private fun channel(r: Uuid = radio, index: Int) = ChatConversationID.channel(r, index)
+    private fun channel(r: Uuid = radio, id: Uuid = channel1) = ChatConversationID.channel(r, id)
 
     @Test
     fun persistFaultKeepsTheInMemoryDraft() = runTest {
@@ -152,7 +156,7 @@ class DraftStoreTest {
     fun dmAndChannelDraftsAtMatchingIdentifiersDoNotCollide() = runTest {
         val store = DraftStore.create(InMemoryPreferencesStore())
         val dmID = dm()
-        val channelID = channel(index = 3)
+        val channelID = channel(id = contact)
 
         store.setDraft("dm-text", dmID)
         store.setDraft("channel-text", channelID)
@@ -162,16 +166,16 @@ class DraftStoreTest {
     }
 
     @Test
-    fun sameChannelIndexOnDifferentRadiosIsIsolated() = runTest {
+    fun sameChannelIdOnDifferentRadiosIsIsolated() = runTest {
         val store = DraftStore.create(InMemoryPreferencesStore())
         val radioA = Uuid.normalized("00000000-0000-0000-0000-00000000000A")
         val radioB = Uuid.normalized("00000000-0000-0000-0000-00000000000B")
 
-        store.setDraft("a", channel(radioA, 1))
-        store.setDraft("b", channel(radioB, 1))
+        store.setDraft("a", channel(radioA, channel1))
+        store.setDraft("b", channel(radioB, channel1))
 
-        assertEquals("a", store.draft(channel(radioA, 1)))
-        assertEquals("b", store.draft(channel(radioB, 1)))
+        assertEquals("a", store.draft(channel(radioA, channel1)))
+        assertEquals("b", store.draft(channel(radioB, channel1)))
     }
 
     @Test
@@ -201,7 +205,7 @@ class DraftStoreTest {
     @Test
     fun clearDraftOnANeverSetIdIsANoOp() = runTest {
         val prefs = InMemoryPreferencesStore()
-        val id = channel(index = 4)
+        val id = channel(id = channel4)
 
         val store = DraftStore.create(prefs)
         store.clearDraft(id)
@@ -211,23 +215,23 @@ class DraftStoreTest {
     }
 
     @Test
-    fun clearChannelDraftsClearsTheGivenSlotsAndPersists() = runTest {
+    fun clearChannelDraftsClearsTheGivenChannelsAndPersists() = runTest {
         val prefs = InMemoryPreferencesStore()
         val store = DraftStore.create(prefs)
 
-        store.setDraft("one", channel(index = 1))
-        store.setDraft("two", channel(index = 2))
-        store.setDraft("keep", channel(index = 3))
+        store.setDraft("one", channel(id = channel1))
+        store.setDraft("two", channel(id = channel2))
+        store.setDraft("keep", channel(id = channel3))
 
-        store.clearChannelDrafts(radioID = radio, indices = setOf(1, 2))
+        store.clearChannelDrafts(radioID = radio, channelIDs = setOf(channel1, channel2))
 
-        assertNull(store.draft(channel(index = 1)))
-        assertNull(store.draft(channel(index = 2)))
-        assertEquals("keep", store.draft(channel(index = 3)))
+        assertNull(store.draft(channel(id = channel1)))
+        assertNull(store.draft(channel(id = channel2)))
+        assertEquals("keep", store.draft(channel(id = channel3)))
 
         val reloaded = DraftStore.create(prefs)
-        assertNull(reloaded.draft(channel(index = 1)))
-        assertEquals("keep", reloaded.draft(channel(index = 3)))
+        assertNull(reloaded.draft(channel(id = channel1)))
+        assertEquals("keep", reloaded.draft(channel(id = channel3)))
     }
 
     @Test
@@ -236,14 +240,14 @@ class DraftStoreTest {
         val radioA = Uuid.normalized("00000000-0000-0000-0000-00000000000A")
         val radioB = Uuid.normalized("00000000-0000-0000-0000-00000000000B")
 
-        store.setDraft("a1", channel(radioA, 1))
-        store.setDraft("b1", channel(radioB, 1))
+        store.setDraft("a1", channel(radioA, channel1))
+        store.setDraft("b1", channel(radioB, channel1))
         store.setDraft("dm", dm(radioA, contact))
 
-        store.clearChannelDrafts(slotsByRadio = mapOf(radioA to setOf(1), radioB to setOf(1)))
+        store.clearChannelDrafts(channelsByRadio = mapOf(radioA to setOf(channel1), radioB to setOf(channel1)))
 
-        assertNull(store.draft(channel(radioA, 1)))
-        assertNull(store.draft(channel(radioB, 1)))
+        assertNull(store.draft(channel(radioA, channel1)))
+        assertNull(store.draft(channel(radioB, channel1)))
         assertEquals("dm", store.draft(dm(radioA, contact)))
     }
 

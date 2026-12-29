@@ -56,8 +56,18 @@ pub fn parse_mesh_seq_chat(text: String) -> Option<meshseq::MeshSeqChatParseReco
 }
 
 #[uniffi::export]
+pub fn parse_mesh_seq_bytes(bytes: Vec<u8>) -> Option<meshseq::MeshSeqSummaryRecord> {
+    meshseq::parse_payload_summary(&bytes)
+}
+
+#[uniffi::export]
 pub fn fast_mesh_seq_display_summary(text: String, fallback_title: String) -> Option<String> {
     meshseq::fast_display_summary_text(&text, &fallback_title)
+}
+
+#[uniffi::export]
+pub fn fast_mesh_seq_summary_bytes(bytes: Vec<u8>, fallback_title: String) -> Option<String> {
+    meshseq::fast_display_summary_payload(&bytes, &fallback_title)
 }
 
 #[derive(uniffi::Object)]
@@ -73,6 +83,19 @@ pub fn prepare_mesh_seq_plan(
     let prepared = meshseq::PreparedSynthPlan::prepare_from_text(&canonical_text, || {
         cancel.as_ref().is_some_and(|token| token.is_cancelled())
     })?;
+    Some(Arc::new(MeshSeqPreparedPlan { inner: prepared }))
+}
+
+#[uniffi::export]
+pub fn prepare_mesh_seq_plan_bytes(
+    bytes: Vec<u8>,
+    cancel: Option<Arc<FfiCancelToken>>,
+) -> Option<Arc<MeshSeqPreparedPlan>> {
+    let prepared = meshseq::PreparedSynthPlan::prepare_from_payload(&bytes, || {
+        cancel.as_ref().is_some_and(|token| token.is_cancelled())
+    })
+    .ok()
+    .flatten()?;
     Some(Arc::new(MeshSeqPreparedPlan { inner: prepared }))
 }
 

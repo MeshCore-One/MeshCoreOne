@@ -82,7 +82,7 @@ wire_enum! {
 wire_enum! {
     pub enum LocalReplyMatch {
         Unit, Packet(InboundPacket), Contact(Option<MeshContact>), CliReply(String),
-        DeviceError { code: u8 }, FeatureDisabled,
+        DeviceError { code: Option<ErrorCode> }, FeatureDisabled,
     }
 }
 
@@ -95,9 +95,7 @@ pub fn match_local_reply(
     Some(match (expect, pkt) {
         (E::Reboot | E::Contacts, _) => return None,
         (E::ContactByKey(_), P::Error(Some(ErrorCode::NotFound))) => M::Contact(None),
-        (_, P::Error(code)) => M::DeviceError {
-            code: code.map_or(0, ErrorCode::as_byte),
-        },
+        (_, P::Error(code)) => M::DeviceError { code: *code },
         (E::Ok, P::Ok) => M::Unit,
         (E::Ok | E::Response(ResponseCode::PrivateKey), P::Disabled) => M::FeatureDisabled,
         (E::Response(code), _) if crate::wire::response_code(pkt) == Some(*code) => {

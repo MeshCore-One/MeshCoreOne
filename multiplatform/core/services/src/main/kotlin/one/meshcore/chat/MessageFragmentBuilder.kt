@@ -1,8 +1,10 @@
 package one.meshcore.chat
 
 import androidx.compose.runtime.Immutable
+import one.meshcore.backup.MessageContent
 import one.meshcore.backup.MessageDto
 import one.meshcore.chat.linkpreview.LinkPreviewController
+import one.meshcore.chat.reactions.ReactionParser
 import one.meshcore.chat.text.FormattedText
 import one.meshcore.map.MapSnapshotStore
 import one.meshcore.mcoimg.MCOImageCodec
@@ -28,37 +30,8 @@ object MessageFragmentBuilder {
 
     fun makeFragments(message: MessageDto, inputs: MessageBuildInputs, envInputs: EnvInputs): List<MessageFragment> {
         val fragments = mutableListOf<MessageFragment>()
-        val image = MCOImageCodec.content(text = message.text)
-        if (image != null) {
-            fragments += MessageFragment.McoImage(image)
-            val summary = message.reactionSummary
-            if (!summary.isNullOrEmpty()) {
-                fragments += MessageFragment.ReactionSummary(summary)
-            }
-            return fragments
-        }
-        val parsedSequence = inputs.parsedMeshSeq ?: MeshSeqCodec.parsedSequenceMessage(message.text)
-        if (parsedSequence != null) {
-            if (!parsedSequence.isPureSequenceMessage && parsedSequence.proseText.isNotEmpty()) {
-                fragments += MessageFragment.Text(makeText(parsedSequence.proseText, message, inputs, envInputs))
-            }
-            for (sequenceContent in parsedSequence.contents) {
-                fragments += MessageFragment.MeshSeq(sequenceContent)
-            }
-            val summary = message.reactionSummary
-            if (!summary.isNullOrEmpty()) {
-                fragments += MessageFragment.ReactionSummary(summary)
-            }
-            if (parsedSequence.isPureSequenceMessage) {
-                return fragments
-            }
-        } else {
-            fragments += MessageFragment.Text(makeText(message.text, message, inputs, envInputs))
-            val summary = message.reactionSummary
-            if (!summary.isNullOrEmpty()) {
-                fragments += MessageFragment.ReactionSummary(summary)
-            }
-        }
+        val isTerminalMedia = appendPrimaryFragments(fragments, message, inputs, envInputs)
+        if (isTerminalMedia) return fragments
 
         val url = inputs.cachedURL
         if (inputs.previewState == PreviewLoadState.MALWARE_WARNING && url != null) {
@@ -77,6 +50,82 @@ object MessageFragmentBuilder {
 
         appendMapPreviewIfPresent(fragments, inputs, envInputs)
         return fragments
+    }
+
+    private fun appendPrimaryFragments(
+        fragments: MutableList<MessageFragment>,
+        message: MessageDto,
+        inputs: MessageBuildInputs,
+        envInputs: EnvInputs,
+    ): Boolean = when (val content = message.resolvedContent) {
+        is MessageContent.McoImageBytes -> {
+            val image = inputs.decodedMcoImage ?: MCOImageCodec.decodeBytes(content.bytes)
+            fragments += MessageFragment.McoImage(image)
+            appendReactionSummary(fragments, message)
+            true
+        }
+        is MessageContent.MeshSeqBytes -> {
+            val parsed = inputs.parsedMeshSeq
+                ?: MeshSeqCodec.content(content.bytes)?.let { ParsedMeshSeqMessage("", listOf(it)) }
+            if (parsed != null) {
+                for (sequenceContent in parsed.contents) {
+                    fragments += MessageFragment.MeshSeq(sequenceContent)
+                }
+            } else {
+                fragments += MessageFragment.Text(makeText(message.text, message, inputs, envInputs))
+            }
+            appendReactionSummary(fragments, message)
+            true
+        }
+        is MessageContent.Text -> appendTextFragments(fragments, content, message, inputs, envInputs)
+    }
+
+    private fun appendTextFragments(
+        fragments: MutableList<MessageFragment>,
+        content: MessageContent.Text,
+        message: MessageDto,
+        inputs: MessageBuildInputs,
+        envInputs: EnvInputs,
+    ): Boolean {
+        if (!content.hasInlineMedia) {
+            fragments += MessageFragment.Text(makeText(content.text, message, inputs, envInputs))
+            appendReactionSummary(fragments, message)
+            return false
+        }
+        val image = inputs.decodedMcoImage ?: MCOImageCodec.content(text = content.text)
+        if (image != null) {
+            fragments += MessageFragment.McoImage(image)
+            appendReactionSummary(fragments, message)
+            return true
+        }
+        val parsedSequence = inputs.parsedMeshSeq ?: MeshSeqCodec.parsedSequenceMessage(content.text)
+        if (parsedSequence != null) {
+            if (!parsedSequence.isPureSequenceMessage && parsedSequence.proseText.isNotEmpty()) {
+                fragments += MessageFragment.Text(makeText(parsedSequence.proseText, message, inputs, envInputs))
+            }
+            for (sequenceContent in parsedSequence.contents) {
+                fragments += MessageFragment.MeshSeq(sequenceContent)
+            }
+            appendReactionSummary(fragments, message)
+            return parsedSequence.isPureSequenceMessage
+        }
+        fragments += MessageFragment.Text(makeText(content.text, message, inputs, envInputs))
+        appendReactionSummary(fragments, message)
+        return false
+    }
+
+    private fun appendReactionSummary(fragments: MutableList<MessageFragment>, message: MessageDto) {
+        val structured = message.reactionSummaries
+        if (structured.isNotEmpty()) {
+            val raw = message.reactionSummary?.takeIf { it.isNotEmpty() }
+                ?: structured.joinToString(",") { "${it.emoji}:${it.count}" }
+            fragments += MessageFragment.ReactionSummary(entries = structured, summary = raw)
+            return
+        }
+        val summary = message.reactionSummary
+        if (!summary.isNullOrEmpty()) {
+            fragments += MessageFragment.ReactionSummary(summary)
+        }
     }
 
     private fun appendMapPreviewIfPresent(
@@ -187,9 +236,15 @@ object MessageFragmentBuilder {
     }
 
     private fun shouldRequestPreviewFetch(message: MessageDto, inputs: MessageBuildInputs): Boolean {
-        if (message.mcoImage != null) return false
-        val parsedSequence = inputs.parsedMeshSeq ?: MeshSeqCodec.parsedSequenceMessage(message.text)
-        if (parsedSequence?.isPureSequenceMessage == true) return false
+        if (inputs.decodedMcoImage != null) return false
+        when (val content = message.resolvedContent) {
+            is MessageContent.McoImageBytes, is MessageContent.MeshSeqBytes -> return false
+            is MessageContent.Text -> if (content.hasInlineMedia) {
+                if (MCOImageCodec.content(content.text) != null) return false
+                val parsedSequence = inputs.parsedMeshSeq ?: MeshSeqCodec.parsedSequenceMessage(content.text)
+                if (parsedSequence?.isPureSequenceMessage == true) return false
+            }
+        }
         return inputs.previewState == PreviewLoadState.IDLE &&
             inputs.cachedURL != null &&
             message.linkPreviewURL == null
@@ -280,6 +335,7 @@ data class MessageBuildInputs(
     val isClusterEnd: Boolean = false,
     val incomingAvatar: IncomingAvatarIdentity? = null,
     val formattedText: FormattedText? = null,
+    val decodedMcoImage: MCOImageContent? = null,
     val parsedMeshSeq: ParsedMeshSeqMessage? = null,
     val previewState: PreviewLoadState = PreviewLoadState.IDLE,
     val loadedPreview: LinkPreviewDataDto? = null,
@@ -384,7 +440,15 @@ data class MessageFooter(
 sealed interface MessageFragment {
     data class Text(val payload: MessageTextPayload) : MessageFragment
 
-    data class ReactionSummary(val summary: String) : MessageFragment
+    data class ReactionSummary(
+        val entries: List<one.meshcore.backup.ReactionSummary>,
+        val summary: String = entries.joinToString(",") { "${it.emoji}:${it.count}" },
+    ) : MessageFragment {
+        constructor(summary: String) : this(
+            entries = ReactionParser.parseSummaryEntries(summary),
+            summary = summary,
+        )
+    }
 
     data class InlineImage(val image: one.meshcore.chat.InlineImage) : MessageFragment
 

@@ -64,6 +64,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import one.meshcore.battery.BatteryOcvGrid
 import one.meshcore.battery.OCVPreset
+import one.meshcore.battery.OcvCurveError
 import one.meshcore.battery.batteryCurveVertices
 import one.meshcore.battery.batteryCurveXTicks
 import one.meshcore.battery.batteryCurveYDomain
@@ -72,8 +73,6 @@ import one.meshcore.battery.batteryCurveYTickHundredths
 import one.meshcore.battery.batteryPercentLabel
 import one.meshcore.battery.batteryVoltLabel
 import one.meshcore.core.resources.R
-import one.meshcore.remotenode.ui.NodeSectionError
-import one.meshcore.remotenode.ui.NodeStatusViewModel
 import one.meshcore.remotenode.ui.StatusSection
 import one.meshcore.settings.ui.DISABLED_CONTENT_ALPHA
 import one.meshcore.settings.ui.gatedContentColor
@@ -480,7 +479,7 @@ fun BatteryCurveSection(
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     isSavingOcv: Boolean,
-    ocvError: NodeSectionError?,
+    ocvError: OcvCurveError?,
     selectedPreset: OCVPreset,
     values: List<Int>,
     isRadioReady: Boolean,
@@ -508,26 +507,15 @@ fun BatteryCurveSection(
 }
 
 @Composable
-private fun ocvErrorText(error: NodeSectionError): String {
-    val message = (error as? NodeSectionError.Message)?.text
-    return when {
-        message == NodeStatusViewModel.OCV_LOAD_FAILED_KEY ->
-            stringResource(R.string.remotenodes_remote_nodes_status_ocv_load_failed)
-        message == NodeStatusViewModel.OCV_SAVE_NO_CONTACT_KEY ->
-            stringResource(R.string.remotenodes_remote_nodes_status_ocv_save_no_contact)
-        message == NodeStatusViewModel.OCV_SAVE_FAILED_KEY ->
-            stringResource(R.string.remotenodes_remote_nodes_status_ocv_save_failed, "")
-        message?.startsWith("out_of_range:") == true -> {
-            val percent = message.removePrefix("out_of_range:").toIntOrNull() ?: 0
-            stringResource(
-                R.string.settings_battery_curve_validation_out_of_range,
-                percent,
-            )
-        }
-        message == "not_descending" ->
-            stringResource(R.string.settings_battery_curve_validation_not_descending)
-        message != null ->
-            stringResource(R.string.remotenodes_remote_nodes_status_ocv_save_failed, message)
-        else -> stringResource(R.string.remotenodes_remote_nodes_status_request_timed_out)
-    }
+private fun ocvErrorText(error: OcvCurveError): String = when (error) {
+    OcvCurveError.LoadFailed ->
+        stringResource(R.string.remotenodes_remote_nodes_status_ocv_load_failed)
+    OcvCurveError.SaveNoContact ->
+        stringResource(R.string.remotenodes_remote_nodes_status_ocv_save_no_contact)
+    OcvCurveError.SaveFailed ->
+        stringResource(R.string.remotenodes_remote_nodes_status_ocv_save_failed, "")
+    is OcvCurveError.OutOfRange ->
+        stringResource(R.string.settings_battery_curve_validation_out_of_range, error.percent)
+    OcvCurveError.NotDescending ->
+        stringResource(R.string.settings_battery_curve_validation_not_descending)
 }

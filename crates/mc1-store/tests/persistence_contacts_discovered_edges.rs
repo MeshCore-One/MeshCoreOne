@@ -11,14 +11,13 @@ use meshcore::ContactType;
 #[test]
 fn discovered_nodes_cap_stale_received_at_and_clear() {
     let (_dir, store) = open_temp_store();
-    let (dev_id, rid) = (seed_uuid(1), seed_uuid(2));
+    let rid = seed_uuid(2);
     store
         .save_device(&make_device(
-            dev_id,
             rid,
             seed_pubkey(0x10, 0).to_vec(),
             "R",
-            true,
+            mc1_store::backup::dto::PairingState::Paired,
             vec![],
             vec![],
         ))
@@ -57,15 +56,14 @@ fn batch_save_contacts_preserves_favorite_and_flags_and_battery_ignores_self_sna
     use meshcore::ContactFlags;
 
     let (_dir, store) = open_temp_store();
-    let (dev_id, rid) = (seed_uuid(10), seed_uuid(11));
+    let rid = seed_uuid(11);
     let self_pk = seed_pubkey(0x20, 0);
     store
         .save_device(&make_device(
-            dev_id,
             rid,
             self_pk.to_vec(),
             "R",
-            true,
+            mc1_store::backup::dto::PairingState::Paired,
             vec![],
             vec![],
         ))
@@ -182,7 +180,6 @@ fn batch_save_contacts_preserves_favorite_and_flags_and_battery_ignores_self_sna
 
     let self_snap_id = store
         .record_self_telemetry_snapshot(
-            dev_id,
             rid,
             &shared_pk,
             Some(&[mc1_store::backup::dto::TelemetrySnapshotEntryDto {
@@ -226,11 +223,10 @@ fn touch_contact_heard_is_monotonic_and_future_clamped_on_discovered_nodes() {
     let rid = seed_uuid(300);
     store
         .save_device(&make_device(
-            seed_uuid(301),
             rid,
             seed_pubkey(0x31, 0).to_vec(),
             "HeardNode",
-            true,
+            mc1_store::backup::dto::PairingState::Paired,
             vec![],
             vec![],
         ))
@@ -296,4 +292,286 @@ fn touch_contact_heard_is_monotonic_and_future_clamped_on_discovered_nodes() {
         .find(|n| n.public_key == pk_fresh)
         .unwrap();
     assert_eq!(fresh_node.last_heard, 10_500.0);
+}
+
+#[test]
+fn zc_vcontact_projection_inclusions_exclusions_and_guards() {
+    use common::persistence_seeds::make_msg;
+    use mc1_codecs::zc_vcontact_public_key;
+    use mc1_store::backup::dto::{MessageStatus, PairingState};
+    use mc1_store::error::StorageError;
+    use mc1_store::store::{
+        ContactNicknameUpdate, TextRule, TextRuleLookIn, TextRuleMatchKind, TextRulesKind,
+        TextRulesPreference, TextRulesSelection,
+        contacts::ContactLocalFieldsPatch,
+        messages::{DirectMessageAdmission, MESSAGE_DIRECTION_INCOMING},
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::atomic::AtomicBool;
+
+    let (_dir, store) = open_temp_store();
+    let rid = seed_uuid(400);
+    let radio_pk = seed_pubkey(0x41, 0);
+    store
+        .save_device(&make_device(
+            rid,
+            radio_pk.to_vec(),
+            "ZephRadio",
+            PairingState::Paired,
+            vec![],
+            vec![],
+        ))
+        .unwrap();
+
+    let vpk = zc_vcontact_public_key(&radio_pk).expect("32-byte radio key derives vcontact");
+    let peer_pk = seed_pubkey(0x42, 0);
+
+    let (vcontact_id, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(vpk, "Local CLI", ContactType::Chat, 0, 1_700_000_010),
+        )
+        .unwrap();
+    let (peer_id, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(peer_pk, "Alice", ContactType::Chat, 0, 1_700_000_011),
+        )
+        .unwrap();
+
+    let v_by_id = store
+        .fetch_contact_by_id(rid, vcontact_id)
+        .unwrap()
+        .expect("vcontact by id");
+    assert!(v_by_id.is_virtual_local_cli);
+    assert!(
+        store
+            .fetch_contact_without_avatar_by_id(vcontact_id)
+            .unwrap()
+            .unwrap()
+            .is_virtual_local_cli
+    );
+    assert!(
+        store
+            .fetch_contact_without_avatar_by_public_key(rid, &vpk)
+            .unwrap()
+            .unwrap()
+            .is_virtual_local_cli
+    );
+    assert!(
+        store
+            .fetch_contact_without_avatar_by_prefix(rid, &vpk[..6])
+            .unwrap()
+            .unwrap()
+            .is_virtual_local_cli
+    );
+
+    let peer_by_id = store
+        .fetch_contact_by_id(rid, peer_id)
+        .unwrap()
+        .expect("peer by id");
+    assert!(!peer_by_id.is_virtual_local_cli);
+
+    let serialized_v = serde_json::to_value(&v_by_id).unwrap();
+    assert!(serialized_v.get("isVirtualLocalCli").is_none());
+    assert!(serialized_v.get("is_virtual_local_cli").is_none());
+
+    let all_contacts = store.fetch_contacts_without_avatars(rid).unwrap();
+    assert_eq!(all_contacts.len(), 2);
+    assert!(
+        all_contacts
+            .iter()
+            .any(|c| c.id == vcontact_id && c.is_virtual_local_cli)
+    );
+    assert!(
+        all_contacts
+            .iter()
+            .any(|c| c.id == peer_id && !c.is_virtual_local_cli)
+    );
+
+    let ids = store.fetch_contact_ids(rid).unwrap();
+    assert!(ids.contains(&vcontact_id));
+    assert!(ids.contains(&peer_id));
+
+    let rule_pref = TextRulesPreference::new(
+        BTreeMap::from([(TextRulesKind::DirectMessage, TextRulesSelection::All)]),
+        vec![TextRule {
+            id: seed_uuid(401),
+            phrase: "spamtoken".to_owned(),
+            look_in: TextRuleLookIn::Message,
+            match_kind: TextRuleMatchKind::Contains,
+        }],
+    );
+
+    let mut peer_spam_msg = make_msg(
+        seed_uuid(402),
+        rid,
+        Some(peer_id),
+        None,
+        "peer spamtoken reply",
+        1_700_000_100,
+        1_700_000_100.0,
+        MESSAGE_DIRECTION_INCOMING,
+        MessageStatus::Received,
+    );
+    peer_spam_msg.sender_key_prefix = Some(peer_pk[..6].to_vec());
+    let (peer_admission, peer_recorded) = store
+        .admit_direct_message_with_rules(
+            &peer_spam_msg,
+            0,
+            Some(&peer_by_id),
+            Some(&rule_pref),
+            false,
+        )
+        .unwrap();
+    assert_eq!(peer_admission, DirectMessageAdmission::Discarded);
+    assert!(peer_recorded);
+
+    let mut v_cli_msg = make_msg(
+        seed_uuid(403),
+        rid,
+        Some(vcontact_id),
+        None,
+        "cli spamtoken status ok",
+        1_700_000_101,
+        1_700_000_101.0,
+        MESSAGE_DIRECTION_INCOMING,
+        MessageStatus::Received,
+    );
+    v_cli_msg.sender_key_prefix = Some(vpk[..6].to_vec());
+    let (v_admission, v_recorded) = store
+        .admit_direct_message_with_rules(&v_cli_msg, 0, Some(&v_by_id), Some(&rule_pref), false)
+        .unwrap();
+    assert!(!v_recorded);
+    match v_admission {
+        DirectMessageAdmission::Saved(Some(updated)) => {
+            assert_eq!(updated.id, vcontact_id);
+            assert!(updated.is_virtual_local_cli);
+        }
+        other => panic!("expected vcontact DM saved, got {other:?}"),
+    }
+
+    let mut v_uncaptured_msg = make_msg(
+        seed_uuid(404),
+        rid,
+        None,
+        None,
+        "uncaptured cli spamtoken ok",
+        1_700_000_102,
+        1_700_000_102.0,
+        MESSAGE_DIRECTION_INCOMING,
+        MessageStatus::Received,
+    );
+    v_uncaptured_msg.sender_key_prefix = Some(vpk[..6].to_vec());
+    let (v_uncaptured_admission, v_uncaptured_recorded) = store
+        .admit_direct_message_with_rules(&v_uncaptured_msg, 0, None, Some(&rule_pref), false)
+        .unwrap();
+    assert!(!v_uncaptured_recorded);
+    assert_eq!(v_uncaptured_admission, DirectMessageAdmission::Saved(None));
+
+    let convs = store.fetch_conversations(rid).unwrap();
+    assert_eq!(convs.len(), 1);
+    assert_eq!(convs[0].id, vcontact_id);
+    assert!(convs[0].is_virtual_local_cli);
+
+    let cancel = AtomicBool::new(false);
+    let hits = store
+        .search_global_messages(rid, "spamtoken", true, false, false, false, 20, &cancel)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].conversation_id, vcontact_id);
+    assert_eq!(hits[0].id, v_cli_msg.id);
+
+    let tr_convs = store
+        .text_rules_conversations(Some(TextRulesKind::DirectMessage))
+        .unwrap();
+    assert_eq!(tr_convs.len(), 1);
+    assert_eq!(tr_convs[0].key.conversation_id, peer_id);
+
+    assert!(matches!(
+        store.update_watchlist_membership(vcontact_id, rid, true),
+        Err(StorageError::VirtualLocalCliNotAllowed)
+    ));
+    let peer_wl = store
+        .update_watchlist_membership(peer_id, rid, true)
+        .unwrap();
+    assert!(peer_wl.is_my_node);
+    assert!(!peer_wl.is_virtual_local_cli);
+
+    store
+        .with_write_tx(|tx| {
+            tx.execute(
+                "UPDATE contacts SET is_my_node = 1 WHERE id = ?1;",
+                [&vcontact_id[..]],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let wl_contacts = store.fetch_watchlist_contacts(rid).unwrap();
+    assert_eq!(wl_contacts.len(), 1);
+    assert_eq!(wl_contacts[0].id, peer_id);
+
+    assert!(matches!(
+        store.update_contact_local_fields(
+            vcontact_id,
+            ContactLocalFieldsPatch {
+                nickname: ContactNicknameUpdate::Unchanged,
+                is_blocked: Some(true),
+                is_favorite: None,
+                clear_remote_cli: false,
+                is_pinned: None,
+                is_muted: None,
+                ocv: None,
+            },
+        ),
+        Err(StorageError::VirtualLocalCliNotAllowed)
+    ));
+    let peer_blocked = store
+        .update_contact_local_fields(
+            peer_id,
+            ContactLocalFieldsPatch {
+                nickname: ContactNicknameUpdate::Unchanged,
+                is_blocked: Some(true),
+                is_favorite: None,
+                clear_remote_cli: false,
+                is_pinned: None,
+                is_muted: None,
+                ocv: None,
+            },
+        )
+        .unwrap();
+    assert!(peer_blocked.contact.is_blocked);
+
+    assert!(matches!(
+        store.delete_contact(vcontact_id),
+        Err(StorageError::VirtualLocalCliNotAllowed)
+    ));
+    let batch_deleted = store
+        .delete_contacts(rid, &BTreeSet::from([vpk.to_vec(), peer_pk.to_vec()]))
+        .unwrap();
+    assert_eq!(batch_deleted, vec![peer_id]);
+    assert!(
+        store
+            .fetch_contact_by_id(rid, vcontact_id)
+            .unwrap()
+            .is_some()
+    );
+    assert!(store.fetch_message(v_cli_msg.id).unwrap().is_some());
+
+    store.clear_direct_conversation(vcontact_id).unwrap();
+    assert!(store.fetch_message(v_cli_msg.id).unwrap().is_none());
+    let survived = store
+        .fetch_contact_by_id(rid, vcontact_id)
+        .unwrap()
+        .expect("clear preserves vcontact row");
+    assert!(survived.is_virtual_local_cli);
+    assert_eq!(survived.last_message_date, None);
+
+    assert!(store.delete_device(rid).unwrap());
+    assert!(
+        store
+            .fetch_contact_without_avatar_by_id(vcontact_id)
+            .unwrap()
+            .is_none()
+    );
 }

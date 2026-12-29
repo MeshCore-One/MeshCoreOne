@@ -120,7 +120,7 @@ struct JoinPrivateChannelView: View {
       // Fetch the joined channel to return it
       var joinedChannel: ChannelDTO?
       if let channels = try? await appState.services?.dataStore.fetchChannels(radioID: radioID) {
-        joinedChannel = channels.first { $0.index == selectedSlot }
+        joinedChannel = channels.first { $0.slotIndex == selectedSlot }
       }
       onComplete(joinedChannel)
     } catch {

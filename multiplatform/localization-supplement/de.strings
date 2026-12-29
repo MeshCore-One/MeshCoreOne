@@ -191,3 +191,6 @@
 "android_connection_status_accessibility_label" = "Funkgerät-Verbindungsstatus";
 "android_settings_danger_zone_alert_reset_message" = "Alle Gerätedaten werden gelöscht, einschließlich Kontakte, Nachrichten und Einstellungen.";
 "android_settings_danger_zone_alert_reset_message_ble_settings" = "Alle Gerätedaten werden gelöscht, einschließlich Kontakte, Nachrichten und Einstellungen. Wenn dieses Funkgerät in den Android-Bluetooth-Einstellungen gekoppelt ist, entferne es dort vor dem erneuten Koppeln.";
+"android_chats_channel_not_slotted_banner_title" = "Schreibgeschützter Kanal";
+"android_chats_channel_not_slotted_banner_subtitle" = "Keinem Funkgerät-Slot zugewiesen. Der Verlauf bleibt lesbar, bis du wieder beitrittst.";
+"android_localizable_error_channel_not_slotted" = "Dieser Kanal ist keinem Funkgerät-Slot zugewiesen.";

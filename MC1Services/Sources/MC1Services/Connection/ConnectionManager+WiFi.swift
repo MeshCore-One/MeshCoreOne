@@ -109,8 +109,15 @@ extension ConnectionManager {
       host = requestHost
       port = requestPort
     } else {
-      guard let deviceID = lastConnectedDeviceID,
-            let device = try? await persistenceStore.fetchDevice(id: deviceID),
+      let device: DeviceDTO? = if let radioID = lastConnectedRadioID,
+                                  let byRadio = try? await persistenceStore.fetchDevice(radioID: radioID) {
+        byRadio
+      } else if let deviceID = lastConnectedDeviceID {
+        try? await persistenceStore.fetchDevice(bluetoothPeripheralID: deviceID)
+      } else {
+        nil
+      }
+      guard let device,
             case let .wifi(savedHost, savedPort, _) = device.lastUsedConnectionMethod else { return }
       host = savedHost
       port = savedPort

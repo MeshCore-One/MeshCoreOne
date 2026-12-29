@@ -35,6 +35,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 @SingleIn(AppScope::class)
 class AndroidNotificationPoster private constructor(
@@ -70,8 +71,8 @@ internal class AndroidNotificationTray(private val host: AndroidNotificationHost
     override suspend fun removeDeliveredForContact(contactID: Uuid) =
         host.clearConversation(ConversationKey.direct(contactID))
 
-    override suspend fun removeDeliveredForChannel(radioID: Uuid, channelIndex: Int) =
-        host.clearConversation(ConversationKey.channel(radioID, channelIndex))
+    override suspend fun removeDeliveredForChannel(radioID: Uuid, channelID: Uuid) =
+        host.clearConversation(ConversationKey.channel(radioID, channelID))
 
     override suspend fun removeDeliveredForRoom(sessionID: Uuid) =
         host.clearConversation(ConversationKey.room(sessionID))
@@ -99,6 +100,20 @@ internal fun <T : Any> quickReplyReadiness(
     currentOwner() === owner && state().isReady && radioId() == requestedRadio
 }
 
+internal sealed interface NotificationRequestKey {
+    data class Tap(val key: ConversationKey) : NotificationRequestKey
+
+    data class ReactionTap(val key: ConversationKey, val messageID: Uuid) : NotificationRequestKey
+
+    data class ContactDetail(val contactID: Uuid) : NotificationRequestKey
+
+    data object OpenApp : NotificationRequestKey
+
+    data class Reply(val key: ConversationKey, val isRetry: Boolean) : NotificationRequestKey
+
+    data class MarkRead(val key: ConversationKey, val isRetry: Boolean) : NotificationRequestKey
+}
+
 internal class AndroidNotificationHost(
     internal val context: Context,
     scope: CoroutineScope,
@@ -107,6 +122,8 @@ internal class AndroidNotificationHost(
 ) {
     internal val manager = NotificationManagerCompat.from(context)
     private val conversationLocks = ConcurrentHashMap<String, Mutex>()
+    private val requestCodes = ConcurrentHashMap<NotificationRequestKey, Int>()
+    private val nextRequestCode = AtomicInteger(1)
     private val logger = PersistentLogger(scope, category = "Notifications")
     private val publication = NotificationPublication(
         scope = scope,
@@ -117,6 +134,9 @@ internal class AndroidNotificationHost(
     init {
         MessageNotificationChannels.ensureChannels(context)
     }
+
+    internal fun requestCodeFor(key: NotificationRequestKey): Int =
+        requestCodes.computeIfAbsent(key) { nextRequestCode.getAndIncrement() }
 
     internal suspend fun publish(operation: suspend () -> Unit) {
         publication.submit(operation)

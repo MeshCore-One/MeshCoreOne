@@ -15,14 +15,15 @@ func currentRadioScope(_ bridge: IntentBridge) -> (radioID: UUID, store: Persist
 
 // MARK: - Channel resolution
 
-/// Matches saved-shortcut ids against live channels by their non-reversible
-/// secret digest, returning each unambiguous match's DTO. A digest matching zero
-/// or more than one channel fails safe to no match rather than guessing, so a
-/// relocated or duplicated channel can never mis-route a send.
+/// Matches saved-shortcut ids against live slotted channels by their
+/// non-reversible secret digest, returning each unambiguous match's DTO.
+/// Unslotted channels are excluded because they cannot transmit, and a digest
+/// matching zero or more than one channel fails safe to no match rather than
+/// guessing, so a relocated or duplicated channel can never mis-route a send.
 func resolveUniqueChannels(matching ids: [String], in channels: [ChannelDTO]) -> [ChannelDTO] {
   let wanted = Set(ids)
   var matchesByID: [String: [ChannelDTO]] = [:]
-  for channel in channels {
+  for channel in channels where channel.isSlotted {
     let id = formatCompositeID(
       radioID: channel.radioID,
       kind: .channel,
@@ -39,9 +40,9 @@ func resolveUniqueChannels(matching ids: [String], in channels: [ChannelDTO]) ->
 
 // MARK: - Picker list
 
-/// Chat contacts only: a DM target must be a person, never a repeater or room.
+/// Chat contacts only: a DM target must be a person, never a repeater, room, or virtual local CLI contact.
 func chatContacts(_ contacts: [ContactDTO]) -> [ContactDTO] {
-  contacts.filter { $0.type == .chat }
+  contacts.filter { $0.type == .chat && !$0.isVirtualLocalCli }
 }
 
 /// Resolves saved-shortcut ids against fetched DTOs the way `entities(for:)`
@@ -54,6 +55,7 @@ func resolveMessageTargets(matching ids: [String], contacts: [ContactDTO], chann
   let contactIDs = wanted.filter { parseCompositeID($0)?.kind == .contact }
   let channelIDs = wanted.filter { parseCompositeID($0)?.kind == .channel }
   let contactMatches = contacts
+    .filter { !$0.isVirtualLocalCli }
     .map(MessageTargetEntity.init(dto:))
     .filter { contactIDs.contains($0.id) }
   let channelMatches = resolveUniqueChannels(matching: Array(channelIDs), in: channels)
@@ -68,10 +70,17 @@ func buildMessageTargets(contacts: [ContactDTO], channels: [ChannelDTO]) -> [Mes
   func byDisplayName(_ lhs: MessageTargetEntity, _ rhs: MessageTargetEntity) -> Bool {
     lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
   }
-  let contactEntities = contacts.map(MessageTargetEntity.init(dto:)).sorted(by: byDisplayName)
-  let channelEntities = resolveUniqueChannels(matching: channels.map { MessageTargetEntity(dto: $0).id }, in: channels)
+  let contactEntities = contacts
+    .filter { !$0.isVirtualLocalCli }
     .map(MessageTargetEntity.init(dto:))
     .sorted(by: byDisplayName)
+  let slottedChannels = channels.filter(\.isSlotted)
+  let channelEntities = resolveUniqueChannels(
+    matching: slottedChannels.map { MessageTargetEntity(dto: $0).id },
+    in: slottedChannels
+  )
+  .map(MessageTargetEntity.init(dto:))
+  .sorted(by: byDisplayName)
   return contactEntities + channelEntities
 }
 

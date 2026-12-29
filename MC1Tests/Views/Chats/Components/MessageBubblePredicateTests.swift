@@ -70,10 +70,10 @@ struct MessageBubblePredicateTests {
 
   @Test
   func `regionToShow: channel messages render region regardless of routeType`() {
-    // channelIndex != nil makes isFloodRouted always true (channels are always flood),
+    // channelID != nil makes isFloodRouted always true (channels are always flood),
     // so the direct routeType is ignored. Verifies the channel-override path through
     // MessageDTO.isFloodRouted that the parameterized matrix doesn't otherwise exercise.
-    let message = makeMessage(channelIndex: 0, routeType: .direct, regionScope: "United States")
+    let message = makeMessage(channelID: UUID(), routeType: .direct, regionScope: "United States")
     let bundle = MessageBubbleTestData.messageItem(
       message: message,
       showIncomingRegion: true
@@ -83,7 +83,7 @@ struct MessageBubblePredicateTests {
 
   @Test
   func `showHop stays off when the path length byte does not decode`() {
-    let channel = makeMessage(channelIndex: 0, pathLength: 0xFF, routeType: nil)
+    let channel = makeMessage(channelID: UUID(), pathLength: 0xFF, routeType: nil)
     let channelBundle = MessageBubbleTestData.messageItem(message: channel, showIncomingHopCount: true)
     #expect(channel.hopCount == nil)
     #expect(channel.isFloodRouted)
@@ -93,7 +93,7 @@ struct MessageBubblePredicateTests {
     #expect(direct.hopCount == nil)
     #expect(direct.isDirectRouted)
     #expect(IncomingHopDetail.hopLabel(for: direct) == L10n.Chats.Chats.Message.Hops.direct)
-    let undecodedFlood = makeMessage(channelIndex: 0, pathLength: 0xFF, routeType: .flood)
+    let undecodedFlood = makeMessage(channelID: UUID(), pathLength: 0xFF, routeType: .flood)
     #expect(IncomingHopDetail.hopLabel(for: undecodedFlood) == nil)
     let directBundle = MessageBubbleTestData.messageItem(message: direct, showIncomingHopCount: true)
     #expect(directBundle.item.footer.showHop == false)
@@ -281,26 +281,26 @@ struct MessageBubblePredicateTests {
   }
 
   @Test(arguments: [
-    (MessageStatus.failed, MessageDirection.outgoing, nil as UInt8?, 1, true),
-    (MessageStatus.failed, MessageDirection.outgoing, nil as UInt8?, 3, true),
-    (MessageStatus.failed, MessageDirection.outgoing, nil as UInt8?, 0, false),
-    (MessageStatus.failed, MessageDirection.outgoing, 0 as UInt8?, 2, false),
-    (MessageStatus.failed, MessageDirection.incoming, nil as UInt8?, 2, false),
-    (MessageStatus.pending, MessageDirection.outgoing, nil as UInt8?, 2, false),
-    (MessageStatus.sending, MessageDirection.outgoing, nil as UInt8?, 2, false),
-    (MessageStatus.retrying, MessageDirection.outgoing, nil as UInt8?, 2, false),
-    (MessageStatus.sent, MessageDirection.outgoing, nil as UInt8?, 2, false),
-    (MessageStatus.delivered, MessageDirection.outgoing, nil as UInt8?, 2, false),
+    (MessageStatus.failed, MessageDirection.outgoing, false, 1, true),
+    (MessageStatus.failed, MessageDirection.outgoing, false, 3, true),
+    (MessageStatus.failed, MessageDirection.outgoing, false, 0, false),
+    (MessageStatus.failed, MessageDirection.outgoing, true, 2, false),
+    (MessageStatus.failed, MessageDirection.incoming, false, 2, false),
+    (MessageStatus.pending, MessageDirection.outgoing, false, 2, false),
+    (MessageStatus.sending, MessageDirection.outgoing, false, 2, false),
+    (MessageStatus.retrying, MessageDirection.outgoing, false, 2, false),
+    (MessageStatus.sent, MessageDirection.outgoing, false, 2, false),
+    (MessageStatus.delivered, MessageDirection.outgoing, false, 2, false),
   ])
   func `showsNoReceipt: true only for failed outgoing DMs with heard repeats`(
     status: MessageStatus,
     direction: MessageDirection,
-    channelIndex: UInt8?,
+    isChannel: Bool,
     heardRepeats: Int,
     expected: Bool
   ) {
     let message = makeMessage(
-      channelIndex: channelIndex,
+      channelID: isChannel ? UUID() : nil,
       direction: direction,
       status: status,
       heardRepeats: heardRepeats
@@ -349,7 +349,7 @@ struct MessageBubblePredicateTests {
   // MARK: - Helpers
 
   private func makeMessage(
-    channelIndex: UInt8? = nil,
+    channelID: UUID? = nil,
     pathLength: UInt8 = 0x02,
     pathNodes: Data? = Data([0xA3, 0x7F]),
     direction: MessageDirection = .incoming,
@@ -363,7 +363,7 @@ struct MessageBubblePredicateTests {
       id: UUID(),
       radioID: UUID(),
       contactID: nil,
-      channelIndex: channelIndex,
+      channelID: channelID,
       text: "Test",
       timestamp: 0,
       createdAt: Date(),
@@ -375,7 +375,7 @@ struct MessageBubblePredicateTests {
       snr: nil,
       pathNodes: pathNodes,
       senderKeyPrefix: nil,
-      senderNodeName: channelIndex != nil ? "RemoteNode" : nil,
+      senderNodeName: channelID != nil ? "RemoteNode" : nil,
       isRead: true,
       replyToID: nil,
       roundTripTime: nil,

@@ -182,7 +182,7 @@ struct ChannelOptionsSheet: View {
 
     do {
       let existingChannels = try await appState.services?.dataStore.fetchChannels(radioID: radioID) ?? []
-      let usedSlots = Set(existingChannels.map(\.index))
+      let usedSlots = Set(existingChannels.compactMap(\.slotIndex))
 
       // Check if public channel exists
       hasPublicChannel = usedSlots.contains(0)

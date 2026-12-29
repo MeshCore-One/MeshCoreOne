@@ -42,7 +42,7 @@ class NotificationForegroundSuppressionTest {
     @Test
     fun `a backgrounded app notifies for the channel still on screen`() = runTest {
         val app = ForegroundHarness(this)
-        app.coordinator.setActiveChannel(NotificationFixtures.RADIO, CHANNEL_INDEX)
+        app.coordinator.setActiveChannel(NotificationFixtures.RADIO, NotificationFixtures.CHANNEL)
         app.background()
 
         app.postChannel()
@@ -78,7 +78,7 @@ class NotificationForegroundSuppressionTest {
     @Test
     fun `returning to the foreground suppresses the channel again without re-claiming it`() = runTest {
         val app = ForegroundHarness(this)
-        app.coordinator.setActiveChannel(NotificationFixtures.RADIO, CHANNEL_INDEX)
+        app.coordinator.setActiveChannel(NotificationFixtures.RADIO, NotificationFixtures.CHANNEL)
         app.background()
         app.postChannel()
         assertEquals(1, app.poster.channelPosts.size)
@@ -159,8 +159,8 @@ class NotificationForegroundSuppressionTest {
 
         suspend fun postChannel() = coordinator.postChannelMessage(
             ChannelMessageNotice(
-                channel = NotificationFixtures.channel(index = CHANNEL_INDEX),
-                channelIndex = CHANNEL_INDEX,
+                channel = NotificationFixtures.channel(id = NotificationFixtures.CHANNEL),
+                channelID = NotificationFixtures.CHANNEL,
                 radioID = NotificationFixtures.RADIO,
                 senderNodeName = "Bob",
                 text = "status?",
@@ -182,7 +182,6 @@ class NotificationForegroundSuppressionTest {
     }
 
     private companion object {
-        const val CHANNEL_INDEX = 2
         val SESSION: Uuid = Uuid.normalized("DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD")
     }
 }
@@ -269,21 +268,21 @@ class NotificationTapRoutingTest {
         val notificationRadio = Uuid.normalized(RADIO_A)
         val otherRadio = Uuid.normalized(RADIO_B)
         val channels = listOf(
-            channel(id = Uuid.normalized(CHANNEL_A), radio = notificationRadio, index = 2),
-            channel(id = Uuid.normalized(CHANNEL_B), radio = otherRadio, index = 2),
+            channel(id = Uuid.normalized(CHANNEL_A), radio = notificationRadio, slotIndex = 2),
+            channel(id = Uuid.normalized(CHANNEL_B), radio = otherRadio, slotIndex = 2),
         )
         val id = channelRowIdForNotification(
             channelsOnNotificationRadio = channels.filter { it.radioID == notificationRadio },
-            channelIndex = 2,
+            channelID = Uuid.normalized(CHANNEL_A),
         )
         assertEquals(Uuid.normalized(CHANNEL_A), id)
     }
 
     @Test
-    fun channelTapReturnsNullWhenThatRadioHasNoMatchingSlot() {
+    fun channelTapReturnsNullWhenThatRadioHasNoMatchingChannel() {
         val radio = Uuid.normalized(RADIO_A)
-        val channels = listOf(channel(id = Uuid.normalized(CHANNEL_A), radio = radio, index = 0))
-        assertNull(channelRowIdForNotification(channels, channelIndex = 7))
+        val channels = listOf(channel(id = Uuid.normalized(CHANNEL_A), radio = radio, slotIndex = 0))
+        assertNull(channelRowIdForNotification(channels, channelID = Uuid.normalized(CHANNEL_B)))
     }
 
     @Test
@@ -304,21 +303,22 @@ class NotificationTapRoutingTest {
     @Test
     fun markReadChannelUsesTheNotificationRadioWhenLastRadioIsNull() {
         val radio = Uuid.normalized(RADIO_B)
+        val channelId = Uuid.normalized(CHANNEL_A)
         val conversation = markReadChatConversation(
-            ConversationTarget.Channel(radio, channelIndex = 3),
+            ConversationTarget.Channel(radio, channelID = channelId),
             contactRadioId = null,
         )
-        assertEquals(ChatConversationID.channel(radio, 3), conversation)
+        assertEquals(ChatConversationID.channel(radio, channelId), conversation)
     }
 
-    private fun channel(id: Uuid, radio: Uuid, index: Int): ChannelDto = ChannelDto(
+    private fun channel(id: Uuid, radio: Uuid, slotIndex: Int?): ChannelDto = ChannelDto(
         id = id,
         radioID = radio,
-        index = index,
-        name = "ch$index",
+        name = "ch${slotIndex ?: "x"}",
         secret = ByteArray(SECRET_BYTES),
         isEnabled = true,
         unreadCount = 0,
+        slotIndex = slotIndex,
     )
 
     private companion object {
@@ -335,6 +335,7 @@ class QuickReplySendTest {
     private val radio = Uuid.normalized("AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")
     private val other = Uuid.normalized("BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")
     private val contactId = Uuid.normalized("CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC")
+    private val channelId = Uuid.normalized("EEEEEEEE-EEEE-EEEE-EEEE-EEEEEEEEEEEE")
 
     @Test
     fun directReplyAwaitsTheRadioSend() = runTest {
@@ -348,13 +349,14 @@ class QuickReplySendTest {
                     assertEquals(contactId, id)
                     contact(radio)
                 },
+                fetchChannel = { error("channel lookup") },
                 isConnectionReady = { it == radio },
                 sendDirect = {
                     entered.complete(Unit)
                     accepted.await()
                     sent += it.name
                 },
-                sendChannel = { _, _ -> error("channel") },
+                sendChannel = { error("channel") },
             )
         }
         entered.await()
@@ -370,28 +372,33 @@ class QuickReplySendTest {
         val ok = sendQuickReplyOnRadio(
             target = ConversationTarget.Direct(contactId),
             fetchContact = { null },
+            fetchChannel = { error("channel lookup") },
             isConnectionReady = { it == radio },
             sendDirect = { error("direct") },
-            sendChannel = { _, _ -> error("channel") },
+            sendChannel = { error("channel") },
         )
         assertFalse(ok)
     }
 
     @Test
     fun channelReplyAwaitsTheRadioSend() = runTest {
-        val sent = mutableListOf<Pair<Int, Uuid>>()
+        val sent = mutableListOf<Pair<Uuid, Uuid>>()
         val entered = CompletableDeferred<Unit>()
         val accepted = CompletableDeferred<Unit>()
         val reply = async {
             sendQuickReplyOnRadio(
-                target = ConversationTarget.Channel(radio, 3),
+                target = ConversationTarget.Channel(radio, channelId),
                 fetchContact = { error("contact lookup") },
+                fetchChannel = { id ->
+                    assertEquals(channelId, id)
+                    channel(radio, slotIndex = 3)
+                },
                 isConnectionReady = { it == radio },
                 sendDirect = { error("direct") },
-                sendChannel = { index, radioID ->
+                sendChannel = { ch ->
                     entered.complete(Unit)
                     accepted.await()
-                    sent += index to radioID
+                    sent += ch.id to ch.radioID
                 },
             )
         }
@@ -400,18 +407,34 @@ class QuickReplySendTest {
         assertEquals(emptyList(), sent)
         accepted.complete(Unit)
         assertTrue(reply.await())
-        assertEquals(listOf(3 to radio), sent)
+        assertEquals(listOf(channelId to radio), sent)
+    }
+
+    @Test
+    fun channelReplyRejectsUnslottedChannel() = runTest {
+        val sent = mutableListOf<ChannelDto>()
+        val ok = sendQuickReplyOnRadio(
+            target = ConversationTarget.Channel(radio, channelId),
+            fetchContact = { error("contact lookup") },
+            fetchChannel = { channel(radio, slotIndex = null) },
+            isConnectionReady = { it == radio },
+            sendDirect = { error("direct") },
+            sendChannel = { sent += it },
+        )
+        assertFalse(ok)
+        assertEquals(emptyList(), sent)
     }
 
     @Test
     fun channelReplyRejectsAnotherRadio() = runTest {
-        val sent = mutableListOf<Pair<Int, Uuid>>()
+        val sent = mutableListOf<ChannelDto>()
         val ok = sendQuickReplyOnRadio(
-            target = ConversationTarget.Channel(other, 3),
+            target = ConversationTarget.Channel(other, channelId),
             fetchContact = { error("contact lookup") },
+            fetchChannel = { channel(other, slotIndex = 3) },
             isConnectionReady = { it == radio },
             sendDirect = { error("direct") },
-            sendChannel = { index, radioID -> sent += index to radioID },
+            sendChannel = { sent += it },
         )
         assertFalse(ok)
         assertEquals(emptyList(), sent)
@@ -423,9 +446,10 @@ class QuickReplySendTest {
         val ok = sendQuickReplyOnRadio(
             target = ConversationTarget.Direct(contactId),
             fetchContact = { contact(other) },
+            fetchChannel = { error("channel lookup") },
             isConnectionReady = { it == radio },
             sendDirect = { sent += it },
-            sendChannel = { _, _ -> error("channel") },
+            sendChannel = { error("channel") },
         )
         assertFalse(ok)
         assertEquals(emptyList(), sent)
@@ -437,9 +461,10 @@ class QuickReplySendTest {
         val ok = sendQuickReplyOnRadio(
             target = ConversationTarget.Direct(contactId),
             fetchContact = { contact(radio) },
+            fetchChannel = { error("channel lookup") },
             isConnectionReady = { false },
             sendDirect = { sent += it },
-            sendChannel = { _, _ -> error("channel") },
+            sendChannel = { error("channel") },
         )
         assertFalse(ok)
         assertEquals(emptyList(), sent)
@@ -448,11 +473,12 @@ class QuickReplySendTest {
     @Test
     fun channelReplyDoesNotSendWhenDisconnected() = runTest {
         val ok = sendQuickReplyOnRadio(
-            target = ConversationTarget.Channel(radio, 3),
+            target = ConversationTarget.Channel(radio, channelId),
             fetchContact = { error("contact lookup") },
+            fetchChannel = { channel(radio, slotIndex = 3) },
             isConnectionReady = { false },
             sendDirect = { error("direct") },
-            sendChannel = { _, _ -> error("channel") },
+            sendChannel = { error("channel") },
         )
         assertFalse(ok)
     }
@@ -463,9 +489,10 @@ class QuickReplySendTest {
             sendQuickReplyOnRadio(
                 target = ConversationTarget.Room(contactId),
                 fetchContact = { error("contact lookup") },
+                fetchChannel = { error("channel lookup") },
                 isConnectionReady = { error("readiness") },
                 sendDirect = { error("direct") },
-                sendChannel = { _, _ -> error("channel") },
+                sendChannel = { error("channel") },
             ),
         )
     }
@@ -477,9 +504,10 @@ class QuickReplySendTest {
             sendQuickReplyOnRadio(
                 target = ConversationTarget.Direct(contactId),
                 fetchContact = { throw cancellation },
+                fetchChannel = { error("channel lookup") },
                 isConnectionReady = { error("readiness") },
                 sendDirect = { error("direct") },
-                sendChannel = { _, _ -> error("channel") },
+                sendChannel = { error("channel") },
             )
             error("expected cancellation")
         } catch (thrown: CancellationException) {
@@ -495,6 +523,16 @@ class QuickReplySendTest {
         typeRawValue = 1,
         outPathLength = -1,
         unreadCount = 2,
+    )
+
+    private fun channel(radioID: Uuid, slotIndex: Int?) = ChannelDto(
+        id = channelId,
+        radioID = radioID,
+        name = "Ops",
+        secret = ByteArray(16) { 0x11 },
+        isEnabled = true,
+        unreadCount = 0,
+        slotIndex = slotIndex,
     )
 }
 

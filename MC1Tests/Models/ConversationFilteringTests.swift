@@ -47,7 +47,7 @@ struct ConversationFilteringTests {
     ChannelDTO(
       id: UUID(),
       radioID: UUID(),
-      index: 1,
+      slotIndex: 1,
       name: name,
       secret: Data(repeating: 0, count: 16),
       isEnabled: true,

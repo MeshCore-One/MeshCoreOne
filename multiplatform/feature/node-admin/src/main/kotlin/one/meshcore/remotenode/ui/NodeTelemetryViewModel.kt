@@ -12,6 +12,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import one.meshcore.battery.BatteryOcv
 import one.meshcore.battery.OCVPreset
+import one.meshcore.battery.OcvCurveError
 import one.meshcore.battery.OcvEditorState
 import one.meshcore.contact.ContactService
 import one.meshcore.contact.getContact
@@ -145,7 +146,7 @@ interface OcvCurveState {
     val ocvLoaded: Boolean
     val ocvPreset: OCVPreset
     val ocvValues: List<Int>
-    val ocvError: NodeSectionError?
+    val ocvError: OcvCurveError?
     val isSavingOcv: Boolean
 }
 
@@ -154,15 +155,9 @@ data class OcvCurveFields(
     val loaded: Boolean,
     val preset: OCVPreset,
     val values: List<Int>,
-    val error: NodeSectionError?,
+    val error: OcvCurveError?,
     val saving: Boolean,
 )
-
-object OcvCurveKeys {
-    const val LOAD_FAILED = "ocv_load_failed"
-    const val SAVE_NO_CONTACT = "ocv_save_no_contact"
-    const val SAVE_FAILED = "ocv_save_failed"
-}
 
 class OcvCurveController<S : OcvCurveState>(
     private val scope: CoroutineScope,
@@ -187,9 +182,9 @@ class OcvCurveController<S : OcvCurveState>(
         if (!scope.isActive) return
         val current = state.value
         if (current.ocvPreset != OCVPreset.CUSTOM && values == current.ocvPreset.ocvArray) return
-        val errorKey = BatteryOcv.validationErrorKey(values)
-        if (errorKey != null) {
-            write { curve(error = NodeSectionError.Message(errorKey)) }
+        val validationError = BatteryOcv.validationError(values)
+        if (validationError != null) {
+            write { curve(error = validationError) }
             return
         }
         write { curve(preset = OCVPreset.CUSTOM, values = values, error = null) }
@@ -207,7 +202,7 @@ class OcvCurveController<S : OcvCurveState>(
             runExceptionFallback<Unit>(
                 onFailure = {
                     if (scope.isActive && generation == token) {
-                        write { curve(loaded = true, error = NodeSectionError.Message(OcvCurveKeys.LOAD_FAILED)) }
+                        write { curve(loaded = true, error = OcvCurveError.LoadFailed) }
                     }
                 },
             ) {
@@ -239,7 +234,7 @@ class OcvCurveController<S : OcvCurveState>(
         val service = access.contactService()
         val id = contactId
         if (service == null || id == null || !access.isRadioConnected()) {
-            write { curve(error = NodeSectionError.Message(OcvCurveKeys.SAVE_NO_CONTACT)) }
+            write { curve(error = OcvCurveError.SaveNoContact) }
             return
         }
         val radio = access.radioId()
@@ -251,7 +246,7 @@ class OcvCurveController<S : OcvCurveState>(
                 onCancel = { if (scope.isActive && generation == token) write { curve(saving = false) } },
                 onFailure = {
                     write {
-                        curve(saving = false, error = NodeSectionError.Message(OcvCurveKeys.SAVE_FAILED))
+                        curve(saving = false, error = OcvCurveError.SaveFailed)
                     }
                 },
             ) {
@@ -291,7 +286,7 @@ class OcvCurveController<S : OcvCurveState>(
         loaded: Boolean = ocvLoaded,
         preset: OCVPreset = ocvPreset,
         values: List<Int> = ocvValues,
-        error: NodeSectionError? = ocvError,
+        error: OcvCurveError? = ocvError,
         saving: Boolean = isSavingOcv,
     ) = OcvCurveFields(loaded, preset, values, error, saving)
 }

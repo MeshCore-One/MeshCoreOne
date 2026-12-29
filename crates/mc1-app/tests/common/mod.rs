@@ -19,14 +19,16 @@ use mc1_app::{
     AppEngine, ConnectionPhase, EngineClock, EngineEffect, EngineInput, SecretStore,
     SecretStoreError, SecretString, StepError, TransportDirective, WriteId, WriteOutcome,
 };
-use mc1_codecs::{DeviceId, LinkGeneration, MonotonicMillis, PublicKey, RadioId, UnixSeconds};
-use mc1_store::backup::dto::{ConnectionMethodDto, DeviceDto, MessageDto};
+use mc1_codecs::{LinkGeneration, MonotonicMillis, PublicKey, RadioId, UnixSeconds};
+use mc1_store::backup::dto::{
+    BluetoothAddress, BroadcastDeliveryStatus, DeviceDto, DmDeliveryStatus, MessageDto,
+    MessagePayloadKind, MessageStatus, PairingState, RadioEndpoint, ReactionStatus,
+    RoomMessageStatus,
+};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::db::StoragePaths;
 use mc1_store::db::pool::SqliteStore;
-use mc1_store::store::messages::{
-    MESSAGE_STATUS_DELIVERED, MESSAGE_STATUS_FAILED, MESSAGE_STATUS_SENT, PENDING_SEND_KIND_CHANNEL,
-};
+use mc1_store::store::PendingSendTarget;
 use mc1_store::store::watchlist::zc_vcontact_public_key;
 use meshcore::{
     CommandCode, ContactFlags, ContactType, ErrorCode, MeshContact, ResponseCode, TextType,
@@ -197,10 +199,9 @@ pub fn connect_bt(engine: &mut AppEngine, name: &str, clock: EngineClock) -> Vec
     let fx = engine
         .step(
             EngineInput::TransportConnected {
-                transport_id: DeviceId(uuid(1)),
-                connection_method: Some(ConnectionMethodDto::Bluetooth {
+                endpoint: Some(RadioEndpoint::Bluetooth {
+                    address: BluetoothAddress::CoreBluetoothUuid(uuid(1)),
                     display_name: Some(name.into()),
-                    peripheral_uuid: uuid(1),
                 }),
                 utc_offset_secs: None,
             },
@@ -220,7 +221,6 @@ pub fn begin_factory_reset(
     engine
         .step(
             EngineInput::BeginRadioErase {
-                device_id: DeviceId(uuid(1)),
                 radio_id,
                 is_factory_reset: true,
             },
@@ -461,7 +461,6 @@ pub fn drive_to_ready(
 #[allow(dead_code, clippy::too_many_arguments)]
 pub fn drive_to_get_contacts(
     engine: &mut AppEngine,
-    transport_id: DeviceId,
     fw: u8,
     max_contacts: u16,
     max_channels: u8,
@@ -474,8 +473,7 @@ pub fn drive_to_get_contacts(
     let fx0 = engine
         .step(
             EngineInput::TransportConnected {
-                transport_id,
-                connection_method: None,
+                endpoint: None,
                 utc_offset_secs: None,
             },
             clk(t0, u0),
@@ -725,34 +723,38 @@ pub fn make_test_message_dto(
     id: UuidBytes,
     radio_id: RadioId,
     contact_id: Option<UuidBytes>,
-    channel_index: Option<u8>,
+    channel_id: Option<UuidBytes>,
     text: &str,
     timestamp: u32,
     direction: i64,
-    status: i64,
+    status: MessageStatus,
 ) -> MessageDto {
     let f = false;
     MessageDto {
         ack_code: None,
-        channel_index,
+        admitted_seq: 0,
+        channel_id,
         contact_id,
         contains_self_mention: f,
         created_at: f64::from(timestamp),
         deduplication_key: None,
         direction,
         failure_seen: f,
+        has_inline_media: mc1_codecs::media::has_inline_media_text(text),
+        has_wire_send_time: true,
         heard_repeats: 0,
         id,
-        is_read: direction == 1,
         link_preview_fetched: f,
         link_preview_icon_data: None,
         link_preview_image_data: None,
         link_preview_title: None,
         link_preview_url: None,
         max_retry_attempts: 0,
+        media_blob: None,
         mention_seen: f,
         path_length: 0,
         path_nodes: None,
+        payload_kind: MessagePayloadKind::Text,
         radio_id: radio_id.0,
         reaction_sender_name: None,
         reaction_summary: None,
@@ -951,57 +953,35 @@ pub fn drive_empty_sync(
 #[allow(dead_code)]
 pub fn complete_handshake(
     engine: &mut AppEngine,
-    transport_id: DeviceId,
     pk: [u8; 32],
     name: &str,
     fw: u8,
-    connection_method: Option<ConnectionMethodDto>,
+    endpoint: Option<RadioEndpoint>,
     clk: EngineClock,
 ) -> (LinkGeneration, Vec<EngineEffect>, Vec<u8>) {
-    complete_handshake_with_contacts(
-        engine,
-        transport_id,
-        pk,
-        name,
-        fw,
-        connection_method,
-        &[],
-        clk,
-    )
+    complete_handshake_with_contacts(engine, pk, name, fw, endpoint, &[], clk)
 }
 
 #[allow(dead_code, clippy::too_many_arguments)]
 pub fn complete_handshake_with_contacts(
     engine: &mut AppEngine,
-    transport_id: DeviceId,
     pk: [u8; 32],
     name: &str,
     fw: u8,
-    connection_method: Option<ConnectionMethodDto>,
+    endpoint: Option<RadioEndpoint>,
     contacts: &[MeshContact],
     clk: EngineClock,
 ) -> (LinkGeneration, Vec<EngineEffect>, Vec<u8>) {
-    complete_handshake_with_state(
-        engine,
-        transport_id,
-        pk,
-        name,
-        fw,
-        connection_method,
-        contacts,
-        &[],
-        clk,
-    )
+    complete_handshake_with_state(engine, pk, name, fw, endpoint, contacts, &[], clk)
 }
 
 #[allow(dead_code, clippy::too_many_arguments)]
 pub fn complete_handshake_with_state(
     engine: &mut AppEngine,
-    transport_id: DeviceId,
     pk: [u8; 32],
     name: &str,
     fw: u8,
-    connection_method: Option<ConnectionMethodDto>,
+    endpoint: Option<RadioEndpoint>,
     contacts: &[MeshContact],
     channels: &[(u8, String, [u8; 16])],
     clk: EngineClock,
@@ -1018,8 +998,7 @@ pub fn complete_handshake_with_state(
     let e0 = engine
         .step(
             EngineInput::TransportConnected {
-                transport_id,
-                connection_method,
+                endpoint,
                 utc_offset_secs: None,
             },
             clk,
@@ -1121,7 +1100,6 @@ pub fn seed_session_dto(
 #[allow(dead_code, clippy::too_many_arguments)]
 pub fn drive_to_ready_with(
     engine: &mut AppEngine,
-    transport_id: DeviceId,
     pk: [u8; 32],
     self_name: &str,
     fw: u8,
@@ -1139,8 +1117,7 @@ pub fn drive_to_ready_with(
     let e0 = engine
         .step(
             EngineInput::TransportConnected {
-                transport_id,
-                connection_method: None,
+                endpoint: None,
                 utc_offset_secs: None,
             },
             clk,
@@ -1168,15 +1145,8 @@ pub fn drive_to_ready_with(
 }
 
 #[allow(dead_code)]
-pub fn seed_device(
-    id: UuidBytes,
-    radio_id: UuidBytes,
-    pk: [u8; 32],
-    name: &str,
-    is_active: bool,
-) -> DeviceDto {
+pub fn seed_device(radio_id: UuidBytes, pk: [u8; 32], name: &str) -> DeviceDto {
     DeviceDto {
-        id,
         radio_id,
         public_key: pk.to_vec(),
         node_name: name.to_owned(),
@@ -1212,10 +1182,10 @@ pub fn seed_device(
         advert_location_policy: 0,
         last_connected: f64::from(FIXED_EPOCH),
         last_contact_sync: 0,
-        is_active,
         ocv_preset: Some("liIon".to_owned()),
         custom_ocv_array_string: None,
-        connection_methods: Vec::new(),
+        endpoints: Vec::new(),
+        pairing_state: PairingState::Ghost,
         known_regions: Vec::new(),
         applied_radio_preset_id: None,
     }
@@ -1259,14 +1229,40 @@ pub fn assert_engine_invariants(
     {
         for r in store.fetch_pending_sends(rid.0).expect("pending") {
             chk(r.radio_id == rid.0, "pending send leaked radio_id");
-            if let Some(m) = store.fetch_message(r.message_id).expect("msg") {
-                chk(m.radio_id == rid.0, "pending send cross-radio msg");
-                let bad = r.ack_deadline.is_none()
-                    && r.attempt_count.unwrap_or(0) > 0
-                    && m.status == MESSAGE_STATUS_FAILED;
-                chk(!bad, "retained attempted row for FAILED");
-            } else {
-                chk(r.ack_deadline.is_none(), "orphaned ACK-owner pending send");
+            match r.target {
+                PendingSendTarget::TextSend { message_id, .. }
+                | PendingSendTarget::DatagramSend { message_id, .. } => {
+                    if let Some(m) = store.fetch_message(message_id).expect("msg") {
+                        chk(m.radio_id == rid.0, "pending send cross-radio msg");
+                        let bad = r.ack_deadline.is_none()
+                            && r.attempt_count.unwrap_or(0) > 0
+                            && m.status.is_failed();
+                        chk(!bad, "retained attempted row for FAILED");
+                    } else {
+                        chk(r.ack_deadline.is_none(), "orphaned ACK-owner pending send");
+                    }
+                }
+                PendingSendTarget::ReactionSend { reaction_id, .. } => {
+                    if let Some(rxn) = store.fetch_reaction(reaction_id).expect("reaction") {
+                        chk(rxn.radio_id == rid.0, "pending send cross-radio reaction");
+                        let bad = r.ack_deadline.is_none()
+                            && r.attempt_count.unwrap_or(0) > 0
+                            && rxn.status == ReactionStatus::OutgoingFailed;
+                        chk(!bad, "retained attempted row for FAILED reaction");
+                    } else {
+                        chk(r.ack_deadline.is_none(), "orphaned ACK-owner reaction send");
+                    }
+                }
+                PendingSendTarget::RoomPostSend { room_message_id } => {
+                    if let Some(rm) = store.fetch_room_message(room_message_id).expect("room msg") {
+                        let bad = r.ack_deadline.is_none()
+                            && r.attempt_count.unwrap_or(0) > 0
+                            && rm.status.is_failed();
+                        chk(!bad, "retained attempted row for FAILED room post");
+                    } else {
+                        chk(r.ack_deadline.is_none(), "orphaned ACK-owner room send");
+                    }
+                }
             }
         }
     }
@@ -1293,14 +1289,33 @@ pub fn assert_engine_invariants(
                 "disconnected radio has connected non-room session",
             );
             for p in store.fetch_pending_sends(d.radio_id).expect("disc pending") {
-                if p.ack_deadline.is_none()
-                    && p.attempt_count.unwrap_or(0) > 0
-                    && let Some(m) = store.fetch_message(p.message_id).expect("msg")
-                {
-                    chk(
-                        m.status != MESSAGE_STATUS_FAILED,
-                        "disconnected retained FAILED",
-                    );
+                if p.ack_deadline.is_none() && p.attempt_count.unwrap_or(0) > 0 {
+                    match p.target {
+                        PendingSendTarget::TextSend { message_id, .. }
+                        | PendingSendTarget::DatagramSend { message_id, .. } => {
+                            if let Some(m) = store.fetch_message(message_id).expect("msg") {
+                                chk(!m.status.is_failed(), "disconnected retained FAILED");
+                            }
+                        }
+                        PendingSendTarget::ReactionSend { reaction_id, .. } => {
+                            if let Some(r) = store.fetch_reaction(reaction_id).expect("reaction") {
+                                chk(
+                                    r.status != ReactionStatus::OutgoingFailed,
+                                    "disconnected retained FAILED reaction",
+                                );
+                            }
+                        }
+                        PendingSendTarget::RoomPostSend { room_message_id } => {
+                            if let Some(rm) =
+                                store.fetch_room_message(room_message_id).expect("room msg")
+                            {
+                                chk(
+                                    !rm.status.is_failed(),
+                                    "disconnected retained FAILED room post",
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1316,8 +1331,8 @@ pub fn assert_engine_invariants(
     };
     chk(
         q(
-            "SELECT COUNT(*) FROM pending_sends WHERE kind_raw_value = ?1 AND ack_deadline IS NOT NULL;",
-            &[PENDING_SEND_KIND_CHANNEL],
+            "SELECT COUNT(*) FROM pending_sends WHERE (kind = 'datagram_send' OR (kind IN ('text_send', 'reaction_send') AND channel_id IS NOT NULL)) AND ack_deadline IS NOT NULL;",
+            &[],
         ) == 0,
         "ch ack_deadline",
     );
@@ -1326,17 +1341,49 @@ pub fn assert_engine_invariants(
         .is_some_and(|a| a.phase() == ConnectionPhase::Ready)
     {
         chk(
-            q(
-                "SELECT COUNT(*) FROM pending_sends ps JOIN messages m ON m.id = ps.message_id WHERE m.status_raw_value = ?1;",
-                &[MESSAGE_STATUS_DELIVERED],
-            ) == 0,
+            store
+                .with_read(|c| {
+                    Ok(c.query_row(
+                        "SELECT COUNT(*) FROM pending_sends ps JOIN messages m ON m.id = ps.message_id WHERE m.status = ?1;",
+                        [DmDeliveryStatus::Delivered.as_sql_str()],
+                        |r| r.get::<_, i64>(0),
+                    )?)
+                })
+                .expect("sql")
+                == 0,
             "DELIVERED pending_send",
         );
         chk(
             q(
-                "SELECT COUNT(*) FROM pending_sends ps JOIN messages m ON m.id = ps.message_id WHERE ps.kind_raw_value = ?1 AND ps.is_resend = 0 AND COALESCE(ps.attempt_count, 0) > 0 AND m.status_raw_value = ?2;",
-                &[PENDING_SEND_KIND_CHANNEL, MESSAGE_STATUS_SENT],
+                "SELECT COUNT(*) FROM pending_sends ps JOIN reactions r ON r.id = ps.reaction_id WHERE r.status_raw_value = ?1;",
+                &[ReactionStatus::OutgoingDelivered.as_i64()],
             ) == 0,
+            "DELIVERED reaction pending_send",
+        );
+        chk(
+            store
+                .with_read(|c| {
+                    Ok(c.query_row(
+                        "SELECT COUNT(*) FROM pending_sends ps JOIN room_messages rm ON rm.id = ps.room_message_id WHERE rm.status = ?1 AND rm.ack_code IS NOT NULL;",
+                        [RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent).as_sql_str()],
+                        |r| r.get::<_, i64>(0),
+                    )?)
+                })
+                .expect("sql")
+                == 0,
+            "DELIVERED room post pending_send",
+        );
+        chk(
+            store
+                .with_read(|c| {
+                    Ok(c.query_row(
+                        "SELECT COUNT(*) FROM pending_sends ps JOIN messages m ON m.id = ps.message_id WHERE (ps.kind = 'datagram_send' OR (ps.kind = 'text_send' AND ps.channel_id IS NOT NULL)) AND ps.is_resend = 0 AND COALESCE(ps.attempt_count, 0) > 0 AND m.status = ?1;",
+                        [BroadcastDeliveryStatus::Sent.as_sql_str()],
+                        |r| r.get::<_, i64>(0),
+                    )?)
+                })
+                .expect("sql")
+                == 0,
             "non-resend ch > 0",
         );
     }
@@ -1353,6 +1400,20 @@ pub fn assert_engine_invariants(
             &[],
         ) == 0,
         "pending_sends/messages leak",
+    );
+    chk(
+        q(
+            "SELECT COUNT(*) FROM pending_sends ps JOIN reactions r ON r.id = ps.reaction_id WHERE ps.radio_id != r.radio_id;",
+            &[],
+        ) == 0,
+        "pending_sends/reactions leak",
+    );
+    chk(
+        q(
+            "SELECT COUNT(*) FROM pending_sends ps JOIN room_messages rm ON rm.id = ps.room_message_id JOIN remote_node_sessions rs ON rs.id = rm.session_id WHERE ps.radio_id != rs.radio_id;",
+            &[],
+        ) == 0,
+        "pending_sends/room_messages leak",
     );
 }
 

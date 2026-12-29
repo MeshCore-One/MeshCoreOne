@@ -5,16 +5,19 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import one.meshcore.backup.ChannelDto
-import one.meshcore.chat.ChatConversationID
 import one.meshcore.chat.ConversationListStore
 import one.meshcore.connection.ActiveSessionProvider
 import one.meshcore.di.AppRuntimeChannels
 import one.meshcore.di.ListInvalidationBus
 import one.meshcore.model.Uuid
+import one.meshcore.model.toUppercaseHex
+import one.meshcore.navigation.ChannelRef
 import one.meshcore.notification.ConversationKey
 import one.meshcore.notification.NotificationCoordinator
 import one.meshcore.notification.removeDeliveredForChannel
 import one.meshcore.rust.RustHostServices
+import one.meshcore.rust.RustRuntimeHostProvider
+import one.meshcore.rust.stores.RustConversationListStore
 import one.meshcore.session.RadioSettingsCommandController
 import one.meshcore.ui.regionDiscoverStatusMessage
 
@@ -23,6 +26,7 @@ import one.meshcore.ui.regionDiscoverStatusMessage
 class ChannelInfoDependenciesFactory(
     private val appContext: Context,
     private val conversationListStore: ConversationListStore,
+    private val rustHostProvider: RustRuntimeHostProvider,
     private val activeSession: ActiveSessionProvider,
     private val runtimeChannels: AppRuntimeChannels,
     private val radioSettingsController: RadioSettingsCommandController,
@@ -32,6 +36,11 @@ class ChannelInfoDependenciesFactory(
     private fun servicesForRadio(radioID: Uuid): RustHostServices? = activeSession.services?.takeIf {
         it.activeRadioId == radioID
     }
+
+    internal suspend fun offlineChannelService(): ChannelService = ChannelService(
+        host = rustHostProvider.awaitHost(),
+        store = RustConversationListStore(rustHostProvider),
+    )
 
     fun buildForRadio(radioID: Uuid): ChannelInfoController.Dependencies = ChannelInfoController.Dependencies(
         channelService = { servicesForRadio(radioID)?.channelService },
@@ -68,22 +77,32 @@ class ChannelInfoDependenciesFactory(
         removeKnownRegion = { region ->
             if (servicesForRadio(radioID) != null) radioSettingsController.removeKnownRegion(region)
         },
-        clearChannelNotifications = { index, radio ->
-            notificationCoordinator.removeDeliveredForChannel(radio, index)
+        clearChannelNotifications = { channelID, radio ->
+            notificationCoordinator.removeDeliveredForChannel(radio, channelID)
             notificationCoordinator.updateBadge()
         },
-        removeChannelShortcut = { index, radio ->
-            notificationCoordinator.removeConversationShortcuts(listOf(ConversationKey.channel(radio, index)))
+        removeChannelShortcut = { channelID, radio ->
+            notificationCoordinator.removeConversationShortcuts(listOf(ConversationKey.channel(radio, channelID)))
         },
         isRadioReady = {
             servicesForRadio(radioID) != null && activeSession.connectionState.value.isReady
         },
         savedChannel = { held -> conversationListStore.fetchChannelById(held.id) },
+        offlineChannelService = { offlineChannelService() },
     )
 
-    suspend fun loadChannelInfoContext(channelId: String): Pair<ChannelDto, ChannelInfoController.Dependencies>? {
-        val channel = conversationListStore.fetchChannelById(Uuid.normalized(channelId)) ?: return null
-        val conversationID = ChatConversationID.channel(radioID = channel.radioID, channelIndex = channel.index)
-        return channel to buildForRadio(conversationID.radioID)
+    suspend fun loadChannelInfoContext(
+        channelRef: ChannelRef,
+        activeRadioId: Uuid,
+    ): Pair<ChannelDto, ChannelInfoController.Dependencies>? {
+        val channel = when (channelRef) {
+            is ChannelRef.ById -> conversationListStore.fetchChannelById(channelRef.id)
+                ?.takeIf { it.radioID == activeRadioId }
+            is ChannelRef.BySecret -> conversationListStore.fetchChannels(activeRadioId)
+                .firstOrNull { it.secret.toUppercaseHex().equals(channelRef.secretHex, ignoreCase = true) }
+            is ChannelRef.BySlot -> conversationListStore.fetchChannels(activeRadioId)
+                .firstOrNull { it.slotIndex == channelRef.slotIndex }
+        } ?: return null
+        return channel to buildForRadio(channel.radioID)
     }
 }

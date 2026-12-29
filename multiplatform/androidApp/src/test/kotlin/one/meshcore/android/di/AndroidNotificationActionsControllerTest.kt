@@ -20,6 +20,7 @@ import one.meshcore.android.ConnectionServiceCoordinator
 import one.meshcore.android.NotificationActionReceiver
 import one.meshcore.android.ShadowMapLibre
 import one.meshcore.android.seedRustStore
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.ConnectionIntent
 import one.meshcore.connection.persistLastConnection
 import one.meshcore.model.ContactType
@@ -74,7 +75,6 @@ class AndroidNotificationActionsControllerTest {
         try {
             graph.appSessionCoordinator.awaitInitialOfflineData()
             val device = testDeviceDto(
-                id = DEVICE_ID,
                 radioID = RADIO_ID,
                 publicKey = ByteArray(PUBLIC_KEY_BYTES) { 0x22 },
                 nodeName = "TestRadio",
@@ -87,9 +87,9 @@ class AndroidNotificationActionsControllerTest {
                 typeRawValue = ContactType.CHAT.raw,
             )
             graph.seedRustStore(devices = listOf(device), contacts = listOf(contact))
-            graph.preferencesStore.persistLastConnection(DEVICE_ID, RADIO_ID, "TestRadio", DEVICE_ID.value)
+            graph.preferencesStore.persistLastConnection(RADIO_ID, "TestRadio", DEVICE_ID.value)
             graph.activePartitionTracker.refresh()
-            runCatching { graph.radioTransport.activateLastBle("AA:BB:CC:DD:EE:99") }
+            runCatching { graph.radioTransport.activateLastBle(BleMac.parse("AA:BB:CC:DD:EE:99")) }
             assertTrue(graph.radioTransport.wantsConnection)
             assertFalse(graph.radioTransport.state.value.isLinkUp)
             while (shadowApp.nextStartedService != null) Unit
@@ -130,7 +130,6 @@ class AndroidNotificationActionsControllerTest {
         try {
             graph.appSessionCoordinator.awaitInitialOfflineData()
             val device = testDeviceDto(
-                id = DEVICE_ID,
                 radioID = RADIO_ID,
                 publicKey = ByteArray(PUBLIC_KEY_BYTES) { 0x22 },
                 nodeName = "TestRadio",
@@ -143,7 +142,7 @@ class AndroidNotificationActionsControllerTest {
                 typeRawValue = ContactType.CHAT.raw,
             )
             graph.seedRustStore(devices = listOf(device), contacts = listOf(contact))
-            graph.preferencesStore.persistLastConnection(DEVICE_ID, RADIO_ID, "TestRadio", DEVICE_ID.value)
+            graph.preferencesStore.persistLastConnection(RADIO_ID, "TestRadio", DEVICE_ID.value)
             graph.activePartitionTracker.refresh()
             val key = ConversationKey.direct(CONTACT_ID)
 

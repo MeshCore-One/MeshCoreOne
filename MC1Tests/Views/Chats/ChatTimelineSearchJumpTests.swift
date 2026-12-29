@@ -47,7 +47,7 @@ struct ChatTimelineSearchJumpTests {
       id: id,
       radioID: radioID,
       contactID: contactID,
-      channelIndex: nil,
+      channelID: nil,
       text: text,
       timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),

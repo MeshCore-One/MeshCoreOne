@@ -51,8 +51,8 @@ enum GlobalSearchHitNavigation {
       }
       return .direct(contact)
     case .channel:
-      guard let channelIndex = hit.channelIndex,
-            let channel = try? await dataStore.fetchChannel(radioID: radioID, index: channelIndex),
+      guard let channel = try? await dataStore.fetchChannel(id: hit.conversationID),
+            channel.radioID == radioID,
             !channel.name.isEmpty || channel.hasSecret else {
         return nil
       }

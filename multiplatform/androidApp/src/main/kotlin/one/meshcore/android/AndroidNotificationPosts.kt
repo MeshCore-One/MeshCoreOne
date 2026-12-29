@@ -71,7 +71,7 @@ internal class AndroidNotificationPosts(private val host: AndroidNotificationHos
     }
 
     override suspend fun postChannel(notification: ChannelMessageNotification) {
-        val key = ConversationKey.channel(notification.radioID, notification.channelIndex)
+        val key = ConversationKey.channel(notification.radioID, notification.channelID)
         val sender = notification.senderName?.takeIf { it.isNotBlank() } ?: notification.title
         postConversation(
             ConversationMessageContent(

@@ -120,7 +120,11 @@ value class Uuid private constructor(val value: String) {
     companion object {
         operator fun invoke(raw: String): Uuid = normalized(raw)
 
-        fun normalized(raw: String): Uuid = Uuid(raw.uppercase())
+        @OptIn(ExperimentalUuidApi::class)
+        fun normalized(raw: String): Uuid = Uuid(kotlin.uuid.Uuid.parse(raw).toString().uppercase())
+
+        @OptIn(ExperimentalUuidApi::class)
+        fun parseOrNull(raw: String): Uuid? = runCatching { normalized(raw) }.getOrNull()
 
         @OptIn(ExperimentalUuidApi::class)
         fun fromBytes(bytes: ByteArray): Uuid = normalized(kotlin.uuid.Uuid.fromByteArray(bytes).toString())
@@ -135,5 +139,8 @@ object UuidSerializer : KSerializer<Uuid> {
 
     override fun serialize(encoder: Encoder, value: Uuid) = encoder.encodeString(value.value.uppercase())
 
-    override fun deserialize(decoder: Decoder): Uuid = Uuid.normalized(decoder.decodeString())
+    override fun deserialize(decoder: Decoder): Uuid {
+        val raw = decoder.decodeString()
+        return Uuid.parseOrNull(raw) ?: throw SerializationException("Invalid UUID: $raw")
+    }
 }

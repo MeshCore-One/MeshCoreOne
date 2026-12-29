@@ -86,7 +86,7 @@ internal fun ShellSheetContent(route: ShellSheetRoute, viewModel: AppRootViewMod
                 onDone = dismiss,
                 onAdded = { contactId ->
                     dismiss()
-                    if (contactId != null) coordinator.navigateToContactDetail(contactId)
+                    if (contactId != null) coordinator.navigateToContactDetail(Uuid.normalized(contactId))
                 },
             )
         }
@@ -106,7 +106,7 @@ internal fun ShellSheetContent(route: ShellSheetRoute, viewModel: AppRootViewMod
                 onDismiss = dismiss,
                 onJoined = { channel ->
                     dismiss()
-                    coordinator.navigateToChannel(channel.id.value)
+                    coordinator.navigateToChannel(channel.id)
                 },
             )
         }
@@ -117,7 +117,7 @@ internal fun ShellSheetContent(route: ShellSheetRoute, viewModel: AppRootViewMod
                 viewModel = viewModel,
                 onDismiss = dismiss,
                 onOpenContact = { contactId ->
-                    viewModel.coordinator.navigateToContactDetail(contactId)
+                    viewModel.coordinator.navigateToContactDetail(Uuid.normalized(contactId))
                     dismiss()
                 },
             )
@@ -138,7 +138,7 @@ internal fun ShellSheetContent(route: ShellSheetRoute, viewModel: AppRootViewMod
                 onDismiss = dismiss,
                 onJoined = { channel ->
                     dismiss()
-                    coordinator.navigateToChannel(channel.id.value)
+                    coordinator.navigateToChannel(channel.id)
                 },
             )
         }

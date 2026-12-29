@@ -4,10 +4,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import one.meshcore.backup.MessageContent
 import one.meshcore.backup.MessageDto
+import one.meshcore.backup.MessagePayloadKind
 import one.meshcore.chat.ChatConstants
 import one.meshcore.chat.DeduplicationKey
 import one.meshcore.chat.isDatagramMeshSeq
+import one.meshcore.chat.meshSeq
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.TextType
@@ -382,30 +385,82 @@ class MeshSeqCodecTest {
             MeshSeqTransport.dataField(text = "plain text", senderName = "Ada", sendTime = sendTime)
         }
 
+        val testChannelId = Uuid("00000000-0000-0000-0000-000000000003")
         val matchingKey = "${DeduplicationKey.CHANNEL_PREFIX}1-${DeduplicationKey.CHANNEL_MESH_SEQ_MARKER}-abcd"
         val incomingDatagram = sampleMessage(
-            text = ringtone,
-            channelIndex = 1,
+            text = "",
+            channelID = testChannelId,
             direction = MessageDirection.INCOMING,
             senderNodeName = "Alice",
             deduplicationKey = matchingKey,
+            payloadKind = MessagePayloadKind.MESH_SEQ,
+            mediaBlob = payload,
         )
         assertTrue(incomingDatagram.isDatagramMeshSeq)
-        assertFalse(incomingDatagram.copy(text = "sq1:hello").isDatagramMeshSeq)
-        assertFalse(incomingDatagram.copy(text = "plain text").isDatagramMeshSeq)
-        assertFalse(incomingDatagram.copy(deduplicationKey = "ch-1-other").isDatagramMeshSeq)
-        assertFalse(incomingDatagram.copy(channelIndex = null).isDatagramMeshSeq)
+        assertFalse(incomingDatagram.copy(payloadKind = MessagePayloadKind.TEXT).isDatagramMeshSeq)
+        assertFalse(incomingDatagram.copy(channelID = null).isDatagramMeshSeq)
 
         val outgoingDatagram = sampleMessage(
-            text = ringtone,
-            channelIndex = 1,
+            text = "",
+            channelID = testChannelId,
             direction = MessageDirection.OUTGOING,
             senderNodeName = "Alice",
             deduplicationKey = null,
+            payloadKind = MessagePayloadKind.MESH_SEQ,
+            mediaBlob = payload,
         )
         assertTrue(outgoingDatagram.isDatagramMeshSeq)
-        assertFalse(outgoingDatagram.copy(senderNodeName = null).isDatagramMeshSeq)
-        assertFalse(outgoingDatagram.copy(channelIndex = null).isDatagramMeshSeq)
+        assertFalse(outgoingDatagram.copy(payloadKind = MessagePayloadKind.TEXT).isDatagramMeshSeq)
+        assertFalse(outgoingDatagram.copy(channelID = null).isDatagramMeshSeq)
+    }
+
+    @Test
+    fun `byte-slice MeshSeq decoders and synth prepare round-trip raw payload bytes`() = runTest {
+        val ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
+        val valid = assertIs<MeshSeqCodec.PastedInspection.Valid>(MeshSeqCodec.inspectPasted(ringtone))
+        val rawBytes = valid.rawPayload
+
+        val summary = assertNotNull(MeshSeqCodec.parseBytes(rawBytes))
+        assertTrue(summary.isPlayable)
+        assertEquals(ringtone, summary.canonicalText)
+        assertContentEquals(rawBytes, summary.playbackPayloadBytes())
+
+        val copyOut = assertNotNull(summary.playbackPayloadBytes())
+        copyOut[0] = 0x00
+        assertContentEquals(rawBytes, summary.playbackPayloadBytes())
+
+        assertEquals(
+            "Music sequence",
+            MeshSeqCodec.fastDisplaySummaryBytes(rawBytes, fallbackTitle = "Music sequence"),
+        )
+        assertNull(MeshSeqCodec.parseBytes(byteArrayOf(0x01, 0x02)))
+        assertNull(MeshSeqCodec.fastDisplaySummaryBytes(byteArrayOf(0x01, 0x02), fallbackTitle = "Music sequence"))
+
+        val binaryMessage = sampleMessage(
+            text = "",
+            channelID = Uuid("00000000-0000-0000-0000-000000000003"),
+            direction = MessageDirection.INCOMING,
+            senderNodeName = "Alice",
+            deduplicationKey = null,
+            payloadKind = MessagePayloadKind.MESH_SEQ,
+            content = MessageContent.MeshSeqBytes(rawBytes),
+        )
+        val decoded = assertIs<MeshSeqContent.Sequence>(binaryMessage.meshSeq)
+        assertEquals(ringtone, decoded.summary.canonicalText)
+
+        val plan = assertNotNull(MeshSeqSynth.prepare(rawBytes))
+        try {
+            assertTrue(plan.isPlayable)
+        } finally {
+            plan.close()
+        }
+
+        val cancelledJob = Job().apply { cancel() }
+        assertFailsWith<CancellationException> {
+            withContext(cancelledJob) {
+                MeshSeqSynth.prepare(rawBytes)
+            }
+        }
     }
 
     @Test
@@ -511,10 +566,13 @@ class MeshSeqCodecTest {
 
     private fun sampleMessage(
         text: String,
-        channelIndex: Int?,
+        channelID: Uuid?,
         direction: MessageDirection,
         senderNodeName: String?,
         deduplicationKey: String?,
+        payloadKind: MessagePayloadKind = MessagePayloadKind.TEXT,
+        mediaBlob: ByteArray? = null,
+        content: MessageContent = MessageContent.Text(text, hasInlineMedia = true),
     ): MessageDto = MessageDto(
         id = Uuid("00000000-0000-0000-0000-000000000001"),
         radioID = Uuid("00000000-0000-0000-0000-000000000002"),
@@ -534,9 +592,12 @@ class MeshSeqCodecTest {
         containsSelfMention = false,
         mentionSeen = false,
         timestampCorrected = false,
-        channelIndex = channelIndex,
+        channelID = channelID,
         senderNodeName = senderNodeName,
         deduplicationKey = deduplicationKey,
+        payloadKind = payloadKind,
+        mediaBlob = mediaBlob,
+        content = content,
     )
 
     private fun playableBody(messageBytes: Int): ByteArray {

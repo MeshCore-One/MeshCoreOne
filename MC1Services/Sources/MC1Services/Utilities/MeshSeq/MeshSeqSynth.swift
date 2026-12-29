@@ -8,7 +8,7 @@ public enum MeshSeqSynth: Sendable {
   public struct Plan: Sendable {
     private let inner: MC1FFIBindings.MeshSeqPreparedPlan
 
-    fileprivate init(inner: MC1FFIBindings.MeshSeqPreparedPlan) {
+    init(inner: MC1FFIBindings.MeshSeqPreparedPlan) {
       self.inner = inner
     }
 
@@ -74,6 +74,16 @@ public enum MeshSeqSynth: Sendable {
     }
   }
 
+  public static func prepare(payload: Data) async -> Plan? {
+    if Task.isCancelled { return nil }
+    let cancelToken = FfiCancelToken()
+    return await withTaskCancellationHandler {
+      await prepareOffActor(payload: payload, cancelToken: cancelToken)
+    } onCancel: {
+      cancelToken.cancel()
+    }
+  }
+
   public static func decodeSamples(fromF32LE data: Data) -> [Float] {
     let floatSize = MemoryLayout<Float>.stride
     let sampleCount = data.count / floatSize
@@ -108,6 +118,21 @@ public enum MeshSeqSynth: Sendable {
       return nil
     }
     guard let plan = prepareMeshSeqPlan(canonicalText: canonicalText, cancel: cancelToken) else {
+      return nil
+    }
+    return Plan(inner: plan)
+  }
+
+  @concurrent
+  private static func prepareOffActor(
+    payload: Data,
+    cancelToken: FfiCancelToken
+  ) async -> Plan? {
+    if Task.isCancelled {
+      cancelToken.cancel()
+      return nil
+    }
+    guard let plan = prepareMeshSeqPlanBytes(bytes: payload, cancel: cancelToken) else {
       return nil
     }
     return Plan(inner: plan)

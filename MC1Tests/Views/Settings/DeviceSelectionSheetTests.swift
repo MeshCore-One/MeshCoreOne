@@ -16,22 +16,33 @@ struct DeviceSelectionFilterTests {
 
   @Test
   func `BLE device registered with AccessorySetupKit is shown`() {
-    let id = UUID()
+    let peripheralID = UUID()
     let device = makeDevice(
-      id: id,
-      connectionMethods: [.bluetooth(peripheralUUID: id, displayName: "Radio")]
+      connectionMethods: [.bluetooth(peripheralUUID: peripheralID, displayName: "Radio")]
     )
 
-    #expect(DeviceSelectionFilter.isConnectable(device, pairedAccessoryIDs: [id]))
+    #expect(DeviceSelectionFilter.isConnectable(device, pairedAccessoryIDs: [peripheralID]))
   }
 
   @Test
   func `BLE device missing from ASK is hidden (imported shadow)`() {
-    let device = makeDevice(connectionMethods: [
-      .bluetooth(peripheralUUID: UUID(), displayName: "Radio")
-    ])
+    let device = makeDevice(
+      pairingState: .importedUnpaired,
+      connectionMethods: [.bluetooth(peripheralUUID: UUID(), displayName: "Radio")]
+    )
 
     #expect(!DeviceSelectionFilter.isConnectable(device, pairedAccessoryIDs: [UUID()]))
+  }
+
+  @Test
+  func `ghost device with stale BLE method is hidden even when ASK knows its peripheral id`() {
+    let peripheralID = UUID()
+    let device = makeDevice(
+      pairingState: .ghost,
+      connectionMethods: [.bluetooth(peripheralUUID: peripheralID, displayName: "Radio")]
+    )
+
+    #expect(!DeviceSelectionFilter.isConnectable(device, pairedAccessoryIDs: [peripheralID]))
   }
 
   @Test
@@ -42,11 +53,11 @@ struct DeviceSelectionFilterTests {
   }
 
   @Test
-  func `Device with empty connection methods is shown when ASK knows its id`() {
-    let id = UUID()
-    let device = makeDevice(id: id, connectionMethods: [])
+  func `Device with empty connection methods is hidden even when ASK knows its radioID`() {
+    let radioID = UUID()
+    let device = makeDevice(radioID: radioID, connectionMethods: [])
 
-    #expect(DeviceSelectionFilter.isConnectable(device, pairedAccessoryIDs: [id]))
+    #expect(!DeviceSelectionFilter.isConnectable(device, pairedAccessoryIDs: [radioID]))
   }
 
   @Test
@@ -60,52 +71,57 @@ struct DeviceSelectionFilterTests {
   }
 
   @Test
-  func `macOS: BLE device with a stored bluetooth method is shown (no ASK registry)`() {
-    let device = makeDevice(connectionMethods: [
-      .bluetooth(peripheralUUID: UUID(), displayName: "Radio")
-    ])
+  func `macOS: paired BLE device with a stored bluetooth method is shown (no ASK registry)`() {
+    let device = makeDevice(
+      pairingState: .paired,
+      connectionMethods: [.bluetooth(peripheralUUID: UUID(), displayName: "Radio")]
+    )
 
-    // On macOS pairedAccessoryIDs is always empty; the stored method is the signal.
+    // On macOS pairedAccessoryIDs is always empty; pairingState + stored method are the signal.
     #expect(DeviceSelectionFilter.isConnectable(device, pairedAccessoryIDs: [], hasSystemPairingRegistry: false))
   }
 
-  @Test
-  func `macOS: ghost/shadow with no bluetooth method is hidden`() {
-    let device = makeDevice(connectionMethods: [])
+  @Test(arguments: [PairingState.ghost, PairingState.importedUnpaired])
+  func `macOS: ghost or importedUnpaired device is hidden even if a bluetooth method remains`(
+    pairingState: PairingState
+  ) {
+    let device = makeDevice(
+      pairingState: pairingState,
+      connectionMethods: [.bluetooth(peripheralUUID: UUID(), displayName: "Radio")]
+    )
 
     #expect(!DeviceSelectionFilter.isConnectable(device, pairedAccessoryIDs: [], hasSystemPairingRegistry: false))
   }
 
   @Test
-  func `macOS: a method-less device is hidden even when its id is in the registry set`() {
-    let id = UUID()
-    let device = makeDevice(id: id, connectionMethods: [])
+  func `macOS: a method-less device is hidden even when its radioID is in the registry set`() {
+    let radioID = UUID()
+    let device = makeDevice(radioID: radioID, connectionMethods: [])
 
-    // Without a system pairing registry the stored method is the only signal, so a
-    // populated pairedAccessoryIDs must not flip a method-less device to connectable.
-    #expect(!DeviceSelectionFilter.isConnectable(device, pairedAccessoryIDs: [id], hasSystemPairingRegistry: false))
+    #expect(!DeviceSelectionFilter.isConnectable(device, pairedAccessoryIDs: [radioID], hasSystemPairingRegistry: false))
   }
 
   @Test
   func `saved radio and unsaved ASK accessory both appear`() {
-    let savedID = UUID()
+    let savedRadioID = UUID()
+    let savedPeripheralID = UUID()
     let askID = UUID()
     let saved = makeDevice(
-      id: savedID,
-      connectionMethods: [.bluetooth(peripheralUUID: savedID, displayName: "Radio")]
+      radioID: savedRadioID,
+      connectionMethods: [.bluetooth(peripheralUUID: savedPeripheralID, displayName: "Radio")]
     )
 
     let result = DeviceSelectionListBuilder.make(
       saved: [saved],
       accessories: [
-        (id: savedID, name: "Radio"),
+        (id: savedPeripheralID, name: "Radio"),
         (id: askID, name: "Stray")
       ],
       needsSetup: [SystemPairedAccessory(id: askID, name: "Stray")],
       hasSystemPairingRegistry: true
     )
 
-    #expect(result.connectable.map(\.id) == [savedID])
+    #expect(result.connectable.map(\.id) == [savedRadioID])
     #expect(result.needsSetup.map(\.id) == [askID])
     #expect(result.needsSetup.map(\.name) == ["Stray"])
   }
@@ -137,12 +153,12 @@ struct DeviceSelectionFilterTests {
 }
 
 private func makeDevice(
-  id: UUID = UUID(),
+  radioID: UUID = UUID(),
+  pairingState: PairingState = .paired,
   connectionMethods: [ConnectionMethod]
 ) -> DeviceDTO {
   DeviceDTO(
-    id: id,
-    radioID: id,
+    radioID: radioID,
     publicKey: Data(repeating: 0x01, count: 32),
     nodeName: "TestDevice",
     firmwareVersion: 9,
@@ -168,7 +184,7 @@ private func makeDevice(
     advertLocationPolicy: 0,
     lastConnected: Date(),
     lastContactSync: 0,
-    isActive: false,
+    pairingState: pairingState,
     ocvPreset: nil,
     customOCVArrayString: nil,
     connectionMethods: connectionMethods
@@ -212,7 +228,7 @@ struct DeviceConnectionChoiceTests {
     let wifi = ConnectionMethod.wifi(host: "10.0.0.8", port: 5000, displayName: nil)
     let bluetooth = ConnectionMethod.bluetooth(peripheralUUID: peripheralID, displayName: nil)
 
-    let bluetoothDevice = makeDevice(id: deviceID, connectionMethods: [wifi, bluetooth])
+    let bluetoothDevice = makeDevice(radioID: deviceID, connectionMethods: [wifi, bluetooth])
     let bluetoothLast = DeviceConnectionChoice.make(
       device: bluetoothDevice,
       bluetoothAdvertising: true,

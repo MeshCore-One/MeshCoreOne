@@ -18,8 +18,11 @@ data class MeshSeqSummary(
     val loopByDefault: Boolean,
     val message: String?,
     val waveformBars: List<Float>,
+    val rawPayload: ByteArray? = null,
 ) {
     val barCount: Int get() = waveformBars.size
+
+    fun playbackPayloadBytes(): ByteArray? = rawPayload?.copyOf()
 
     val formattedDuration: String
         get() {
@@ -28,6 +31,38 @@ data class MeshSeqSummary(
             val secs = rounded % SECONDS_PER_MINUTE
             return "$mins:${secs.toString().padStart(2, '0')}"
         }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is MeshSeqSummary) return false
+        return canonicalText == other.canonicalText &&
+            payloadByteCount == other.payloadByteCount &&
+            durationSeconds == other.durationSeconds &&
+            isPlayable == other.isPlayable &&
+            bpm == other.bpm &&
+            meterLabel == other.meterLabel &&
+            voiceCount == other.voiceCount &&
+            hasDrums == other.hasDrums &&
+            loopByDefault == other.loopByDefault &&
+            message == other.message &&
+            waveformBars == other.waveformBars &&
+            rawPayload.contentEquals(other.rawPayload)
+    }
+
+    override fun hashCode(): Int {
+        var r = canonicalText.hashCode()
+        r = 31 * r + payloadByteCount
+        r = 31 * r + durationSeconds.hashCode()
+        r = 31 * r + isPlayable.hashCode()
+        r = 31 * r + bpm
+        r = 31 * r + meterLabel.hashCode()
+        r = 31 * r + voiceCount
+        r = 31 * r + hasDrums.hashCode()
+        r = 31 * r + loopByDefault.hashCode()
+        r = 31 * r + (message?.hashCode() ?: 0)
+        r = 31 * r + waveformBars.hashCode()
+        return 31 * r + rawPayload.contentHashCode()
+    }
 
     companion object {
         const val WAVEFORM_BAR_COUNT: Int = 48

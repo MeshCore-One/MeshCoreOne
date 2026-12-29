@@ -94,7 +94,6 @@ public struct BackupManifest: Sendable, Equatable {
 public struct ImportResult: Sendable, Equatable {
   public var counts: [BackupModelKind: PerTypeCounts]
   public var userDefaultsRestored = false
-  public var channelSlotsAffectedByImport: [UUID: Set<UInt8>] = [:]
 
   public init() {
     counts = Dictionary(

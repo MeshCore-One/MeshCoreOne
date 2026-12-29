@@ -14,8 +14,7 @@ struct AppBootstrapStateMachineTests {
       legacyStoreURL: root.appendingPathComponent("default.store"),
       dbDirectory: root.appendingPathComponent("mc1-rust/db", isDirectory: true),
       stagingDirectory: root.appendingPathComponent("mc1-rust/staging", isDirectory: true),
-      legacyTextRulesURL: root.appendingPathComponent("TextRules.json"),
-      rustTextRulesURL: root.appendingPathComponent("mc1-rust/TextRules.json")
+      legacyTextRulesURL: root.appendingPathComponent("TextRules.json")
     )
   }
 

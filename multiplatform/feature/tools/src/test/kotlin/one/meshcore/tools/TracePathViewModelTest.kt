@@ -1276,7 +1276,7 @@ class TracePathViewModelTest {
         try {
             TestRustRuntime("mc1-trace-contacts-").use { runtime ->
                 runtime.seedBackup(
-                    devices = listOf(testDeviceDto(radioID = RADIO, isActive = true)),
+                    devices = listOf(testDeviceDto(radioID = RADIO)),
                     contacts = contacts,
                 )
                 val service = ContactService(runtime.contactStore, now = { 0L }, engine = runtime.host)

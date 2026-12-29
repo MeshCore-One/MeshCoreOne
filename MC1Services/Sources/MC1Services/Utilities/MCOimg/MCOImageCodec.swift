@@ -16,6 +16,10 @@ public enum MCOImageCodec {
     return mcoImageDecodeText(text: text).map(MCOImageContent.init)
   }
 
+  public static func decode(bytes: Data) -> MCOImageContent {
+    MCOImageContent(mcoImageDecodeBytes(bytes: bytes))
+  }
+
   public static func refreshNonce(in text: String) throws -> String {
     do {
       return try mcoImageRefreshNonce(text: text, candidateNonce: UInt8.random(in: .min ... .max))

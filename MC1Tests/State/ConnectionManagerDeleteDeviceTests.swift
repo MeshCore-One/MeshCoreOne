@@ -22,15 +22,16 @@ import Testing
         ASAccessory(bluetoothIdentifier: deviceID, displayName: "Radio")
       ])
 
-      try await env.manager.deleteDevice(id: deviceID)
+      try await env.manager.deleteDevice(radioID: device.radioID)
 
       #expect(env.mockASK.removeAccessoryCallCount == 1)
       #expect(env.mockASK.lastRemovedDeviceID == deviceID)
       #expect(env.mockASK.accessory(for: deviceID) == nil)
-      #expect(try await env.manager.persistenceStore.fetchDevice(id: deviceID) == nil)
+      #expect(try await env.manager.persistenceStore.fetchDevice(bluetoothPeripheralID: deviceID) == nil)
       let ghost = try await env.manager.persistenceStore.fetchDevice(publicKey: publicKey)
       #expect(ghost != nil)
-      #expect(ghost?.id != deviceID)
+      #expect(ghost?.bluetoothPeripheralID == nil)
+      #expect(ghost?.pairingState == .ghost)
       #expect(ghost?.radioID == device.radioID)
       #expect(ghost?.connectionMethods.isEmpty == true)
     }
@@ -52,7 +53,7 @@ import Testing
       _ = try await env.manager.connect(to: deviceID)
 
       try await #expect {
-        try await env.manager.deleteDevice(id: deviceID)
+        try await env.manager.deleteDevice(radioID: device.radioID)
       } throws: { error in
         guard let pairingError = error as? DevicePairingError else { return false }
         if case .cancelled = pairingError { return true }
@@ -61,9 +62,9 @@ import Testing
 
       #expect(env.mockASK.removeAccessoryCallCount == 1)
       #expect(env.mockASK.accessory(for: deviceID) != nil)
-      #expect(try await env.manager.persistenceStore.fetchDevice(id: deviceID)?.id == deviceID)
+      #expect(try await env.manager.persistenceStore.fetchDevice(bluetoothPeripheralID: deviceID)?.radioID == device.radioID)
       #expect(env.manager.connectionState == .ready)
-      #expect(env.manager.connectedDevice?.id == deviceID)
+      #expect(env.manager.connectedDevice?.bluetoothPeripheralID == deviceID)
       #expect(env.manager.connectionIntent.wantsConnection)
     }
 
@@ -77,11 +78,12 @@ import Testing
       let env = try makeEnvironment(devices: [device])
       defer { env.cleanup() }
 
-      try await env.manager.deleteDevice(id: deviceID)
+      try await env.manager.deleteDevice(radioID: device.radioID)
 
       #expect(env.mockASK.removeAccessoryCallCount == 0)
-      #expect(try await env.manager.persistenceStore.fetchDevice(id: deviceID) == nil)
+      #expect(try await env.manager.persistenceStore.fetchDevice(bluetoothPeripheralID: deviceID) == nil)
       let ghost = try await env.manager.persistenceStore.fetchDevice(publicKey: publicKey)
+      #expect(ghost?.pairingState == .ghost)
       #expect(ghost?.connectionMethods.isEmpty == true)
     }
 
@@ -97,7 +99,7 @@ import Testing
       ])
       _ = try await env.manager.connect(to: deviceID)
 
-      try await env.manager.deleteDevice(id: deviceID)
+      try await env.manager.deleteDevice(radioID: device.radioID)
 
       #expect(env.manager.connectedDevice == nil)
       #expect(env.manager.connectionIntent.isUserDisconnected)
@@ -118,9 +120,9 @@ import Testing
       ])
       _ = try await env.manager.connect(to: liveID)
 
-      try await env.manager.deleteDevice(id: siblingID)
+      try await env.manager.deleteDevice(radioID: sibling.radioID)
 
-      #expect(env.manager.connectedDevice?.id == liveID)
+      #expect(env.manager.connectedDevice?.bluetoothPeripheralID == liveID)
       #expect(env.manager.connectionIntent.wantsConnection)
       #expect(env.mockASK.accessory(for: liveID) != nil)
       #expect(env.mockASK.accessory(for: siblingID) == nil)
@@ -142,7 +144,7 @@ import Testing
         env.manager.connectionState == .connecting && env.manager.activeConnectionAttemptDeviceID == deviceID
       }
 
-      try await env.manager.deleteDevice(id: deviceID)
+      try await env.manager.deleteDevice(radioID: device.radioID)
       await env.radio.releaseAllGates()
       _ = await connectTask.value
 
@@ -197,8 +199,7 @@ import Testing
       publicKey: Data = Data(repeating: 0x01, count: 32)
     ) -> DeviceDTO {
       DeviceDTO(
-        id: id,
-        radioID: id,
+        radioID: UUID(),
         publicKey: publicKey,
         nodeName: "TestDevice",
         firmwareVersion: 9,
@@ -224,7 +225,7 @@ import Testing
         advertLocationPolicy: 0,
         lastConnected: Date(),
         lastContactSync: 0,
-        isActive: false,
+        pairingState: .paired,
         ocvPreset: nil,
         customOCVArrayString: nil,
         connectionMethods: [.bluetooth(peripheralUUID: id, displayName: "Radio")]

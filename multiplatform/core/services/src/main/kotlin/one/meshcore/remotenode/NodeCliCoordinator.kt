@@ -3,7 +3,7 @@ package one.meshcore.remotenode
 import one.meshcore.contact.ContactStore
 import one.meshcore.model.Uuid
 import one.meshcore.rust.RustRuntimeHost
-import one.meshcore.rustffi.toFfiBytes
+import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.settings.CommandAuditLogger
 import one.meshcore.settings.PersistentLogger
 import uniffi.mc1_app.NoReplyCommandKind
@@ -23,7 +23,7 @@ class NodeCliCoordinator(
     internal val host: RustRuntimeHost get() = engine
 
     internal var rustContactStore: ContactStore? = null
-    internal var rustRadioId: (() -> Uuid)? = null
+    internal var rustRadioId: (() -> Uuid?)? = null
 }
 
 suspend fun NodeCliCoordinator.sendCLICommand(

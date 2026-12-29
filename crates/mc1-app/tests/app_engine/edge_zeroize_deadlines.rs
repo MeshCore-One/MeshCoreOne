@@ -4,9 +4,9 @@ use crate::common::raw::{
     seed_device, seed_uuid, test_encrypt_dm_with_shared_secret, tick,
 };
 use mc1_app::{AppEngine, EngineClock, EngineEffect, EngineInput};
-use mc1_codecs::{DeviceId, LinkGeneration, MonotonicMillis};
+use mc1_codecs::{LinkGeneration, MonotonicMillis};
+use mc1_store::backup::dto::{DmDeliveryStatus, MessageStatus};
 use mc1_store::store::diagnostics::{DECRYPT_STATUS_DM_NO_MATCHING_KEY, DECRYPT_STATUS_SUCCESS};
-use mc1_store::store::messages::MESSAGE_STATUS_SENT;
 use meshcore::{
     ContactType, ExpandedPrivateKey, MeshContact, PayloadType, RouteType, ed25519_public_to_x25519,
     x25519_diffie_hellman,
@@ -31,54 +31,32 @@ fn dm_pkt(self_priv: &ExpandedPrivateKey, sender_pk: [u8; 32], ts: u32, text: &s
 
 fn connect(
     e: &mut AppEngine,
-    dev: DeviceId,
     pk: [u8; 32],
     priv_k: Option<[u8; 64]>,
     cs: &[MeshContact],
     clk: EngineClock,
 ) -> (LinkGeneration, EngineClock) {
     let chs = [(0u8, "Public".into(), [0x11; 16])];
-    let (g, cur, _, _) = drive_to_ready_with(
-        e,
-        dev,
-        pk,
-        "EdgeRadio",
-        12,
-        "RAK 4631",
-        priv_k,
-        cs,
-        &chs,
-        clk,
-    );
+    let (g, cur, _, _) =
+        drive_to_ready_with(e, pk, "EdgeRadio", 12, "RAK 4631", priv_k, cs, &chs, clk);
     (g, cur)
 }
 
 #[test]
 fn private_key_single_owner_background_clear_and_disconnect_retains_sent_dm() {
     let (_d, store, mut e) = open_engine();
-    let (dev, rid, raw) = (
-        DeviceId(seed_uuid(7101)),
-        seed_uuid(7102),
-        make_clamped_key64(0x5A),
-    );
+    let (rid, raw) = (seed_uuid(7102), make_clamped_key64(0x5A));
     let pk_exp = ExpandedPrivateKey::from_slice(&raw).unwrap();
     let (self_pk, sender_pk) = (
         ed25519_public_key_from_expanded(pk_exp.as_bytes()),
         ed25519_public_key_from_expanded(&make_clamped_key64(0x6B)),
     );
     store
-        .save_device(&seed_device(dev.0, rid, self_pk, "EdgeRadio", false))
+        .save_device(&seed_device(rid, self_pk, "EdgeRadio"))
         .unwrap();
     let contact = mesh_contact_for(sender_pk, "Sender", ContactType::Chat, 0xFF, Vec::new(), 0);
 
-    let (g, mut clk) = connect(
-        &mut e,
-        dev,
-        self_pk,
-        Some(raw),
-        &[contact],
-        clock(1_000, 100),
-    );
+    let (g, mut clk) = connect(&mut e, self_pk, Some(raw), &[contact], clock(1_000, 100));
     let dm_fg = dm_pkt(&pk_exp, sender_pk, FIXED_EPOCH + 101, "fg dm");
     let _ = rx(&mut e, g, rx_log_frame(14, -75, &dm_fg), clk);
 
@@ -135,7 +113,7 @@ fn private_key_single_owner_background_clear_and_disconnect_retains_sent_dm() {
     );
     assert_eq!(
         store.fetch_message(dm_id).unwrap().unwrap().status,
-        MESSAGE_STATUS_SENT
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Sent)
     );
 
     let _ = rx(
@@ -151,14 +129,14 @@ fn private_key_single_owner_background_clear_and_disconnect_retains_sent_dm() {
         .unwrap();
     assert!(
         e.active().is_none()
-            && store.fetch_message(dm_id).unwrap().unwrap().status == MESSAGE_STATUS_SENT
+            && store.fetch_message(dm_id).unwrap().unwrap().status
+                == MessageStatus::DmOutgoing(DmDeliveryStatus::Sent)
             && store.fetch_pending_sends_for_message(dm_id).unwrap().len() == 1
             && disk_rx() == 2
     );
 
     let (g2, clk2) = connect(
         &mut e,
-        dev,
         self_pk,
         None,
         &[],

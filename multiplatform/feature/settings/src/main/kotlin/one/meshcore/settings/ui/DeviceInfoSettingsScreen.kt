@@ -54,6 +54,7 @@ import one.meshcore.backup.NodeStatusSnapshotDto
 import one.meshcore.battery.BatteryDisplay
 import one.meshcore.battery.BatteryOcv
 import one.meshcore.battery.OCVPreset
+import one.meshcore.battery.OcvCurveError
 import one.meshcore.battery.OcvEditorState
 import one.meshcore.battery.ui.BatteryCurveEditorContent
 import one.meshcore.chat.ui.ThreadErrorDialog
@@ -646,7 +647,7 @@ internal fun DeviceBatteryCurveSection(
         mutableStateOf(seeded?.values ?: OCVPreset.LI_ION.ocvArray)
     }
     var isSaving by remember { mutableStateOf(false) }
-    var errorKey by remember { mutableStateOf<String?>(null) }
+    var ocvError by remember { mutableStateOf<OcvCurveError?>(null) }
     val enabled = isDeviceConnected && !isSaving
 
     fun persist(preset: OCVPreset, values: List<Int>) {
@@ -657,7 +658,7 @@ internal fun DeviceBatteryCurveSection(
                 values = values,
                 onSave = onSave,
                 onSaving = { isSaving = it },
-                onErrorKey = { errorKey = it },
+                onError = { ocvError = it },
             ),
         )
     }
@@ -675,24 +676,24 @@ internal fun DeviceBatteryCurveSection(
                     if (preset == OCVPreset.CUSTOM) return@BatteryCurveEditorContent
                     selectedPreset = preset
                     ocvValues = preset.ocvArray
-                    errorKey = null
+                    ocvError = null
                     persist(preset, preset.ocvArray)
                 },
                 onCommitValues = { values ->
                     val matchesNamedPreset =
                         selectedPreset != OCVPreset.CUSTOM && values == selectedPreset.ocvArray
                     if (matchesNamedPreset) return@BatteryCurveEditorContent
-                    val validation = BatteryOcv.validationErrorKey(values)
+                    val validation = BatteryOcv.validationError(values)
                     if (validation != null) {
-                        errorKey = validation
+                        ocvError = validation
                         return@BatteryCurveEditorContent
                     }
                     selectedPreset = OCVPreset.CUSTOM
                     ocvValues = values
-                    errorKey = null
+                    ocvError = null
                     persist(OCVPreset.CUSTOM, values)
                 },
-                errorMessage = advancedOcvErrorText(errorKey),
+                errorMessage = advancedOcvErrorText(ocvError),
             )
         }
         PreferenceHubFooter(
@@ -702,19 +703,18 @@ internal fun DeviceBatteryCurveSection(
 }
 
 @Composable
-private fun advancedOcvErrorText(errorKey: String?): String? {
-    if (errorKey == null) return null
-    return when {
-        errorKey.startsWith("out_of_range:") -> {
-            val percent = errorKey.removePrefix("out_of_range:").toIntOrNull() ?: 0
-            stringResource(R.string.settings_battery_curve_validation_out_of_range, percent)
-        }
-        errorKey == "not_descending" ->
-            stringResource(R.string.settings_battery_curve_validation_not_descending)
-        errorKey == BATTERY_CURVE_SAVE_FAILED_KEY ->
-            stringResource(R.string.settings_alert_retry_unable_to_save)
-        else -> errorKey
-    }
+private fun advancedOcvErrorText(error: OcvCurveError?): String? = when (error) {
+    null -> null
+    is OcvCurveError.OutOfRange ->
+        stringResource(R.string.settings_battery_curve_validation_out_of_range, error.percent)
+    OcvCurveError.NotDescending ->
+        stringResource(R.string.settings_battery_curve_validation_not_descending)
+    OcvCurveError.SaveFailed ->
+        stringResource(R.string.settings_alert_retry_unable_to_save)
+    OcvCurveError.LoadFailed ->
+        stringResource(R.string.remotenodes_remote_nodes_status_ocv_load_failed)
+    OcvCurveError.SaveNoContact ->
+        stringResource(R.string.remotenodes_remote_nodes_status_ocv_save_no_contact)
 }
 
 private val StorageBarShape = RoundedCornerShape(4.dp)
@@ -828,8 +828,6 @@ internal fun StorageBar(used: Long, total: Long, modifier: Modifier = Modifier) 
     }
 }
 
-internal const val BATTERY_CURVE_SAVE_FAILED_KEY = "save_failed"
-
 internal data class DeviceRebootRequest(
     val onReboot: suspend () -> Unit,
     val onRebooting: (Boolean) -> Unit,
@@ -859,19 +857,19 @@ internal data class BatteryCurveSave(
     val values: List<Int>,
     val onSave: suspend (OCVPreset, List<Int>) -> Unit,
     val onSaving: (Boolean) -> Unit,
-    val onErrorKey: (String?) -> Unit,
+    val onError: (OcvCurveError?) -> Unit,
 )
 
 internal fun launchBatteryCurveSave(scope: CoroutineScope, request: BatteryCurveSave) {
     request.onSaving(true)
-    request.onErrorKey(null)
+    request.onError(null)
     scope.launch {
         try {
             request.onSave(request.preset, request.values)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            request.onErrorKey(BATTERY_CURVE_SAVE_FAILED_KEY)
+            request.onError(OcvCurveError.SaveFailed)
         } finally {
             request.onSaving(false)
         }

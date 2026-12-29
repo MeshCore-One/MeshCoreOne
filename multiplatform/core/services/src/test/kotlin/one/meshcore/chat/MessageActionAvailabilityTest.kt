@@ -72,7 +72,10 @@ class MessageActionAvailabilityTest {
 
     @Test
     fun incomingExtraPathsStayAvailableWhenCanonicalPathIsUnknown() {
-        val message = ChatFixtures.message(direction = MessageDirection.INCOMING, channelIndex = 2).copy(
+        val message = ChatFixtures.message(
+            direction = MessageDirection.INCOMING,
+            channelID = ChatFixtures.CHANNEL,
+        ).copy(
             pathNodes = null,
             heardRepeats = 2,
         )
@@ -105,7 +108,7 @@ class MessageActionAvailabilityTest {
     fun channelMessageWithDirectRouteTypeIsStillFloodAndCanViewPath() {
         val message = ChatFixtures.message(
             direction = MessageDirection.INCOMING,
-            channelIndex = 0,
+            channelID = ChatFixtures.CHANNEL,
         ).copy(
             pathNodes = byteArrayOf(0xA3.toByte(), 0x7F),
             routeType = RouteType.DIRECT,
@@ -117,7 +120,7 @@ class MessageActionAvailabilityTest {
     fun channelIncomingWithSenderNameCanSendDmAndBlock() {
         val message = ChatFixtures.message(
             direction = MessageDirection.INCOMING,
-            channelIndex = 0,
+            channelID = ChatFixtures.CHANNEL,
             senderNodeName = "RemoteNode",
         )
         val availability = MessageActionAvailability.of(message)
@@ -131,7 +134,7 @@ class MessageActionAvailabilityTest {
     fun channelOutgoingCannotSendDm() {
         val message = ChatFixtures.message(
             direction = MessageDirection.OUTGOING,
-            channelIndex = 0,
+            channelID = ChatFixtures.CHANNEL,
             senderNodeName = "Me",
         )
         val availability = MessageActionAvailability.of(message)
@@ -143,7 +146,7 @@ class MessageActionAvailabilityTest {
 
     @Test
     fun dmIncomingCannotSendDm() {
-        val message = ChatFixtures.message(direction = MessageDirection.INCOMING, channelIndex = null)
+        val message = ChatFixtures.message(direction = MessageDirection.INCOMING, channelID = null)
         assertFalse(MessageActionAvailability.of(message).canSendDM)
     }
 
@@ -151,7 +154,7 @@ class MessageActionAvailabilityTest {
     fun channelIncomingPrefixOnlyCannotSendDmOrBlock() {
         val message = ChatFixtures.message(
             direction = MessageDirection.INCOMING,
-            channelIndex = 0,
+            channelID = ChatFixtures.CHANNEL,
             senderNodeName = null,
         ).copy(senderKeyPrefix = byteArrayOf(0xAA.toByte()))
         val availability = MessageActionAvailability.of(message)
@@ -185,7 +188,7 @@ class MessageActionAvailabilityTest {
     @Test
     fun dmIncomingSheetUsesPrimaryThenDestructiveOrder() {
         val availability = MessageActionAvailability.of(
-            ChatFixtures.message(direction = MessageDirection.INCOMING, channelIndex = null),
+            ChatFixtures.message(direction = MessageDirection.INCOMING, channelID = null),
         )
         assertEquals(
             listOf(MessageAction.REPLY, MessageAction.COPY, MessageAction.TRANSLATE),
@@ -199,7 +202,7 @@ class MessageActionAvailabilityTest {
         val availability = MessageActionAvailability.of(
             ChatFixtures.message(
                 direction = MessageDirection.INCOMING,
-                channelIndex = 0,
+                channelID = ChatFixtures.CHANNEL,
                 senderNodeName = "RemoteNode",
             ),
         )
@@ -235,7 +238,7 @@ class MessageActionAvailabilityTest {
     fun canReactRequiresReactionTargetForIncomingChannelMessages() {
         val namelessChannel = ChatFixtures.message(
             direction = MessageDirection.INCOMING,
-            channelIndex = 0,
+            channelID = ChatFixtures.CHANNEL,
             senderNodeName = null,
             text = "hello",
         )
@@ -243,7 +246,7 @@ class MessageActionAvailabilityTest {
 
         val namedChannel = ChatFixtures.message(
             direction = MessageDirection.INCOMING,
-            channelIndex = 0,
+            channelID = ChatFixtures.CHANNEL,
             senderNodeName = "Alice",
             text = "im4:bad",
         )

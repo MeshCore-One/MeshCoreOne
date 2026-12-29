@@ -1,31 +1,38 @@
-use crate::backup::dto::{MessageDto, ReactionDto};
+use crate::backup::dto::{MessageDto, ReactionDto, ReactionStatus};
 use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
 use crate::db::{SqliteStore, query_all, query_exists, query_opt};
 use crate::error::StorageError;
 use crate::store::{
-    PendingSendDto, blob_uuid, check_finite, clamp_sql_limit,
+    PendingSendDestination, PendingSendDto, PendingSendTarget, blob_uuid, check_finite,
+    clamp_sql_limit,
     messages::{
-        INITIAL_ATTEMPT_COUNT, MESSAGE_DIRECTION_OUTGOING, MESSAGE_STATUS_DELIVERED,
-        MESSAGE_STATUS_FAILED, MESSAGE_STATUS_PENDING, MESSAGE_STATUS_SENT,
-        PENDING_SEND_KIND_CHANNEL, PENDING_SEND_KIND_DM, has_pending_send_tx, insert_message_tx,
+        INITIAL_ATTEMPT_COUNT, MESSAGE_DIRECTION_OUTGOING, infer_channel_transport,
         insert_pending_send_assigning_sequence_tx, map_message_row_with_transport,
-        message_select_no_preview,
+        message_select_no_preview, resolve_message_dto_transport,
     },
-    opt_blob_uuid,
 };
 use mc1_codecs::media::MessageTransport;
 use mc1_codecs::reactions::{
-    ChannelReactionTarget, channel_reaction_target_for_transport, generate_message_hash,
-    is_parsed_non_mco_reaction, is_reaction_text, parse_channel_reaction, parse_dm_reaction,
+    ChannelReactionTarget, ReactionSummaryEntry, channel_reaction_target_for_transport,
+    format_reaction_summary_entries, generate_message_hash, generate_untimed_hash,
+    is_parsed_non_mco_reaction, parse_channel_reaction, parse_dm_reaction, parse_reaction_summary,
 };
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 
-pub(crate) const REACTION_SELECT_COLS: &str = "id, message_id, emoji, sender_name, message_hash, raw_text, received_at, channel_index, contact_id, radio_id";
+pub const REACTION_STATUS_INCOMING: i64 = ReactionStatus::Incoming.as_i64();
+pub const REACTION_STATUS_OUTGOING_PENDING: i64 = ReactionStatus::OutgoingPending.as_i64();
+pub const REACTION_STATUS_OUTGOING_SENT: i64 = ReactionStatus::OutgoingSent.as_i64();
+pub const REACTION_STATUS_OUTGOING_DELIVERED: i64 = ReactionStatus::OutgoingDelivered.as_i64();
+pub const REACTION_STATUS_OUTGOING_FAILED: i64 = ReactionStatus::OutgoingFailed.as_i64();
+
+pub(crate) const REACTION_SELECT_COLS: &str = "id, message_id, emoji, sender_name, message_hash, raw_text, received_at, contact_id, radio_id, status_raw_value, failure_seen";
 
 pub(crate) fn map_reaction_row(r: &Row<'_>) -> Result<ReactionDto, StorageError> {
+    let status = ReactionStatus::from_sql_i64(r.get(9)?)?;
     crate::db::row_dto!(r => ReactionDto {
         id: u 0, message_id: u 1, emoji: g 2, sender_name: g 3, message_hash: g 4,
-        raw_text: g 5, received_at: g 6, channel_index: g 7, contact_id: ou 8, radio_id: u 9,
+        raw_text: g 5, received_at: g 6, contact_id: ou 7, radio_id: u 8,
+        status = status, failure_seen: g 10,
     })
 }
 
@@ -33,7 +40,35 @@ pub(crate) fn map_reaction_row(r: &Row<'_>) -> Result<ReactionDto, StorageError>
 pub struct ReactionAdmission {
     pub message_id: UuidBytes,
     pub summary: String,
+    pub summary_entries: Vec<ReactionSummaryEntry>,
     pub inserted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutgoingReactionInput {
+    pub id: UuidBytes,
+    pub radio_id: UuidBytes,
+    pub target_message_id: UuidBytes,
+    pub contact_id: Option<UuidBytes>,
+    pub channel_id: Option<UuidBytes>,
+    pub sender_name: String,
+    pub raw_text: String,
+    pub timestamp: u32,
+    pub created_at: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdmittedOutgoingReaction {
+    pub reaction: ReactionDto,
+    pub pending_send: PendingSendDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReactionStatusUpdate {
+    pub updated: bool,
+    pub message_id: UuidBytes,
+    pub summary: Option<String>,
+    pub summary_entries: Vec<ReactionSummaryEntry>,
 }
 
 pub(crate) fn reaction_exists_tx(
@@ -49,70 +84,6 @@ pub(crate) fn reaction_exists_tx(
     )
 }
 
-pub(crate) fn admit_reaction_tx(
-    tx: &Transaction<'_>,
-    dto: &ReactionDto,
-) -> Result<Option<ReactionAdmission>, StorageError> {
-    check_finite(dto.received_at, "received_at")?;
-    let Some((msg_radio_id, msg_contact_id, msg_channel_index, existing_summary)) = tx
-        .query_row(
-            "SELECT radio_id, contact_id, channel_index, reaction_summary FROM messages WHERE id = ?1 LIMIT 1;",
-            [&dto.message_id[..]],
-            |r| {
-                Ok((
-                    blob_uuid(r, 0)?,
-                    opt_blob_uuid(r, 1)?,
-                    r.get::<_, Option<u8>>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                ))
-            },
-        )
-        .optional()?
-    else {
-        return Ok(None);
-    };
-    if msg_radio_id != dto.radio_id
-        || msg_contact_id != dto.contact_id
-        || msg_channel_index != dto.channel_index
-    {
-        return Ok(None);
-    }
-
-    let inserted = tx.execute(
-        "INSERT OR IGNORE INTO reactions (id, message_id, emoji, sender_name, message_hash, raw_text, received_at, channel_index, contact_id, radio_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);",
-        reaction_params!(dto),
-    )? > 0;
-
-    if !inserted && let Some(summary) = existing_summary {
-        return Ok(Some(ReactionAdmission {
-            message_id: dto.message_id,
-            summary,
-            inserted: false,
-        }));
-    }
-
-    let grouped = query_all(
-        tx,
-        "SELECT emoji, COUNT(*) AS cnt FROM reactions WHERE message_id = ?1 GROUP BY emoji ORDER BY cnt DESC, MIN(received_at) ASC, emoji ASC;",
-        [&dto.message_id[..]],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-    )?;
-    let summary = grouped
-        .into_iter()
-        .map(|(emoji, count)| format!("{emoji}:{count}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    tx.execute(
-        "UPDATE messages SET reaction_summary = ?2 WHERE id = ?1;",
-        params![&dto.message_id[..], &summary],
-    )?;
-    Ok(Some(ReactionAdmission {
-        message_id: dto.message_id,
-        summary,
-        inserted,
-    }))
-}
-
 macro_rules! reaction_params {
     ($r:expr) => {
         params![
@@ -123,13 +94,168 @@ macro_rules! reaction_params {
             &$r.message_hash,
             &$r.raw_text,
             $r.received_at,
-            $r.channel_index,
             $r.contact_id.as_ref().map(|b| &b[..]),
             &$r.radio_id[..],
+            $r.status.as_i64(),
+            $r.failure_seen,
         ]
     };
 }
-pub(crate) use reaction_params;
+
+pub(crate) fn recompute_message_reaction_summary_tx(
+    tx: &Transaction<'_>,
+    message_id: UuidBytes,
+) -> Result<(Option<String>, Vec<ReactionSummaryEntry>), StorageError> {
+    let entries = query_all(
+        tx,
+        "SELECT emoji, COUNT(*) AS cnt
+         FROM reactions
+         WHERE message_id = ?1 AND status_raw_value IN (0, 2, 3)
+         GROUP BY emoji
+         ORDER BY cnt DESC, MIN(received_at) ASC, emoji ASC;",
+        [&message_id[..]],
+        |r| {
+            let count = u32::try_from(r.get::<_, i64>(1)?).unwrap_or(u32::MAX);
+            Ok(ReactionSummaryEntry {
+                emoji: r.get(0)?,
+                count,
+            })
+        },
+    )?;
+    let summary = format_reaction_summary_entries(&entries);
+    tx.execute(
+        "UPDATE messages SET reaction_summary = ?2 WHERE id = ?1;",
+        params![&message_id[..], summary.as_deref()],
+    )?;
+    Ok((summary, entries))
+}
+
+pub(crate) fn admit_reaction_tx(
+    tx: &Transaction<'_>,
+    dto: &ReactionDto,
+) -> Result<Option<ReactionAdmission>, StorageError> {
+    check_finite(dto.received_at, "received_at")?;
+    let Some((msg_radio_id, msg_contact_id, msg_channel_id, existing_summary)) = tx
+        .query_row(
+            "SELECT radio_id, contact_id, channel_id, reaction_summary FROM messages WHERE id = ?1 LIMIT 1;",
+            [&dto.message_id[..]],
+            |r| {
+                Ok((
+                    blob_uuid(r, 0)?,
+                    crate::store::opt_blob_uuid(r, 1)?,
+                    crate::store::opt_blob_uuid(r, 2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    if msg_radio_id != dto.radio_id
+        || msg_contact_id != dto.contact_id
+        || (dto.contact_id.is_some() && msg_channel_id.is_some())
+    {
+        return Ok(None);
+    }
+
+    let inserted = tx.execute(
+        "INSERT OR IGNORE INTO reactions (id, message_id, emoji, sender_name, message_hash, raw_text, received_at, contact_id, radio_id, status_raw_value, failure_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11);",
+        reaction_params!(dto),
+    )? > 0;
+
+    if !inserted && let Some(summary) = existing_summary {
+        let summary_entries = parse_reaction_summary(&summary);
+        return Ok(Some(ReactionAdmission {
+            message_id: dto.message_id,
+            summary,
+            summary_entries,
+            inserted: false,
+        }));
+    }
+
+    let (summary, summary_entries) = recompute_message_reaction_summary_tx(tx, dto.message_id)?;
+    Ok(Some(ReactionAdmission {
+        message_id: dto.message_id,
+        summary: summary.unwrap_or_default(),
+        summary_entries,
+        inserted,
+    }))
+}
+
+pub(crate) fn fetch_failed_unseen_dm_reactions_tx(
+    tx: &Transaction<'_>,
+    radio_id: UuidBytes,
+) -> Result<Vec<(UuidBytes, f64)>, StorageError> {
+    query_all(
+        tx,
+        "SELECT contact_id, received_at
+         FROM reactions
+         WHERE contact_id IS NOT NULL
+           AND +radio_id = ?1
+           AND status_raw_value = 4
+           AND failure_seen = 0;",
+        [&radio_id[..]],
+        |r| Ok((blob_uuid(r, 0)?, r.get::<_, f64>(1)?)),
+    )
+}
+
+pub(crate) fn fetch_failed_unseen_channel_reactions_tx(
+    tx: &Transaction<'_>,
+    radio_id: UuidBytes,
+) -> Result<Vec<UuidBytes>, StorageError> {
+    query_all(
+        tx,
+        "SELECT DISTINCT m.channel_id
+         FROM reactions r
+         INNER JOIN messages m ON m.id = r.message_id
+         WHERE r.contact_id IS NULL
+           AND r.radio_id = ?1
+           AND r.status_raw_value = 4
+           AND r.failure_seen = 0
+           AND m.channel_id IS NOT NULL;",
+        [&radio_id[..]],
+        |r| Ok(blob_uuid(r, 0)?),
+    )
+}
+
+pub(crate) fn mark_failed_reactions_seen_for_contact_tx(
+    tx: &Transaction<'_>,
+    contact_id: UuidBytes,
+) -> Result<(), StorageError> {
+    tx.execute(
+        "UPDATE reactions
+         SET failure_seen = 1
+         WHERE contact_id = ?1
+           AND status_raw_value = 4
+           AND failure_seen = 0;",
+        [&contact_id[..]],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn mark_failed_reactions_seen_for_channel_tx(
+    tx: &Transaction<'_>,
+    radio_id: UuidBytes,
+    channel_id: UuidBytes,
+) -> Result<(), StorageError> {
+    tx.execute(
+        "UPDATE reactions
+         SET failure_seen = 1
+         WHERE contact_id IS NULL
+           AND radio_id = ?1
+           AND status_raw_value = 4
+           AND failure_seen = 0
+           AND EXISTS (
+               SELECT 1 FROM messages m
+               WHERE m.id = reactions.message_id
+                 AND m.channel_id = ?2
+                 AND m.radio_id = ?1
+           );",
+        params![&radio_id[..], &channel_id[..]],
+    )?;
+    Ok(())
+}
 
 impl SqliteStore {
     pub fn admit_reaction(
@@ -137,6 +263,14 @@ impl SqliteStore {
         dto: &ReactionDto,
     ) -> Result<Option<ReactionAdmission>, StorageError> {
         self.with_write_tx(|tx| admit_reaction_tx(tx, dto))
+    }
+
+    pub fn fetch_reaction(
+        &self,
+        reaction_id: UuidBytes,
+    ) -> Result<Option<ReactionDto>, StorageError> {
+        let sql = format!("SELECT {REACTION_SELECT_COLS} FROM reactions WHERE id = ?1 LIMIT 1;");
+        self.with_read(|conn| query_opt(conn, &sql, [&reaction_id[..]], map_reaction_row))
     }
 
     pub fn fetch_reactions(
@@ -157,6 +291,43 @@ impl SqliteStore {
         })
     }
 
+    pub fn fetch_reaction_summary(
+        &self,
+        message_id: UuidBytes,
+    ) -> Result<Vec<ReactionSummaryEntry>, StorageError> {
+        self.with_read(|conn| {
+            query_all(
+                conn,
+                "SELECT emoji, COUNT(*) AS cnt
+                 FROM reactions
+                 WHERE message_id = ?1 AND status_raw_value IN (0, 2, 3)
+                 GROUP BY emoji
+                 ORDER BY cnt DESC, MIN(received_at) ASC, emoji ASC;",
+                [&message_id[..]],
+                |r| {
+                    let count = u32::try_from(r.get::<_, i64>(1)?).unwrap_or(u32::MAX);
+                    Ok(ReactionSummaryEntry {
+                        emoji: r.get(0)?,
+                        count,
+                    })
+                },
+            )
+        })
+    }
+
+    pub fn fetch_active_outgoing_reactions(
+        &self,
+        radio_id: UuidBytes,
+    ) -> Result<Vec<ReactionDto>, StorageError> {
+        let sql = format!(
+            "SELECT {REACTION_SELECT_COLS}
+             FROM reactions
+             WHERE radio_id = ?1 AND (status_raw_value = 1 OR status_raw_value = 4)
+             ORDER BY received_at ASC;"
+        );
+        self.with_read(|conn| query_all(conn, &sql, [&radio_id[..]], map_reaction_row))
+    }
+
     pub fn reaction_exists(
         &self,
         message_id: UuidBytes,
@@ -171,34 +342,104 @@ impl SqliteStore {
             )
         })
     }
+
+    pub fn update_reaction_status(
+        &self,
+        reaction_id: UuidBytes,
+        status: ReactionStatus,
+    ) -> Result<Option<ReactionStatusUpdate>, StorageError> {
+        self.with_write_tx(|tx| {
+            let Some((message_id, prev_status_raw, prev_failure_seen)) = query_opt(
+                tx,
+                "SELECT message_id, status_raw_value, failure_seen FROM reactions WHERE id = ?1 LIMIT 1;",
+                [&reaction_id[..]],
+                |r| Ok((blob_uuid(r, 0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?)),
+            )?
+            else {
+                return Ok(None);
+            };
+            let prev_status = ReactionStatus::from_sql_i64(prev_status_raw)?;
+            if prev_status == ReactionStatus::OutgoingDelivered
+                && status != ReactionStatus::OutgoingDelivered
+            {
+                let (summary, summary_entries) =
+                    recompute_message_reaction_summary_tx(tx, message_id)?;
+                return Ok(Some(ReactionStatusUpdate {
+                    updated: false,
+                    message_id,
+                    summary,
+                    summary_entries,
+                }));
+            }
+            let next_failure_seen = if status == ReactionStatus::OutgoingFailed {
+                prev_status == ReactionStatus::OutgoingFailed && prev_failure_seen
+            } else {
+                false
+            };
+            tx.execute(
+                "UPDATE reactions SET status_raw_value = ?2, failure_seen = ?3 WHERE id = ?1;",
+                params![&reaction_id[..], status.as_i64(), next_failure_seen],
+            )?;
+            let (summary, summary_entries) = recompute_message_reaction_summary_tx(tx, message_id)?;
+            Ok(Some(ReactionStatusUpdate {
+                updated: true,
+                message_id,
+                summary,
+                summary_entries,
+            }))
+        })
+    }
+
+    pub fn delete_reaction(
+        &self,
+        reaction_id: UuidBytes,
+    ) -> Result<Option<ReactionStatusUpdate>, StorageError> {
+        self.with_write_tx(|tx| {
+            let Some(message_id) = query_opt(
+                tx,
+                "SELECT message_id FROM reactions WHERE id = ?1 LIMIT 1;",
+                [&reaction_id[..]],
+                |r| Ok(blob_uuid(r, 0)?),
+            )?
+            else {
+                return Ok(None);
+            };
+            tx.execute("DELETE FROM reactions WHERE id = ?1;", [&reaction_id[..]])?;
+            let (summary, summary_entries) = recompute_message_reaction_summary_tx(tx, message_id)?;
+            Ok(Some(ReactionStatusUpdate {
+                updated: true,
+                message_id,
+                summary,
+                summary_entries,
+            }))
+        })
+    }
 }
 
 pub fn is_channel_datagram(msg: &MessageDto) -> bool {
-    MessageTransport::infer(
-        msg.channel_index,
-        msg.direction == MESSAGE_DIRECTION_OUTGOING,
-        &msg.text,
-        msg.sender_timestamp,
-        msg.sender_node_name.as_deref(),
-        msg.deduplication_key.as_deref(),
-    ) != MessageTransport::Text
+    resolve_message_dto_transport(msg) != MessageTransport::Text
 }
 
 pub(crate) fn is_incoming_channel_datagram(
-    channel_index: u8,
+    channel_id: UuidBytes,
+    transport_raw_value: Option<u8>,
     text: &str,
     sender_timestamp: Option<u32>,
     sender_node_name: Option<&str>,
     deduplication_key: Option<&str>,
 ) -> bool {
-    MessageTransport::infer(
-        Some(channel_index),
-        false,
-        text,
-        sender_timestamp,
-        sender_node_name,
-        deduplication_key,
-    ) != MessageTransport::Text
+    let transport = match transport_raw_value {
+        Some(raw) => MessageTransport::from_i64(i64::from(raw)),
+        None => infer_channel_transport(
+            Some(channel_id),
+            false,
+            text,
+            sender_timestamp,
+            sender_node_name,
+            deduplication_key,
+        ),
+    };
+    transport != MessageTransport::Text
 }
 
 pub fn channel_reaction_target(
@@ -206,18 +447,27 @@ pub fn channel_reaction_target(
     local_node_name: Option<&str>,
 ) -> Option<ChannelReactionTarget> {
     let is_outgoing = msg.direction == MESSAGE_DIRECTION_OUTGOING;
-    let transport = MessageTransport::resolve(
-        msg.transport_raw_value,
-        msg.channel_index,
-        is_outgoing,
-        &msg.text,
-        msg.sender_timestamp,
-        msg.sender_node_name.as_deref(),
-        msg.deduplication_key.as_deref(),
-    );
+    let transport = resolve_message_dto_transport(msg);
+    if transport != MessageTransport::Text
+        && let Some(blob) = msg.media_blob.as_deref()
+    {
+        msg.channel_id?;
+        let sender = if is_outgoing {
+            msg.sender_node_name.as_deref().or(local_node_name)
+        } else {
+            msg.sender_node_name.as_deref()
+        }?;
+        if sender.is_empty() {
+            return None;
+        }
+        return Some(ChannelReactionTarget {
+            sender_name: sender.to_owned(),
+            message_hash: generate_untimed_hash(blob),
+        });
+    }
     channel_reaction_target_for_transport(
         transport,
-        msg.channel_index,
+        msg.channel_id.map(|_| 0u8),
         is_outgoing,
         &msg.text,
         msg.timestamp,
@@ -229,32 +479,16 @@ pub fn channel_reaction_target(
 
 pub fn is_hidden_outgoing_reaction(msg: &MessageDto, is_dm: bool) -> bool {
     msg.direction == MESSAGE_DIRECTION_OUTGOING
-        && msg.status != MESSAGE_STATUS_FAILED
+        && !msg.status.is_failed()
         && is_parsed_non_mco_reaction(&msg.text, is_dm)
-}
-
-pub(crate) fn is_hidden_reaction_row(
-    has_target: bool,
-    text: &str,
-    direction: i64,
-    status: i64,
-    is_dm: bool,
-) -> bool {
-    if has_target {
-        return true;
-    }
-    if direction == MESSAGE_DIRECTION_OUTGOING {
-        return status != MESSAGE_STATUS_FAILED && is_parsed_non_mco_reaction(text, is_dm);
-    }
-    is_reaction_text(text, is_dm)
 }
 
 fn outgoing_reaction_details(
     text: &str,
-    channel_index: Option<u8>,
+    channel_id: Option<UuidBytes>,
     contact_id: Option<UuidBytes>,
 ) -> Option<(String, String)> {
-    if channel_index.is_some()
+    if channel_id.is_some()
         && let Some(parsed) = parse_channel_reaction(text)
     {
         return Some((parsed.emoji, parsed.message_hash));
@@ -272,7 +506,7 @@ fn outgoing_reaction_target_tx(
     target_id: UuidBytes,
     radio_id: UuidBytes,
     contact_id: Option<UuidBytes>,
-    channel_index: Option<u8>,
+    channel_id: Option<UuidBytes>,
 ) -> Result<Option<(MessageDto, MessageTransport)>, StorageError> {
     let Some((target, transport)) = query_opt(
         tx,
@@ -285,12 +519,12 @@ fn outgoing_reaction_target_tx(
     };
     if target.radio_id != radio_id
         || target.contact_id != contact_id
-        || target.channel_index != channel_index
+        || target.channel_id != channel_id
     {
         return Ok(None);
     }
     if let Some(cid) = contact_id {
-        if channel_index.is_some() {
+        if channel_id.is_some() {
             return Ok(None);
         }
         let contact_radio: Option<UuidBytes> = tx
@@ -303,10 +537,10 @@ fn outgoing_reaction_target_tx(
         if contact_radio != Some(radio_id) {
             return Ok(None);
         }
-    } else if let Some(ch_idx) = channel_index {
+    } else if let Some(ch_id) = channel_id {
         let ch_exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM channels WHERE radio_id = ?1 AND channel_index = ?2);",
-            params![&radio_id[..], ch_idx],
+            "SELECT EXISTS(SELECT 1 FROM channels WHERE id = ?1 AND radio_id = ?2);",
+            params![&ch_id[..], &radio_id[..]],
             |r| r.get(0),
         )?;
         if !ch_exists {
@@ -318,115 +552,38 @@ fn outgoing_reaction_target_tx(
     Ok(Some((target, transport)))
 }
 
-struct OutgoingReactionRow {
-    direction: i64,
-    status: i64,
-    target_id: UuidBytes,
-    sender_name: String,
-    text: String,
-    created_at: f64,
-    channel_index: Option<u8>,
-    contact_id: Option<UuidBytes>,
-    radio_id: UuidBytes,
-}
-
-pub(crate) fn stage_outgoing_reaction_tx(
-    tx: &Transaction<'_>,
-    message_id: UuidBytes,
-) -> Result<Option<ReactionAdmission>, StorageError> {
-    let Some(msg) = query_opt(
-        tx,
-        "SELECT direction_raw_value, status_raw_value, reaction_target_message_id, reaction_sender_name, text, created_at, channel_index, contact_id, radio_id FROM messages WHERE id = ?1 AND reaction_target_message_id IS NOT NULL AND reaction_sender_name IS NOT NULL LIMIT 1;",
-        [&message_id[..]],
-        |r| {
-            crate::db::row_dto!(r => OutgoingReactionRow {
-                direction: g 0, status: g 1, target_id: u 2, sender_name: g 3, text: g 4,
-                created_at: g 5, channel_index: g 6, contact_id: ou 7, radio_id: u 8,
-            })
-        },
-    )?
-    else {
-        return Ok(None);
-    };
-    if (msg.status != MESSAGE_STATUS_SENT && msg.status != MESSAGE_STATUS_DELIVERED)
-        || msg.direction != MESSAGE_DIRECTION_OUTGOING
-    {
-        return Ok(None);
-    }
-    let Some((emoji, message_hash)) =
-        outgoing_reaction_details(&msg.text, msg.channel_index, msg.contact_id)
-    else {
-        return Ok(None);
-    };
-    let Some((target, _)) = outgoing_reaction_target_tx(
-        tx,
-        msg.target_id,
-        msg.radio_id,
-        msg.contact_id,
-        msg.channel_index,
-    )?
-    else {
-        return Ok(None);
-    };
-    let reaction = ReactionDto {
-        id: new_uuid_v4()?,
-        message_id: target.id,
-        emoji,
-        sender_name: msg.sender_name,
-        message_hash,
-        raw_text: msg.text,
-        received_at: msg.created_at,
-        channel_index: msg.channel_index,
-        contact_id: msg.contact_id,
-        radio_id: msg.radio_id,
-    };
-    admit_reaction_tx(tx, &reaction)
-}
-
 impl SqliteStore {
     pub fn admit_outgoing_reaction(
         &self,
-        message: &MessageDto,
-    ) -> Result<Option<MessageDto>, StorageError> {
-        if message.direction != MESSAGE_DIRECTION_OUTGOING
-            || message.status != MESSAGE_STATUS_PENDING
-        {
+        input: &OutgoingReactionInput,
+    ) -> Result<Option<AdmittedOutgoingReaction>, StorageError> {
+        check_finite(input.created_at, "created_at")?;
+        if input.sender_name.is_empty() {
             return Ok(None);
         }
-        let Some(target_id) = message.reaction_target_message_id else {
-            return Ok(None);
-        };
-        let Some(sender_name) = message.reaction_sender_name.as_deref() else {
-            return Ok(None);
+        let destination = match (input.contact_id, input.channel_id) {
+            (Some(cid), None) => PendingSendDestination::Direct(cid),
+            (None, Some(ch_id)) => PendingSendDestination::Channel(ch_id),
+            _ => return Ok(None),
         };
         let Some((emoji, message_hash)) =
-            outgoing_reaction_details(&message.text, message.channel_index, message.contact_id)
+            outgoing_reaction_details(&input.raw_text, input.channel_id, input.contact_id)
         else {
             return Ok(None);
         };
         self.with_write_tx(|tx| {
-            let Some((target, transport)) = outgoing_reaction_target_tx(
+            let Some((target, _)) = outgoing_reaction_target_tx(
                 tx,
-                target_id,
-                message.radio_id,
-                message.contact_id,
-                message.channel_index,
+                input.target_message_id,
+                input.radio_id,
+                input.contact_id,
+                input.channel_id,
             )?
             else {
                 return Ok(None);
             };
-            let expected_hash = if target.channel_index.is_some() {
-                channel_reaction_target_for_transport(
-                    transport,
-                    target.channel_index,
-                    target.direction == MESSAGE_DIRECTION_OUTGOING,
-                    &target.text,
-                    target.timestamp,
-                    target.sender_timestamp,
-                    target.sender_node_name.as_deref(),
-                    Some(sender_name),
-                )
-                .map(|t| t.message_hash)
+            let expected_hash = if target.channel_id.is_some() {
+                channel_reaction_target(&target, Some(&input.sender_name)).map(|t| t.message_hash)
             } else {
                 let ts = target.sender_timestamp.unwrap_or(target.timestamp);
                 Some(generate_message_hash(&target.text, ts))
@@ -434,61 +591,54 @@ impl SqliteStore {
             if expected_hash.as_deref() != Some(message_hash.as_str()) {
                 return Ok(None);
             }
-            if reaction_exists_tx(tx, target.id, sender_name, &emoji)? {
+            if reaction_exists_tx(tx, target.id, &input.sender_name, &emoji)? {
                 return Ok(None);
             }
 
-            let existing_ids = query_all(
-                tx,
-                "SELECT id, text, channel_index, contact_id FROM messages WHERE reaction_target_message_id = ?1 AND reaction_sender_name = ?2;",
-                params![&target.id[..], sender_name],
-                |r| {
-                    let row_id = blob_uuid(r, 0)?;
-                    let row_text: String = r.get(1)?;
-                    let row_ch: Option<u8> = r.get(2)?;
-                    let row_cid = opt_blob_uuid(r, 3)?;
-                    Ok(outgoing_reaction_details(&row_text, row_ch, row_cid)
-                        .is_some_and(|(e, _)| e == emoji)
-                        .then_some(row_id))
-                },
-            )?;
-            for existing_id in existing_ids.into_iter().flatten() {
-                if has_pending_send_tx(tx, existing_id)? {
-                    return Ok(None);
-                }
-            }
-
-            let is_dm = if message.contact_id.is_some() {
-                true
-            } else if message.channel_index.is_some() {
-                false
-            } else {
-                return Ok(None);
+            let reaction = ReactionDto {
+                id: input.id,
+                message_id: target.id,
+                emoji,
+                sender_name: input.sender_name.clone(),
+                message_hash,
+                raw_text: input.raw_text.clone(),
+                received_at: input.created_at,
+                contact_id: input.contact_id,
+                radio_id: input.radio_id,
+                status: ReactionStatus::OutgoingPending,
+                failure_seen: false,
             };
-            let pending = PendingSendDto {
+            tx.execute(
+                "INSERT INTO reactions (id, message_id, emoji, sender_name, message_hash, raw_text, received_at, contact_id, radio_id, status_raw_value, failure_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11);",
+                reaction_params!(&reaction),
+            )?;
+
+            let is_dm = matches!(destination, PendingSendDestination::Direct(_));
+            let mut pending = PendingSendDto {
                 id: new_uuid_v4()?,
-                radio_id: message.radio_id,
-                message_id: message.id,
-                kind_raw_value: if is_dm { PENDING_SEND_KIND_DM } else { PENDING_SEND_KIND_CHANNEL },
-                contact_id: is_dm.then_some(message.contact_id).flatten(),
-                channel_index: (!is_dm).then_some(message.channel_index).flatten(),
+                radio_id: input.radio_id,
+                target: PendingSendTarget::ReactionSend {
+                    reaction_id: reaction.id,
+                    destination,
+                },
                 is_resend: false,
                 is_single_attempt: is_dm,
-                message_text: if is_dm { String::new() } else { message.text.clone() },
-                message_timestamp: if is_dm { 0 } else { message.timestamp },
-                local_node_name: (!is_dm).then(|| sender_name.to_owned()),
+                message_text: input.raw_text.clone(),
+                message_timestamp: input.timestamp,
+                local_node_name: (!is_dm).then(|| input.sender_name.clone()),
                 sequence: 0,
-                enqueued_at: message.created_at,
+                enqueued_at: input.created_at,
                 attempt_count: Some(INITIAL_ATTEMPT_COUNT),
                 next_wire_attempt: 0,
                 ack_codes: None,
                 ack_sent_at: None,
                 ack_deadline: None,
             };
-
-            insert_message_tx(tx, message)?;
-            let _ = insert_pending_send_assigning_sequence_tx(tx, &pending)?;
-            Ok(Some(message.clone()))
+            pending.sequence = insert_pending_send_assigning_sequence_tx(tx, &pending)?;
+            Ok(Some(AdmittedOutgoingReaction {
+                reaction,
+                pending_send: pending,
+            }))
         })
     }
 }

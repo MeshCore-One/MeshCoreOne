@@ -26,6 +26,7 @@ struct MessageActionsSheet: View {
   let wireSenderName: String?
   let activeRegionName: String?
   let recentEmojis: [String]
+  let isReadOnly: Bool
   let onAction: (MessageAction) -> Void
 
   init(
@@ -33,12 +34,14 @@ struct MessageActionsSheet: View {
     wireSenderName: String? = nil,
     activeRegionName: String? = nil,
     recentEmojis: [String],
+    isReadOnly: Bool = false,
     onAction: @escaping (MessageAction) -> Void
   ) {
     self.message = message
     self.wireSenderName = wireSenderName
     self.activeRegionName = activeRegionName
     self.recentEmojis = recentEmojis
+    self.isReadOnly = isReadOnly
     self.onAction = onAction
   }
 
@@ -52,7 +55,7 @@ struct MessageActionsSheet: View {
   @State private var pathViewModel = MessagePathViewModel()
 
   private var availability: MessageActionAvailability {
-    MessageActionAvailability(message: message)
+    MessageActionAvailability(message: message, isReadOnly: isReadOnly)
   }
 
   private var arrivals: [MessagePathArrival] {
@@ -88,7 +91,7 @@ struct MessageActionsSheet: View {
   }
 
   private var showsQuickReplyContainer: Bool {
-    !message.isOutgoing && !appState.quickRepliesStore.messageReplyTemplates.isEmpty
+    !isReadOnly && !message.isOutgoing && !appState.quickRepliesStore.messageReplyTemplates.isEmpty
   }
 
   private var needsHopNames: Bool {
@@ -133,7 +136,13 @@ struct MessageActionsSheet: View {
         action: { performAction(.sendAgain) }
       ))
     }
-    if !(MeshSeqCodec.parsedSequenceMessage(from: message.text)?.isPureSequenceMessage ?? false) {
+    let canTranslate: Bool = switch message.content {
+    case .mcoImageBytes, .meshSeqBytes:
+      false
+    case let .text(text, hasInlineMedia):
+      !hasInlineMedia || !(MeshSeqCodec.parsedSequenceMessage(from: text)?.isPureSequenceMessage ?? false)
+    }
+    if canTranslate {
       tiles.append(ActionsPrimaryTilesRow.Tile(
         id: "translate",
         title: L10n.Chats.Chats.Message.Action.translate,
@@ -269,7 +278,7 @@ struct MessageActionsSheet: View {
     id: UUID(),
     radioID: UUID(),
     contactID: UUID(),
-    channelIndex: nil,
+    channelID: nil,
     text: "Hello world!",
     timestamp: UInt32(Date().timeIntervalSince1970),
     createdAt: Date(),
@@ -300,7 +309,7 @@ struct MessageActionsSheet: View {
     id: UUID(),
     radioID: UUID(),
     contactID: UUID(),
-    channelIndex: nil,
+    channelID: nil,
     text: "Hey, can you meet me at the coffee shop downtown later today? I have something important to discuss.",
     timestamp: UInt32(Date().timeIntervalSince1970),
     createdAt: Date(),

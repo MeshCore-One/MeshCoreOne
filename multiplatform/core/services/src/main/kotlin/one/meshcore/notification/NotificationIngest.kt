@@ -6,6 +6,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import one.meshcore.backup.MessageContent
 import one.meshcore.chat.ActiveChannel
 import one.meshcore.chat.ChannelMessageNotice
 import one.meshcore.chat.ResolvedContact
@@ -58,7 +59,7 @@ private fun NotificationCoordinator.cancelSuppressionWatchdog() {
 
 internal suspend fun NotificationCoordinator.postDirectNotification(
     contact: ResolvedContact,
-    text: String,
+    content: MessageContent,
     messageID: Uuid,
 ) {
     if (!isAuthorized() || suppressingNotifications) return
@@ -71,7 +72,7 @@ internal suspend fun NotificationCoordinator.postDirectNotification(
             contactID = contact.id,
             messageID = messageID,
             title = contact.displayName,
-            body = displayNotificationBody(text),
+            body = displayNotificationBody(content),
             playSound = prefs.soundEnabled,
             channelKey = NotificationChannelKey.MESSAGES,
             timestampEpochMs = (now() * MILLIS_PER_SECOND).toLong(),
@@ -85,7 +86,7 @@ internal suspend fun NotificationCoordinator.postChannelNotification(notice: Cha
     val prefs = preferences.snapshot()
     if (!prefs.channelMessagesEnabled) return
     val channel = notice.channel
-    val onScreen = ActiveChannel(channel.radioID, channel.index)
+    val onScreen = ActiveChannel(channel.radioID, channel.id)
     val active = isForeground && activeConversation.activeChannel() == onScreen
     if (!NotificationGate.shouldPostChannel(
             channel.notificationLevel,
@@ -97,11 +98,11 @@ internal suspend fun NotificationCoordinator.postChannelNotification(notice: Cha
         return
     }
     val senderNodeName = notice.senderNodeName
-    val messageText = displayNotificationBody(notice.text)
+    val messageText = displayNotificationBody(notice.content)
     poster?.postChannel(
         ChannelMessageNotification(
             radioID = notice.radioID,
-            channelIndex = notice.channelIndex,
+            channelID = notice.channelID,
             messageID = notice.messageID,
             title = channel.name,
             body = formatChannelNotificationBody(senderNodeName, messageText),
@@ -126,7 +127,7 @@ internal suspend fun NotificationCoordinator.postRoomNotification(notice: RoomMe
             roomName = notice.roomName,
             sessionID = notice.sessionID,
             senderName = notice.senderName,
-            messageText = displayNotificationBody(notice.text),
+            messageText = displayNotificationBody(notice.text, hasInlineMedia = notice.hasInlineMedia),
             messageID = notice.messageID,
             playSound = prefs.soundEnabled,
             timestampEpochMs = (now() * MILLIS_PER_SECOND).toLong(),
@@ -135,10 +136,20 @@ internal suspend fun NotificationCoordinator.postRoomNotification(notice: RoomMe
     )
 }
 
-private fun NotificationCoordinator.displayNotificationBody(rawText: String): String {
-    if (MCOImageCodec.isMCOImageText(rawText)) return mcoImageLabel()
-    if (rawText.contains(MeshSeqCodec.TEXT_PREFIX)) {
-        MeshSeqCodec.fastDisplaySummaryText(rawText, fallbackTitle = meshSeqLabel())?.let { return it }
+private fun NotificationCoordinator.displayNotificationBody(content: MessageContent): String = when (content) {
+    is MessageContent.McoImageBytes -> mcoImageLabel()
+    is MessageContent.MeshSeqBytes ->
+        MeshSeqCodec.fastDisplaySummaryBytes(content.bytes, fallbackTitle = meshSeqLabel())
+            ?: meshSeqLabel()
+    is MessageContent.Text -> displayNotificationBody(content.text, hasInlineMedia = content.hasInlineMedia)
+}
+
+private fun NotificationCoordinator.displayNotificationBody(rawText: String, hasInlineMedia: Boolean = true): String {
+    if (hasInlineMedia) {
+        if (MCOImageCodec.isMCOImageText(rawText)) return mcoImageLabel()
+        if (rawText.contains(MeshSeqCodec.TEXT_PREFIX)) {
+            MeshSeqCodec.fastDisplaySummaryText(rawText, fallbackTitle = meshSeqLabel())?.let { return it }
+        }
     }
     return MECPCatalog.displayText(rawText, deviceMecpLanguage())
 }
@@ -211,7 +222,7 @@ data class DirectMessageNotification(
 
 data class ChannelMessageNotification(
     val radioID: Uuid,
-    val channelIndex: Int,
+    val channelID: Uuid,
     val messageID: Uuid,
     val title: String,
     val body: String,
@@ -235,14 +246,14 @@ data class ReactionNotification(
     val messagePreview: String,
     val messageID: Uuid,
     val contactID: Uuid?,
-    val channelIndex: Int?,
+    val channelID: Uuid?,
     val radioID: Uuid,
     val playSound: Boolean,
 )
 
 fun ReactionNotification.conversationKey(): ConversationKey? = when {
     contactID != null -> ConversationKey.direct(contactID)
-    channelIndex != null -> ConversationKey.channel(radioID, channelIndex)
+    channelID != null -> ConversationKey.channel(radioID, channelID)
     else -> null
 }
 
@@ -287,7 +298,7 @@ interface PlatformNotificationTray {
 
     suspend fun removeDeliveredForContact(contactID: Uuid)
 
-    suspend fun removeDeliveredForChannel(radioID: Uuid, channelIndex: Int)
+    suspend fun removeDeliveredForChannel(radioID: Uuid, channelID: Uuid)
 
     suspend fun removeDeliveredForRoom(sessionID: Uuid)
 

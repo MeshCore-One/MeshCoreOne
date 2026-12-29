@@ -25,7 +25,7 @@ internal suspend inline fun ChannelService.runChannelWrite(
     block: ChannelService.() -> Unit,
 ): ChannelWriteOutcome = suspendRunCatching {
     block()
-    ChannelWriteOutcome.Written(getChannel(radioID, slot))
+    ChannelWriteOutcome.Written(getChannelBySlot(radioID, slot))
 }.getOrElse { error ->
     val serviceError = error as? ChannelServiceError ?: ChannelServiceError.SessionError(error)
     ChannelWriteOutcome.Failed(ChannelActionError.Service(serviceError))

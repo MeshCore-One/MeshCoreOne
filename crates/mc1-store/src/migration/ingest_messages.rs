@@ -1,3 +1,7 @@
+use crate::backup::dto::{MessagePayloadKind, MessageStatus, ReactionStatus};
+use crate::backup::wire_v1_v2::{is_legacy_reaction_carrier, upcast_legacy_media_fields};
+use crate::codec::uuid_v4::UuidBytes;
+use crate::db::blob_uuid;
 use crate::error::StorageError;
 use crate::migration::local_store::{
     LocalMigrationWriter, SWIFT_DISTANT_PAST_MAX_EPOCH_SECS, check_cancel, check_finite,
@@ -7,12 +11,97 @@ use crate::migration::records::{
     MessageMigrationRow, MessageRepeatMigrationRow, ReactionMigrationRow,
     RemoteNodeSessionMigrationRow,
 };
-use crate::store::messages::MESSAGE_DIRECTION_OUTGOING;
+use crate::store::messages::{MESSAGE_DIRECTION_OUTGOING, MESSAGE_INSERT_COLS};
 use crate::store::rooms::REMOTE_NODE_ROLE_REPEATER;
 use mc1_codecs::media::MessageTransport;
-use mc1_codecs::{ContactId, content_based_dedup_key};
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use std::sync::atomic::AtomicBool;
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn upsert_migrated_reaction_tx(
+    tx: &Transaction<'_>,
+    id: UuidBytes,
+    message_id: UuidBytes,
+    emoji: &str,
+    sender_name: &str,
+    message_hash: &str,
+    raw_text: &str,
+    received_at: f64,
+    contact_id: Option<UuidBytes>,
+    radio_id: UuidBytes,
+    incoming_status: ReactionStatus,
+    incoming_failure_seen: bool,
+) -> Result<bool, StorageError> {
+    let existing: Option<(UuidBytes, i64, bool)> = tx
+        .query_row(
+            "SELECT id, status_raw_value, failure_seen FROM reactions WHERE id = ?1 LIMIT 1;",
+            [&id[..]],
+            |r| Ok((blob_uuid(r, 0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let conflict = match existing {
+        Some(found) => Some(found),
+        None => tx
+            .query_row(
+                "SELECT id, status_raw_value, failure_seen
+                 FROM reactions
+                 WHERE message_id = ?1 AND sender_name = ?2 AND emoji = ?3
+                 LIMIT 1;",
+                params![&message_id[..], sender_name, emoji],
+                |r| Ok((blob_uuid(r, 0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?,
+    };
+    if let Some((existing_id, existing_raw, existing_failure_seen)) = conflict {
+        let existing_status = ReactionStatus::from_sql_i64(existing_raw)?;
+        if incoming_status.delivery_rank() > existing_status.delivery_rank() {
+            let next_failure_seen = if incoming_status == ReactionStatus::OutgoingFailed {
+                existing_failure_seen || incoming_failure_seen
+            } else {
+                false
+            };
+            tx.execute(
+                "UPDATE reactions SET status_raw_value = ?2, failure_seen = ?3 WHERE id = ?1;",
+                params![
+                    &existing_id[..],
+                    incoming_status.as_i64(),
+                    next_failure_seen
+                ],
+            )?;
+            return Ok(true);
+        }
+        if incoming_status == ReactionStatus::OutgoingFailed
+            && existing_status == ReactionStatus::OutgoingFailed
+            && !existing_failure_seen
+            && incoming_failure_seen
+        {
+            tx.execute(
+                "UPDATE reactions SET failure_seen = 1 WHERE id = ?1;",
+                [&existing_id[..]],
+            )?;
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO reactions (id, message_id, emoji, sender_name, message_hash, raw_text, received_at, contact_id, radio_id, status_raw_value, failure_seen)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11);",
+        params![
+            &id[..],
+            &message_id[..],
+            emoji,
+            sender_name,
+            message_hash,
+            raw_text,
+            received_at,
+            contact_id.as_ref().map(|b| &b[..]),
+            &radio_id[..],
+            incoming_status.as_i64(),
+            incoming_status == ReactionStatus::OutgoingFailed && incoming_failure_seen,
+        ],
+    )?;
+    Ok(true)
+}
 
 impl LocalMigrationWriter {
     pub fn ingest_messages_batch(
@@ -29,30 +118,49 @@ impl LocalMigrationWriter {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut count = 0usize;
         {
-            let mut stmt = tx.prepare(
-                "INSERT INTO messages (id, radio_id, contact_id, channel_index, text, timestamp, created_at, sort_date, direction_raw_value, status_raw_value, text_type_raw_value, ack_code, path_length, snr, rssi, path_nodes, sender_key_prefix, sender_node_name, is_read, reply_to_id, round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts, deduplication_key, link_preview_url, link_preview_title, contains_self_mention, mention_seen, failure_seen, timestamp_corrected, sender_timestamp, reaction_summary, reaction_target_message_id, reaction_sender_name, route_type_raw_value, region_scope, region_scope_matches_json, transport_raw_value) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40)
-            ON CONFLICT(id) DO UPDATE SET
-                radio_id=excluded.radio_id, contact_id=excluded.contact_id, channel_index=excluded.channel_index,
-                text=excluded.text, timestamp=excluded.timestamp, created_at=excluded.created_at,
-                sort_date=excluded.sort_date, direction_raw_value=excluded.direction_raw_value,
-                status_raw_value=excluded.status_raw_value, text_type_raw_value=excluded.text_type_raw_value,
-                ack_code=excluded.ack_code, path_length=excluded.path_length, snr=excluded.snr, rssi=excluded.rssi,
-                path_nodes=excluded.path_nodes, sender_key_prefix=excluded.sender_key_prefix,
-                sender_node_name=excluded.sender_node_name, is_read=excluded.is_read,
-                reply_to_id=excluded.reply_to_id, round_trip_time=excluded.round_trip_time,
-                heard_repeats=excluded.heard_repeats, send_count=excluded.send_count,
-                retry_attempt=excluded.retry_attempt, max_retry_attempts=excluded.max_retry_attempts,
-                deduplication_key=excluded.deduplication_key, link_preview_url=excluded.link_preview_url,
-                link_preview_title=excluded.link_preview_title,
-                contains_self_mention=excluded.contains_self_mention, mention_seen=excluded.mention_seen,
-                failure_seen=excluded.failure_seen, timestamp_corrected=excluded.timestamp_corrected,
-                sender_timestamp=excluded.sender_timestamp, reaction_summary=excluded.reaction_summary,
-                reaction_target_message_id=excluded.reaction_target_message_id,
-                reaction_sender_name=excluded.reaction_sender_name,
-                route_type_raw_value=excluded.route_type_raw_value,
-                region_scope=excluded.region_scope,
-                region_scope_matches_json=excluded.region_scope_matches_json,
-                transport_raw_value=excluded.transport_raw_value;",
+            let ins_sql = format!(
+                "INSERT INTO messages ({MESSAGE_INSERT_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43,?44,?45)
+                ON CONFLICT(id) DO UPDATE SET
+                    radio_id=excluded.radio_id, contact_id=excluded.contact_id, channel_id=excluded.channel_id,
+                    text=excluded.text, timestamp=excluded.timestamp, created_at=excluded.created_at,
+                    sort_date=excluded.sort_date, direction_raw_value=excluded.direction_raw_value,
+                    status=excluded.status, text_type_raw_value=excluded.text_type_raw_value,
+                    ack_code=excluded.ack_code, path_length=excluded.path_length, snr=excluded.snr, rssi=excluded.rssi,
+                    path_nodes=excluded.path_nodes, sender_key_prefix=excluded.sender_key_prefix,
+                    sender_node_name=excluded.sender_node_name,
+                    reply_to_id=excluded.reply_to_id, round_trip_time=excluded.round_trip_time,
+                    heard_repeats=excluded.heard_repeats, send_count=excluded.send_count,
+                    retry_attempt=excluded.retry_attempt, max_retry_attempts=excluded.max_retry_attempts,
+                    deduplication_key=excluded.deduplication_key, link_preview_url=excluded.link_preview_url,
+                    link_preview_title=excluded.link_preview_title,
+                    contains_self_mention=excluded.contains_self_mention, mention_seen=excluded.mention_seen,
+                    failure_seen=excluded.failure_seen, timestamp_corrected=excluded.timestamp_corrected,
+                    sender_timestamp=excluded.sender_timestamp, reaction_summary=excluded.reaction_summary,
+                    reaction_target_message_id=excluded.reaction_target_message_id,
+                    reaction_sender_name=excluded.reaction_sender_name,
+                    route_type_raw_value=excluded.route_type_raw_value,
+                    region_scope=excluded.region_scope,
+                    region_scope_matches_json=excluded.region_scope_matches_json,
+                    transport_raw_value=excluded.transport_raw_value,
+                    payload_kind=excluded.payload_kind,
+                    media_blob=excluded.media_blob,
+                    has_wire_send_time=excluded.has_wire_send_time,
+                    has_inline_media=excluded.has_inline_media,
+                    searchable_text_override=excluded.searchable_text_override;"
+            );
+            let mut stmt = tx.prepare(&ins_sql)?;
+            let mut slot_ins = tx.prepare(
+                "INSERT OR REPLACE INTO _mig_message_slots (message_id, radio_id, channel_index)
+                 VALUES (?1, ?2, ?3);",
+            )?;
+            let mut slot_del =
+                tx.prepare("DELETE FROM _mig_message_slots WHERE message_id = ?1;")?;
+            let mut read_ins = tx.prepare(
+                "INSERT OR REPLACE INTO _mig_message_read (message_id, is_read) VALUES (?1, ?2);",
+            )?;
+            let mut carrier_ins = tx.prepare(
+                "INSERT OR REPLACE INTO _mig_reaction_carriers (id, radio_id, contact_id, channel_index, target_message_id, text, created_at, direction_raw_value, status, failure_seen, reaction_sender_name, sender_node_name)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12);",
             )?;
             let mut preview_stmt = tx.prepare(
                 "INSERT OR IGNORE INTO link_preview_data (url, title, image_data, icon_data, image_width, image_height, fetched_at) VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5);",
@@ -62,42 +170,81 @@ impl LocalMigrationWriter {
                 check_finite(row.created_at, "created_at")?;
                 check_finite(row.sort_date, "sort_date")?;
                 check_opt_finite(row.snr, "snr")?;
+                let is_channel = row.channel_index.is_some();
+                let status = MessageStatus::from_legacy_i64(
+                    row.direction_raw_value,
+                    is_channel,
+                    row.status_raw_value,
+                )
+                .ok_or(StorageError::InvalidData("invalid legacy message status"))?;
+                if is_legacy_reaction_carrier(
+                    row.reaction_target_message_id.is_some(),
+                    &row.text,
+                    row.direction_raw_value,
+                    status,
+                    !is_channel,
+                ) {
+                    if let Some(target_mid) = row.reaction_target_message_id {
+                        carrier_ins.execute(params![
+                            &row.id[..],
+                            &row.radio_id[..],
+                            row.contact_id.as_ref().map(|b| &b[..]),
+                            row.channel_index,
+                            &target_mid[..],
+                            &row.text,
+                            row.created_at,
+                            row.direction_raw_value,
+                            status.as_sql_str(),
+                            row.failure_seen,
+                            row.reaction_sender_name.as_deref(),
+                            row.sender_node_name.as_deref(),
+                        ])?;
+                    }
+                    count += 1;
+                    continue;
+                }
                 let matches_json = serde_json::to_string(&row.region_scope_matches)?;
                 let sort_date = if row.sort_date <= SWIFT_DISTANT_PAST_MAX_EPOCH_SECS {
                     row.created_at
                 } else {
                     row.sort_date
                 };
-                let dedup_key = row.deduplication_key.clone().or_else(|| {
-                    (row.direction_raw_value != MESSAGE_DIRECTION_OUTGOING).then(|| {
-                        content_based_dedup_key(
-                            row.contact_id.map(ContactId).as_ref(),
-                            row.channel_index,
-                            row.sender_node_name.as_deref(),
-                            row.timestamp,
-                            &row.text,
-                        )
-                    })
-                });
+                let effective_ts = if row.timestamp == 0 {
+                    row.created_at.clamp(0.0, f64::from(u32::MAX)) as u32
+                } else {
+                    row.timestamp
+                };
                 let transport = MessageTransport::infer(
                     row.channel_index,
                     row.direction_raw_value == MESSAGE_DIRECTION_OUTGOING,
                     &row.text,
                     row.sender_timestamp,
                     row.sender_node_name.as_deref(),
-                    dedup_key.as_deref(),
+                    row.deduplication_key.as_deref(),
+                );
+                let upcast = upcast_legacy_media_fields(
+                    transport,
+                    MessagePayloadKind::Text,
+                    None,
+                    row.sender_timestamp.is_some_and(|ts| ts != 0),
+                    false,
+                    &row.text,
+                    effective_ts,
+                    row.sender_timestamp,
+                    row.sender_node_name.as_deref(),
                 );
                 count += stmt.execute(params![
+                    0i64,
                     &row.id[..],
                     &row.radio_id[..],
                     row.contact_id.as_ref().map(|b| &b[..]),
-                    row.channel_index,
+                    Option::<&[u8]>::None,
                     &row.text,
                     row.timestamp,
                     row.created_at,
                     sort_date,
                     row.direction_raw_value,
-                    row.status_raw_value,
+                    status.as_sql_str(),
                     row.text_type_raw_value,
                     row.ack_code,
                     row.path_length,
@@ -106,14 +253,13 @@ impl LocalMigrationWriter {
                     row.path_nodes.as_deref(),
                     row.sender_key_prefix.as_deref(),
                     row.sender_node_name.as_deref(),
-                    row.is_read,
                     row.reply_to_id.as_ref().map(|b| &b[..]),
                     row.round_trip_time,
                     row.heard_repeats,
                     row.send_count,
                     row.retry_attempt,
                     row.max_retry_attempts,
-                    dedup_key.as_deref(),
+                    Option::<&str>::None,
                     row.link_preview_url.as_deref(),
                     row.link_preview_title.as_deref(),
                     row.contains_self_mention,
@@ -122,15 +268,26 @@ impl LocalMigrationWriter {
                     row.timestamp_corrected,
                     row.sender_timestamp,
                     row.reaction_summary.as_deref(),
-                    row.reaction_target_message_id.as_ref().map(|b| &b[..]),
-                    row.reaction_sender_name.as_deref(),
+                    Option::<&[u8]>::None,
+                    Option::<&str>::None,
                     (0..=3)
                         .contains(&row.route_type_raw_value)
                         .then_some(row.route_type_raw_value),
                     row.region_scope.as_deref(),
                     &matches_json,
-                    transport.as_i64(),
+                    upcast.payload_kind.to_transport().as_i64(),
+                    upcast.payload_kind.as_sql_str(),
+                    upcast.media_blob.as_deref(),
+                    upcast.has_wire_send_time,
+                    upcast.has_inline_media,
+                    upcast.searchable_override.as_deref(),
                 ])?;
+                read_ins.execute(params![&row.id[..], row.is_read])?;
+                if let Some(slot_idx) = row.channel_index {
+                    slot_ins.execute(params![&row.id[..], &row.radio_id[..], slot_idx])?;
+                } else {
+                    slot_del.execute([&row.id[..]])?;
+                }
                 if (row.link_preview_image_data.is_some() || row.link_preview_icon_data.is_some())
                     && let Some(url) = row
                         .link_preview_url
@@ -180,11 +337,39 @@ impl LocalMigrationWriter {
         cancel: &AtomicBool,
     ) -> Result<usize, StorageError> {
         check_cancel(cancel)?;
-        let sql = "INSERT OR IGNORE INTO reactions (id, message_id, emoji, sender_name, message_hash, raw_text, received_at, channel_index, contact_id, radio_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10);";
-        self.ingest_each(rows, cancel, sql, |stmt, row| {
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let tx = self
+            .conn_mut()?
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut count = 0usize;
+        for row in rows {
+            check_cancel(cancel)?;
             check_finite(row.received_at, "received_at")?;
-            Ok(stmt.execute(crate::store::reactions::reaction_params!(row))?)
-        })
+            let status = match row.status_raw_value {
+                Some(raw) => ReactionStatus::from_sql_i64(raw)?,
+                None => ReactionStatus::Incoming,
+            };
+            if upsert_migrated_reaction_tx(
+                &tx,
+                row.id,
+                row.message_id,
+                &row.emoji,
+                &row.sender_name,
+                &row.message_hash,
+                &row.raw_text,
+                row.received_at,
+                row.contact_id,
+                row.radio_id,
+                status,
+                row.failure_seen,
+            )? {
+                count += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(count)
     }
 
     pub fn ingest_remote_node_sessions_batch(

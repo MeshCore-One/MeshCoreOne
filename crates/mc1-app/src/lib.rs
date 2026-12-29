@@ -129,12 +129,17 @@ pub use contact_mutations::ContactMutationAction;
 pub use engine::{ActiveConnection, AppEngine};
 pub use error::{AppEngineError, OpError, StepError};
 pub use link_types::{MeshRequestPriority, SessionError, WriteError, WriteId};
+pub use mc1_codecs::{
+    ChannelSenderDisplayName, MAX_CHANNEL_SENDER_DISPLAY_NAME_GRAPHEMES,
+    channel_sender_display_names_match, normalize_channel_sender_display_name,
+};
 pub use mc1_store::{log_redaction, mc1_log};
 pub use node_config_planner::{
     ConfigImportPreview, ConfigImportStep, ConfigSections, CoordinateField, ImportAction,
     NodeConfig, NodeConfigChannel, NodeConfigContact, NodeConfigOtherSettings,
     NodeConfigPositionSettings, NodeConfigRadioSettings, RadioField, build_contact_config,
-    build_other_settings, build_radio_settings, plan_channel_writes, plan_config_import,
+    build_contacts_for_export, build_other_settings, build_radio_settings, plan_channel_writes,
+    plan_config_import,
 };
 pub use radio_cli::{
     RadioCliKey, is_secret_cli_command, parse_radio_cli_get_reply, strip_trailing_line_endings,

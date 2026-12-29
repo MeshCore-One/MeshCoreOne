@@ -16,8 +16,8 @@ import one.meshcore.quickreplies.QuickReplyTemplate
 import one.meshcore.quickreplies.QuickReplyTemplateKind
 import one.meshcore.quickreplies.QuickReplyToken
 import one.meshcore.quickreplies.QuickReplyZeroHopStyle
-import one.meshcore.rustffi.toFfiBytes
-import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.rust.ffi.toFfiBytes
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.settings.LinkPreviewScope
 import one.meshcore.settings.RegionSelectionStore
 import uniffi.mc1_store.BackupUserDefaultsDto
@@ -104,7 +104,6 @@ data class BackupImportResult(
     val discoveredNodesSkipped: Int = 0,
     val devicesSkipped: Int = 0,
     val discoveredNodesDropped: Int = 0,
-    val channelSlotsAffected: Map<Uuid, Set<Int>> = emptyMap(),
     val userDefaultsRestored: Boolean = false,
     val restoredDevices: List<ImportedBackupDevice> = emptyList(),
 ) {

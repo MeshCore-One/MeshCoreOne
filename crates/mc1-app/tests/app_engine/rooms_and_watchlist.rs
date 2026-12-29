@@ -11,7 +11,7 @@ use mc1_app::{
     RemoteLoginOutcome, RemoteOpId, SecretString, WatchlistFailureKind, WatchlistRefreshScope,
     WatchlistTargetOutcome, prepare_room_post_text, select_watchlist_targets,
 };
-use mc1_codecs::{DeviceId, LinkGeneration, PublicKey, RadioId, room_message_dedup_key};
+use mc1_codecs::{LinkGeneration, PublicKey, RadioId, room_message_dedup_key};
 use mc1_store::backup::dto::ContactDto;
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::db::SqliteStore;
@@ -41,14 +41,12 @@ fn p4(pk: [u8; 32]) -> [u8; 4] {
 }
 fn connect_ready(
     e: &mut AppEngine,
-    dev: DeviceId,
     pk: [u8; 32],
     cs: &[MeshContact],
     clk: EngineClock,
 ) -> (LinkGeneration, RadioId) {
     let chs = vec![(0u8, "Public".to_owned(), [0u8; 16])];
-    let (g, _, _, _) =
-        drive_to_ready_with(e, dev, pk, "MyRadio", 12, "SimModel", None, cs, &chs, clk);
+    let (g, _, _, _) = drive_to_ready_with(e, pk, "MyRadio", 12, "SimModel", None, cs, &chs, clk);
     (g, e.active().unwrap().radio_id().unwrap())
 }
 fn sent_frame(e: &mut AppEngine, g: LinkGeneration, ack: [u8; 4], clk: EngineClock) {
@@ -102,6 +100,7 @@ fn contact_dto(
         is_favorite: is_my,
         is_my_node: is_my,
         is_pinned: false,
+        is_virtual_local_cli: false,
         last_heard_timestamp: None,
         my_node_firmware_version: None,
         last_message_date: None,
@@ -112,6 +111,8 @@ fn contact_dto(
         avatar_image_data: None,
         avatar_updated_at: None,
         has_avatar: false,
+        has_unread_reminder: false,
+        last_read_watermark: None,
     }
 }
 
@@ -149,13 +150,7 @@ fn room_server_inbound_posts_dedup_and_unread_accounting() {
         mesh_contact_for(room_pk, "TownRoom", ContactType::Room, 1, vec![0x44], 0),
         mesh_contact_for(alice_pk, "Alice", ContactType::Chat, 0, vec![], 0),
     ];
-    let (g, rid) = connect_ready(
-        &mut e,
-        DeviceId(seed_uuid(3101)),
-        self_pk,
-        &cs,
-        clock(1_000, 0),
-    );
+    let (g, rid) = connect_ready(&mut e, self_pk, &cs, clock(1_000, 0));
     seed_session_dto(
         &store,
         sid,
@@ -329,8 +324,7 @@ fn watchlist_refresh_preemption_device_locked_and_erase() {
     assert_eq!(act, vec![id_rep_a, id_rep_b, id_comp]);
 
     let (_d, store, secrets, mut e) = open_engine_with_secrets();
-    let (dev, self_pk, r1, r2, cp) = (
-        DeviceId(seed_uuid(4101)),
+    let (self_pk, r1, r2, cp) = (
         seed_pubkey(0x31),
         seed_pubkey(0x61),
         seed_pubkey(0x62),
@@ -341,7 +335,7 @@ fn watchlist_refresh_preemption_device_locked_and_erase() {
         mesh_contact_for(r2, "BetaRep", ContactType::Repeater, 1, vec![0x13], 1),
         mesh_contact_for(cp, "CompOne", ContactType::Chat, 0, vec![], 1),
     ];
-    let (g, rid) = connect_ready(&mut e, dev, self_pk, &mcs, clock(1_000, 0));
+    let (g, rid) = connect_ready(&mut e, self_pk, &mcs, clock(1_000, 0));
     let cid = |pk: &[u8; 32]| {
         store
             .fetch_contact_without_avatar_by_public_key(rid.0, pk)
@@ -500,7 +494,6 @@ fn watchlist_refresh_preemption_device_locked_and_erase() {
     let _ = e
         .step(
             EngineInput::BeginRadioErase {
-                device_id: dev,
                 radio_id: rid,
                 is_factory_reset: false,
             },
@@ -545,8 +538,8 @@ fn watchlist_failures_persist_across_reopen_and_reconcile_on_newer_snapshot_and_
     let paths = StoragePaths::with_single_dir(dir.path());
     let store1 = Arc::new(SqliteStore::open(paths.clone()).unwrap());
     let mut e1 = AppEngine::new(Arc::clone(&store1));
-    let (dev, self_pk) = (DeviceId(seed_uuid(9101)), seed_pubkey(0x91));
-    let _ = complete_handshake(&mut e1, dev, self_pk, "WL-Persist", 11, None, clock(0, 0));
+    let self_pk = seed_pubkey(0x91);
+    let _ = complete_handshake(&mut e1, self_pk, "WL-Persist", 11, None, clock(0, 0));
     let rid = e1.active().unwrap().radio_id().unwrap();
 
     let (rep_a_pk, rep_b_pk) = (seed_pubkey(0x92), seed_pubkey(0x93));
@@ -604,7 +597,6 @@ fn watchlist_failures_persist_across_reopen_and_reconcile_on_newer_snapshot_and_
         .unwrap();
     let (g2, _, _) = complete_handshake_with_contacts(
         &mut e2,
-        dev,
         self_pk,
         "WL-Persist",
         11,
@@ -679,7 +671,7 @@ fn watchlist_status_timeout_empty_lpp_and_companion_telemetry_timeout() {
     use meshcore::{CommandCode, ResponseCode};
 
     let (_d, store, secrets, mut e) = open_engine_with_secrets();
-    let (dev, self_pk) = (DeviceId(seed_uuid(715_001)), seed_pubkey(0x51));
+    let self_pk = seed_pubkey(0x51);
     let (rep_pk, comp_empty_pk, comp_to_pk) =
         (seed_pubkey(0x61), seed_pubkey(0x62), seed_pubkey(0x63));
     secrets.insert(PublicKey(rep_pk), "adminpw");
@@ -697,7 +689,6 @@ fn watchlist_status_timeout_empty_lpp_and_companion_telemetry_timeout() {
     ];
     let (g, _, _) = complete_handshake_with_contacts(
         &mut e,
-        dev,
         self_pk,
         "TestRadio",
         14,

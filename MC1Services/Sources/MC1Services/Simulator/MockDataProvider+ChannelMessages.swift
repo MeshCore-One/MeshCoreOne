@@ -1,16 +1,14 @@
 import Foundation
 
 extension MockDataProvider {
-  /// Mock channel rows for a slot index. Incoming messages use `channelIndex` and
-  /// `senderNodeName`; `senderKeyPrefix` stays nil, matching the MeshCore channel payload.
-  public static func channelMessages(for index: UInt8) -> [MessageDTO] {
+  public static func channelMessages(for channelID: UUID) -> [MessageDTO] {
     let now = Date()
-    switch index {
-    case publicChannelIndex: return publicChannelMessages(now: now)
-    case bayAreaChannelIndex: return bayAreaChannelMessages(now: now)
-    case trailCrewChannelIndex: return trailCrewChannelMessages(now: now)
-    case meshHQChannelIndex: return meshHQChannelMessages(now: now)
-    case emergencyChannelIndex: return emergencyChannelMessages(now: now)
+    switch channelID {
+    case publicChannelID: return publicChannelMessages(now: now)
+    case bayAreaChannelID: return bayAreaChannelMessages(now: now)
+    case trailCrewChannelID: return trailCrewChannelMessages(now: now)
+    case meshHQChannelID: return meshHQChannelMessages(now: now)
+    case emergencyChannelID: return emergencyChannelMessages(now: now)
     default: return []
     }
   }
@@ -55,7 +53,7 @@ extension MockDataProvider {
           text: "Copy that, thanks for the update.",
           direction: .outgoing,
           status: .sent,
-          channelIndex: meshHQChannelIndex,
+          channelID: meshHQChannelID,
           ackCode: UInt32(52000 + i),
           pathLength: path,
           isRead: isRead
@@ -68,7 +66,7 @@ extension MockDataProvider {
         createdAt: createdAt,
         text: lines[i % lines.count],
         direction: .incoming,
-        channelIndex: meshHQChannelIndex,
+        channelID: meshHQChannelID,
         pathLength: path,
         snr: 6.5 + Double(i % 5) * 0.4,
         senderNodeName: sender,
@@ -111,7 +109,7 @@ extension MockDataProvider {
         text: "Good to hear. I'll run a trace this afternoon.",
         direction: .outgoing,
         status: .sent,
-        channelIndex: publicChannelIndex,
+        channelID: publicChannelID,
         ackCode: 50001,
         pathLength: path
       ),
@@ -121,7 +119,7 @@ extension MockDataProvider {
         createdAt: now.addingTimeInterval(-600),
         text: "Flood from a region that matches two names on this radio",
         direction: .incoming,
-        channelIndex: publicChannelIndex,
+        channelID: publicChannelID,
         pathLength: path,
         snr: 6.2,
         pathNodes: Data([0x10, 0x20]),
@@ -180,7 +178,7 @@ extension MockDataProvider {
         text: "Nice work everyone.",
         direction: .outgoing,
         status: .sent,
-        channelIndex: trailCrewChannelIndex,
+        channelID: trailCrewChannelID,
         ackCode: 50002,
         pathLength: path
       )
@@ -216,7 +214,7 @@ extension MockDataProvider {
         text: "MECP/1/R02",
         direction: .outgoing,
         status: .sent,
-        channelIndex: emergencyChannelIndex,
+        channelID: emergencyChannelID,
         ackCode: 50004,
         pathLength: path
       ),
@@ -251,7 +249,7 @@ extension MockDataProvider {
       createdAt: createdAt,
       text: text,
       direction: .incoming,
-      channelIndex: emergencyChannelIndex,
+      channelID: emergencyChannelID,
       pathLength: path,
       snr: snr,
       senderNodeName: sender,
@@ -259,7 +257,6 @@ extension MockDataProvider {
     )
   }
 
-  /// Builds an incoming channel message, resolving the slot index from the id prefix.
   private static func channelIncoming(
     _ id: String,
     _ createdAt: Date,
@@ -271,15 +268,15 @@ extension MockDataProvider {
     containsSelfMention: Bool = false,
     mentionSeen: Bool = false
   ) -> MessageDTO {
-    let index: UInt8 = id.hasPrefix("C1") ? bayAreaChannelIndex
-      : id.hasPrefix("C2") ? trailCrewChannelIndex
-      : publicChannelIndex
+    let channelID: UUID = id.hasPrefix("C1") ? bayAreaChannelID
+      : id.hasPrefix("C2") ? trailCrewChannelID
+      : publicChannelID
     return MockMessageFactory.message(
       id: UUID(uuidString: id)!,
       createdAt: createdAt,
       text: text,
       direction: .incoming,
-      channelIndex: index,
+      channelID: channelID,
       pathLength: path,
       snr: snr,
       senderNodeName: sender,

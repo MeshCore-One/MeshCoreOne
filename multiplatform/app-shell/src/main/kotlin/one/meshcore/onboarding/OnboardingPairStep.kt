@@ -46,10 +46,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.CompanionAssociateResult
 import one.meshcore.connection.CompanionAssociation
 import one.meshcore.connection.CompanionDeviceRegistry
 import one.meshcore.connection.ConnectionActions
+import one.meshcore.connection.PairingTarget
 import one.meshcore.connection.RadioConnectionState
 import one.meshcore.connection.StatusPillState
 import one.meshcore.connection.clearStaleCompanionPairings
@@ -227,7 +229,7 @@ internal fun PairStep(viewModel: OnboardingViewModel) {
             associations = associations,
             savedDevices = currentViewModel.actions.listSavedDevices(),
             connectionState = currentViewModel.connectionState.value,
-            lastConnectedId = currentViewModel.actions.lastConnectedDeviceId(),
+            lastConnectedId = currentViewModel.actions.lastConnectedRadioId(),
             isRadioLinked = currentViewModel.connectionState.value.isRadioLinked,
             companionAvailable = currentViewModel.companionDevices?.isAvailable == true,
             bluetoothGranted = pairSession.uiBridge?.permissions?.state?.value
@@ -246,7 +248,7 @@ internal fun PairStep(viewModel: OnboardingViewModel) {
             associate = { currentViewModel.companionDevices?.associate() ?: CompanionAssociateResult.Unavailable },
             onConnect = { handle ->
                 beginConnect({
-                    currentViewModel.actions.connect(handle)
+                    currentViewModel.actions.connect(PairingTarget.Ble(BleMac.parse(handle)))
                 }) { currentViewModel.onboarding.advance(OnboardingStep.PAIR) }
             },
             onCancelled = { notePairing(false) },
@@ -410,7 +412,9 @@ internal fun PairStep(viewModel: OnboardingViewModel) {
                                 connecting = connectActive,
                                 stopScan = { currentViewModel.bleScan.stopScan() },
                                 connect = {
-                                    beginConnect({ currentViewModel.actions.connect(id) }) {
+                                    beginConnect({
+                                        currentViewModel.actions.connect(PairingTarget.Ble(BleMac.parse(id)))
+                                    }) {
                                         currentViewModel.onboarding.advance(OnboardingStep.PAIR)
                                     }
                                 },

@@ -70,7 +70,7 @@ class ChatSearchController(
 
         data class Dm(val radioID: Uuid, val contactID: Uuid, override val title: String) : SearchScope
 
-        data class Channel(val radioID: Uuid, val channelIndex: Int, override val title: String) : SearchScope
+        data class Channel(val radioID: Uuid, val channelID: Uuid, override val title: String) : SearchScope
 
         data class Room(
             val radioID: Uuid,

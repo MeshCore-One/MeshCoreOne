@@ -20,6 +20,7 @@ import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
 import one.meshcore.rust.stores.RustConversationListStore
 import one.meshcore.testing.chat.ChatFixtures
+import one.meshcore.testing.testChannelDto
 import one.meshcore.testing.testDeviceDto
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -155,14 +156,14 @@ class ConversationListDeleteTest {
             runtime.seedBackup(devices = listOf(testDeviceDto(radioID = ChatFixtures.RADIO, publicKey = pk)))
             runtime.connectLink(link)
             val service = ChannelService(runtime.host, RustConversationListStore(runtime.hostProvider))
-            val channel = ChatFixtures.channel(name = "Ops", index = CHANNEL_SLOT)
+            val channel = checkNotNull(service.getChannelBySlot(ChatFixtures.RADIO, CHANNEL_SLOT))
             val store = FakeConversationListStore().apply { channels = listOf(channel) }
-            val clearedNotifications = mutableListOf<Pair<Int, Uuid>>()
+            val clearedNotifications = mutableListOf<Pair<Uuid, Uuid>>()
             val vm = conversationListViewModel(
                 store,
                 hooks = ConversationListTestHooks(
                     channelService = { service },
-                    clearChannelNotifications = { index, radioID -> clearedNotifications += index to radioID },
+                    clearChannelNotifications = { channelID, radioID -> clearedNotifications += channelID to radioID },
                 ),
             )
             vm.reload()
@@ -172,7 +173,7 @@ class ConversationListDeleteTest {
             val clearFrame = link.sentFrames.last { it.size == 50 && (it[0].toInt() and 0xFF) == CMD_SET_CHANNEL }
             assertEquals(CHANNEL_SLOT, clearFrame[1].toInt() and 0xFF)
             assertTrue(clearFrame.copyOfRange(2, 50).all { it == 0.toByte() })
-            assertEquals(listOf(CHANNEL_SLOT to ChatFixtures.RADIO), clearedNotifications)
+            assertEquals(listOf(channel.id to ChatFixtures.RADIO), clearedNotifications)
             assertTrue(vm.state.value.snapshot.all.none { it.id == channel.id })
             assertFalse(channel.id in vm.state.value.deletingIds)
         }
@@ -180,7 +181,7 @@ class ConversationListDeleteTest {
 
     @Test
     fun deleteChannelWithoutAChannelServiceKeepsTheRowAndSurfacesTheError() = runTest {
-        val channel = ChatFixtures.channel(name = "General", index = CHANNEL_SLOT)
+        val channel = ChatFixtures.channel(name = "General", slotIndex = CHANNEL_SLOT)
         val store = FakeConversationListStore().apply { channels = listOf(channel) }
         val vm = conversationListViewModel(store, hooks = ConversationListTestHooks(channelService = { null }))
         vm.reload()
@@ -209,7 +210,7 @@ class ConversationListDeleteTest {
             }
             link.commandInterceptor = { cmd, _ -> if (cmd == CMD_SET_CHANNEL) emptyList() else null }
             val service = ChannelService(runtime.host, RustConversationListStore(runtime.hostProvider))
-            val channel = ChatFixtures.channel(name = "General", index = CHANNEL_SLOT)
+            val channel = runBlocking { checkNotNull(service.getChannelBySlot(ChatFixtures.RADIO, CHANNEL_SLOT)) }
             val store = FakeConversationListStore().apply { channels = listOf(channel) }
             val vm = conversationListViewModel(store, hooks = ConversationListTestHooks(channelService = { service }))
             runTest {
@@ -358,7 +359,7 @@ class ConversationListDeleteTest {
             runtime.seedBackup(devices = listOf(testDeviceDto(radioID = ChatFixtures.RADIO, publicKey = pk)))
             runtime.connectLink(link)
             val service = ChannelService(runtime.host, RustConversationListStore(runtime.hostProvider))
-            val channel = ChatFixtures.channel(name = "General", index = CHANNEL_SLOT)
+            val channel = checkNotNull(service.getChannelBySlot(ChatFixtures.RADIO, CHANNEL_SLOT))
             val store = FakeConversationListStore().apply { channels = listOf(channel) }
             val vm = conversationListViewModel(
                 store,
@@ -378,6 +379,53 @@ class ConversationListDeleteTest {
             assertNull(vm.state.value.errorMessage)
             assertTrue(vm.state.value.snapshot.all.any { it.id == channel.id })
             assertFalse(channel.id in vm.state.value.deletingIds)
+        }
+    }
+
+    @Test
+    fun deleteUnslottedChannelWorksOfflineWhileSlottedRequiresConnection() = runBlocking {
+        val pk = ByteArray(32) { 0x64 }
+        val unslotted = testChannelDto(
+            radioID = ChatFixtures.RADIO,
+            name = "#archived",
+            slotIndex = null,
+            secret = ByteArray(16) { 0x66 },
+        )
+        val slotted = testChannelDto(
+            radioID = ChatFixtures.RADIO,
+            name = "Live",
+            slotIndex = CHANNEL_SLOT,
+            secret = ByteArray(16) { 0x77 },
+        )
+        TestRustRuntime("mc1-conv-delete-offline-").use { runtime ->
+            runtime.seedBackup(
+                devices = listOf(testDeviceDto(radioID = ChatFixtures.RADIO, publicKey = pk)),
+                channels = listOf(unslotted, slotted),
+            )
+            val rustStore = RustConversationListStore(runtime.hostProvider)
+            val offlineService = ChannelService(runtime.host, rustStore)
+            val store = FakeConversationListStore().apply { channels = listOf(unslotted, slotted) }
+            val clearedNotifications = mutableListOf<Pair<Uuid, Uuid>>()
+            val vm = ConversationListScreenViewModel(
+                store = { store },
+                channelService = { null },
+                offlineChannelService = { offlineService },
+                radioId = { ChatFixtures.RADIO },
+                clearChannelNotifications = { channelID, radioID -> clearedNotifications += channelID to radioID },
+                errorMessages = { messages },
+                isReadyOverride = { false },
+            )
+            vm.reload()
+
+            vm.deleteConversation(Conversation.Channel(slotted))
+            assertEquals(messages.notConnectedToDelete, vm.state.value.errorMessage)
+            assertTrue(vm.state.value.snapshot.all.any { it.id == slotted.id })
+            assertTrue(rustStore.fetchChannels(ChatFixtures.RADIO).any { it.id == slotted.id })
+
+            vm.deleteConversation(Conversation.Channel(unslotted))
+            assertEquals(listOf(unslotted.id to ChatFixtures.RADIO), clearedNotifications)
+            assertTrue(vm.state.value.snapshot.all.none { it.id == unslotted.id })
+            assertTrue(rustStore.fetchChannels(ChatFixtures.RADIO).none { it.id == unslotted.id })
         }
     }
 }

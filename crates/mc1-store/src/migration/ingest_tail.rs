@@ -1,3 +1,4 @@
+use crate::backup::dto::RoomMessageStatus;
 use crate::error::StorageError;
 use crate::migration::local_store::{
     LocalMigrationWriter, check_cancel, check_finite, check_opt_finite, normalize_out_path_length,
@@ -6,6 +7,9 @@ use crate::migration::records_local::{
     BlockedChannelSenderMigrationRow, DiscoveredNodeMigrationRow, NodeStatusSnapshotMigrationRow,
     RoomMessageMigrationRow, SavedTracePathMigrationRow, TracePathRunMigrationRow,
 };
+use crate::store::messages::compute_text_searchable_override;
+use crate::store::rooms::ROOM_MESSAGE_INSERT_COLS;
+use mc1_codecs::media::has_inline_media_text;
 use rusqlite::params;
 use std::sync::atomic::AtomicBool;
 
@@ -16,10 +20,37 @@ impl LocalMigrationWriter {
         cancel: &AtomicBool,
     ) -> Result<usize, StorageError> {
         check_cancel(cancel)?;
-        let sql = "INSERT OR IGNORE INTO room_messages (id, session_id, author_key_prefix, author_name, text, timestamp, created_at, is_from_self, deduplication_key, status_raw_value, ack_code, round_trip_time, retry_attempt, max_retry_attempts, failure_seen) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15);";
-        self.ingest_each(rows, cancel, sql, |stmt, row| {
+        let sql = format!(
+            "INSERT OR IGNORE INTO room_messages ({ROOM_MESSAGE_INSERT_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18);"
+        );
+        self.ingest_each(rows, cancel, &sql, |stmt, row| {
             check_finite(row.created_at, "created_at")?;
-            Ok(stmt.execute(crate::store::rooms::room_message_params!(row))?)
+            let status = RoomMessageStatus::from_legacy_i64(row.is_from_self, row.status_raw_value)
+                .ok_or(StorageError::InvalidData(
+                    "invalid legacy room message status",
+                ))?;
+            let has_inline_media = has_inline_media_text(&row.text);
+            let searchable_override = compute_text_searchable_override(&row.text);
+            Ok(stmt.execute(params![
+                0i64,
+                &row.id[..],
+                &row.session_id[..],
+                &row.author_key_prefix,
+                row.author_name.as_deref(),
+                &row.text,
+                row.timestamp,
+                row.created_at,
+                row.is_from_self,
+                &row.deduplication_key,
+                status.as_sql_str(),
+                row.ack_code,
+                row.round_trip_time,
+                row.retry_attempt,
+                row.max_retry_attempts,
+                row.failure_seen,
+                has_inline_media,
+                searchable_override.as_deref(),
+            ])?)
         })
     }
 
@@ -29,7 +60,8 @@ impl LocalMigrationWriter {
         cancel: &AtomicBool,
     ) -> Result<usize, StorageError> {
         check_cancel(cancel)?;
-        let sql = "INSERT OR REPLACE INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_size, created_date) VALUES (?1,?2,?3,?4,?5,?6);";
+        let sql = "INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_size, created_date) VALUES (?1,?2,?3,?4,?5,?6) \
+            ON CONFLICT(id) DO UPDATE SET radio_id=excluded.radio_id, name=excluded.name, path_bytes=excluded.path_bytes, hash_size=excluded.hash_size, created_date=excluded.created_date;";
         self.ingest_each(rows, cancel, sql, |stmt, row| {
             check_finite(row.created_date, "created_date")?;
             Ok(stmt.execute(params![

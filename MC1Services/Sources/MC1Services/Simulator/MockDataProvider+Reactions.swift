@@ -22,12 +22,12 @@ extension MockDataProvider {
       ]
     case bayAreaReactedMessageID:
       [
-        reaction("A1000000-0000-0000-0000-000000000001", messageID, "🎉", "Alice Chen", channelIndex: bayAreaChannelIndex),
-        reaction("A1000000-0000-0000-0000-000000000002", messageID, "🎉", "Bob Martinez", channelIndex: bayAreaChannelIndex)
+        reaction("A1000000-0000-0000-0000-000000000001", messageID, "🎉", "Alice Chen"),
+        reaction("A1000000-0000-0000-0000-000000000002", messageID, "🎉", "Bob Martinez")
       ]
     case bayAreaMentionMessageID:
       [
-        reaction("A1000000-0000-0000-0000-000000000003", messageID, "👍", "Sim", channelIndex: bayAreaChannelIndex)
+        reaction("A1000000-0000-0000-0000-000000000003", messageID, "👍", "Sim")
       ]
     default:
       []
@@ -39,8 +39,7 @@ extension MockDataProvider {
     _ messageID: UUID,
     _ emoji: String,
     _ sender: String,
-    contactID: UUID? = nil,
-    channelIndex: UInt8? = nil
+    contactID: UUID? = nil
   ) -> ReactionDTO {
     ReactionDTO(
       id: UUID(uuidString: id)!,
@@ -49,7 +48,6 @@ extension MockDataProvider {
       senderName: sender,
       messageHash: String(messageID.uuidString.prefix(8)),
       rawText: emoji,
-      channelIndex: channelIndex,
       contactID: contactID,
       radioID: simulatorDeviceID
     )

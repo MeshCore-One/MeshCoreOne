@@ -59,14 +59,16 @@ extension RoomConversationViewModel {
     let targetLanguageCode = MessageLanguageDetector.collapsedLanguageCode(
       request.targetLanguageCode
     )
-    guard let rawText = messages.first(where: { $0.id == capturedID })?.text else {
+    guard let message = messages.first(where: { $0.id == capturedID }) else {
       guard isCurrent(request) else { return .finished }
       translationPhases[capturedID] = .offer
       translationSessionRequest = nil
       refreshTiledRows()
       return .finished
     }
-    let text = MeshSeqCodec.proseExcludingSequences(from: rawText)
+    let text = message.hasInlineMedia
+      ? MeshSeqCodec.proseExcludingSequences(from: message.text)
+      : message.text
 
     do {
       let result = try await translator.translate(text)
@@ -140,12 +142,14 @@ extension RoomConversationViewModel {
     let mcoImageByID = cachedMCOImageByID()
     guard translationOffersEnabled else {
       tiledRows = buildTiledRows(parseByID: parseByID, mcoImageByID: mcoImageByID, translations: [:])
+      scheduleMediaPrebakeIfNeeded()
       return
     }
-    seedDetectedLanguages(parseByID: parseByID)
+    seedDetectedLanguages(parseByID: parseByID, mcoImageByID: mcoImageByID)
     var translations: [UUID: MessageTranslationChrome] = [:]
     for message in messages {
       guard !message.isFromSelf else { continue }
+      guard isInlineMediaPrebaked(for: message), mcoImageByID[message.id] == nil else { continue }
       let proseText = parseByID[message.id]?.proseText ?? message.text
       guard !proseText.isEmpty else { continue }
       if let chrome = MessageTranslationChrome.resolved(
@@ -158,12 +162,17 @@ extension RoomConversationViewModel {
       }
     }
     tiledRows = buildTiledRows(parseByID: parseByID, mcoImageByID: mcoImageByID, translations: translations)
+    scheduleMediaPrebakeIfNeeded()
   }
 
-  private func seedDetectedLanguages(parseByID: [UUID: ParsedMeshSeqMessage]) {
+  private func seedDetectedLanguages(
+    parseByID: [UUID: ParsedMeshSeqMessage],
+    mcoImageByID: [UUID: MCOImageContent]
+  ) {
     for message in messages {
       guard !message.isFromSelf else { continue }
       guard detectedLanguages[message.id] == nil else { continue }
+      guard isInlineMediaPrebaked(for: message), mcoImageByID[message.id] == nil else { continue }
       let parsed = parseByID[message.id]
       if parsed?.isPureSequenceMessage == true { continue }
       let prose = parsed?.proseText ?? message.text

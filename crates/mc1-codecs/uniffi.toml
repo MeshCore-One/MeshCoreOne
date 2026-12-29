@@ -1,0 +1,62 @@
+[bindings.swift.custom_types.RadioId]
+lift = "try RadioId(data: {})"
+lower = "{}.data"
+
+[bindings.swift.custom_types.DeviceId]
+lift = "try DeviceId(data: {})"
+lower = "{}.data"
+
+[bindings.swift.custom_types.ChannelId]
+lift = "try ChannelId(data: {})"
+lower = "{}.data"
+
+[bindings.swift.custom_types.ContactId]
+lift = "try ContactId(data: {})"
+lower = "{}.data"
+
+[bindings.swift.custom_types.PublicKey]
+lift = "try PublicKey(data: {})"
+lower = "{}.data"
+
+[bindings.swift.custom_types.ChannelSecret16]
+lift = "try ChannelSecret16(data: {})"
+lower = "{}.data"
+
+[bindings.swift.custom_types.Seed32]
+lift = "try Seed32(data: {})"
+lower = "{}.data"
+
+[bindings.kotlin.custom_types.RadioId]
+type_name = "one.meshcore.rustffi.RadioId"
+lift = "one.meshcore.rustffi.RadioId.fromBytes({})"
+lower = "{}.toBytes()"
+
+[bindings.kotlin.custom_types.DeviceId]
+type_name = "one.meshcore.rustffi.DeviceId"
+lift = "one.meshcore.rustffi.DeviceId.fromBytes({})"
+lower = "{}.toBytes()"
+
+[bindings.kotlin.custom_types.ChannelId]
+type_name = "one.meshcore.rustffi.ChannelId"
+lift = "one.meshcore.rustffi.ChannelId.fromBytes({})"
+lower = "{}.toBytes()"
+
+[bindings.kotlin.custom_types.ContactId]
+type_name = "one.meshcore.rustffi.ContactId"
+lift = "one.meshcore.rustffi.ContactId.fromBytes({})"
+lower = "{}.toBytes()"
+
+[bindings.kotlin.custom_types.PublicKey]
+type_name = "one.meshcore.rustffi.PublicKey"
+lift = "one.meshcore.rustffi.PublicKey.fromBytes({})"
+lower = "{}.toBytes()"
+
+[bindings.kotlin.custom_types.ChannelSecret16]
+type_name = "one.meshcore.rustffi.ChannelSecret16"
+lift = "one.meshcore.rustffi.ChannelSecret16.fromBytes({})"
+lower = "{}.toBytes()"
+
+[bindings.kotlin.custom_types.Seed32]
+type_name = "one.meshcore.rustffi.Seed32"
+lift = "one.meshcore.rustffi.Seed32.fromBytes({})"
+lower = "{}.toBytes()"

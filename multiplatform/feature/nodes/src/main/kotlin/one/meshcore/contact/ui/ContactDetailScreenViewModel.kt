@@ -188,7 +188,11 @@ class ContactDetailScreenViewModel(
                     services = services,
                     pathHashMode = activeDeviceSettings.traceHashMode(),
                     nowMs = clock::nowEpochMillis,
-                    onHeard = { services.contactService.markHeard(services.radioId, contact.publicKey) },
+                    onHeard = {
+                        services.activeRadioId?.let { radioId ->
+                            services.contactService.markHeard(radioId, contact.publicKey)
+                        }
+                    },
                 )
             }
         },
@@ -238,9 +242,12 @@ class ContactDetailScreenViewModel(
                 selfPublicKeyFlow.drop(1).collect { selfKey ->
                     mutableUiState.update { current ->
                         current.copy(
-                            allowDelete = current.contact?.let { allowDeleteContact(selfKey, it.publicKey) } ?: true,
+                            allowDelete = current.contact?.let {
+                                allowDeleteContact(selfKey, it.publicKey, it.isVirtualLocalCli)
+                            } ?: true,
                             isVContact = current.contact?.let {
-                                selfKey != null && VContactIdentity.isVContact(it.publicKey, selfKey)
+                                it.isVirtualLocalCli ||
+                                    (selfKey != null && VContactIdentity.isVContact(it.publicKey, selfKey))
                             } ?: false,
                         )
                     }
@@ -286,9 +293,12 @@ class ContactDetailScreenViewModel(
             it.copy(
                 contact = next.contact,
                 loadFailed = next.loadFailed,
-                allowDelete = next.contact?.let { loaded -> allowDeleteContact(selfKey, loaded.publicKey) } ?: true,
+                allowDelete = next.contact?.let { loaded ->
+                    allowDeleteContact(selfKey, loaded.publicKey, loaded.isVirtualLocalCli)
+                } ?: true,
                 isVContact = next.contact?.let { loaded ->
-                    selfKey != null && VContactIdentity.isVContact(loaded.publicKey, selfKey)
+                    loaded.isVirtualLocalCli ||
+                        (selfKey != null && VContactIdentity.isVContact(loaded.publicKey, selfKey))
                 } ?: false,
             )
         }
@@ -316,6 +326,7 @@ class ContactDetailScreenViewModel(
     }
 
     internal fun blockContact(contact: ContactDto, errors: ContactDetailErrors) {
+        if (contact.isVirtualLocalCli) return
         viewModelScope.launch {
             performAction(errors, onSucceeded = { reload() }) { service ->
                 service.updateContactPreferences(contactID = contact.id, isBlocked = true)
@@ -324,6 +335,7 @@ class ContactDetailScreenViewModel(
     }
 
     internal fun unblockContact(contact: ContactDto, errors: ContactDetailErrors) {
+        if (contact.isVirtualLocalCli) return
         viewModelScope.launch {
             performAction(errors, onSucceeded = { reload() }) { service ->
                 service.updateContactPreferences(contactID = contact.id, isBlocked = false)
@@ -332,6 +344,7 @@ class ContactDetailScreenViewModel(
     }
 
     internal fun deleteContact(contact: ContactDto, errors: ContactDetailErrors, onDeleted: () -> Unit) {
+        if (contact.isVirtualLocalCli) return
         viewModelScope.launch {
             performAction(errors, onSucceeded = { onDeleted() }) { service ->
                 service.removeContact(contact.radioID, contact.publicKey)

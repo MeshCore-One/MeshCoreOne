@@ -177,11 +177,7 @@ struct RustDataStoreTests {
   func `Bug-Locking #10a: RecentlyBlockedMessageDTO highlight NSRanges align across ZWJ emoji Cyrillic and CJK`() async throws {
     let fixture = try TestRustRuntime()
     defer { fixture.shutdown() }
-    let store = RustDataStore(
-      host: fixture.host,
-      textRulesURL: fixture.rootDirectory.appending(path: "TextRules.json"),
-      legacyTextRulesURL: nil
-    )
+    let store = RustDataStore(host: fixture.host)
 
     let target = "Привет メッシュコア"
     let sender = "👨‍👩‍👧‍👦 👩🏽‍🔬 🇯🇵 \(target) ⚡️"
@@ -194,7 +190,6 @@ struct RustDataStoreTests {
     try await store.updateTextRules {
       $0.append(TextRulesPreference.Rule(phrase: target, lookIn: .messageOrSender, match: .contains))
     }
-    await store.pushTextRulesToRuntime()
 
     let pendingFrame = Mutex<Data?>(
       Data([ResponseCode.channelMessageReceived.rawValue, 0x00, 0x01, 0x00])
@@ -589,7 +584,7 @@ struct RustDataStoreTests {
     let query = ChatSearchQuery(rawQuery: mecpToken)
     let channelHits = try await store.searchChannelMessages(
       radioID: radioID,
-      channelIndex: 0,
+      channelID: channelID,
       query: query,
       limit: 10
     )
@@ -608,12 +603,100 @@ struct RustDataStoreTests {
     #expect(globalCapped.first?.displayText == "\(mecpToken) kit confirmed by @MedicOne")
     #expect(globalCapped.last?.displayText == mecpDisplay)
 
-    let markedMentions = try await store.markMentionsSeen(radioID: radioID, channelIndex: 0)
+    let markedMentions = try await store.markMentionsSeen(radioID: radioID, channelID: channelID)
     #expect(markedMentions == [proseMatchOlderID])
     try await store.clearChannelUnreadCount(channelID: channelID)
     let refreshedChannel = try #require(try await store.fetchChannel(id: channelID))
     #expect(refreshedChannel.unreadCount == 0)
     #expect(refreshedChannel.unreadMentionCount == 0)
+  }
+
+  // MARK: - ChannelId Wave 2 FFI Contracts (bySecret, fetchRadioChannelSlots, deleteChannel, channelNotSlotted)
+
+  @Test
+  func `ChannelId FFI contracts support secret lookup, slot bindings, unslotted send rejection, and slotted vs unslotted delete`() async throws {
+    let fixture = try TestRustRuntime()
+    defer { fixture.shutdown() }
+    let store = RustDataStore(host: fixture.host)
+
+    let link = TestMeshLink(nodeName: "ChannelIdRadio")
+    let seededRadioID = UUID()
+    let unslottedID = UUID()
+    let unslottedSecret = Data(repeating: 0x7E, count: 16)
+    try await store.saveDevice(
+      DeviceDTO.testFixture(
+        radioID: seededRadioID,
+        publicKey: link.publicKey,
+        nodeName: "ChannelIdRadio"
+      )
+    )
+    try await store.saveChannel(
+      ChannelDTO(
+        id: unslottedID,
+        radioID: seededRadioID,
+        slotIndex: nil,
+        kind: .private,
+        name: "OfflineArchive",
+        secret: unslottedSecret,
+        isEnabled: true,
+        lastMessageDate: nil,
+        unreadCount: 0
+      )
+    )
+
+    let (_, radioID) = try await fixture.connectLink(link)
+    #expect(radioID == seededRadioID)
+
+    let channelService = ChannelService(host: fixture.host, dataStore: store)
+    let messageService = MessageService(host: fixture.host, radioID: radioID, dataStore: store)
+
+    let publicBySecret = try #require(
+      try await store.fetchChannel(radioID: radioID, secret: ChannelService.publicChannelSecret)
+    )
+    #expect(publicBySecret.kind == .public)
+    #expect(publicBySecret.slotIndex == 0)
+    #expect(try await store.fetchRadioChannelSlots(radioID: radioID)[0] == publicBySecret.id)
+
+    let hashtagSecret = ChannelService.hashSecret("#trail")
+    try await channelService.setChannelWithSecret(
+      radioID: radioID,
+      index: 1,
+      name: "#trail",
+      secret: hashtagSecret
+    )
+    let slottedHashtag = try #require(try await store.fetchChannel(radioID: radioID, secret: hashtagSecret))
+    #expect(slottedHashtag.kind == .hashtag)
+    #expect(slottedHashtag.slotIndex == 1)
+    #expect(try await store.fetchRadioChannelSlots(radioID: radioID)[1] == slottedHashtag.id)
+
+    let fetchedUnslotted = try #require(try await store.fetchChannel(radioID: radioID, secret: unslottedSecret))
+    #expect(fetchedUnslotted.id == unslottedID)
+    #expect(fetchedUnslotted.slotIndex == nil)
+    #expect(fetchedUnslotted.kind == .private)
+
+    do {
+      _ = try await messageService.enqueueChannelMessage(text: "Blocked", to: fetchedUnslotted)
+      Issue.record("Expected sending to an unslotted channel to throw MessageServiceError.channelNotSlotted")
+    } catch MessageServiceError.channelNotSlotted {}
+
+    let sentBeforeDelete = link.sentFrames.count
+    try await channelService.deleteChannel(radioID: radioID, channelID: slottedHashtag.id)
+    #expect(link.sentFrames.dropFirst(sentBeforeDelete).contains { $0.first == CommandCode.setChannel.rawValue })
+    #expect(try await store.fetchChannel(id: slottedHashtag.id) == nil)
+    #expect(try await store.fetchRadioChannelSlots(radioID: radioID)[1] == nil)
+
+    try await fixture.host.dispatch(.requestDisconnect(failPendingAcks: true))
+    try await waitUntil("host should disconnect before offline unslotted delete") {
+      fixture.host.connectionState.radioIDOrNil == nil
+    }
+
+    try await store.deleteChannel(radioID: radioID, channelID: unslottedID)
+    #expect(try await store.fetchChannel(id: unslottedID) == nil)
+
+    do {
+      try await store.deleteChannel(radioID: radioID, channelID: publicBySecret.id)
+      Issue.record("Expected deleting a slotted channel while disconnected to throw ChannelServiceError.notConnected")
+    } catch ChannelServiceError.notConnected {}
   }
 
   // MARK: - RustBackupService Staging Export & Coordinated Import Round-Trip
@@ -706,5 +789,226 @@ struct RustDataStoreTests {
     } else {
       Issue.record("Expected .importFailed(RustBackupFailureReason.diskFull), got \(diskFullMapped)")
     }
+  }
+
+  // MARK: - Wave 3A.4b: Binary Channel Datagrams & Structured Outgoing Reactions
+
+  @Test
+  func `Binary channel datagram send and resend project bytes content and reaction target`() async throws {
+    let fixture = try TestRustRuntime()
+    defer { fixture.shutdown() }
+    let store = RustDataStore(host: fixture.host)
+    let link = TestMeshLink(nodeName: "Wave3Radio", firmwareVersion: 11)
+    let (_, radioID) = try await fixture.connectLink(link)
+    let messageService = MessageService(host: fixture.host, radioID: radioID, dataStore: store)
+
+    let publicChannel = try #require(try await store.fetchChannel(radioID: radioID, index: 0))
+
+    var pixels = [UInt16](repeating: 0, count: 16 * 16)
+    pixels[0] = 2
+    let encodedImg = try MCOImageCodec.encodeRaster(
+      MCOImageRaster(width: 16, height: 16, profile: 2, pixels: pixels),
+      transport: .channelData,
+      senderNameByteCount: "Wave3Radio".utf8.count,
+      nonce: 42
+    )
+    let imgMessage = try await messageService.enqueueChannelMessage(
+      text: encodedImg.text,
+      to: publicChannel
+    )
+    #expect(imgMessage.payloadKind == MC1Services.MessagePayloadKind.mcoImage)
+    #expect(imgMessage.text.isEmpty)
+    #expect(imgMessage.mediaBlob != nil)
+    #expect(!imgMessage.hasInlineMedia)
+    if case let .mcoImageBytes(appBytes) = imgMessage.content {
+      #expect(!appBytes.isEmpty)
+      if case let .document(doc) = MCOImageCodec.decode(bytes: appBytes) {
+        #expect(doc.width == 16)
+        #expect(doc.height == 16)
+      } else {
+        Issue.record("Expected decoded MCOImage document")
+      }
+    } else {
+      Issue.record("Expected .mcoImageBytes content, got \(String(describing: imgMessage.content))")
+    }
+    let imgTarget = try #require(imgMessage.channelReactionTarget(localNodeName: "Wave3Radio"))
+    #expect(imgTarget.senderName == "Wave3Radio")
+    #expect(!imgTarget.messageHash.isEmpty)
+
+    try await waitUntil("MCOImage datagram should reach sent status") {
+      try await store.fetchMessage(id: imgMessage.id)?.status == .sent
+    }
+
+    let resendEnvelope = ChannelMessageEnvelope(
+      messageID: imgMessage.id,
+      channelID: publicChannel.id,
+      isResend: true,
+      messageText: "",
+      messageTimestamp: imgMessage.timestamp,
+      localNodeName: "Wave3Radio"
+    )
+    try await messageService.enqueueChannel(resendEnvelope)
+    try await waitUntil("MCOImage datagram resend should increment sendCount") {
+      try await (store.fetchMessage(id: imgMessage.id)?.sendCount ?? 0) >= 2
+    }
+
+    let ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
+    let seqBlob = try MeshSeqTransport.dataField(
+      text: ringtone,
+      senderName: "Wave3Radio",
+      sendTime: TestMeshLink.defaultUnixSeconds + 31
+    )
+    let seqMessage = try await messageService.enqueueChannelDatagram(
+      payloadKind: .meshSeq,
+      mediaBlob: seqBlob,
+      to: publicChannel
+    )
+    #expect(seqMessage.payloadKind == MC1Services.MessagePayloadKind.meshSeq)
+    #expect(seqMessage.text.isEmpty)
+    #expect(seqMessage.mediaBlob?.count == seqBlob.count)
+    #expect(seqMessage.hasWireSendTime)
+    if case let .meshSeqBytes(rawBytes) = seqMessage.content {
+      let summary = try #require(MeshSeqCodec.parse(bytes: rawBytes))
+      #expect(summary.isPlayable)
+      #expect(summary.canonicalText == ringtone)
+    } else {
+      Issue.record("Expected .meshSeqBytes content, got \(String(describing: seqMessage.content))")
+    }
+    #expect(seqMessage.meshSeq != nil)
+    let seqTarget = try #require(seqMessage.channelReactionTarget(localNodeName: "Wave3Radio"))
+    #expect(seqTarget.senderName == "Wave3Radio")
+  }
+
+  @Test
+  @MainActor
+  func `Structured outgoing reactions track failed status retry and delete through ServiceContainer`() async throws {
+    let fixture = try TestRustRuntime()
+    defer { fixture.shutdown() }
+    let store = RustDataStore(host: fixture.host)
+    let peerKey = Data(repeating: 0x74, count: TestMeshLink.publicKeyLength)
+    let link = TestMeshLink(nodeName: "ReactionRadio", firmwareVersion: 11)
+    let (generation, radioID) = try await fixture.connectLink(link)
+
+    let container = ServiceContainer.forTesting(
+      host: fixture.host,
+      radioID: radioID,
+      connectionGeneration: generation,
+      dataStore: store
+    )
+    defer {
+      Task { await container.tearDown() }
+    }
+
+    let peerFrame = ContactFrame(
+      publicKey: peerKey,
+      type: .chat,
+      flags: 0,
+      outPathLength: 1,
+      outPath: Data([0x11]),
+      name: "Peer",
+      lastAdvertTimestamp: TestMeshLink.defaultUnixSeconds,
+      latitude: 0,
+      longitude: 0,
+      lastModified: TestMeshLink.defaultUnixSeconds
+    )
+    try await container.contactService.addOrUpdateContact(radioID: radioID, contact: peerFrame)
+    let peer = try #require(try await store.fetchContact(radioID: radioID, publicKey: peerKey))
+
+    let dmAckCode = Data([0x01, 0x02, 0x03, 0x04])
+    let reactionBehavior = Mutex<Int>(0)
+    link.setCommandInterceptor { command, _ in
+      guard command == CommandCode.sendMessage.rawValue else { return nil }
+      let call = reactionBehavior.withLock { count -> Int in
+        count += 1
+        return count
+      }
+      switch call {
+      case 1:
+        return [
+          TestMeshLink.sentFrame(tag: dmAckCode, suggestedTimeoutMs: 5000),
+          Data([0x82]) + dmAckCode
+        ]
+      case 2:
+        return [Data([TestMeshLink.respErr, 0x04])]
+      default:
+        return [TestMeshLink.sentFrame(tag: Data([0xAA, 0xBB, 0xCC, 0xDD]), suggestedTimeoutMs: 5000)]
+      }
+    }
+
+    let targetMessage = try await container.messageService.enqueueDirectMessage(
+      text: "Hello peer",
+      to: peer
+    )
+    try await waitUntil("target DM should reach delivered") {
+      try await store.fetchMessage(id: targetMessage.id)?.status == .delivered
+    }
+
+    let statusStream = container.messageService.statusEvents()
+    let observedEvents = Mutex<[MessageStatusEvent]>([])
+    let eventTask = Task {
+      for await event in statusStream {
+        observedEvents.withLock { $0.append(event) }
+      }
+    }
+    defer { eventTask.cancel() }
+    for _ in 0..<5 { await Task.yield() }
+
+    let reaction = try #require(
+      try await container.messageService.enqueueReaction(
+        to: targetMessage,
+        emoji: "🔥",
+        senderName: "ReactionRadio"
+      )
+    )
+    #expect(reaction.messageID == targetMessage.id)
+    #expect(reaction.emoji == "🔥")
+    #expect(try await store.fetchMessage(id: reaction.id) == nil)
+
+    try await waitUntil("reaction should resolve to outgoingFailed on radio error") {
+      observedEvents.withLock { events in
+        events.contains { event in
+          if case let .reactionStatusResolved(reactionID, messageID, status, _, _, _) = event {
+            return reactionID == reaction.id && messageID == targetMessage.id && status == .outgoingFailed
+          }
+          return false
+        }
+      }
+    }
+    let activeFailed = try await store.fetchActiveOutgoingReactions(radioID: radioID)
+    #expect(activeFailed.map(\.id) == [reaction.id])
+    #expect(activeFailed.first?.status == .outgoingFailed)
+    #expect(try await store.fetchReactionSummary(for: targetMessage.id).isEmpty)
+
+    try await container.messageService.retryReaction(id: reaction.id)
+    try await waitUntil("retried reaction should resolve to outgoingSent with summary") {
+      observedEvents.withLock { events in
+        events.contains { event in
+          if case let .reactionStatusResolved(reactionID, messageID, status, summary, _, _) = event {
+            return reactionID == reaction.id
+              && messageID == targetMessage.id
+              && status == .outgoingSent
+              && summary == [ReactionSummaryItem(emoji: "🔥", count: 1)]
+          }
+          return false
+        }
+      }
+    }
+    #expect(try await store.fetchActiveOutgoingReactions(radioID: radioID).isEmpty)
+    #expect(try await store.fetchReactionSummary(for: targetMessage.id) == [
+      ReactionSummaryItem(emoji: "🔥", count: 1)
+    ])
+
+    try await container.messageService.deleteReaction(id: reaction.id)
+    try await waitUntil("deleted reaction should publish reactionDeleted with empty summary") {
+      observedEvents.withLock { events in
+        events.contains { event in
+          if case let .reactionDeleted(reactionID, messageID, summary, _, _) = event {
+            return reactionID == reaction.id && messageID == targetMessage.id && summary.isEmpty
+          }
+          return false
+        }
+      }
+    }
+    #expect(try await store.fetchReactionSummary(for: targetMessage.id).isEmpty)
   }
 }

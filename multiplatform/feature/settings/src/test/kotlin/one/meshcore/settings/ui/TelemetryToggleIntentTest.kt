@@ -280,7 +280,6 @@ private data class SetOtherParamsWireWrite(
 private class TelemetryRadioFixture(base: Int, location: Int, environment: Int) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val initialDevice = testDeviceDto(
-        id = DEVICE_ID,
         radioID = RADIO_ID,
         publicKey = PUBLIC_KEY,
         nodeName = "TelemetryRadio",
@@ -296,7 +295,6 @@ private class TelemetryRadioFixture(base: Int, location: Int, environment: Int) 
         telemetryModeBase = base,
         telemetryModeLoc = location,
         telemetryModeEnv = environment,
-        isActive = true,
     )
     private val currentDevice = AtomicReference(initialDevice)
     private val writes = CopyOnWriteArrayList<SetOtherParamsWireWrite>()

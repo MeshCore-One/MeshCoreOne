@@ -18,9 +18,7 @@ public struct RxLogEntryDTO: Sendable, Identifiable, Equatable, Hashable {
   public let rawPayload: Data
   public let packetHash: String
 
-  /// Channel attribution. Mutable so re-decryption of older entries can
-  /// record which channel's secret matched.
-  public var channelIndex: UInt8?
+  public var channelID: UUID?
   public var channelName: String?
 
   public let decryptStatus: DecryptStatus
@@ -67,7 +65,7 @@ public struct RxLogEntryDTO: Sendable, Identifiable, Equatable, Hashable {
     packetPayload: Data = Data(),
     rawPayload: Data = Data(),
     packetHash: String = "",
-    channelIndex: UInt8? = nil,
+    channelID: UUID? = nil,
     channelName: String? = nil,
     decryptStatus: DecryptStatus = .notApplicable,
     fromContactName: String? = nil,
@@ -94,7 +92,7 @@ public struct RxLogEntryDTO: Sendable, Identifiable, Equatable, Hashable {
     self.packetPayload = packetPayload
     self.rawPayload = rawPayload
     self.packetHash = packetHash
-    self.channelIndex = channelIndex
+    self.channelID = channelID
     self.channelName = channelName
     self.decryptStatus = decryptStatus
     self.fromContactName = fromContactName

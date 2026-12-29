@@ -44,12 +44,12 @@ struct ChatCoordinatorRegistrySurvivalTests {
     appState.connectionManager.persistConnection(deviceID: UUID(), radioID: radioID, deviceName: "Fixture")
     let store = try #require(appState.offlineDataStore)
     let channel = ChannelDTO(
-      id: UUID(), radioID: radioID, index: 2, name: "Ops",
+      id: UUID(), radioID: radioID, slotIndex: 2, name: "Ops",
       secret: Data(repeating: 0x5A, count: 16), isEnabled: true,
       lastMessageDate: nil, unreadCount: 0
     )
     let message = MessageDTO(
-      id: UUID(), radioID: radioID, contactID: nil, channelIndex: channel.index,
+      id: UUID(), radioID: radioID, contactID: nil, channelID: channel.id,
       text: "kept", timestamp: 1_700_000_000,
       createdAt: Date(timeIntervalSince1970: 1_700_000_000),
       direction: .outgoing, status: .pending, textType: .plain, ackCode: nil,
@@ -259,7 +259,7 @@ private func makeForgetTestMessage(radioID: UUID, contactID: UUID, timestamp: UI
     id: UUID(),
     radioID: radioID,
     contactID: contactID,
-    channelIndex: nil,
+    channelID: nil,
     text: "forget \(timestamp)",
     timestamp: timestamp,
     createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),

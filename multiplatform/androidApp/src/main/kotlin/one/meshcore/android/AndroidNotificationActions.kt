@@ -8,6 +8,7 @@ import androidx.core.app.RemoteInput
 import one.meshcore.model.Uuid
 import one.meshcore.notification.ConversationKey
 import one.meshcore.core.resources.R as CoreR
+
 internal fun AndroidNotificationHost.tapIntent(key: ConversationKey, scrollToMessageID: Uuid? = null): PendingIntent {
     val intent = Intent(context, NotificationTapActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_NEW_TASK
@@ -21,10 +22,14 @@ internal fun AndroidNotificationHost.tapIntent(key: ConversationKey, scrollToMes
         putExtra(NotificationActionReceiver.EXTRA_CONVERSATION_KEY, key.value)
         scrollToMessageID?.let { putExtra(NotificationActionReceiver.EXTRA_MESSAGE_ID, it.value) }
     }
-    val seed = if (scrollToMessageID != null) "${key.value}:${scrollToMessageID.value}" else key.value
+    val requestKey = if (scrollToMessageID != null) {
+        NotificationRequestKey.ReactionTap(key, scrollToMessageID)
+    } else {
+        NotificationRequestKey.Tap(key)
+    }
     return PendingIntent.getActivity(
         context,
-        requestCode(seed, if (scrollToMessageID != null) REACTION_TAP_REQUEST else TAP_REQUEST),
+        requestCodeFor(requestKey),
         intent,
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
@@ -40,7 +45,7 @@ internal fun AndroidNotificationHost.contactDetailIntent(contactID: Uuid): Pendi
     }
     return PendingIntent.getActivity(
         context,
-        requestCode(contactID.value, TAP_REQUEST),
+        requestCodeFor(NotificationRequestKey.ContactDetail(contactID)),
         intent,
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
@@ -52,7 +57,7 @@ internal fun AndroidNotificationHost.openAppIntent(): PendingIntent {
     }
     return PendingIntent.getActivity(
         context,
-        requestCode(OPEN_APP_REQUEST_SEED, TAP_REQUEST),
+        requestCodeFor(NotificationRequestKey.OpenApp),
         intent,
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
@@ -71,7 +76,7 @@ internal suspend fun AndroidNotificationHost.replyAction(
     // Reply must be mutable so the system can inject the typed RemoteInput text into the intent.
     val pending = PendingIntent.getBroadcast(
         context,
-        requestCode(key.value, if (isRetry) FAILED_REPLY_REQUEST else REPLY_REQUEST),
+        requestCodeFor(NotificationRequestKey.Reply(key, isRetry)),
         actionIntent(NotificationActionReceiver.ACTION_REPLY, key, messageID, isRetry),
         PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
@@ -90,7 +95,7 @@ internal suspend fun AndroidNotificationHost.markReadAction(
 ): NotificationCompat.Action {
     val pending = PendingIntent.getBroadcast(
         context,
-        requestCode(key.value, if (isRetry) FAILED_MARK_READ_REQUEST else MARK_READ_REQUEST),
+        requestCodeFor(NotificationRequestKey.MarkRead(key, isRetry)),
         actionIntent(NotificationActionReceiver.ACTION_MARK_READ, key, messageID, isRetry),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
@@ -114,14 +119,3 @@ private fun AndroidNotificationHost.actionIntent(
     putExtra(NotificationActionReceiver.EXTRA_CONVERSATION_KEY, key.value)
     messageID?.let { putExtra(NotificationActionReceiver.EXTRA_MESSAGE_ID, it.value) }
 }
-
-private fun requestCode(seed: String, offset: Int): Int = seed.hashCode() * REQUEST_STRIDE + offset
-
-private const val REACTION_TAP_REQUEST = 0
-private const val TAP_REQUEST = 1
-private const val REPLY_REQUEST = 2
-private const val MARK_READ_REQUEST = 3
-private const val FAILED_REPLY_REQUEST = 4
-private const val FAILED_MARK_READ_REQUEST = 5
-private const val REQUEST_STRIDE = 6
-private const val OPEN_APP_REQUEST_SEED = "open-app"

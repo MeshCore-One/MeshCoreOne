@@ -22,6 +22,18 @@ public enum MessageTransport: UInt8, Sendable, Codable {
   case channelDataMeshSeq = 2
 }
 
+public enum MessagePayloadKind: UInt8, Sendable, Codable, Hashable {
+  case text = 0
+  case mcoImage = 1
+  case meshSeq = 2
+}
+
+public enum MessageContent: Sendable, Hashable {
+  case text(String, hasInlineMedia: Bool)
+  case mcoImageBytes(Data)
+  case meshSeqBytes(Data)
+}
+
 // MARK: - Sendable DTO
 
 /// A sendable snapshot of Message for cross-actor transfers
@@ -29,7 +41,7 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
   public var id: UUID
   public var radioID: UUID
   public var contactID: UUID?
-  public var channelIndex: UInt8?
+  public var channelID: UUID?
   public var text: String
   public var timestamp: UInt32
   public var createdAt: Date
@@ -63,6 +75,7 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
   public var timestampCorrected: Bool
   public var senderTimestamp: UInt32?
   public var reactionSummary: String?
+  public var reactionSummaryItems: [ReactionSummaryItem]
   public var reactionTargetMessageID: UUID?
   public var reactionSenderName: String?
   public var routeType: RouteType?
@@ -70,13 +83,18 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
   /// Sorted multi-match set. Empty when the backup key is missing.
   public var regionScopeMatches: [String]
   public var transportRawValue: UInt8?
+  public var payloadKind: MessagePayloadKind
+  public var mediaBlob: Data?
+  public var hasWireSendTime: Bool
+  public var hasInlineMedia: Bool
+  public var content: MessageContent
 
   /// Memberwise initializer for creating DTOs directly
   public init(
     id: UUID,
     radioID: UUID,
     contactID: UUID?,
-    channelIndex: UInt8?,
+    channelID: UUID?,
     text: String,
     timestamp: UInt32,
     createdAt: Date,
@@ -110,17 +128,23 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
     timestampCorrected: Bool = false,
     senderTimestamp: UInt32? = nil,
     reactionSummary: String? = nil,
+    reactionSummaryItems: [ReactionSummaryItem]? = nil,
     reactionTargetMessageID: UUID? = nil,
     reactionSenderName: String? = nil,
     routeType: RouteType? = nil,
     regionScope: String? = nil,
     regionScopeMatches: [String] = [],
-    transportRawValue: UInt8? = nil
+    transportRawValue: UInt8? = nil,
+    payloadKind: MessagePayloadKind? = nil,
+    mediaBlob: Data? = nil,
+    hasWireSendTime: Bool? = nil,
+    hasInlineMedia: Bool? = nil,
+    content: MessageContent? = nil
   ) {
     self.id = id
     self.radioID = radioID
     self.contactID = contactID
-    self.channelIndex = channelIndex
+    self.channelID = channelID
     self.text = text
     self.timestamp = timestamp
     self.createdAt = createdAt
@@ -154,12 +178,61 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
     self.timestampCorrected = timestampCorrected
     self.senderTimestamp = senderTimestamp
     self.reactionSummary = reactionSummary
+    if let reactionSummaryItems {
+      self.reactionSummaryItems = reactionSummaryItems
+    } else if let reactionSummary, !reactionSummary.isEmpty {
+      self.reactionSummaryItems = ReactionSummaryItem.parse(reactionSummary)
+    } else {
+      self.reactionSummaryItems = []
+    }
     self.reactionTargetMessageID = reactionTargetMessageID
     self.reactionSenderName = reactionSenderName
     self.routeType = routeType
     self.regionScope = regionScope
     self.regionScopeMatches = regionScopeMatches
     self.transportRawValue = transportRawValue
+
+    let resolvedPayloadKind: MessagePayloadKind = if let payloadKind {
+      payloadKind
+    } else if let content {
+      switch content {
+      case .text: .text
+      case .mcoImageBytes: .mcoImage
+      case .meshSeqBytes: .meshSeq
+      }
+    } else if let transportRawValue, let transport = MessageTransport(rawValue: transportRawValue) {
+      switch transport {
+      case .text: .text
+      case .channelDataMCOImage: .mcoImage
+      case .channelDataMeshSeq: .meshSeq
+      }
+    } else {
+      .text
+    }
+    self.payloadKind = resolvedPayloadKind
+    self.mediaBlob = mediaBlob
+
+    let resolvedHasInlineMedia: Bool = if let hasInlineMedia {
+      hasInlineMedia
+    } else if case let .text(_, inlineMedia) = content {
+      inlineMedia
+    } else if resolvedPayloadKind == .text {
+      MCOImageCodec.hasMCOImagePrefix(text) || MeshSeqCodec.containsTextPrefix(text)
+    } else {
+      false
+    }
+    self.hasInlineMedia = resolvedHasInlineMedia
+    self.content = content ?? .text(text, hasInlineMedia: resolvedHasInlineMedia)
+
+    self.hasWireSendTime = if let hasWireSendTime {
+      hasWireSendTime
+    } else if channelID != nil, resolvedPayloadKind == .meshSeq {
+      (senderTimestamp ?? timestamp) != 0
+    } else if channelID != nil, resolvedPayloadKind == .mcoImage {
+      direction == .outgoing
+    } else {
+      true
+    }
   }
 
   public var resolvedTransport: MessageTransport? {
@@ -172,7 +245,7 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
   }
 
   public var isChannelMessage: Bool {
-    channelIndex != nil
+    channelID != nil
   }
 
   /// Timestamp to use for reaction hash computation.
@@ -219,10 +292,8 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
     decodePathLen(pathLength)?.hopCount
   }
 
-  /// Whether this message was flood-routed (broadcast).
-  /// Priority: channelIndex (channels are always flood) → routeType from RxLog → pathLength inference.
   public var isFloodRouted: Bool {
-    if channelIndex != nil { return true }
+    if channelID != nil { return true }
     if let routeType { return routeType == .flood || routeType == .tcFlood }
     return pathLength != ProtocolLimits.floodPathSentinel
   }

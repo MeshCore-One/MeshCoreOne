@@ -81,13 +81,29 @@ class MeshSeqPlaybackController(
     private val stateUpdates = MutableStateFlow(MeshSeqPlaybackState())
     val state: StateFlow<MeshSeqPlaybackState> = stateUpdates.asStateFlow()
 
+    private sealed interface PlaybackSource {
+        data class Text(val canonicalText: String) : PlaybackSource
+
+        class Bytes(bytes: ByteArray) : PlaybackSource {
+            private val data: ByteArray = bytes.copyOf()
+
+            val bytes: ByteArray
+                get() = data.copyOf()
+
+            override fun equals(other: Any?): Boolean =
+                this === other || (other is Bytes && data.contentEquals(other.data))
+
+            override fun hashCode(): Int = data.contentHashCode()
+        }
+    }
+
     private val planCacheLock = Any()
-    private val preparedPlanCache = object : LinkedHashMap<String, MeshSeqSynth.Plan>(
+    private val preparedPlanCache = object : LinkedHashMap<PlaybackSource, MeshSeqSynth.Plan>(
         MAX_CACHED_PLANS,
         PLAN_CACHE_LOAD_FACTOR,
         true,
     ) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MeshSeqSynth.Plan>?): Boolean {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PlaybackSource, MeshSeqSynth.Plan>?): Boolean {
             if (size > MAX_CACHED_PLANS) {
                 eldest?.value?.close()
                 return true
@@ -109,20 +125,53 @@ class MeshSeqPlaybackController(
     @Volatile
     private var requestedLoop: Boolean = false
 
+    private fun resolveSource(canonicalText: String, payloadBytes: ByteArray?): PlaybackSource =
+        payloadBytes?.takeIf { it.isNotEmpty() }?.let(PlaybackSource::Bytes)
+            ?: PlaybackSource.Text(canonicalText)
+
     fun togglePlay(
         target: MeshSeqPlaybackTarget,
         canonicalText: String,
         defaultLoop: Boolean,
         errorMessage: String = playbackFailedMessage(),
+        payloadBytes: ByteArray? = null,
+    ) {
+        togglePlaySource(
+            target = target,
+            source = resolveSource(canonicalText, payloadBytes),
+            defaultLoop = defaultLoop,
+            errorMessage = errorMessage,
+        )
+    }
+
+    fun togglePlay(
+        target: MeshSeqPlaybackTarget,
+        payloadBytes: ByteArray,
+        defaultLoop: Boolean,
+        errorMessage: String = playbackFailedMessage(),
+    ) {
+        togglePlaySource(
+            target = target,
+            source = PlaybackSource.Bytes(payloadBytes),
+            defaultLoop = defaultLoop,
+            errorMessage = errorMessage,
+        )
+    }
+
+    private fun togglePlaySource(
+        target: MeshSeqPlaybackTarget,
+        source: PlaybackSource,
+        defaultLoop: Boolean,
+        errorMessage: String,
     ) {
         val snapshot = stateUpdates.value
         if (snapshot.activeTarget == target && (snapshot.isPlaying || snapshot.isPreparing)) {
             pause()
             return
         }
-        play(
+        playSource(
             target = target,
-            canonicalText = canonicalText,
+            source = source,
             loop = snapshot.isLooping(target, defaultLoop),
             initialFraction = null,
             errorMessage = errorMessage,
@@ -135,6 +184,39 @@ class MeshSeqPlaybackController(
         loop: Boolean,
         initialFraction: Double? = null,
         errorMessage: String = playbackFailedMessage(),
+        payloadBytes: ByteArray? = null,
+    ) {
+        playSource(
+            target = target,
+            source = resolveSource(canonicalText, payloadBytes),
+            loop = loop,
+            initialFraction = initialFraction,
+            errorMessage = errorMessage,
+        )
+    }
+
+    fun play(
+        target: MeshSeqPlaybackTarget,
+        payloadBytes: ByteArray,
+        loop: Boolean,
+        initialFraction: Double? = null,
+        errorMessage: String = playbackFailedMessage(),
+    ) {
+        playSource(
+            target = target,
+            source = PlaybackSource.Bytes(payloadBytes),
+            loop = loop,
+            initialFraction = initialFraction,
+            errorMessage = errorMessage,
+        )
+    }
+
+    private fun playSource(
+        target: MeshSeqPlaybackTarget,
+        source: PlaybackSource,
+        loop: Boolean,
+        initialFraction: Double?,
+        errorMessage: String,
     ) {
         val generation = playGeneration.incrementAndGet()
         prepareJob?.cancel()
@@ -142,7 +224,7 @@ class MeshSeqPlaybackController(
         teardownActivePlayback(abort = true)
 
         requestedLoop = loop
-        val cachedPlan = synchronized(planCacheLock) { preparedPlanCache[canonicalText] }
+        val cachedPlan = synchronized(planCacheLock) { preparedPlanCache[source] }
         if (cachedPlan != null) {
             startPreparedPlayback(
                 generation = generation,
@@ -163,10 +245,16 @@ class MeshSeqPlaybackController(
         )
 
         prepareJob = scope.launch {
-            val prepared = MeshSeqSynth.prepare(
-                canonicalText = canonicalText,
-                dispatcher = computeDispatcher,
-            )
+            val prepared = when (source) {
+                is PlaybackSource.Bytes -> MeshSeqSynth.prepare(
+                    bytes = source.bytes,
+                    dispatcher = computeDispatcher,
+                )
+                is PlaybackSource.Text -> MeshSeqSynth.prepare(
+                    canonicalText = source.canonicalText,
+                    dispatcher = computeDispatcher,
+                )
+            }
             if (!isActive || generation != playGeneration.get()) {
                 prepared?.close()
                 return@launch
@@ -176,7 +264,7 @@ class MeshSeqPlaybackController(
                 failPlayback(errorMessage)
                 return@launch
             }
-            val replaced = synchronized(planCacheLock) { preparedPlanCache.put(canonicalText, prepared) }
+            val replaced = synchronized(planCacheLock) { preparedPlanCache.put(source, prepared) }
             if (replaced != null && replaced !== prepared) {
                 replaced.close()
             }
@@ -239,7 +327,28 @@ class MeshSeqPlaybackController(
         )
     }
 
-    fun toggleLoop(target: MeshSeqPlaybackTarget, canonicalText: String, defaultLoop: Boolean) {
+    fun toggleLoop(
+        target: MeshSeqPlaybackTarget,
+        canonicalText: String,
+        defaultLoop: Boolean,
+        payloadBytes: ByteArray? = null,
+    ) {
+        toggleLoopSource(
+            target = target,
+            source = resolveSource(canonicalText, payloadBytes),
+            defaultLoop = defaultLoop,
+        )
+    }
+
+    fun toggleLoop(target: MeshSeqPlaybackTarget, payloadBytes: ByteArray, defaultLoop: Boolean) {
+        toggleLoopSource(
+            target = target,
+            source = PlaybackSource.Bytes(payloadBytes),
+            defaultLoop = defaultLoop,
+        )
+    }
+
+    private fun toggleLoopSource(target: MeshSeqPlaybackTarget, source: PlaybackSource, defaultLoop: Boolean) {
         val snapshot = stateUpdates.value
         val nextLoop = !snapshot.isLooping(target, defaultLoop)
         val updatedOverrides = snapshot.loopOverrides + (target to nextLoop)
@@ -254,7 +363,13 @@ class MeshSeqPlaybackController(
         }
         val isActivePlaying = isActiveTarget && snapshot.isPlaying
         if (isActivePlaying && !nextLoop && snapshot.durationSeconds <= 0.0) {
-            play(target = target, canonicalText = canonicalText, loop = nextLoop)
+            playSource(
+                target = target,
+                source = source,
+                loop = nextLoop,
+                initialFraction = null,
+                errorMessage = playbackFailedMessage(),
+            )
         }
     }
 
@@ -264,12 +379,45 @@ class MeshSeqPlaybackController(
         canonicalText: String,
         defaultLoop: Boolean,
         errorMessage: String = playbackFailedMessage(),
+        payloadBytes: ByteArray? = null,
+    ) {
+        seekSource(
+            fraction = fraction,
+            target = target,
+            source = resolveSource(canonicalText, payloadBytes),
+            defaultLoop = defaultLoop,
+            errorMessage = errorMessage,
+        )
+    }
+
+    fun seek(
+        fraction: Double,
+        target: MeshSeqPlaybackTarget,
+        payloadBytes: ByteArray,
+        defaultLoop: Boolean,
+        errorMessage: String = playbackFailedMessage(),
+    ) {
+        seekSource(
+            fraction = fraction,
+            target = target,
+            source = PlaybackSource.Bytes(payloadBytes),
+            defaultLoop = defaultLoop,
+            errorMessage = errorMessage,
+        )
+    }
+
+    private fun seekSource(
+        fraction: Double,
+        target: MeshSeqPlaybackTarget,
+        source: PlaybackSource,
+        defaultLoop: Boolean,
+        errorMessage: String,
     ) {
         val clamped = fraction.coerceIn(0.0, 1.0)
         val snapshot = stateUpdates.value
-        play(
+        playSource(
             target = target,
-            canonicalText = canonicalText,
+            source = source,
             loop = snapshot.isLooping(target, defaultLoop),
             initialFraction = clamped,
             errorMessage = errorMessage,

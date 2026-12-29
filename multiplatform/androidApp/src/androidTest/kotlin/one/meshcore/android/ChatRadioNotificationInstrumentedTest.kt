@@ -35,7 +35,7 @@ import one.meshcore.chat.ChatConversationID
 import one.meshcore.connection.AndroidRadioTransport
 import one.meshcore.connection.ConnectionIntent
 import one.meshcore.connection.RadioConnectionState
-import one.meshcore.connection.lastConnectedDeviceId
+import one.meshcore.connection.lastConnectedRadioId
 import one.meshcore.connection.meshLinkFactory
 import one.meshcore.connection.persistLastConnection
 import one.meshcore.core.resources.R
@@ -118,8 +118,12 @@ class ChatRadioNotificationInstrumentedTest {
             fixture.container.rustRuntimeController.awaitHost()
         }
         val channelsStore = one.meshcore.rust.stores.RustConversationListStore(hostProvider)
-        val channelA = checkNotNull(channelsStore.fetchChannels(data.RADIO_A).firstOrNull { it.index == data.INDEX })
-        val beforeB = checkNotNull(channelsStore.fetchChannels(data.RADIO_B).firstOrNull { it.index == data.INDEX })
+        val channelA = checkNotNull(
+            channelsStore.fetchChannels(data.RADIO_A).firstOrNull { it.slotIndex == data.INDEX },
+        )
+        val beforeB = checkNotNull(
+            channelsStore.fetchChannels(data.RADIO_B).firstOrNull { it.slotIndex == data.INDEX },
+        )
         withContext(Dispatchers.Main.immediate) {
             info.persistFloodScope(
                 channelA,
@@ -194,7 +198,7 @@ internal object ChatRadioNotificationData {
     fun channel(radio: Uuid): ChannelDto = ChannelDto(
         id = if (radio == RADIO_A) CHANNEL_A else CHANNEL_B,
         radioID = radio,
-        index = INDEX,
+        slotIndex = INDEX,
         name = if (radio == RADIO_A) TITLE_A else TITLE_B,
         secret = ByteArray(KEY_SIZE) { KEY_BYTE.toByte() },
         isEnabled = true,
@@ -206,15 +210,14 @@ internal object ChatRadioNotificationData {
 
     fun destination(radio: Uuid): ChatDestination {
         val dto = channel(radio)
-        return ChatDestination(ChatConversationID.channel(radio, INDEX), dto.name, contact = null, channel = dto)
+        return ChatDestination(ChatConversationID.channel(radio, dto.id), dto.name, contact = null, channel = dto)
     }
 
     fun device(radio: Uuid) = ConnectionServiceIntentRadio.entity().copy(
-        id = if (radio == RADIO_A) DEVICE_A else DEVICE_B,
         radioID = radio,
         nodeName = if (radio == RADIO_A) "Synthetic A radio" else B_NODE_NAME,
         publicKey = ByteArray(KEY_SIZE) { if (radio == RADIO_A) KEY_BYTE.toByte() else (KEY_BYTE + 1).toByte() },
-        connectionMethods = emptyList(),
+        endpoints = emptyList(),
         maxChannels = INDEX + 1,
         firmwareVersion = if (radio == RADIO_B) UNSCOPED_FLOOD_SEND_MIN_FIRMWARE_VERSION else 0,
         knownRegions = if (radio == RADIO_B) listOf(B_KNOWN_REGION) else emptyList(),
@@ -240,7 +243,7 @@ internal object ChatRadioNotificationData {
         containsSelfMention = false,
         mentionSeen = false,
         timestampCorrected = false,
-        channelIndex = INDEX,
+        channelID = if (radio == RADIO_A) CHANNEL_A else CHANNEL_B,
         senderNodeName = "Synthetic sender",
     )
 
@@ -269,7 +272,7 @@ internal class ChatRadioNotificationFixture {
         check(original.radioTransport.services == null)
         check(field(AndroidRadioTransport::class.java, "link").get(original.radioTransport) == null)
         check(original.radioTransport.state.value == RadioConnectionState.Disconnected.Idle)
-        check(original.preferencesStore.lastConnectedDeviceId() == null)
+        check(original.preferencesStore.lastConnectedRadioId() == null)
         root.mkdirs()
         withContext(Dispatchers.Main.immediate) {
             container = createGraphFactory<AndroidAppGraph.Factory>().create(IsolatedContext(application, root))
@@ -306,7 +309,7 @@ internal class ChatRadioNotificationFixture {
         AndroidNotificationPoster(application, container.appScope).postChannel(
             ChannelMessageNotification(
                 radioID = radio,
-                channelIndex = data.INDEX,
+                channelID = if (radio == data.RADIO_A) data.CHANNEL_A else data.CHANNEL_B,
                 messageID = if (radio == data.RADIO_A) data.MESSAGE_A else data.MESSAGE_B,
                 title = if (radio == data.RADIO_A) data.TITLE_A else data.TITLE_B,
                 body = data.NOTIFICATION_BODY,
@@ -431,9 +434,7 @@ internal class ChatRadioNotificationFixture {
                 data.destination(radio).conversationID,
             )
         }
-        val savedB = checkNotNull(container.deviceStore.fetchDeviceByRadioId(data.RADIO_B))
         container.preferencesStore.persistLastConnection(
-            savedB.id,
             data.RADIO_B,
             data.device(data.RADIO_B).nodeName,
             data.DEVICE_B.value,

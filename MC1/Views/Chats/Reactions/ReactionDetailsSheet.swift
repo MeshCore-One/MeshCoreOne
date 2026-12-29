@@ -87,16 +87,52 @@ struct ReactionDetailsSheet: View {
 
   private var senderListView: some View {
     List(selectedReactions) { reaction in
-      HStack {
+      HStack(spacing: 8) {
         Text(reaction.senderName)
         Spacer()
-        Text(reaction.receivedAt, format: .relative(presentation: .named))
-          .foregroundStyle(.secondary)
-          .font(.caption)
+        if reaction.status.hasFailed {
+          Button(L10n.Chats.Chats.Message.Action.retry) {
+            Task { await retryReaction(reaction) }
+          }
+          .font(.caption.weight(.semibold))
+          .buttonStyle(.bordered)
+          Button(role: .destructive) {
+            Task { await deleteReaction(reaction) }
+          } label: {
+            Image(systemName: "trash")
+              .font(.caption)
+          }
+          .buttonStyle(.borderless)
+          .accessibilityLabel(L10n.Chats.Chats.Message.Action.delete)
+        } else {
+          Text(reaction.receivedAt, format: .relative(presentation: .named))
+            .foregroundStyle(.secondary)
+            .font(.caption)
+        }
       }
     }
     .listStyle(.plain)
     .themedCanvas(theme)
+  }
+
+  private func retryReaction(_ reaction: ReactionDTO) async {
+    guard let messageService = appState.services?.messageService else { return }
+    do {
+      try await messageService.retryReaction(id: reaction.id)
+      await loadReactions()
+    } catch {
+      logger.debug("Failed to retry reaction \(reaction.id): \(error)")
+    }
+  }
+
+  private func deleteReaction(_ reaction: ReactionDTO) async {
+    guard let messageService = appState.services?.messageService else { return }
+    do {
+      try await messageService.deleteReaction(id: reaction.id)
+      await loadReactions()
+    } catch {
+      logger.debug("Failed to delete reaction \(reaction.id): \(error)")
+    }
   }
 
   private func loadReactions() async {

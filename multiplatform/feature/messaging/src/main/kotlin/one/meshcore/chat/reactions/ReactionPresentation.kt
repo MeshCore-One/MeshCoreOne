@@ -1,6 +1,7 @@
 package one.meshcore.chat.reactions
 
 import one.meshcore.backup.ReactionDto
+import one.meshcore.backup.ReactionSummary
 import one.meshcore.runExceptionFallback
 import one.meshcore.text.codePointAt
 
@@ -15,13 +16,13 @@ data class ReactionDetailGroup(val emoji: String, val count: Int, val entries: L
 data class ReactionDetail(val emoji: String, val senderName: String, val receivedAt: Double)
 
 object ReactionAggregation {
-    fun summaryItems(summary: String?, ownEmojis: Set<String> = emptySet()): List<ReactionSummaryItem> =
-        ReactionParser.parseSummary(summary).map { (emoji, count) ->
-            ReactionSummaryItem(emoji = emoji, count = count, reactedByMe = emoji in ownEmojis)
+    fun summaryItems(entries: List<ReactionSummary>, ownEmojis: Set<String> = emptySet()): List<ReactionSummaryItem> =
+        entries.map { entry ->
+            ReactionSummaryItem(emoji = entry.emoji, count = entry.count, reactedByMe = entry.emoji in ownEmojis)
         }
 
-    fun badges(summary: String?, ownEmojis: Set<String> = emptySet()): ReactionBadges {
-        val items = summaryItems(summary, ownEmojis)
+    fun badges(entries: List<ReactionSummary>, ownEmojis: Set<String> = emptySet()): ReactionBadges {
+        val items = summaryItems(entries, ownEmojis)
         val visible = items.take(ReactionConstants.BADGE_PREFIX_COUNT)
         return ReactionBadges(visible = visible, overflowCount = (items.size - visible.size).coerceAtLeast(0))
     }

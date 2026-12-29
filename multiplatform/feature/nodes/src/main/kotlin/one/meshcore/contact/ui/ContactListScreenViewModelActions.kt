@@ -225,6 +225,7 @@ suspend fun ContactListScreenViewModel.toggleFavorite(contact: ContactDto) {
 }
 
 suspend fun ContactListScreenViewModel.toggleBlocked(contact: ContactDto) {
+    if (contact.isVirtualLocalCli) return
     if (!isConnectedProvider()) return
     val service = contactServiceProvider() ?: return
     runReportingException<Unit>(
@@ -239,6 +240,7 @@ suspend fun ContactListScreenViewModel.toggleBlocked(contact: ContactDto) {
 
 @Suppress("TooGenericExceptionCaught")
 suspend fun ContactListScreenViewModel.deleteContact(contact: ContactDto) {
+    if (contact.isVirtualLocalCli) return
     val service = liveServiceOrConnectToDelete() ?: return
     if (mutableState.value.isDeletePending(contact.id)) return
     mutableState.update { it.copy(deletingIds = it.deletingIds + contact.id) }

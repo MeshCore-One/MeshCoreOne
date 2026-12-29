@@ -6,16 +6,16 @@ import dev.zacsweers.metro.SingleIn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.RegionSelection
 import one.meshcore.battery.BatteryOcv
 import one.meshcore.battery.OCVPreset
 import one.meshcore.channel.RegionDiscoverUiResult
 import one.meshcore.connection.AndroidRadioTransport
+import one.meshcore.connection.DeviceSelectionFilter
 import one.meshcore.connection.DisconnectReason
 import one.meshcore.connection.TransportType
-import one.meshcore.connection.lastConnectedDeviceId
+import one.meshcore.connection.lastConnectedRadioId
 import one.meshcore.di.AppClock
 import one.meshcore.di.AppLoggers
 import one.meshcore.di.AppRuntimeChannels
@@ -104,8 +104,8 @@ class RadioSettingsCommandController(
         )
 
     private suspend fun lastConnectedDevice(): DeviceDto? {
-        radioTransport.value.radioId?.let { deviceStore.fetchDeviceByRadioId(it)?.let { d -> return d } }
-        return preferences.lastConnectedDeviceId()?.let { deviceStore.fetchDeviceById(it) }
+        val rid = radioTransport.value.radioId ?: preferences.lastConnectedRadioId() ?: return null
+        return deviceStore.fetchDeviceByRadioId(rid)
     }
 
     suspend fun runRegionDiscoveryForChannelInfo(): RegionDiscoverUiResult {
@@ -221,9 +221,9 @@ class RadioSettingsCommandController(
         val trimmed = host.trim()
         if (trimmed.isEmpty()) throw TcpTransportException.InvalidHost()
         val existing = lastConnectedDevice() ?: error("No device row")
-        val previous = existing.connectionMethods.filterIsInstance<ConnectionMethod.WiFi>().firstOrNull()
+        val previous = DeviceSelectionFilter.primaryWifi(existing.endpoints)
         persistAfterAck("Failed to persist WiFi endpoint") {
-            deviceStore.updateWifiEndpoint(existing.id, trimmed, port, previous?.displayName)
+            deviceStore.updateWifiEndpoint(existing.radioID, trimmed, port, previous?.displayName)
         }
         val transport = radioTransport.value
         if (transport.currentTransportType != TransportType.WIFI || !transport.state.value.isLinkUp) return
@@ -232,9 +232,9 @@ class RadioSettingsCommandController(
     }
 
     suspend fun updateDeviceOcv(preset: OCVPreset, values: List<Int>) {
-        val deviceId = (lastConnectedDevice() ?: error("No device row")).id
+        val radioId = (lastConnectedDevice() ?: error("No device row")).radioID
         val customArray = if (preset == OCVPreset.CUSTOM) BatteryOcv.encodeCustomArray(values) else null
-        deviceStore.updateOcvSettings(deviceId, preset.rawValue, customArray)
+        deviceStore.updateOcvSettings(radioId, preset.rawValue, customArray)
     }
 
     suspend fun sendSelfAdvert(flood: Boolean, allowLocationPrompt: Boolean): SendAdvertShortcutOutcome {

@@ -49,6 +49,8 @@ import one.meshcore.chat.RoomMessageNotice
 import one.meshcore.chat.notifyHeardRepeatRecorded
 import one.meshcore.chat.notifyMessagesRegionUpdated
 import one.meshcore.chat.notifyReactionCommitted
+import one.meshcore.chat.notifyReactionDeleted
+import one.meshcore.chat.notifyReactionStatusResolved
 import one.meshcore.chat.pathdetail.loadContacts
 import one.meshcore.chat.reactions.MessageServiceReactionSender
 import one.meshcore.chat.reactions.ReactionService
@@ -112,6 +114,8 @@ import one.meshcore.room.RoomServerEvent
 import one.meshcore.room.RoomServerService
 import one.meshcore.room.RoomStore
 import one.meshcore.room.fetchSession
+import one.meshcore.rust.ffi.toFfiRadioId
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.stores.RustBlockedChannelSenderStore
 import one.meshcore.rust.stores.RustChatThreadStore
 import one.meshcore.rust.stores.RustContactStore
@@ -121,9 +125,8 @@ import one.meshcore.rust.stores.RustMessageStore
 import one.meshcore.rust.stores.RustNodeSnapshotStore
 import one.meshcore.rust.stores.RustReactionStore
 import one.meshcore.rust.stores.RustRoomReadStore
+import one.meshcore.rust.stores.toDomain
 import one.meshcore.rust.stores.toDomainDto
-import one.meshcore.rustffi.toFfiBytes
-import one.meshcore.rustffi.toMc1Uuid
 import one.meshcore.settings.ActivePartitionTracker
 import one.meshcore.settings.CommandAuditLogger
 import one.meshcore.settings.DebugLogRetention
@@ -142,7 +145,6 @@ import uniffi.mc1_app.SyncPhaseStatus
 import uniffi.mc1_app.TraceExecutionMode
 import uniffi.mc1_app.TraceExecutionOutput
 import uniffi.mc1_ffi.FfiContactQuery
-import uniffi.mc1_ffi.FfiDeviceQuery
 import uniffi.mc1_ffi.FfiRadioWrite
 import uniffi.mc1_ffi.FfiSessionAction
 import uniffi.meshcore.ContactType as RustContactType
@@ -151,7 +153,6 @@ private const val MILLIS_PER_SECOND = 1_000.0
 private const val SNR_QUARTER_DB_SCALE = 4.0
 private const val SNAPSHOT_RETENTION_SECONDS = 365.0 * 24.0 * 60.0 * 60.0
 private const val FLOOD_PATH_LENGTH = 0xFF
-private val EMPTY_RADIO_ID = Uuid.normalized("00000000-0000-0000-0000-000000000000")
 
 data class ConnectedRadioIdentity(
     val radioId: Uuid,
@@ -230,7 +231,6 @@ class RustHostServices(
     val activeIdentity: StateFlow<ConnectedRadioIdentity?> = mutableActiveIdentity.asStateFlow()
     val activeRadioId: Uuid? get() = mutableActiveIdentity.value?.radioId
 
-    val radioId: Uuid get() = activeRadioId ?: EMPTY_RADIO_ID
     val selfPublicKey: ByteArray get() = mutableActiveIdentity.value?.selfPublicKey ?: ByteArray(0)
     val maxContacts: Int get() = mutableActiveIdentity.value?.maxContacts ?: 0
     val supportsChannelData: Boolean
@@ -271,13 +271,13 @@ class RustHostServices(
         blockedChannelSenderStore.deleteChannelMessagesFromSender(radioID, sender)
     }
     internal val conversationListBase = RustConversationListStore(hostProvider)
-    internal val roomReadStore = RustRoomReadStore(hostProvider, { activeRadioId ?: EMPTY_RADIO_ID })
+    internal val roomReadStore = RustRoomReadStore(hostProvider, { activeRadioId })
     internal val channelStore: ChannelStore = conversationListBase
     val channelService = ChannelService(host, channelStore)
     internal val messageStoreAdapter: MessageStore = RustMessageStore(hostProvider, deviceStore)
     val reactionStore: ReactionStore = RustReactionStore(hostProvider)
     val nodeSnapshotService = NodeSnapshotService(nodeSnapshotStore)
-    val chatStore: ChatThreadStore = RustChatThreadStore({ activeRadioId ?: EMPTY_RADIO_ID }, hostProvider)
+    val chatStore: ChatThreadStore = RustChatThreadStore({ activeRadioId }, hostProvider)
     internal val syncCoordinator: ContactSyncCoordinator = object : ContactSyncCoordinator {
         override suspend fun notifyContactsChanged() {
             listInvalidationBus?.notifyContactsChanged()
@@ -302,7 +302,7 @@ class RustHostServices(
         channelMessageDeleter,
         syncCoordinator,
         NotifierContactNotificationCleanup(notificationCoordinator),
-        RemoteNodeServiceSessionCleanup(remoteNodeStore, remoteNodeService) { activeRadioId ?: EMPTY_RADIO_ID },
+        RemoteNodeServiceSessionCleanup(remoteNodeStore, remoteNodeService) { activeRadioId },
     )
     val contactService = ContactService(
         contactStore,
@@ -331,7 +331,7 @@ class RustHostServices(
         logger = PersistentLogger(scope, category = "RemoteNode"),
     ).also {
         it.rustContactStore = contactStore
-        it.rustRadioId = { activeRadioId ?: EMPTY_RADIO_ID }
+        it.rustRadioId = { activeRadioId }
     }
     val repeaterAdminService = RepeaterAdminService(
         remoteNodeService,
@@ -392,16 +392,16 @@ class RustHostServices(
     internal val chatPrewarmRefresher = ChatPrewarmRefresher(
         ChatPrewarmRefresher.Hooks(
             registry = {
-                activePartition?.threadCoordinatorRegistry(activeRadioId ?: EMPTY_RADIO_ID)
+                activeRadioId?.let { activePartition?.threadCoordinatorRegistry(it) }
                     ?: fallbackCoordinatorRegistry.value
             },
-            store = { activePartition?.threadChatStore(activeRadioId ?: EMPTY_RADIO_ID) ?: chatStore },
+            store = { activeRadioId?.let { activePartition?.threadChatStore(it) } ?: chatStore },
             isConversationActive = { id ->
                 when (val k = id.conversation) {
                     is ChatConversationID.ConversationKey.Dm ->
                         activeConversation.activeContactID() == k.contactID
                     is ChatConversationID.ConversationKey.Channel -> activeConversation.activeChannel()
-                        ?.let { it.radioID == id.radioID && it.index == k.channelIndex } == true
+                        ?.let { it.radioID == id.radioID && it.channelID == k.channelID } == true
                 }
             },
             conversation = { id ->
@@ -409,7 +409,7 @@ class RustHostServices(
                     is ChatConversationID.ConversationKey.Dm ->
                         contactService.getContactByID(k.contactID)?.let(Conversation::Direct)
                     is ChatConversationID.ConversationKey.Channel ->
-                        channelService.getChannel(id.radioID, k.channelIndex)?.let(Conversation::Channel)
+                        channelService.getChannel(k.channelID)?.let(Conversation::Channel)
                 }
             },
             loadContacts = { loadContacts(contactService, it) },
@@ -428,7 +428,7 @@ class RustHostServices(
                     is IncomingMessageEvent.DirectMessageReceived ->
                         chatPrewarmRefresher.noteDirectMessage(event.message.radioID, event.contactID)
                     is IncomingMessageEvent.ChannelMessageReceived ->
-                        chatPrewarmRefresher.noteChannelMessage(event.message.radioID, event.channelIndex)
+                        chatPrewarmRefresher.noteChannelMessage(event.message.radioID, event.channelID)
                 }
             }
         }
@@ -528,7 +528,7 @@ class RustHostServices(
         authCode: Long = 0L,
     ): TraceExecutionOutput = host.execOp { rt, c ->
         rt.executeTrace(
-            radioId = radioId.toFfiBytes(),
+            radioId = radioId.toFfiRadioId(),
             tag = tag ?: host.nextTraceTag(),
             flags = flags.toUByte(),
             path = path,
@@ -568,9 +568,7 @@ class RustHostServices(
 
     suspend fun factoryReset() {
         val rid = activeRadioId ?: throw MeshBridgeException(BridgeErrorCode.NOT_CONNECTED, "Not connected")
-        val device = host.runBlockingIo { it.fetchDevice(FfiDeviceQuery.ByRadioId(rid.toFfiBytes())) }
-            ?: throw MeshBridgeException(BridgeErrorCode.NOT_CONNECTED, "Not connected")
-        host.dispatch(FfiSessionAction.BeginRadioErase(device.id, device.radioId, isFactoryReset = true))
+        host.dispatch(FfiSessionAction.BeginRadioErase(rid.toFfiRadioId(), isFactoryReset = true))
     }
 
     suspend fun activateSession(identity: ConnectedRadioIdentity) {
@@ -659,6 +657,25 @@ class RustHostServices(
             is PushEvent.ReactionCommitted -> if (matchesActiveRadio(event.radioId.toMc1Uuid())) {
                 messageService.notifyReactionCommitted(event.messageId.toMc1Uuid(), event.summary)
             }
+            is PushEvent.ReactionStatusResolved -> if (matchesActiveRadio(event.radioId.toMc1Uuid())) {
+                messageService.notifyReactionStatusResolved(
+                    reactionID = event.reactionId.toMc1Uuid(),
+                    messageID = event.messageId.toMc1Uuid(),
+                    status = event.status.toDomain(),
+                    summary = event.summary,
+                    contactID = event.contactId?.toMc1Uuid(),
+                    channelID = event.channelId?.toMc1Uuid(),
+                )
+            }
+            is PushEvent.ReactionDeleted -> if (matchesActiveRadio(event.radioId.toMc1Uuid())) {
+                messageService.notifyReactionDeleted(
+                    reactionID = event.reactionId.toMc1Uuid(),
+                    messageID = event.messageId.toMc1Uuid(),
+                    summary = event.summary,
+                    contactID = event.contactId?.toMc1Uuid(),
+                    channelID = event.channelId?.toMc1Uuid(),
+                )
+            }
             is PushEvent.MessageStatusResolved -> {
                 val id = event.messageId.toMc1Uuid()
                 MessageStatus.fromRaw(event.status.toInt())?.let { status ->
@@ -715,7 +732,7 @@ class RustHostServices(
                 val radioId = event.radioId.toMc1Uuid()
                 if (matchesActiveRadio(radioId)) {
                     contactService.eventsFlow.emit(
-                        ContactServiceEvent.ContactAdvertisementApplied(radioId, event.publicKey),
+                        ContactServiceEvent.ContactAdvertisementApplied(radioId, event.publicKey.toBytes()),
                     )
                     if (!event.suppressNotification && notificationCoordinator?.isSuppressingNotifications != true) {
                         val contactType = ContactType.fromRaw(event.contactType.toInt()) ?: ContactType.CHAT
@@ -731,7 +748,7 @@ class RustHostServices(
                 val radioId = event.radioId.toMc1Uuid()
                 if (matchesActiveRadio(radioId)) {
                     contactService.eventsFlow.emit(
-                        ContactServiceEvent.ContactAdvertisementApplied(radioId, event.publicKey),
+                        ContactServiceEvent.ContactAdvertisementApplied(radioId, event.publicKey.toBytes()),
                     )
                 }
             }
@@ -821,7 +838,7 @@ class RustHostServices(
                 contact.textRulesId,
                 contact.radioID,
             ),
-            message.text,
+            message.resolvedContent,
             message.id,
             message.containsSelfMention && !message.mentionSeen,
         )
@@ -831,33 +848,34 @@ class RustHostServices(
         if (!matchesActiveRadio(event.radioId.toMc1Uuid())) return
         val message = host.runBlockingIo { it.fetchMessageById(event.messageId)?.toDomainDto() } ?: return
         val contactId = event.contactId?.toMc1Uuid()
-        val channelIndex = event.channelIndex?.toInt()
+        val channelId = event.channelId?.toMc1Uuid()
         when {
             contactId != null -> {
                 incomingEventsFlow.emit(IncomingMessageEvent.DirectMessageReceived(message, contactId))
                 if (!event.suppressNotification) postDirectMessageNotice(contactId, message)
             }
-            channelIndex != null -> {
-                incomingEventsFlow.emit(IncomingMessageEvent.ChannelMessageReceived(message, channelIndex))
+            channelId != null -> {
+                incomingEventsFlow.emit(IncomingMessageEvent.ChannelMessageReceived(message, channelId))
                 if (!event.suppressNotification) {
-                    val ch = channelService.getChannel(message.radioID, channelIndex)
+                    val ch = channelService.getChannel(channelId)
                     if (ch != null) {
                         notificationCoordinator?.postChannelMessage(
                             ChannelMessageNotice(
                                 ResolvedChannel(
                                     ch.id,
-                                    ch.index,
                                     ch.radioID,
                                     ch.name,
                                     ch.notificationLevel,
+                                    ch.slotIndex,
                                     ch.textRulesId,
                                 ),
-                                channelIndex,
+                                channelId,
                                 message.radioID,
                                 message.senderNodeName,
                                 message.text,
                                 message.id,
                                 message.containsSelfMention && !message.mentionSeen,
+                                content = message.resolvedContent,
                             ),
                         )
                     }
@@ -877,7 +895,7 @@ class RustHostServices(
             val selfNodeName = mutableActiveIdentity.value?.selfNodeName?.takeIf { it.isNotEmpty() }
                 ?: deviceStore.fetchDeviceByRadioId(eventRadioId)?.nodeName
                 ?: ""
-            val hasSelfMention = !MCOImageCodec.isMCOImageText(message.text) &&
+            val hasSelfMention = (!message.hasInlineMedia || !MCOImageCodec.isMCOImageText(message.text)) &&
                 MentionUtilities.containsSelfMention(message.text, selfNodeName)
             notificationCoordinator?.postRoomMessage(
                 RoomMessageNotice(
@@ -889,6 +907,7 @@ class RustHostServices(
                     roomSession?.notificationLevel ?: NotificationLevel.ALL,
                     roomSession?.radioID ?: eventRadioId,
                     hasSelfMention = hasSelfMention,
+                    hasInlineMedia = message.hasInlineMedia,
                 ),
             )
         }

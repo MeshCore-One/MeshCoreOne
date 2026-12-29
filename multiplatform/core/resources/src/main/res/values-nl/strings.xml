@@ -59,6 +59,9 @@
     <string name="chats_contact_info_has_location">Heeft locatie</string>
     <string name="chats_input_placeholder_direct_message">Direct bericht</string>
     <string name="chats_channel_default_name">Kanaal %1$d</string>
+    <string name="chats_channel_unnamed">Channel</string>
+    <string name="chats_channel_read_only_banner">Channel not on radio — read-only</string>
+    <string name="chats_channel_read_only_hint">Rejoin this channel to a radio slot to send messages.</string>
     <string name="chats_channel_type_public">Openbaar kanaal</string>
     <string name="chats_channel_type_private">Privékanaal</string>
     <string name="chats_channel_header_region">Regio: %1$s</string>
@@ -1077,9 +1080,11 @@
     <string name="localizable_error_message_service_invalid_recipient">Kan geen berichten naar deze ontvanger sturen.</string>
     <string name="localizable_error_message_service_message_too_long">Het bericht overschrijdt de maximaal toegestane lengte.</string>
     <string name="localizable_error_message_service_channel_data_unsupported">Deze afbeelding heeft een radio met firmware 1.15 of nieuwer nodig.</string>
+    <string name="localizable_error_message_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_not_connected">Niet verbonden met het apparaat.</string>
     <string name="localizable_error_channel_service_channel_not_found">Kanaal niet gevonden.</string>
     <string name="localizable_error_channel_service_invalid_channel_index">Ongeldige kanaalindex.</string>
+    <string name="localizable_error_channel_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_secret_hashing_failed">Hashen van de geheime sleutel van het kanaal mislukt.</string>
     <string name="localizable_error_channel_service_save_failed">Opslaan van het kanaal mislukt: %1$s</string>
     <string name="localizable_error_channel_service_send_failed">Verzenden mislukt: %1$s</string>
@@ -3200,6 +3205,9 @@
     <string name="android_connection_status_accessibility_label">Radio-verbindingsstatus</string>
     <string name="android_settings_danger_zone_alert_reset_message">Dit wist alle gegevens op het apparaat inclusief contacten, berichten en instellingen.</string>
     <string name="android_settings_danger_zone_alert_reset_message_ble_settings">Dit wist alle gegevens op het apparaat inclusief contacten, berichten en instellingen. Als deze radio is gekoppeld in de Android Bluetooth-instellingen, vergeet hem daar dan voordat je opnieuw koppelt.</string>
+    <string name="android_chats_channel_not_slotted_banner_title">Alleen-lezen kanaal</string>
+    <string name="android_chats_channel_not_slotted_banner_subtitle">Niet toegewezen aan een radioslot. De geschiedenis blijft leesbaar totdat je opnieuw deelneemt.</string>
+    <string name="android_localizable_error_channel_not_slotted">Dit kanaal is niet toegewezen aan een radioslot.</string>
     <plurals name="android_remotenodes_status_uptime_days">
         <item quantity="one">%1$d dag %2$du %3$dm</item>
         <item quantity="other">%1$d dagen %2$du %3$dm</item>

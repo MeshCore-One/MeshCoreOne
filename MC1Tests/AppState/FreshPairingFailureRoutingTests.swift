@@ -11,17 +11,18 @@ import Testing
 @MainActor
 struct FreshPairingFailureRoutingTests {
   @Test
-  func `rejected PIN surfaces the PIN-rejected recovery`() {
+  func `rejected PIN surfaces the PIN-rejected recovery`() throws {
     let sut = ConnectionUIState()
     let deviceID = UUID()
 
     sut.presentFreshPairingFailure(.connectionFailed(deviceID: deviceID, underlying: BLEError.authenticationFailed))
 
-    #expect(sut.pairingFailureKind == .pinRejected)
-    #expect(sut.failedPairingDeviceID == deviceID)
-    #expect(sut.connectionFailedTitle == L10n.Localizable.Alert.PairingFailed.title)
-    #expect(sut.connectionFailedMessage == L10n.Onboarding.DeviceScan.Error.pinRejected)
-    #expect(sut.showingConnectionFailedAlert == true)
+    let failure = try #require(sut.connectionAlert.pairingFailure)
+    #expect(failure.kind == .pinRejected)
+    #expect(failure.deviceID == deviceID)
+    #expect(sut.connectionAlert.title == L10n.Localizable.Alert.PairingFailed.title)
+    #expect(sut.connectionAlert.message == L10n.Onboarding.DeviceScan.Error.pinRejected)
+    #expect(sut.connectionAlert.isPresented == true)
     #expect(sut.otherAppWarningDeviceID == nil)
   }
 
@@ -32,32 +33,57 @@ struct FreshPairingFailureRoutingTests {
 
     sut.presentFreshPairingFailure(.connectionFailed(deviceID: UUID(), underlying: BLEError.authenticationFailed))
 
-    #expect(sut.connectionFailedMessage == L10n.Onboarding.DeviceScan.Error.pinRejectedMac)
+    #expect(sut.connectionAlert.message == L10n.Onboarding.DeviceScan.Error.pinRejectedMac)
   }
 
   @Test
-  func `saved-device authentication failure keeps the dead-bond recovery`() {
+  func `saved-device authentication failure keeps the dead-bond recovery`() throws {
     let sut = ConnectionUIState()
     let deviceID = UUID()
 
     sut.presentSavedDeviceConnectFailure(deviceID: deviceID, error: BLEError.authenticationFailed)
 
-    #expect(sut.pairingFailureKind == .authentication)
-    #expect(sut.connectionFailedMessage == L10n.Onboarding.DeviceScan.Error.authenticationFailed)
-    #expect(sut.connectionFailedTitle == L10n.Localizable.Alert.PairingFailed.title)
+    let failure = try #require(sut.connectionAlert.pairingFailure)
+    #expect(failure.kind == .authentication)
+    #expect(sut.connectionAlert.message == L10n.Onboarding.DeviceScan.Error.authenticationFailed)
+    #expect(sut.connectionAlert.title == L10n.Localizable.Alert.PairingFailed.title)
   }
 
   @Test
-  func `transient fresh-pair failure keeps the non-destructive retry`() {
+  func `transient fresh-pair failure keeps the non-destructive retry`() throws {
     let sut = ConnectionUIState()
     let deviceID = UUID()
 
     sut.presentFreshPairingFailure(.connectionFailed(deviceID: deviceID, underlying: BLEError.connectionTimeout))
 
-    #expect(sut.pairingFailureKind == .transient)
-    #expect(sut.failedPairingDeviceID == deviceID)
-    #expect(sut.connectionFailedTitle == nil)
-    #expect(sut.connectionFailedMessage == L10n.Onboarding.DeviceScan.Error.connectionFailed)
-    #expect(sut.showingConnectionFailedAlert == true)
+    let failure = try #require(sut.connectionAlert.pairingFailure)
+    #expect(failure.kind == .transient)
+    #expect(failure.deviceID == deviceID)
+    #expect(sut.connectionAlert.title == L10n.Localizable.Alert.ConnectionFailed.title)
+    #expect(sut.connectionAlert.message == L10n.Onboarding.DeviceScan.Error.connectionFailed)
+    #expect(sut.connectionAlert.isPresented == true)
+  }
+
+  @Test
+  func `ordinary connection failure after rejected PIN presents plain alert with no failed device`() throws {
+    let sut = ConnectionUIState()
+    let deviceID = UUID()
+
+    sut.presentFreshPairingFailure(.connectionFailed(deviceID: deviceID, underlying: BLEError.authenticationFailed))
+    let prior = try #require(sut.connectionAlert.pairingFailure)
+    #expect(prior.kind == .pinRejected)
+    #expect(prior.deviceID == deviceID)
+    #expect(sut.connectionAlert.isPresented == true)
+
+    sut.presentConnectionFailure(message: "timeout")
+
+    #expect(sut.connectionAlert == .connectionFailed(message: "timeout"))
+    #expect(sut.connectionAlert.isPresented == true)
+    #expect(sut.connectionAlert.pairingFailure == nil)
+    #expect(sut.connectionAlert.title == L10n.Localizable.Alert.ConnectionFailed.title)
+    #expect(sut.connectionAlert.message == "timeout")
+
+    sut.dismissConnectionAlert()
+    #expect(sut.connectionAlert == .none)
   }
 }

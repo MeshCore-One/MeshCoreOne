@@ -128,11 +128,9 @@ fn stage_all_repo_backup_fixtures() {
     );
     let sc = Connection::open(ss.staging_path().unwrap()).unwrap();
     let methods: String = sc
-        .query_row(
-            "SELECT connection_methods_json FROM devices LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
+        .query_row("SELECT endpoints_json FROM devices LIMIT 1", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert!(methods.contains("bluetooth") && methods.contains("wifi"));
     assert!(
@@ -279,12 +277,12 @@ fn stage_key_order_unknown_keys_lossy_quick_replies_and_rejections() {
     ));
 
     let mut bad_ver = base.clone();
-    bad_ver["version"] = Value::from(3);
+    bad_ver["version"] = Value::from(4);
     assert!(matches!(
         stage_val(&bad_ver, tmp.path(), &cancel),
         Err(BackupError::UnsupportedVersion {
-            found: 3,
-            max_supported: 2
+            found: 4,
+            max_supported: 3
         })
     ));
     let mut bad_manifest = base.clone();
@@ -438,7 +436,7 @@ fn stage_reads_back_route_type_firmware_version_out_path_and_flood_scope_modes()
     ] {
         assert_eq!(
             conn.query_row::<(String, Option<String>), _, _>(
-                "SELECT flood_scope_mode_raw_value, region_scope FROM channels WHERE channel_index = ?1",
+                "SELECT flood_scope_mode_raw_value, region_scope FROM channels WHERE legacy_channel_index = ?1",
                 [idx],
                 |r| Ok((r.get(0)?, r.get(1)?))
             )
@@ -626,5 +624,775 @@ fn stage_preserves_reader_io_errors_and_forward_compat_quick_reply_path_format()
             { "type": "text", "value": "sat=" },
             { "type": "token", "value": "futureSatelliteSignal" }
         ])
+    );
+}
+
+#[test]
+fn stage_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as B64;
+
+    const DISTANT_PAST: f64 = -62_135_769_600.0;
+    const VALID_IM4: &str = r#"im4:S[wr7*}F]C)qzB$geYLC[N;DH"~MdZ4^Vt6D=N7y49>]XBco_wR|x(YYqbUgg4B[^yTy3+T|eLd(wioM?ttPFlwJS,<:BIP#671iF,s/H:SK`ICjcEfRTD5I#i|b&>%uXeKNrp8U~$fCAA"#;
+    const VALID_SQ1: &str = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\"";
+
+    let tmp = TempDir::new().unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let rid_a = "A1000000-0000-4000-8000-000000000001";
+    let rid_b = "A1000000-0000-4000-8000-000000000002";
+    let shared_pk = B64.encode([0x42u8; 32]);
+    let zero_secret = B64.encode([0u8; 16]);
+    let dup_secret = B64.encode([0x44u8; 16]);
+    let overflow_secret = B64.encode([0xCCu8; 16]);
+    let im4_msg_id = "D1000000-0000-4000-8000-000000000010";
+    let session_id = "E1000000-0000-4000-8000-000000000001";
+
+    let v1_dirty = json!({
+        "version": 1,
+        "exportDate": 1_750_000_000.0,
+        "appVersion": "1.9.0",
+        "appBuild": "190",
+        "manifest": {
+            "blockedChannelSenderCount": 0,
+            "channelCount": 5,
+            "contactCount": 0,
+            "deviceCount": 2,
+            "messageCount": 7,
+            "messageRepeatCount": 0,
+            "nodeStatusSnapshotCount": 0,
+            "reactionCount": 1,
+            "remoteNodeSessionCount": 1,
+            "roomMessageCount": 0,
+            "savedTracePathCount": 0
+        },
+        "devices": [
+            {
+                "id": "11000000-0000-4000-8000-000000000001", "radioID": rid_a,
+                "publicKey": shared_pk, "nodeName": "GhostA",
+                "firmwareVersion": 11, "firmwareVersionString": "1.11",
+                "manufacturerName": "M", "buildDate": "2026", "maxContacts": 100, "maxChannels": 4,
+                "frequency": 915000, "bandwidth": 250000, "spreadingFactor": 10, "codingRate": 5,
+                "txPower": 20, "maxTxPower": 20, "latitude": 0.0, "longitude": 0.0, "blePin": 0,
+                "manualAddContacts": false, "multiAcks": 2, "telemetryModeBase": 2,
+                "telemetryModeLoc": 0, "telemetryModeEnv": 0, "advertLocationPolicy": 0,
+                "lastConnected": DISTANT_PAST, "lastContactSync": 0, "isActive": false,
+                "connectionMethods": [], "knownRegions": []
+            },
+            {
+                "id": "11000000-0000-4000-8000-000000000002", "radioID": rid_b,
+                "publicKey": shared_pk, "nodeName": "GhostB",
+                "firmwareVersion": 11, "firmwareVersionString": "1.11",
+                "manufacturerName": "M", "buildDate": "2026", "maxContacts": 100, "maxChannels": 4,
+                "frequency": 915000, "bandwidth": 250000, "spreadingFactor": 10, "codingRate": 5,
+                "txPower": 20, "maxTxPower": 20, "latitude": 0.0, "longitude": 0.0, "blePin": 0,
+                "manualAddContacts": false, "multiAcks": 2, "telemetryModeBase": 2,
+                "telemetryModeLoc": 0, "telemetryModeEnv": 0, "advertLocationPolicy": 0,
+                "lastConnected": 1_700_000_000.0, "lastContactSync": 0, "isActive": false,
+                "connectionMethods": [], "knownRegions": []
+            }
+        ],
+        "contacts": [],
+        "channels": [
+            {
+                "id": "B1000000-0000-4000-8000-000000000000", "radioID": rid_a, "index": 0,
+                "name": "Public", "secret": zero_secret, "isEnabled": true, "unreadCount": 2,
+                "lastMessageDate": DISTANT_PAST
+            },
+            {
+                "id": "B1000000-0000-4000-8000-000000000001", "radioID": rid_a, "index": 1,
+                "name": "GhostOpsA", "secret": dup_secret, "isEnabled": true, "unreadCount": 1
+            },
+            {
+                "id": "B1000000-0000-4000-8000-000000000002", "radioID": rid_b, "index": 2,
+                "name": "GhostOpsB", "secret": dup_secret, "isEnabled": true, "unreadCount": 3
+            },
+            {
+                "id": "B1000000-0000-4000-8000-000000000003", "radioID": rid_a, "index": 3,
+                "name": "", "secret": zero_secret, "isEnabled": false, "unreadCount": 0
+            },
+            {
+                "id": "B1000000-0000-4000-8000-000000000009", "radioID": rid_a, "index": 9,
+                "name": "Overflow9", "secret": overflow_secret, "isEnabled": true, "unreadCount": 0
+            }
+        ],
+        "messages": [
+            {
+                "id": "D1000000-0000-4000-8000-000000000001", "radioID": rid_a, "channelIndex": 5,
+                "text": "orphan slot msg", "timestamp": 100, "createdAt": 100.0,
+                "direction": 0, "status": 3, "textType": 0, "pathLength": 0, "isRead": true,
+                "heardRepeats": 0, "sendCount": 1, "retryAttempt": 0, "maxRetryAttempts": 0,
+                "deduplicationKey": "ch-5-orphan", "linkPreviewFetched": false,
+                "containsSelfMention": false, "mentionSeen": false, "failureSeen": false,
+                "timestampCorrected": false
+            },
+            {
+                "id": "D1000000-0000-4000-8000-000000000002", "radioID": rid_a, "channelIndex": 9,
+                "text": "overflow msg", "timestamp": 101, "createdAt": 101.0,
+                "sortDate": DISTANT_PAST,
+                "direction": 0, "status": 3, "textType": 0, "pathLength": 0, "isRead": true,
+                "heardRepeats": 0, "sendCount": 1, "retryAttempt": 0, "maxRetryAttempts": 0,
+                "deduplicationKey": "ch-9-overflow", "linkPreviewFetched": false,
+                "containsSelfMention": false, "mentionSeen": false, "failureSeen": false,
+                "timestampCorrected": false
+            },
+            {
+                "id": im4_msg_id, "radioID": rid_a, "channelIndex": 1,
+                "text": VALID_IM4, "timestamp": 102, "createdAt": 102.0, "sortDate": 102.0,
+                "direction": 0, "status": 3, "textType": 0, "pathLength": 0, "isRead": true,
+                "senderTimestamp": 0, "senderNodeName": "Alice",
+                "heardRepeats": 0, "sendCount": 1, "retryAttempt": 0, "maxRetryAttempts": 0,
+                "deduplicationKey": "ch-1-im4-dg", "linkPreviewFetched": false,
+                "containsSelfMention": false, "mentionSeen": false, "failureSeen": false,
+                "timestampCorrected": false
+            },
+            {
+                "id": "D1000000-0000-4000-8000-000000000011", "radioID": rid_b, "channelIndex": 2,
+                "text": VALID_SQ1, "timestamp": 103, "createdAt": 103.0, "sortDate": 103.0,
+                "direction": 0, "status": 3, "textType": 0, "pathLength": 0, "isRead": true,
+                "senderTimestamp": 103, "senderNodeName": "Bob",
+                "heardRepeats": 0, "sendCount": 1, "retryAttempt": 0, "maxRetryAttempts": 0,
+                "deduplicationKey": "ch-2-sq1-103", "linkPreviewFetched": false,
+                "containsSelfMention": false, "mentionSeen": false, "failureSeen": false,
+                "timestampCorrected": false
+            },
+            {
+                "id": "D1000000-0000-4000-8000-000000000012", "radioID": rid_a, "channelIndex": 1,
+                "text": "r:11223344:👍", "timestamp": 104, "createdAt": 104.0, "sortDate": 104.0,
+                "direction": 1, "status": 2, "textType": 0, "pathLength": 0, "isRead": true,
+                "reactionTargetMessageID": im4_msg_id, "reactionSenderName": "Me",
+                "heardRepeats": 0, "sendCount": 1, "retryAttempt": 0, "maxRetryAttempts": 0,
+                "linkPreviewFetched": false, "containsSelfMention": false, "mentionSeen": false,
+                "failureSeen": false, "timestampCorrected": false
+            },
+            {
+                "id": "D1000000-0000-4000-8000-000000000013", "radioID": rid_a, "channelIndex": 1,
+                "text": "r:55667788:🔥", "timestamp": 105, "createdAt": 105.0, "sortDate": 105.0,
+                "direction": 1, "status": 0, "textType": 0, "pathLength": 0, "isRead": true,
+                "reactionTargetMessageID": im4_msg_id,
+                "heardRepeats": 0, "sendCount": 1, "retryAttempt": 0, "maxRetryAttempts": 0,
+                "linkPreviewFetched": false, "containsSelfMention": false, "mentionSeen": false,
+                "failureSeen": false, "timestampCorrected": false
+            },
+            {
+                "id": "D1000000-0000-4000-8000-000000000014", "radioID": rid_a, "channelIndex": 1,
+                "text": "r:99aabbcc:❤️", "timestamp": 106, "createdAt": 106.0, "sortDate": 106.0,
+                "direction": 1, "status": 4, "textType": 0, "pathLength": 0, "isRead": true,
+                "reactionTargetMessageID": im4_msg_id, "reactionSenderName": "Me",
+                "heardRepeats": 0, "sendCount": 1, "retryAttempt": 0, "maxRetryAttempts": 0,
+                "linkPreviewFetched": false, "containsSelfMention": false, "mentionSeen": false,
+                "failureSeen": false, "timestampCorrected": false
+            }
+        ],
+        "messageRepeats": [],
+        "reactions": [
+            {
+                "id": "F1000000-0000-4000-8000-000000000001", "radioID": rid_a,
+                "messageID": "D1000000-0000-4000-8000-000000000002", "channelIndex": 9,
+                "emoji": "👍", "senderName": "Alice", "messageHash": "deadbeef",
+                "rawText": "r:deadbeef:👍", "receivedAt": 107.0
+            }
+        ],
+        "remoteNodeSessions": [
+            {
+                "id": session_id, "radioID": rid_a,
+                "publicKey": B64.encode([0xE1u8; 32]),
+                "name": "AdminRoom", "role": 3, "latitude": 37.5, "longitude": -122.1,
+                "isConnected": true, "permissionLevel": 2,
+                "lastConnectedDate": DISTANT_PAST, "lastBatteryMillivolts": 3950,
+                "lastUptimeSeconds": 7200, "lastNoiseFloor": -112,
+                "unreadCount": 4, "isPinned": true, "lastRxAirtimeSeconds": 88,
+                "neighborCount": 5, "lastSyncTimestamp": 150, "lastMessageDate": 210.0
+            }
+        ],
+        "roomMessages": [],
+        "savedTracePaths": [],
+        "blockedChannelSenders": [],
+        "nodeStatusSnapshots": []
+    });
+
+    let staged = stage_val(&v1_dirty, tmp.path(), &cancel).unwrap();
+    assert_eq!(staged.version, 1);
+    let conn = Connection::open(staged.staging_path().unwrap()).unwrap();
+
+    assert_eq!(
+        conn.query_row::<f64, _, _>(
+            "SELECT last_connected FROM devices WHERE node_name = 'GhostA'",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap(),
+        DISTANT_PAST
+    );
+    assert_eq!(
+        conn.query_row::<(String, Vec<u8>, i64, i64, Option<f64>), _, _>(
+            "SELECT name, secret, is_enabled, notification_level, last_message_date FROM channels WHERE legacy_channel_index = 0",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        )
+        .unwrap(),
+        ("Public".to_owned(), vec![0u8; 16], 1, 2, Some(DISTANT_PAST))
+    );
+    assert_eq!(
+        conn.query_row::<(String, Vec<u8>, i64), _, _>(
+            "SELECT name, secret, is_enabled FROM channels WHERE legacy_channel_index = 3",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        )
+        .unwrap(),
+        (String::new(), vec![0u8; 16], 0)
+    );
+    assert_eq!(
+        conn.query_row::<(i64, Vec<u8>), _, _>(
+            "SELECT legacy_channel_index, secret FROM channels WHERE name = 'Overflow9'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?))
+        )
+        .unwrap(),
+        (9, vec![0xCC; 16])
+    );
+
+    assert_eq!(
+        conn.query_row::<(Option<Vec<u8>>, Option<Vec<u8>>, Option<i64>, f64, i64), _, _>(
+            "SELECT contact_id, channel_id, legacy_channel_index, sort_date, transport_raw_value FROM messages WHERE text = 'orphan slot msg'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        )
+        .unwrap(),
+        (None, None, Some(5), 100.0, 0)
+    );
+    assert_eq!(
+        conn.query_row::<f64, _, _>(
+            "SELECT sort_date FROM messages WHERE text = 'overflow msg'",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap(),
+        DISTANT_PAST
+    );
+    assert_eq!(
+        conn.query_row::<(String, i64, String, bool, bool, bool, Option<String>, Option<String>), _, _>(
+            "SELECT text, transport_raw_value, payload_kind, media_blob IS NOT NULL, has_wire_send_time, has_inline_media, deduplication_key, searchable_text_override FROM messages WHERE text = ?1",
+            [VALID_IM4],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+        )
+        .unwrap(),
+        (VALID_IM4.to_owned(), 1, "mco_image".to_owned(), true, false, false, None, Some(String::new()))
+    );
+    assert_eq!(
+        conn.query_row::<(String, i64, String, bool, bool, bool, Option<String>, Option<String>), _, _>(
+            "SELECT text, transport_raw_value, payload_kind, media_blob IS NOT NULL, has_wire_send_time, has_inline_media, deduplication_key, searchable_text_override FROM messages WHERE text = ?1",
+            [VALID_SQ1],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+        )
+        .unwrap(),
+        (VALID_SQ1.to_owned(), 2, "mesh_seq".to_owned(), true, true, false, None, Some(String::new()))
+    );
+    for (text, expected_status, expected_sender) in [
+        ("r:11223344:👍", "sent", Some("Me".to_owned())),
+        ("r:55667788:🔥", "pending", None),
+        ("r:99aabbcc:❤️", "failed", Some("Me".to_owned())),
+    ] {
+        let (status, target_is_some, sender): (String, bool, Option<String>) = conn
+            .query_row(
+                "SELECT status, reaction_target_message_id IS NOT NULL, reaction_sender_name FROM messages WHERE text = ?1",
+                [text],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (status.as_str(), target_is_some, sender),
+            (expected_status, true, expected_sender)
+        );
+    }
+
+    assert_eq!(
+        conn.query_row::<(i64, i64, i64, i64, Option<f64>, Option<i64>), _, _>(
+            "SELECT role_raw_value, permission_level_raw_value, unread_count, notification_level, last_connected_date, last_battery_millivolts FROM remote_node_sessions LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+        )
+        .unwrap(),
+        (3, 2, 4, 2, Some(DISTANT_PAST), Some(3950))
+    );
+
+    let mut neg_notif_ch = v1_dirty.clone();
+    neg_notif_ch["channels"][0]["notificationLevel"] = json!(-1);
+    assert!(matches!(
+        stage_val(&neg_notif_ch, tmp.path(), &cancel),
+        Err(BackupError::Json(_))
+    ));
+
+    let mut neg_notif_session = v1_dirty;
+    neg_notif_session["remoteNodeSessions"][0]["notificationLevel"] = json!(-1);
+    assert!(matches!(
+        stage_val(&neg_notif_session, tmp.path(), &cancel),
+        Err(BackupError::Json(_))
+    ));
+}
+
+#[test]
+fn stage_v3_channels_without_index_and_messages_with_channel_id() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as B64;
+
+    let tmp = TempDir::new().unwrap();
+    let cancel = AtomicBool::new(false);
+    let rid = "A3000000-0000-4000-8000-000000000001";
+    let ch1 = "B3000000-0000-4000-8000-000000000001";
+    let ch2 = "B3000000-0000-4000-8000-000000000002";
+    let msg_id = "D3000000-0000-4000-8000-000000000001";
+    let v3_env = json!({
+        "version": 3,
+        "exportDate": 1_750_000_000.0,
+        "appVersion": "2.0.0",
+        "appBuild": "200",
+        "manifest": {
+            "blockedChannelSenderCount": 0,
+            "channelCount": 2,
+            "contactCount": 0,
+            "deviceCount": 0,
+            "discoveredNodeCount": 0,
+            "messageCount": 1,
+            "messageRepeatCount": 0,
+            "nodeStatusSnapshotCount": 0,
+            "reactionCount": 1,
+            "remoteNodeSessionCount": 0,
+            "roomMessageCount": 0,
+            "savedTracePathCount": 0
+        },
+        "devices": [],
+        "contacts": [],
+        "channels": [
+            {
+                "id": ch1,
+                "radioID": rid,
+                "name": "Public",
+                "secret": B64.encode(mc1_store::PUBLIC_CHANNEL_SECRET),
+                "kind": "public",
+                "isEnabled": true,
+                "unreadCount": 0
+            },
+            {
+                "id": ch2,
+                "radioID": rid,
+                "name": "Ops",
+                "secret": B64.encode([0x44u8; 16]),
+                "kind": "private",
+                "isEnabled": true,
+                "unreadCount": 1
+            }
+        ],
+        "messages": [
+            {
+                "id": msg_id,
+                "radioID": rid,
+                "channelID": ch2,
+                "text": "v3 channel msg",
+                "timestamp": 500,
+                "createdAt": 500.0,
+                "sortDate": 500.0,
+                "direction": 0,
+                "status": "received",
+                "textType": 0,
+                "pathLength": 0,
+                "heardRepeats": 0,
+                "sendCount": 1,
+                "retryAttempt": 0,
+                "maxRetryAttempts": 0,
+                "linkPreviewFetched": false,
+                "containsSelfMention": false,
+                "mentionSeen": false,
+                "failureSeen": false,
+                "timestampCorrected": false
+            }
+        ],
+        "messageRepeats": [],
+        "reactions": [
+            {
+                "id": "F3000000-0000-4000-8000-000000000001",
+                "radioID": rid,
+                "messageID": msg_id,
+                "emoji": "👍",
+                "senderName": "Alice",
+                "messageHash": "deadbeef",
+                "rawText": "r:deadbeef:👍",
+                "receivedAt": 501.0
+            }
+        ],
+        "remoteNodeSessions": [],
+        "roomMessages": [],
+        "savedTracePaths": [],
+        "blockedChannelSenders": [],
+        "nodeStatusSnapshots": [],
+        "discoveredNodes": []
+    });
+
+    let staged = stage_val(&v3_env, tmp.path(), &cancel).unwrap();
+    assert_eq!(staged.version, 3);
+    let conn = Connection::open(staged.staging_path().unwrap()).unwrap();
+    let ch_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM channels WHERE legacy_channel_index IS NULL;",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ch_count, 2);
+    let (has_ch_id, legacy_idx): (bool, Option<i64>) = conn
+        .query_row(
+            "SELECT channel_id IS NOT NULL, legacy_channel_index FROM messages WHERE text = 'v3 channel msg';",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((has_ch_id, legacy_idx), (true, None));
+
+    let mut v3_with_legacy_idx = v3_env.clone();
+    v3_with_legacy_idx["channels"][0]["index"] = json!(0);
+    assert!(matches!(
+        stage_val(&v3_with_legacy_idx, tmp.path(), &cancel),
+        Err(BackupError::InvalidFile)
+    ));
+
+    let mut mixed_msg = v3_env;
+    mixed_msg["messages"][0]["channelIndex"] = json!(1);
+    assert!(matches!(
+        stage_val(&mixed_msg, tmp.path(), &cancel),
+        Err(BackupError::Json(_))
+    ));
+}
+
+#[test]
+fn v3_message_json_omits_deduplication_key_and_preserves_media_and_reaction_status() {
+    use mc1_store::backup::dto::{
+        MessageDto, MessagePayloadKind, MessageStatus, ReactionDto, ReactionStatus,
+    };
+
+    let msg = MessageDto {
+        ack_code: None,
+        admitted_seq: 42,
+        channel_id: Some([0x22; 16]),
+        contact_id: None,
+        contains_self_mention: false,
+        created_at: 1_750_000_000.0,
+        deduplication_key: Some("internal-sha256-never-exported".to_owned()),
+        direction: 0,
+        failure_seen: false,
+        has_inline_media: false,
+        has_wire_send_time: false,
+        heard_repeats: 0,
+        id: [0x11; 16],
+        link_preview_fetched: false,
+        link_preview_icon_data: None,
+        link_preview_image_data: None,
+        link_preview_title: None,
+        link_preview_url: None,
+        max_retry_attempts: 0,
+        media_blob: Some(vec![0x01, 0x02, 0x03, 0x04]),
+        mention_seen: false,
+        path_length: 0,
+        path_nodes: None,
+        payload_kind: MessagePayloadKind::McoImage,
+        radio_id: [0x33; 16],
+        reaction_sender_name: None,
+        reaction_summary: None,
+        reaction_target_message_id: None,
+        region_scope: None,
+        region_scope_matches: Vec::new(),
+        reply_to_id: None,
+        retry_attempt: 0,
+        round_trip_time: None,
+        route_type: None,
+        rssi: None,
+        send_count: 1,
+        sender_key_prefix: None,
+        sender_node_name: Some("Alice".to_owned()),
+        sender_timestamp: Some(0),
+        snr: None,
+        sort_date: 1_750_000_000.0,
+        status: MessageStatus::Received,
+        text: "im4:ABCD".to_owned(),
+        text_type: 0,
+        timestamp: 1_750_000_000,
+        timestamp_corrected: false,
+        transport_raw_value: Some(1),
+    };
+
+    let v3_json = serde_json::to_value(&msg).unwrap();
+    let obj = v3_json.as_object().unwrap();
+    assert!(!obj.contains_key("deduplicationKey"));
+    assert!(!obj.contains_key("isRead"));
+    assert!(!obj.contains_key("admittedSeq"));
+    assert_eq!(obj.get("status"), Some(&json!("received")));
+    assert_eq!(obj.get("payloadKind"), Some(&json!("mcoImage")));
+    assert_eq!(obj.get("hasWireSendTime"), Some(&json!(false)));
+    assert_eq!(obj.get("mediaBlob"), Some(&json!("AQIDBA==")));
+
+    let decoded: MessageDto = serde_json::from_value(v3_json).unwrap();
+    assert_eq!(decoded.deduplication_key, None);
+    assert_eq!(decoded.admitted_seq, 0);
+    assert_eq!(decoded.status, MessageStatus::Received);
+    assert_eq!(decoded.payload_kind, MessagePayloadKind::McoImage);
+    assert_eq!(decoded.media_blob, Some(vec![0x01, 0x02, 0x03, 0x04]));
+    assert!(!decoded.has_wire_send_time);
+
+    let legacy_rx_json = json!({
+        "id": "F3000000-0000-4000-8000-000000000009",
+        "radioID": "A3000000-0000-4000-8000-000000000001",
+        "messageID": "D3000000-0000-4000-8000-000000000001",
+        "emoji": "🔥",
+        "senderName": "Bob",
+        "messageHash": "deadbeef",
+        "rawText": "🔥@[Alice]\ndeadbeef",
+        "receivedAt": 1_750_000_001.0
+    });
+    let legacy_rx: ReactionDto = serde_json::from_value(legacy_rx_json).unwrap();
+    assert_eq!(legacy_rx.status, ReactionStatus::Incoming);
+    assert!(!legacy_rx.failure_seen);
+}
+
+#[test]
+fn stage_upcasts_v1_v2_split_delivery_statuses_and_rejects_v3_contradictions() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+    use mc1_store::backup::dto::{
+        BroadcastDeliveryStatus, DmDeliveryStatus, MessageDto, MessageStatus, RoomMessageDto,
+        RoomMessageStatus,
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let cancel = AtomicBool::new(false);
+    let rid = "A4000000-0000-4000-8000-000000000001";
+    let cid = "C4000000-0000-4000-8000-000000000001";
+    let sess_id = "E4000000-0000-4000-8000-000000000001";
+
+    let mk_v2_msg = |id: &str, ch_idx: Option<u8>, dir: i64, status: i64, is_read: bool| {
+        let mut obj = json!({
+            "id": id,
+            "radioID": rid,
+            "text": id,
+            "timestamp": 100,
+            "createdAt": 100.0,
+            "sortDate": 100.0,
+            "direction": dir,
+            "status": status,
+            "textType": 0,
+            "pathLength": 0,
+            "isRead": is_read,
+            "heardRepeats": 0,
+            "sendCount": 1,
+            "retryAttempt": 0,
+            "maxRetryAttempts": 0,
+            "linkPreviewFetched": false,
+            "containsSelfMention": false,
+            "mentionSeen": false,
+            "failureSeen": false,
+            "timestampCorrected": false
+        });
+        if let Some(idx) = ch_idx {
+            obj["channelIndex"] = json!(idx);
+        } else {
+            obj["contactID"] = json!(cid);
+        }
+        obj
+    };
+    let mk_v2_rm = |id: &str, from_self: bool, status_raw: i64| {
+        json!({
+            "id": id,
+            "sessionID": sess_id,
+            "authorKeyPrefix": "AQIDBA==",
+            "text": id,
+            "timestamp": 200,
+            "createdAt": 200.0,
+            "isFromSelf": from_self,
+            "deduplicationKey": id,
+            "statusRawValue": status_raw,
+            "retryAttempt": 0,
+            "maxRetryAttempts": 3,
+            "failureSeen": false
+        })
+    };
+
+    let v2_env = json!({
+        "version": 2,
+        "exportDate": 1_750_000_000.0,
+        "appVersion": "1.0",
+        "appBuild": "1",
+        "manifest": {
+            "blockedChannelSenderCount": 0,
+            "channelCount": 1,
+            "contactCount": 0,
+            "deviceCount": 0,
+            "discoveredNodeCount": 0,
+            "messageCount": 6,
+            "messageRepeatCount": 0,
+            "nodeStatusSnapshotCount": 0,
+            "reactionCount": 0,
+            "remoteNodeSessionCount": 0,
+            "roomMessageCount": 4,
+            "savedTracePathCount": 0
+        },
+        "devices": [],
+        "contacts": [],
+        "channels": [{
+            "id": "B4000000-0000-4000-8000-000000000001",
+            "radioID": rid,
+            "index": 0,
+            "name": "Public",
+            "secret": B64.encode(mc1_store::PUBLIC_CHANNEL_SECRET),
+            "isEnabled": true,
+            "unreadCount": 2
+        }],
+        "messages": [
+            mk_v2_msg("D4000000-0000-4000-8000-000000000001", None, 0, 3, false),
+            mk_v2_msg("D4000000-0000-4000-8000-000000000002", Some(0), 0, 2, true),
+            mk_v2_msg("D4000000-0000-4000-8000-000000000003", None, 1, 3, true),
+            mk_v2_msg("D4000000-0000-4000-8000-000000000004", None, 1, 5, true),
+            mk_v2_msg("D4000000-0000-4000-8000-000000000005", Some(0), 1, 3, true),
+            mk_v2_msg("D4000000-0000-4000-8000-000000000006", Some(0), 1, 5, true)
+        ],
+        "messageRepeats": [],
+        "reactions": [],
+        "remoteNodeSessions": [],
+        "roomMessages": [
+            mk_v2_rm("F4000000-0000-4000-8000-000000000001", false, 3),
+            mk_v2_rm("F4000000-0000-4000-8000-000000000002", true, 3),
+            mk_v2_rm("F4000000-0000-4000-8000-000000000003", true, 5),
+            mk_v2_rm("F4000000-0000-4000-8000-000000000004", true, 4)
+        ],
+        "savedTracePaths": [],
+        "blockedChannelSenders": [],
+        "nodeStatusSnapshots": [],
+        "discoveredNodes": []
+    });
+
+    let staged = stage_val(&v2_env, tmp.path(), &cancel).unwrap();
+    let conn = Connection::open(staged.staging_path().unwrap()).unwrap();
+    for (text, exp_status, exp_read) in [
+        (
+            "D4000000-0000-4000-8000-000000000001",
+            "received",
+            Some(false),
+        ),
+        (
+            "D4000000-0000-4000-8000-000000000002",
+            "received",
+            Some(true),
+        ),
+        (
+            "D4000000-0000-4000-8000-000000000003",
+            "delivered",
+            Some(true),
+        ),
+        (
+            "D4000000-0000-4000-8000-000000000004",
+            "pending",
+            Some(true),
+        ),
+        ("D4000000-0000-4000-8000-000000000005", "sent", Some(true)),
+        (
+            "D4000000-0000-4000-8000-000000000006",
+            "pending",
+            Some(true),
+        ),
+    ] {
+        let (status, is_read): (String, Option<bool>) = conn
+            .query_row(
+                "SELECT status, is_read FROM messages WHERE text = ?1;",
+                [text],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((status.as_str(), is_read), (exp_status, exp_read));
+    }
+    for (text, exp_status) in [
+        ("F4000000-0000-4000-8000-000000000001", "received"),
+        ("F4000000-0000-4000-8000-000000000002", "sent"),
+        ("F4000000-0000-4000-8000-000000000003", "pending"),
+        ("F4000000-0000-4000-8000-000000000004", "failed"),
+    ] {
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM room_messages WHERE text = ?1;",
+                [text],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, exp_status);
+    }
+
+    let mut v3_bad_in = json!({
+        "id": "D4000000-0000-4000-8000-000000000010",
+        "radioID": rid,
+        "contactID": cid,
+        "text": "bad",
+        "timestamp": 100,
+        "createdAt": 100.0,
+        "sortDate": 100.0,
+        "direction": 0,
+        "status": { "dmOutgoing": "delivered" },
+        "textType": 0,
+        "pathLength": 0,
+        "heardRepeats": 0,
+        "sendCount": 1,
+        "retryAttempt": 0,
+        "maxRetryAttempts": 0,
+        "linkPreviewFetched": false,
+        "containsSelfMention": false,
+        "mentionSeen": false,
+        "failureSeen": false,
+        "timestampCorrected": false
+    });
+    assert!(serde_json::from_value::<MessageDto>(v3_bad_in.clone()).is_err());
+
+    v3_bad_in["direction"] = json!(1);
+    v3_bad_in["channelID"] = json!("B4000000-0000-4000-8000-000000000001");
+    assert!(serde_json::from_value::<MessageDto>(v3_bad_in.clone()).is_err());
+
+    v3_bad_in["status"] = json!({ "channelOutgoing": "sent" });
+    let ch_ok: MessageDto = serde_json::from_value(v3_bad_in).unwrap();
+    assert_eq!(
+        ch_ok.status,
+        MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Sent)
+    );
+
+    let dm_out_json =
+        serde_json::to_value(MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered)).unwrap();
+    assert_eq!(dm_out_json, json!({ "dmOutgoing": "delivered" }));
+
+    let v3_bad_rm = json!({
+        "id": "F4000000-0000-4000-8000-000000000010",
+        "sessionID": sess_id,
+        "authorKeyPrefix": "AQIDBA==",
+        "text": "bad",
+        "timestamp": 200,
+        "createdAt": 200.0,
+        "isFromSelf": false,
+        "deduplicationKey": "rm-bad",
+        "status": { "outgoing": "sent" },
+        "retryAttempt": 0,
+        "maxRetryAttempts": 0,
+        "failureSeen": false
+    });
+    assert!(serde_json::from_value::<RoomMessageDto>(v3_bad_rm).is_err());
+
+    let v3_ok_rm = json!({
+        "id": "F4000000-0000-4000-8000-000000000011",
+        "sessionID": sess_id,
+        "authorKeyPrefix": "AQIDBA==",
+        "text": "ok",
+        "timestamp": 200,
+        "createdAt": 200.0,
+        "isFromSelf": true,
+        "deduplicationKey": "rm-ok",
+        "status": { "outgoing": "sent" },
+        "retryAttempt": 0,
+        "maxRetryAttempts": 0,
+        "failureSeen": false
+    });
+    let rm_ok: RoomMessageDto = serde_json::from_value(v3_ok_rm).unwrap();
+    assert_eq!(
+        rm_ok.status,
+        RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
     );
 }

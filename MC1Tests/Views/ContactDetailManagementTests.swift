@@ -91,6 +91,44 @@ struct ContactDetailManagementTests {
     #expect(state.pendingSheetContext == nil)
   }
 
+  @Test
+  func `virtual local CLI contact disables block and delete while keeping DM chat and clear history`() async {
+    let normal = ContactDTO.testFixture(
+      radioID: UUID(), publicKey: Data(repeating: 0xA2, count: ProtocolLimits.publicKeySize),
+      name: "Alice", typeRawValue: ContactType.chat.rawValue, lastHeardTimestamp: 0
+    )
+    let vContact = ContactDTO.testFixture(
+      radioID: normal.radioID, publicKey: Data(repeating: 0xA3, count: ProtocolLimits.publicKeySize),
+      name: "Local CLI", typeRawValue: ContactType.chat.rawValue, lastHeardTimestamp: 0,
+      isVirtualLocalCli: true
+    )
+
+    #expect(ContactRowActions.showsSendMessage(for: normal))
+    #expect(ContactRowActions.showsBlock(for: normal, isVContact: false))
+    #expect(ContactRowActions.showsDelete(for: normal, isVContact: false))
+    #expect(ContactDangerSection.showsBlock(for: normal, isVContact: false))
+    #expect(ContactDangerSection.showsClearMessages(for: normal))
+    #expect(ContactDangerSection.showsDelete(for: normal, isVContact: false))
+
+    #expect(ContactRowActions.showsSendMessage(for: vContact))
+    #expect(!ContactRowActions.showsBlock(for: vContact, isVContact: true))
+    #expect(!ContactRowActions.showsBlock(for: vContact, isVContact: false))
+    #expect(!ContactRowActions.showsDelete(for: vContact, isVContact: true))
+    #expect(!ContactRowActions.showsDelete(for: vContact, isVContact: false))
+    #expect(ContactDangerSection.showsClearMessages(for: vContact))
+    #expect(!ContactDangerSection.showsBlock(for: vContact, isVContact: true))
+    #expect(!ContactDangerSection.showsBlock(for: vContact, isVContact: false))
+    #expect(!ContactDangerSection.showsDelete(for: vContact, isVContact: true))
+    #expect(!ContactDangerSection.showsDelete(for: vContact, isVContact: false))
+
+    let state = ContactDetailState(contact: vContact)
+    defer { state.end() }
+    #expect(state.isVContact)
+    await state.toggleBlocked()
+    await state.deleteContact()
+    #expect(state.errorMessage == nil)
+  }
+
   private func makeContact(type: ContactType = .repeater) -> ContactDTO {
     ContactDTO.testFixture(
       radioID: UUID(), publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize),

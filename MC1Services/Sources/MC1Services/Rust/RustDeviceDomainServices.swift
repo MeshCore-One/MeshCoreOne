@@ -780,33 +780,32 @@ public actor AdvertisementService {
 
   func handlePushEvent(_ event: PushEvent) async {
     switch event {
-    case let .contactAdvertisementApplied(rawRadioID, publicKey):
-      guard matchesMonitoredRadio(rawRadioID),
-            let radioID = UUID(ffiBytes: rawRadioID) else { return }
-      let contact = try? await dataStore.fetchContact(radioID: radioID, publicKey: publicKey)
+    case let .contactAdvertisementApplied(radioID, publicKey):
+      guard matchesMonitoredRadio(radioID) else { return }
+      let contact = try? await dataStore.fetchContact(radioID: radioID.uuid, publicKey: publicKey.data)
       eventHub.publish(.contactUpdated(contact: contact, scope: nil))
 
-    case let .newContactDiscovered(rawRadioID, rawContactID, _, name, contactTypeRaw, _):
-      guard matchesMonitoredRadio(rawRadioID),
+    case let .newContactDiscovered(radioID, rawContactID, _, name, contactTypeRaw, _):
+      guard matchesMonitoredRadio(radioID),
             let contactID = UUID(ffiBytes: rawContactID),
             let contactType = ContactType(rawValue: contactTypeRaw) else { return }
       eventHub.publish(.newContactDiscovered(name: name, contactID: contactID, contactType: contactType))
       eventHub.publish(.contactUpdated(contact: nil, scope: nil))
 
-    case let .orphanDirectMessagesAdopted(rawRadioID, adopted):
-      guard matchesMonitoredRadio(rawRadioID) else { return }
+    case let .orphanDirectMessagesAdopted(radioID, adopted):
+      guard matchesMonitoredRadio(radioID) else { return }
       let contactIDs = adopted.compactMap { UUID(ffiBytes: $0.contactId) }
       if !contactIDs.isEmpty {
         eventHub.publish(.orphanDirectMessagesAdopted(contactIDs: contactIDs))
         eventHub.publish(.conversationsChanged)
       }
 
-    case let .nodeStorageFullChanged(rawRadioID, isFull):
-      guard matchesMonitoredRadio(rawRadioID) else { return }
+    case let .nodeStorageFullChanged(radioID, isFull):
+      guard matchesMonitoredRadio(radioID) else { return }
       eventHub.publish(.nodeStorageFullChanged(isFull: isFull))
 
-    case let .contactsDeleted(rawRadioID, rawContactIDs, _):
-      guard matchesMonitoredRadio(rawRadioID) else { return }
+    case let .contactsDeleted(radioID, rawContactIDs, _):
+      guard matchesMonitoredRadio(radioID) else { return }
       let contactIDs = rawContactIDs.compactMap(UUID.init(ffiBytes:))
       if !contactIDs.isEmpty {
         await notificationService?.removeDeliveredNotifications(forContactIDs: Set(contactIDs))
@@ -819,9 +818,9 @@ public actor AdvertisementService {
     }
   }
 
-  private func matchesMonitoredRadio(_ rawRadioID: Data) -> Bool {
+  private func matchesMonitoredRadio(_ radioID: RadioId) -> Bool {
     guard let monitoredRadioID else { return true }
-    return UUID(ffiBytes: rawRadioID) == monitoredRadioID
+    return radioID.uuid == monitoredRadioID
   }
 }
 
@@ -896,7 +895,7 @@ public final class RxLogService: Sendable {
       return radioID
     }
     switch host.connectionPhase {
-    case let .syncing(_, radioID), let .ready(_, _, radioID, _):
+    case let .syncing(_, radioID), let .ready(_, radioID, _):
       return radioID
     case .disconnected, .handshaking:
       return nil
@@ -945,9 +944,8 @@ struct SyncStageState: Sendable, Equatable {
     switch event {
     case let .connectionStateChanged(connectionState):
       switch connectionState {
-      case let .ready(_, _, rawRadioID, _):
-        let eventRadioID = UUID(ffiBytes: rawRadioID)
-        if radioID == nil || eventRadioID == nil || radioID == eventRadioID {
+      case let .ready(_, eventRadioID, _):
+        if radioID == nil || radioID == eventRadioID.uuid {
           stage = .idle
           radioID = nil
         }
@@ -972,9 +970,8 @@ struct SyncStageState: Sendable, Equatable {
         stage = .pollingMessages
       }
 
-    case let .syncCompleted(rawRadioID, result):
-      let eventRadioID = UUID(ffiBytes: rawRadioID)
-      if radioID == nil || eventRadioID == nil || radioID == eventRadioID {
+    case let .syncCompleted(eventRadioID, result):
+      if radioID == nil || radioID == eventRadioID.uuid {
         lastSyncSucceeded = result.contacts != .failed
           && result.channels != .failed
           && result.messages != .failed
@@ -982,9 +979,8 @@ struct SyncStageState: Sendable, Equatable {
         radioID = nil
       }
 
-    case let .syncExhausted(rawRadioID, _), let .radioEraseDeferred(rawRadioID):
-      let eventRadioID = UUID(ffiBytes: rawRadioID)
-      if radioID == nil || eventRadioID == nil || radioID == eventRadioID {
+    case let .syncExhausted(eventRadioID, _), let .radioEraseDeferred(eventRadioID):
+      if radioID == nil || radioID == eventRadioID.uuid {
         lastSyncSucceeded = false
         stage = .idle
         radioID = nil
@@ -1024,7 +1020,7 @@ public actor SyncCoordinator {
 
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
-  public let radioID: UUID?
+  public let radioID: UUID
   private let notificationService: NotificationService?
   private let cancellationToken: CancellationToken
 
@@ -1050,16 +1046,15 @@ public actor SyncCoordinator {
   init(
     host: RustRuntimeHost,
     dataStore: RustDataStore? = nil,
-    radioID: UUID? = nil,
+    radioID: UUID,
     notificationService: NotificationService? = nil,
     receiveScope: ReceiveScope? = nil,
     cancellationToken: CancellationToken = CancellationToken(),
     autoMonitorPushEvents: Bool = true
   ) {
     let resolvedStore = dataStore ?? RustDataStore(host: host)
-    let fallbackRadioID = radioID ?? UUID()
     let resolvedScope = receiveScope ?? ReceiveScope(
-      radioID: fallbackRadioID,
+      radioID: radioID,
       link: CancellationToken(),
       partition: cancellationToken
     )
@@ -1134,7 +1129,7 @@ public actor SyncCoordinator {
   public init(
     host: RustRuntimeHost,
     dataStore: RustDataStore? = nil,
-    radioID: UUID? = nil,
+    radioID: UUID,
     notificationService: NotificationService? = nil,
     receiveScope: ReceiveScope? = nil
   ) {
@@ -1226,7 +1221,7 @@ public actor SyncCoordinator {
   }
 
   func resetAfterCancelledErase() async {
-    guard isActive, let radioID else { return }
+    guard isActive else { return }
     guard host.resetSyncStageAfterCancelledErase(for: radioID) else { return }
     await applyStageTransition(to: .idle, succeeded: false)
   }
@@ -1265,70 +1260,72 @@ public actor SyncCoordinator {
     )
   }
 
-  private func matchesRadio(_ rawRadioID: Data) -> UUID? {
-    guard let parsed = UUID(ffiBytes: rawRadioID) else { return nil }
-    if let radioID, radioID != parsed {
-      return nil
-    }
-    return parsed
+  private func matchesRadio(_ eventRadioID: RadioId) -> UUID? {
+    let parsed = eventRadioID.uuid
+    return parsed == radioID ? parsed : nil
   }
 
   func handlePushEvent(_ event: PushEvent) async {
     guard isActive else { return }
     switch event {
-    case let .syncCompleted(rawRadioID, result):
-      guard let eventRadioID = matchesRadio(rawRadioID) else { return }
+    case let .syncCompleted(eventRadioID, result):
+      guard let matchedRadioID = matchesRadio(eventRadioID) else { return }
       if result.contacts != .failed {
         notifyContactsChanged()
       }
       if result.channels != .failed || result.messages != .failed {
-        notifyConversationsChanged(scope: currentScope(for: eventRadioID))
+        notifyConversationsChanged(scope: currentScope(for: matchedRadioID))
       }
 
     case .syncActivityEnded:
       notifyContactsChanged()
       notifyConversationsChanged()
 
-    case let .channelSlotOccupantsChanged(rawRadioID, changedSlots):
-      guard let eventRadioID = matchesRadio(rawRadioID), !changedSlots.isEmpty else { return }
-      notifyConversationsChanged(scope: currentScope(for: eventRadioID))
+    case let .channelSlotOccupantsChanged(eventRadioID, changedSlots):
+      guard let matchedRadioID = matchesRadio(eventRadioID), !changedSlots.isEmpty else { return }
+      notifyConversationsChanged(scope: currentScope(for: matchedRadioID))
 
-    case let .contactsDeleted(rawRadioID, rawContactIDs, clearStorageFull):
+    case let .contactsDeleted(eventRadioID, rawContactIDs, clearStorageFull):
       guard !clearStorageFull,
-            let eventRadioID = matchesRadio(rawRadioID),
+            let matchedRadioID = matchesRadio(eventRadioID),
             !rawContactIDs.isEmpty else { return }
-      notifyConversationsChanged(scope: currentScope(for: eventRadioID))
+      notifyConversationsChanged(scope: currentScope(for: matchedRadioID))
 
     case .remoteSessionUpdated, .remoteSessionRemoved:
       notifyConversationsChanged()
 
-    case let .inboundMessageCommitted(rawRadioID, rawMessageID, rawContactID, channelIndex, suppressNotification):
+    case let .inboundMessageCommitted(eventRadioID, rawMessageID, rawContactID, rawChannelID, suppressNotification):
       await handleInboundMessageCommitted(
-        rawRadioID: rawRadioID,
+        radioID: eventRadioID,
         rawMessageID: rawMessageID,
         rawContactID: rawContactID,
-        channelIndex: channelIndex,
+        rawChannelID: rawChannelID,
         suppressNotification: suppressNotification
       )
 
-    case let .roomMessageCommitted(rawRadioID, rawSessionID, rawMessageID, isFromSelf):
+    case let .roomMessageCommitted(eventRadioID, rawSessionID, rawMessageID, isFromSelf):
       await handleRoomMessageCommitted(
-        rawRadioID: rawRadioID,
+        radioID: eventRadioID,
         rawSessionID: rawSessionID,
         rawMessageID: rawMessageID,
         isFromSelf: isFromSelf
       )
 
-    case let .reactionCommitted(rawRadioID, rawMessageID, summary, rawContactID, _):
+    case let .reactionCommitted(eventRadioID, rawMessageID, summary, rawContactID, _):
       await handleReactionCommitted(
-        rawRadioID: rawRadioID,
+        radioID: eventRadioID,
         rawMessageID: rawMessageID,
         summary: summary,
         rawContactID: rawContactID
       )
 
-    case let .newContactDiscovered(rawRadioID, rawContactID, _, name, contactTypeRaw, suppressNotification):
-      guard matchesRadio(rawRadioID) != nil,
+    case let .reactionStatusResolved(eventRadioID, _, _, _, _, _, _),
+         let .reactionDeleted(eventRadioID, _, _, _, _, _):
+      guard let matchedRadioID = matchesRadio(eventRadioID) else { return }
+      notifyConversationsChanged(scope: currentScope(for: matchedRadioID))
+
+    case let .newContactDiscovered(eventRadioID, rawContactID, _, name, contactTypeRaw, suppressNotification):
+      guard matchesRadio(eventRadioID) != nil,
             !suppressNotification,
             let notificationService,
             let contactID = UUID(ffiBytes: rawContactID),
@@ -1341,8 +1338,8 @@ public actor SyncCoordinator {
         contactType: contactType
       )
 
-    case let .orphanDirectMessagesAdopted(rawRadioID, adopted):
-      await handleOrphanDirectMessagesAdopted(rawRadioID: rawRadioID, adopted: adopted)
+    case let .orphanDirectMessagesAdopted(eventRadioID, adopted):
+      await handleOrphanDirectMessagesAdopted(radioID: eventRadioID, adopted: adopted)
 
     default:
       break
@@ -1407,14 +1404,14 @@ public actor SyncCoordinator {
   }
 
   private func handleInboundMessageCommitted(
-    rawRadioID: Data,
+    radioID: RadioId,
     rawMessageID: Data,
     rawContactID: Data?,
-    channelIndex: UInt8?,
+    rawChannelID: Data?,
     suppressNotification: Bool
   ) async {
     guard isActive,
-          let eventRadioID = matchesRadio(rawRadioID),
+          let eventRadioID = matchesRadio(radioID),
           let messageID = UUID(ffiBytes: rawMessageID) else {
       return
     }
@@ -1434,6 +1431,7 @@ public actor SyncCoordinator {
           from: contact.displayName,
           contactID: contact.id,
           messageText: message.text,
+          messageContent: message.content,
           messageID: message.id,
           isMuted: contact.isMuted,
           scope: scope
@@ -1444,16 +1442,18 @@ public actor SyncCoordinator {
       }
       dataEventHub.publish(.directMessageReceived(message: message, contact: contact, scope: scope))
       notifyConversationsChanged(scope: scope)
-    } else if let channelIndex {
-      let channel = try? await dataStore.fetchChannel(radioID: eventRadioID, index: channelIndex)
+    } else if let rawChannelID, let channelID = UUID(ffiBytes: rawChannelID) {
+      let channel = try? await dataStore.fetchChannel(id: channelID)
       guard isActive, scope.isCurrent else { return }
       if !suppressNotification, let channel, let notificationService {
         await notificationService.postChannelMessageNotification(
           channelName: channel.name,
-          channelIndex: channelIndex,
+          channelID: channelID,
           radioID: eventRadioID,
+          canReply: channel.slotIndex != nil,
           senderName: Self.notificationSenderName(for: message),
           messageText: message.text,
+          messageContent: message.content,
           messageID: message.id,
           notificationLevel: channel.notificationLevel,
           hasSelfMention: message.containsSelfMention,
@@ -1464,20 +1464,20 @@ public actor SyncCoordinator {
         }
       }
       dataEventHub.publish(
-        .channelMessageReceived(message: message, channelIndex: channelIndex, scope: scope)
+        .channelMessageReceived(message: message, channelID: channelID, scope: scope)
       )
       notifyConversationsChanged(scope: scope)
     }
   }
 
   private func handleRoomMessageCommitted(
-    rawRadioID: Data,
+    radioID: RadioId,
     rawSessionID: Data,
     rawMessageID: Data,
     isFromSelf: Bool
   ) async {
     guard isActive,
-          let eventRadioID = matchesRadio(rawRadioID),
+          let eventRadioID = matchesRadio(radioID),
           let sessionID = UUID(ffiBytes: rawSessionID),
           let messageID = UUID(ffiBytes: rawMessageID) else {
       return
@@ -1511,13 +1511,13 @@ public actor SyncCoordinator {
   }
 
   private func handleReactionCommitted(
-    rawRadioID: Data,
+    radioID: RadioId,
     rawMessageID: Data,
     summary: String,
     rawContactID: Data?
   ) async {
     guard isActive,
-          let eventRadioID = matchesRadio(rawRadioID),
+          let eventRadioID = matchesRadio(radioID),
           let messageID = UUID(ffiBytes: rawMessageID) else {
       return
     }
@@ -1535,10 +1535,10 @@ public actor SyncCoordinator {
   }
 
   private func handleOrphanDirectMessagesAdopted(
-    rawRadioID: Data,
+    radioID: RadioId,
     adopted: [AdoptedContactMessages]
   ) async {
-    guard isActive, let eventRadioID = matchesRadio(rawRadioID), let notificationService else { return }
+    guard isActive, let eventRadioID = matchesRadio(radioID), let notificationService else { return }
     let scope = currentScope(for: eventRadioID)
     for entry in adopted {
       guard isActive, scope.isCurrent,
@@ -1556,6 +1556,7 @@ public actor SyncCoordinator {
         from: contact.displayName,
         contactID: contactID,
         messageText: message.text,
+        messageContent: message.content,
         messageID: message.id,
         isMuted: contact.isMuted
       )

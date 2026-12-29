@@ -101,7 +101,7 @@ struct SettingsRefreshPropagationTests {
     let fixture = try await RefreshFixture.make(device: original)
     defer { fixture.stop() }
     await #expect(throws: (any Error).self) {
-      try await fixture.store.deleteDevice(id: original.id)
+      try await fixture.store.deleteDevice(radioID: original.radioID)
     }
     #expect(try await fixture.store.fetchDevice(radioID: original.radioID) != nil)
 
@@ -293,7 +293,7 @@ struct SettingsRefreshPropagationTests {
           && env.manager.connectedDevice?.txPower == expectedTxPower
       }
       let live = try #require(env.manager.currentConnection)
-      let stored = try #require(try await env.manager.persistenceStore.fetchDevice(id: source.device.id))
+      let stored = try #require(try await env.manager.persistenceStore.fetchDevice(radioID: source.device.radioID))
       for device in [live.device, stored] {
         #expect(device.nodeName == expectedName)
         #expect(device.frequency == eu.frequencyKHz)
@@ -620,11 +620,10 @@ private struct RefreshFixture {
 private func savedDevice(catalogID: String?) throws -> DeviceDTO {
   let peripheralID = UUID()
   var device = DeviceDTO.testFixture(
-    id: peripheralID,
     radioID: UUID(),
     publicKey: Data(repeating: 0x11, count: ProtocolLimits.publicKeySize),
     nodeName: "Old",
-    isActive: true,
+    pairingState: .paired,
     connectionMethods: [
       .wifi(host: "10.0.0.8", port: 5000, displayName: nil),
       .bluetooth(peripheralUUID: peripheralID, displayName: nil)
@@ -646,7 +645,7 @@ private func expectPreservedMetadata(_ device: DeviceDTO, matches original: Devi
   #expect(device.radioID == original.radioID)
   #expect(device.lastContactSync >= original.lastContactSync)
   #expect(device.lastContactSync > 0)
-  #expect(device.isActive == original.isActive)
+  #expect(device.pairingState == original.pairingState)
   #expect(device.ocvPreset == original.ocvPreset)
   #expect(device.connectionMethods == original.connectionMethods)
   #expect(device.knownRegions == original.knownRegions)

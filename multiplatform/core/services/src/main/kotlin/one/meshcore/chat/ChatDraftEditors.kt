@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import one.meshcore.backup.MessageContent
 import one.meshcore.backup.MessageDto
 import one.meshcore.di.AppCoroutineScope
 import one.meshcore.mecp.MECPCatalog
@@ -45,12 +46,12 @@ class ChatDraftEditors(private val store: DraftStore, @param:AppCoroutineScope p
         editors.values.toList().forEach { it.flush() }
     }
 
-    suspend fun resetChannelDrafts(slots: Map<Uuid, Set<Int>>) {
-        clearChannels(slots, retire = false)
+    suspend fun resetChannelDrafts(channelsByRadio: Map<Uuid, Set<Uuid>>) {
+        clearChannels(channelsByRadio, retire = false)
     }
 
-    suspend fun retireChannelDrafts(radioID: Uuid, indices: Set<Int>) {
-        clearChannels(mapOf(radioID to indices), retire = true)
+    suspend fun retireChannelDrafts(radioID: Uuid, channelIDs: Set<Uuid>) {
+        clearChannels(mapOf(radioID to channelIDs), retire = true)
     }
 
     suspend fun retireRadioDrafts(radioID: Uuid) {
@@ -85,9 +86,11 @@ class ChatDraftEditors(private val store: DraftStore, @param:AppCoroutineScope p
         }
     }
 
-    private suspend fun clearChannels(slots: Map<Uuid, Set<Int>>, retire: Boolean) {
+    private suspend fun clearChannels(channelsByRadio: Map<Uuid, Set<Uuid>>, retire: Boolean) {
         check(!isShuttingDown)
-        val ids = slots.flatMap { (radio, indices) -> indices.map { ChatConversationID.channel(radio, it) } }
+        val ids = channelsByRadio.flatMap { (radio, channelIDs) ->
+            channelIDs.map { ChatConversationID.channel(radio, it) }
+        }
         if (ids.isEmpty()) return
         val affected = ids.mapNotNull { id ->
             val editor = if (retire) editors.remove(id) else editors[id]
@@ -97,7 +100,7 @@ class ChatDraftEditors(private val store: DraftStore, @param:AppCoroutineScope p
         val operation = scope.async(start = CoroutineStart.LAZY) {
             predecessor?.join()
             affected.forEach { it.awaitAdmittedWrite() }
-            store.clearChannelDrafts(slots, persistUnchanged = true)
+            store.clearChannelDrafts(channelsByRadio, persistUnchanged = true)
         }
         ids.forEach { clears[it] = operation }
         clearTail = operation
@@ -186,11 +189,22 @@ object ChatMessageActionDetails {
     private fun mecpLine(storedText: String): Line.Mecp? =
         if (MECPCatalog.canRead(storedText)) Line.Mecp(storedText) else null
 
-    private fun meshSeqLines(message: MessageDto): List<Line.MeshSeq> {
-        if (!message.text.contains(MeshSeqCodec.TEXT_PREFIX)) return emptyList()
-        val isDatagram = if (message.isChannelMessage) message.isDatagramMeshSeq else null
-        return MeshSeqCodec.findSequences(message.text).map { match ->
-            Line.MeshSeq(summary = match.summary, isChannelDatagram = isDatagram)
+    private fun meshSeqLines(message: MessageDto): List<Line.MeshSeq> = when (val content = message.resolvedContent) {
+        is MessageContent.MeshSeqBytes -> {
+            val summary = MeshSeqCodec.parseBytes(content.bytes) ?: return emptyList()
+            val isDatagram = if (message.isChannelMessage) true else null
+            listOf(Line.MeshSeq(summary = summary, isChannelDatagram = isDatagram))
+        }
+        is MessageContent.McoImageBytes -> emptyList()
+        is MessageContent.Text -> {
+            if (!content.hasInlineMedia || !content.text.contains(MeshSeqCodec.TEXT_PREFIX)) {
+                emptyList()
+            } else {
+                val isDatagram = if (message.isChannelMessage) message.isDatagramMeshSeq else null
+                MeshSeqCodec.findSequences(content.text).map { match ->
+                    Line.MeshSeq(summary = match.summary, isChannelDatagram = isDatagram)
+                }
+            }
         }
     }
 }
@@ -351,18 +365,19 @@ class DraftStore private constructor(
         }
     }
 
-    suspend fun clearChannelDrafts(radioID: Uuid, indices: Set<Int>) = clearChannelDrafts(mapOf(radioID to indices))
+    suspend fun clearChannelDrafts(radioID: Uuid, channelIDs: Set<Uuid>) =
+        clearChannelDrafts(mapOf(radioID to channelIDs))
 
-    suspend fun clearChannelDrafts(slotsByRadio: Map<Uuid, Set<Int>>) =
-        clearChannelDrafts(slotsByRadio, persistUnchanged = false)
+    suspend fun clearChannelDrafts(channelsByRadio: Map<Uuid, Set<Uuid>>) =
+        clearChannelDrafts(channelsByRadio, persistUnchanged = false)
 
-    internal suspend fun clearChannelDrafts(slotsByRadio: Map<Uuid, Set<Int>>, persistUnchanged: Boolean) {
+    internal suspend fun clearChannelDrafts(channelsByRadio: Map<Uuid, Set<Uuid>>, persistUnchanged: Boolean) {
         ensureLoaded()
         mutex.withLock {
             var didChange = false
-            for ((radioID, indices) in slotsByRadio) {
-                for (index in indices) {
-                    val key = ChatConversationID.channel(radioID, index).draftStorageKey
+            for ((radioID, channelIDs) in channelsByRadio) {
+                for (channelID in channelIDs) {
+                    val key = ChatConversationID.channel(radioID, channelID).draftStorageKey
                     if (cache.remove(key) != null) didChange = true
                 }
             }

@@ -5,8 +5,11 @@ import Foundation
 
 /// A sendable snapshot of Device for cross-actor transfers
 public struct DeviceDTO: Sendable, Equatable, Identifiable {
-  public var id: UUID
   public var radioID: UUID
+  public var id: UUID {
+    radioID
+  }
+
   public var publicKey: Data
   public var nodeName: String
   public var firmwareVersion: UInt8
@@ -63,7 +66,7 @@ public struct DeviceDTO: Sendable, Equatable, Identifiable {
   public var advertLocationPolicy: UInt8
   public var lastConnected: Date
   public var lastContactSync: UInt32
-  public var isActive: Bool
+  public var pairingState: PairingState
   public var ocvPreset: String?
   public var appliedRadioPresetID: String?
   public var customOCVArrayString: String?
@@ -92,13 +95,14 @@ public struct DeviceDTO: Sendable, Equatable, Identifiable {
     return nil
   }
 
-  /// Where a saved-device connect dials. With no methods, Bluetooth uses `id`.
-  public var savedDeviceConnectTarget: SavedDeviceConnectTarget {
+  public var savedDeviceConnectTarget: SavedDeviceConnectTarget? {
     switch lastUsedConnectionMethod {
     case let .wifi(host, port, _):
       .wifi(host: host, port: port)
-    case .bluetooth, nil:
-      .bluetooth(peripheralID: bluetoothPeripheralID ?? id)
+    case let .bluetooth(peripheralUUID, _):
+      .bluetooth(peripheralID: peripheralUUID)
+    case nil:
+      nil
     }
   }
 
@@ -234,7 +238,6 @@ public struct DeviceDTO: Sendable, Equatable, Identifiable {
   }
 
   public init(
-    id: UUID,
     radioID: UUID,
     publicKey: Data,
     nodeName: String,
@@ -270,14 +273,13 @@ public struct DeviceDTO: Sendable, Equatable, Identifiable {
     advertLocationPolicy: UInt8,
     lastConnected: Date,
     lastContactSync: UInt32,
-    isActive: Bool,
+    pairingState: PairingState = .paired,
     ocvPreset: String?,
     customOCVArrayString: String?,
     connectionMethods: [ConnectionMethod] = [],
     knownRegions: [String] = [],
     appliedRadioPresetID: String? = nil
   ) {
-    self.id = id
     self.radioID = radioID
     self.publicKey = publicKey
     self.nodeName = nodeName
@@ -313,7 +315,7 @@ public struct DeviceDTO: Sendable, Equatable, Identifiable {
     self.advertLocationPolicy = advertLocationPolicy
     self.lastConnected = lastConnected
     self.lastContactSync = lastContactSync
-    self.isActive = isActive
+    self.pairingState = pairingState
     self.ocvPreset = ocvPreset
     self.customOCVArrayString = customOCVArrayString
     self.connectionMethods = connectionMethods

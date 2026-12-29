@@ -34,7 +34,7 @@ struct NavigationCoordinatorSearchTests {
     ChannelDTO(
       id: id,
       radioID: UUID(),
-      index: 1,
+      slotIndex: 1,
       name: "Ops",
       secret: Data(repeating: 0x11, count: 16),
       isEnabled: true,

@@ -23,10 +23,10 @@ import one.meshcore.meshcore.MeshBridgeException
 import one.meshcore.meshcore.SelfInfo
 import one.meshcore.model.Uuid
 import one.meshcore.rust.RustRuntimeHost
+import one.meshcore.rust.ffi.toMc1Uuid
+import one.meshcore.rust.radioIdOrNull
 import one.meshcore.rust.toMeshBridgeException
 import one.meshcore.rust.toRawInt
-import one.meshcore.rustffi.toMc1Uuid
-import uniffi.mc1_app.EngineConnectionState
 import uniffi.mc1_app.OpError
 import uniffi.mc1_ffi.FfiConfigImportProgressObserver
 import uniffi.mc1_ffi.FfiException
@@ -119,12 +119,7 @@ class NodeConfigService(val engine: RustRuntimeHost) {
         host.execOp(errorMapper = { it.toNodeConfigException() }) { rt, c ->
             rt.importNodeConfig(encoded, sections.toFfi(), progressObserver, c)
         }
-        val state = host.connectionState.value
-        val effectiveRadioId = (state as? EngineConnectionState.Ready)
-            ?.radioId
-            ?.toMc1Uuid()
-            ?: host.fetchActiveRadioId()
-            ?: radioID
+        val effectiveRadioId = host.connectionState.value.radioIdOrNull?.toMc1Uuid() ?: radioID
         val runtime = NodeConfigImportRuntime(this, effectiveRadioId, isCurrentRuntime)
         runtime.requireCurrent()
         return runtime

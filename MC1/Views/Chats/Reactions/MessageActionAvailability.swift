@@ -14,10 +14,10 @@ struct MessageActionAvailability {
   /// True when the actions sheet shows the path disclosure.
   let showsPathDetail: Bool
 
-  init(message: MessageDTO) {
-    canReply = !message.isOutgoing
+  init(message: MessageDTO, isReadOnly: Bool = false) {
+    canReply = !isReadOnly && !message.isOutgoing
     canCopy = true
-    canSendAgain = message.isOutgoing
+    canSendAgain = !isReadOnly && message.isOutgoing
     let hasChannelSender = message.isChannelMessage
       && !message.isOutgoing
       && !(message.senderNodeName?.isEmpty ?? true)
@@ -29,8 +29,8 @@ struct MessageActionAvailability {
       && !(message.pathNodes?.isEmpty ?? true)
     canDelete = true
     // An outgoing channel row resolves its sender from the connected node when the sheet sends.
-    canReact = !message.isChannelMessage || message.isOutgoing
-      || message.channelReactionTarget(localNodeName: nil) != nil
+    canReact = !isReadOnly && (!message.isChannelMessage || message.isOutgoing
+      || message.channelReactionTarget(localNodeName: nil) != nil)
     showsPathDetail = canViewPath || canShowRepeatDetails || (!message.isOutgoing && message.heardRepeats > 0)
   }
 }

@@ -216,9 +216,3 @@ fun neighborSnrCharts(
         }
         .sortedBy { it.name }
 }
-
-fun <T> statusHistorySnapshots(saved: List<T>, useDemo: Boolean, demo: () -> List<T>): List<T> = when {
-    saved.isNotEmpty() -> saved
-    useDemo -> demo()
-    else -> emptyList()
-}

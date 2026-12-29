@@ -6,14 +6,19 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import one.meshcore.backup.MessageDto
+import one.meshcore.backup.ReactionStatus
+import one.meshcore.chat.reactions.ReactionParser
 import one.meshcore.chat.reactions.channelReactionTarget
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.TextType
 import one.meshcore.model.Uuid
 import one.meshcore.rust.RustRuntimeHost
+import one.meshcore.rust.ffi.toFfiBytes
+import one.meshcore.rust.ffi.toFfiChannelId
 import one.meshcore.rust.toException
-import one.meshcore.rustffi.toFfiBytes
+import one.meshcore.rustffi.RadioId
+import uniffi.mc1_app.OpError
 import uniffi.mc1_codecs.PreparedChannelMessage
 import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiSessionAction
@@ -23,7 +28,7 @@ private const val STATUS_EVENT_BUFFER_CAPACITY = 64
 class MessageService internal constructor(
     internal val store: MessageStore,
     internal val dispatchSessionAction: suspend (FfiSessionAction) -> Unit,
-    internal val prepareChannelMessageAction: suspend (ByteArray, String, Boolean, String?) -> PreparedChannelMessage,
+    internal val prepareChannelMessageAction: suspend (RadioId, String, Boolean, String?) -> PreparedChannelMessage,
     val activeRadioId: () -> Uuid?,
     identity: MessageServiceIdentity,
 ) {
@@ -56,13 +61,20 @@ data class MessageServiceIdentity(val now: () -> Double, val newMessageId: () ->
 internal suspend inline fun callRustSendAction(block: () -> Unit) {
     try {
         block()
-    } catch (_: FfiException.NotConnected) {
-        throw MessageServiceException.NotConnected()
-    } catch (_: FfiException.Closed) {
-        throw MessageServiceException.NotConnected()
     } catch (error: FfiException) {
-        throw error.toException()
+        throw mapRustSendException(error)
     }
+}
+
+@PublishedApi
+internal fun mapRustSendException(error: FfiException): Throwable = when (error) {
+    is FfiException.NotConnected, is FfiException.Closed -> MessageServiceException.NotConnected()
+    is FfiException.Op -> if (error.error is OpError.ChannelNotSlotted) {
+        MessageServiceException.ChannelNotSlotted()
+    } else {
+        error.toException()
+    }
+    else -> error.toException()
 }
 
 internal fun MessageService.pendingOutgoingMessage(
@@ -92,23 +104,41 @@ internal fun MessageService.pendingOutgoingMessage(
     timestampCorrected = false,
 )
 
-suspend fun MessageService.enqueueReaction(target: MessageDto, emoji: String, senderName: String): Boolean {
+suspend fun MessageService.enqueueReaction(
+    target: MessageDto,
+    emoji: String,
+    senderName: String,
+    reactionID: Uuid? = newMessageId(),
+): Boolean {
     if (target.radioID != activeRadioId()) throw MessageServiceException.NotConnected()
-    if (target.channelIndex != null && target.channelReactionTarget(localNodeName = senderName) == null) return false
-    if (target.channelIndex == null && target.contactID == null) return false
+    if (target.channelID != null && target.channelReactionTarget(localNodeName = senderName) == null) return false
+    if (target.channelID == null && target.contactID == null) return false
     callRustSendAction {
         dispatchSessionAction(
             FfiSessionAction.EnqueueReaction(
-                messageId = newMessageId().toFfiBytes(),
+                reactionId = reactionID?.toFfiBytes(),
                 targetMessageId = target.id.toFfiBytes(),
                 emoji = emoji,
                 contactId = target.contactID?.toFfiBytes(),
-                channelIndex = target.channelIndex?.toUByte(),
+                channelId = target.channelID?.toFfiChannelId(),
                 senderName = senderName,
             ),
         )
     }
     return true
+}
+
+suspend fun MessageService.retryReaction(reactionID: Uuid) {
+    if (activeRadioId() == null) throw MessageServiceException.NotConnected()
+    callRustSendAction {
+        dispatchSessionAction(FfiSessionAction.RetryReaction(reactionId = reactionID.toFfiBytes()))
+    }
+}
+
+suspend fun MessageService.deleteReaction(reactionID: Uuid) {
+    callRustSendAction {
+        dispatchSessionAction(FfiSessionAction.DeleteReaction(reactionId = reactionID.toFfiBytes()))
+    }
 }
 
 fun MessageService.statusEvents(): Flow<MessageStatusEvent> = statusEventsFlow.asSharedFlow()
@@ -126,6 +156,42 @@ suspend fun MessageService.notifyHeardRepeatRecorded(messageID: Uuid, count: Int
 
 suspend fun MessageService.notifyReactionCommitted(messageID: Uuid, summary: String) =
     statusEventsFlow.emit(MessageStatusEvent.ReactionCommitted(messageID, summary))
+
+suspend fun MessageService.notifyReactionStatusResolved(
+    reactionID: Uuid,
+    messageID: Uuid,
+    status: ReactionStatus,
+    summary: String?,
+    contactID: Uuid?,
+    channelID: Uuid?,
+) = statusEventsFlow.emit(
+    MessageStatusEvent.ReactionStatusResolved(
+        reactionID = reactionID,
+        messageID = messageID,
+        status = status,
+        summary = summary,
+        entries = ReactionParser.parseSummaryEntries(summary),
+        contactID = contactID,
+        channelID = channelID,
+    ),
+)
+
+suspend fun MessageService.notifyReactionDeleted(
+    reactionID: Uuid,
+    messageID: Uuid,
+    summary: String?,
+    contactID: Uuid?,
+    channelID: Uuid?,
+) = statusEventsFlow.emit(
+    MessageStatusEvent.ReactionDeleted(
+        reactionID = reactionID,
+        messageID = messageID,
+        summary = summary,
+        entries = ReactionParser.parseSummaryEntries(summary),
+        contactID = contactID,
+        channelID = channelID,
+    ),
+)
 
 suspend fun MessageService.notifyMessagesRegionUpdated(messageIDs: List<Uuid>) {
     if (messageIDs.isEmpty()) return

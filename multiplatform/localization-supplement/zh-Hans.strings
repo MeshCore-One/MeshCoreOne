@@ -191,3 +191,6 @@
 "android_connection_status_accessibility_label" = "电台连接状态";
 "android_settings_danger_zone_alert_reset_message" = "这将擦除设备上的所有数据，包括联系人、消息和设置。";
 "android_settings_danger_zone_alert_reset_message_ble_settings" = "这将擦除设备上的所有数据，包括联系人、消息和设置。如果此电台已在 Android 蓝牙设置中配对，请在重新配对前先在那里忘记它。";
+"android_chats_channel_not_slotted_banner_title" = "只读频道";
+"android_chats_channel_not_slotted_banner_subtitle" = "未分配到电台槽位。重新加入前历史记录仅可读。";
+"android_localizable_error_channel_not_slotted" = "此频道未分配到电台槽位。";

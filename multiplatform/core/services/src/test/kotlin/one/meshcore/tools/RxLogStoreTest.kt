@@ -17,9 +17,9 @@ import one.meshcore.rust.DirtyScopeBits
 import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
 import one.meshcore.rust.bridge.RustBridgeClock
+import one.meshcore.rust.ffi.toFfiRadioId
 import one.meshcore.rust.generationOrNull
 import one.meshcore.rust.stores.RustRxLogStore
-import one.meshcore.rustffi.toFfiBytes
 import uniffi.mc1_app.PushEvent
 import uniffi.mc1_ffi.FfiDeadlineUpdate
 import uniffi.mc1_ffi.FfiEventBatch
@@ -134,13 +134,13 @@ class RxLogStoreTest {
                 assertEquals(epochBeforeAppend, rt.host.dirtyEpochs.value.rxLog)
 
                 val firstRaw = rt.host.runBlockingIo {
-                    it.fetchRxLogEntries(radioId.toFfiBytes(), 10u, 0u)
+                    it.fetchRxLogEntries(radioId.toFfiRadioId(), 10u, 0u)
                 }.single()
 
                 rt.host.runBlockingWrite { runtime ->
                     val now = rt.host.currentClock()
                     runtime.applyPureStoreMutation(
-                        PureStoreMutation.ClearRxLogEntries(radioId.toFfiBytes()),
+                        PureStoreMutation.ClearRxLogEntries(radioId.toFfiRadioId()),
                     )
                     runtime.inboundFrame(gen, rxFrame(0x02), now)
                 }
@@ -153,7 +153,7 @@ class RxLogStoreTest {
                 assertTrue(rt.host.dirtyEpochs.value.rxLog > epochBeforeAppend)
 
                 val secondRaw = rt.host.runBlockingIo {
-                    it.fetchRxLogEntries(radioId.toFfiBytes(), 10u, 0u)
+                    it.fetchRxLogEntries(radioId.toFfiRadioId(), 10u, 0u)
                 }.single()
 
                 store.clear(radioId)

@@ -12,14 +12,22 @@ pub mod rooms;
 pub mod text_rules;
 pub mod watchlist;
 
+pub use crate::backup::dto::{
+    BroadcastDeliveryStatus, DmDeliveryStatus, MessagePayloadKind, MessageStatus, ReactionStatus,
+    RoomMessageStatus,
+};
 pub(crate) use crate::db::{blob_uuid, opt_blob_uuid};
 pub use crate::text_rules::{
     TextRule, TextRuleHighlight, TextRuleLookIn, TextRuleMatch, TextRuleMatchKind, TextRulesKey,
     TextRulesKind, TextRulesPreference, TextRulesSelection,
 };
-pub use text_rules::{ChannelTextRulesDecision, ChannelTextRulesInput};
+pub use channels::{UnassignedChannelFrame, UnassignedChannelMessage};
+pub use mc1_codecs::reactions::ReactionSummaryEntry;
+pub use message_window::MAX_INITIAL_PAGE_SIZE;
+pub use reactions::{AdmittedOutgoingReaction, OutgoingReactionInput, ReactionStatusUpdate};
+pub use text_rules::{ChannelIdTextRulesInput, ChannelTextRulesDecision};
 
-use crate::backup::dto::{ConnectionMethodDto, ContactDto, DeviceDto};
+use crate::backup::dto::{BluetoothAddress, ContactDto};
 use crate::codec::uuid_v4::UuidBytes;
 use crate::error::StorageError;
 
@@ -48,7 +56,7 @@ pub struct RxLogEntryDto {
     pub packet_payload: Vec<u8>,
     pub raw_payload: Vec<u8>,
     pub packet_hash: String,
-    pub channel_index: Option<i64>,
+    pub channel_id: Option<UuidBytes>,
     pub channel_name: Option<String>,
     pub decrypt_status: i64,
     pub from_contact_name: Option<String>,
@@ -65,6 +73,188 @@ pub struct RxLogEntryDto {
     pub datagram_data: Option<Vec<u8>>,
     #[serde(skip)]
     pub summary: meshcore::RxLogPacketSummary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PendingSendDestination {
+    Direct(UuidBytes),
+    Channel(UuidBytes),
+}
+
+impl PendingSendDestination {
+    pub const fn contact_id(self) -> Option<UuidBytes> {
+        match self {
+            Self::Direct(id) => Some(id),
+            Self::Channel(_) => None,
+        }
+    }
+
+    pub const fn channel_id(self) -> Option<UuidBytes> {
+        match self {
+            Self::Direct(_) => None,
+            Self::Channel(id) => Some(id),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PendingSendTarget {
+    TextSend {
+        message_id: UuidBytes,
+        destination: PendingSendDestination,
+    },
+    DatagramSend {
+        message_id: UuidBytes,
+        channel_id: UuidBytes,
+    },
+    ReactionSend {
+        reaction_id: UuidBytes,
+        destination: PendingSendDestination,
+    },
+    RoomPostSend {
+        room_message_id: UuidBytes,
+    },
+}
+
+impl PendingSendTarget {
+    pub const fn kind_sql(self) -> &'static str {
+        match self {
+            Self::TextSend { .. } => "text_send",
+            Self::DatagramSend { .. } => "datagram_send",
+            Self::ReactionSend { .. } => "reaction_send",
+            Self::RoomPostSend { .. } => "room_post_send",
+        }
+    }
+
+    pub const fn message_id(self) -> Option<UuidBytes> {
+        match self {
+            Self::TextSend { message_id, .. } | Self::DatagramSend { message_id, .. } => {
+                Some(message_id)
+            }
+            Self::ReactionSend { .. } | Self::RoomPostSend { .. } => None,
+        }
+    }
+
+    pub const fn reaction_id(self) -> Option<UuidBytes> {
+        match self {
+            Self::ReactionSend { reaction_id, .. } => Some(reaction_id),
+            Self::TextSend { .. } | Self::DatagramSend { .. } | Self::RoomPostSend { .. } => None,
+        }
+    }
+
+    pub const fn room_message_id(self) -> Option<UuidBytes> {
+        match self {
+            Self::RoomPostSend { room_message_id } => Some(room_message_id),
+            Self::TextSend { .. } | Self::DatagramSend { .. } | Self::ReactionSend { .. } => None,
+        }
+    }
+
+    pub const fn contact_id(self) -> Option<UuidBytes> {
+        match self {
+            Self::TextSend { destination, .. } | Self::ReactionSend { destination, .. } => {
+                destination.contact_id()
+            }
+            Self::DatagramSend { .. } | Self::RoomPostSend { .. } => None,
+        }
+    }
+
+    pub const fn channel_id(self) -> Option<UuidBytes> {
+        match self {
+            Self::TextSend { destination, .. } | Self::ReactionSend { destination, .. } => {
+                destination.channel_id()
+            }
+            Self::DatagramSend { channel_id, .. } => Some(channel_id),
+            Self::RoomPostSend { .. } => None,
+        }
+    }
+
+    pub const fn is_direct(self) -> bool {
+        self.contact_id().is_some()
+    }
+
+    pub const fn is_channel(self) -> bool {
+        self.channel_id().is_some()
+    }
+
+    pub fn from_sql(
+        kind: &str,
+        message_id: Option<UuidBytes>,
+        reaction_id: Option<UuidBytes>,
+        room_message_id: Option<UuidBytes>,
+        contact_id: Option<UuidBytes>,
+        channel_id: Option<UuidBytes>,
+    ) -> Result<Self, StorageError> {
+        match kind {
+            "text_send" => match (
+                message_id,
+                reaction_id,
+                room_message_id,
+                contact_id,
+                channel_id,
+            ) {
+                (Some(mid), None, None, Some(cid), None) => Ok(Self::TextSend {
+                    message_id: mid,
+                    destination: PendingSendDestination::Direct(cid),
+                }),
+                (Some(mid), None, None, None, Some(chid)) => Ok(Self::TextSend {
+                    message_id: mid,
+                    destination: PendingSendDestination::Channel(chid),
+                }),
+                _ => Err(StorageError::InvalidData(
+                    "invalid text_send target columns",
+                )),
+            },
+            "datagram_send" => match (
+                message_id,
+                reaction_id,
+                room_message_id,
+                contact_id,
+                channel_id,
+            ) {
+                (Some(mid), None, None, None, Some(chid)) => Ok(Self::DatagramSend {
+                    message_id: mid,
+                    channel_id: chid,
+                }),
+                _ => Err(StorageError::InvalidData(
+                    "invalid datagram_send target columns",
+                )),
+            },
+            "reaction_send" => match (
+                message_id,
+                reaction_id,
+                room_message_id,
+                contact_id,
+                channel_id,
+            ) {
+                (None, Some(rid), None, Some(cid), None) => Ok(Self::ReactionSend {
+                    reaction_id: rid,
+                    destination: PendingSendDestination::Direct(cid),
+                }),
+                (None, Some(rid), None, None, Some(chid)) => Ok(Self::ReactionSend {
+                    reaction_id: rid,
+                    destination: PendingSendDestination::Channel(chid),
+                }),
+                _ => Err(StorageError::InvalidData(
+                    "invalid reaction_send target columns",
+                )),
+            },
+            "room_post_send" => match (
+                message_id,
+                reaction_id,
+                room_message_id,
+                contact_id,
+                channel_id,
+            ) {
+                (None, None, Some(rmid), None, None) => Ok(Self::RoomPostSend {
+                    room_message_id: rmid,
+                }),
+                _ => Err(StorageError::InvalidData(
+                    "invalid room_post_send target columns",
+                )),
+            },
+            _ => Err(StorageError::InvalidData("unknown pending_send kind")),
+        }
+    }
 }
 
 store_structs! {
@@ -90,26 +280,18 @@ store_structs! {
     #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     pub struct PendingRadioEraseDto {
         radio_id: UuidBytes,
-        device_id: UuidBytes,
-        pairing_id: UuidBytes,
+        bluetooth_address: Option<BluetoothAddress>,
         radio_name: String, is_factory_reset: Option<bool>,
     }
     #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct PendingSendDto {
-        #[cfg_attr(feature = "apple-swiftdata-migration", serde(with = "crate::migration::serde_codecs::uuid_str_or_bytes"))]
         id: UuidBytes,
-        #[cfg_attr(feature = "apple-swiftdata-migration", serde(with = "crate::migration::serde_codecs::uuid_str_or_bytes"))]
         radio_id: UuidBytes,
-        #[cfg_attr(feature = "apple-swiftdata-migration", serde(with = "crate::migration::serde_codecs::uuid_str_or_bytes"))]
-        message_id: UuidBytes,
-        kind_raw_value: i64,
-        #[cfg_attr(feature = "apple-swiftdata-migration", serde(default, with = "crate::migration::serde_codecs::opt_uuid_str_or_bytes"))]
-        contact_id: Option<UuidBytes>,
-        channel_index: Option<u8>, is_resend: bool,
+        target: PendingSendTarget,
+        is_resend: bool,
         is_single_attempt: bool, message_text: String, message_timestamp: u32,
         local_node_name: Option<String>, sequence: i64, enqueued_at: f64,
         attempt_count: Option<i64>, next_wire_attempt: u8,
-        #[cfg_attr(feature = "apple-swiftdata-migration", serde(default, with = "crate::migration::serde_codecs::opt_vec_base64_or_seq"))]
         ack_codes: Option<Vec<Vec<u8>>>,
         ack_sent_at: Option<f64>, ack_deadline: Option<f64>,
     }
@@ -163,7 +345,7 @@ pub struct WatchlistFailureEntry {
     pub failed_at_unix: u32,
 }
 
-pub use crate::ChannelFloodScope;
+pub use crate::{ChannelFloodScope, ChannelKind, PUBLIC_CHANNEL_SECRET, RadioChannelSlotBinding};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContactNicknameUpdate {
@@ -206,15 +388,6 @@ store_structs! {
     }
 }
 
-pub(crate) fn bluetooth_peripheral_id(device: &DeviceDto) -> Option<UuidBytes> {
-    device.connection_methods.iter().find_map(|m| match m {
-        ConnectionMethodDto::Bluetooth {
-            peripheral_uuid, ..
-        } => Some(*peripheral_uuid),
-        ConnectionMethodDto::Wifi { .. } => None,
-    })
-}
-
 pub(crate) fn check_finite(value: f64, field: &'static str) -> Result<(), StorageError> {
     if !value.is_finite() {
         return Err(StorageError::NonFiniteFloat { field });
@@ -234,4 +407,15 @@ pub(crate) fn check_opt_finite(
 
 pub(crate) fn clamp_sql_limit(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn next_admitted_seq_tx(tx: &rusqlite::Transaction<'_>) -> Result<i64, StorageError> {
+    tx.query_row(
+        "INSERT INTO admitted_seq_counter (singleton, high_water) VALUES (1, 1)
+         ON CONFLICT(singleton) DO UPDATE SET high_water = high_water + 1
+         RETURNING high_water;",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(StorageError::from)
 }

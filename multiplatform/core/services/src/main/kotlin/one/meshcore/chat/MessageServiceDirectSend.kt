@@ -6,7 +6,7 @@ import one.meshcore.meshseq.MeshSeqCodec
 import one.meshcore.model.ContactType
 import one.meshcore.model.TextType
 import one.meshcore.model.Uuid
-import one.meshcore.rustffi.toFfiBytes
+import one.meshcore.rust.ffi.toFfiBytes
 import uniffi.mc1_ffi.FfiSessionAction
 
 private data class OutgoingDirectDraft(

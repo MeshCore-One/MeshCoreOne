@@ -1,70 +1,64 @@
 package one.meshcore.chat
 
+import one.meshcore.backup.MessageContent
 import one.meshcore.backup.MessageDto
+import one.meshcore.backup.MessagePayloadKind
 import one.meshcore.mcoimg.MCOImageCodec
 import one.meshcore.mcoimg.MCOImageContent
 import one.meshcore.mcoimg.MCOImageTransport
 import one.meshcore.meshseq.MeshSeqCodec
 import one.meshcore.meshseq.MeshSeqContent
 import one.meshcore.meshseq.MeshSeqTransport
-import uniffi.mc1_codecs.MessageTransport
-import uniffi.mc1_ffi.inferMessageTransport
 
 val MessageDto.mcoImage: MCOImageContent?
-    get() = MCOImageCodec.content(text)
+    get() = when (val c = resolvedContent) {
+        is MessageContent.McoImageBytes -> MCOImageCodec.decodeBytes(c.bytes)
+        is MessageContent.MeshSeqBytes -> null
+        is MessageContent.Text -> if (c.hasInlineMedia) MCOImageCodec.content(c.text) else null
+    }
 
 val MessageDto.isChannelMCOImage: Boolean
-    get() = channelIndex != null && MCOImageCodec.isMCOImageText(text)
+    get() {
+        if (channelID == null) return false
+        return payloadKind == MessagePayloadKind.MCO_IMAGE ||
+            resolvedContent is MessageContent.McoImageBytes ||
+            (hasInlineMedia && MCOImageCodec.isMCOImageText(text))
+    }
 
 val MessageDto.isDatagramMCOImage: Boolean
-    get() {
-        val index = channelIndex ?: return false
-        if (!MCOImageCodec.hasMCOImagePrefix(text)) return false
-        return inferMessageTransport(
-            channelIndex = index.toUByte(),
-            isOutgoing = isOutgoing,
-            text = text,
-            senderTimestamp = senderTimestamp?.toUInt(),
-            senderNodeName = senderNodeName,
-            deduplicationKey = deduplicationKey,
-        ) == MessageTransport.CHANNEL_DATA_MCO_IMAGE
-    }
-
-val MessageDto.hasWireSendTime: Boolean
-    get() = when {
-        isDatagramMeshSeq -> reactionTimestamp != 0L
-        isDatagramMCOImage -> isOutgoing
-        else -> true
-    }
+    get() = channelID != null && payloadKind == MessagePayloadKind.MCO_IMAGE
 
 val MessageDto.meshSeq: MeshSeqContent?
-    get() = MeshSeqCodec.content(text)
+    get() = when (val c = resolvedContent) {
+        is MessageContent.MeshSeqBytes -> MeshSeqCodec.content(c.bytes)
+        is MessageContent.McoImageBytes -> null
+        is MessageContent.Text -> if (c.hasInlineMedia) MeshSeqCodec.content(c.text) else null
+    }
 
 val MessageDto.isMeshSeqText: Boolean
-    get() = MeshSeqCodec.isMeshSeqText(text)
+    get() = when (val c = resolvedContent) {
+        is MessageContent.MeshSeqBytes -> true
+        is MessageContent.McoImageBytes -> false
+        is MessageContent.Text -> c.hasInlineMedia && MeshSeqCodec.isMeshSeqText(c.text)
+    }
 
 val MessageDto.isChannelMeshSeq: Boolean
-    get() = channelIndex != null && MeshSeqCodec.isMeshSeqText(text)
+    get() {
+        if (channelID == null) return false
+        return payloadKind == MessagePayloadKind.MESH_SEQ ||
+            resolvedContent is MessageContent.MeshSeqBytes ||
+            (hasInlineMedia && MeshSeqCodec.isMeshSeqText(text))
+    }
 
 val MessageDto.isDatagramMeshSeq: Boolean
-    get() {
-        val index = channelIndex ?: return false
-        if (!text.contains(MeshSeqCodec.TEXT_PREFIX)) return false
-        return inferMessageTransport(
-            channelIndex = index.toUByte(),
-            isOutgoing = isOutgoing,
-            text = text,
-            senderTimestamp = senderTimestamp?.toUInt(),
-            senderNodeName = senderNodeName,
-            deduplicationKey = deduplicationKey,
-        ) == MessageTransport.CHANNEL_DATA_MESH_SEQ
-    }
+    get() = channelID != null && payloadKind == MessagePayloadKind.MESH_SEQ
 
 val MessageDto.isChannelDatagram: Boolean
     get() = isDatagramMCOImage || isDatagramMeshSeq
 
 val MessageDto.datagramDataField: ByteArray?
     get() {
+        mediaBlob?.takeIf { it.isNotEmpty() }?.let { return it.copyOf() }
         val name = senderNodeName ?: return null
         if (isDatagramMCOImage) {
             if (name.isEmpty()) return null
@@ -72,7 +66,7 @@ val MessageDto.datagramDataField: ByteArray?
         }
         if (isDatagramMeshSeq) {
             return runCatching {
-                MeshSeqTransport.dataField(text = text, senderName = name, sendTime = reactionTimestamp)
+                MeshSeqTransport.dataField(text = text, senderName = name, sendTime = senderTimestamp ?: timestamp)
             }.getOrNull()
         }
         return null

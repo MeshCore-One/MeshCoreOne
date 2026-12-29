@@ -10,7 +10,7 @@ private let logger = Logger(subsystem: "com.mc1", category: "ChatSearchState")
 final class ChatSearchState {
   enum Scope: Equatable, Sendable {
     case dm(radioID: UUID, contactID: UUID, title: String)
-    case channel(radioID: UUID, channelIndex: UInt8, title: String)
+    case channel(radioID: UUID, channelID: UUID, title: String)
     case room(radioID: UUID, sessionID: UUID, title: String, isDisconnected: Bool)
 
     var title: String {
@@ -210,10 +210,10 @@ final class ChatSearchState {
             query: parsed,
             limit: Self.defaultResultLimit
           )
-        case let .channel(radioID, channelIndex, _):
+        case let .channel(radioID, channelID, _):
           try await dataStore.searchChannelMessages(
             radioID: radioID,
-            channelIndex: channelIndex,
+            channelID: channelID,
             query: parsed,
             limit: Self.defaultResultLimit
           )

@@ -9,7 +9,10 @@ import one.meshcore.chat.linkpreview.LinkPreviewUrlExtractor
 import one.meshcore.map.containsIgnoringCaseAndDiacritics
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.Uuid
+import one.meshcore.model.toUppercaseHex
+import one.meshcore.navigation.ChannelRef
 import one.meshcore.navigation.ChatRoute
+import one.meshcore.navigation.ContactRef
 import one.meshcore.prefs.PersistenceKeys
 import one.meshcore.prefs.PreferencesStore
 
@@ -28,8 +31,20 @@ enum class ChatWriterRole {
 }
 
 fun Conversation.matchesChatRoute(route: ChatRoute): Boolean = when (this) {
-    is Conversation.Direct -> route is ChatRoute.Direct && route.contactId == id.value
-    is Conversation.Channel -> route is ChatRoute.Channel && route.channelId == id.value
+    is Conversation.Direct ->
+        route is ChatRoute.Direct &&
+            when (val ref = route.contact) {
+                is ContactRef.ById -> ref.id == id
+                is ContactRef.ByPublicKey ->
+                    contact.publicKey.toUppercaseHex().equals(ref.publicKeyHex, ignoreCase = true)
+            }
+    is Conversation.Channel ->
+        route is ChatRoute.Channel &&
+            when (val ref = route.channel) {
+                is ChannelRef.ById -> ref.id == id
+                is ChannelRef.BySecret -> channel.secret.toUppercaseHex().equals(ref.secretHex, ignoreCase = true)
+                is ChannelRef.BySlot -> channel.slotIndex == ref.slotIndex
+            }
     is Conversation.Room -> route is ChatRoute.Room && route.sessionId == id.value
 }
 
@@ -131,12 +146,12 @@ fun sortDate(context: DeliveryContext, receiveTimeEpochSeconds: Double): Double 
     is DeliveryContext.InitialSync -> context.anchorEpochSeconds
 }
 
-// Persisted draft key format ({radioID}|dm|{contactID} or {radioID}|ch|{channelIndex},
+// Persisted draft key format ({radioID}|dm|{contactID} or {radioID}|ch|{channelID},
 // uppercase Uuid); changing it strands existing drafts.
 val ChatConversationID.draftStorageKey: String
     get() = when (val key = conversation) {
         is ChatConversationID.ConversationKey.Dm -> "${radioID.value}|dm|${key.contactID.value}"
-        is ChatConversationID.ConversationKey.Channel -> "${radioID.value}|ch|${key.channelIndex}"
+        is ChatConversationID.ConversationKey.Channel -> "${radioID.value}|ch|${key.channelID.value}"
     }
 
 enum class ChatFilter {
@@ -248,7 +263,7 @@ class ChatPreviewPrewarmer(
         val isChannel = conversation is Conversation.Channel
         val conversationId = when (conversation) {
             is Conversation.Direct -> ChatConversationID.dm(radioID, conversation.contact.id)
-            is Conversation.Channel -> ChatConversationID.channel(radioID, conversation.channel.index)
+            is Conversation.Channel -> ChatConversationID.channel(radioID, conversation.channel.id)
             is Conversation.Room -> return
         }
         val messages = store.fetchMessageWindow(conversationId, null, PREVIEW_WARM_TAIL).messages

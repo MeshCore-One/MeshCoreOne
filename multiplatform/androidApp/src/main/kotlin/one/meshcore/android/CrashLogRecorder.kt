@@ -49,7 +49,7 @@ object CrashLogRecorder {
         val rawMessage = "Uncaught on ${thread.name}: ${error.stackTraceToString().take(MAX_TRACE_CHARS)}"
         val message = LogRedaction.redactText(rawMessage)
         val line = buildBoundedCrashLine(
-            id = Uuid.normalized(kotlin.uuid.Uuid.random().toString()).toString(),
+            id = Uuid.normalized(kotlin.uuid.Uuid.random().toString()).value,
             timestamp = System.currentTimeMillis(),
             message = message,
             maxBytes = MAX_PENDING_FILE_BYTES,

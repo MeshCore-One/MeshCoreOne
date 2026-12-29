@@ -9,12 +9,11 @@ use crate::send_queue::QueuedRoomSend;
 use crate::types::{EngineClock, EngineEffect};
 use mc1_codecs::media::{clean_mesh_seq_text, parse_channel_mesh_seq};
 use mc1_codecs::{MonotonicMillis, PublicKey, RadioId, room_message_dedup_key};
-use mc1_store::backup::dto::{RemoteNodeSessionDto, RoomMessageDto};
+use mc1_store::backup::dto::{
+    BroadcastDeliveryStatus, RemoteNodeSessionDto, RoomMessageDto, RoomMessageStatus,
+};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::mc1_log;
-use mc1_store::store::messages::{
-    MESSAGE_STATUS_DELIVERED, MESSAGE_STATUS_FAILED, MESSAGE_STATUS_PENDING,
-};
 use mc1_store::store::rooms::{
     REMOTE_NODE_ROLE_ROOM_SERVER, ROOM_PERMISSION_GUEST, ROOM_PERMISSION_READ_WRITE,
 };
@@ -59,7 +58,7 @@ pub(crate) fn emit_room_status(
     fx: &mut Fx,
     session_id: UuidBytes,
     message_id: UuidBytes,
-    status: i64,
+    status: RoomMessageStatus,
 ) {
     fx.push(EngineEffect::Push(
         crate::types::PushEvent::RoomMessageStatusUpdated {
@@ -584,6 +583,7 @@ impl AppEngine {
             let ts = next_monotonic_room_wire_timestamp(now_unix, prev);
             self.advance_room_wire_ts(pk, ts);
             let dto = RoomMessageDto {
+                admitted_seq: 0,
                 id: mid,
                 session_id: sid,
                 author_key_prefix: prefix.clone(),
@@ -593,12 +593,13 @@ impl AppEngine {
                 created_at: f64::from(ts),
                 is_from_self: true,
                 deduplication_key: room_message_dedup_key(ts, &prefix, &prepared),
-                status_raw_value: MESSAGE_STATUS_PENDING,
+                status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Pending),
                 ack_code: None,
                 round_trip_time: None,
                 retry_attempt: 0,
                 max_retry_attempts: i64::from(ROOM_TOTAL_SEND_ATTEMPTS),
                 failure_seen: false,
+                has_inline_media: mc1_codecs::media::has_inline_media_text(&prepared),
             };
             let _ = self.store.insert_outgoing_room_message(&dto)?;
             fx.push(EngineEffect::Push(
@@ -610,6 +611,7 @@ impl AppEngine {
                 },
             ));
             QueuedRoomSend {
+                pending_send_id: None,
                 session_id: sid,
                 message_id: mid,
                 text: prepared,
@@ -627,7 +629,7 @@ impl AppEngine {
             let Some(ex) = self.store.fetch_room_message(mid)? else {
                 return rej(fx, [0; 16], OpError::SessionNotFound);
             };
-            if ex.status_raw_value != MESSAGE_STATUS_FAILED {
+            if !ex.status.is_failed() {
                 return rej(fx, ex.session_id, OpError::InvalidResponse);
             }
             let Some(s) = self.store.fetch_remote_node_session_by_id(ex.session_id)? else {
@@ -655,12 +657,18 @@ impl AppEngine {
             self.advance_room_wire_ts(pk, wire_ts);
             self.store.update_room_message_retry_status(
                 mid,
-                MESSAGE_STATUS_PENDING,
+                BroadcastDeliveryStatus::Pending,
                 next_retry,
                 i64::from(ROOM_TOTAL_SEND_ATTEMPTS),
             )?;
-            emit_room_status(fx, ex.session_id, mid, MESSAGE_STATUS_PENDING);
+            emit_room_status(
+                fx,
+                ex.session_id,
+                mid,
+                RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Pending),
+            );
             QueuedRoomSend {
+                pending_send_id: None,
                 session_id: ex.session_id,
                 message_id: mid,
                 text: ex.text,
@@ -703,7 +711,9 @@ impl AppEngine {
             )
         });
         let post_len = msg.text.len();
+        let has_inline_media = mc1_codecs::media::has_inline_media_text(&msg.text);
         let post = RoomMessageDto {
+            admitted_seq: 0,
             id: mc1_store::codec::uuid_v4::new_uuid_v4()?,
             session_id: s.id,
             author_key_prefix: author.to_vec(),
@@ -717,12 +727,17 @@ impl AppEngine {
             timestamp: msg.sender_timestamp_secs,
             created_at: f64::from(clock.unix.0),
             is_from_self,
-            status_raw_value: MESSAGE_STATUS_DELIVERED,
+            status: if is_from_self {
+                RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
+            } else {
+                RoomMessageStatus::Received
+            },
             ack_code: None,
             round_trip_time: None,
             retry_attempt: 0,
             max_retry_attempts: 0,
             failure_seen: false,
+            has_inline_media,
         };
         let adm = self.store.insert_received_room_post_with_rules(
             &post,

@@ -30,7 +30,7 @@ struct CommittedChannelSlotCleanupTests {
     harness.trackLogBuffer(old.services)
     await app.wireServices(for: old)
     let channel = try #require(try await store.fetchChannel(radioID: old.device.radioID, index: 0))
-    let id = ChatConversationID.channel(radioID: old.device.radioID, channelIndex: 0)
+    let id = ChatConversationID.channel(radioID: old.device.radioID, channelID: channel.id)
     let editor = app.chatDraftEditor(for: id)
     editor.setText("private draft")
     editor.flush()
@@ -38,8 +38,8 @@ struct CommittedChannelSlotCleanupTests {
     let coordinator = registry.coordinator(for: id)
     app.navigation.navigateToChannel(with: channel, scrollToMessageID: UUID())
 
-    let otherID = ChatConversationID.channel(radioID: other.radioID, channelIndex: 0)
-    let otherChannel = try #require(try await store.fetchChannel(radioID: other.radioID, index: 0))
+    let otherChannel = try #require(try await store.fetchChannels(radioID: other.radioID).first)
+    let otherID = ChatConversationID.channel(radioID: other.radioID, channelID: otherChannel.id)
     let otherEditor = app.chatDraftEditor(for: otherID)
     otherEditor.setText("other draft")
     otherEditor.flush()
@@ -52,8 +52,8 @@ struct CommittedChannelSlotCleanupTests {
       name: "Replacement",
       secret: harness.replacementSecret
     )
-    try await waitUntil("channel slot reassignment should propagate through ChannelService to AppState") {
-      app.channelSlotGenerations[id] == 1
+    try await waitUntil("channel slot reassignment should dismiss the open chat") {
+      app.navigation.chatsSelectedRoute == nil
     }
     if replacementRadio {
       _ = try await manager.connectViaWiFi(host: "other.local", port: ConnectionMethod.defaultWiFiPort)
@@ -63,26 +63,25 @@ struct CommittedChannelSlotCleanupTests {
     }
 
     #expect(!manager.isCurrent(old))
-    #expect(try await store.fetchChannel(radioID: old.device.radioID, index: 0)?.secret == harness.replacementSecret)
-    #expect(DraftStore(defaults: harness.defaults).draft(for: id) == nil)
-    #expect(registry.existingCoordinator(for: id) == nil)
-    #expect(app.channelSlotGenerations[id] == 1)
-    let nextEditor = app.chatDraftEditor(for: id)
-    #expect(nextEditor !== editor)
-    #expect(nextEditor.text.isEmpty)
-    #expect(registry.coordinator(for: id) !== coordinator)
-    nextEditor.setText("replacement draft")
-    nextEditor.flush()
-    editor.setText("stale write")
-    editor.flush()
-    #expect(editor.text == "private draft")
-    #expect(DraftStore(defaults: harness.defaults).draft(for: id) == "replacement draft")
+    let replacement = try #require(try await store.fetchChannel(radioID: old.device.radioID, index: 0))
+    #expect(replacement.secret == harness.replacementSecret)
+    #expect(replacement.id != channel.id)
+    let replacementID = ChatConversationID.channel(radioID: old.device.radioID, channelID: replacement.id)
+    #expect(DraftStore(defaults: harness.defaults).draft(for: id) == "private draft")
+    #expect(registry.existingCoordinator(for: id) === coordinator)
+    let replacementEditor = app.chatDraftEditor(for: replacementID)
+    #expect(replacementEditor !== editor)
+    #expect(replacementEditor.text.isEmpty)
+    #expect(registry.coordinator(for: replacementID) !== coordinator)
+    replacementEditor.setText("replacement draft")
+    replacementEditor.flush()
+    #expect(DraftStore(defaults: harness.defaults).draft(for: replacementID) == "replacement draft")
+    #expect(DraftStore(defaults: harness.defaults).draft(for: id) == "private draft")
 
     #expect(app.chatDraftEditor(for: otherID) === otherEditor)
     #expect(otherEditor.text == "other draft")
     #expect(DraftStore(defaults: harness.defaults).draft(for: otherID) == "other draft")
     #expect(registry.existingCoordinator(for: otherID) === otherCoordinator)
-    #expect(app.channelSlotGenerations[otherID] == nil)
     if replacementRadio {
       #expect(manager.currentConnection?.device.radioID == other.radioID)
       #expect(app.navigation.chatsSelectedRoute == .channel(otherChannel))
@@ -93,9 +92,8 @@ struct CommittedChannelSlotCleanupTests {
       _ = try await manager.connect(to: harness.deviceID)
       try harness.trackLogBuffer(#require(manager.services))
       #expect(manager.currentConnection?.device.radioID == old.device.radioID)
-      #expect(app.channelSlotGenerations[id] == 1)
-      #expect(app.chatDraftEditor(for: id) === nextEditor)
-      #expect(DraftStore(defaults: harness.defaults).draft(for: id) == "replacement draft")
+      #expect(app.chatDraftEditor(for: replacementID) === replacementEditor)
+      #expect(DraftStore(defaults: harness.defaults).draft(for: replacementID) == "replacement draft")
     }
   }
 
@@ -133,7 +131,7 @@ struct CommittedChannelSlotCleanupTests {
         radioID: UUID(),
         publicKey: Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize),
         nodeName: "Other",
-        isActive: false
+        pairingState: .paired
       )
       try await app.connectionManager.persistenceStore.saveDevice(device)
       _ = try await app.connectionManager.persistenceStore.saveChannel(

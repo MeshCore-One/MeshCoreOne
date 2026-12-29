@@ -68,7 +68,7 @@ class ContactRemovalCompletionTest {
         val contact = removalContact()
         TestRustRuntime("mc1-removal-orphan-").use { runtime ->
             runtime.seedBackup(
-                devices = listOf(testDeviceDto(radioID = contact.radioID, isActive = true)),
+                devices = listOf(testDeviceDto(radioID = contact.radioID)),
                 contacts = listOf(contact),
             )
             val store = object : ContactStore by runtime.contactStore {
@@ -125,7 +125,7 @@ class ContactRemovalCompletionTest {
         val contact = removalContact()
         TestRustRuntime("mc1-removal-cancel-").use { runtime ->
             runtime.seedBackup(
-                devices = listOf(testDeviceDto(radioID = contact.radioID, isActive = true)),
+                devices = listOf(testDeviceDto(radioID = contact.radioID)),
                 contacts = listOf(contact),
             )
             val entered = CompletableDeferred<Unit>()
@@ -220,12 +220,12 @@ private suspend fun connectedRemovalFixture(
     val runtime = TestRustRuntime(
         prefix = "mc1-removal-",
         initialDevices = listOf(
-            testDeviceDto(radioID = contact.radioID, publicKey = radioPk, nodeName = "TestRadio", isActive = true),
+            testDeviceDto(radioID = contact.radioID, publicKey = radioPk, nodeName = "TestRadio"),
         ),
     )
     runtime.seedBackup(
         devices = listOf(
-            testDeviceDto(radioID = contact.radioID, publicKey = radioPk, nodeName = "TestRadio", isActive = true),
+            testDeviceDto(radioID = contact.radioID, publicKey = radioPk, nodeName = "TestRadio"),
         ),
         contacts = listOf(contact),
     )

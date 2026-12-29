@@ -21,7 +21,7 @@ struct ConnectionManagerIdentityTests {
       }
 
       let deviceOnBLE = try #require(manager.connectedDevice)
-      #expect(deviceOnBLE.id == harness.peripheralID)
+      #expect(deviceOnBLE.bluetoothPeripheralID == harness.peripheralID)
       #expect(deviceOnBLE.publicKey == keyA)
       let originalRadioID = deviceOnBLE.radioID
 
@@ -41,14 +41,13 @@ struct ConnectionManagerIdentityTests {
 
       let deviceOnWiFi = try #require(manager.connectedDevice)
       #expect(wifiSnapshot.generation != bleSnapshot.generation)
-      #expect(deviceOnWiFi.id == harness.peripheralID)
       #expect(deviceOnWiFi.publicKey == keyA)
       #expect(deviceOnWiFi.radioID == originalRadioID)
       #expect(deviceOnWiFi.bluetoothPeripheralID == harness.peripheralID)
       #expect(deviceOnWiFi.lastUsedConnectionMethod == .wifi(host: "10.0.0.15", port: 5000, displayName: nil))
       #expect(try await manager.persistenceStore.fetchDevices().count == 1)
       #expect(
-        try await manager.persistenceStore.fetchMessages(radioID: originalRadioID, channelIndex: 0).map(\.id)
+        try await manager.persistenceStore.fetchMessages(radioID: originalRadioID, channelID: publicChannel.id).map(\.id)
           == [seededMessage.id]
       )
 
@@ -58,7 +57,7 @@ struct ConnectionManagerIdentityTests {
         return
       }
       #expect(returnSnapshot.generation != wifiSnapshot.generation)
-      #expect(returnSnapshot.device.id == harness.peripheralID)
+      #expect(returnSnapshot.device.bluetoothPeripheralID == harness.peripheralID)
       #expect(returnSnapshot.device.publicKey == keyA)
       #expect(returnSnapshot.device.radioID == originalRadioID)
       #expect(returnSnapshot.device.lastUsedConnectionMethod == .bluetooth(peripheralUUID: harness.peripheralID, displayName: nil))
@@ -77,13 +76,13 @@ struct ConnectionManagerIdentityTests {
 
       _ = try await harness.connectWiFi(host: "10.0.0.88", port: 5000)
       let radioB = try #require(manager.connectedDevice)
-      let expectedForeignID = DeviceIdentity.deriveUUID(from: harness.wifiResponder.publicKey)
-      #expect(radioB.id == expectedForeignID)
-      #expect(radioB.id != harness.peripheralID)
+      #expect(radioB.bluetoothPeripheralID == nil)
+      #expect(radioB.wifiConnectionMethod == .wifi(host: "10.0.0.88", port: 5000, displayName: nil))
       #expect(radioB.publicKey == harness.wifiResponder.publicKey)
       #expect(radioB.radioID != radioA.radioID)
-      #expect(try await manager.persistenceStore.fetchMessages(radioID: radioB.radioID, channelIndex: 0).isEmpty)
-      #expect(try await manager.persistenceStore.fetchMessages(radioID: radioA.radioID, channelIndex: 0).count == 1)
+      let channelB = try #require(try await manager.persistenceStore.fetchChannel(radioID: radioB.radioID, index: 0))
+      #expect(try await manager.persistenceStore.fetchMessages(radioID: radioB.radioID, channelID: channelB.id).isEmpty)
+      #expect(try await manager.persistenceStore.fetchMessages(radioID: radioA.radioID, channelID: channelA.id).count == 1)
     }
   }
 
@@ -93,11 +92,11 @@ struct ConnectionManagerIdentityTests {
   ) async throws {
     let initialKey = Data(repeating: 0x31, count: TestMeshLink.publicKeyLength)
     let generated = try generateVanityKeypair(
-      seed32: Data(repeating: 0x63, count: TestMeshLink.publicKeyLength),
+      seed32: Seed32(data: Data(repeating: 0x63, count: TestMeshLink.publicKeyLength)),
       prefixHex: nil,
       cancel: FfiCancelToken()
     )
-    let targetPublicKey = Data(generated.publicKey)
+    let targetPublicKey = generated.publicKey.data
     let expandedPrivateKey = Data(generated.expandedPrivateKey)
     #expect(targetPublicKey != initialKey)
 
@@ -165,8 +164,9 @@ struct ConnectionManagerIdentityTests {
       #expect(manager.connectionState == .ready)
       #expect(rotatedDevice.id == initialDevice.id)
       #expect(rotatedDevice.radioID == initialDevice.radioID)
+      #expect(rotatedDevice.bluetoothPeripheralID == initialDevice.bluetoothPeripheralID)
       #expect(rotatedDevice.publicKey == targetPublicKey)
-      #expect(manager.lastConnectedDeviceID == initialDevice.id)
+      #expect(manager.lastConnectedDeviceID == (initialDevice.bluetoothPeripheralID ?? initialDevice.radioID))
       #expect(manager.lastConnectedRadioID == initialDevice.radioID)
     }
   }
@@ -174,11 +174,11 @@ struct ConnectionManagerIdentityTests {
   @Test
   func `importIdentity reconciles onto an existing Ghost partition while preserving live BLE peripheral ID and non-nil connectedDevice`() async throws {
     let ghostIdentity = try generateVanityKeypair(
-      seed32: Data(repeating: 0x79, count: TestMeshLink.publicKeyLength),
+      seed32: Seed32(data: Data(repeating: 0x79, count: TestMeshLink.publicKeyLength)),
       prefixHex: nil,
       cancel: FfiCancelToken()
     )
-    let ghostPublicKey = Data(ghostIdentity.publicKey)
+    let ghostPublicKey = ghostIdentity.publicKey.data
     let ghostRadioID = UUID()
     let ghostDeviceID = UUID()
     let (seededRuntime, seededStore) = try TestRustSeed.open(
@@ -209,7 +209,7 @@ struct ConnectionManagerIdentityTests {
         )
       ]
     )
-    try await seededStore.demoteDeviceToGhost(id: ghostDeviceID)
+    try await seededStore.demoteDeviceToGhost(radioID: ghostRadioID)
 
     let freshKey = Data(repeating: 0x45, count: TestMeshLink.publicKeyLength)
     try await ConnectionManagerTestHarness.withHarness(
@@ -219,7 +219,7 @@ struct ConnectionManagerIdentityTests {
       let manager = harness.manager
       _ = try await harness.connectBLE()
       let beforeSwitchover = try #require(manager.connectedDevice)
-      #expect(beforeSwitchover.id == harness.peripheralID)
+      #expect(beforeSwitchover.bluetoothPeripheralID == harness.peripheralID)
       #expect(beforeSwitchover.radioID != ghostRadioID)
 
       var sawNilConnectedDevice = false
@@ -241,10 +241,13 @@ struct ConnectionManagerIdentityTests {
       #expect(!sawNilConnectedDevice)
       let adopted = try #require(manager.connectedDevice)
       #expect(manager.connectionState == .ready)
-      #expect(adopted.id == harness.peripheralID)
+      #expect(adopted.bluetoothPeripheralID == harness.peripheralID)
       #expect(adopted.publicKey == ghostPublicKey)
       #expect(adopted.radioID == ghostRadioID)
-      let messages = try await manager.persistenceStore.fetchMessages(radioID: adopted.radioID, channelIndex: 0)
+      let ghostPublicChannel = try #require(
+        try await manager.persistenceStore.fetchChannel(radioID: adopted.radioID, index: 0)
+      )
+      let messages = try await manager.persistenceStore.fetchMessages(radioID: adopted.radioID, channelID: ghostPublicChannel.id)
       #expect(messages.map(\.text) == ["GhostHistory"])
     }
   }
@@ -252,7 +255,7 @@ struct ConnectionManagerIdentityTests {
   @Test
   func `rejected importIdentity disconnects cleanly and updateDevice guards three-axis provenance and appliedRadioPresetID`() async throws {
     let generated = try generateVanityKeypair(
-      seed32: Data(repeating: 0x88, count: TestMeshLink.publicKeyLength),
+      seed32: Seed32(data: Data(repeating: 0x88, count: TestMeshLink.publicKeyLength)),
       prefixHex: nil,
       cancel: FfiCancelToken()
     )
@@ -261,7 +264,6 @@ struct ConnectionManagerIdentityTests {
       _ = try await harness.connectBLE()
       let source = try #require(manager.connectedDevice)
 
-      manager.updateDevice(with: source.copy { $0.id = UUID(); $0.nodeName = "WrongID" })
       manager.updateDevice(with: source.copy { $0.radioID = UUID(); $0.nodeName = "WrongRadio" })
       manager.updateDevice(with: source.copy {
         $0.publicKey = Data(repeating: 0xEE, count: TestMeshLink.publicKeyLength)
@@ -344,13 +346,12 @@ struct ConnectionManagerIdentityTests {
 
       try await harness.runtime.host.dispatch(
         .beginRadioErase(
-          deviceId: barrierDeviceID.ffiBytes,
-          radioId: barrierRadioID.ffiBytes,
+          radioId: RadioId(barrierRadioID),
           isFactoryReset: false
         )
       )
       try await harness.runtime.host.dispatch(
-        .reportPairingRemoved(radioId: barrierRadioID.ffiBytes, outcome: .failed)
+        .reportPairingRemoved(radioId: RadioId(barrierRadioID), outcome: .failed)
       )
       try await waitUntil("push monitor should process post-disconnect barrier event") {
         manager.radioCleanup[barrierRadioID]?.state == .failed
@@ -560,17 +561,17 @@ struct ConnectionManagerIdentityTests {
   func `repeat identity rotation clears inFlightSwitchover and awaits prior switchover before validating installedLink`() async throws {
     let initialKey = Data(repeating: 0x36, count: TestMeshLink.publicKeyLength)
     let firstIdentity = try generateVanityKeypair(
-      seed32: Data(repeating: 0x68, count: TestMeshLink.publicKeyLength),
+      seed32: Seed32(data: Data(repeating: 0x68, count: TestMeshLink.publicKeyLength)),
       prefixHex: nil,
       cancel: FfiCancelToken()
     )
     let secondIdentity = try generateVanityKeypair(
-      seed32: Data(repeating: 0x69, count: TestMeshLink.publicKeyLength),
+      seed32: Seed32(data: Data(repeating: 0x69, count: TestMeshLink.publicKeyLength)),
       prefixHex: nil,
       cancel: FfiCancelToken()
     )
-    let firstKey = Data(firstIdentity.publicKey)
-    let secondKey = Data(secondIdentity.publicKey)
+    let firstKey = firstIdentity.publicKey.data
+    let secondKey = secondIdentity.publicKey.data
 
     try await ConnectionManagerTestHarness.withHarness(publicKey: initialKey) { harness in
       let manager = harness.manager
@@ -610,7 +611,6 @@ struct ConnectionManagerIdentityTests {
       manager.inFlightSwitchover = ConnectionManager.InFlightSwitchover(
         id: switchoverID,
         rustGeneration: initialGeneration,
-        newDeviceID: initialDevice.id,
         newRadioID: initialDevice.radioID,
         newPublicKey: secondKey,
         task: switchoverTask
@@ -646,11 +646,11 @@ struct ConnectionManagerIdentityTests {
   func `importIdentity awaits single-flight switchover and preserves failed channel sync flag before ready`() async throws {
     let initialKey = Data(repeating: 0x35, count: TestMeshLink.publicKeyLength)
     let generated = try generateVanityKeypair(
-      seed32: Data(repeating: 0x67, count: TestMeshLink.publicKeyLength),
+      seed32: Seed32(data: Data(repeating: 0x67, count: TestMeshLink.publicKeyLength)),
       prefixHex: nil,
       cancel: FfiCancelToken()
     )
-    let targetPublicKey = Data(generated.publicKey)
+    let targetPublicKey = generated.publicKey.data
     let expandedPrivateKey = Data(generated.expandedPrivateKey)
 
     try await ConnectionManagerTestHarness.withHarness(publicKey: initialKey) { harness in

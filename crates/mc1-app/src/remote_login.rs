@@ -692,7 +692,7 @@ impl AppEngine {
 pub(crate) mod tests {
     use super::*;
     use crate::types::{EngineInput, TransportDirective};
-    use mc1_codecs::{DeviceId, MonotonicMillis, UnixSeconds};
+    use mc1_codecs::{MonotonicMillis, UnixSeconds};
     use mc1_store::db::{SqliteStore, StoragePaths};
     use mc1_store::store::rooms::{
         REMOTE_NODE_ROLE_REPEATER, ROOM_PERMISSION_GUEST, ROOM_PERMISSION_READ_WRITE,
@@ -794,8 +794,7 @@ pub(crate) mod tests {
         let fx0 = e
             .step(
                 EngineInput::TransportConnected {
-                    transport_id: DeviceId([1; 16]),
-                    connection_method: None,
+                    endpoint: None,
                     utc_offset_secs: None,
                 },
                 clk(0),

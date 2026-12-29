@@ -92,7 +92,7 @@ final class ConnectionAttempt {
   init(target: ConnectionRequest.Target) {
     self.target = target
     identity = ConnectionDeviceIdentity(
-      deviceID: target.deviceID,
+      bluetoothPeripheralID: target.deviceID,
       wifiMethod: target.transportType == .wifi ? target.method : nil
     )
   }
@@ -121,19 +121,46 @@ public enum DisconnectReason: String, Sendable {
 
 public struct ConnectionRemovalContext: Sendable {
   let identity: ConnectionDeviceIdentity
-  let deviceID: UUID
+  let radioID: UUID?
+  let bluetoothPeripheralID: UUID?
   let requestID: UUID?
   let generation: UUID?
 
-  init(deviceID: UUID, device: DeviceDTO?, requestID: UUID?, generation: UUID?) {
-    self.deviceID = deviceID
-    identity = device.map(ConnectionDeviceIdentity.init) ?? ConnectionDeviceIdentity(deviceID: deviceID)
+  init(
+    radioID: UUID? = nil,
+    bluetoothPeripheralID: UUID? = nil,
+    device: DeviceDTO?,
+    requestID: UUID?,
+    generation: UUID?
+  ) {
+    let resolvedRadioID = radioID ?? device?.radioID
+    let resolvedBluetoothID = bluetoothPeripheralID ?? device?.bluetoothPeripheralID
+    self.radioID = resolvedRadioID
+    self.bluetoothPeripheralID = resolvedBluetoothID
+    identity = device.map {
+      ConnectionDeviceIdentity(
+        bluetoothPeripheralID: resolvedBluetoothID,
+        publicKey: $0.publicKey,
+        radioID: $0.radioID,
+        wifiMethod: $0.wifiConnectionMethod
+      )
+    } ?? ConnectionDeviceIdentity(
+      bluetoothPeripheralID: resolvedBluetoothID,
+      radioID: resolvedRadioID
+    )
     self.requestID = requestID
     self.generation = generation
   }
 
-  init(deviceID: UUID, identity: ConnectionDeviceIdentity, requestID: UUID?, generation: UUID?) {
-    self.deviceID = deviceID
+  init(
+    radioID: UUID? = nil,
+    bluetoothPeripheralID: UUID? = nil,
+    identity: ConnectionDeviceIdentity,
+    requestID: UUID?,
+    generation: UUID?
+  ) {
+    self.radioID = radioID ?? identity.radioID
+    self.bluetoothPeripheralID = bluetoothPeripheralID ?? identity.bluetoothPeripheralID
     self.identity = identity
     self.requestID = requestID
     self.generation = generation
@@ -164,25 +191,25 @@ public enum DeviceConnectionState: Sendable {
 }
 
 struct ConnectionDeviceIdentity: Sendable, Equatable {
-  var deviceID: UUID?
+  var bluetoothPeripheralID: UUID?
   var publicKey: Data?
   var radioID: UUID?
   var wifiMethod: ConnectionMethod?
 
   init(
-    deviceID: UUID? = nil,
+    bluetoothPeripheralID: UUID? = nil,
     publicKey: Data? = nil,
     radioID: UUID? = nil,
     wifiMethod: ConnectionMethod? = nil
   ) {
-    self.deviceID = deviceID
+    self.bluetoothPeripheralID = bluetoothPeripheralID
     self.publicKey = publicKey
     self.radioID = radioID
     self.wifiMethod = wifiMethod
   }
 
   init(_ device: DeviceDTO) {
-    deviceID = device.id
+    bluetoothPeripheralID = device.bluetoothPeripheralID
     publicKey = device.publicKey
     radioID = device.radioID
     wifiMethod = device.wifiConnectionMethod
@@ -191,13 +218,13 @@ struct ConnectionDeviceIdentity: Sendable, Equatable {
   func matches(_ other: Self) -> Bool {
     if let radioID, radioID == other.radioID { return true }
     if let publicKey, !publicKey.isEmpty, publicKey == other.publicKey { return true }
-    if let deviceID, deviceID == other.deviceID { return true }
+    if let bluetoothPeripheralID, bluetoothPeripheralID == other.bluetoothPeripheralID { return true }
     if Self.matchesWiFiEndpoint(wifiMethod, other.wifiMethod) { return true }
     return false
   }
 
   func matches(target: ConnectionRequest.Target) -> Bool {
-    if let targetDeviceID = target.deviceID, deviceID == targetDeviceID { return true }
+    if let targetDeviceID = target.deviceID, bluetoothPeripheralID == targetDeviceID { return true }
     return Self.matchesWiFiEndpoint(wifiMethod, target.method)
   }
 

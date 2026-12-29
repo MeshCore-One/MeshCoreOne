@@ -119,8 +119,13 @@ extension ChatMessageBakeState {
     }
   }
 
+  struct MCOImageEntry: Sendable {
+    let content: MessageContent
+    let image: MCOImageContent?
+  }
+
   struct MeshSeqEntry: Sendable {
-    let text: String
+    let content: MessageContent
     let parsed: ParsedMeshSeqMessage?
   }
 
@@ -134,6 +139,7 @@ extension ChatMessageBakeState {
     let dimensionsStore: InlineImageDimensionsStore?
     let imageURLsServingPages: Set<String>
     let formattedTextCache: [UUID: FormattedTextEntry]
+    let mcoImageCache: [UUID: MCOImageEntry]
     let meshSeqParseCache: [UUID: MeshSeqEntry]
     let cachedURLs: [UUID: URL?]
     let detectedLanguages: [UUID: DetectedLanguage]
@@ -144,6 +150,7 @@ extension ChatMessageBakeState {
     let hasPreviewImageRef: Set<UUID>
     let hasPreviewIconRef: Set<UUID>
     let imageIsGIF: [UUID: Bool]
+    let mediaDecoders: MessageMediaDecoders
   }
 
   struct BakeOutput: Sendable {
@@ -151,6 +158,7 @@ extension ChatMessageBakeState {
     let itemIndexByID: [UUID: Int]
     let dividerMessageID: UUID?
     let newFormattedTexts: [(UUID, FormattedTextEntry)]
+    let newMCOImages: [(UUID, MCOImageEntry)]
     let newMeshSeqParses: [(UUID, MeshSeqEntry)]
     let newCachedURLs: [(UUID, URL?)]
     let newDetectedLanguages: [(UUID, DetectedLanguage)]
@@ -160,6 +168,7 @@ extension ChatMessageBakeState {
   }
 
   private struct RowCacheInputs {
+    let mcoImage: MCOImageEntry?
     let meshSeq: MeshSeqEntry?
     let formattedText: FormattedTextEntry?
     let cachedURL: URL??
@@ -173,6 +182,8 @@ extension ChatMessageBakeState {
   }
 
   private struct PreparedRow {
+    let mcoImage: MCOImageContent?
+    let newMCOImage: MCOImageEntry?
     let seqParse: ParsedMeshSeqMessage?
     let newMeshSeqParse: MeshSeqEntry?
     let effectiveProse: String
@@ -210,30 +221,80 @@ extension ChatMessageBakeState {
     for message: MessageDTO,
     envInputs: EnvInputs,
     formattingStyle: @autoclosure () -> MessageFormattingStyle,
-    cached: RowCacheInputs
+    cached: RowCacheInputs,
+    decoders: MessageMediaDecoders
   ) -> PreparedRow {
+    let mcoImage: MCOImageContent?
+    let newMCOImage: MCOImageEntry?
     let seqParse: ParsedMeshSeqMessage?
     let newMeshSeqParse: MeshSeqEntry?
-    if let existingMeshSeq = cached.meshSeq, existingMeshSeq.text == message.text {
-      seqParse = existingMeshSeq.parsed
-      newMeshSeqParse = nil
-    } else if MeshSeqCodec.containsTextPrefix(message.text) {
-      let parsed = MeshSeqCodec.parsedSequenceMessage(from: message.text)
-      seqParse = parsed
-      newMeshSeqParse = MeshSeqEntry(text: message.text, parsed: parsed)
-    } else {
+    let rawTextForProse: String
+
+    switch message.content {
+    case let .mcoImageBytes(bytes):
+      if let existing = cached.mcoImage, existing.content == message.content {
+        mcoImage = existing.image
+        newMCOImage = nil
+      } else {
+        let decoded = decoders.decodeMCOImageBytes(bytes)
+        mcoImage = decoded
+        newMCOImage = MCOImageEntry(content: message.content, image: decoded)
+      }
       seqParse = nil
       newMeshSeqParse = nil
+      rawTextForProse = ""
+
+    case let .meshSeqBytes(bytes):
+      mcoImage = nil
+      newMCOImage = nil
+      if let existing = cached.meshSeq, existing.content == message.content {
+        seqParse = existing.parsed
+        newMeshSeqParse = nil
+      } else {
+        let parsed = decoders.parseMeshSeqBytes(bytes)
+        seqParse = parsed
+        newMeshSeqParse = MeshSeqEntry(content: message.content, parsed: parsed)
+      }
+      rawTextForProse = message.text
+
+    case let .text(text, hasInlineMedia):
+      rawTextForProse = text
+      if hasInlineMedia {
+        if let existing = cached.mcoImage, existing.content == message.content {
+          mcoImage = existing.image
+          newMCOImage = nil
+        } else {
+          let decoded = decoders.decodeMCOImageText(text)
+          mcoImage = decoded
+          newMCOImage = MCOImageEntry(content: message.content, image: decoded)
+        }
+        if mcoImage != nil {
+          seqParse = nil
+          newMeshSeqParse = nil
+        } else if let existing = cached.meshSeq, existing.content == message.content {
+          seqParse = existing.parsed
+          newMeshSeqParse = nil
+        } else {
+          let parsed = decoders.parseMeshSeqText(text)
+          seqParse = parsed
+          newMeshSeqParse = MeshSeqEntry(content: message.content, parsed: parsed)
+        }
+      } else {
+        mcoImage = nil
+        newMCOImage = nil
+        seqParse = nil
+        newMeshSeqParse = nil
+      }
     }
 
-    let isMCOImage = MCOImageCodec.isMCOImageText(message.text)
+    let isMCOImage = mcoImage != nil
     let isPureMeshSeq = seqParse?.isPureSequenceMessage ?? false
     let isRichStructuredPayload = isMCOImage || isPureMeshSeq
-    let effectiveProse = seqParse?.proseText ?? message.text
+    let effectiveProse = isMCOImage ? "" : (seqParse?.proseText ?? rawTextForProse)
 
     let formatted: FormattedTextEntry
     let newFormattedText: FormattedTextEntry?
-    if isPureMeshSeq {
+    if isRichStructuredPayload {
       let empty = FormattedTextEntry(text: AttributedString(), mapCoordinate: nil, firstURL: nil)
       formatted = empty
       newFormattedText = cached.formattedText == nil ? empty : nil
@@ -315,6 +376,8 @@ extension ChatMessageBakeState {
     }
 
     return PreparedRow(
+      mcoImage: mcoImage,
+      newMCOImage: newMCOImage,
       seqParse: seqParse,
       newMeshSeqParse: newMeshSeqParse,
       effectiveProse: effectiveProse,
@@ -418,7 +481,8 @@ extension ChatMessageBakeState {
       showDayDivider: flags.showDayDivider,
       incomingAvatar: incomingAvatar,
       translation: translation,
-      parsedMeshSeq: prepared.seqParse
+      parsedMeshSeq: prepared.seqParse,
+      mcoImage: prepared.mcoImage
     )
     return (inputs, mapRequest)
   }
@@ -437,7 +501,8 @@ extension ChatMessageBakeState {
       envInputs: envInputs,
       formattingStyle: formattingStyle ?? MessageFormattingStyle(envInputs: envInputs),
       cached: RowCacheInputs(
-        meshSeq: meshSeqParseCache[id].map { MeshSeqEntry(text: $0.text, parsed: $0.parsed) },
+        mcoImage: mcoImageCache[id].map { MCOImageEntry(content: $0.content, image: $0.image) },
+        meshSeq: meshSeqParseCache[id].map { MeshSeqEntry(content: $0.content, parsed: $0.parsed) },
         formattedText: formattedTextCache[id].map {
           FormattedTextEntry(text: $0.text, mapCoordinate: $0.mapCoordinate, firstURL: $0.firstURL)
         },
@@ -449,11 +514,15 @@ extension ChatMessageBakeState {
         hasPreviewImageRef: decodedPreviewAssets[id]?.image != nil,
         hasPreviewIconRef: decodedPreviewAssets[id]?.icon != nil,
         imageIsGIF: imageIsGIF[id] ?? false
-      )
+      ),
+      decoders: mediaDecoders
     )
 
+    if let entry = prepared.newMCOImage {
+      mcoImageCache[id] = (content: entry.content, image: entry.image)
+    }
     if let entry = prepared.newMeshSeqParse {
-      meshSeqParseCache[id] = (text: entry.text, parsed: entry.parsed)
+      meshSeqParseCache[id] = (content: entry.content, parsed: entry.parsed)
     }
     if let entry = prepared.newFormattedText {
       formattedTextCache[id] = entry.tuple
@@ -522,13 +591,13 @@ extension ChatMessageBakeState {
     Self.senderResolutionFor(message, senderTables: senderTables)
   }
 
-  /// Dispatch is keyed on `message.channelIndex` rather than a conversation
+  /// Dispatch is keyed on `message.channelID` rather than a conversation
   /// context flag so early rebuilds never mis-route channel rows to DMs.
   nonisolated static func senderResolutionFor(
     _ message: MessageDTO,
     senderTables: ChatSenderTables
   ) -> NodeNameResolution {
-    if message.channelIndex != nil {
+    if message.channelID != nil {
       return MessageBubbleConfiguration.resolveSenderName(
         for: message,
         contacts: senderTables.contacts,
@@ -557,32 +626,13 @@ extension ChatMessageBakeState {
   /// drops before the items are built; the divider id must survive that filter, so advance
   /// past any hidden row to the next visible one (toward newer), which renders at the same
   /// visual position.
-  func computeDividerPosition(from messages: [MessageDTO], unreadCount: Int, isDM: Bool) {
+  func computeDividerPosition(from messages: [MessageDTO], unreadCount: Int) {
     guard !dividerComputed, unreadCount > Self.newMessagesDividerThreshold else { return }
-    var dividerIndex = max(0, messages.count - unreadCount)
-    while dividerIndex < messages.count, isHiddenOutgoingReaction(messages[dividerIndex], isDM: isDM) {
-      dividerIndex += 1
-    }
+    let dividerIndex = max(0, messages.count - unreadCount)
     if dividerIndex < messages.count {
       newMessagesDividerMessageID = messages[dividerIndex].id
     }
     dividerComputed = true
-  }
-
-  // MARK: - Reaction Filtering
-
-  /// Filter out outgoing reaction messages unless they failed to send.
-  /// Reaction messages are hidden from the UI to avoid clutter since they're displayed as badges.
-  /// - Parameters:
-  ///   - messages: The messages to filter
-  ///   - isDM: Whether these are DM messages (uses parseDM) or channel messages (uses parse)
-  /// - Returns: Filtered messages with successful outgoing reactions removed
-  func filterOutgoingReactionMessages(_ messages: [MessageDTO], isDM: Bool) -> [MessageDTO] {
-    messages.filter { !isHiddenOutgoingReaction($0, isDM: isDM) }
-  }
-
-  func isHiddenOutgoingReaction(_ message: MessageDTO, isDM: Bool) -> Bool {
-    message.isHiddenOutgoingReaction(isDM: isDM)
   }
 
   // MARK: - Unified Off-Main Bake
@@ -595,8 +645,11 @@ extension ChatMessageBakeState {
     let formattedSnapshot = formattedTextCache.mapValues {
       FormattedTextEntry(text: $0.text, mapCoordinate: $0.mapCoordinate, firstURL: $0.firstURL)
     }
+    let mcoImageSnapshot = mcoImageCache.mapValues {
+      MCOImageEntry(content: $0.content, image: $0.image)
+    }
     let meshSeqSnapshot = meshSeqParseCache.mapValues {
-      MeshSeqEntry(text: $0.text, parsed: $0.parsed)
+      MeshSeqEntry(content: $0.content, parsed: $0.parsed)
     }
     var previewImageRefs = Set<UUID>()
     var previewIconRefs = Set<UUID>()
@@ -614,6 +667,7 @@ extension ChatMessageBakeState {
       dimensionsStore: inlineImageDimensionsStore,
       imageURLsServingPages: imageURLsServingPages,
       formattedTextCache: formattedSnapshot,
+      mcoImageCache: mcoImageSnapshot,
       meshSeqParseCache: meshSeqSnapshot,
       cachedURLs: cachedURLs,
       detectedLanguages: detectedLanguages,
@@ -623,13 +677,14 @@ extension ChatMessageBakeState {
       hasInlineImageRef: Set(decodedImages.keys),
       hasPreviewImageRef: previewImageRefs,
       hasPreviewIconRef: previewIconRefs,
-      imageIsGIF: imageIsGIF
+      imageIsGIF: imageIsGIF,
+      mediaDecoders: mediaDecoders
     )
   }
 
-  /// Single cancellable off-main Bake pass combining MeshSeq parsing, text
-  /// formatting, URL extraction, wait-free decoded-cache rehydration, language
-  /// detection, and `MessageItem` construction with Anchor metadata.
+  /// Single cancellable off-main Bake pass combining MCOimg/MeshSeq decoding,
+  /// text formatting, URL extraction, wait-free decoded-cache rehydration,
+  /// language detection, and `MessageItem` construction with Anchor metadata.
   @concurrent
   nonisolated static func performBakeOffMain(_ snapshot: BakeSnapshot) async -> BakeOutput? {
     let messages = snapshot.messages
@@ -639,6 +694,7 @@ extension ChatMessageBakeState {
     var items: [MessageItem] = []
     items.reserveCapacity(messages.count)
     var newFormattedTexts: [(UUID, FormattedTextEntry)] = []
+    var newMCOImages: [(UUID, MCOImageEntry)] = []
     var newMeshSeqParses: [(UUID, MeshSeqEntry)] = []
     var newCachedURLs: [(UUID, URL?)] = []
     var newDetectedLanguages: [(UUID, DetectedLanguage)] = []
@@ -655,6 +711,7 @@ extension ChatMessageBakeState {
         envInputs: envInputs,
         formattingStyle: style,
         cached: RowCacheInputs(
+          mcoImage: snapshot.mcoImageCache[id],
           meshSeq: snapshot.meshSeqParseCache[id],
           formattedText: snapshot.formattedTextCache[id],
           cachedURL: snapshot.cachedURLs[id],
@@ -665,9 +722,13 @@ extension ChatMessageBakeState {
           hasPreviewImageRef: snapshot.hasPreviewImageRef.contains(id),
           hasPreviewIconRef: snapshot.hasPreviewIconRef.contains(id),
           imageIsGIF: snapshot.imageIsGIF[id] ?? false
-        )
+        ),
+        decoders: snapshot.mediaDecoders
       )
 
+      if let entry = prepared.newMCOImage {
+        newMCOImages.append((id, entry))
+      }
       if let entry = prepared.newMeshSeqParse {
         newMeshSeqParses.append((id, entry))
       }
@@ -714,6 +775,7 @@ extension ChatMessageBakeState {
       itemIndexByID: items.indexByID(),
       dividerMessageID: snapshot.dividerMessageID,
       newFormattedTexts: newFormattedTexts,
+      newMCOImages: newMCOImages,
       newMeshSeqParses: newMeshSeqParses,
       newCachedURLs: newCachedURLs,
       newDetectedLanguages: newDetectedLanguages,
@@ -725,8 +787,11 @@ extension ChatMessageBakeState {
 
   /// Commits off-main bake deltas into the shared cache and prunes stale entries.
   func applyBakeOutput(_ output: BakeOutput, liveMessages: [MessageDTO]) {
+    for (id, entry) in output.newMCOImages {
+      mcoImageCache[id] = (content: entry.content, image: entry.image)
+    }
     for (id, entry) in output.newMeshSeqParses {
-      meshSeqParseCache[id] = (text: entry.text, parsed: entry.parsed)
+      meshSeqParseCache[id] = (content: entry.content, parsed: entry.parsed)
     }
     for (id, entry) in output.newFormattedTexts where formattedTextCache[id] == nil {
       formattedTextCache[id] = entry.tuple
@@ -751,9 +816,12 @@ extension ChatMessageBakeState {
     }
     mapPreviewRequestIndex = output.mapPreviewRequestIndex
 
-    if formattedTextCache.count > liveMessages.count || meshSeqParseCache.count > liveMessages.count {
+    if formattedTextCache.count > liveMessages.count
+      || mcoImageCache.count > liveMessages.count
+      || meshSeqParseCache.count > liveMessages.count {
       let liveIDs = Set(liveMessages.map(\.id))
       formattedTextCache = formattedTextCache.filter { liveIDs.contains($0.key) }
+      mcoImageCache = mcoImageCache.filter { liveIDs.contains($0.key) }
       meshSeqParseCache = meshSeqParseCache.filter { liveIDs.contains($0.key) }
     }
   }

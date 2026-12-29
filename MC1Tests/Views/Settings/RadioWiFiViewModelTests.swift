@@ -54,7 +54,6 @@ struct RadioWiFiViewModelTests {
     ) async throws -> SettingsService {
       let deviceID = UUID()
       let seeded = Self.makeDevice(radioID: radioID, firmwareVersion: firmwareVersion).copy {
-        $0.id = deviceID
         $0.connectionMethods = [.bluetooth(peripheralUUID: deviceID, displayName: nil)]
       }
       let container = try TestRustSeed.openContainer(devices: [seeded], clock: TestRustClock())
@@ -72,7 +71,6 @@ struct RadioWiFiViewModelTests {
       let mock = TestRadioTransport(firmwareVersion: firmwareVersion)
       let deviceID = UUID()
       let device = makeDevice(radioID: radioID, firmwareVersion: firmwareVersion).copy {
-        $0.id = deviceID
         $0.connectionMethods = [.bluetooth(peripheralUUID: deviceID, displayName: nil)]
       }
       let container: TestRustContainer
@@ -97,7 +95,6 @@ struct RadioWiFiViewModelTests {
 
     static func makeDevice(radioID: UUID, firmwareVersion: UInt8) -> DeviceDTO {
       DeviceDTO(
-        id: UUID(),
         radioID: radioID,
         publicKey: Data(repeating: 0x01, count: 32),
         nodeName: "TestRadio",
@@ -128,7 +125,7 @@ struct RadioWiFiViewModelTests {
         advertLocationPolicy: 0,
         lastConnected: Date(),
         lastContactSync: 0,
-        isActive: true,
+        pairingState: .paired,
         ocvPreset: nil,
         customOCVArrayString: nil,
         connectionMethods: []

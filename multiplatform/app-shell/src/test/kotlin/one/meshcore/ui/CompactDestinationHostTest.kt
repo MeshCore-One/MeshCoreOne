@@ -61,6 +61,8 @@ import one.meshcore.map.ui.MapScreen
 import one.meshcore.map.ui.MapScreenViewModel
 import one.meshcore.model.Uuid
 import one.meshcore.navigation.AppTab
+import one.meshcore.navigation.ChatRoute
+import one.meshcore.navigation.ContactRef
 import one.meshcore.navigation.NavigationCoordinator
 import one.meshcore.navigation.NotificationConversationOpen
 import one.meshcore.navigation.PendingConversationOpen
@@ -119,22 +121,24 @@ class CompactDestinationHostTest {
                 }
             }
             waitForIdle()
-            coordinator.navigateToChat("contact-a")
-            coordinator.navigateToChat("contact-b")
+            val convA = ChatRoute.Direct(ContactRef.ById(CONTACT_A_ID)).conversationId
+            val convB = ChatRoute.Direct(ContactRef.ById(CONTACT_B_ID)).conversationId
+            coordinator.navigateToChat(CONTACT_A_ID)
+            coordinator.navigateToChat(CONTACT_B_ID)
             waitForIdle()
-            onNodeWithTag(detailTag("direct:contact-b")).assertIsDisplayed()
+            onNodeWithTag(detailTag(convB)).assertIsDisplayed()
             onNodeWithTag(LIST_TAG).assertDoesNotExist()
 
             backInput.backCompleted()
             waitForIdle()
-            onNodeWithTag(detailTag("direct:contact-a")).assertIsDisplayed()
-            onNodeWithTag(detailTag("direct:contact-b")).assertDoesNotExist()
+            onNodeWithTag(detailTag(convA)).assertIsDisplayed()
+            onNodeWithTag(detailTag(convB)).assertDoesNotExist()
 
             backInput.backCompleted()
             waitForIdle()
             onNodeWithTag(LIST_TAG).assertIsDisplayed()
-            onNodeWithTag(detailTag("direct:contact-a")).assertDoesNotExist()
-            assertNull(coordinator.selectedContactId.value)
+            onNodeWithTag(detailTag(convA)).assertDoesNotExist()
+            assertNull(coordinator.selectedContact.value)
         }
     }
 
@@ -157,34 +161,36 @@ class CompactDestinationHostTest {
                 }
             }
             waitForIdle()
-            coordinator.navigateToChat("contact-a")
-            coordinator.navigateToChat("contact-b")
+            val convA = ChatRoute.Direct(ContactRef.ById(CONTACT_A_ID)).conversationId
+            val convB = ChatRoute.Direct(ContactRef.ById(CONTACT_B_ID)).conversationId
+            coordinator.navigateToChat(CONTACT_A_ID)
+            coordinator.navigateToChat(CONTACT_B_ID)
             waitForIdle()
-            onNodeWithTag(detailTag("direct:contact-b")).assertIsDisplayed()
-            onNodeWithTag(detailTag("direct:contact-a")).assertDoesNotExist()
+            onNodeWithTag(detailTag(convB)).assertIsDisplayed()
+            onNodeWithTag(detailTag(convA)).assertDoesNotExist()
 
             backInput.backStarted(predictiveDrag(progress = 0f))
             waitForIdle()
-            assertEquals("direct:contact-b", coordinator.chatsSelectedRoute.value?.conversationId)
+            assertEquals(convB, coordinator.chatsSelectedRoute.value?.conversationId)
 
             backInput.backProgressed(predictiveDrag(progress = DRAG_PROGRESS))
             waitForIdle()
-            assertEquals("direct:contact-b", coordinator.chatsSelectedRoute.value?.conversationId)
+            assertEquals(convB, coordinator.chatsSelectedRoute.value?.conversationId)
             onNodeWithTag(LIST_TAG).assertDoesNotExist()
 
             backInput.backCancelled()
             waitForIdle()
-            assertEquals("direct:contact-b", coordinator.chatsSelectedRoute.value?.conversationId)
-            onNodeWithTag(detailTag("direct:contact-b")).assertIsDisplayed()
-            onNodeWithTag(detailTag("direct:contact-a")).assertDoesNotExist()
+            assertEquals(convB, coordinator.chatsSelectedRoute.value?.conversationId)
+            onNodeWithTag(detailTag(convB)).assertIsDisplayed()
+            onNodeWithTag(detailTag(convA)).assertDoesNotExist()
 
             backInput.backStarted(predictiveDrag(progress = 0f))
             backInput.backProgressed(predictiveDrag(progress = DRAG_PROGRESS))
             backInput.backCompleted()
             waitForIdle()
-            assertEquals("direct:contact-a", coordinator.chatsSelectedRoute.value?.conversationId)
-            onNodeWithTag(detailTag("direct:contact-a")).assertIsDisplayed()
-            onNodeWithTag(detailTag("direct:contact-b")).assertDoesNotExist()
+            assertEquals(convA, coordinator.chatsSelectedRoute.value?.conversationId)
+            onNodeWithTag(detailTag(convA)).assertIsDisplayed()
+            onNodeWithTag(detailTag(convB)).assertDoesNotExist()
         }
     }
 
@@ -207,21 +213,22 @@ class CompactDestinationHostTest {
                 }
             }
             waitForIdle()
-            coordinator.navigateToChat("contact-a")
+            val convA = ChatRoute.Direct(ContactRef.ById(CONTACT_A_ID)).conversationId
+            coordinator.navigateToChat(CONTACT_A_ID)
             waitForIdle()
-            onNodeWithTag(detailTag("direct:contact-a")).assertIsDisplayed()
+            onNodeWithTag(detailTag(convA)).assertIsDisplayed()
             onNodeWithTag(LIST_TAG).assertDoesNotExist()
 
             backInput.backStarted(predictiveDrag(progress = 0f))
             backInput.backProgressed(predictiveDrag(progress = DRAG_PROGRESS))
             waitForIdle()
-            assertEquals("direct:contact-a", coordinator.chatsSelectedRoute.value?.conversationId)
+            assertEquals(convA, coordinator.chatsSelectedRoute.value?.conversationId)
             onNodeWithTag(LIST_TAG).assertIsDisplayed()
 
             backInput.backCancelled()
             waitForIdle()
-            assertEquals("direct:contact-a", coordinator.chatsSelectedRoute.value?.conversationId)
-            onNodeWithTag(detailTag("direct:contact-a")).assertIsDisplayed()
+            assertEquals(convA, coordinator.chatsSelectedRoute.value?.conversationId)
+            onNodeWithTag(detailTag(convA)).assertIsDisplayed()
             onNodeWithTag(LIST_TAG).assertDoesNotExist()
 
             backInput.backStarted(predictiveDrag(progress = 0f))
@@ -230,7 +237,7 @@ class CompactDestinationHostTest {
             waitForIdle()
             assertNull(coordinator.chatsSelectedRoute.value)
             onNodeWithTag(LIST_TAG).assertIsDisplayed()
-            onNodeWithTag(detailTag("direct:contact-a")).assertDoesNotExist()
+            onNodeWithTag(detailTag(convA)).assertDoesNotExist()
         }
     }
 
@@ -247,8 +254,8 @@ class CompactDestinationHostTest {
                         modifier = Modifier.size(COMPACT_WIDTH, WINDOW_HEIGHT),
                         windowAdaptiveInfo = testAdaptiveInfo(COMPACT_WIDTH),
                         nodesContent = { Box(Modifier.fillMaxSize().testTag(NODES_TAG)) },
-                        contactDetailContent = { contactId, _ ->
-                            Box(Modifier.fillMaxSize().testTag(contactTag(contactId)))
+                        contactDetailContent = { contact, _ ->
+                            Box(Modifier.fillMaxSize().testTag(contactTag(contact.routeKey)))
                         },
                         discoveryContent = { Box(Modifier.fillMaxSize().testTag(DISCOVERY_TAG)) },
                     )
@@ -257,15 +264,15 @@ class CompactDestinationHostTest {
             waitForIdle()
             coordinator.navigateToContactDetail(CONTACT_ID)
             waitForIdle()
-            onNodeWithTag(contactTag(CONTACT_ID)).assertIsDisplayed()
-            assertEquals(CONTACT_ID, coordinator.selectedContactId.value)
+            onNodeWithTag(contactTag(ContactRef.ById(CONTACT_ID).routeKey)).assertIsDisplayed()
+            assertEquals(ContactRef.ById(CONTACT_ID), coordinator.selectedContact.value)
             val stored = runBlocking { preferences.snapshot() }
-            assertFalse(stored.values.any { it == CONTACT_ID })
+            assertFalse(stored.values.any { it == CONTACT_ID.value })
 
             backInput.backCompleted()
             waitForIdle()
             onNodeWithTag(NODES_TAG).assertIsDisplayed()
-            assertNull(coordinator.selectedContactId.value)
+            assertNull(coordinator.selectedContact.value)
 
             coordinator.navigateToDiscovery()
             waitForIdle()
@@ -301,8 +308,8 @@ class CompactDestinationHostTest {
                             modifier = Modifier.size(COMPACT_WIDTH, WINDOW_HEIGHT),
                             windowAdaptiveInfo = testAdaptiveInfo(COMPACT_WIDTH),
                             nodesContent = { NodesSegmentSlot(service = service, radio = radio, probe = probe) },
-                            contactDetailContent = { contactId, _ ->
-                                Box(Modifier.fillMaxSize().testTag(contactTag(contactId)))
+                            contactDetailContent = { contact, _ ->
+                                Box(Modifier.fillMaxSize().testTag(contactTag(contact.routeKey)))
                             },
                         )
                     }
@@ -321,7 +328,7 @@ class CompactDestinationHostTest {
 
                     coordinator.navigateToContactDetail(CONTACT_ID)
                     waitForIdle()
-                    onNodeWithTag(contactTag(CONTACT_ID)).assertIsDisplayed()
+                    onNodeWithTag(contactTag(ContactRef.ById(CONTACT_ID).routeKey)).assertIsDisplayed()
                     onNodeWithTag(SEGMENT_TAG).assertDoesNotExist()
                     assertEquals(0, probe.compositions)
 
@@ -333,7 +340,7 @@ class CompactDestinationHostTest {
                     assertEquals(segment, checkNotNull(probe.viewModel).listState.value.segment)
                     onNodeWithTag(SEGMENT_TAG).assertIsDisplayed()
                     onNodeWithTag(SEGMENT_TAG).assertTextEquals(segment.raw)
-                    assertNull(coordinator.selectedContactId.value)
+                    assertNull(coordinator.selectedContact.value)
                 }
             }
         }
@@ -391,9 +398,10 @@ class CompactDestinationHostTest {
     @Test
     fun tabSwitchKeepsDestinationStateAndClearedContactsStayGone() {
         val coordinator = NavigationCoordinator(hostScope())
-        val chatContact = Uuid.normalized("a0000000-0000-0000-0000-0000000000a1").value
-        val staleContact = Uuid.normalized("b0000000-0000-0000-0000-0000000000b2").value
-        val chatTag = detailTag("direct:$chatContact")
+        val chatContact = Uuid.normalized("a0000000-0000-0000-0000-0000000000a1")
+        val staleContact = Uuid.normalized("b0000000-0000-0000-0000-0000000000b2")
+        val staleRef = ContactRef.ById(staleContact)
+        val chatTag = detailTag(ChatRoute.Direct(ContactRef.ById(chatContact)).conversationId)
         val pending = PendingConversationOpen<NotificationConversationOpen>()
         pending.markReady { open -> coordinator.openDirectNotification(open) }
         runComposeUiTest {
@@ -415,8 +423,8 @@ class CompactDestinationHostTest {
                                     .clickable { visits += 1 },
                             )
                         },
-                        contactDetailContent = { contactId, _ ->
-                            Box(Modifier.fillMaxSize().testTag(contactTag(contactId)))
+                        contactDetailContent = { contact, _ ->
+                            Box(Modifier.fillMaxSize().testTag(contactTag(contact.routeKey)))
                         },
                     )
                 }
@@ -431,7 +439,7 @@ class CompactDestinationHostTest {
             coordinator.selectTab(AppTab.NODES)
             coordinator.navigateToContactDetail(staleContact)
             waitForIdle()
-            onNodeWithTag(contactTag(staleContact)).assertIsDisplayed()
+            onNodeWithTag(contactTag(staleRef.routeKey)).assertIsDisplayed()
 
             coordinator.selectTab(AppTab.CHATS)
             waitForIdle()
@@ -440,38 +448,38 @@ class CompactDestinationHostTest {
 
             coordinator.selectTab(AppTab.NODES)
             waitForIdle()
-            onNodeWithTag(contactTag(staleContact)).assertIsDisplayed()
-            assertEquals(staleContact, coordinator.selectedContactId.value)
+            onNodeWithTag(contactTag(staleRef.routeKey)).assertIsDisplayed()
+            assertEquals(staleRef, coordinator.selectedContact.value)
 
-            pending.submit(NotificationConversationOpen(ConversationKey.direct(Uuid.normalized(chatContact)).value))
+            pending.submit(NotificationConversationOpen(ConversationKey.direct(chatContact).value))
             waitForIdle()
             onNodeWithTag(chatTag).assertIsDisplayed()
             onNodeWithTag(chatTag).assertTextEquals(RETAINED_VISIT)
-            assertEquals(staleContact, coordinator.selectedContactId.value)
+            assertEquals(staleRef, coordinator.selectedContact.value)
 
             coordinator.selectTab(AppTab.NODES)
             waitForIdle()
-            onNodeWithTag(contactTag(staleContact)).assertIsDisplayed()
+            onNodeWithTag(contactTag(staleRef.routeKey)).assertIsDisplayed()
 
             coordinator.navigateToContacts()
             waitForIdle()
-            onNodeWithTag(contactTag(staleContact)).assertDoesNotExist()
+            onNodeWithTag(contactTag(staleRef.routeKey)).assertDoesNotExist()
             onNodeWithTag(NODES_TAG).assertIsDisplayed()
-            assertNull(coordinator.selectedContactId.value)
+            assertNull(coordinator.selectedContact.value)
 
             coordinator.selectTab(AppTab.CHATS)
             waitForIdle()
             onNodeWithTag(chatTag).assertTextEquals(RETAINED_VISIT)
             coordinator.selectTab(AppTab.NODES)
             waitForIdle()
-            onNodeWithTag(contactTag(staleContact)).assertDoesNotExist()
+            onNodeWithTag(contactTag(staleRef.routeKey)).assertDoesNotExist()
             onNodeWithTag(NODES_TAG).assertIsDisplayed()
-            assertNull(coordinator.selectedContactId.value)
+            assertNull(coordinator.selectedContact.value)
 
             coordinator.clearPerRadioSelection()
             waitForIdle()
-            onNodeWithTag(contactTag(staleContact)).assertDoesNotExist()
-            assertNull(coordinator.selectedContactId.value)
+            onNodeWithTag(contactTag(staleRef.routeKey)).assertDoesNotExist()
+            assertNull(coordinator.selectedContact.value)
             assertNull(coordinator.chatsSelectedRoute.value)
             coordinator.selectTab(AppTab.CHATS)
             waitForIdle()
@@ -479,7 +487,7 @@ class CompactDestinationHostTest {
             onNodeWithTag(LIST_TAG).assertIsDisplayed()
             coordinator.selectTab(AppTab.NODES)
             waitForIdle()
-            onNodeWithTag(contactTag(staleContact)).assertDoesNotExist()
+            onNodeWithTag(contactTag(staleRef.routeKey)).assertDoesNotExist()
             onNodeWithTag(NODES_TAG).assertIsDisplayed()
             onNodeWithTag(chatTag).assertDoesNotExist()
         }
@@ -845,9 +853,10 @@ class CompactDestinationHostTest {
                     )
                 }
             }
-            coordinator.navigateToChat("contact-a")
+            val convA = ChatRoute.Direct(ContactRef.ById(CONTACT_A_ID)).conversationId
+            coordinator.navigateToChat(CONTACT_A_ID)
             waitForIdle()
-            onNodeWithTag(detailTag("direct:contact-a")).assertIsDisplayed()
+            onNodeWithTag(detailTag(convA)).assertIsDisplayed()
             onNodeWithTag(LIST_TAG).assertDoesNotExist()
         }
         runComposeUiTest {
@@ -866,7 +875,7 @@ class CompactDestinationHostTest {
             }
             waitForIdle()
             onNodeWithTag(LIST_TAG).assertIsDisplayed()
-            onNodeWithTag(detailTag("direct:contact-a")).assertIsDisplayed()
+            onNodeWithTag(detailTag(ChatRoute.Direct(ContactRef.ById(CONTACT_A_ID)).conversationId)).assertIsDisplayed()
         }
     }
 
@@ -888,8 +897,8 @@ class CompactDestinationHostTest {
                         modifier = Modifier.size(COMPACT_WIDTH, WINDOW_HEIGHT),
                         windowAdaptiveInfo = testAdaptiveInfo(COMPACT_WIDTH),
                         nodesContent = { Box(Modifier.fillMaxSize().testTag(NODES_TAG)) },
-                        contactDetailContent = { contactId, _ ->
-                            Box(Modifier.fillMaxSize().testTag(contactTag(contactId)))
+                        contactDetailContent = { contact, _ ->
+                            Box(Modifier.fillMaxSize().testTag(contactTag(contact.routeKey)))
                         },
                     )
                 }
@@ -897,17 +906,17 @@ class CompactDestinationHostTest {
             waitForIdle()
             coordinator.navigateToContactDetail(CONTACT_ID)
             waitForIdle()
-            onNodeWithTag(contactTag(CONTACT_ID)).assertIsDisplayed()
+            onNodeWithTag(contactTag(ContactRef.ById(CONTACT_ID).routeKey)).assertIsDisplayed()
 
             backInput.backCompleted()
             waitForIdle()
             assertTrue(coordinator.modalStack.value.isEmpty())
-            onNodeWithTag(contactTag(CONTACT_ID)).assertIsDisplayed()
-            assertEquals(CONTACT_ID, coordinator.selectedContactId.value)
+            onNodeWithTag(contactTag(ContactRef.ById(CONTACT_ID).routeKey)).assertIsDisplayed()
+            assertEquals(ContactRef.ById(CONTACT_ID), coordinator.selectedContact.value)
 
             backInput.backCompleted()
             waitForIdle()
-            assertNull(coordinator.selectedContactId.value)
+            assertNull(coordinator.selectedContact.value)
             onNodeWithTag(NODES_TAG).assertIsDisplayed()
         }
     }
@@ -1060,7 +1069,9 @@ class CompactDestinationHostTest {
             ChatFilter.ROOMS,
             ChatFilter.UNREAD,
         )
-        const val CONTACT_ID = "contact-1"
+        val CONTACT_ID = Uuid.normalized("B0000000-0000-0000-0000-000000000001")
+        val CONTACT_A_ID = Uuid.normalized("B0000000-0000-0000-0000-00000000000A")
+        val CONTACT_B_ID = Uuid.normalized("B0000000-0000-0000-0000-00000000000B")
         const val LIST_ERROR = "list fail"
         const val FAVORITE_KEY_BYTE = 0x21
         val RETAINED_SEGMENTS = listOf(NodeSegment.REPEATERS, NodeSegment.ROOMS, NodeSegment.CONTACTS)

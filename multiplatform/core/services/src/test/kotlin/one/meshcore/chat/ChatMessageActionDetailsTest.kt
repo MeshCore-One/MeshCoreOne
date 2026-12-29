@@ -1,5 +1,6 @@
 package one.meshcore.chat
 
+import one.meshcore.backup.MessagePayloadKind
 import one.meshcore.chat.ChatConstants
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.RouteType
@@ -103,10 +104,10 @@ class ChatMessageActionDetailsTest {
         )
         val uncorrelatedNoRegion = ChatFixtures.message(
             direction = MessageDirection.INCOMING,
-            channelIndex = 0,
+            channelID = ChatFixtures.CHANNEL,
         ).copy(routeType = null, regionScope = null)
         val uncorrelatedDirect = ChatFixtures.message(direction = MessageDirection.INCOMING).copy(
-            channelIndex = null,
+            channelID = null,
             pathLength = ChatConstants.FLOOD_PATH_SENTINEL,
             routeType = null,
             regionScope = "US915",
@@ -119,7 +120,7 @@ class ChatMessageActionDetailsTest {
 
         val storedFlood = ChatFixtures.message(
             direction = MessageDirection.INCOMING,
-            channelIndex = 0,
+            channelID = ChatFixtures.CHANNEL,
         ).copy(routeType = null, regionScope = "Cascade")
         val storedRegion = ChatMessageActionDetails.lines(storedFlood)
             .filterIsInstance<ChatMessageActionDetails.Line.FloodRegion>()
@@ -128,7 +129,7 @@ class ChatMessageActionDetailsTest {
 
         val storedAmbiguous = ChatFixtures.message(
             direction = MessageDirection.INCOMING,
-            channelIndex = 0,
+            channelID = ChatFixtures.CHANNEL,
         ).copy(routeType = null, regionScopeMatches = listOf("North", "South"))
         val ambiguousRegion = ChatMessageActionDetails.lines(storedAmbiguous)
             .filterIsInstance<ChatMessageActionDetails.Line.FloodRegion>()
@@ -207,11 +208,15 @@ class ChatMessageActionDetailsTest {
         val message = ChatFixtures.message(
             text = sampleIm4,
             direction = MessageDirection.INCOMING,
-            channelIndex = 0,
+            channelID = ChatFixtures.CHANNEL,
             senderNodeName = "Alice",
             senderTimestamp = 0L,
             timestampCorrected = true,
-        ).copy(deduplicationKey = "channel-mcoimg:unique")
+        ).copy(
+            deduplicationKey = "channel-mcoimg:unique",
+            payloadKind = MessagePayloadKind.MCO_IMAGE,
+            hasWireSendTime = false,
+        )
         val lines = ChatMessageActionDetails.lines(message)
         assertTrue(lines.none { it is ChatMessageActionDetails.Line.Sent })
         assertTrue(lines.none { it is ChatMessageActionDetails.Line.OriginalSendTime })

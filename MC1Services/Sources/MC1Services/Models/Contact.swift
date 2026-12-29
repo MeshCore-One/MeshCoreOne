@@ -40,6 +40,7 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
   public private(set) var hasAvatar: Bool
   public private(set) var avatarUpdatedAt: Date?
   public private(set) var isMyNode: Bool
+  public let isVirtualLocalCli: Bool
   /// Nil means never checked. Empty means checked with no version.
   public let myNodeFirmwareVersion: String?
 
@@ -70,6 +71,7 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
     customOCVArrayString: String? = nil,
     avatarImageData: Data? = nil,
     isMyNode: Bool = false,
+    isVirtualLocalCli: Bool = false,
     myNodeFirmwareVersion: String? = nil,
     hasAvatar: Bool? = nil,
     avatarUpdatedAt: Date? = nil
@@ -101,6 +103,7 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
     self.hasAvatar = hasAvatar ?? (avatarImageData != nil)
     self.avatarUpdatedAt = avatarUpdatedAt
     self.isMyNode = isMyNode
+    self.isVirtualLocalCli = isVirtualLocalCli
     self.myNodeFirmwareVersion = myNodeFirmwareVersion
   }
 
@@ -249,7 +252,7 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
   /// Match used by `ConnectionManager.removeStaleNodes` for the given cutoff
   /// (epoch seconds). Favorites never match.
   public func matchesStaleNodePrune(cutoff: UInt32) -> Bool {
-    !isFavorite && recencyTimestamp < cutoff
+    !isFavorite && !isVirtualLocalCli && recencyTimestamp < cutoff
   }
 
   public var recencyDate: Date {

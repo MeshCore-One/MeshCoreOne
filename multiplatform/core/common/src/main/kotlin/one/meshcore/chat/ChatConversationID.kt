@@ -6,6 +6,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import one.meshcore.backup.MessageDto
+import one.meshcore.backup.MessagePayloadKind
 import one.meshcore.chat.pathdetail.PathEncoding
 import one.meshcore.contact.utf8BytePrefix
 import one.meshcore.crypto.sha256
@@ -53,15 +54,15 @@ data class ChatConversationID(val radioID: Uuid, val conversation: ConversationK
     sealed interface ConversationKey {
         data class Dm(val contactID: Uuid) : ConversationKey
 
-        data class Channel(val channelIndex: Int) : ConversationKey
+        data class Channel(val channelID: Uuid) : ConversationKey
     }
 
     companion object {
         fun dm(radioID: Uuid, contactID: Uuid): ChatConversationID =
             ChatConversationID(radioID, ConversationKey.Dm(contactID))
 
-        fun channel(radioID: Uuid, channelIndex: Int): ChatConversationID =
-            ChatConversationID(radioID, ConversationKey.Channel(channelIndex))
+        fun channel(radioID: Uuid, channelID: Uuid): ChatConversationID =
+            ChatConversationID(radioID, ConversationKey.Channel(channelID))
     }
 }
 
@@ -123,7 +124,7 @@ val MessageDto.reactionTimestamp: Long
 
 val MessageDto.isFloodRouted: Boolean
     get() {
-        if (channelIndex != null) return true
+        if (channelID != null) return true
         routeType?.let { return it == RouteType.FLOOD || it == RouteType.TC_FLOOD }
         return pathLength != ChatConstants.FLOOD_PATH_SENTINEL
     }
@@ -313,14 +314,44 @@ data class DirectMessageEnvelope(
 
 data class ChannelMessageEnvelope(
     override val messageID: Uuid,
-    val channelIndex: Int,
+    val channelID: Uuid,
     override val isResend: Boolean = false,
     val messageText: String = "",
     val messageTimestamp: Long = 0,
     val localNodeName: String? = null,
     val textType: TextType = TextType.PLAIN,
     val forceGroupText: Boolean = false,
-) : SendEnvelope
+    val payloadKind: MessagePayloadKind = MessagePayloadKind.TEXT,
+    val mediaBlob: ByteArray? = null,
+) : SendEnvelope {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ChannelMessageEnvelope) return false
+        return messageID == other.messageID &&
+            channelID == other.channelID &&
+            isResend == other.isResend &&
+            messageText == other.messageText &&
+            messageTimestamp == other.messageTimestamp &&
+            localNodeName == other.localNodeName &&
+            textType == other.textType &&
+            forceGroupText == other.forceGroupText &&
+            payloadKind == other.payloadKind &&
+            mediaBlob.contentEquals(other.mediaBlob)
+    }
+
+    override fun hashCode(): Int {
+        var r = messageID.hashCode()
+        r = 31 * r + channelID.hashCode()
+        r = 31 * r + isResend.hashCode()
+        r = 31 * r + messageText.hashCode()
+        r = 31 * r + messageTimestamp.hashCode()
+        r = 31 * r + (localNodeName?.hashCode() ?: 0)
+        r = 31 * r + textType.hashCode()
+        r = 31 * r + forceGroupText.hashCode()
+        r = 31 * r + payloadKind.hashCode()
+        return 31 * r + mediaBlob.contentHashCode()
+    }
+}
 
 // Single-table discriminated send-queue row; keep both send kinds in one table.
 data class PendingSendDto(
@@ -331,7 +362,7 @@ data class PendingSendDto(
     val sequence: Int,
     val enqueuedAtEpochSeconds: Double,
     val contactID: Uuid? = null,
-    val channelIndex: Int? = null,
+    val channelID: Uuid? = null,
     val isResend: Boolean = false,
     val messageText: String = "",
     val messageTimestamp: Long = 0,
@@ -376,7 +407,7 @@ fun ChannelMessageEnvelope.toPendingSendDto(
     kind = PendingSendKind.CHANNEL,
     sequence = sequence,
     enqueuedAtEpochSeconds = enqueuedAtEpochSeconds,
-    channelIndex = channelIndex,
+    channelID = channelID,
     isResend = isResend,
     messageText = messageText,
     messageTimestamp = messageTimestamp,
@@ -397,10 +428,10 @@ fun PendingSendDto.toDirectMessageEnvelope(): DirectMessageEnvelope? {
 
 fun PendingSendDto.toChannelMessageEnvelope(): ChannelMessageEnvelope? {
     if (kind != PendingSendKind.CHANNEL || ackDeadline != null) return null
-    val channelIndex = channelIndex ?: return null
+    val channelID = channelID ?: return null
     return ChannelMessageEnvelope(
         messageID = messageID,
-        channelIndex = channelIndex,
+        channelID = channelID,
         isResend = isResend,
         messageText = messageText,
         messageTimestamp = messageTimestamp,

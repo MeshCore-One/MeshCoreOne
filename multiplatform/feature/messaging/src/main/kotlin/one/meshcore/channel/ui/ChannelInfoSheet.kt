@@ -90,9 +90,11 @@ import one.meshcore.contact.ui.toComposeColor
 import one.meshcore.core.resources.R
 import one.meshcore.meshcore.MeshBridgeException
 import one.meshcore.model.ChannelFloodScope
+import one.meshcore.model.ChannelKind
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
+import one.meshcore.navigation.ChannelRef
 import one.meshcore.navigation.ShellOverlayRoute
 import one.meshcore.settings.PersistentLogger
 import one.meshcore.settings.ui.RegionManagementScreen
@@ -146,7 +148,7 @@ fun ChannelInfoSheet(
     var showClearConfirm by remember { mutableStateOf(false) }
     var lastDestructiveAction by remember { mutableStateOf<DestructiveChannelAction?>(null) }
 
-    val isPrivate = channel.index != 0 && channel.secret.any { it.toInt() != 0 }
+    val isPrivate = channelRequiresSecureWindow(channel)
     ScopedSecureWindowEffect(enabled = isPrivate)
 
     Column(
@@ -336,10 +338,12 @@ private const val CHANNEL_AVATAR_GLYPH_RATIO = 0.4f
 
 enum class ChannelAvatarGlyph { PUBLIC, HASHTAG, PRIVATE }
 
-fun channelAvatarGlyph(channel: ChannelDto): ChannelAvatarGlyph = when {
-    channel.index == 0 -> ChannelAvatarGlyph.PUBLIC
-    channel.name.startsWith("#") -> ChannelAvatarGlyph.HASHTAG
-    else -> ChannelAvatarGlyph.PRIVATE
+fun channelRequiresSecureWindow(channel: ChannelDto): Boolean = channel.kind == ChannelKind.PRIVATE
+
+fun channelAvatarGlyph(channel: ChannelDto): ChannelAvatarGlyph = when (channel.kind) {
+    ChannelKind.PUBLIC -> ChannelAvatarGlyph.PUBLIC
+    ChannelKind.HASHTAG -> ChannelAvatarGlyph.HASHTAG
+    ChannelKind.PRIVATE -> ChannelAvatarGlyph.PRIVATE
 }
 
 data class ChannelFlowProviders(
@@ -356,8 +360,8 @@ data class ChannelFlowProviders(
 
 @Composable
 fun ChannelInfoOverlayHost(
-    channelId: String,
-    loadChannelInfo: suspend (String) -> Pair<ChannelDto, ChannelInfoController.Dependencies>?,
+    channel: ChannelRef,
+    loadChannelInfo: suspend (ChannelRef) -> Pair<ChannelDto, ChannelInfoController.Dependencies>?,
     onNotifyChanged: () -> Unit,
     onDismiss: () -> Unit,
     onManageRegions: () -> Unit,
@@ -365,11 +369,11 @@ fun ChannelInfoOverlayHost(
 ) {
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val currentLoad by rememberUpdatedState(loadChannelInfo)
-    var loaded by remember(channelId) {
+    var loaded by remember(channel) {
         mutableStateOf<Pair<ChannelDto, ChannelInfoController.Dependencies>?>(null)
     }
-    LaunchedEffect(channelId) {
-        val context = currentLoad(channelId)
+    LaunchedEffect(channel) {
+        val context = currentLoad(channel)
         loaded = context
         if (context == null) currentOnDismiss()
     }
@@ -430,12 +434,15 @@ fun ChannelServiceError.userFacingMessage(): String {
 
 @StringRes fun ChannelServiceError.messageResource(): Int? = when (this) {
     is ChannelServiceError.SecretHashingFailed -> R.string.localizable_error_channel_service_secret_hashing_failed
+    is ChannelServiceError.ChannelNotSlotted -> R.string.android_localizable_error_channel_not_slotted
     is ChannelServiceError.SessionError -> sessionCauseResource(cause)
 }
 
 fun ChannelServiceError.messageFormatArgs(): List<Any> = when (this) {
     is ChannelServiceError.SessionError -> sessionCauseArgs(cause)
-    is ChannelServiceError.SecretHashingFailed -> emptyList()
+    is ChannelServiceError.SecretHashingFailed,
+    is ChannelServiceError.ChannelNotSlotted,
+    -> emptyList()
 }
 
 @StringRes private fun sessionCauseResource(cause: Throwable?): Int? = when (cause) {
@@ -495,14 +502,14 @@ fun NotificationLevel.channelLabel(): String = stringResource(
 fun NotificationLevel.notificationAccessibilityDescription(): String =
     stringResource(notificationAccessibilityDescriptionRes())
 
+@StringRes internal fun ChannelDto.typeLabelRes(): Int = when (kind) {
+    ChannelKind.PUBLIC -> R.string.chats_channel_info_channel_type_public
+    ChannelKind.HASHTAG -> R.string.chats_channel_info_channel_type_hashtag
+    ChannelKind.PRIVATE -> R.string.chats_channel_info_channel_type_private
+}
+
 @Composable
-fun ChannelDto.typeLabel(): String = stringResource(
-    when {
-        index == 0 -> R.string.chats_channel_info_channel_type_public
-        name.startsWith("#") -> R.string.chats_channel_info_channel_type_hashtag
-        else -> R.string.chats_channel_info_channel_type_private
-    },
-)
+fun ChannelDto.typeLabel(): String = stringResource(typeLabelRes())
 
 @Composable
 internal fun NotificationLevelRow(

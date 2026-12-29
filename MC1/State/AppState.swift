@@ -63,26 +63,20 @@ final class AppState {
     }
   }
 
-  /// Clears live and saved drafts for backup-affected channel slots. Editors stay
-  /// so a later keystroke starts a new draft.
-  func resetChannelDrafts(slotsByRadio: [UUID: Set<UInt8>]) {
-    for (radioID, indices) in slotsByRadio {
-      for index in indices {
-        let id = ChatConversationID.channel(radioID: radioID, channelIndex: index)
-        chatDraftEditors[id]?.reset()
-      }
-    }
-    draftStore.clearChannelDrafts(slotsByRadio: slotsByRadio)
+  func clearDeletedChannelState(radioID: UUID, channelID: UUID) {
+    let id = ChatConversationID.channel(radioID: radioID, channelID: channelID)
+    meshSeqPlaybackController.stop(ifScopeMatches: .chat(id))
+    chatDraftEditors[id]?.reset()
+    chatDraftEditors.removeValue(forKey: id)
+    draftStore.clearChannelDrafts(radioID: radioID, channelIDs: [channelID])
+    closedChatTailSync?.cancel(for: id)
+    chatCoordinatorRegistry?.remove(for: id)
   }
 
   func flushChatDrafts() {
     for editor in chatDraftEditors.values {
       editor.flush()
     }
-  }
-
-  func retireChatDraftEditor(for id: ChatConversationID) {
-    chatDraftEditors.removeValue(forKey: id)?.retire()
   }
 
   /// Best available location for proximity-based disambiguation.
@@ -207,10 +201,6 @@ final class AppState {
   /// Process-lifetime coordinator registry. Never nil'd after create — that
   /// would strand a bound view model via `bindCoordinator`'s guard.
   private(set) var chatCoordinatorRegistry: ChatCoordinatorRegistry?
-
-  /// Bumped per channel slot when its occupant changes so an open
-  /// `ChatConversationView` can leave and drop its composer.
-  private(set) var channelSlotGenerations: [ChatConversationID: Int] = [:]
 
   /// Re-primes warm chat coordinators when messages arrive for closed
   /// conversations, so a reopen renders the fresh tail on the first frame.
@@ -493,8 +483,8 @@ final class AppState {
   /// Repeater and room admin models. `reset()` drops them with the other radio-scoped tools.
   let remoteAdminWorkspaces = RemoteAdminWorkspaces()
 
-  /// Tracks the device ID for CLI state - reset CLI when device changes
-  private var lastWiredDevice: (deviceID: UUID, radioID: UUID)?
+  /// Tracks the radio ID for workspace state - reset workspaces when radio changes
+  private var lastWiredRadioID: UUID?
 
   // MARK: - Status Pill
 
@@ -542,6 +532,7 @@ final class AppState {
   @ObservationIgnored private var deviceLockObservationTask: Task<Void, Never>?
   @ObservationIgnored private var liveActivityBootstrapTask: Task<Void, Never>?
   @ObservationIgnored private var runtimeActivationTask: Task<Void, Never>?
+  @ObservationIgnored private var draftMigrationTask: Task<Void, Never>?
   @ObservationIgnored private var hasActivatedForBluetoothRestoration = false
 
   // MARK: - Initialization
@@ -748,6 +739,15 @@ final class AppState {
       }
     }
     watchlistRefreshCoordinator.noteRuntimeAttached(host)
+    draftMigrationTask?.cancel()
+    draftMigrationTask = Task { @MainActor [weak self] in
+      guard let self else { return }
+      do {
+        _ = try await draftStore.migrateLegacyChannelDrafts(using: connectionManager.persistenceStore)
+      } catch {
+        logger.warning("Failed to migrate legacy channel drafts: \(error.localizedDescription)")
+      }
+    }
   }
 
   func installProtectedDataObservers(
@@ -811,6 +811,8 @@ final class AppState {
   func shutdown() {
     runtimeActivationTask?.cancel()
     runtimeActivationTask = nil
+    draftMigrationTask?.cancel()
+    draftMigrationTask = nil
     liveActivityBootstrapTask?.cancel()
     liveActivityBootstrapTask = nil
     hasActivatedForBluetoothRestoration = false
@@ -820,9 +822,6 @@ final class AppState {
     cancelFreshPairingOperation()
     cancelStaleNodeCleanup()
     flushChatDrafts()
-    for editor in chatDraftEditors.values {
-      editor.retire()
-    }
     chatDraftEditors.removeAll()
     meshSeqPlaybackController.stop()
     storeState.service.shutdown()
@@ -931,23 +930,13 @@ final class AppState {
     connectionUI.presentPairingFailure(.connectionFailed(deviceID: deviceID, underlying: BLEError.authenticationFailed))
   }
 
-  /// Drops per-slot drafts, cached `ChatCoordinator`s, and the selected route.
-  /// Coordinators outlive the connection, so without eviction the next occupant renders the prior timeline.
   func handleChannelSlotOccupantChanged(radioID: UUID, indices: Set<UInt8>) async {
-    for channelIndex in indices {
-      let id = ChatConversationID.channel(radioID: radioID, channelIndex: channelIndex)
-      retireChatDraftEditor(for: id)
-    }
-    draftStore.clearChannelDrafts(radioID: radioID, indices: indices)
-    for channelIndex in indices {
-      let id = ChatConversationID.channel(radioID: radioID, channelIndex: channelIndex)
-      closedChatTailSync?.cancel(for: id)
-      chatCoordinatorRegistry?.remove(for: id)
-      channelSlotGenerations[id, default: 0] += 1
-    }
     if case let .channel(selected) = navigation.chatsSelectedRoute,
        selected.radioID == radioID,
-       indices.contains(selected.index) {
+       let slotIndex = selected.slotIndex,
+       indices.contains(slotIndex) {
+      let scope = MeshSeqPlaybackScope.chat(.channel(radioID: selected.radioID, channelID: selected.id))
+      meshSeqPlaybackController.stop(ifScopeMatches: scope)
       if navigation.pendingScrollTarget?.conversationID == selected.id {
         navigation.clearPendingScrollToMessage()
       }
@@ -955,7 +944,11 @@ final class AppState {
     }
     refreshConversations()
     if let notificationService = services?.notificationService, !indices.isEmpty {
-      await notificationService.removeDeliveredNotifications(forChannelIndices: indices, radioID: radioID)
+      await notificationService.removeDeliveredNotifications(
+        forChannelIDs: [],
+        radioID: radioID,
+        legacyChannelIndices: indices
+      )
       notificationService.scheduleBadgeUpdate()
     }
   }
@@ -1034,12 +1027,12 @@ final class AppState {
     await connectionUI.wireCallbacks(snapshot: snapshot, connectionManager: connectionManager)
     guard !Task.isCancelled, context.isCurrent(connectionManager) else { return }
 
-    if let previous = lastWiredDevice,
-       snapshot.device.id != previous.deviceID || snapshot.device.radioID != previous.radioID {
+    if let previousRadioID = lastWiredRadioID,
+       snapshot.device.radioID != previousRadioID {
       resetRadioScopedToolWorkspaces()
       navigation.clearPerRadioSelection(preservingConnection: connectionLinkSwitch?.target != nil)
     }
-    lastWiredDevice = (snapshot.device.id, snapshot.device.radioID)
+    lastWiredRadioID = snapshot.device.radioID
     let radioID = snapshot.device.radioID
     await remoteAdminWorkspaces.rebindLiveModelsAfterInPlaceReconnect(
       radioID: radioID,

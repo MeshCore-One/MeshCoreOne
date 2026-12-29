@@ -1,0 +1,9 @@
+[bindings.swift.custom_types.StoreBleMacBytes]
+type_name = "BleMacBytes"
+lift = "try BleMacBytes(data: {})"
+lower = "{}.data"
+
+[bindings.kotlin.custom_types.StoreBleMacBytes]
+type_name = "one.meshcore.rustffi.BleMacBytes"
+lift = "one.meshcore.rustffi.BleMacBytes.fromBytes({})"
+lower = "{}.toBytes()"

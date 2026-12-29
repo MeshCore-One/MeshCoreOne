@@ -22,7 +22,6 @@ class ActivePartitionTracker private constructor(
     private val scope: CoroutineScope,
     private val preferences: PreferencesStore,
     private val liveRadioId: () -> Uuid?,
-    private val fixtureRadioId: () -> Uuid? = { null },
     activeRadioIdFlow: StateFlow<Uuid?>? = null,
 ) {
     constructor(
@@ -30,14 +29,12 @@ class ActivePartitionTracker private constructor(
         scope: CoroutineScope,
         preferences: PreferencesStore,
         liveRadioId: () -> Uuid?,
-        fixtureRadioId: () -> Uuid? = { null },
         activeRadioIdFlow: StateFlow<Uuid?>? = null,
     ) : this(
         storeFactory = { radioId -> RustChatThreadStore({ radioId }, rustHostProvider) },
         scope = scope,
         preferences = preferences,
         liveRadioId = liveRadioId,
-        fixtureRadioId = fixtureRadioId,
         activeRadioIdFlow = activeRadioIdFlow,
     )
 
@@ -66,7 +63,7 @@ class ActivePartitionTracker private constructor(
         }
     }
 
-    fun currentRadioId(): Uuid? = liveRadioId() ?: fixtureRadioId() ?: lastKnownRadioId
+    fun currentRadioId(): Uuid? = liveRadioId() ?: lastKnownRadioId
 
     suspend fun refresh() {
         partitionMutex.withLock {

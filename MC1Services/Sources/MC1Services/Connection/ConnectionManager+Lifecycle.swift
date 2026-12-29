@@ -6,7 +6,7 @@ private enum ConnectionManagerActivationRegistry {
 
 public extension ConnectionManager {
   internal var activeConnectionAttemptDeviceID: UUID? {
-    desiredRequest?.attempt?.identity.deviceID ?? desiredRequest?.target.deviceID ?? activeBLERecovery?.deviceID
+    desiredRequest?.attempt?.identity.bluetoothPeripheralID ?? desiredRequest?.target.deviceID ?? activeBLERecovery?.deviceID
   }
 
   // MARK: - App Lifecycle
@@ -182,10 +182,18 @@ public extension ConnectionManager {
       guard desiredRequest?.id == activationRequestID else { return }
 
       // Auto-reconnect to last device if available
-      if let lastDeviceID = lastConnectedDeviceID {
-        logger.info("Attempting auto-reconnect to last device: \(lastDeviceID)")
+      if lastConnectedRadioID != nil || lastConnectedDeviceID != nil {
+        let lastDeviceID = lastConnectedDeviceID
+        logger.info("Attempting auto-reconnect to last device: \(lastDeviceID?.uuidString ?? lastConnectedRadioID?.uuidString ?? "none")")
         connectionIntent = .wantsConnection
-        let device = try? await persistenceStore.fetchDevice(id: lastDeviceID)
+        let device: DeviceDTO? = if let lastRadioID = lastConnectedRadioID,
+                                    let byRadio = try? await persistenceStore.fetchDevice(radioID: lastRadioID) {
+          byRadio
+        } else if let lastDeviceID {
+          try? await persistenceStore.fetchDevice(bluetoothPeripheralID: lastDeviceID)
+        } else {
+          nil
+        }
         guard desiredRequest?.id == activationRequestID else { return }
         await reconnectLastUsedTransport(device: device, lastDeviceID: lastDeviceID)
       } else {

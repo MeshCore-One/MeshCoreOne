@@ -566,8 +566,7 @@ class ConnectionServiceBootRetireTest {
         try {
             runBlocking {
                 graph.seedRustStore(devices = listOf(unconnectableDevice()))
-                val saved = checkNotNull(graph.deviceStore.fetchDeviceByRadioId(RADIO_ID))
-                graph.preferencesStore.persistLastConnection(saved.id, RADIO_ID, "Unconnectable", "")
+                graph.preferencesStore.persistLastConnection(RADIO_ID, "Unconnectable", "")
             }
             assertNull(graph.textRulesStore.state.value)
             val shadowApp = shadowOf(app)
@@ -600,7 +599,6 @@ class ConnectionServiceBootRetireTest {
     }
 
     private fun unconnectableDevice(): DeviceDto = testDeviceDto(
-        id = DEVICE_ID,
         radioID = RADIO_ID,
         publicKey = ByteArray(PUBLIC_KEY_BYTES),
         nodeName = "Unconnectable",
@@ -616,7 +614,6 @@ class ConnectionServiceBootRetireTest {
         codingRate = 5,
         txPower = 22,
         maxTxPower = 22,
-        isActive = false,
     )
 
     private companion object {

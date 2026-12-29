@@ -25,6 +25,7 @@ import one.meshcore.contact.ChannelMessageDeleting
 import one.meshcore.contact.ContactService
 import one.meshcore.contact.ContactStore
 import one.meshcore.contact.ContactSyncCoordinator
+import one.meshcore.contact.VContactIdentity
 import one.meshcore.contact.removeLocalContact
 import one.meshcore.core.resources.R
 import one.meshcore.meshcore.BridgeErrorCode
@@ -52,6 +53,48 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class BlockedChannelSendersViewModelTest {
+    @Test
+    fun loadRemoteCLIContactsExcludesVirtualLocalCliAndKeepsNormalChat() = runBlocking {
+        val runtime = TestRustRuntime("mc1-remote-cli-filter-")
+        try {
+            val selfKey = ByteArray(32) { 0x77 }
+            val vKey = requireNotNull(VContactIdentity.publicKey(selfKey))
+            val virtualCli = testContactDto(
+                id = Uuid.normalized("C0000000-0000-0000-0000-0000000000A1"),
+                radioID = TEST_RADIO,
+                publicKey = vKey,
+                name = "Local CLI",
+                isVirtualLocalCli = true,
+            )
+            val normal = testContactDto(
+                id = Uuid.normalized("C0000000-0000-0000-0000-0000000000A2"),
+                radioID = TEST_RADIO,
+                publicKey = ByteArray(32) { 0xA2.toByte() },
+                name = "Alice",
+            )
+            val blocked = testContactDto(
+                id = Uuid.normalized("C0000000-0000-0000-0000-0000000000A3"),
+                radioID = TEST_RADIO,
+                publicKey = ByteArray(32) { 0xA3.toByte() },
+                name = "Blocked",
+                isBlocked = true,
+            )
+            runtime.seedBackup(
+                devices = listOf(testDeviceDto(radioID = TEST_RADIO, publicKey = selfKey)),
+                contacts = listOf(virtualCli, normal, blocked),
+            )
+            val service = ContactService(runtime.contactStore, now = { 0L }, engine = runtime.host)
+
+            assertTrue(checkNotNull(runtime.contactStore.fetchContact(virtualCli.id)).isVirtualLocalCli)
+            assertFalse(checkNotNull(runtime.contactStore.fetchContact(normal.id)).isVirtualLocalCli)
+            val eligible = loadRemoteCLIContacts(service, TEST_RADIO)
+
+            assertEquals(listOf(normal.id), eligible.map { it.id })
+        } finally {
+            runtime.close()
+        }
+    }
+
     @Test
     fun loadShowsBlockedSendersNewestFirst() = runBlocking {
         Fixture().use { f ->

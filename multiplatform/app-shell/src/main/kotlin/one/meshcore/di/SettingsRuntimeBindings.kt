@@ -74,7 +74,7 @@ interface SettingsRuntimeBindings {
         remover = StaleNodeRemoving { olderThanDays ->
             val services = activeSession.services
             val radioId = activeSession.radioId
-            if (services == null || radioId == null || services.radioId != radioId) {
+            if (services == null || radioId == null || services.activeRadioId != radioId) {
                 StaleNodeRemovalResult(removed = 0, total = 0, finished = false)
             } else {
                 val before = services.contactService.getContacts(radioId)

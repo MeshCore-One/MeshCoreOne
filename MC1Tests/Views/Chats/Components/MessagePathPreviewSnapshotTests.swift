@@ -215,7 +215,7 @@ struct MessagePathViewModelPreviewTests {
       id: UUID(),
       radioID: UUID(),
       contactID: nil,
-      channelIndex: 0,
+      channelID: UUID(),
       text: "flood",
       timestamp: 1,
       createdAt: Date(),

@@ -14,7 +14,8 @@ import one.meshcore.meshcore.TelemetryResponse
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.Uuid
 import one.meshcore.rust.RustRuntimeHost
-import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.rust.ffi.toFfiPublicKey
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.settings.CommandAuditLogger
 import one.meshcore.settings.PersistentLogger
 import uniffi.mc1_app.LoginPasswordPersistence
@@ -62,7 +63,7 @@ class RepeaterAdminService(
         }
         val completed = engine.executeLogin(
             target = FfiRemoteLoginTarget.Node(
-                publicKey = contact.publicKey,
+                publicKey = contact.publicKey.toFfiPublicKey(),
                 role = RemoteNodeRole.REPEATER.raw.toUByte(),
                 name = contact.displayName,
                 password = pwdSource,
@@ -141,7 +142,7 @@ internal class RepeaterAdminQueries(
             val r = host.execRemoteOp { rt, c ->
                 rt.requestRemoteNeighbours(
                     FfiRemoteTarget(
-                        session.publicKey,
+                        session.publicKey.toFfiPublicKey(),
                         page.priority == MeshRequestPriority.BACKGROUND,
                         allowFloodFallback = true,
                     ),
@@ -173,7 +174,7 @@ internal class RepeaterAdminQueries(
             val all = host.execRemoteOp { rt, c ->
                 rt.requestRemoteNeighbours(
                     FfiRemoteTarget(
-                        session.publicKey,
+                        session.publicKey.toFfiPublicKey(),
                         priority == MeshRequestPriority.BACKGROUND,
                         allowFloodFallback = true,
                     ),

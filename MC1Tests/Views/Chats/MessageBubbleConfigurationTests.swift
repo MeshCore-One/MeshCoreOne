@@ -41,7 +41,7 @@ struct MessageBubbleConfigurationTests {
       id: UUID(),
       radioID: UUID(),
       contactID: nil,
-      channelIndex: 0,
+      channelID: UUID(),
       text: "Test",
       timestamp: 0,
       createdAt: Date(),
@@ -211,15 +211,15 @@ struct MessageBubbleConfigurationTests {
   func `MeshSeq datagram sender name cleans bidi and truncation, preserves nickname lookup, and falls back when empty`() {
     let contact = createContact(prefix: [0xAB, 0x01], name: "Ada", lastAdvertTimestamp: 100, nickname: "A-One")
     let lookup = MessageBubbleConfiguration.buildNicknameLookup(from: [contact])
-    let channelIndex: UInt8 = 0
+    let channelID = UUID()
     let seqText = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
-    let seqKey = "ch-\(channelIndex)-sq1-deadbeef"
+    let seqKey = "ch-0-sq1-deadbeef"
 
     let dirtyIncoming = MessageDTO(
       id: UUID(),
       radioID: UUID(),
       contactID: nil,
-      channelIndex: channelIndex,
+      channelID: channelID,
       text: seqText,
       timestamp: 100,
       createdAt: Date(),
@@ -251,7 +251,7 @@ struct MessageBubbleConfigurationTests {
       id: UUID(),
       radioID: UUID(),
       contactID: nil,
-      channelIndex: channelIndex,
+      channelID: channelID,
       text: seqText,
       timestamp: 100,
       createdAt: Date(),

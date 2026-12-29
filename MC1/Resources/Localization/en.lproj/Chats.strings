@@ -199,6 +199,15 @@
 /* Location: ChatConversationView.swift - Fallback channel name format - %d is channel index */
 "chats.channel.defaultName" = "Channel %d";
 
+/* Location: ChannelDTO+DisplayName.swift - Fallback channel name when unnamed and unslotted */
+"chats.channel.unnamed" = "Channel";
+
+/* Location: ChatConversationInputBar.swift - Read-only banner title for unslotted channels */
+"chats.channel.readOnlyBanner" = "Channel not on radio — read-only";
+
+/* Location: ChatConversationInputBar.swift - Read-only banner subtitle for unslotted channels */
+"chats.channel.readOnlyHint" = "Rejoin this channel to a radio slot to send messages.";
+
 /* Location: ChatConversationView.swift - Header subtitle for public channels */
 "chats.channel.typePublic" = "Public Channel";
 

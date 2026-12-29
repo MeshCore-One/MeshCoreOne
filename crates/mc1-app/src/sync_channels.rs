@@ -1,11 +1,13 @@
-use crate::engine::AppEngine;
+use crate::engine::{AppEngine, ConnectionLifecycle};
 use crate::error::{AppRes, CmdOut, Cx, Fx};
 use crate::link_dispatch::CommandTag;
 use crate::link_types::SessionError;
 use crate::radio_link::CommandOutput;
-use crate::sync::SyncRunStage;
-use crate::types::{DirtyScopes, EngineEffect, SyncPhaseStatus};
-use mc1_codecs::{ChannelSlotIndex, RadioId};
+use crate::sync::{ActiveSyncWork, SyncRunStage};
+use crate::types::{
+    DirtyScopes, EngineEffect, RESYNC_MAX_RETRY_ATTEMPTS, RESYNC_RETRY_INTERVAL_MS, SyncPhaseStatus,
+};
+use mc1_codecs::{ChannelSlotIndex, MonotonicMillis, RadioId};
 use mc1_store::channel_slots::diff_channel_slots;
 use mc1_store::mc1_log;
 use meshcore::{ChannelInfo, Command, InboundPacket};
@@ -27,8 +29,12 @@ pub(crate) struct ChannelSyncProgress {
 }
 
 fn progress_mut(active: &mut crate::engine::ActiveConnection) -> Option<&mut ChannelSyncProgress> {
-    match &mut active.sync.active_run_mut()?.stage {
-        SyncRunStage::SyncingChannels(p) => Some(p),
+    match &mut active.sync.work {
+        ActiveSyncWork::Ordinary(run) => match &mut run.stage {
+            SyncRunStage::SyncingChannels(p) => Some(p),
+            _ => None,
+        },
+        ActiveSyncWork::ChannelRetry(p) => Some(p),
         _ => None,
     }
 }
@@ -56,6 +62,40 @@ impl AppEngine {
         if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
             run.stage = SyncRunStage::SyncingChannels(Box::new(progress));
         }
+        self.dispatch_next_serial_channel(cx)
+    }
+
+    pub(crate) fn start_channel_sync_retry(&mut self, cx: &mut Cx) -> AppRes {
+        let Some((max_channels, queue)) = self.active.as_ref().and_then(|a| {
+            matches!(a.lifecycle, ConnectionLifecycle::Ready)
+                .then_some(a.radio_id)
+                .flatten()?;
+            let queue: VecDeque<u8> = (0..a.max_channels)
+                .filter(|idx| !a.verified_slots.contains(idx))
+                .collect();
+            Some((a.max_channels, queue))
+        }) else {
+            return Ok(());
+        };
+        if queue.is_empty() {
+            if let Some(a) = self.active.as_mut() {
+                a.sync.channel_sync_retry = None;
+            }
+            return Ok(());
+        }
+        let progress = ChannelSyncProgress {
+            max_channels,
+            queue,
+            ..Default::default()
+        };
+        if let Some(a) = self.active.as_mut() {
+            a.sync.suppress_notifications = true;
+            a.sync.sync_activity_active = true;
+            a.sync.work = ActiveSyncWork::ChannelRetry(Box::new(progress));
+        }
+        cx.fx.push(EngineEffect::Push(
+            crate::types::PushEvent::SyncActivityStarted,
+        ));
         self.dispatch_next_serial_channel(cx)
     }
 
@@ -126,23 +166,36 @@ impl AppEngine {
     }
 
     fn finish_channel_progress(&mut self, cx: &mut Cx) -> AppRes {
-        let Some((radio_id, progress)) = self.active.as_mut().and_then(|a| {
+        let taken = self.active.as_mut().and_then(|a| {
             let rid = a.radio_id?;
-            let run = a.sync.active_run_mut()?;
-            let prog = match std::mem::replace(
-                &mut run.stage,
-                SyncRunStage::PollingMessages {
-                    anchor: cx.clock.unix,
-                },
-            ) {
-                SyncRunStage::SyncingChannels(p) => *p,
-                other => {
-                    run.stage = other;
-                    return None;
+            match &mut a.sync.work {
+                ActiveSyncWork::Ordinary(run) => {
+                    let prog = match std::mem::replace(
+                        &mut run.stage,
+                        SyncRunStage::PollingMessages {
+                            anchor: cx.clock.unix,
+                        },
+                    ) {
+                        SyncRunStage::SyncingChannels(p) => *p,
+                        other => {
+                            run.stage = other;
+                            return None;
+                        }
+                    };
+                    Some((rid, prog, false))
                 }
-            };
-            Some((rid, prog))
-        }) else {
+                ActiveSyncWork::ChannelRetry(_) => {
+                    let ActiveSyncWork::ChannelRetry(p) =
+                        std::mem::replace(&mut a.sync.work, ActiveSyncWork::Idle)
+                    else {
+                        return None;
+                    };
+                    Some((rid, *p, true))
+                }
+                _ => None,
+            }
+        });
+        let Some((radio_id, progress, is_retry)) = taken else {
             return Ok(());
         };
         let commit_ok = self
@@ -151,12 +204,45 @@ impl AppEngine {
                 |err| mc1_log!(Level::WARN, "channel sync commit failed", pub error = %err),
             )
             .is_ok();
+        let clean = commit_ok && !progress.had_error;
+        if is_retry {
+            self.end_sync_activity_once(cx.fx);
+            if let Some(a) = self.active.as_mut() {
+                a.sync.suppress_notifications = false;
+                if clean {
+                    a.sync.channel_sync_retry = None;
+                } else if let Some(budget) = a.sync.channel_sync_retry.as_mut() {
+                    if budget.retries_used >= RESYNC_MAX_RETRY_ATTEMPTS {
+                        a.sync.channel_sync_retry = None;
+                    } else {
+                        budget.next_retry_at = Some(MonotonicMillis(
+                            cx.clock
+                                .monotonic
+                                .0
+                                .saturating_add(RESYNC_RETRY_INTERVAL_MS),
+                        ));
+                    }
+                }
+            }
+            self.try_start_next_channel_send(cx)?;
+            return self.maybe_promote_waiting_ordinary_sync(cx);
+        }
+        let failed_indices: Vec<u8> = if clean {
+            Vec::new()
+        } else {
+            self.active.as_ref().map_or_else(Vec::new, |a| {
+                (0..progress.max_channels)
+                    .filter(|idx| !a.verified_slots.contains(idx))
+                    .collect()
+            })
+        };
         if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
-            run.channels_status = if commit_ok && !progress.had_error {
+            run.channels_status = if clean {
                 SyncPhaseStatus::Clean
             } else {
                 SyncPhaseStatus::Failed
             };
+            run.failed_channel_indices = failed_indices;
         }
         self.start_message_polling_stage(cx)
     }
@@ -167,7 +253,15 @@ impl AppEngine {
         progress: &ChannelSyncProgress,
         fx: &mut Fx,
     ) -> AppRes {
-        let prune_beyond = (!progress.had_error).then_some(ChannelSlotIndex(progress.max_channels));
+        let all_slots_verified = self.active.as_ref().is_some_and(|a| {
+            (0..progress.max_channels).all(|idx| {
+                a.verified_slots.contains(&idx)
+                    || progress.configured.iter().any(|c| c.index == idx)
+                    || progress.unconfigured.contains(&ChannelSlotIndex(idx))
+            })
+        });
+        let prune_beyond = (!progress.had_error && all_slots_verified)
+            .then_some(ChannelSlotIndex(progress.max_channels));
         if prune_beyond.is_none()
             && progress.configured.is_empty()
             && progress.unconfigured.is_empty()
@@ -192,6 +286,14 @@ impl AppEngine {
             .store
             .apply_channel_batch_sync_plan(radio_id.0, &plan)?;
         self.refresh_rx_log_channels_and_reprocess(radio_id, &updated_slots, fx)?;
+        if let Some(a) = self.active.as_mut() {
+            for info in &progress.configured {
+                a.verified_slots.insert(info.index);
+            }
+            for slot in &progress.unconfigured {
+                a.verified_slots.insert(slot.0);
+            }
+        }
         if !plan.occupant_changed_slots.is_empty() {
             fx.push(EngineEffect::Push(
                 crate::types::PushEvent::ChannelSlotOccupantsChanged {
@@ -201,6 +303,33 @@ impl AppEngine {
             ));
         } else if !plan.upserts.is_empty() || !plan.deletions.is_empty() {
             fx.push(EngineEffect::Dirty(DirtyScopes::CHANNELS));
+        }
+        for slot in &progress.unconfigured {
+            self.store
+                .clear_unassigned_channel_messages(radio_id.0, slot.0)?;
+        }
+        if let Some(limit) = prune_beyond {
+            for slot in self.store.fetch_unassigned_channel_slots(radio_id.0)? {
+                if slot >= limit.0 {
+                    self.store
+                        .clear_unassigned_channel_messages(radio_id.0, slot)?;
+                }
+            }
+        }
+        for info in &progress.configured {
+            let channel_id = updated_slots
+                .iter()
+                .find(|s| s.slot.0 == info.index)
+                .map(|s| s.id.0)
+                .or_else(|| {
+                    self.store
+                        .fetch_channel_id_for_slot(radio_id.0, info.index)
+                        .ok()
+                        .flatten()
+                });
+            if let Some(channel_id) = channel_id {
+                self.promote_unassigned_channel_messages(radio_id, info.index, channel_id, fx)?;
+            }
         }
         Ok(())
     }

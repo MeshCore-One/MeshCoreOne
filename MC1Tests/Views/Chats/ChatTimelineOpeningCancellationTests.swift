@@ -27,11 +27,11 @@ struct ChatTimelineOpeningCancellationTests {
     let radioID = UUID()
     let seededChannel = makeChannel(radioID: radioID)
     try await store.saveChannel(seededChannel)
-    let channel = try #require(try await store.fetchChannel(radioID: radioID, index: Metrics.channelIndex))
+    let channel = try #require(try await store.fetchChannel(id: seededChannel.id))
     for index in 0..<(Metrics.readCount + Metrics.unreadCount) {
       let timestamp = Metrics.timestamp + UInt32(index)
       try await store.saveMessage(MessageDTO.testFixture(
-        radioID: radioID, channelIndex: channel.index, text: "Message \(index)", timestamp: timestamp,
+        radioID: radioID, channelID: channel.id, text: "Message \(index)", timestamp: timestamp,
         createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
         direction: .incoming,
         status: .delivered,
@@ -39,7 +39,7 @@ struct ChatTimelineOpeningCancellationTests {
       ))
     }
     let coordinator = ChatCoordinator(
-      conversationID: .channel(radioID: radioID, channelIndex: channel.index), dataStore: store
+      conversationID: .channel(radioID: radioID, channelID: channel.id), dataStore: store
     )
     let prime = ChatTimeline(role: .prime)
     prime.bind(coordinator, dataStore: { store }, senderTables: { .empty }, postApply: nil)
@@ -129,7 +129,7 @@ struct ChatTimelineOpeningCancellationTests {
 
   private func makeChannel(radioID: UUID) -> ChannelDTO {
     ChannelDTO(
-      id: UUID(), radioID: radioID, index: Metrics.channelIndex, name: "Fixture", secret: Data(),
+      id: UUID(), radioID: radioID, slotIndex: Metrics.channelIndex, name: "Fixture", secret: Data(),
       isEnabled: true, lastMessageDate: nil, unreadCount: Metrics.unreadCount
     )
   }

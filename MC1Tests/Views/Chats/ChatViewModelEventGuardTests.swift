@@ -18,7 +18,7 @@ struct ChatViewModelEventGuardTests {
       id: UUID(),
       radioID: UUID(),
       contactID: UUID(),
-      channelIndex: nil,
+      channelID: nil,
       text: "hello",
       timestamp: 1000,
       createdAt: Date(timeIntervalSince1970: 1000),

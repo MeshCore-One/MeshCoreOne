@@ -43,7 +43,9 @@ class FilteringSettingsViewModel internal constructor(
         navigationCoordinator: NavigationCoordinator,
     ) : this(
         textRulesStore = textRulesStore,
-        onBlockedContactTap = navigationCoordinator::navigateToContactDetail,
+        onBlockedContactTap = { contactId ->
+            navigationCoordinator.navigateToContactDetail(Uuid.normalized(contactId))
+        },
     )
 }
 

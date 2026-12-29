@@ -3,6 +3,9 @@ package one.meshcore.navigation
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import one.meshcore.channel.ChannelSecret
+import one.meshcore.contact.VContactIdentity
+import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -29,13 +32,47 @@ class DeepLinkRouterTest {
     private class Lookups(
         val own: ByteArray? = null,
         val contacts: Set<String> = emptySet(),
+        val virtualCliKeys: Set<String> = emptySet(),
         val channels: Set<String> = emptySet(),
-        val channelIdsByName: Map<String, String> = emptyMap(),
+        val channelIdsBySecretHex: Map<String, Uuid> = emptyMap(),
+        val channelIdsByName: Map<String, Uuid> = emptyMap(),
     ) : DeepLinkLookups {
         override suspend fun ownPublicKey(): ByteArray? = own
         override suspend fun existingContactKeyHexes(): Set<String> = contacts
+        override suspend fun isVirtualLocalCliKeyHex(publicKeyHex: String): Boolean = publicKeyHex in virtualCliKeys
         override suspend fun existingChannelSecretHexes(): Set<String> = channels
-        override suspend fun channelIdForName(fullChannelName: String): String? = channelIdsByName[fullChannelName]
+        override suspend fun channelIdForSecretHex(secretHex: String): Uuid? = channelIdsBySecretHex[secretHex]
+        override suspend fun channelIdForName(fullChannelName: String): Uuid? = channelIdsByName[fullChannelName]
+    }
+
+    @Test
+    fun `a contact link for virtual local CLI is ignored online and offline`() = runTest(UnconfinedTestDispatcher()) {
+        val vKey = requireNotNull(VContactIdentity.publicKey(ownKey))
+        val vKeyHex = vKey.toUppercaseHex()
+        val vUrl = "meshcore://contact/add?name=V&public_key=$vKeyHex&type=1"
+
+        val onlineNav = NavigationCoordinator(backgroundScope)
+        val onlineRouter = DeepLinkRouter(onlineNav, Lookups(own = ownKey, contacts = setOf(vKeyHex)))
+        assertTrue(onlineRouter.route(vUrl))
+        assertTrue(onlineNav.modalStack.value.isEmpty())
+        assertNull(onlineNav.selectedContact.value)
+
+        val offlineNav = NavigationCoordinator(backgroundScope)
+        val offlineRouter = DeepLinkRouter(
+            offlineNav,
+            Lookups(own = null, contacts = setOf(vKeyHex), virtualCliKeys = setOf(vKeyHex)),
+        )
+        assertTrue(offlineRouter.route(vUrl))
+        assertTrue(offlineNav.modalStack.value.isEmpty())
+        assertNull(offlineNav.selectedContact.value)
+
+        val witnessNav = NavigationCoordinator(backgroundScope)
+        val witnessRouter = DeepLinkRouter(
+            witnessNav,
+            Lookups(own = ownKey, contacts = setOf(strangerKeyHex)),
+        )
+        assertTrue(witnessRouter.route(contactUrl(0x22)))
+        assertEquals(ContactRef.ByPublicKey(strangerKeyHex), witnessNav.selectedContact.value)
     }
 
     @Test
@@ -63,7 +100,7 @@ class DeepLinkRouterTest {
         assertTrue(router.route(contactUrl(0x22)))
         assertTrue(nav.modalStack.value.isEmpty())
         assertEquals(AppTab.NODES, nav.selectedTab.value)
-        assertEquals(strangerKeyHex, nav.selectedContactId.value)
+        assertEquals(ContactRef.ByPublicKey(strangerKeyHex), nav.selectedContact.value)
     }
 
     @Test
@@ -72,7 +109,7 @@ class DeepLinkRouterTest {
         val router = DeepLinkRouter(nav, Lookups(own = ownKey))
         assertTrue(router.route(contactUrl(0x11)))
         assertTrue(nav.modalStack.value.isEmpty())
-        assertNull(nav.selectedContactId.value)
+        assertNull(nav.selectedContact.value)
     }
 
     @Test
@@ -92,7 +129,7 @@ class DeepLinkRouterTest {
         assertTrue(router.route(channelUrl(0x33)))
         assertTrue(nav.modalStack.value.isEmpty())
         assertEquals(AppTab.CHATS, nav.selectedTab.value)
-        assertEquals(ChatRoute.Channel(secretHex), nav.chatsSelectedRoute.value)
+        assertEquals(ChatRoute.Channel(ChannelRef.BySecret(secretHex)), nav.chatsSelectedRoute.value)
     }
 
     @Test
@@ -125,7 +162,7 @@ class DeepLinkRouterTest {
     @Test
     fun `an unhandled link on Map keeps Back returning to the origin chat`() = runTest(UnconfinedTestDispatcher()) {
         val nav = NavigationCoordinator(backgroundScope)
-        nav.navigateToChat("chat1")
+        nav.navigateToChat(CONTACT_ROW_ID)
         nav.navigateToMap(1.5, -2.5)
         val router = DeepLinkRouter(nav, Lookups())
         assertFalse(router.routeExternalOpen("meshcore://map?lat=999&lon=0"))
@@ -137,10 +174,11 @@ class DeepLinkRouterTest {
     @Test
     fun `a hashtag link for a joined channel opens it`() = runTest(UnconfinedTestDispatcher()) {
         val nav = NavigationCoordinator(backgroundScope)
-        val router = DeepLinkRouter(nav, Lookups(channelIdsByName = mapOf("#wardriving" to CHANNEL_ROW_ID)))
+        val secretHex = ChannelSecret.hashtagChannelSecret("wardriving").toUppercaseHex()
+        val router = DeepLinkRouter(nav, Lookups(channelIdsBySecretHex = mapOf(secretHex to CHANNEL_ROW_ID)))
         assertTrue(router.route("meshcoreone://hashtag/wardriving"))
         assertEquals(AppTab.CHATS, nav.selectedTab.value)
-        assertEquals(ChatRoute.Channel(CHANNEL_ROW_ID), nav.chatsSelectedRoute.value)
+        assertEquals(ChatRoute.Channel(ChannelRef.ById(CHANNEL_ROW_ID)), nav.chatsSelectedRoute.value)
         assertTrue(nav.modalStack.value.isEmpty())
     }
 
@@ -271,6 +309,7 @@ class DeepLinkRouterTest {
     }
 
     private companion object {
-        const val CHANNEL_ROW_ID = "channel-row-1"
+        val CHANNEL_ROW_ID = Uuid.normalized("C0000000-0000-0000-0000-000000000001")
+        val CONTACT_ROW_ID = Uuid.normalized("B0000000-0000-0000-0000-000000000001")
     }
 }

@@ -87,12 +87,7 @@ class DeviceInfoSettingsViewModel(
 
 private const val KEY_TELEMETRY_EXPANDED = "deviceInfoTelemetryExpanded"
 
-data class DeviceInfoTelemetryScope(
-    val deviceID: Uuid,
-    val radioID: Uuid,
-    val publicKey: List<Byte>,
-    val services: RustHostServices,
-)
+data class DeviceInfoTelemetryScope(val radioID: Uuid, val publicKey: List<Byte>, val services: RustHostServices)
 
 class DeviceInfoTelemetryDependencies(
     val scopeProvider: () -> DeviceInfoTelemetryScope?,
@@ -110,20 +105,18 @@ class DeviceInfoTelemetryScreenViewModel internal constructor(
     constructor(
         @Assisted savedStateHandle: SavedStateHandle,
         activeSession: ActiveSessionProvider,
-        activeDeviceSettings: ActiveDeviceSettings,
     ) : this(
         savedStateHandle = savedStateHandle,
         telemetryDependencies = DeviceInfoTelemetryDependencies(
             scopeProvider = {
                 val services = activeSession.services
-                val deviceId = activeDeviceSettings.deviceRowId?.let(Uuid::normalized)
+                val radioId = services?.activeRadioId
                 if (activeSession.connectionState.value.isReady &&
                     services != null &&
-                    deviceId != null
+                    radioId != null
                 ) {
                     DeviceInfoTelemetryScope(
-                        deviceID = deviceId,
-                        radioID = services.radioId,
+                        radioID = radioId,
                         publicKey = services.selfPublicKey.toList(),
                         services = services,
                     )
@@ -185,7 +178,6 @@ class DeviceInfoTelemetryScreenViewModel internal constructor(
                 val snapshots = telemetryDependencies.nodeSnapshotServiceProvider() ?: return@launch
                 runExceptionFallback(onFailure = { Unit }) {
                     snapshots.recordSelfTelemetry(
-                        deviceID = target.deviceID,
                         radioID = target.radioID,
                         nodePublicKey = key,
                         telemetry = reading.entries.ifEmpty { null },

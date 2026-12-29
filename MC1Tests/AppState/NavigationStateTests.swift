@@ -46,7 +46,7 @@ struct NavigationStateTests {
     ChannelDTO(
       id: id,
       radioID: UUID(),
-      index: index,
+      slotIndex: index,
       name: name,
       secret: Data(),
       isEnabled: true,

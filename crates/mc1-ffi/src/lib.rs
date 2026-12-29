@@ -12,7 +12,6 @@ pub mod ops;
 pub mod queries;
 pub mod runtime;
 
-use crate::custom_types::PublicKey32;
 use crate::error::FfiError;
 use crate::runtime::FfiCancelToken;
 use mc1_app::radio_presets::{self as presets, RadioRegionFilter};
@@ -22,18 +21,18 @@ use mc1_app::{
     RepeaterRegionEntry, SensorSettingsPage, WiFiCredentialsError,
 };
 use mc1_codecs::{
-    dedup, log_redaction, mcoimg, mecp, media, meshcore_url, reactions, rf, url_safety,
+    ChannelId, ChannelSenderDisplayName, PublicKey, Seed32, channel_sender, dedup, log_redaction,
+    mcoimg, mecp, media, meshcore_url, reactions, rf, url_safety,
 };
 use meshcore::{CliResponse, generate_identity_seeded};
 use std::sync::Arc;
-use zeroize::Zeroizing;
 
 uniffi::setup_scaffolding!();
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiGeneratedIdentity {
     pub expanded_private_key: Vec<u8>,
-    pub public_key: PublicKey32,
+    pub public_key: PublicKey,
 }
 
 #[uniffi::export]
@@ -48,15 +47,18 @@ pub fn diagnostics_log_snapshot() -> Vec<String> {
 
 #[uniffi::export]
 pub fn generate_vanity_keypair(
-    seed_32: PublicKey32,
+    seed_32: Seed32,
     prefix_hex: Option<String>,
     cancel: Arc<FfiCancelToken>,
 ) -> Result<FfiGeneratedIdentity, FfiError> {
-    let seed = Zeroizing::new(seed_32);
-    let generated = generate_identity_seeded(&seed, prefix_hex.as_deref(), Some(cancel.flag()))?;
+    let generated = generate_identity_seeded(
+        seed_32.as_bytes(),
+        prefix_hex.as_deref(),
+        Some(cancel.flag()),
+    )?;
     Ok(FfiGeneratedIdentity {
         expanded_private_key: generated.expanded_private_key.as_bytes().to_vec(),
-        public_key: generated.public_key,
+        public_key: PublicKey(generated.public_key),
     })
 }
 
@@ -287,6 +289,11 @@ pub fn mco_image_decode_text(text: String) -> Option<mcoimg::McoImageContent> {
 }
 
 #[uniffi::export]
+pub fn mco_image_decode_bytes(bytes: Vec<u8>) -> mcoimg::McoImageContent {
+    mcoimg::decode_app_payload(&bytes)
+}
+
+#[uniffi::export]
 pub fn mco_image_refresh_nonce(
     text: String,
     candidate_nonce: u8,
@@ -339,8 +346,16 @@ pub fn generate_reaction_message_hash(text: String, timestamp: u32) -> String {
 }
 
 #[uniffi::export]
-pub fn zc_vcontact_public_key(self_public_key: Vec<u8>) -> Option<PublicKey32> {
-    mc1_store::store::watchlist::zc_vcontact_public_key(&self_public_key)
+pub fn parse_reaction_summary(summary: String) -> Vec<queries::FfiReactionSummary> {
+    reactions::parse_reaction_summary(&summary)
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
+#[uniffi::export]
+pub fn zc_vcontact_public_key(self_public_key: Vec<u8>) -> Option<PublicKey> {
+    mc1_codecs::zc_vcontact_public_key(&self_public_key).map(PublicKey)
 }
 
 #[uniffi::export]
@@ -348,40 +363,52 @@ pub fn room_message_dedup_key(timestamp: u32, author_key_prefix: Vec<u8>, text: 
     dedup::room_message_dedup_key(timestamp, &author_key_prefix, &text)
 }
 
+#[uniffi::export(default(is_mesh_seq_datagram = false))]
+pub fn normalize_channel_sender_display_name(
+    raw: String,
+    is_mesh_seq_datagram: bool,
+) -> Option<ChannelSenderDisplayName> {
+    channel_sender::normalize_channel_sender_display_name(&raw, is_mesh_seq_datagram)
+}
+
 #[uniffi::export]
-pub fn infer_message_transport(
-    channel_index: Option<u8>,
-    is_outgoing: bool,
-    text: String,
-    sender_timestamp: Option<u32>,
-    sender_node_name: Option<String>,
-    deduplication_key: Option<String>,
-) -> media::MessageTransport {
-    media::MessageTransport::infer(
-        channel_index,
-        is_outgoing,
-        &text,
-        sender_timestamp,
-        sender_node_name.as_deref(),
-        deduplication_key.as_deref(),
-    )
+pub fn channel_sender_display_names_match(lhs: String, rhs: String) -> bool {
+    channel_sender::channel_sender_display_names_match(&lhs, &rhs)
 }
 
 #[allow(clippy::too_many_arguments)]
-#[uniffi::export]
+#[uniffi::export(default(media_blob = None))]
 pub fn channel_reaction_target_for_transport(
     transport: media::MessageTransport,
-    channel_index: Option<u8>,
+    channel_id: Option<ChannelId>,
     is_outgoing: bool,
     text: String,
     timestamp: u32,
     sender_timestamp: Option<u32>,
     sender_node_name: Option<String>,
     local_node_name: Option<String>,
+    media_blob: Option<Vec<u8>>,
 ) -> Option<reactions::ChannelReactionTarget> {
+    if transport != media::MessageTransport::Text
+        && let Some(blob) = media_blob.as_deref().filter(|b| !b.is_empty())
+    {
+        channel_id?;
+        let sender = if is_outgoing {
+            sender_node_name.as_deref().or(local_node_name.as_deref())
+        } else {
+            sender_node_name.as_deref()
+        }?;
+        if sender.is_empty() {
+            return None;
+        }
+        return Some(reactions::ChannelReactionTarget {
+            sender_name: sender.to_owned(),
+            message_hash: reactions::generate_untimed_hash(blob),
+        });
+    }
     reactions::channel_reaction_target_for_transport(
         transport,
-        channel_index,
+        channel_id.map(|_| 0u8),
         is_outgoing,
         &text,
         timestamp,

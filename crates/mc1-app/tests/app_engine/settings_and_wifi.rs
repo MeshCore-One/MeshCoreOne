@@ -1084,3 +1084,285 @@ fn watchlist_removal_and_unfavorite_succeed_after_contact_role_changes_to_sensor
             .is_favorite
     );
 }
+
+#[test]
+fn apply_radio_preset_below_fw10_clears_preset_id_on_path_hash_mismatch_and_preserves_when_compatible()
+ {
+    let (_dir, store, mut engine, g, rid) =
+        open_ready_engine(9, "v1.9.0", pk(0xE9), "LegacyV9", &[]);
+
+    let apply_and_check = |engine: &mut AppEngine, op_id: u64, preset_id: &str, t: u64, u: u32| {
+        let fx = engine
+            .step(
+                EngineInput::Settings {
+                    op_id: RemoteOpId(op_id),
+                    command: SettingsCommand::ApplyRadioPreset {
+                        preset_id: preset_id.into(),
+                    },
+                },
+                clk(t, u),
+            )
+            .unwrap();
+        let frames = send_frames(&fx);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].2[0], CommandCode::SetRadio.as_byte());
+        let _ = ack_all_writes(engine, &fx, clk(t + 5, u));
+        let fx_done = rx(engine, g, ok_frame(), clk(t + 10, u));
+        assert!(
+            send_frames(&fx_done).is_empty(),
+            "FW<10 must not emit SetPathHashMode"
+        );
+        assert!(fx_done.iter().any(|e| matches!(
+            e,
+            EngineEffect::Op(OpCompletion::SettingsOpCompleted {
+                op_id: id,
+                result: Ok(SettingsOutput::Unit),
+            }) if *id == RemoteOpId(op_id)
+        )));
+    };
+
+    apply_and_check(&mut engine, 1301, "us-ca", 2_000, 2);
+    assert_eq!(
+        store
+            .fetch_device_by_radio_id(rid.0)
+            .unwrap()
+            .unwrap()
+            .applied_radio_preset_id
+            .as_deref(),
+        Some("us-ca")
+    );
+
+    apply_and_check(&mut engine, 1302, "ca", 2_100, 2);
+    assert_eq!(
+        store
+            .fetch_device_by_radio_id(rid.0)
+            .unwrap()
+            .unwrap()
+            .applied_radio_preset_id,
+        None
+    );
+
+    apply_and_check(&mut engine, 1303, "nz-lr", 2_200, 2);
+    assert_eq!(
+        store
+            .fetch_device_by_radio_id(rid.0)
+            .unwrap()
+            .unwrap()
+            .applied_radio_preset_id
+            .as_deref(),
+        Some("nz-lr")
+    );
+
+    apply_and_check(&mut engine, 1304, "nz-narrow", 2_300, 2);
+    assert_eq!(
+        store
+            .fetch_device_by_radio_id(rid.0)
+            .unwrap()
+            .unwrap()
+            .applied_radio_preset_id,
+        None
+    );
+}
+
+#[test]
+fn contact_mutations_reject_remove_and_block_on_virtual_local_cli_while_allowing_peer_and_unblock()
+{
+    let self_pk = pk(0x41);
+    let v_pk = mc1_codecs::zc_vcontact_public_key(&self_pk).unwrap();
+    let v_contact = crate::common::chat_contact(0x00, "Radio CLI", 0xFF, vec![]);
+    let v_contact = meshcore::MeshContact {
+        public_key: v_pk,
+        ..v_contact
+    };
+    let mut peer = crate::common::chat_contact(0x42, "NormalPeer", 0xFF, vec![]);
+    peer.flags = meshcore::ContactFlags::REMOTE_CLI_ALLOWED;
+
+    let (_dir, store, mut engine, g, rid) = open_ready_engine(
+        14,
+        "v1.19.0",
+        self_pk,
+        "SelfRadio",
+        &[v_contact.clone(), peer.clone()],
+    );
+
+    let v_dto = store
+        .fetch_contact_without_avatar_by_public_key(rid.0, &v_pk)
+        .unwrap()
+        .unwrap();
+    assert!(v_dto.is_virtual_local_cli);
+    let peer_dto = store
+        .fetch_contact_without_avatar_by_public_key(rid.0, &peer.public_key)
+        .unwrap()
+        .unwrap();
+    assert!(!peer_dto.is_virtual_local_cli);
+
+    let fx_rm_v = engine
+        .step(
+            EngineInput::ContactMutation {
+                op_id: RemoteOpId(1401),
+                contact_id: v_dto.id,
+                action: ContactMutationAction::RemoveContact,
+            },
+            clk(2_000, 20),
+        )
+        .unwrap();
+    assert!(send_frames(&fx_rm_v).is_empty());
+    assert!(fx_rm_v.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::ContactMutationCompleted {
+            op_id: RemoteOpId(1401),
+            contact_id,
+            result: Err(OpError::VirtualLocalCliNotAllowed),
+        }) if *contact_id == v_dto.id
+    )));
+    assert!(
+        store
+            .fetch_contact_without_avatar_by_id(v_dto.id)
+            .unwrap()
+            .is_some()
+    );
+
+    let fx_blk_v = engine
+        .step(
+            EngineInput::ContactMutation {
+                op_id: RemoteOpId(1402),
+                contact_id: v_dto.id,
+                action: ContactMutationAction::SetBlocked { is_blocked: true },
+            },
+            clk(2_050, 20),
+        )
+        .unwrap();
+    assert!(send_frames(&fx_blk_v).is_empty());
+    assert!(fx_blk_v.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::ContactMutationCompleted {
+            op_id: RemoteOpId(1402),
+            contact_id,
+            result: Err(OpError::VirtualLocalCliNotAllowed),
+        }) if *contact_id == v_dto.id
+    )));
+    assert!(
+        !store
+            .fetch_contact_without_avatar_by_id(v_dto.id)
+            .unwrap()
+            .unwrap()
+            .is_blocked
+    );
+
+    let fx_unblk_v = engine
+        .step(
+            EngineInput::ContactMutation {
+                op_id: RemoteOpId(1403),
+                contact_id: v_dto.id,
+                action: ContactMutationAction::SetBlocked { is_blocked: false },
+            },
+            clk(2_075, 20),
+        )
+        .unwrap();
+    assert!(send_frames(&fx_unblk_v).is_empty());
+    assert!(fx_unblk_v.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::ContactMutationCompleted {
+            op_id: RemoteOpId(1403),
+            contact_id,
+            result: Ok(()),
+        }) if *contact_id == v_dto.id
+    )));
+
+    let fx_blk_peer = engine
+        .step(
+            EngineInput::ContactMutation {
+                op_id: RemoteOpId(1404),
+                contact_id: peer_dto.id,
+                action: ContactMutationAction::SetBlocked { is_blocked: true },
+            },
+            clk(2_100, 21),
+        )
+        .unwrap();
+    assert_eq!(
+        send_frames(&fx_blk_peer)[0].2[0],
+        CommandCode::GetContactByKey.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_blk_peer, clk(2_105, 21));
+    let fx_blk_peer_w = rx(&mut engine, g, contact_frame(&peer), clk(2_110, 21));
+    assert_eq!(
+        send_frames(&fx_blk_peer_w)[0].2[0],
+        CommandCode::UpdateContact.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_blk_peer_w, clk(2_115, 21));
+    let fx_blk_peer_done = rx(&mut engine, g, ok_frame(), clk(2_120, 21));
+    assert!(fx_blk_peer_done.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::ContactMutationCompleted {
+            op_id: RemoteOpId(1404),
+            contact_id,
+            result: Ok(()),
+        }) if *contact_id == peer_dto.id
+    )));
+    let blocked_peer = store
+        .fetch_contact_without_avatar_by_id(peer_dto.id)
+        .unwrap()
+        .unwrap();
+    assert!(blocked_peer.is_blocked);
+    assert_eq!(
+        blocked_peer.flags & meshcore::ContactFlags::REMOTE_CLI_ALLOWED.0,
+        0
+    );
+
+    let fx_unblk_peer = engine
+        .step(
+            EngineInput::ContactMutation {
+                op_id: RemoteOpId(1405),
+                contact_id: peer_dto.id,
+                action: ContactMutationAction::SetBlocked { is_blocked: false },
+            },
+            clk(2_150, 21),
+        )
+        .unwrap();
+    assert!(fx_unblk_peer.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::ContactMutationCompleted {
+            op_id: RemoteOpId(1405),
+            contact_id,
+            result: Ok(()),
+        }) if *contact_id == peer_dto.id
+    )));
+    assert!(
+        !store
+            .fetch_contact_without_avatar_by_id(peer_dto.id)
+            .unwrap()
+            .unwrap()
+            .is_blocked
+    );
+
+    let fx_rm_peer = engine
+        .step(
+            EngineInput::ContactMutation {
+                op_id: RemoteOpId(1406),
+                contact_id: peer_dto.id,
+                action: ContactMutationAction::RemoveContact,
+            },
+            clk(2_200, 22),
+        )
+        .unwrap();
+    assert_eq!(
+        send_frames(&fx_rm_peer)[0].2[0],
+        CommandCode::RemoveContact.as_byte()
+    );
+    let _ = ack_all_writes(&mut engine, &fx_rm_peer, clk(2_205, 22));
+    let fx_rm_peer_done = rx(&mut engine, g, ok_frame(), clk(2_210, 22));
+    assert!(fx_rm_peer_done.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::ContactMutationCompleted {
+            op_id: RemoteOpId(1406),
+            contact_id,
+            result: Ok(()),
+        }) if *contact_id == peer_dto.id
+    )));
+    assert!(
+        store
+            .fetch_contact_without_avatar_by_id(peer_dto.id)
+            .unwrap()
+            .is_none()
+    );
+}

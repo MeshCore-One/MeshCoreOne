@@ -109,7 +109,7 @@ struct BluetoothScanPairingServiceTests {
 
     // None of these should throw or have observable effect.
     try await service.activate()
-    try await service.removeDevice(UUID())
+    #expect(try await service.removeDevice(UUID()) == .notFound)
     try await service.renameDevice(UUID())
     await service.clearStaleRegistrations()
   }

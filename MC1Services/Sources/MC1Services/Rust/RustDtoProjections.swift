@@ -108,23 +108,36 @@ private func decodeRequiredUUID(_ bytes: Data) throws -> UUID {
   return uuid
 }
 
-extension ConnectionMethod {
-  init?(ffi: MC1FFIBindings.ConnectionMethodDto) {
+extension MC1Services.PairingState {
+  init(ffi: MC1FFIBindings.PairingState) {
     switch ffi {
-    case let .bluetooth(displayName, peripheralUuid):
-      guard let uuid = UUID(ffiBytes: peripheralUuid) else { return nil }
+    case .paired: self = .paired
+    case .ghost: self = .ghost
+    case .importedUnpaired: self = .importedUnpaired
+    }
+  }
+}
+
+extension ConnectionMethod {
+  init?(ffi: MC1FFIBindings.RadioEndpoint) {
+    switch ffi {
+    case let .bluetooth(address, displayName):
+      guard case let .coreBluetoothUuid(peripheralUuid) = address,
+            let uuid = UUID(ffiBytes: peripheralUuid) else {
+        return nil
+      }
       self = .bluetooth(peripheralUUID: uuid, displayName: displayName)
-    case let .wifi(displayName, host, port):
-      self = .wifi(host: host, port: port, displayName: displayName)
+    case let .wifi(wifi):
+      self = .wifi(host: wifi.host, port: wifi.port, displayName: wifi.displayName)
     }
   }
 
-  var ffiValue: MC1FFIBindings.ConnectionMethodDto {
+  var ffiRadioEndpoint: MC1FFIBindings.RadioEndpoint {
     switch self {
     case let .bluetooth(peripheralUUID, displayName):
-      .bluetooth(displayName: displayName, peripheralUuid: peripheralUUID.ffiBytes)
+      .bluetooth(address: .coreBluetoothUuid(peripheralUUID.ffiBytes), displayName: displayName)
     case let .wifi(host, port, displayName):
-      .wifi(displayName: displayName, host: host, port: port)
+      .wifi(MC1FFIBindings.WifiEndpoint(displayName: displayName, host: host, port: port))
     }
   }
 }
@@ -132,7 +145,6 @@ extension ConnectionMethod {
 extension DeviceDTO {
   init(ffi: MC1FFIBindings.DeviceDto) throws {
     try self.init(
-      id: decodeRequiredUUID(ffi.id),
       radioID: decodeRequiredUUID(ffi.radioId),
       publicKey: ffi.publicKey,
       nodeName: ffi.nodeName,
@@ -168,10 +180,10 @@ extension DeviceDTO {
       advertLocationPolicy: ffi.advertLocationPolicy,
       lastConnected: Date(timeIntervalSince1970: ffi.lastConnected),
       lastContactSync: ffi.lastContactSync,
-      isActive: ffi.isActive,
+      pairingState: MC1Services.PairingState(ffi: ffi.pairingState),
       ocvPreset: ffi.ocvPreset,
       customOCVArrayString: ffi.customOcvArrayString,
-      connectionMethods: ffi.connectionMethods.compactMap(ConnectionMethod.init(ffi:)),
+      connectionMethods: ffi.endpoints.compactMap(ConnectionMethod.init(ffi:)),
       knownRegions: ffi.knownRegions,
       appliedRadioPresetID: ffi.appliedRadioPresetId
     )
@@ -464,6 +476,7 @@ extension ContactDTO {
       customOCVArrayString: c.customOcvArrayString,
       avatarImageData: c.avatarImageData,
       isMyNode: c.isMyNode,
+      isVirtualLocalCli: c.isVirtualLocalCli,
       myNodeFirmwareVersion: c.myNodeFirmwareVersion,
       hasAvatar: c.hasAvatar || c.avatarImageData != nil,
       avatarUpdatedAt: c.avatarUpdatedAt.map(Date.init(timeIntervalSince1970:))
@@ -481,13 +494,24 @@ extension ChannelFloodScope {
   }
 }
 
+extension MC1Services.ChannelKind {
+  init(ffi: MC1FFIBindings.ChannelKind) {
+    switch ffi {
+    case .public: self = .public
+    case .hashtag: self = .hashtag
+    case .private: self = .private
+    }
+  }
+}
+
 extension ChannelDTO {
   init(ffi c: MC1FFIBindings.ChannelDto) throws {
     let id = try decodeRequiredUUID(c.id)
     self = try ChannelDTO(
       id: id,
       radioID: decodeRequiredUUID(c.radioId),
-      index: c.index,
+      slotIndex: c.slotIndex,
+      kind: MC1Services.ChannelKind(ffi: c.kind),
       name: c.name,
       secret: c.secret,
       isEnabled: c.isEnabled,
@@ -502,13 +526,74 @@ extension ChannelDTO {
   }
 }
 
+extension MessagePayloadKind {
+  init(ffi: MC1FFIBindings.MessagePayloadKind) {
+    switch ffi {
+    case .text: self = .text
+    case .mcoImage: self = .mcoImage
+    case .meshSeq: self = .meshSeq
+    }
+  }
+
+  var ffiValue: MC1FFIBindings.MessagePayloadKind {
+    switch self {
+    case .text: .text
+    case .mcoImage: .mcoImage
+    case .meshSeq: .meshSeq
+    }
+  }
+}
+
+extension MessageContent {
+  init(ffi: MC1FFIBindings.FfiMessageContent) {
+    switch ffi {
+    case let .text(text, hasInlineMedia):
+      self = .text(text, hasInlineMedia: hasInlineMedia)
+    case let .mcoImageBytes(bytes):
+      self = .mcoImageBytes(bytes)
+    case let .meshSeqBytes(bytes):
+      self = .meshSeqBytes(bytes)
+    }
+  }
+}
+
+extension ReactionSummaryItem {
+  init(ffi: MC1FFIBindings.FfiReactionSummary) {
+    self.init(emoji: ffi.emoji, count: Int(ffi.count))
+  }
+}
+
+extension ReactionStatus {
+  init(ffi: MC1FFIBindings.ReactionStatus) {
+    switch ffi {
+    case .incoming: self = .incoming
+    case .outgoingPending: self = .outgoingPending
+    case .outgoingSent: self = .outgoingSent
+    case .outgoingDelivered: self = .outgoingDelivered
+    case .outgoingFailed: self = .outgoingFailed
+    }
+  }
+}
+
 extension MessageDTO {
-  init(ffi m: MC1FFIBindings.MessageDto) throws {
+  init(ffi view: MC1FFIBindings.FfiMessageView) throws {
+    try self.init(
+      ffi: view.message,
+      content: MessageContent(ffi: view.content),
+      reactionSummaryItems: view.reactionSummary.map(ReactionSummaryItem.init(ffi:))
+    )
+  }
+
+  init(
+    ffi m: MC1FFIBindings.MessageDto,
+    content: MessageContent? = nil,
+    reactionSummaryItems: [ReactionSummaryItem]? = nil
+  ) throws {
     try self.init(
       id: decodeRequiredUUID(m.id),
       radioID: decodeRequiredUUID(m.radioId),
       contactID: m.contactId.flatMap(UUID.init(ffiBytes:)),
-      channelIndex: m.channelIndex,
+      channelID: m.channelId.flatMap(UUID.init(ffiBytes:)),
       text: m.text,
       timestamp: m.timestamp,
       createdAt: Date(timeIntervalSince1970: m.createdAt),
@@ -542,12 +627,18 @@ extension MessageDTO {
       timestampCorrected: m.timestampCorrected,
       senderTimestamp: m.senderTimestamp,
       reactionSummary: m.reactionSummary,
+      reactionSummaryItems: reactionSummaryItems,
       reactionTargetMessageID: m.reactionTargetMessageId.flatMap(UUID.init(ffiBytes:)),
       reactionSenderName: m.reactionSenderName,
       routeType: m.routeType.flatMap(RouteType.init(rawValue:)),
       regionScope: m.regionScope,
       regionScopeMatches: m.regionScopeMatches,
-      transportRawValue: m.transportRawValue
+      transportRawValue: m.transportRawValue,
+      payloadKind: MessagePayloadKind(ffi: m.payloadKind),
+      mediaBlob: m.mediaBlob,
+      hasWireSendTime: m.hasWireSendTime,
+      hasInlineMedia: m.hasInlineMedia,
+      content: content
     )
   }
 }
@@ -573,7 +664,7 @@ extension MessagePageCursor {
 }
 
 extension MessageCursorPage {
-  init(ffi: MC1FFIBindings.MessageCursorPage) throws {
+  init(ffi: MC1FFIBindings.FfiMessageCursorPage) throws {
     try self.init(
       messages: ffi.messages.map(MessageDTO.init(ffi:)),
       hasMore: ffi.hasMore,
@@ -583,7 +674,7 @@ extension MessageCursorPage {
 }
 
 extension CenteredMessageWindow {
-  init(ffi: MC1FFIBindings.CenteredMessageWindow) throws {
+  init(ffi: MC1FFIBindings.FfiCenteredMessageWindow) throws {
     try self.init(
       messages: ffi.messages.map(MessageDTO.init(ffi:)),
       hasMoreOlder: ffi.hasMoreOlder,
@@ -619,15 +710,17 @@ extension ReactionDTO {
       messageHash: ffi.messageHash,
       rawText: ffi.rawText,
       receivedAt: Date(timeIntervalSince1970: ffi.receivedAt),
-      channelIndex: ffi.channelIndex,
       contactID: ffi.contactId.flatMap(UUID.init(ffiBytes:)),
-      radioID: decodeRequiredUUID(ffi.radioId)
+      radioID: decodeRequiredUUID(ffi.radioId),
+      status: ReactionStatus(ffi: ffi.status),
+      failureSeen: ffi.failureSeen
     )
   }
 }
 
 extension RemoteNodeSessionDTO {
-  init(ffi s: MC1FFIBindings.RemoteNodeSessionDto) throws {
+  init(ffi view: MC1FFIBindings.RemoteSessionView) throws {
+    let s = view.session
     let id = try decodeRequiredUUID(s.id)
     let fallbackLastMessageDate: Date? = s.lastSyncTimestamp > 0
       ? Date(timeIntervalSince1970: TimeInterval(s.lastSyncTimestamp))
@@ -640,7 +733,7 @@ extension RemoteNodeSessionDTO {
       role: RemoteNodeRole(rawValue: s.role) ?? .repeater,
       latitude: s.latitude,
       longitude: s.longitude,
-      isConnected: s.isConnected,
+      isConnected: view.isConnected,
       permissionLevel: RoomPermissionLevel(rawValue: s.permissionLevel) ?? .guest,
       lastConnectedDate: s.lastConnectedDate.map(Date.init(timeIntervalSince1970:)),
       lastBatteryMillivolts: s.lastBatteryMillivolts,
@@ -674,7 +767,8 @@ extension RoomMessageDTO {
       roundTripTime: ffi.roundTripTime,
       retryAttempt: Int(ffi.retryAttempt),
       maxRetryAttempts: Int(ffi.maxRetryAttempts),
-      failureSeen: ffi.failureSeen
+      failureSeen: ffi.failureSeen,
+      hasInlineMedia: ffi.hasInlineMedia
     )
   }
 }
@@ -696,7 +790,7 @@ extension RxLogEntryDTO {
       packetPayload: ffi.packetPayload,
       rawPayload: ffi.rawPayload,
       packetHash: ffi.packetHash,
-      channelIndex: ffi.channelIndex.flatMap { UInt8(exactly: $0) },
+      channelID: ffi.channelId.flatMap(UUID.init(ffiBytes:)),
       channelName: ffi.channelName,
       decryptStatus: DecryptStatus(rawValue: Int(ffi.decryptStatus)) ?? .notApplicable,
       fromContactName: ffi.fromContactName,
@@ -893,15 +987,18 @@ extension LinkPreviewDataDTO {
 
 extension PendingRadioEraseDTO {
   init?(ffi: MC1FFIBindings.PendingRadioEraseDto) {
-    guard let radioID = UUID(ffiBytes: ffi.radioId),
-          let deviceID = UUID(ffiBytes: ffi.deviceId),
-          let pairingID = UUID(ffiBytes: ffi.pairingId) else {
+    guard let radioID = UUID(ffiBytes: ffi.radioId) else {
       return nil
+    }
+    let bluetoothPeripheralID: UUID? = switch ffi.bluetoothAddress {
+    case let .coreBluetoothUuid(bytes):
+      UUID(ffiBytes: bytes)
+    case .bleMac, nil:
+      nil
     }
     self.init(
       radioID: radioID,
-      deviceID: deviceID,
-      pairingID: pairingID,
+      bluetoothPeripheralID: bluetoothPeripheralID,
       radioName: ffi.radioName,
       isFactoryReset: ffi.isFactoryReset
     )
@@ -912,7 +1009,7 @@ extension FailedSendConversationKeys {
   init(ffi: MC1FFIBindings.FfiFailedSendConversationKeys) {
     self.init(
       contactIDs: Set(ffi.contactIds.compactMap(UUID.init(ffiBytes:))),
-      channelIDs: Set(ffi.channelIds.compactMap(UUID.init(ffiBytes:))),
+      channelIDs: Set(ffi.channelIds.map(\.uuid)),
       roomSessionIDs: Set(ffi.roomSessionIds.compactMap(UUID.init(ffiBytes:))),
       unseenFailedDMCount: Int(clamping: ffi.unseenFailedDmCount),
       newestFailedDMRepeatsHeard: Int(clamping: ffi.newestFailedDmRepeatsHeard),
@@ -950,9 +1047,9 @@ extension ChatConversationID {
   var ffiConversationKey: FfiConversationKey {
     switch conversation {
     case let .dm(contactID):
-      .direct(radioId: radioID.ffiBytes, contactId: contactID.ffiBytes)
-    case let .channel(channelIndex):
-      .channel(radioId: radioID.ffiBytes, channelIndex: channelIndex)
+      .direct(radioId: RadioId(radioID), contactId: contactID.ffiBytes)
+    case let .channel(channelID):
+      .channel(radioId: RadioId(radioID), channelId: ChannelId(channelID))
     }
   }
 }
@@ -981,28 +1078,18 @@ extension MC1FFIBindings.ConversationSearchHit: RawSearchHit {}
 extension MC1FFIBindings.GlobalMessageSearchHit: RawSearchHit {}
 
 enum RustSearchProjections {
-  static let mecpCandidateFloor = 200
   private static let cancellationStride = 500
 
-  private struct MatchedHit<Raw: RawSearchHit, Extra> {
-    let raw: Raw
-    let id: UUID
-    let extra: Extra
-    let displayText: String
-    let originalIndex: Int
-  }
-
-  private static func postFilterHits<Raw: RawSearchHit, Extra, Output>(
+  private static func projectHits<Raw: RawSearchHit, Extra, Output>(
     rawHits: [Raw],
-    query: ChatSearchQuery,
     limit: Int,
     extractExtra: (Raw) -> Extra?,
-    project: (MatchedHit<Raw, Extra>) -> Output
+    project: (Raw, UUID, Extra, String) -> Output
   ) throws -> [Output] {
-    guard !query.isEmpty, limit > 0 else { return [] }
+    guard limit > 0 else { return [] }
     var seenIDs: Set<UUID> = []
-    var matched: [MatchedHit<Raw, Extra>] = []
-    matched.reserveCapacity(min(rawHits.count, limit))
+    var projected: [Output] = []
+    projected.reserveCapacity(min(rawHits.count, limit))
 
     for (index, raw) in rawHits.enumerated() {
       if index.isMultiple(of: cancellationStride) {
@@ -1013,85 +1100,57 @@ enum RustSearchProjections {
             seenIDs.insert(id).inserted else {
         continue
       }
-      let fallbackHex = (!raw.isOutgoing && raw.senderName == nil)
-        ? raw.authorKeyPrefix?.uppercaseHexString()
-        : nil
-      guard query.matches(
-        rawText: raw.text,
-        senderName: raw.senderName,
-        fallbackHexPrefix: fallbackHex
-      ) else {
-        continue
-      }
-      matched.append(
-        MatchedHit(
-          raw: raw,
-          id: id,
-          extra: extra,
-          displayText: ChatSearchQuery.normalizeSearchableText(raw.text),
-          originalIndex: index
-        )
+      projected.append(
+        project(raw, id, extra, ChatSearchQuery.normalizeSearchableText(raw.text))
       )
+      if projected.count == limit {
+        break
+      }
     }
 
-    matched.sort { lhs, rhs in
-      if lhs.raw.sortDate != rhs.raw.sortDate {
-        return lhs.raw.sortDate > rhs.raw.sortDate
-      }
-      if lhs.raw.timestamp != rhs.raw.timestamp {
-        return lhs.raw.timestamp > rhs.raw.timestamp
-      }
-      return lhs.originalIndex < rhs.originalIndex
-    }
-
-    return matched.prefix(limit).map(project)
+    return projected
   }
 
-  static func postFilterConversationHits(
+  static func projectConversationHits(
     rawHits: [MC1FFIBindings.ConversationSearchHit],
-    query: ChatSearchQuery,
     limit: Int
   ) throws -> [ConversationSearchHit] {
-    try postFilterHits(
+    try projectHits(
       rawHits: rawHits,
-      query: query,
       limit: limit,
       extractExtra: { _ in () },
-      project: { entry in
+      project: { raw, id, _, displayText in
         ConversationSearchHit(
-          id: entry.id,
-          sortDate: Date(timeIntervalSince1970: entry.raw.sortDate),
-          timestamp: entry.raw.timestamp,
-          displayText: entry.displayText,
-          senderName: entry.raw.senderName,
-          isOutgoing: entry.raw.isOutgoing
+          id: id,
+          sortDate: Date(timeIntervalSince1970: raw.sortDate),
+          timestamp: raw.timestamp,
+          displayText: displayText,
+          senderName: raw.senderName,
+          isOutgoing: raw.isOutgoing
         )
       }
     )
   }
 
-  static func postFilterGlobalHits(
+  static func projectGlobalHits(
     rawHits: [MC1FFIBindings.GlobalMessageSearchHit],
-    query: ChatSearchQuery,
     limit: Int
   ) throws -> [GlobalMessageSearchHit] {
-    try postFilterHits(
+    try projectHits(
       rawHits: rawHits,
-      query: query,
       limit: limit,
       extractExtra: { UUID(ffiBytes: $0.conversationId) },
-      project: { entry in
+      project: { raw, id, conversationID, displayText in
         GlobalMessageSearchHit(
-          id: entry.id,
-          conversationID: entry.extra,
-          conversationKind: GlobalMessageSearchHit.ConversationKind(ffi: entry.raw.conversationKind),
-          channelIndex: entry.raw.channelIndex,
-          conversationTitle: entry.raw.conversationTitle,
-          senderName: entry.raw.senderName,
-          isOutgoing: entry.raw.isOutgoing,
-          displayText: entry.displayText,
-          sortDate: Date(timeIntervalSince1970: entry.raw.sortDate),
-          timestamp: entry.raw.timestamp
+          id: id,
+          conversationID: conversationID,
+          conversationKind: GlobalMessageSearchHit.ConversationKind(ffi: raw.conversationKind),
+          conversationTitle: raw.conversationTitle,
+          senderName: raw.senderName,
+          isOutgoing: raw.isOutgoing,
+          displayText: displayText,
+          sortDate: Date(timeIntervalSince1970: raw.sortDate),
+          timestamp: raw.timestamp
         )
       }
     )

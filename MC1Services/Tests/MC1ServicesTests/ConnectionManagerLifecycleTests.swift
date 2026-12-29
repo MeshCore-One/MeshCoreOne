@@ -67,7 +67,7 @@ struct ConnectionManagerLifecycleTests {
       }
       #expect(manager.isCurrent(snapshot))
       #expect(manager.connectionState == .ready)
-      #expect(manager.connectedDevice?.id == harness.peripheralID)
+      #expect(manager.connectedDevice?.bluetoothPeripheralID == harness.peripheralID)
       let storedDevices = try await manager.persistenceStore.fetchDevices()
       #expect(storedDevices.map(\.radioID) == [snapshot.device.radioID])
     }
@@ -128,7 +128,7 @@ struct ConnectionManagerLifecycleTests {
       #expect(sawNonNilServicesOnReadyCallback)
       #expect(manager.connectionState == .ready)
       #expect(manager.currentTransportType == transportType)
-      #expect(manager.lastConnectedDeviceID == snapshot.device.id)
+      #expect(manager.lastConnectedDeviceID == (snapshot.device.bluetoothPeripheralID ?? snapshot.device.radioID))
       #expect(manager.lastConnectedRadioID == snapshot.device.radioID)
 
       if transportType == .wifi {
@@ -305,12 +305,12 @@ struct ConnectionManagerLifecycleTests {
       await manager.reconnectLastUsedTransport(device: dualMethodDevice, lastDeviceID: harness.peripheralID)
       #expect(manager.connectionState == .ready)
       #expect(manager.currentTransportType == .bluetooth)
-      #expect(manager.connectedDevice?.id == harness.peripheralID)
+      #expect(manager.connectedDevice?.bluetoothPeripheralID == harness.peripheralID)
 
       _ = await manager.disconnect(reason: .userInitiated)
       let wifiOnlyKey = Data(repeating: 0x77, count: TestMeshLink.publicKeyLength)
       let wifiOnlyID = DeviceIdentity.deriveUUID(from: wifiOnlyKey)
-      let wifiOnlyDevice = DeviceDTO.testDevice(id: wifiOnlyID, publicKey: wifiOnlyKey, isActive: false).copy {
+      let wifiOnlyDevice = DeviceDTO.testDevice(radioID: wifiOnlyID, publicKey: wifiOnlyKey, pairingState: .ghost).copy {
         $0.connectionMethods = [.wifi(host: "10.0.0.99", port: 5000, displayName: nil)]
       }
       await manager.reconnectLastUsedTransport(device: wifiOnlyDevice, lastDeviceID: wifiOnlyID)
@@ -358,7 +358,7 @@ struct ConnectionManagerLifecycleTests {
       Issue.record("Expected operational successor connection")
       return
     }
-    #expect(snapshot.device.id == device2 && manager.connectionState == .ready)
+    #expect(snapshot.device.bluetoothPeripheralID == device2 && manager.connectionState == .ready)
     _ = await manager.disconnect(reason: .userInitiated)
     await manager.engineBridge?.closeAndWait()
   }

@@ -184,7 +184,7 @@ class ChatTimelineWriterTest {
             override suspend fun fetchMessage(id: Uuid) = null
             override suspend fun fetchDirectMessages(contactID: Uuid, limit: Int, offset: Int) =
                 emptyList<one.meshcore.backup.MessageDto>()
-            override suspend fun fetchChannelMessages(radioID: Uuid, channelIndex: Int, limit: Int, offset: Int) =
+            override suspend fun fetchChannelMessages(radioID: Uuid, channelID: Uuid, limit: Int, offset: Int) =
                 emptyList<one.meshcore.backup.MessageDto>()
         }
         return ChatCoordinatorRegistry(emptyStore, backgroundScope)
@@ -370,7 +370,7 @@ class ConversationFilterTest {
 
     @Test
     fun searchMatchesLocalizedUnnamedChannelFallback() {
-        val unnamed = Conversation.Channel(ChatFixtures.channel(name = "", index = 4))
+        val unnamed = Conversation.Channel(ChatFixtures.channel(name = "", slotIndex = 4))
         val named = Conversation.Channel(ChatFixtures.channel(name = "Ops"))
         val result = listOf(unnamed, named).filtered(
             ChatFilter.ALL,

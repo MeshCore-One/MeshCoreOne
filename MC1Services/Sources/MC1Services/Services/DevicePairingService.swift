@@ -1,5 +1,10 @@
 import Foundation
 
+public enum DevicePairingRemovalOutcome: Sendable, Equatable {
+  case removed
+  case notFound
+}
+
 /// Platform-neutral seam for device discovery and system pairing-registry management.
 @MainActor
 public protocol DevicePairingService: AnyObject {
@@ -13,7 +18,8 @@ public protocol DevicePairingService: AnyObject {
   func discoverDevice() async throws -> UUID
   func isDeviceConnectable(_ id: UUID) -> Bool
   func registeredDeviceInfos() -> [(id: UUID, name: String)]
-  func removeDevice(_ id: UUID) async throws
+  @discardableResult
+  func removeDevice(_ id: UUID) async throws -> DevicePairingRemovalOutcome
   func renameDevice(_ id: UUID) async throws
   func clearStaleRegistrations() async
 }

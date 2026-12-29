@@ -18,6 +18,8 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import one.meshcore.chat.ChatConversationID
+import one.meshcore.meshseq.MeshSeqCodec
+import one.meshcore.meshseq.MeshSeqContent
 import one.meshcore.meshseq.MeshSeqPlaybackScope
 import one.meshcore.meshseq.MeshSeqPlaybackTarget
 import one.meshcore.model.Uuid
@@ -40,7 +42,8 @@ class MeshSeqPlaybackControllerTest {
     private val radioId = Uuid.normalized("AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")
     private val msgId1 = Uuid.normalized("11111111-1111-1111-1111-111111111111")
     private val msgId2 = Uuid.normalized("22222222-2222-2222-2222-222222222222")
-    private val chatScope = MeshSeqPlaybackScope.Chat(ChatConversationID.channel(radioId, 0))
+    private val channelId = Uuid.normalized("C0000000-0000-0000-0000-000000000001")
+    private val chatScope = MeshSeqPlaybackScope.Chat(ChatConversationID.channel(radioId, channelId))
     private val target1 = MeshSeqPlaybackTarget.Message(id = msgId1, scope = chatScope)
     private val target2 = MeshSeqPlaybackTarget.Message(id = msgId2, scope = chatScope)
     private val draftTarget = MeshSeqPlaybackTarget.Draft(scope = chatScope)
@@ -467,5 +470,36 @@ class MeshSeqPlaybackControllerTest {
             assertFalse(env.sessions[0].stopped)
             assertTrue(env.sessions[0].releaseLatch.await(2, TimeUnit.SECONDS))
         }
+    }
+
+    @Test
+    fun `binary MeshSeq payload plays via prepare bytes without canonical text`() = runTest {
+        val rawPayload = MeshSeqCodec.findSequences(ringtone).single().rawPayload
+        val content = assertNotNull(MeshSeqCodec.content(rawPayload) as? MeshSeqContent.Sequence)
+        val playbackBytes = assertNotNull(content.summary.playbackPayloadBytes())
+        val env = FakeEnvironment().apply { blockWritesInSession = false }
+        val ctrl = controller(env)
+
+        ctrl.togglePlay(
+            target = target1,
+            canonicalText = "",
+            defaultLoop = false,
+            payloadBytes = playbackBytes,
+        )
+        advanceUntilIdle()
+
+        assertNull(ctrl.state.value.errorMessage)
+        assertNull(ctrl.state.value.activeTarget)
+        assertFalse(ctrl.state.value.isPlaying)
+        assertEquals(1, env.sessions.size)
+        assertTrue(env.sessions[0].framesWritten > 0)
+        assertTrue(env.sessions[0].drainedNaturally)
+
+        ctrl.play(target = target2, payloadBytes = playbackBytes, loop = false)
+        advanceUntilIdle()
+
+        assertEquals(2, env.sessions.size)
+        assertTrue(env.sessions[1].framesWritten > 0)
+        assertTrue(env.sessions[1].drainedNaturally)
     }
 }

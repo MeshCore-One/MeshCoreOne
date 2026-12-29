@@ -224,7 +224,7 @@ data class RxLogEntry(
     val decryptStatus: DecryptStatus = DecryptStatus.NOT_APPLICABLE,
     val regionScope: String? = null,
     val regionScopeMatches: List<String> = emptyList(),
-    val channelIndex: Int? = null,
+    val channelID: Uuid? = null,
     val channelName: String? = null,
     val decodedText: String? = null,
     val senderTimestamp: Long? = null,

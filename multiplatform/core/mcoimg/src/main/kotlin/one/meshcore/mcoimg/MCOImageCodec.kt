@@ -10,6 +10,7 @@ import uniffi.mc1_codecs.McoImageV4Style
 import uniffi.mc1_codecs.McoRasterTransport
 import uniffi.mc1_ffi.isMcoImageText
 import uniffi.mc1_ffi.mcoImageDataField
+import uniffi.mc1_ffi.mcoImageDecodeBytes
 import uniffi.mc1_ffi.mcoImageDecodeText
 import uniffi.mc1_ffi.mcoImageEncodeRaster
 import uniffi.mc1_ffi.mcoImageRefreshNonce
@@ -37,6 +38,8 @@ object MCOImageCodec {
         if (!hasMCOImagePrefix(text)) return null
         return mcoImageDecodeText(text)?.toDomain()
     }
+
+    fun decodeBytes(bytes: ByteArray): MCOImageContent = mcoImageDecodeBytes(bytes).toDomain()
 
     fun encodeRaster(
         image: MCOImageRaster,

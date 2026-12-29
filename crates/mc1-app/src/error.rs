@@ -20,6 +20,8 @@ pub enum AppEngineError {
     NotConnected,
     #[error("invalid state: {0}")]
     InvalidState(&'static str),
+    #[error("operation error: {0}")]
+    Op(#[from] OpError),
 }
 
 #[derive(Debug, Error)]
@@ -67,6 +69,8 @@ pub enum OpError {
     SessionNotFound,
     #[error("contact not found")]
     ContactNotFound,
+    #[error("channel is not assigned to a radio slot")]
+    ChannelNotSlotted,
     #[error("permission denied")]
     PermissionDenied,
     #[error("invalid password length")]
@@ -91,6 +95,8 @@ pub enum OpError {
     SensorOutcomeUnknown,
     #[error("remove from watchlist before unfavorite")]
     RemoveFromWatchlistBeforeUnfavorite,
+    #[error("operation not allowed on virtual local CLI contact")]
+    VirtualLocalCliNotAllowed,
     #[error("radio CLI rejected: {0}")]
     RadioCliRejected(String),
     #[error("power off unsupported")]

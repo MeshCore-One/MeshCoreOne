@@ -37,7 +37,7 @@ import one.meshcore.backup.BackupImportResult
 import one.meshcore.chat.ChatConversationID
 import one.meshcore.chat.DraftStore
 import one.meshcore.chat.ui.TimestampFormatting
-import one.meshcore.connection.lastConnectedDeviceId
+import one.meshcore.connection.lastConnectedRadioId
 import one.meshcore.core.resources.R
 import one.meshcore.di.AppCoroutineScope
 import one.meshcore.model.Uuid
@@ -156,7 +156,7 @@ internal class BackupPostcommitFixture(stage: BackupPostcommitGate.Stage, privat
             ui.visible(ui.welcome) || ui.visible(ui.chatsTab)
         }
         runBlocking {
-            assertEquals(null, application.appGraph.preferencesStore.lastConnectedDeviceId())
+            assertEquals(null, application.appGraph.preferencesStore.lastConnectedRadioId())
             assertFalse(application.appGraph.radioTransport.state.value.isConnected)
             BackupPostcommitRows(application.appGraph).assertCounts(
                 BackupPostcommitRows(application.appGraph).snapshot(),
@@ -349,8 +349,8 @@ internal class BackupPostcommitGraph(val gate: BackupPostcommitGate) {
     val json = instrumentation.context.assets.open("backup-postcommit.json").bufferedReader().use { it.readText() }
     private val fixtureJson = JSONObject(json)
     private val radio = Uuid.normalized(fixtureJson.getJSONArray("devices").getJSONObject(0).getString("radioID"))
-    val target = ChatConversationID.channel(radio, SLOT)
-    val contrast = ChatConversationID.channel(radio, CONTRAST_SLOT)
+    val target = ChatConversationID.channel(radio, TARGET_CHANNEL_ID)
+    val contrast = ChatConversationID.channel(radio, CONTRAST_CHANNEL_ID)
     var containerStopped = false
         private set
     var dataStoreStopped = false
@@ -378,7 +378,7 @@ internal class BackupPostcommitGraph(val gate: BackupPostcommitGate) {
                 container.appSessionCoordinator.awaitInitialOfflineData()
                 assertFalse(container.radioTransport.state.value.isConnected)
                 assertEquals(null, container.radioTransport.services)
-                assertEquals(null, container.preferencesStore.lastConnectedDeviceId())
+                assertEquals(null, container.preferencesStore.lastConnectedRadioId())
                 rows.assertCounts(rows.snapshot(), copies = 0)
                 container.draftStore.setDraft(TARGET_DRAFT, target)
                 container.draftStore.setDraft(CONTRAST_DRAFT, contrast)
@@ -390,7 +390,7 @@ internal class BackupPostcommitGraph(val gate: BackupPostcommitGate) {
         val durable = DraftStore.create(container.preferencesStore)
         assertEquals(null, durable.draft(target))
         assertEquals(CONTRAST_DRAFT, durable.draft(contrast))
-        assertTrue(container.deviceStore.fetchDevices().all { it.connectionMethods.isEmpty() && !it.isActive })
+        assertTrue(container.deviceStore.fetchDevices().all { it.endpoints.isEmpty() })
         container.withRustSqliteSnapshot(defaultIfMissing = { error("Rust SQLite file missing") }) { db ->
             db.rawQuery("SELECT COUNT(*) FROM messages WHERE direction_raw_value != 0", null).use { c ->
                 assertTrue(c.moveToFirst() && c.getInt(0) == 0)
@@ -470,8 +470,8 @@ internal class BackupPostcommitGraph(val gate: BackupPostcommitGate) {
 
     companion object {
         const val TIMEOUT_MS = 15_000L
-        private const val SLOT = 1
-        private const val CONTRAST_SLOT = 2
+        private val TARGET_CHANNEL_ID = Uuid.normalized("C0000000-0000-0000-0000-0000000000AA")
+        private val CONTRAST_CHANNEL_ID = Uuid.normalized("C0000000-0000-0000-0000-0000000000BB")
         private const val TARGET_DRAFT = "Synthetic affected-slot draft"
         private const val CONTRAST_DRAFT = "Synthetic unrelated draft"
     }

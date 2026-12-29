@@ -23,6 +23,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import one.meshcore.connection.BleMac
+import one.meshcore.connection.PairingTarget
 import one.meshcore.connection.clearStaleCompanionPairings
 import one.meshcore.core.resources.R
 import one.meshcore.onboarding.TroubleshootingDialog
@@ -134,7 +136,9 @@ internal fun ConnectRadioSheet(viewModel: AppRootViewModel, onDismiss: () -> Uni
                 sheet.showWiFi = true
             },
             onScanSelect = { handle ->
-                sheet.beginConnect(call, dismissWhenStarted = true) { viewModel.actions.connect(handle) }
+                sheet.beginConnect(call, dismissWhenStarted = true) {
+                    viewModel.actions.connect(PairingTarget.Ble(BleMac.parse(handle)))
+                }
             },
             onRequestBluetooth = { uiBridge.permissions.request(OnboardingPermission.BLUETOOTH) },
             onOpenSettings = uiBridge::openAppSettings,

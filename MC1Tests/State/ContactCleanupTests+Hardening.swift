@@ -345,14 +345,19 @@ private extension ContactCleanupTests {
     )
     let store = manager.persistenceStore
     try await store.saveDevice(
-      DeviceDTO.testFixture(id: deviceID, radioID: radioID, publicKey: selfKey, nodeName: "TestRadio")
+      DeviceDTO.testFixture(
+        radioID: radioID,
+        publicKey: selfKey,
+        nodeName: "TestRadio",
+        connectionMethods: [.bluetooth(peripheralUUID: deviceID, displayName: "TestRadio")]
+      )
     )
     if includeOpsChannel {
       let secret = Data(repeating: 0x5A, count: 16)
       try await store.saveChannel(ChannelDTO(
         id: UUID(),
         radioID: radioID,
-        index: 0,
+        slotIndex: 0,
         name: "Ops",
         secret: secret,
         isEnabled: true,

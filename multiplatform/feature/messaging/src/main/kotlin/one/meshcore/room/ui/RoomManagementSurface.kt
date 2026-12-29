@@ -34,9 +34,7 @@ import one.meshcore.navigation.ShellOverlayRoute
 import one.meshcore.remotenode.NodeSettingsController
 import one.meshcore.remotenode.NodeSnapshotService
 import one.meshcore.remotenode.RemoteNodeError
-import one.meshcore.remotenode.TelemetryHistoryDemo
 import one.meshcore.remotenode.isAdmin
-import one.meshcore.remotenode.statusHistorySnapshots
 import one.meshcore.remotenode.ui.AdminManagementTab
 import one.meshcore.remotenode.ui.AdminManagementTabRow
 import one.meshcore.remotenode.ui.ApplyButton
@@ -429,7 +427,6 @@ fun RoomStatusScreen(
     viewModel: RoomStatusViewModel,
     session: RemoteNodeSessionDto,
     modifier: Modifier = Modifier,
-    useDemoTelemetryHistory: Boolean = false,
     isRadioReady: Boolean = true,
     mapColorSchemePreference: AppColorSchemePreference = LocalMapColorSchemePreference.current,
     isOffline: Boolean = LocalMapOffline.current,
@@ -449,11 +446,7 @@ fun RoomStatusScreen(
     }
 
     val nowEpochSeconds = Clock.System.now().epochSeconds.toDouble()
-    val historySnapshots = statusHistorySnapshots(
-        saved = state.historySnapshots,
-        useDemo = useDemoTelemetryHistory,
-        demo = { TelemetryHistoryDemo.sampleSnapshots(session.publicKey, nowEpochSeconds) },
-    )
+    val historySnapshots = state.historySnapshots
 
     Box(modifier = modifier.fillMaxWidth()) {
         Column(modifier = Modifier.preferenceHubScroll()) {

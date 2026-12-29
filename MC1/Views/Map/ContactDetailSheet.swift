@@ -52,6 +52,7 @@ struct ContactDetailSheet: View {
 
   /// ZephCore V-contact remove is disabled (would turn off firmware admin CLI).
   private var isVContact: Bool {
+    if contact.isVirtualLocalCli { return true }
     guard let selfKey = appState.connectedDevice?.publicKey else { return false }
     return VContactIdentity.isVContact(publicKey: contact.publicKey, selfPublicKey: selfKey)
   }

@@ -108,13 +108,13 @@ class ChatThreadRetryPersistenceTest {
             text = "chan",
             status = MessageStatus.FAILED,
             contactID = null,
-            channelIndex = CHANNEL_INDEX,
+            channelID = ChatFixtures.CHANNEL,
         )
         val store = FakeChatThreadStore(rows = listOf(failed))
         val messageService = testMessageService(store.asMessageStore(), stepper, ids = ids)
         val (viewModel, _) = makeThreadViewModel(
             store = store,
-            conversationID = ChatConversationID.channel(ChatFixtures.RADIO, CHANNEL_INDEX),
+            conversationID = ChatConversationID.channel(ChatFixtures.RADIO, ChatFixtures.CHANNEL),
             messageService = { messageService },
         )
 
@@ -138,13 +138,13 @@ class ChatThreadRetryPersistenceTest {
             text = "chan",
             status = MessageStatus.SENT,
             contactID = null,
-            channelIndex = CHANNEL_INDEX,
+            channelID = ChatFixtures.CHANNEL,
         )
         val store = FakeChatThreadStore(rows = listOf(sent))
         val messageService = testMessageService(store.asMessageStore(), stepper, ids = ids)
         val (viewModel, _) = makeThreadViewModel(
             store = store,
-            conversationID = ChatConversationID.channel(ChatFixtures.RADIO, CHANNEL_INDEX),
+            conversationID = ChatConversationID.channel(ChatFixtures.RADIO, ChatFixtures.CHANNEL),
             messageService = { messageService },
         )
 
@@ -167,12 +167,12 @@ class ChatThreadRetryPersistenceTest {
         val sent = ChatFixtures.message(
             status = MessageStatus.SENT,
             contactID = null,
-            channelIndex = CHANNEL_INDEX,
+            channelID = ChatFixtures.CHANNEL,
         )
         val store = FakeChatThreadStore(rows = listOf(sent))
         val (viewModel, _) = makeThreadViewModel(
             store = store,
-            conversationID = ChatConversationID.channel(ChatFixtures.RADIO, CHANNEL_INDEX),
+            conversationID = ChatConversationID.channel(ChatFixtures.RADIO, ChatFixtures.CHANNEL),
             messageService = { null },
         )
         viewModel.loadInitial()
@@ -239,12 +239,12 @@ class ChatThreadRetryPersistenceTest {
         val failed = ChatFixtures.message(
             status = MessageStatus.FAILED,
             contactID = null,
-            channelIndex = CHANNEL_INDEX,
+            channelID = ChatFixtures.CHANNEL,
         )
         val store = FakeChatThreadStore(rows = listOf(failed))
         val (viewModel, _) = makeThreadViewModel(
             store = store,
-            conversationID = ChatConversationID.channel(ChatFixtures.RADIO, CHANNEL_INDEX),
+            conversationID = ChatConversationID.channel(ChatFixtures.RADIO, ChatFixtures.CHANNEL),
             messageService = { null },
         )
         viewModel.loadInitial()

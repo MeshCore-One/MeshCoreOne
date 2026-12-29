@@ -47,7 +47,6 @@ import one.meshcore.session.runStartupStepsIndependently
 import one.meshcore.settings.DemoModeStore
 import one.meshcore.settings.PlatformDiagnostics
 import one.meshcore.settings.restoreDebugLogCollection
-import one.meshcore.simulator.MockDataProvider
 import one.meshcore.transport.android.bluetoothAdapterEnabled
 import one.meshcore.transport.android.observeBluetoothAdapterState
 import java.util.concurrent.atomic.AtomicBoolean
@@ -67,15 +66,15 @@ internal suspend fun handleBluetoothAdapterPowerOn(
     withWakeLock: suspend (suspend () -> Boolean) -> Boolean,
     onLogAttempting: (String) -> Unit,
 ): Boolean {
-    val bleHandle = radioTransport.bleHandleEligibleForAdapterPowerOn() ?: return false
-    onLogAttempting(bleHandle)
+    val bleMac = radioTransport.bleMacEligibleForAdapterPowerOn() ?: return false
+    onLogAttempting(bleMac.formatted)
     return withWakeLock {
         if (!startConnectionService()) {
             postReconnectPrompt()
             return@withWakeLock false
         }
         try {
-            radioTransport.reconnectBleOnAdapterPowerOn(bleHandle)
+            radioTransport.reconnectBleOnAdapterPowerOn(bleMac)
             true
         } finally {
             if (!radioTransport.shouldMaintainConnectionService) {
@@ -233,8 +232,8 @@ class AndroidRuntimeHooks(
     }
 
     override suspend fun onPlatformForeground() {
-        val isSimulator = activeSession.connectionState.value.handle == MockDataProvider.SIMULATOR_HANDLE ||
-            preferences.lastConnectedDeviceHandle() == MockDataProvider.SIMULATOR_HANDLE
+        val isSimulator = activeSession.connectionState.value.handle?.let(transportPorts::isSimulatorHandle) == true ||
+            preferences.lastConnectedDeviceHandle()?.let(transportPorts::isSimulatorHandle) == true
         if (radioTransport.isConnectionWanted() && !isSimulator) {
             ConnectionService.start(appContext)
         }

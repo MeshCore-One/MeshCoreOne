@@ -290,13 +290,11 @@ internal class RadioWifiControlsFixture(val transport: TransportType = Transport
         prefix = "mc1-radio-wifi-controls-",
         initialDevices = listOf(
             testDeviceDto(
-                id = DEVICE_ID,
                 radioID = RADIO_ID,
                 publicKey = RADIO_PK,
                 nodeName = "ControlsWifiRadio",
                 firmwareVersion = 14,
                 firmwareVersionString = "1.14.0",
-                isActive = true,
             ),
         ),
     )

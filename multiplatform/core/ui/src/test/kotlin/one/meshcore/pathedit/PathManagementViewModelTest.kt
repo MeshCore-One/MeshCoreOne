@@ -16,8 +16,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.ContactDto
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.contact.ContactService
 import one.meshcore.contact.ContactStore
 import one.meshcore.model.ContactType
@@ -632,7 +632,7 @@ private suspend fun withContactStore(
     val runtime = TestRustRuntime(prefix = "mc1-ui-path-store-")
     try {
         runtime.seedBackup(
-            devices = listOf(testDeviceDto(id = radioDeviceId, radioID = radio, publicKey = radioPublicKey)),
+            devices = listOf(testDeviceDto(radioID = radio, publicKey = radioPublicKey)),
             contacts = contacts.toList(),
         )
         val service = ContactService(store = runtime.contactStore, now = { 0L }, engine = runtime.host)
@@ -651,10 +651,9 @@ private suspend fun withPathHarness(
     val scheduler = ControllableWakefulScheduler(clock)
     val runtime = TestRustRuntime(prefix = "mc1-ui-path-", clock = clock, wakefulScheduler = scheduler)
     val device = testDeviceDto(
-        id = radioDeviceId,
         radioID = radio,
         publicKey = radioPublicKey,
-        connectionMethods = listOf(ConnectionMethod.Bluetooth(radioDeviceId, "TestRadio")),
+        endpoints = listOf(RadioEndpoint.CoreBluetooth(radioDeviceId, "TestRadio")),
     )
     try {
         runtime.seedBackup(devices = listOf(device), contacts = contacts)
@@ -671,7 +670,7 @@ private suspend fun withPathHarness(
                 }
             }
             try {
-                bridge.attachLink(link, radioDeviceId, device.connectionMethods.first())
+                bridge.attachLink(link, device.endpoints.first())
                 withTimeout(5_000L) {
                     bridge.connectionState.first { it is EngineConnectionState.Ready }
                     syncComplete.await()

@@ -1,13 +1,33 @@
 use crate::backup::dto::NeighborSnapshotEntryDto;
 use crate::backup::dto::TelemetrySnapshotEntryDto;
 use crate::codec::uuid_v4::UuidBytes;
-use crate::migration::serde_codecs::{base64_or_seq, opt_uuid_str_or_bytes, uuid_str_or_bytes};
-pub use crate::store::messages::{pack_ack_codes, unpack_ack_codes};
-pub use crate::store::{
-    LinkPreviewDataDto as LinkPreviewDataMigrationRow, PendingSendDto as PendingSendMigrationRow,
+use crate::migration::serde_codecs::{
+    base64_or_seq, opt_uuid_str_or_bytes, opt_vec_base64_or_seq, uuid_str_or_bytes,
 };
+pub use crate::store::LinkPreviewDataDto as LinkPreviewDataMigrationRow;
+pub use crate::store::messages::{pack_ack_codes, unpack_ack_codes};
 
 crate::migration::records::migration_row_structs! {
+    pub struct PendingSendMigrationRow {
+        #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,
+        #[serde(with = "uuid_str_or_bytes")] radio_id: UuidBytes,
+        #[serde(with = "uuid_str_or_bytes")] message_id: UuidBytes,
+        kind_raw_value: i64,
+        #[serde(default, with = "opt_uuid_str_or_bytes")] contact_id: Option<UuidBytes>,
+        #[serde(default)] channel_index: Option<u8>,
+        is_resend: bool,
+        is_single_attempt: bool,
+        message_text: String,
+        message_timestamp: u32,
+        #[serde(default)] local_node_name: Option<String>,
+        sequence: i64,
+        enqueued_at: f64,
+        #[serde(default)] attempt_count: Option<i64>,
+        next_wire_attempt: u8,
+        #[serde(default, with = "opt_vec_base64_or_seq")] ack_codes: Option<Vec<Vec<u8>>>,
+        #[serde(default)] ack_sent_at: Option<f64>,
+        #[serde(default)] ack_deadline: Option<f64>,
+    }
     pub struct RoomMessageMigrationRow {
         #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,
         #[serde(with = "uuid_str_or_bytes")] session_id: UuidBytes,
@@ -62,5 +82,24 @@ crate::migration::records::migration_row_structs! {
         #[serde(with = "base64_or_seq")] out_path: Vec<u8>,
         inbound_hop_count: Option<i64>,
         inbound_hop_advert_timestamp: Option<u32>,
+    }
+    pub struct TextRuleMigrationEntry {
+        #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,
+        phrase: String,
+        #[serde(alias = "lookIn")] look_in: String,
+        #[serde(alias = "match", alias = "matchKind")] match_kind: String,
+    }
+    pub struct TextRulesKeyMigrationEntry {
+        #[serde(with = "uuid_str_or_bytes", alias = "radioID")] radio_id: UuidBytes,
+        #[serde(with = "uuid_str_or_bytes", alias = "conversationID")] conversation_id: UuidBytes,
+    }
+    pub struct TextRulesSelectionMigrationEntry {
+        kind: String,
+        mode: String,
+        #[serde(default, alias = "fixedKeys")] fixed_keys: Vec<TextRulesKeyMigrationEntry>,
+    }
+    pub struct TextRulesMigrationRow {
+        #[serde(default)] rules: Vec<TextRuleMigrationEntry>,
+        #[serde(default)] selections: Vec<TextRulesSelectionMigrationEntry>,
     }
 }

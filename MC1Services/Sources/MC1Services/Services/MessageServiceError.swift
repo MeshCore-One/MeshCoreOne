@@ -8,6 +8,8 @@ public enum MessageServiceError: Error, Sendable {
   case contactNotFound
   /// Channel not found in database
   case channelNotFound
+  /// Channel is not assigned to a radio slot
+  case channelNotSlotted
   /// Message send operation failed
   case sendFailed(String)
   /// Attempted to send message to invalid recipient (e.g., repeater)
@@ -27,6 +29,7 @@ extension MessageServiceError: LocalizedError {
     case .notConnected: "Not connected to device."
     case .contactNotFound: "Contact not found."
     case .channelNotFound: "Channel not found."
+    case .channelNotSlotted: "Channel is not assigned to a radio slot."
     case let .sendFailed(msg): "Send failed: \(msg)"
     case .invalidRecipient: "Cannot send messages to this recipient."
     case .messageTooLong: "Message exceeds the maximum allowed length."

@@ -71,10 +71,16 @@ public enum L10n {
         public static func headerRegion(_ p1: Any) -> String {
           return L10n.tr("Chats", "chats.channel.headerRegion", String(describing: p1), fallback: "Region: %@")
         }
+        /// Location: ChatConversationInputBar.swift - Read-only banner title for unslotted channels
+        public static let readOnlyBanner = L10n.tr("Chats", "chats.channel.readOnlyBanner", fallback: "Channel not on radio — read-only")
+        /// Location: ChatConversationInputBar.swift - Read-only banner subtitle for unslotted channels
+        public static let readOnlyHint = L10n.tr("Chats", "chats.channel.readOnlyHint", fallback: "Rejoin this channel to a radio slot to send messages.")
         /// Location: ChatConversationView.swift - Header subtitle for private channels
         public static let typePrivate = L10n.tr("Chats", "chats.channel.typePrivate", fallback: "Private Channel")
         /// Location: ChatConversationView.swift - Header subtitle for public channels
         public static let typePublic = L10n.tr("Chats", "chats.channel.typePublic", fallback: "Public Channel")
+        /// Location: ChannelDTO+DisplayName.swift - Fallback channel name when unnamed and unslotted
+        public static let unnamed = L10n.tr("Chats", "chats.channel.unnamed", fallback: "Channel")
         public enum EmptyState {
           /// Location: ChatConversationView.swift - Empty state message
           public static let noMessages = L10n.tr("Chats", "chats.channel.emptyState.noMessages", fallback: "No messages yet")
@@ -2823,6 +2829,8 @@ public enum L10n {
       public enum ChannelService {
         /// Location: ChannelServiceError+UserFacingMessage.swift - Channel missing from the database
         public static let channelNotFound = L10n.tr("Localizable", "error.channelService.channelNotFound", fallback: "Channel not found.")
+        /// Location: ChannelServiceError+UserFacingMessage.swift - Channel is not assigned to a radio slot
+        public static let channelNotSlotted = L10n.tr("Localizable", "error.channelService.channelNotSlotted", fallback: "Channel is not assigned to a radio slot.")
         /// Location: ChannelServiceError+UserFacingMessage.swift - Channel sync suspended - %lld is the consecutive failure count
         public static func circuitBreakerOpen(_ p1: Int) -> String {
           return L10n.tr("Localizable", "error.channelService.circuitBreakerOpen", p1, fallback: "Channel sync suspended after %lld consecutive failures.")
@@ -3011,6 +3019,8 @@ public enum L10n {
         public static let channelDataUnsupported = L10n.tr("Localizable", "error.messageService.channelDataUnsupported", fallback: "This image needs radio firmware 1.15 or later.")
         /// Location: MessageServiceError+UserFacingMessage.swift - Target channel missing from the database
         public static let channelNotFound = L10n.tr("Localizable", "error.messageService.channelNotFound", fallback: "Channel not found.")
+        /// Location: MessageServiceError+UserFacingMessage.swift - Channel is not assigned to a radio slot
+        public static let channelNotSlotted = L10n.tr("Localizable", "error.messageService.channelNotSlotted", fallback: "Channel is not assigned to a radio slot.")
         /// Location: MessageServiceError+UserFacingMessage.swift - Recipient contact missing from the database
         public static let contactNotFound = L10n.tr("Localizable", "error.messageService.contactNotFound", fallback: "Contact not found.")
         /// Location: MessageServiceError+UserFacingMessage.swift - Recipient cannot receive direct messages

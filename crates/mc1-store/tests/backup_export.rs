@@ -91,8 +91,8 @@ impl<'de> Visitor<'de> for OrderCheck {
 
 fn seed_radio_tx(tx: &Transaction<'_>, radio_id: &[u8; 16], pk_byte: u8) {
     tx.execute(
-        "INSERT OR IGNORE INTO radios (device_id, radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, is_active) VALUES (?1,?2,?3,'R',10,'1.0','M','2026',100,8,915000,250000,10,5,20,20,0.0,0.0,0,0,2,2,0,0,0,1.0,0,0);",
-        params![&radio_id[..], &radio_id[..], &[pk_byte; 32][..]],
+        "INSERT OR IGNORE INTO radios (radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, pairing_state) VALUES (?1,?2,'R',10,'1.0','M','2026',100,8,915000,250000,10,5,20,20,0.0,0.0,0,0,2,2,0,0,0,1.0,0,'paired');",
+        params![&radio_id[..], &[pk_byte; 32][..]],
     )
     .unwrap();
 }
@@ -107,9 +107,9 @@ fn insert_msgs(
     seed_radio_tx(tx, radio_id, tag);
     let mut stmt = tx
         .prepare(
-            "INSERT INTO messages (id, radio_id, text, timestamp, created_at, sort_date,
-             direction_raw_value, status_raw_value, text_type_raw_value, path_length, is_read)
-             VALUES (?1,?2,?3,?4,1.0,1.0,0,2,0,0,1)",
+            "INSERT INTO messages (admitted_seq, id, radio_id, text, timestamp, created_at, sort_date,
+             direction_raw_value, status, text_type_raw_value, path_length)
+             VALUES (?4 + 1,?1,?2,?3,?4,1.0,1.0,0,'received',0,0)",
         )
         .unwrap();
     for i in range {
@@ -202,17 +202,17 @@ fn export_redacts_backfills_orders_keys_and_roundtrips() {
             conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO radios (device_id, radio_id, public_key, node_name, firmware_version, firmware_version_string,
+                "INSERT INTO radios (radio_id, public_key, node_name, firmware_version, firmware_version_string,
                  manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor,
                  coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, client_repeat, path_hash_mode,
                  manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env,
-                 advert_location_policy, last_connected, last_contact_sync, is_active, applied_radio_preset_id)
-                 VALUES (?1,?2,?3,'MyRadio',10,'1.0','Maker','2026',100,8,906875,62500,8,6,22,22,37.5,-122.4,123456,1,2,0,2,2,1,1,1,100.0,10,1,'preset-1')",
-                params![&id_b(2)[..], &rid[..], &[3u8; 32][..]],
+                 advert_location_policy, last_connected, last_contact_sync, pairing_state, applied_radio_preset_id)
+                 VALUES (?1,?2,'MyRadio',10,'1.0','Maker','2026',100,8,906875,62500,8,6,22,22,37.5,-122.4,123456,1,2,0,2,2,1,1,1,100.0,10,'paired','preset-1')",
+                params![&rid[..], &[3u8; 32][..]],
             )?;
             tx.execute(
-                "INSERT INTO radio_endpoints (radio_id, transport_kind, peripheral_uuid, display_name)
-                 VALUES (?1, 'bluetooth', ?2, 'BT')",
+                "INSERT INTO radio_endpoints (radio_id, transport_kind, ble_address, display_name)
+                 VALUES (?1, 'bluetooth_uuid', ?2, 'BT')",
                 params![&rid[..], &id_b(1)[..]],
             )?;
             tx.execute(
@@ -227,17 +227,17 @@ fn export_redacts_backfills_orders_keys_and_roundtrips() {
                 params![&id_b(4)[..], &rid[..], &cpk[..]],
             )?;
             tx.execute("INSERT INTO contact_avatars (public_key, image_data, updated_at) VALUES (?1,X'01020304',50.0)", [&cpk[..]])?;
-            tx.execute("INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled, unread_count) VALUES (?1,?2,1,'Ops',X'000102030405060708090A0B0C0D0E0F',1,0)", params![&id_b(6)[..], &rid[..]])?;
+            tx.execute("INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled, unread_count) VALUES (?1,?2,'Ops',X'000102030405060708090A0B0C0D0E0F',X'000102030405060708090A0B0C0D0E0F','private',1,0)", params![&id_b(6)[..], &rid[..]])?;
             tx.execute(
-                "INSERT INTO messages (id, radio_id, contact_id, channel_index, text, timestamp, created_at, sort_date,
-                 direction_raw_value, status_raw_value, text_type_raw_value, path_length, is_read, sender_timestamp)
-                 VALUES (?1,?2,?3,NULL,'hello',1000,10.0,10.0,0,2,0,0,1,1000)",
+                "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at, sort_date,
+                 direction_raw_value, status, text_type_raw_value, path_length, sender_timestamp)
+                 VALUES (1,?1,?2,?3,NULL,'hello',1000,10.0,10.0,0,'received',0,0,1000)",
                 params![&id_b(7)[..], &rid[..], &id_b(4)[..]],
             )?;
             tx.execute(
-                "INSERT INTO messages (id, radio_id, contact_id, channel_index, text, timestamp, created_at, sort_date,
-                 direction_raw_value, status_raw_value, text_type_raw_value, path_length, is_read)
-                 VALUES (?1,?2,?3,NULL,'reply',1001,11.0,11.0,1,2,0,0,1)",
+                "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at, sort_date,
+                 direction_raw_value, status, text_type_raw_value, path_length)
+                 VALUES (2,?1,?2,?3,NULL,'reply',1001,11.0,11.0,1,'sent',0,0)",
                 params![&id_b(8)[..], &rid[..], &id_b(4)[..]],
             )?;
             tx.execute("INSERT INTO message_repeats (id, message_id, received_at, path_nodes, path_length) VALUES (?1,?2,12.0,X'AA',1)", params![&id_b(9)[..], &id_b(7)[..]])?;
@@ -248,7 +248,7 @@ fn export_redacts_backfills_orders_keys_and_roundtrips() {
                  VALUES (?1,?2,?3,'RoomA',3,0.0,0.0,1,0,0,0)",
                 params![&id_b(12)[..], &rid[..], &[13u8; 32][..]],
             )?;
-            tx.execute("INSERT INTO room_messages (id, session_id, author_key_prefix, text, timestamp, created_at, is_from_self, deduplication_key) VALUES (?1,?2,X'01020304','valid',500,5.0,0,'rk-1'), (?3,?4,X'01020304','orphan',501,6.0,0,'rk-2')", params![&id_b(14)[..], &id_b(12)[..], &id_b(15)[..], &id_b(99)[..]])?;
+            tx.execute("INSERT INTO room_messages (admitted_seq, id, session_id, author_key_prefix, text, timestamp, created_at, is_from_self, deduplication_key, status) VALUES (3,?1,?2,X'01020304','valid',500,5.0,0,'rk-1','received'), (4,?3,?4,X'01020304','orphan',501,6.0,0,'rk-2','received')", params![&id_b(14)[..], &id_b(12)[..], &id_b(15)[..], &id_b(99)[..]])?;
             tx.execute("INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_size, created_date) VALUES (?1,?2,'T1',X'0102',1,1.0)", params![&id_b(16)[..], &rid[..]])?;
             tx.execute("INSERT INTO trace_path_runs (id, saved_path_id, date, success, round_trip_ms, hops_data) VALUES (?1,?2,2.0,1,40,?3)", params![&id_b(17)[..], &id_b(16)[..], &b"[1.5,-2.0]"[..]])?;
             tx.execute("INSERT INTO blocked_channel_senders (id, name, radio_id, date_blocked) VALUES (?1,'Spam',?2,3.0)", params![&id_b(18)[..], &rid[..]])?;
@@ -262,33 +262,50 @@ fn export_redacts_backfills_orders_keys_and_roundtrips() {
 
     let cancel = AtomicBool::new(false);
     let m = meta(Some(BackupUserDefaultsDto::default()));
-    let out_v1 = tmp.path().join("v1.mc1backup");
-    let v1_exported = export_backup_to_path(&store, &out_v1, &m, &cancel).unwrap();
-    assert_eq!(v1_exported.version, 1);
-    assert_eq!(v1_exported.manifest.room_message_count, 1);
+    let out_v3 = tmp.path().join("v3.mc1backup");
+    let v3_exported = export_backup_to_path(&store, &out_v3, &m, &cancel).unwrap();
+    assert_eq!(v3_exported.version, 3);
+    assert_eq!(v3_exported.manifest.room_message_count, 1);
 
     let mut raw_json = Vec::new();
-    flate2::read::DeflateDecoder::new(std::fs::read(&out_v1).unwrap().as_slice())
+    flate2::read::DeflateDecoder::new(std::fs::read(&out_v3).unwrap().as_slice())
         .read_to_end(&mut raw_json)
         .unwrap();
     OrderCheck
         .deserialize(&mut serde_json::Deserializer::from_slice(&raw_json))
         .expect("sorted keys");
 
-    let staged = stage_backup(BackupSource::Path(out_v1), tmp.path(), &cancel).unwrap();
-    assert_eq!(staged.version, 1);
+    let staged = stage_backup(BackupSource::Path(out_v3), tmp.path(), &cancel).unwrap();
+    assert_eq!(staged.version, 3);
     let sc = Connection::open(staged.staging_path().unwrap()).unwrap();
-    let (dev_id, pin, freq, repeat, active, preset, meth): (Vec<u8>, i64, i64, i64, i64, Option<String>, String) = sc
-        .query_row("SELECT id, ble_pin, frequency, client_repeat, is_active, applied_radio_preset_id, connection_methods_json FROM devices", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
-        })
+    let (pin, freq, repeat, pairing_state, preset, endpoints): (
+        i64,
+        i64,
+        i64,
+        String,
+        Option<String>,
+        String,
+    ) = sc
+        .query_row(
+            "SELECT ble_pin, frequency, client_repeat, pairing_state, applied_radio_preset_id, endpoints_json FROM devices",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
         .unwrap();
-    assert_ne!(dev_id, id_b(2));
     assert_eq!(
-        (pin, freq, repeat, active, preset),
-        (0, 915_000, 0, 1, None)
+        (pin, freq, repeat, pairing_state.as_str(), preset),
+        (0, 915_000, 0, "imported_unpaired", None)
     );
-    assert!(!meth.contains("bluetooth") && meth.contains("wifi"));
+    assert!(!endpoints.contains("bluetooth") && endpoints.contains("wifi"));
     assert_eq!(
         sc.query_row::<Option<Vec<u8>>, _, _>("SELECT avatar_image_data FROM contacts", [], |r| r
             .get(0))
@@ -296,7 +313,18 @@ fn export_redacts_backfills_orders_keys_and_roundtrips() {
         Some(vec![1, 2, 3, 4])
     );
     let exported_val: serde_json::Value = serde_json::from_slice(&raw_json).unwrap();
+    let exported_dev = exported_val["devices"][0].as_object().unwrap();
+    assert!(!exported_dev.contains_key("id"));
+    assert!(!exported_dev.contains_key("isActive"));
+    assert!(!exported_dev.contains_key("connectionMethods"));
+    assert_eq!(
+        exported_dev.get("pairingState"),
+        Some(&serde_json::json!("importedUnpaired"))
+    );
     assert_eq!(exported_val["messages"][0]["linkPreviewFetched"], false);
+    for msg_val in exported_val["messages"].as_array().unwrap() {
+        assert!(msg_val.get("deduplicationKey").is_none());
+    }
     let in_dk: Option<String> = sc
         .query_row(
             "SELECT deduplication_key FROM messages WHERE direction_raw_value = 0",
@@ -304,7 +332,7 @@ fn export_redacts_backfills_orders_keys_and_roundtrips() {
             |r| r.get(0),
         )
         .unwrap();
-    assert!(in_dk.is_some());
+    assert_eq!(in_dk, None);
     assert_eq!(
         sc.query_row::<Option<String>, _, _>(
             "SELECT deduplication_key FROM messages WHERE direction_raw_value = 1",
@@ -322,14 +350,14 @@ fn export_redacts_backfills_orders_keys_and_roundtrips() {
             Ok(())
         })
         .unwrap();
-    let out_v2 = tmp.path().join("v2.mc1backup");
-    let v2_exported = export_backup_to_path(&store, &out_v2, &m, &cancel).unwrap();
-    assert_eq!(v2_exported.version, 2);
+    let out_v3_self = tmp.path().join("v3-self.mc1backup");
+    let v3_self_exported = export_backup_to_path(&store, &out_v3_self, &m, &cancel).unwrap();
+    assert_eq!(v3_self_exported.version, 3);
     assert_eq!(
-        stage_backup(BackupSource::Path(out_v2), tmp.path(), &cancel)
+        stage_backup(BackupSource::Path(out_v3_self), tmp.path(), &cancel)
             .unwrap()
             .version,
-        2
+        3
     );
 }
 
@@ -351,10 +379,10 @@ fn export_preserves_route_type_firmware_version_out_path_and_flood_scope_modes()
                 params![&id_b(41)[..], &rid[..], &[0x41u8; 32][..], &id_b(42)[..], &[0x42u8; 32][..]],
             )?;
             tx.execute(
-                "INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled, unread_count, region_scope, flood_scope_mode_raw_value)
-                 VALUES (?1,?2,0,'Public',X'000102030405060708090A0B0C0D0E0F',1,0,NULL,'inherit'),
-                        (?3,?2,1,'AllReg',X'101112131415161718191A1B1C1D1E1F',1,0,NULL,'allRegions'),
-                        (?4,?2,2,'BayOps',X'202122232425262728292A2B2C2D2E2F',1,0,'bay','specific')",
+                "INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled, unread_count, region_scope, flood_scope_mode_raw_value)
+                 VALUES (?1,?2,'Public',X'000102030405060708090A0B0C0D0E0F',X'000102030405060708090A0B0C0D0E0F','private',1,0,NULL,'inherit'),
+                        (?3,?2,'AllReg',X'101112131415161718191A1B1C1D1E1F',X'101112131415161718191A1B1C1D1E1F','private',1,0,NULL,'allRegions'),
+                        (?4,?2,'BayOps',X'202122232425262728292A2B2C2D2E2F',X'202122232425262728292A2B2C2D2E2F','private',1,0,'bay','specific')",
                 params![&id_b(43)[..], &rid[..], &id_b(44)[..], &id_b(45)[..]],
             )?;
             for (offset, rt) in [None, Some(0i64), Some(1), Some(2), Some(3)]
@@ -363,9 +391,9 @@ fn export_preserves_route_type_firmware_version_out_path_and_flood_scope_modes()
             {
                 let mid = id_b(50 + offset as u8);
                 tx.execute(
-                    "INSERT INTO messages (id, radio_id, contact_id, text, timestamp, created_at, sort_date,
-                     direction_raw_value, status_raw_value, text_type_raw_value, path_length, is_read, route_type_raw_value)
-                     VALUES (?1,?2,?3,?4,?5,10.0,10.0,0,2,0,0,1,?6)",
+                    "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, text, timestamp, created_at, sort_date,
+                     direction_raw_value, status, text_type_raw_value, path_length, route_type_raw_value)
+                     VALUES (?5,?1,?2,?3,?4,?5,10.0,10.0,0,'received',0,0,?6)",
                     params![&mid[..], &rid[..], &id_b(41)[..], format!("m-{offset}"), 100 + offset as u32, rt],
                 )?;
             }
@@ -397,12 +425,12 @@ fn export_preserves_route_type_firmware_version_out_path_and_flood_scope_modes()
     );
 
     let channels = env["channels"].as_array().unwrap();
-    for (idx, expected_mode, expected_region) in [
-        (0u64, "inherit", None),
-        (1, "allRegions", None),
-        (2, "specific", Some("bay")),
+    for (name, expected_mode, expected_region) in [
+        ("Public", "inherit", None),
+        ("AllReg", "allRegions", None),
+        ("BayOps", "specific", Some("bay")),
     ] {
-        let ch = channels.iter().find(|c| c["index"] == idx).unwrap();
+        let ch = channels.iter().find(|c| c["name"] == name).unwrap();
         assert_eq!(ch["floodScopeModeRawValue"], expected_mode);
         assert_eq!(
             ch.get("regionScope").and_then(|v| v.as_str()),
@@ -479,14 +507,13 @@ fn watchlist_failures_are_installation_local_and_omitted_from_mc1backup() {
     let tmp = TempDir::new().unwrap();
     let store = SqliteStore::open(StoragePaths::with_single_dir(tmp.path())).unwrap();
     let radio_id = id_b(60);
-    let dev_id = id_b(61);
     let contact_id = id_b(62);
     store
         .with_write_tx(|tx| {
             tx.execute(
-                "INSERT INTO radios (device_id, radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, client_repeat, path_hash_mode, manual_add_contacts, auto_add_config, auto_add_max_hops, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, is_active)
-                 VALUES (?1,?2,?3,'BackupNode',11,'1.14','MC','2026',100,8,915000,250000,10,5,20,22,0,0,0,0,0,0,0,0,0,0,0,0,0,1.0,0,1)",
-                params![&dev_id[..], &radio_id[..], vec![0x61u8; 32]],
+                "INSERT INTO radios (radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, client_repeat, path_hash_mode, manual_add_contacts, auto_add_config, auto_add_max_hops, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, pairing_state)
+                 VALUES (?1,?2,'BackupNode',11,'1.14','MC','2026',100,8,915000,250000,10,5,20,22,0,0,0,0,0,0,0,0,0,0,0,0,0,1.0,0,'paired')",
+                params![&radio_id[..], vec![0x61u8; 32]],
             )?;
             tx.execute(
                 "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, is_blocked, unread_count, is_my_node)
@@ -513,7 +540,7 @@ fn watchlist_failures_are_installation_local_and_omitted_from_mc1backup() {
     let cancel = AtomicBool::new(false);
     let backup_path = tmp.path().join("no-wl.mc1backup");
     let exported = export_backup_to_path(&store, &backup_path, &meta(None), &cancel).unwrap();
-    assert_eq!(exported.version, 1);
+    assert_eq!(exported.version, 3);
     assert_eq!(exported.manifest.device_count, 1);
     assert_eq!(exported.manifest.contact_count, 1);
 
@@ -644,15 +671,14 @@ fn trace_path_run_end_snr_round_trips_and_decodes_legacy_json() {
     std::fs::create_dir_all(&dst_dir).unwrap();
     let src_store = SqliteStore::open(StoragePaths::with_single_dir(&src_dir)).unwrap();
     let rid = id_b(51);
-    let dev_id = id_b(52);
     let path_id = id_b(53);
     let run_some_id = id_b(54);
     let run_none_id = id_b(55);
     src_store
         .with_write_tx(|tx| {
             tx.execute(
-                "INSERT INTO radios (radio_id, device_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, is_active) VALUES (?1,?2,?3,'R',10,'1','M','d',10,8,915000,250000,10,5,20,20,0.0,0.0,0,0,2,2,0,0,0,1.0,1,1)",
-                params![&rid[..], &dev_id[..], &[0x55u8; 32][..]],
+                "INSERT INTO radios (radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, pairing_state) VALUES (?1,?2,'R',10,'1','M','d',10,8,915000,250000,10,5,20,20,0.0,0.0,0,0,2,2,0,0,0,1.0,1,'paired')",
+                params![&rid[..], &[0x55u8; 32][..]],
             )?;
             Ok(())
         })
@@ -775,8 +801,8 @@ fn backup_cross_version_commit_export_reimport_field_parity() {
         ),
         (
             "channels",
-            "SELECT * FROM channels ORDER BY radio_id, channel_index",
-            true,
+            "SELECT * FROM channels ORDER BY radio_id, canonical_secret",
+            false,
         ),
         ("messages", "SELECT * FROM messages ORDER BY id", false),
         (
@@ -827,7 +853,7 @@ fn backup_cross_version_commit_export_reimport_field_parity() {
         ),
         (
             "radio_endpoints_wifi",
-            "SELECT radio_id, transport_kind, peripheral_uuid, host, port, display_name FROM radio_endpoints WHERE transport_kind != 'bluetooth' ORDER BY radio_id, transport_kind, host, port, display_name",
+            "SELECT radio_id, transport_kind, ble_address, host, port, display_name FROM radio_endpoints WHERE transport_kind NOT IN ('bluetooth_uuid', 'bluetooth_mac') ORDER BY radio_id, transport_kind, host, port, display_name",
             false,
         ),
     ];
@@ -880,9 +906,7 @@ fn backup_cross_version_commit_export_reimport_field_parity() {
         assert_eq!(devs1.len(), devs2.len(), "{name}: device count mismatch");
         assert!(!devs1.is_empty(), "{name}: expected at least one device");
         for (d1, d2) in devs1.iter().zip(devs2.iter()) {
-            assert_ne!(d2.id, d1.id, "{name}: export must redact Device.id");
-            let mut expected = d1.redacted_for_backup().unwrap();
-            expected.id = d2.id;
+            let expected = d1.redacted_for_backup();
             assert_eq!(
                 d2, &expected,
                 "{name}: device parity mismatch after redaction"
@@ -979,10 +1003,10 @@ fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override
                 params![&cpk, &[0xFFu8, 0xD8, 0xFF, 0xD9][..]],
             )?;
             tx.execute(
-                "INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled,
+                "INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled,
                  unread_count, unread_mention_count, notification_level, is_pinned,
                  flood_scope_mode_raw_value)
-                 VALUES (?1,?2,0,'Public',?3,1,0,0,2,1,'inherit');",
+                 VALUES (?1,?2,'Public',?3,?3,'private',1,0,0,2,1,'inherit');",
                 params![&chid[..], &rid[..], &[0x22u8; 16][..]],
             )?;
             tx.execute(
@@ -1000,8 +1024,8 @@ fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override
     assert!(contact.has_avatar);
     assert_eq!(contact.avatar_updated_at, Some(1_750_000_123.5));
 
-    let mut session = store.fetch_remote_node_session_by_id(sid).unwrap().unwrap();
-    assert!(!session.is_connected);
+    let session = store.fetch_remote_node_session_by_id(sid).unwrap().unwrap();
+    assert_eq!(session.name, "Lobby");
 
     let mut deflated = Vec::new();
     export_backup(&store, &mut deflated, &meta(None), &cancel).unwrap();
@@ -1022,16 +1046,14 @@ fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override
 
     let s_obj = root["remoteNodeSessions"][0].as_object().unwrap();
     assert!(!s_obj.contains_key("textRulesOverride"));
-    assert_eq!(
-        s_obj.get("isConnected"),
-        Some(&serde_json::Value::Bool(false))
-    );
+    assert!(!s_obj.contains_key("isConnected"));
 
-    session.is_connected = true;
     let direct_session_json = serde_json::to_value(&session).unwrap();
-    assert_eq!(
-        direct_session_json.get("isConnected"),
-        Some(&serde_json::Value::Bool(false))
+    assert!(
+        !direct_session_json
+            .as_object()
+            .unwrap()
+            .contains_key("isConnected")
     );
 
     let mut injected_contact = root["contacts"][0].clone();
@@ -1051,12 +1073,10 @@ fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override
     assert_eq!(decoded_channel.name, "Public");
 
     let mut injected_session = root["remoteNodeSessions"][0].clone();
-    injected_session["isConnected"] = serde_json::json!(true);
     injected_session["textRulesOverride"] = serde_json::json!("on");
     injected_session["text_rules_override"] = serde_json::json!("off");
     let decoded_session: RemoteNodeSessionDto =
         serde_json::from_value(injected_session.clone()).unwrap();
-    assert!(!decoded_session.is_connected);
     assert_eq!(decoded_session.name, "Lobby");
 
     root["contacts"][0] = injected_contact;

@@ -51,14 +51,14 @@ struct EntityIdentityTests {
   private static func makeChannel(
     rowID: UUID = UUID(),
     radioID: UUID = radioID,
-    index: UInt8 = 0,
+    index: UInt8? = 0,
     name: String = "Ops",
     secret: Data
   ) -> ChannelDTO {
     ChannelDTO(
       id: rowID,
       radioID: radioID,
-      index: index,
+      slotIndex: index,
       name: name,
       secret: secret,
       isEnabled: true,
@@ -138,6 +138,11 @@ struct EntityIdentityTests {
     #expect(parsed?.kind == .channel)
     #expect(parsed?.keyHex == expectedDigest)
     #expect(parsed?.keyHex != secretHex)
+
+    // Unslotted channels preserve the exact sacred 1.x composite ID format.
+    let unslotted = MessageTargetEntity(dto: Self.makeChannel(rowID: UUID(), index: nil, secret: secret))
+    #expect(unslotted.id == first.id)
+    #expect(unslotted.id == "\(Self.radioID.uuidString)/channel/\(expectedDigest)")
   }
 
   // MARK: - Contact / channel ids never collide across kinds
@@ -223,9 +228,9 @@ struct EntityQueryScopingTests {
     )
   }
 
-  private func makeChannel(radioID: UUID, index: UInt8, name: String, secret: Data) -> ChannelDTO {
+  private func makeChannel(radioID: UUID, index: UInt8?, name: String, secret: Data) -> ChannelDTO {
     ChannelDTO(
-      id: UUID(), radioID: radioID, index: index, name: name, secret: secret,
+      id: UUID(), radioID: radioID, slotIndex: index, name: name, secret: secret,
       isEnabled: true, lastMessageDate: nil, unreadCount: 0
     )
   }
@@ -275,20 +280,28 @@ struct EntityQueryScopingTests {
   }
 
   @Test func `channel resolve fails safe on zero match`() async throws {
-    let store = try makeStore()
-    try await store.saveChannel(makeChannel(radioID: Self.radioA, index: 0, name: "Only", secret: Data(repeating: 0x01, count: 16)))
+    let container = try TestRustSeed.openContainer(channels: [
+      makeChannel(radioID: Self.radioA, index: 0, name: "Only", secret: Data(repeating: 0x01, count: 16))
+    ])
+    defer { container.shutdown() }
+    let store = PersistenceStore(modelContainer: container)
+    let fetched = try await store.fetchChannels(radioID: Self.radioA)
+    #expect(fetched.first?.isSlotted == true)
 
     let unknownID = channelID(radioID: Self.radioA, secret: Data(repeating: 0xFE, count: 16))
-    let resolved = try await resolveUniqueChannels(matching: [unknownID], in: store.fetchChannels(radioID: Self.radioA))
+    let resolved = resolveUniqueChannels(matching: [unknownID], in: fetched)
 
     #expect(resolved.isEmpty)
   }
 
   @Test func `channel resolve accepts unique digest`() async throws {
-    let store = try makeStore()
     let secret = Data(repeating: 0x33, count: 16)
-    try await store.saveChannel(makeChannel(radioID: Self.radioA, index: 0, name: "Wanted", secret: secret))
-    try await store.saveChannel(makeChannel(radioID: Self.radioA, index: 1, name: "Other", secret: Data(repeating: 0x44, count: 16)))
+    let container = try TestRustSeed.openContainer(channels: [
+      makeChannel(radioID: Self.radioA, index: 0, name: "Wanted", secret: secret),
+      makeChannel(radioID: Self.radioA, index: 1, name: "Other", secret: Data(repeating: 0x44, count: 16))
+    ])
+    defer { container.shutdown() }
+    let store = PersistenceStore(modelContainer: container)
 
     let id = channelID(radioID: Self.radioA, secret: secret)
     let resolved = try await resolveUniqueChannels(matching: [id], in: store.fetchChannels(radioID: Self.radioA))
@@ -347,6 +360,21 @@ struct EntityQueryScopingTests {
     let targets = buildMessageTargets(contacts: [], channels: channels)
 
     #expect(targets.filter { $0.kind == .channel }.map(\.displayName) == ["Unique"])
+  }
+
+  @Test func `unslotted channels are excluded from shortcut resolution, picker, and offered recipients while slotted channels remain`() {
+    let slottedSecret = Data(repeating: 0x0D, count: 16)
+    let unslottedSecret = Data(repeating: 0x0E, count: 16)
+    let slotted = makeChannel(radioID: Self.radioA, index: 1, name: "Slotted", secret: slottedSecret)
+    let unslotted = makeChannel(radioID: Self.radioA, index: nil, name: "Archived", secret: unslottedSecret)
+    let slottedID = channelID(radioID: Self.radioA, secret: slottedSecret)
+    let unslottedID = channelID(radioID: Self.radioA, secret: unslottedSecret)
+
+    #expect(MessageTargetEntity(dto: unslotted).id == unslottedID)
+    #expect(resolveUniqueChannels(matching: [slottedID, unslottedID], in: [slotted, unslotted]).map(\.id) == [slotted.id])
+    #expect(resolveMessageTargets(matching: [slottedID, unslottedID], contacts: [], channels: [slotted, unslotted]).map(\.id) == [slottedID])
+    #expect(buildMessageTargets(contacts: [], channels: [slotted, unslotted]).map(\.id) == [slottedID])
+    #expect(offeredRecipientIDs(contacts: [], channels: [slotted, unslotted]) == [slottedID])
   }
 
   // MARK: - Scope fail-safe (nil radio yields nil scope)

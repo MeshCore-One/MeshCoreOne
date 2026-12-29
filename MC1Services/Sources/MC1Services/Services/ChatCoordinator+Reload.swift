@@ -78,7 +78,6 @@ extension ChatCoordinator {
     var inconsistencyDetected = false
     var refreshedWithIndex: [(Int, UUID)] = []
     refreshedWithIndex.reserveCapacity(knownIDs.count)
-    var hiddenReactionIDs: [UUID] = []
     var mutated = false
 
     for id in knownIDs {
@@ -87,11 +86,7 @@ extension ChatCoordinator {
         messages[index] = fetched
         messagesByID[id] = fetched
         mutated = true
-        if fetched.isHiddenOutgoingReaction(isDM: fetched.contactID != nil) {
-          hiddenReactionIDs.append(id)
-        } else {
-          refreshedWithIndex.append((index, id))
-        }
+        refreshedWithIndex.append((index, id))
       } else {
         inconsistencyDetected = true
         logger.warning("applyReloadedIDs: fetch returned nil for known id \(id, privacy: .public)")
@@ -100,9 +95,6 @@ extension ChatCoordinator {
 
     if mutated {
       renderStateID &+= 1
-    }
-    for id in hiddenReactionIDs {
-      _ = removeHiddenOutgoingReaction(messageID: id)
     }
     if let rebuilder = renderItemRebuilder, !refreshedWithIndex.isEmpty {
       refreshedWithIndex.sort { $0.0 < $1.0 }
@@ -144,19 +136,18 @@ extension ChatCoordinator {
                 olderCount: Self.centeredWindowHalfSize,
                 newerCount: Self.centeredWindowHalfSize
               )
-            case let .channel(channelIndex):
+            case let .channel(channelID):
               try await dataStore.fetchCenteredMessageWindow(
                 messageID: anchorID,
                 radioID: id.radioID,
-                channelIndex: channelIndex,
+                channelID: channelID,
                 olderCount: Self.centeredWindowHalfSize,
                 newerCount: Self.centeredWindowHalfSize
               )
             }
             try Task.checkCancellation()
             if let centered {
-              let unfilteredCount = centered.messages.count
-              self.replaceAll(self.hidingOutgoingReactions(centered.messages))
+              self.replaceAll(centered.messages)
               self.updateRenderState {
                 $0.with(
                   hasMoreMessages: centered.hasMoreOlder,
@@ -165,9 +156,10 @@ extension ChatCoordinator {
                   isLoadingNewer: false,
                   oldestCursor: .some(centered.oldestCursor),
                   newestCursor: .some(centered.newestCursor),
-                  totalFetchedCount: unfilteredCount
+                  totalFetchedCount: centered.messages.count
                 )
               }
+              await self.refreshActiveOutgoingReactions()
               self.renderStateInvalidated?(true)
               return
             }
@@ -177,22 +169,22 @@ extension ChatCoordinator {
           let window: (messages: [MessageDTO], hasMore: Bool) = switch id.conversation {
           case let .dm(contactID):
             try await dataStore.fetchMessageWindow(
+              radioID: id.radioID,
               contactID: contactID,
               anchorSortDate: anchorSortDate,
               floorLimit: Self.pageSize
             )
-          case let .channel(channelIndex):
+          case let .channel(channelID):
             try await dataStore.fetchMessageWindow(
               radioID: id.radioID,
-              channelIndex: channelIndex,
+              channelID: channelID,
               anchorSortDate: anchorSortDate,
               floorLimit: Self.pageSize
             )
           }
           try Task.checkCancellation()
-          let unfilteredCount = window.messages.count
           let boundaries = MessagePageCursor.boundaries(in: window.messages)
-          self.replaceAll(self.hidingOutgoingReactions(window.messages))
+          self.replaceAll(window.messages)
           self.updateRenderState {
             $0.with(
               hasMoreMessages: window.hasMore,
@@ -201,9 +193,10 @@ extension ChatCoordinator {
               isLoadingNewer: false,
               oldestCursor: .some(boundaries.oldest),
               newestCursor: .some(boundaries.newest),
-              totalFetchedCount: unfilteredCount
+              totalFetchedCount: window.messages.count
             )
           }
+          await self.refreshActiveOutgoingReactions()
           self.renderStateInvalidated?(true)
         } catch is CancellationError {
         } catch {
@@ -213,19 +206,61 @@ extension ChatCoordinator {
     }
   }
 
+  public func refreshActiveOutgoingReactions() async {
+    let allActive: [ReactionDTO]
+    do {
+      allActive = try await dataStore.fetchActiveOutgoingReactions(radioID: conversationID.radioID)
+    } catch {
+      logger.warning("refreshActiveOutgoingReactions failed: \(String(describing: error))")
+      return
+    }
+    guard !Task.isCancelled else { return }
+
+    let filtered: [ReactionDTO]
+    switch conversationID.conversation {
+    case let .dm(contactID):
+      filtered = allActive.filter { $0.contactID == contactID }
+    case let .channel(channelID):
+      let candidates = allActive.filter { $0.contactID == nil }
+      let missingIDs = Array(Set(candidates.map(\.messageID).filter { messagesByID[$0] == nil }))
+      let fetchedMissing: [UUID: MessageDTO]
+      if missingIDs.isEmpty {
+        fetchedMissing = [:]
+      } else {
+        do {
+          fetchedMissing = try await dataStore.fetchMessages(ids: missingIDs)
+        } catch {
+          logger.warning("refreshActiveOutgoingReactions target fetch failed: \(String(describing: error))")
+          return
+        }
+      }
+      guard !Task.isCancelled else { return }
+      filtered = candidates.filter { reaction in
+        if let loaded = messagesByID[reaction.messageID] {
+          return loaded.channelID == channelID
+        }
+        return fetchedMissing[reaction.messageID]?.channelID == channelID
+      }
+    }
+
+    if activeOutgoingReactions != filtered {
+      activeOutgoingReactions = filtered
+    }
+  }
+
+  func scheduleActiveOutgoingReactionsRefresh() {
+    activeReactionsRefreshTask?.cancel()
+    activeReactionsRefreshTask = Task { [weak self] in
+      await self?.refreshActiveOutgoingReactions()
+    }
+  }
+
   /// Cancel in-flight maintenance Tasks. Called from
   /// `ChatCoordinatorRegistry` before it drops this coordinator.
   func cancelInFlight() {
     buildItemsTask?.cancel()
     coalescedReloadTask?.cancel()
     hardResetTask?.cancel()
-  }
-
-  private func hidingOutgoingReactions(_ messages: [MessageDTO]) -> [MessageDTO] {
-    let isDM = switch conversationID.conversation {
-    case .dm: true
-    case .channel: false
-    }
-    return messages.filter { !$0.isHiddenOutgoingReaction(isDM: isDM) }
+    activeReactionsRefreshTask?.cancel()
   }
 }

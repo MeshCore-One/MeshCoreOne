@@ -21,8 +21,8 @@ import one.meshcore.remotenode.executeLogin
 import one.meshcore.remotenode.isRoom
 import one.meshcore.remotenode.toRemoteNodeError
 import one.meshcore.rust.RustRuntimeHost
-import one.meshcore.rustffi.toFfiBytes
-import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.rust.ffi.toFfiBytes
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.settings.PersistentLogger
 import uniffi.mc1_app.LoginPasswordPersistence
 import uniffi.mc1_app.LoginPasswordSource
@@ -220,7 +220,7 @@ object RoomMessageActionDetails {
                 add(Line.Status(status))
                 message.roundTripTime?.let { add(Line.RoundTrip(it)) }
                 mecpLine(message.text)?.let { add(it) }
-                addAll(meshSeqLines(message.text))
+                if (message.hasInlineMedia) addAll(meshSeqLines(message.text))
             }
         } else {
             buildList {
@@ -228,7 +228,7 @@ object RoomMessageActionDetails {
                 add(Line.Received(message.createdAt))
                 add(Line.Status(status))
                 mecpLine(message.text)?.let { add(it) }
-                addAll(meshSeqLines(message.text))
+                if (message.hasInlineMedia) addAll(meshSeqLines(message.text))
             }
         }
     }

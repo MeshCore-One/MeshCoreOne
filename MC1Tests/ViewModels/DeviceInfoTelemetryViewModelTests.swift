@@ -159,7 +159,6 @@ struct DeviceInfoTelemetryViewModelTests {
     do {
       try await deliverStale(opened) { box in
         box.device = box.device?.copy {
-          $0.id = UUID()
           $0.radioID = UUID()
         }
       }

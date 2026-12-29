@@ -30,7 +30,7 @@ struct ChatCoordinatorRegistryTests {
     defer { runtime.shutdown() }
     let radioID = UUID()
     let dmID = ChatConversationID.dm(radioID: radioID, contactID: UUID())
-    let channelID = ChatConversationID.channel(radioID: radioID, channelIndex: 0)
+    let channelID = ChatConversationID.channel(radioID: radioID, channelID: UUID())
 
     let dm = registry.coordinator(for: dmID)
     let channel = registry.coordinator(for: channelID)
@@ -77,14 +77,14 @@ struct ChatCoordinatorRegistryTests {
     let (runtime, registry) = try makeRegistry()
     defer { runtime.shutdown() }
     let radioID = UUID()
-    let channelID = ChatConversationID.channel(radioID: radioID, channelIndex: 3)
+    let channelID = ChatConversationID.channel(radioID: radioID, channelID: UUID())
     let dmID = ChatConversationID.dm(radioID: radioID, contactID: UUID())
 
     let staleChannel = registry.coordinator(for: channelID)
     let dm = registry.coordinator(for: dmID)
 
     registry.remove(for: channelID)
-    registry.remove(for: .channel(radioID: radioID, channelIndex: 7)) // absent: no-op
+    registry.remove(for: .channel(radioID: radioID, channelID: UUID())) // absent: no-op
 
     #expect(registry.coordinator(for: channelID) !== staleChannel)
     #expect(registry.coordinator(for: dmID) === dm)

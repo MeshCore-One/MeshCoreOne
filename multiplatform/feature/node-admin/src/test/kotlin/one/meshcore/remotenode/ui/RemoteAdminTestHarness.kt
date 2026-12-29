@@ -15,11 +15,11 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.NodeStatusSnapshotDto
 import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.contact.ContactService
 import one.meshcore.model.ContactType
 import one.meshcore.model.RoomPermissionLevel
@@ -239,10 +239,9 @@ class RemoteAdminTestHarness private constructor(
             val clock = ControllableRustClock(initialUnixSecs = DEFAULT_UNIX_SECS)
             val scheduler = ControllableWakefulScheduler(clock)
             val device: DeviceDto = seedDevice(
-                id = deviceId,
                 radioID = radioId,
                 publicKey = DEFAULT_RADIO_PUBLIC_KEY,
-                methods = listOf(ConnectionMethod.Bluetooth(deviceId, "TestRadio")),
+                endpoints = listOf(RadioEndpoint.CoreBluetooth(deviceId, "TestRadio")),
             ).copy(nodeName = "TestRadio")
             val runtime = TestRustRuntime(
                 prefix = "mc1-ui-remote-",
@@ -277,7 +276,7 @@ class RemoteAdminTestHarness private constructor(
                         }
                     }
                     try {
-                        bridge.attachLink(link, deviceId, ConnectionMethod.Bluetooth(deviceId, "TestRadio"))
+                        bridge.attachLink(link, RadioEndpoint.CoreBluetooth(deviceId, "TestRadio"))
                         withTimeout(DEFAULT_WAIT_TIMEOUT_MS) {
                             bridge.connectionState.first { it is EngineConnectionState.Ready }
                             syncComplete.await()

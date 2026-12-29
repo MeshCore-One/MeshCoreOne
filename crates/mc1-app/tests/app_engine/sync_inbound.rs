@@ -4,8 +4,8 @@ use crate::common::raw::{
     seed_uuid,
 };
 use mc1_app::{AppEngine, EngineEffect, EngineInput};
+use mc1_codecs::LinkGeneration;
 use mc1_codecs::media::{MCO_IMAGE_APP_DATA_TYPE, encode_channel_app_data_envelope};
-use mc1_codecs::{DeviceId, LinkGeneration};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::db::SqliteStore;
 use mc1_store::store::contacts::ContactLocalFieldsPatch;
@@ -34,15 +34,8 @@ struct Fx {
 
 fn setup() -> Fx {
     let (dir, store, mut e) = open_engine();
-    let (g, _, _) = complete_handshake(
-        &mut e,
-        DeviceId(seed_uuid(6090)),
-        seed_pubkey(0x79),
-        "RulesHost",
-        4,
-        None,
-        clock(0, 0),
-    );
+    let (g, _, _) =
+        complete_handshake(&mut e, seed_pubkey(0x79), "RulesHost", 4, None, clock(0, 0));
     let rid = e.active().unwrap().radio_id().unwrap();
     let (a_pk, m_pk, b_pk, r_pk) = (
         seed_pubkey(0xA8),
@@ -300,7 +293,6 @@ fn repeated_channel_datagram_within_dedup_window_still_harvests_paths() {
     let secret = [0x42u8; 16];
     let (g, _, _) = complete_handshake_with_state(
         &mut engine,
-        DeviceId(seed_uuid(6099)),
         seed_pubkey(0x7A),
         "DgHost",
         14,
@@ -323,6 +315,7 @@ fn repeated_channel_datagram_within_dedup_window_still_harvests_paths() {
         })
         .expect("first channel datagram must commit");
 
+    let pub_ch_id = store.fetch_channel_by_index(rid, 0).unwrap().unwrap().id;
     let pkt = test_encrypt_group_data(&secret, MCO_IMAGE_APP_DATA_TYPE, &dg);
     let pt = i64::from(PayloadType::GroupData.as_byte());
     let save_rx = |id: UuidBytes, path: Vec<u8>, ts: f64| {
@@ -346,7 +339,7 @@ fn repeated_channel_datagram_within_dedup_window_still_harvests_paths() {
                 )),
                 raw_payload: pkt.clone(),
                 packet_payload: pkt.clone(),
-                channel_index: Some(0),
+                channel_id: Some(pub_ch_id),
                 channel_name: Some("Public".into()),
                 decrypt_status: DECRYPT_STATUS_SUCCESS,
                 from_contact_name: None,
@@ -383,10 +376,305 @@ fn repeated_channel_datagram_within_dedup_window_still_harvests_paths() {
     )));
     assert_eq!(
         store
-            .fetch_channel_message_window(rid, 0, None, 10)
+            .fetch_channel_message_window(rid, pub_ch_id, None, 10)
             .unwrap()
             .messages
             .len(),
         1
     );
+}
+
+#[test]
+fn duplicate_mco_image_and_clockless_mesh_seq_return_duplicate_harvest_paths_and_backfill_tc_flood_region()
+ {
+    use crate::common::raw::{
+        complete_handshake_with_state, rx_log_frame, test_encrypt_group_data,
+    };
+    use mc1_codecs::channel_datagram_dedup_key;
+    use mc1_codecs::media::{MESH_SEQ_APP_DATA_TYPE, decode_base91};
+    use mc1_store::backup::dto::MessagePayloadKind;
+    use mc1_store::store::messages::ChannelMessageSaveOutcome;
+    use meshcore::{PayloadType, RouteType, calc_transport_code, derive_scope_key};
+
+    let (_dir, store, mut engine) = open_engine();
+    let secret = [0x53u8; 16];
+    let (g, _, _) = complete_handshake_with_state(
+        &mut engine,
+        seed_pubkey(0x7B),
+        "DgRegionHost",
+        14,
+        None,
+        &[],
+        &[(0, "Public".into(), secret)],
+        clock(0, 0),
+    );
+    let img_dg = encode_channel_app_data_envelope(&[0x14, 0x11, 0, 0, 0, 1, 0x8F], "Alice");
+    let mut seq_app = vec![0x44];
+    seq_app.extend_from_slice(&0u32.to_le_bytes());
+    seq_app.extend_from_slice(&decode_base91("#fKAyc7W0pXd1Em&+\"uJPY\"").unwrap());
+    let seq_dg = encode_channel_app_data_envelope(&seq_app, "Bob");
+
+    let region_name = "#Cascadia";
+    let scope_key = derive_scope_key(region_name).unwrap();
+    let make_tc_flood_log = |data_type: u16, dg: &[u8], path: &[u8]| {
+        let pkt = test_encrypt_group_data(&secret, data_type, dg);
+        let code0 = calc_transport_code(&scope_key, PayloadType::GroupData.as_byte(), &pkt);
+        let hdr = (RouteType::TcFlood.as_byte() & 0x03)
+            | ((PayloadType::GroupData.as_byte() & 0x0F) << 2);
+        let mut raw = Vec::new();
+        raw.push(hdr);
+        raw.extend_from_slice(&code0.to_le_bytes());
+        raw.extend_from_slice(&[0u8, 0u8]);
+        raw.push(path.len() as u8);
+        raw.extend_from_slice(path);
+        raw.extend_from_slice(&pkt);
+        rx_log_frame(20, -75, &raw)
+    };
+
+    let img_frame = channel_data_frame(12, 0, 0, MCO_IMAGE_APP_DATA_TYPE, &img_dg);
+    let seq_frame = channel_data_frame(10, 0, 0, MESH_SEQ_APP_DATA_TYPE, &seq_dg);
+
+    let fx_img1 = rx(&mut engine, g, img_frame.clone(), clock(1_000, 10));
+    let img_id = fx_img1
+        .iter()
+        .find_map(|e| match e {
+            EngineEffect::Push(mc1_app::PushEvent::InboundMessageCommitted {
+                message_id, ..
+            }) => Some(*message_id),
+            _ => None,
+        })
+        .expect("McoImage datagram must commit");
+    let fx_seq1 = rx(&mut engine, g, seq_frame.clone(), clock(1_100, 11));
+    let seq_id = fx_seq1
+        .iter()
+        .find_map(|e| match e {
+            EngineEffect::Push(mc1_app::PushEvent::InboundMessageCommitted {
+                message_id, ..
+            }) => Some(*message_id),
+            _ => None,
+        })
+        .expect("clockless MeshSeq datagram must commit");
+
+    let img_msg = store.fetch_message(img_id).unwrap().unwrap();
+    assert_eq!(img_msg.payload_kind, MessagePayloadKind::McoImage);
+    assert!(img_msg.text.is_empty());
+    assert_eq!(img_msg.media_blob.as_deref(), Some(img_dg.as_slice()));
+    assert!(!img_msg.has_wire_send_time);
+    assert_eq!(
+        img_msg.deduplication_key.as_deref(),
+        Some(channel_datagram_dedup_key(&secret, MCO_IMAGE_APP_DATA_TYPE, &img_dg).as_str())
+    );
+
+    let seq_msg = store.fetch_message(seq_id).unwrap().unwrap();
+    assert_eq!(seq_msg.payload_kind, MessagePayloadKind::MeshSeq);
+    assert!(seq_msg.text.is_empty());
+    assert_eq!(seq_msg.media_blob.as_deref(), Some(seq_dg.as_slice()));
+    assert!(!seq_msg.has_wire_send_time);
+    assert_eq!(
+        seq_msg.deduplication_key.as_deref(),
+        Some(channel_datagram_dedup_key(&secret, MESH_SEQ_APP_DATA_TYPE, &seq_dg).as_str())
+    );
+
+    // Positive store duplicate witness for both binary payloads.
+    let mut dup_img = img_msg.clone();
+    dup_img.id = seed_uuid(6201);
+    assert_eq!(
+        store.save_received_channel_message(&dup_img).unwrap(),
+        ChannelMessageSaveOutcome::Duplicate(img_id)
+    );
+    let mut dup_seq = seq_msg.clone();
+    dup_seq.id = seed_uuid(6202);
+    assert_eq!(
+        store.save_received_channel_message(&dup_seq).unwrap(),
+        ChannelMessageSaveOutcome::Duplicate(seq_id)
+    );
+
+    // Deliver TcFlood RX logs (before #Cascadia is known) + extra paths, then duplicate flood arrivals.
+    let _ = rx(
+        &mut engine,
+        g,
+        make_tc_flood_log(MCO_IMAGE_APP_DATA_TYPE, &img_dg, &[0xA1]),
+        clock(1_200, 12),
+    );
+    let _ = rx(
+        &mut engine,
+        g,
+        make_tc_flood_log(MCO_IMAGE_APP_DATA_TYPE, &img_dg, &[0xA2, 0xA3]),
+        clock(1_300, 13),
+    );
+    let fx_img_dup = rx(&mut engine, g, img_frame, clock(1_400, 14));
+    assert!(!committed(&fx_img_dup));
+    assert_eq!(
+        store.fetch_message(img_id).unwrap().unwrap().path_nodes,
+        Some(vec![0xA1])
+    );
+    assert_eq!(store.fetch_message_repeats(img_id).unwrap().len(), 1);
+    assert_eq!(
+        store.fetch_message_repeats(img_id).unwrap()[0].path_nodes,
+        vec![0xA2, 0xA3]
+    );
+
+    let _ = rx(
+        &mut engine,
+        g,
+        make_tc_flood_log(MESH_SEQ_APP_DATA_TYPE, &seq_dg, &[0xB1]),
+        clock(1_500, 15),
+    );
+    let _ = rx(
+        &mut engine,
+        g,
+        make_tc_flood_log(MESH_SEQ_APP_DATA_TYPE, &seq_dg, &[0xB2, 0xB3]),
+        clock(1_600, 16),
+    );
+    let fx_seq_dup = rx(&mut engine, g, seq_frame, clock(1_700, 17));
+    assert!(!committed(&fx_seq_dup));
+    assert_eq!(
+        store.fetch_message(seq_id).unwrap().unwrap().path_nodes,
+        Some(vec![0xB1])
+    );
+    assert_eq!(store.fetch_message_repeats(seq_id).unwrap().len(), 1);
+    assert_eq!(
+        store.fetch_message_repeats(seq_id).unwrap()[0].path_nodes,
+        vec![0xB2, 0xB3]
+    );
+
+    assert_eq!(
+        store.fetch_message(img_id).unwrap().unwrap().region_scope,
+        None,
+        "positive witness: region_scope starts unset before UpdateKnownRegions"
+    );
+    assert_eq!(
+        store.fetch_message(seq_id).unwrap().unwrap().region_scope,
+        None
+    );
+
+    let fx_regions = engine
+        .step(
+            EngineInput::UpdateKnownRegions {
+                regions: vec![region_name.to_owned()],
+            },
+            clock(2_000, 20),
+        )
+        .unwrap();
+    let updated_ids: Vec<UuidBytes> = fx_regions
+        .iter()
+        .find_map(|e| match e {
+            EngineEffect::Push(mc1_app::PushEvent::MessagesRegionUpdated(ids)) => Some(ids.clone()),
+            _ => None,
+        })
+        .expect("TcFlood region backfill must emit MessagesRegionUpdated");
+    assert!(updated_ids.contains(&img_id));
+    assert!(updated_ids.contains(&seq_id));
+
+    for id in [img_id, seq_id] {
+        let m = store.fetch_message(id).unwrap().unwrap();
+        assert_eq!(m.region_scope.as_deref(), Some(region_name));
+        assert_eq!(m.region_scope_matches, vec![region_name.to_owned()]);
+        assert_eq!(m.route_type, Some(RouteType::TcFlood.as_byte()));
+    }
+}
+
+#[test]
+fn inbound_messages_use_received_status_and_normalized_channel_sender_matching() {
+    use mc1_store::backup::dto::{BlockedChannelSenderDto, MessageStatus, RoomMessageStatus};
+
+    let mut fx = setup();
+    let radio_id = fx.engine.active().unwrap().radio_id().unwrap().0;
+    let ch_id = fx
+        .store
+        .fetch_channel_by_index(radio_id, 1)
+        .unwrap()
+        .unwrap()
+        .id;
+
+    // Inbound DM gets MessageStatus::Received and positive admitted_seq.
+    let alice_pfx: [u8; 6] = fx
+        .store
+        .fetch_contact_without_avatar_by_id(fx.alice_id)
+        .unwrap()
+        .unwrap()
+        .public_key[..6]
+        .try_into()
+        .unwrap();
+    let fx_dm = rx(
+        &mut fx.engine,
+        fx.g,
+        contact_message_frame(alice_pfx, 0, 0x00, FIXED_EPOCH + 100, None, "hello dm"),
+        clock(200, 100),
+    );
+    assert!(committed(&fx_dm));
+    let dm = fx
+        .store
+        .fetch_dm_message_window(radio_id, fx.alice_id, None, 10)
+        .unwrap()
+        .messages
+        .pop()
+        .unwrap();
+    assert_eq!(dm.status, MessageStatus::Received);
+    assert!(dm.admitted_seq > 0);
+
+    // Inbound channel message gets MessageStatus::Received; case-different own-name does not self-mention.
+    let fx_own = rx(
+        &mut fx.engine,
+        fx.g,
+        channel_message_frame(1, 0, 0, FIXED_EPOCH + 101, "  RADIO : ping @[Radio]"),
+        clock(210, 101),
+    );
+    assert!(committed(&fx_own));
+    let ch_msg = fx
+        .store
+        .fetch_channel_message_window(radio_id, ch_id, None, 10)
+        .unwrap()
+        .messages
+        .pop()
+        .unwrap();
+    assert_eq!(ch_msg.status, MessageStatus::Received);
+    assert!(ch_msg.admitted_seq > dm.admitted_seq);
+    assert!(!ch_msg.contains_self_mention);
+
+    // Blocked channel sender matches case- and whitespace-insensitively via ChannelSenderDisplayName.
+    fx.store
+        .save_blocked_channel_sender(&BlockedChannelSenderDto {
+            id: seed_uuid(9191),
+            radio_id,
+            name: "SpamBot".into(),
+            date_blocked: f64::from(FIXED_EPOCH),
+        })
+        .unwrap();
+    let _ = fx
+        .engine
+        .step(EngineInput::RefreshBlockedNames, clock(215, 102))
+        .unwrap();
+    let fx_blocked = rx(
+        &mut fx.engine,
+        fx.g,
+        channel_message_frame(1, 0, 0, FIXED_EPOCH + 103, " spambot : dropped"),
+        clock(220, 103),
+    );
+    assert!(!committed(&fx_blocked));
+
+    // Inbound room message from another author gets RoomMessageStatus::Received.
+    let room_pfx: [u8; 6] = fx.room_pk[..6].try_into().unwrap();
+    let other_author: [u8; 4] = [0xAA, 0xBB, 0xCC, 0xDD];
+    let _ = rx(
+        &mut fx.engine,
+        fx.g,
+        contact_message_frame(
+            room_pfx,
+            0,
+            0x02,
+            FIXED_EPOCH + 104,
+            Some(other_author),
+            "room hi",
+        ),
+        clock(230, 104),
+    );
+    let room_msg = fx
+        .store
+        .fetch_room_messages_for_radio(radio_id, fx.room_id, Some(10), None)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(room_msg.status, RoomMessageStatus::Received);
+    assert!(room_msg.admitted_seq > ch_msg.admitted_seq);
 }

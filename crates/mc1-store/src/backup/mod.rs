@@ -4,6 +4,7 @@ pub mod export;
 pub mod preferences;
 pub mod serde_codecs;
 pub mod stage;
+pub mod wire_v1_v2;
 
 pub use commit::{ImportResult, ImportedDeviceSummary};
 

@@ -25,7 +25,8 @@ import one.meshcore.notification.NotificationCoordinator
 import one.meshcore.notification.NotificationCoordinatorEdges
 import one.meshcore.notification.UnreadCounts
 import one.meshcore.rust.backup.toBackupError
-import one.meshcore.rustffi.toFfiBytes
+import one.meshcore.rust.ffi.toFfiChannelId
+import one.meshcore.rust.ffi.toFfiRadioId
 import one.meshcore.settings.RadioWifiState
 import one.meshcore.settings.RadioWifiStateStore
 import one.meshcore.settings.SettingsServiceError
@@ -86,9 +87,10 @@ class RustHostServicesLifecycleTest {
                 }
 
                 val radioId = Uuid.random()
+                val channelId = Uuid.random()
                 rt.host.applyEngineMutation(
                     EngineStoreMutation.DeleteConversationMessages(
-                        DirectOrChannelTarget.Channel(radioId.toFfiBytes(), 0u),
+                        DirectOrChannelTarget.Channel(radioId.toFfiRadioId(), channelId.toFfiChannelId()),
                     ),
                 )
                 waitUntil { conversationInvalidations.get() >= 1 && badgeQueries.get() >= 1 }
@@ -108,7 +110,7 @@ class RustHostServicesLifecycleTest {
 
                 rt.host.applyEngineMutation(
                     EngineStoreMutation.DeleteConversationMessages(
-                        DirectOrChannelTarget.Channel(radioId.toFfiBytes(), 0u),
+                        DirectOrChannelTarget.Channel(radioId.toFfiRadioId(), channelId.toFfiChannelId()),
                     ),
                 )
                 waitUntil {
@@ -442,9 +444,10 @@ class RustHostServicesLifecycleTest {
                     }
                 }
                 val radioId = Uuid.random()
+                val channelId = Uuid.random()
                 rt.host.applyEngineMutation(
                     EngineStoreMutation.DeleteConversationMessages(
-                        DirectOrChannelTarget.Channel(radioId.toFfiBytes(), 0u),
+                        DirectOrChannelTarget.Channel(radioId.toFfiRadioId(), channelId.toFfiChannelId()),
                     ),
                 )
                 waitUntil { badgeAttempts.get() >= 1 && conversationInvalidations.get() >= 1 }
@@ -452,7 +455,7 @@ class RustHostServicesLifecycleTest {
 
                 rt.host.applyEngineMutation(
                     EngineStoreMutation.DeleteConversationMessages(
-                        DirectOrChannelTarget.Channel(radioId.toFfiBytes(), 0u),
+                        DirectOrChannelTarget.Channel(radioId.toFfiRadioId(), channelId.toFfiChannelId()),
                     ),
                 )
                 waitUntil { badgeSuccesses.get() >= 1 && conversationInvalidations.get() >= 2 }
@@ -493,7 +496,7 @@ class RustHostServicesLifecycleTest {
                 )
                 services.dispatchRustEvent(
                     PushEvent.SyncCompleted(
-                        radioId = radioId.toFfiBytes(),
+                        radioId = radioId.toFfiRadioId(),
                         result = SyncResult(
                             contacts = SyncPhaseStatus.CLEAN,
                             channels = SyncPhaseStatus.CLEAN,

@@ -8,6 +8,7 @@ import UserNotifications
 enum NotificationCategory: String {
   case directMessage = "DIRECT_MESSAGE"
   case channelMessage = "CHANNEL_MESSAGE"
+  case channelMessageReadOnly = "CHANNEL_MESSAGE_READ_ONLY"
   case roomMessage = "ROOM_MESSAGE"
   case reaction = "REACTION"
   case lowBattery = "LOW_BATTERY"
@@ -63,36 +64,27 @@ public final class NotificationService {
 
   // MARK: - Active Conversation Tracking
 
-  /// Currently active contact ID (user is viewing this chat)
   public var activeContactID: UUID?
 
-  /// Currently active channel index (user is viewing this channel)
-  public var activeChannelIndex: UInt8?
+  public var activeChannelID: UUID?
 
-  /// Device ID for the active channel
   public var activeChannelRadioID: UUID?
 
-  /// Currently active room session ID (user is viewing this room)
   public var activeRoomSessionID: UUID?
 
-  @ObservationIgnored public var onActiveConversationChanged: ((UUID?, UInt8?, UUID?) -> Void)?
+  @ObservationIgnored public var onActiveConversationChanged: ((UUID?, UUID?, UUID?) -> Void)?
 
-  /// Atomically sets the active conversation, clearing every slot the caller
-  /// does not pass. Opening one conversation type therefore clears the other
-  /// types in a single assignment, so a foreground banner is never suppressed
-  /// for a conversation the user just left. Only one slot is ever populated
-  /// because exactly one conversation detail is visible at a time.
   public func setActiveConversation(
     contactID: UUID? = nil,
-    channelIndex: UInt8? = nil,
+    channelID: UUID? = nil,
     channelRadioID: UUID? = nil,
     roomSessionID: UUID? = nil
   ) {
     activeContactID = contactID
-    activeChannelIndex = channelIndex
+    activeChannelID = channelID
     activeChannelRadioID = channelRadioID
     activeRoomSessionID = roomSessionID
-    onActiveConversationChanged?(contactID, channelIndex, channelRadioID)
+    onActiveConversationChanged?(contactID, channelID, channelRadioID)
   }
 
   // MARK: - Badge Management
@@ -170,22 +162,33 @@ public final class NotificationService {
     bundle.localizedString(forKey: meshSeqNameKey, value: meshSeqNameFallback, table: mcoImageNameTable)
   }
 
-  /// Space-joined MECP reading, then the sender prefix. Decode runs on `messageText`
-  /// alone so a channel body is never parsed as `Ada: MECP/…`. An MCOimg reads as its name.
-  nonisolated static func arrivalBody(
-    messageText: String,
+  /// Space-joined MECP reading, then the sender prefix. Decode runs on `content`
+  /// alone so a channel body is never parsed as `Ada: MECP/…`. Binary MCOimg and
+  /// MeshSeq payloads project directly from bytes without text round-tripping.
+  public nonisolated static func arrivalBody(
+    content: MessageContent,
     senderName: String? = nil,
     bundle: Bundle = .main
   ) -> String {
-    let body: String = if MCOImageCodec.isMCOImageText(messageText) {
+    let body: String = switch content {
+    case .mcoImageBytes:
       mcoImageName(bundle: bundle)
-    } else if let preview = MeshSeqCodec.fastDisplaySummaryText(
-      for: messageText,
-      fallbackTitle: meshSeqName(bundle: bundle)
-    ) {
-      preview
-    } else {
-      MECPCatalog.displayText(messageText, bundle: bundle)
+    case let .meshSeqBytes(bytes):
+      MeshSeqCodec.fastSummary(
+        bytes: bytes,
+        fallbackTitle: meshSeqName(bundle: bundle)
+      ) ?? meshSeqName(bundle: bundle)
+    case let .text(messageText, hasInlineMedia):
+      if hasInlineMedia, MCOImageCodec.isMCOImageText(messageText) {
+        mcoImageName(bundle: bundle)
+      } else if hasInlineMedia, let preview = MeshSeqCodec.fastDisplaySummaryText(
+        for: messageText,
+        fallbackTitle: meshSeqName(bundle: bundle)
+      ) {
+        preview
+      } else {
+        MECPCatalog.displayText(messageText, bundle: bundle)
+      }
     }
     if let senderName, !senderName.isEmpty {
       return "\(senderName): \(body)"
@@ -193,11 +196,28 @@ public final class NotificationService {
     return body
   }
 
+  nonisolated static func arrivalBody(
+    messageText: String,
+    senderName: String? = nil,
+    bundle: Bundle = .main
+  ) -> String {
+    arrivalBody(
+      content: .text(
+        messageText,
+        hasInlineMedia: MCOImageCodec.hasMCOImagePrefix(messageText)
+          || MeshSeqCodec.containsTextPrefix(messageText)
+      ),
+      senderName: senderName,
+      bundle: bundle
+    )
+  }
+
   /// Posts a notification for a direct message.
   public func postDirectMessageNotification(
     from contactName: String,
     contactID: UUID,
     messageText: String,
+    messageContent: MessageContent? = nil,
     messageID: UUID,
     isMuted: Bool = false,
     scope: ReceiveScope? = nil
@@ -213,7 +233,11 @@ public final class NotificationService {
 
     let content = UNMutableNotificationContent()
     content.title = contactName
-    content.body = Self.arrivalBody(messageText: messageText)
+    content.body = if let messageContent {
+      Self.arrivalBody(content: messageContent)
+    } else {
+      Self.arrivalBody(messageText: messageText)
+    }
     content.sound = preferences.soundEnabled ? .default : nil
     content.categoryIdentifier = NotificationCategory.directMessage.rawValue
     content.userInfo = [
@@ -236,13 +260,14 @@ public final class NotificationService {
     }
   }
 
-  /// Posts a notification for a channel message.
   public func postChannelMessageNotification(
     channelName: String,
-    channelIndex: UInt8,
+    channelID: UUID,
     radioID: UUID,
+    canReply: Bool = true,
     senderName: String?,
     messageText: String,
+    messageContent: MessageContent? = nil,
     messageID: UUID,
     notificationLevel: NotificationLevel,
     hasSelfMention: Bool,
@@ -250,24 +275,28 @@ public final class NotificationService {
   ) async {
     guard scope.isCurrent, notificationLevel != .muted, notificationLevel != .mentionsOnly || hasSelfMention, isAuthorized else { return }
 
-    // Check granular preference
     guard preferences.channelMessagesEnabled else { return }
 
-    // Skip system notification if suppressed (during sync window)
     guard !isSuppressingNotifications else { return }
 
     let content = UNMutableNotificationContent()
     content.title = channelName
-    content.body = Self.arrivalBody(messageText: messageText, senderName: senderName)
+    content.body = if let messageContent {
+      Self.arrivalBody(content: messageContent, senderName: senderName)
+    } else {
+      Self.arrivalBody(messageText: messageText, senderName: senderName)
+    }
     content.sound = preferences.soundEnabled ? .default : nil
-    content.categoryIdentifier = NotificationCategory.channelMessage.rawValue
+    content.categoryIdentifier = (
+      canReply ? NotificationCategory.channelMessage : NotificationCategory.channelMessageReadOnly
+    ).rawValue
     content.userInfo = [
-      "channelIndex": Int(channelIndex),
+      "channelID": channelID.uuidString,
       "radioID": radioID.uuidString,
       "messageID": messageID.uuidString,
       "type": "channelMessage"
     ]
-    content.threadIdentifier = "channel-\(radioID.uuidString)-\(channelIndex)"
+    content.threadIdentifier = "channel-\(radioID.uuidString)-\(channelID.uuidString)"
 
     let request = UNNotificationRequest(
       identifier: messageID.uuidString,
@@ -388,28 +417,18 @@ public final class NotificationService {
     }
   }
 
-  /// Posts a notification when someone reacts to the user's message.
-  /// - Parameters:
-  ///   - reactorName: Name of the person who reacted
-  ///   - body: Localized notification body text
-  ///   - messageID: ID of the message that was reacted to
-  ///   - contactID: Contact ID if this is a direct message reaction (nil for channels)
-  ///   - channelIndex: Channel index if this is a channel reaction (nil for DMs)
-  ///   - radioID: Device ID for channel reactions (nil for DMs)
   public func postReactionNotification(
     reactorName: String,
     body: String,
     messageID: UUID,
     contactID: UUID?,
-    channelIndex: UInt8?,
+    channelID: UUID?,
     radioID: UUID?
   ) async {
     guard isAuthorized else { return }
 
-    // Check reaction-specific preference
     guard preferences.reactionNotificationsEnabled else { return }
 
-    // Skip if suppressed (during sync window)
     guard !isSuppressingNotifications else { return }
 
     let content = UNMutableNotificationContent()
@@ -419,7 +438,6 @@ public final class NotificationService {
     content.sound = preferences.soundEnabled ? .default : nil
     content.categoryIdentifier = NotificationCategory.reaction.rawValue
 
-    // Build userInfo with all identifiers needed for navigation
     var userInfo: [String: Any] = [
       "messageID": messageID.uuidString,
       "type": "reaction"
@@ -428,10 +446,10 @@ public final class NotificationService {
       userInfo["contactID"] = contactID.uuidString
       content.threadIdentifier = "reaction-contact-\(contactID.uuidString)"
     }
-    if let channelIndex, let radioID {
-      userInfo["channelIndex"] = Int(channelIndex)
+    if let channelID, let radioID {
+      userInfo["channelID"] = channelID.uuidString
       userInfo["radioID"] = radioID.uuidString
-      content.threadIdentifier = "reaction-channel-\(radioID.uuidString)-\(channelIndex)"
+      content.threadIdentifier = "reaction-channel-\(radioID.uuidString)-\(channelID.uuidString)"
     }
     content.userInfo = userInfo
 
@@ -512,13 +530,13 @@ public final class NotificationService {
   public func postChannelQuickReplyFailedNotification(
     channelName: String,
     radioID: UUID,
-    channelIndex: UInt8
+    channelID: UUID
   ) async {
     guard isAuthorized else { return }
     let request = Self.channelQuickReplyFailedRequest(
       channelName: channelName,
       radioID: radioID,
-      channelIndex: channelIndex,
+      channelID: channelID,
       stringProvider: stringProvider
     )
     do {
@@ -602,13 +620,28 @@ public final class NotificationService {
     if !identifiers.isEmpty { systemOperations.removeDeliveredNotifications(identifiers) }
   }
 
-  public func removeDeliveredNotifications(forChannelIndex channelIndex: UInt8, radioID: UUID) async {
-    await removeDeliveredNotifications(forChannelIndices: [channelIndex], radioID: radioID)
+  public func removeDeliveredNotifications(
+    forChannelID channelID: UUID,
+    radioID: UUID,
+    legacyChannelIndex: UInt8? = nil
+  ) async {
+    await removeDeliveredNotifications(
+      forChannelIDs: [channelID],
+      radioID: radioID,
+      legacyChannelIndices: legacyChannelIndex.map { [$0] } ?? []
+    )
   }
 
-  public func removeDeliveredNotifications(forChannelIndices channelIndices: Set<UInt8>, radioID: UUID) async {
+  public func removeDeliveredNotifications(
+    forChannelIDs channelIDs: Set<UUID>,
+    radioID: UUID,
+    legacyChannelIndices: Set<UInt8> = []
+  ) async {
     let identifiers = await Self.deliveredNotificationIdentifiers(
-      forChannelIndices: channelIndices, radioID: radioID, systemOperations: systemOperations
+      forChannelIDs: channelIDs,
+      radioID: radioID,
+      legacyChannelIndices: legacyChannelIndices,
+      systemOperations: systemOperations
     )
     if !identifiers.isEmpty { systemOperations.removeDeliveredNotifications(identifiers) }
   }

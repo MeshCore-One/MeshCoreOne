@@ -143,18 +143,18 @@ class ConnectionUiState(@param:AppCoroutineScope private val scope: CoroutineSco
         alert.value = ConnectionAlert.Generic(message)
     }
 
-    fun presentSavedDeviceConnectFailure(deviceId: String, error: SavedDeviceConnectError) {
+    fun presentSavedDeviceConnectFailure(target: PairingTarget, error: SavedDeviceConnectError) {
         when (error) {
             SavedDeviceConnectError.BluetoothUnauthorized -> alert.value = ConnectionAlert.BluetoothUnauthorized
             SavedDeviceConnectError.AuthenticationFailed ->
-                presentPairingFailure(PairingFailure.ConnectionFailed(deviceId, isAuthenticationFailure = true))
+                presentPairingFailure(PairingFailure.ConnectionFailed(target, isAuthenticationFailure = true))
             is SavedDeviceConnectError.Other -> presentConnectionFailure(error.message)
         }
     }
 
     fun presentFreshPairingFailure(error: PairingFailure) {
         if (error is PairingFailure.ConnectionFailed && error.isAuthenticationFailure) {
-            alert.value = ConnectionAlert.Pairing(error.deviceId, PairingFailureKind.PIN_REJECTED)
+            alert.value = ConnectionAlert.Pairing(error.target, PairingFailureKind.PIN_REJECTED)
         } else {
             presentPairingFailure(error)
         }
@@ -163,7 +163,7 @@ class ConnectionUiState(@param:AppCoroutineScope private val scope: CoroutineSco
     fun presentPairingFailure(error: PairingFailure) {
         alert.value = when (error) {
             is PairingFailure.ConnectionFailed -> ConnectionAlert.Pairing(
-                error.deviceId,
+                error.target,
                 if (error.isAuthenticationFailure) PairingFailureKind.AUTHENTICATION else PairingFailureKind.TRANSIENT,
             )
         }

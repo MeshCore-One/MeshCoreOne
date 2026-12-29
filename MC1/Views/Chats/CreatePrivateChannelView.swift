@@ -96,7 +96,7 @@ struct CreatePrivateChannelView: View {
 
       // Fetch the created channel to return it
       if let channels = try? await appState.services?.dataStore.fetchChannels(radioID: radioID) {
-        createdChannel = channels.first { $0.index == selectedSlot }
+        createdChannel = channels.first { $0.slotIndex == selectedSlot }
       }
     } catch {
       errorMessage = error.userFacingMessage

@@ -22,18 +22,19 @@ import Testing
         let operation = try #require(harness.appState.removeFailedPairingAndRetry())
         await operation.value
 
+        let peripheralID = try #require(harness.device.bluetoothPeripheralID)
         #expect(harness.pairing.removeAccessoryCallCount == 1)
-        #expect(harness.pairing.accessory(for: harness.device.id) != nil)
+        #expect(harness.pairing.accessory(for: peripheralID) != nil)
         #expect(await harness.transport.disconnectCount == 0)
-        let saved = try #require(await harness.manager.persistenceStore.fetchDevice(id: harness.device.id))
+        let saved = try #require(await harness.manager.persistenceStore.fetchDevice(bluetoothPeripheralID: peripheralID))
         #expect(saved.radioID == harness.device.radioID)
         #expect(saved.connectionMethods == harness.device.connectionMethods)
-        #expect(harness.manager.connectedDevice?.id == harness.device.id)
+        #expect(harness.manager.connectedDevice?.radioID == harness.device.radioID)
         #expect(harness.manager.connectedDevice?.connectionMethods == harness.device.connectionMethods)
-        #expect(harness.manager.lastConnectedDeviceID == harness.device.id)
+        #expect(harness.manager.lastConnectedDeviceID == peripheralID)
         #expect(harness.manager.lastConnectedRadioID == harness.device.radioID)
         #expect(harness.manager.connectionIntent.wantsConnection)
-        #expect(harness.appState.connectionUI.failedPairingDeviceID == harness.device.id)
+        #expect(harness.appState.connectionUI.connectionAlert.pairingFailure?.deviceID == peripheralID)
         #expect(!harness.appState.isRecoveringPairing)
         #expect(harness.pairing.showPickerCallCount == 0)
       }
@@ -42,24 +43,26 @@ import Testing
     @Test(arguments: [false, true])
     func `confirmed removal preserves the radio partition and opens the picker`(hasWiFi: Bool) async throws {
       try await withHarness(hasWiFi: hasWiFi) { harness in
+        let peripheralID = try #require(harness.device.bluetoothPeripheralID)
         harness.pairing.setPickerResult(.failure(AccessorySetupKitError.pickerDismissed))
         let operation = try #require(harness.appState.removeFailedPairingAndRetry())
         await operation.value
 
         #expect(harness.pairing.removeAccessoryCallCount == 1)
-        #expect(harness.pairing.accessory(for: harness.device.id) == nil)
+        #expect(harness.pairing.accessory(for: peripheralID) == nil)
         #expect(await harness.transport.disconnectCount == 1)
         let saved = try #require(await harness.manager.persistenceStore.fetchDevice(publicKey: harness.device.publicKey))
         #expect(saved.radioID == harness.device.radioID)
         if hasWiFi {
-          #expect(saved.id == harness.device.id)
+          #expect(saved.radioID == harness.device.radioID)
           #expect(saved.connectionMethods == harness.device.connectionMethods.filter(\.isWiFi))
         } else {
-          #expect(saved.id != harness.device.id)
+          #expect(saved.pairingState == .ghost)
+          #expect(saved.bluetoothPeripheralID == nil)
           #expect(saved.connectionMethods.isEmpty)
           #expect(harness.manager.lastConnectedDeviceID == nil)
         }
-        #expect(harness.appState.connectionUI.failedPairingDeviceID == nil)
+        #expect(harness.appState.connectionUI.connectionAlert.pairingFailure == nil)
         #expect(!harness.appState.isRecoveringPairing)
         #expect(harness.pairing.showPickerCallCount == 1)
       }
@@ -88,11 +91,12 @@ import Testing
         harness.appState.connectionUI.presentPairingFailure(
           .connectionFailed(deviceID: harness.device.id, underlying: BLEError.authenticationFailed)
         )
-        let episodeID = harness.appState.connectionUI.pairingFailureEpisodeID
+        let episodeID = try #require(harness.appState.connectionUI.connectionAlert.pairingFailure?.episodeID)
         gate.continuation.finish()
         await operation.value
-        #expect(harness.appState.connectionUI.pairingFailureEpisodeID == episodeID)
-        #expect(harness.appState.connectionUI.failedPairingDeviceID == harness.device.id)
+        let failure = try #require(harness.appState.connectionUI.connectionAlert.pairingFailure)
+        #expect(failure.episodeID == episodeID)
+        #expect(failure.deviceID == harness.device.id)
         #expect(!harness.appState.isRecoveringPairing)
         #expect(harness.pairing.showPickerCallCount == 0)
       }
@@ -137,11 +141,10 @@ import Testing
         methods.append(.wifi(host: "radio.test", port: 5678, displayName: "Radio"))
       }
       let device = DeviceDTO.testFixture(
-        id: deviceID,
         radioID: UUID(),
         publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize),
         nodeName: "Radio",
-        isActive: true,
+        pairingState: .paired,
         connectionMethods: methods
       )
       let container = try TestRustSeed.openContainer(devices: [device])
@@ -154,7 +157,7 @@ import Testing
         transport: transport,
         pairing: pairing
       )
-      pairing.setPairedAccessories([ASAccessory(bluetoothIdentifier: device.id, displayName: device.nodeName)])
+      pairing.setPairedAccessories([ASAccessory(bluetoothIdentifier: deviceID, displayName: device.nodeName)])
       let appState = AppState(
         modelContainer: container,
         isPlaceholder: true,
@@ -162,10 +165,12 @@ import Testing
         injectedConnectionManager: manager
       )
       do {
-        _ = try await manager.connect(to: device.id)
+        _ = try await manager.connect(to: deviceID)
         let connected = try #require(manager.connectedDevice)
         #expect(connected.radioID == device.radioID)
-        appState.connectionUI.failedPairingDeviceID = connected.id
+        appState.connectionUI.presentPairingFailure(
+          .connectionFailed(deviceID: deviceID, underlying: BLEError.authenticationFailed)
+        )
         return Harness(appState: appState, device: connected, transport: transport, pairing: pairing, suiteName: suiteName)
       } catch {
         await appState.disconnect(reason: .userInitiated)

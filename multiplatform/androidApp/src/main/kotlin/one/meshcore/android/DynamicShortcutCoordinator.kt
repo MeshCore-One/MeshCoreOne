@@ -23,12 +23,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import one.meshcore.backup.ChannelDto
+import one.meshcore.backup.ContactDto
 import one.meshcore.di.IoDispatcher
 import one.meshcore.model.Uuid
 import one.meshcore.navigation.SEND_ADVERT_SHORTCUT_ID_PREFIX
 import one.meshcore.navigation.SEND_MESSAGE_SHORTCUT_ID_PREFIX
 import one.meshcore.navigation.SendMessageShortcutSpec
 import one.meshcore.navigation.sendAdvertShortcutSpecs
+import one.meshcore.navigation.sendMessageShortcutSpecs
 import one.meshcore.notification.ConversationKey
 import one.meshcore.notification.ConversationTarget
 import java.util.Locale
@@ -74,6 +77,9 @@ class DynamicShortcutCoordinator(
             publishLocked()
         }
     }
+
+    suspend fun publishSendMessage(contacts: List<ContactDto>, channels: List<ChannelDto>) =
+        publishSendMessage(sendMessageShortcutSpecs(contacts, channels))
 
     suspend fun publishSendAdvert(zeroHopLabel: String, floodLabel: String) = withContext(ioDispatcher) {
         mutex.withLock {

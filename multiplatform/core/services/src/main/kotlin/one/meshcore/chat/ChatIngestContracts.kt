@@ -1,16 +1,18 @@
 package one.meshcore.chat
 
+import one.meshcore.backup.MessageContent
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.Uuid
 
 data class ChannelMessageNotice(
     val channel: ResolvedChannel,
-    val channelIndex: Int,
+    val channelID: Uuid,
     val radioID: Uuid,
     val senderNodeName: String?,
     val text: String,
     val messageID: Uuid,
     val hasSelfMention: Boolean,
+    val content: MessageContent = MessageContent.Text(text, hasInlineMedia = true),
 )
 
 data class RoomMessageNotice(
@@ -22,9 +24,10 @@ data class RoomMessageNotice(
     val notificationLevel: NotificationLevel,
     val radioID: Uuid? = null,
     val hasSelfMention: Boolean = false,
+    val hasInlineMedia: Boolean = true,
 )
 
-data class ActiveChannel(val radioID: Uuid, val index: Int)
+data class ActiveChannel(val radioID: Uuid, val channelID: Uuid)
 
 interface ActiveConversation {
     suspend fun activeContactID(): Uuid?
@@ -39,6 +42,18 @@ interface ActiveConversation {
 
 interface IngestNotifier {
     suspend fun postDirectMessage(contact: ResolvedContact, text: String, messageID: Uuid, hasSelfMention: Boolean)
+
+    suspend fun postDirectMessage(
+        contact: ResolvedContact,
+        content: MessageContent,
+        messageID: Uuid,
+        hasSelfMention: Boolean,
+    ) = postDirectMessage(
+        contact = contact,
+        text = (content as? MessageContent.Text)?.text.orEmpty(),
+        messageID = messageID,
+        hasSelfMention = hasSelfMention,
+    )
 
     suspend fun postChannelMessage(notice: ChannelMessageNotice)
 

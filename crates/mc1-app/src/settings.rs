@@ -7,7 +7,8 @@ use crate::node_config::NodeConfigOpsState;
 use crate::radio_cli::{RadioCliKey, is_secret_cli_command};
 use crate::radio_link::{CommandHandle, CommandOutput};
 use crate::radio_presets::{
-    RADIO_PRESETS, REPEAT_RADIO_PRESETS, is_valid_repeat_frequency, reconcile_catalog_preset_id,
+    RADIO_PRESETS, REPEAT_RADIO_PRESETS, is_valid_repeat_frequency,
+    reconcile_catalog_preset_id_with_path_hash_mode,
 };
 use crate::radio_timezone::tz_cmd;
 use crate::radio_wifi::{
@@ -19,9 +20,10 @@ use crate::types::{
     DirtyScopes, EngineClock, EngineEffect, OtherParamsIntent, SecretString, TraceExecutionMode,
     TraceExecutionOutput,
 };
-use mc1_codecs::{ChannelSlotIndex, DeviceId, MonotonicMillis, PublicKey, RadioId};
+use mc1_codecs::{ChannelSlotIndex, MonotonicMillis, PublicKey, RadioId};
 use mc1_store::backup::dto::DeviceDto;
 use mc1_store::channel_slots::{ChannelBatchSyncPlan, diff_channel_slots};
+use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::{log_redaction, mc1_log};
 use meshcore::lpp::{LppDataPoint, decode_lpp};
 use meshcore::{
@@ -235,6 +237,13 @@ pub(crate) enum LocalRadioOp {
         radio_id: RadioId,
         index: u8,
     },
+    DeleteChannel {
+        radio_id: RadioId,
+        channel_id: UuidBytes,
+        current_slot: u8,
+        remaining_slots: VecDeque<u8>,
+        cleared_slots: std::collections::BTreeSet<ChannelSlotIndex>,
+    },
     AddContact {
         radio_id: RadioId,
         contact: Box<MeshContact>,
@@ -431,8 +440,10 @@ pub fn truncate_node_name(name: &str) -> String {
 
 pub fn truncate_default_flood_scope_name(name: Option<&str>) -> Option<String> {
     let raw = name?;
-    let t = (!raw.is_empty())
-        .then(|| utf8_prefix(raw, protocol_limits::MAX_DEFAULT_FLOOD_SCOPE_NAME_BYTES))?;
+    if raw.is_empty() || raw.trim() == "*" {
+        return None;
+    }
+    let t = utf8_prefix(raw, protocol_limits::MAX_DEFAULT_FLOOD_SCOPE_NAME_BYTES);
     (!t.is_empty()).then(|| t.to_owned())
 }
 
@@ -539,13 +550,15 @@ fn apply_radio_plan_to_dto(
     }
     d.applied_radio_preset_id = match &plan.applied_preset_id {
         Some(id) => Some(id.clone()),
-        None => reconcile_catalog_preset_id(
+        None if plan.preset_path_hash_mode.is_some() => None,
+        None => reconcile_catalog_preset_id_with_path_hash_mode(
             d.applied_radio_preset_id.as_deref(),
             d.client_repeat,
             plan.frequency_khz,
             plan.bandwidth_hz,
             plan.spreading_factor,
             plan.coding_rate,
+            d.path_hash_mode,
         ),
     };
     d.frequency = plan.frequency_khz;
@@ -555,9 +568,9 @@ fn apply_radio_plan_to_dto(
 }
 
 impl AppEngine {
-    fn active_device_identity(&self) -> Option<(DeviceId, RadioId, PublicKey)> {
+    fn active_device_identity(&self) -> Option<(RadioId, PublicKey)> {
         let a = self.active.as_ref()?;
-        Some((a.device_id?, a.radio_id?, a.public_key?))
+        Some((a.radio_id?, a.public_key?))
     }
 
     pub(crate) fn is_settings_lane_ready(&self) -> bool {
@@ -576,31 +589,24 @@ impl AppEngine {
     }
 
     pub(crate) fn current_active_device(&self) -> Option<DeviceDto> {
-        let (device_id, radio_id, pk) = self.active_device_identity()?;
+        let (radio_id, pk) = self.active_device_identity()?;
         self.store
-            .fetch_device_by_id(device_id.0)
+            .fetch_device_by_radio_id(radio_id.0)
             .ok()
             .flatten()
-            .filter(|d| {
-                d.id == device_id.0
-                    && d.radio_id == radio_id.0
-                    && d.public_key.as_slice() == pk.0.as_slice()
-            })
+            .filter(|d| d.radio_id == radio_id.0 && d.public_key.as_slice() == pk.0.as_slice())
     }
 
     pub(crate) fn persist_active_device_update(
         &self,
         update: impl FnOnce(DeviceDto) -> DeviceDto,
     ) -> Result<Option<DeviceDto>, AppEngineError> {
-        let Some((device_id, radio_id, pk)) = self.active_device_identity() else {
+        let Some((radio_id, pk)) = self.active_device_identity() else {
             return Ok(None);
         };
         let mut saved = None;
-        let _ = self.store.update_connection_device(device_id.0, |cur| {
-            if cur.id != device_id.0
-                || cur.radio_id != radio_id.0
-                || cur.public_key.as_slice() != pk.0.as_slice()
-            {
+        let _ = self.store.update_connection_device(radio_id.0, |cur| {
+            if cur.radio_id != radio_id.0 || cur.public_key.as_slice() != pk.0.as_slice() {
                 return None;
             }
             let next = update(cur);
@@ -722,13 +728,14 @@ impl AppEngine {
             d.telemetry_mode_env = info.other_params.telemetry_mode_environment;
             d.advert_location_policy = info.other_params.advertisement_location_policy;
             d.multi_acks = info.other_params.multi_acks;
-            d.applied_radio_preset_id = reconcile_catalog_preset_id(
+            d.applied_radio_preset_id = reconcile_catalog_preset_id_with_path_hash_mode(
                 d.applied_radio_preset_id.as_deref(),
                 d.client_repeat,
                 info.radio_frequency_khz,
                 info.radio_bandwidth_hz,
                 info.radio_spreading_factor,
                 info.radio_coding_rate,
+                d.path_hash_mode,
             );
         })
     }
@@ -1090,6 +1097,92 @@ impl AppEngine {
         )
     }
 
+    pub(crate) fn handle_delete_channel(
+        &mut self,
+        op_id: RemoteOpId,
+        radio_id: RadioId,
+        channel_id: UuidBytes,
+        clock: EngineClock,
+        fx: &mut Fx,
+    ) -> AppRes {
+        if self.has_active_op(op_id) {
+            return emit_rc_err(fx, op_id, OpError::Cancelled);
+        }
+        let Some(_) = self
+            .store
+            .fetch_channel_by_id(channel_id)?
+            .filter(|c| c.radio_id == radio_id.0)
+        else {
+            fx.push(EngineEffect::Op(
+                crate::types::OpCompletion::RadioCommandCompleted {
+                    op_id,
+                    result: Ok(RadioCommandOutput::Unit),
+                },
+            ));
+            return Ok(());
+        };
+        let mut slots: VecDeque<u8> = self
+            .store
+            .fetch_slots_for_channel(radio_id.0, channel_id)?
+            .into();
+        let Some(current_slot) = slots.pop_front() else {
+            if self.active.is_some() {
+                let purge_fx = self.purge_sends(
+                    crate::send_queue::SendPurgeFilter::ChannelConversation {
+                        radio_id,
+                        channel_id,
+                    },
+                    clock,
+                )?;
+                fx.extend(purge_fx);
+            }
+            let _ = self.store.delete_channel(channel_id)?;
+            if self
+                .active
+                .as_ref()
+                .is_some_and(|a| a.radio_id == Some(radio_id))
+            {
+                let updated = self.store.fetch_persisted_channel_slots(radio_id.0)?;
+                if let Some(a) = self.active.as_mut() {
+                    a.rx_log.set_channels_from_slots(&updated);
+                }
+            }
+            fx.push(EngineEffect::Dirty(
+                DirtyScopes::MESSAGES | DirtyScopes::CHANNELS | DirtyScopes::RX_LOG,
+            ));
+            fx.push(EngineEffect::Op(
+                crate::types::OpCompletion::RadioCommandCompleted {
+                    op_id,
+                    result: Ok(RadioCommandOutput::Unit),
+                },
+            ));
+            return Ok(());
+        };
+        let Some((active_radio_id, _)) = self.ready_radio_id_and_max_channels() else {
+            return emit_rc_err(fx, op_id, OpError::NotConnected);
+        };
+        if active_radio_id != radio_id {
+            return emit_rc_err(fx, op_id, OpError::NotConnected);
+        }
+        self.enqueue_local_radio_op(
+            op_id,
+            Command::SetChannel {
+                index: current_slot,
+                name: String::new(),
+                secret: Secret::new([0u8; 16]),
+            },
+            LocalRadioOp::DeleteChannel {
+                radio_id,
+                channel_id,
+                current_slot,
+                remaining_slots: slots,
+                cleared_slots: std::collections::BTreeSet::new(),
+            },
+            clock,
+            fx,
+        )
+    }
+
     pub(crate) fn handle_add_contact(
         &mut self,
         op_id: RemoteOpId,
@@ -1196,12 +1289,135 @@ impl AppEngine {
                     true,
                     cx.fx,
                 )?;
+                self.try_start_next_channel_send(cx)?;
                 Ok(R::Unit)
             }
             (L::ClearChannel { radio_id, index }, O::Unit) => {
+                self.store
+                    .clear_unassigned_channel_messages(radio_id.0, index)?;
+                let prior_channel_id = self.store.fetch_channel_id_for_slot(radio_id.0, index)?;
                 let prior = self.store.fetch_persisted_channel_slots(radio_id.0)?;
                 let batch = diff_channel_slots(&prior, &[], &[ChannelSlotIndex(index)], None);
                 self.apply_channel_slot_batch(radio_id, &batch, true, cx.fx)?;
+                if let Some(a) = self.active.as_mut()
+                    && a.radio_id == Some(radio_id)
+                {
+                    a.verified_slots.insert(index);
+                }
+                if let Some(channel_id) = prior_channel_id
+                    && self
+                        .store
+                        .fetch_slots_for_channel(radio_id.0, channel_id)?
+                        .is_empty()
+                {
+                    self.purge_sends_into(
+                        crate::send_queue::SendPurgeFilter::ChannelConversation {
+                            radio_id,
+                            channel_id,
+                        },
+                        cx,
+                    )?;
+                    let _ = self.store.delete_channel(channel_id)?;
+                    let updated = self.store.fetch_persisted_channel_slots(radio_id.0)?;
+                    if let Some(a) = self.active.as_mut() {
+                        a.rx_log.set_channels_from_slots(&updated);
+                    }
+                    cx.fx.push(EngineEffect::Dirty(
+                        DirtyScopes::MESSAGES | DirtyScopes::CHANNELS | DirtyScopes::RX_LOG,
+                    ));
+                }
+                self.try_start_next_channel_send(cx)?;
+                Ok(R::Unit)
+            }
+            (
+                L::DeleteChannel {
+                    radio_id,
+                    channel_id,
+                    current_slot,
+                    mut remaining_slots,
+                    mut cleared_slots,
+                },
+                O::Unit,
+            ) => {
+                self.store
+                    .clear_unassigned_channel_messages(radio_id.0, current_slot)?;
+                let prior = self.store.fetch_persisted_channel_slots(radio_id.0)?;
+                let batch =
+                    diff_channel_slots(&prior, &[], &[ChannelSlotIndex(current_slot)], None);
+                let updated = self
+                    .store
+                    .apply_channel_batch_sync_plan(radio_id.0, &batch)?;
+                if let Some(a) = self.active.as_mut()
+                    && a.radio_id == Some(radio_id)
+                {
+                    a.verified_slots.insert(current_slot);
+                    a.rx_log.set_channels_from_slots(&updated);
+                }
+                cleared_slots.insert(ChannelSlotIndex(current_slot));
+                if let Some(next_slot) = remaining_slots.pop_front() {
+                    match self.enqueue_command_into(
+                        CommandTag::LocalRadioOp(op_id),
+                        Command::SetChannel {
+                            index: next_slot,
+                            name: String::new(),
+                            secret: Secret::new([0u8; 16]),
+                        },
+                        cx.clock,
+                        cx.sq,
+                    ) {
+                        Ok(handle) => {
+                            if let Some(a) = self.active.as_mut() {
+                                a.settings.local_ops.insert(
+                                    op_id,
+                                    (
+                                        handle,
+                                        L::DeleteChannel {
+                                            radio_id,
+                                            channel_id,
+                                            current_slot: next_slot,
+                                            remaining_slots,
+                                            cleared_slots,
+                                        },
+                                    ),
+                                );
+                            }
+                            return Ok(());
+                        }
+                        Err(err) => {
+                            cx.fx.push(EngineEffect::Push(
+                                crate::types::PushEvent::ChannelSlotOccupantsChanged {
+                                    radio_id,
+                                    changed_slots: cleared_slots,
+                                },
+                            ));
+                            return emit_rc_err(cx.fx, op_id, map_enqueue_err(err));
+                        }
+                    }
+                }
+                self.purge_sends_into(
+                    crate::send_queue::SendPurgeFilter::ChannelConversation {
+                        radio_id,
+                        channel_id,
+                    },
+                    cx,
+                )?;
+                let _ = self.store.delete_channel(channel_id)?;
+                let updated = self.store.fetch_persisted_channel_slots(radio_id.0)?;
+                if let Some(a) = self.active.as_mut()
+                    && a.radio_id == Some(radio_id)
+                {
+                    a.rx_log.set_channels_from_slots(&updated);
+                }
+                cx.fx.push(EngineEffect::Push(
+                    crate::types::PushEvent::ChannelSlotOccupantsChanged {
+                        radio_id,
+                        changed_slots: cleared_slots,
+                    },
+                ));
+                cx.fx.push(EngineEffect::Dirty(
+                    DirtyScopes::MESSAGES | DirtyScopes::CHANNELS | DirtyScopes::RX_LOG,
+                ));
+                self.try_start_next_channel_send(cx)?;
                 Ok(R::Unit)
             }
             (L::AddContact { radio_id, contact }, O::Unit) => {
@@ -1255,9 +1471,18 @@ impl AppEngine {
         refresh_rx_log: bool,
         fx: &mut Fx,
     ) -> AppRes {
+        let slot_index = info.index;
+        self.store
+            .clear_unassigned_channel_messages(radio_id.0, slot_index)?;
         let prior = self.store.fetch_persisted_channel_slots(radio_id.0)?;
         let batch = diff_channel_slots(&prior, &[info], &[], None);
-        self.apply_channel_slot_batch(radio_id, &batch, refresh_rx_log, fx)
+        self.apply_channel_slot_batch(radio_id, &batch, refresh_rx_log, fx)?;
+        if let Some(a) = self.active.as_mut()
+            && a.radio_id == Some(radio_id)
+        {
+            a.verified_slots.insert(slot_index);
+        }
+        Ok(())
     }
 
     fn finish_single_settings_command(
@@ -1548,11 +1773,12 @@ impl AppEngine {
                 .find(|p| p.id == preset_id)
                 .ok_or(OpError::InvalidInput)
                 .and_then(|preset| {
-                    let preset_path_hash_mode = match preset.path_hash_size {
-                        Some(size @ 1..=3) => Some(size - 1),
-                        None => None,
-                        Some(_) => return Err(OpError::InvalidInput),
-                    };
+                    let preset_path_hash_mode =
+                        match (preset.path_hash_size, preset.path_hash_mode()) {
+                            (None, _) => None,
+                            (Some(_), Some(mode)) => Some(mode),
+                            (Some(_), None) => return Err(OpError::InvalidInput),
+                        };
                     let client_repeat = self
                         .resolved_live_client_repeat()
                         .map(|_| preset.repeat_section_header.is_some());
@@ -1846,26 +2072,35 @@ impl AppEngine {
                 }
                 Err(err) => Err(err),
             },
-            LaneState::RadioWriting(plan) => match expect_unit(out) {
+            LaneState::RadioWriting(mut plan) => match expect_unit(out) {
                 Ok(()) => {
-                    if let Some(mode) = plan.preset_path_hash_mode
-                        && self
+                    if let Some(mode) = plan.preset_path_hash_mode {
+                        if self
                             .active
                             .as_ref()
                             .is_some_and(|a| a.firmware_version >= PATH_HASH_MODE_MIN_FW)
-                    {
-                        let mut fallback = plan.clone();
-                        if self.enqueue_lane_step(
-                            op_id,
-                            LaneState::RadioWritingPathHash { plan, mode },
-                            Command::SetPathHashMode { mode },
-                            cx,
-                        ) {
-                            return Ok(());
+                        {
+                            let mut fallback = plan.clone();
+                            if self.enqueue_lane_step(
+                                op_id,
+                                LaneState::RadioWritingPathHash { plan, mode },
+                                Command::SetPathHashMode { mode },
+                                cx,
+                            ) {
+                                return Ok(());
+                            }
+                            fallback.applied_preset_id = None;
+                            self.commit_radio_plan(fallback, None, true, cx.fx)?;
+                            Ok(None)
+                        } else {
+                            let effective_mode =
+                                self.current_active_device().map_or(0, |d| d.path_hash_mode);
+                            if effective_mode != mode {
+                                plan.applied_preset_id = None;
+                            }
+                            self.commit_radio_plan(plan, None, true, cx.fx)?;
+                            Ok(Some(SettingsOutput::Unit))
                         }
-                        fallback.applied_preset_id = None;
-                        self.commit_radio_plan(fallback, None, true, cx.fx)?;
-                        Ok(None)
                     } else {
                         self.commit_radio_plan(plan, None, true, cx.fx)?;
                         Ok(Some(SettingsOutput::Unit))

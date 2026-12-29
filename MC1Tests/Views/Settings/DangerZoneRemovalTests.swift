@@ -34,7 +34,8 @@ struct DangerZoneRemovalTests {
     var forgetting: Task<Bool, Never>?
     do {
       env.pairing.isSessionActive = true
-      env.pairing.setPairedAccessories([ASAccessory(bluetoothIdentifier: env.device.id, displayName: "Source")])
+      let peripheralID = try #require(env.device.bluetoothPeripheralID)
+      env.pairing.setPairedAccessories([ASAccessory(bluetoothIdentifier: peripheralID, displayName: "Source")])
       env.pairing.beforeRemovalResult = { await gate.wait() }
       if outcome == .declined { env.pairing.removeAccessoryError = DevicePairingError.cancelled }
       if outcome.failed { env.pairing.removeAccessoryError = NSError(domain: "RemovalSystem", code: 1) }
@@ -52,10 +53,16 @@ struct DangerZoneRemovalTests {
       if outcome == .owned {
         let disconnected = env.manager.currentConnection == nil
         #expect(disconnected)
-        #expect(try await env.manager.persistenceStore.fetchDevice(id: env.device.id) == nil)
+        if deleteData {
+          #expect(try await env.manager.persistenceStore.fetchDevice(radioID: env.device.radioID) == nil)
+        } else {
+          let ghost = try #require(try await env.manager.persistenceStore.fetchDevice(radioID: env.device.radioID))
+          #expect(ghost.pairingState == .ghost)
+          #expect(try await env.manager.persistenceStore.fetchDevice(bluetoothPeripheralID: peripheralID) == nil)
+        }
       } else {
         #expect(env.manager.isCurrent(current))
-        #expect(try await env.manager.persistenceStore.fetchDevice(id: current.device.id)?.radioID == current.device.radioID)
+        #expect(try await env.manager.persistenceStore.fetchDevice(radioID: current.device.radioID)?.radioID == current.device.radioID)
         let observedTime = try await current.services.settingsService.getTime()
         #expect(observedTime.timeIntervalSince1970 > 0)
       }
@@ -160,7 +167,7 @@ struct DangerZoneRemovalTests {
       #expect(await reset.value == false)
       let requestSurvives = env.manager.connectionRequestID == source.requestID
       #expect(requestSurvives)
-      #expect(try await env.manager.persistenceStore.fetchDevice(id: successor.device.id) != nil)
+      #expect(try await env.manager.persistenceStore.fetchDevice(radioID: successor.device.radioID) != nil)
       if loseSuccessor, requestSurvives {
         await env.bluetooth.simulateReconnected()
         try await waitUntil {
@@ -212,7 +219,7 @@ struct DangerZoneRemovalTests {
       #expect(await reset.value == false, "A superseded reset cannot dismiss the successor page")
       let successorIsCurrent = env.manager.isCurrent(successor)
       #expect(successorIsCurrent)
-      #expect(try await env.manager.persistenceStore.fetchDevice(id: successor.device.id) != nil)
+      #expect(try await env.manager.persistenceStore.fetchDevice(radioID: successor.device.radioID) != nil)
     } catch {
       await env.bluetooth.releaseAllGates()
       await env.wifi.releaseAllGates()

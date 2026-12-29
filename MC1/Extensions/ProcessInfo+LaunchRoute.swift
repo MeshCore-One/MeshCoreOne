@@ -89,7 +89,7 @@ import MC1Services
       guard !trimmed.isEmpty else { return nil }
 
       if let slotIndex = UInt8(trimmed),
-         let match = channels.first(where: { $0.index == slotIndex }) {
+         let match = channels.first(where: { $0.slotIndex == slotIndex }) {
         return match
       }
 
@@ -111,12 +111,13 @@ import MC1Services
       let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !trimmed.isEmpty else { return nil }
 
+      let routable = contacts.filter { !$0.isVirtualLocalCli }
       let filtered = if let typeFilter {
-        contacts.filter { $0.type == typeFilter }
+        routable.filter { $0.type == typeFilter }
       } else {
-        contacts
+        routable
       }
-      let pool = filtered.isEmpty && typeFilter == nil ? contacts : filtered
+      let pool = filtered.isEmpty && typeFilter == nil ? routable : filtered
       guard !pool.isEmpty else { return nil }
 
       let normalizedQuery = normalizeName(trimmed, stripLeadingHashtag: false)

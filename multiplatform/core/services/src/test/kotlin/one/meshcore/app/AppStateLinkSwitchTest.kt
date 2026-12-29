@@ -12,16 +12,17 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.connection.ActiveLinkSwitch
 import one.meshcore.connection.AndroidRadioTransport
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.ConnectionIntentStore
 import one.meshcore.connection.ConnectionLinkWifiDial
 import one.meshcore.connection.ConnectionUiState
 import one.meshcore.connection.RadioConnectionState
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.TransportType
 import one.meshcore.connection.WifiSettingsSupport
-import one.meshcore.connection.lastConnectedDeviceId
+import one.meshcore.connection.lastConnectedRadioId
 import one.meshcore.connection.meshLinkFactory
 import one.meshcore.connection.persistLastConnection
 import one.meshcore.model.Uuid
@@ -29,8 +30,10 @@ import one.meshcore.navigation.NavigationCoordinator
 import one.meshcore.prefs.InMemoryPreferencesStore
 import one.meshcore.prefs.PersistenceKeys
 import one.meshcore.prefs.PreferencesStore
+import one.meshcore.rust.RustRuntimeHostProvider
 import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
+import one.meshcore.rust.stores.RustDeviceStore
 import one.meshcore.settings.RadioWifiLinkFacts
 import one.meshcore.testing.persistence.seedDevice
 import java.util.concurrent.atomic.AtomicBoolean
@@ -60,7 +63,7 @@ class AppStateLinkSwitchTest {
     @Test
     fun recoveryOnTheOriginalLinkClearsTheHeldRecord() = withRadio { vm, manager, _, _ ->
         vm.mutableActiveLinkSwitch.value = heldRecord().copy(previousTransport = TransportType.BLUETOOTH)
-        manager.connectBle(HANDLE, forceReconnect = true)
+        manager.connectBle(HANDLE_MAC, forceReconnect = true)
         awaitCondition { vm.activeLinkSwitch.value == null }
         assertEquals(RADIO, manager.radioId)
     }
@@ -84,7 +87,7 @@ class AppStateLinkSwitchTest {
             radioId = PERIPHERAL,
             target = TransportType.BLUETOOTH,
         )
-        manager.connectBle(HANDLE, forceReconnect = true)
+        manager.connectBle(HANDLE_MAC, forceReconnect = true)
         awaitCondition { vm.activeLinkSwitch.value == null }
         assertEquals(RADIO, manager.radioId)
     }
@@ -130,7 +133,7 @@ class AppStateLinkSwitchTest {
         val probe = AtomicReference<RadioWifiLinkFacts?>(null)
         val dials = mutableListOf<Pair<String, Int>>()
         withRadio(probe, { host, port -> dials += host to port }) { vm, manager, _, _ ->
-            manager.connectBle(HANDLE)
+            manager.connectBle(HANDLE_MAC)
             val denied = listOf(
                 null,
                 RadioWifiLinkFacts(WifiSettingsSupport.UNAVAILABLE, false, null, RADIO),
@@ -151,9 +154,9 @@ class AppStateLinkSwitchTest {
         val probe = AtomicReference<RadioWifiLinkFacts?>(null)
         val dials = mutableListOf<Pair<String, Int>>()
         withRadio(probe, { host, port -> dials += host to port }) { vm, manager, _, _ ->
-            manager.connectBle(HANDLE)
-            val rowId = manager.preferences!!.lastConnectedDeviceId()!!
-            manager.rustDeviceStore.updateWifiEndpoint(rowId, "saved.example", 4321, null)
+            manager.connectBle(HANDLE_MAC)
+            val radioId = manager.preferences!!.lastConnectedRadioId()!!
+            manager.rustDeviceStore.updateWifiEndpoint(radioId, "saved.example", 4321, null)
             probe.set(
                 RadioWifiLinkFacts(
                     WifiSettingsSupport.SUPPORTED,
@@ -174,7 +177,7 @@ class AppStateLinkSwitchTest {
         val probe = AtomicReference<RadioWifiLinkFacts?>(null)
         val dials = mutableListOf<Pair<String, Int>>()
         withRadio(probe, { host, port -> dials += host to port }) { vm, manager, _, prefs ->
-            manager.connectBle(HANDLE)
+            manager.connectBle(HANDLE_MAC)
             probe.set(
                 RadioWifiLinkFacts(
                     WifiSettingsSupport.SUPPORTED,
@@ -189,7 +192,7 @@ class AppStateLinkSwitchTest {
             val attempt = launch { vm.beginLinkSwitch(TransportType.WIFI) }
             withTimeout(WAIT_MS) { prefs.entered.await() }
             assertSame(vm.linkSwitchJob, prefs.blockedJob.get())
-            manager.connectBle(REPLACEMENT_HANDLE, forceReconnect = true)
+            manager.connectBle(REPLACEMENT_MAC, forceReconnect = true)
             assertTrue(manager.sessionGeneration > originalGeneration)
             prefs.release.complete(Unit)
             attempt.join()
@@ -249,17 +252,16 @@ class AppStateLinkSwitchTest {
             prefix = "mesh-switch-owner-",
             initialDevices = listOf(
                 seedDevice(
-                    id = DEVICE,
                     radioID = RADIO,
                     publicKey = ByteArray(KEY_LENGTH) { 1 },
-                    methods = listOf(ConnectionMethod.Bluetooth(PERIPHERAL, HANDLE)),
+                    endpoints = listOf(RadioEndpoint.Ble(HANDLE_MAC)),
                 ),
             ),
         )
         val prefs = ReadGatePreferences()
         try {
             runBlocking {
-                prefs.persistLastConnection(DEVICE, RADIO, "Radio", "10.0.0.5:4403")
+                prefs.persistLastConnection(RADIO, "Radio", "10.0.0.5:4403")
                 val link = TestMeshLink(publicKey = ByteArray(KEY_LENGTH) { 1 })
                 val manager = AndroidRadioTransport(
                     scope = scope,
@@ -276,6 +278,12 @@ class AppStateLinkSwitchTest {
                     rustBridgeProvider = runtime.bridgeProvider,
                 )
                 manager.currentTransportType = TransportType.WIFI
+                val gatedDeviceStore = RustDeviceStore(
+                    RustRuntimeHostProvider {
+                        prefs.awaitDeviceReadGate()
+                        runtime.hostProvider.awaitHost()
+                    },
+                )
                 val vm = AppSessionCoordinator(
                     radioTransport = manager,
                     intentStore = ConnectionIntentStore(prefs),
@@ -284,7 +292,7 @@ class AppStateLinkSwitchTest {
                     connectionUi = ConnectionUiState(scope),
                     navigation = NavigationCoordinator(scope),
                     radioWifiLinkFactsProvider = { probe.get() },
-                    deviceStore = runtime.deviceStore,
+                    deviceStore = gatedDeviceStore,
                     contactStore = runtime.contactStore,
                 )
                 withTimeout(WAIT_MS) { prefs.initialRead.await() }
@@ -300,8 +308,7 @@ class AppStateLinkSwitchTest {
         previousTransport = TransportType.WIFI,
         hasBluetoothPeripheral = true,
         radioId = RADIO,
-        deviceId = DEVICE,
-        bluetoothHandle = HANDLE,
+        bluetoothMac = HANDLE_MAC,
     )
 
     private suspend fun awaitCondition(predicate: () -> Boolean) {
@@ -319,34 +326,34 @@ class AppStateLinkSwitchTest {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
 
-        override suspend fun getString(key: String): String? {
-            val value = backing.getString(key)
-            if (key == PersistenceKeys.LAST_CONNECTED_DEVICE_ID && initialRead.complete(Unit)) return value
+        suspend fun awaitDeviceReadGate() {
             val requestedOwner = holdReadJob.get()
             val eligibleJob = requestedOwner == null || requestedOwner() === currentCoroutineContext().job
-            val isDeviceLookupKey = key == PersistenceKeys.LAST_CONNECTED_DEVICE_ID ||
-                key == PersistenceKeys.LAST_CONNECTED_DEVICE_HANDLE
-            if (isDeviceLookupKey &&
-                eligibleJob &&
-                holdNextDeviceRead.compareAndSet(true, false)
-            ) {
+            if (eligibleJob && holdNextDeviceRead.compareAndSet(true, false)) {
                 blockedJob.set(currentCoroutineContext().job)
                 entered.complete(Unit)
                 release.await()
             }
+        }
+
+        override suspend fun getString(key: String): String? {
+            val value = backing.getString(key)
+            if (key == PersistenceKeys.LAST_CONNECTED_RADIO_ID && initialRead.complete(Unit)) return value
+            val isDeviceLookupKey = key == PersistenceKeys.LAST_CONNECTED_RADIO_ID ||
+                key == PersistenceKeys.LAST_CONNECTED_DEVICE_HANDLE
+            if (isDeviceLookupKey) awaitDeviceReadGate()
             return value
         }
     }
 
     private companion object {
-        val DEVICE = Uuid.normalized("A0000000-0000-0000-0000-000000000001")
         val RADIO = Uuid.normalized("B0000000-0000-0000-0000-000000000002")
         val PERIPHERAL = Uuid.normalized("C0000000-0000-0000-0000-000000000003")
         const val WIFI_HOST = "10.0.0.5"
         const val WIFI_PORT = 4403
         const val EXPECTED_RESWITCH_CONNECTS = 3
-        const val HANDLE = "AA:BB:CC:DD:EE:01"
-        const val REPLACEMENT_HANDLE = "AA:BB:CC:DD:EE:02"
+        val HANDLE_MAC = BleMac.parse("AA:BB:CC:DD:EE:01")
+        val REPLACEMENT_MAC = BleMac.parse("AA:BB:CC:DD:EE:02")
         const val KEY_LENGTH = 32
         const val WAIT_MS = 5_000L
         const val POLL_MS = 10L

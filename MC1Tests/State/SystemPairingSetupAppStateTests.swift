@@ -128,8 +128,7 @@ struct SystemPairingSetupAppStateTests {
       !harness.appState.connectionUI.isBusy
     }
 
-    #expect(harness.appState.connectionUI.showingConnectionFailedAlert == false)
-    #expect(harness.appState.connectionUI.pairingFailureKind == nil)
+    #expect(harness.appState.connectionUI.connectionAlert == .none)
     #expect(harness.mockASK.showPickerCallCount == 0)
     let remaining = try await harness.appState.connectionManager.systemAccessoriesMissingDeviceRecord()
     #expect(Set(remaining.map(\.id)) == Set([idB, idC]))
@@ -152,7 +151,7 @@ struct SystemPairingSetupAppStateTests {
         && harness.appState.shouldCompleteFreshPairingOnForeground
     }
 
-    #expect(harness.appState.connectionUI.showingConnectionFailedAlert == false)
+    #expect(harness.appState.connectionUI.connectionAlert.isPresented == false)
     #expect(harness.mockASK.showPickerCallCount == 1)
     #expect(harness.appState.connectionManager.shouldDeferOpportunisticReconnect)
 
@@ -163,7 +162,7 @@ struct SystemPairingSetupAppStateTests {
         && !harness.appState.connectionUI.isBusy
     }
 
-    #expect(harness.appState.connectionUI.showingConnectionFailedAlert == false)
+    #expect(harness.appState.connectionUI.connectionAlert.isPresented == false)
     #expect(harness.appState.shouldCompleteFreshPairingOnForeground == false)
     #expect(!harness.appState.connectionManager.shouldDeferOpportunisticReconnect)
   }
@@ -182,8 +181,8 @@ struct SystemPairingSetupAppStateTests {
     await harness.appState.freshPairingTask?.value
 
     #expect(harness.mockASK.showPickerCallCount == 2)
-    #expect(harness.appState.connectionUI.showingConnectionFailedAlert)
-    #expect(harness.appState.connectionUI.connectionFailedMessage == L10n.Localizable.Error.AccessorySetup.pickerRestricted)
+    #expect(harness.appState.connectionUI.connectionAlert.isPresented)
+    #expect(harness.appState.connectionUI.connectionAlert.message == L10n.Localizable.Error.AccessorySetup.pickerRestricted)
     #expect(!harness.appState.shouldCompleteFreshPairingOnForeground)
     #expect(!harness.appState.connectionUI.isBusy)
     #expect(!harness.appState.connectionManager.shouldDeferOpportunisticReconnect)
@@ -223,7 +222,7 @@ struct SystemPairingSetupAppStateTests {
     #expect(harness.mockASK.showPickerCallCount == 2)
     #expect(!harness.appState.connectionUI.isBusy)
     #expect(!harness.appState.connectionManager.shouldDeferOpportunisticReconnect)
-    #expect(!harness.appState.connectionUI.showingConnectionFailedAlert)
+    #expect(!harness.appState.connectionUI.connectionAlert.isPresented)
     harness.appState.shutdown()
   }
 
@@ -248,12 +247,13 @@ struct SystemPairingSetupAppStateTests {
     harness.appState.confirmSystemPairingSetup()
     try await waitUntil(timeout: .seconds(5), "auth failure should present") {
       !harness.appState.connectionUI.isBusy
-        && harness.appState.connectionUI.showingConnectionFailedAlert
+        && harness.appState.connectionUI.connectionAlert.isPresented
     }
 
-    #expect(harness.appState.connectionUI.pairingFailureKind == .pinRejected)
-    #expect(harness.appState.connectionUI.connectionFailedTitle != nil)
-    #expect(harness.appState.connectionUI.failedPairingDeviceID == idB)
+    let failure = try #require(harness.appState.connectionUI.connectionAlert.pairingFailure)
+    #expect(failure.kind == .pinRejected)
+    #expect(harness.appState.connectionUI.connectionAlert.title == L10n.Localizable.Alert.PairingFailed.title)
+    #expect(failure.deviceID == idB)
   }
 
   @Test
@@ -517,7 +517,7 @@ struct SystemPairingSetupAppStateTests {
     await worker.value
     #expect(!harness.appState.connectionUI.isBusy)
     #expect(!harness.appState.connectionManager.shouldDeferOpportunisticReconnect)
-    #expect(!harness.appState.connectionUI.showingConnectionFailedAlert)
+    #expect(!harness.appState.connectionUI.connectionAlert.isPresented)
   }
 
   @Test
@@ -589,13 +589,14 @@ struct SystemPairingSetupAppStateTests {
       await appState.freshPairingTask?.value
 
       if fails {
-        #expect(appState.connectionUI.showingConnectionFailedAlert)
-        #expect(appState.connectionUI.pairingFailureKind == .pinRejected)
-        #expect(appState.connectionUI.failedPairingDeviceID == deviceID)
+        #expect(appState.connectionUI.connectionAlert.isPresented)
+        let failure = try #require(appState.connectionUI.connectionAlert.pairingFailure)
+        #expect(failure.kind == .pinRejected)
+        #expect(failure.deviceID == deviceID)
         #expect(!appState.onboarding.onboardingPath.contains(.region))
       } else {
         #expect(appState.onboarding.onboardingPath.contains(.region))
-        #expect(!appState.connectionUI.showingConnectionFailedAlert)
+        #expect(!appState.connectionUI.connectionAlert.isPresented)
       }
       #expect(appState.freshPairingOperation == nil)
       #expect(!manager.isPairingFlowActive)
@@ -615,8 +616,7 @@ struct SystemPairingSetupAppStateTests {
 
   private func makeDevice(id: UUID) -> DeviceDTO {
     DeviceDTO(
-      id: id,
-      radioID: id,
+      radioID: UUID(),
       publicKey: Data(repeating: 0x01, count: 32),
       nodeName: "TestDevice",
       firmwareVersion: 9,
@@ -642,7 +642,7 @@ struct SystemPairingSetupAppStateTests {
       advertLocationPolicy: 0,
       lastConnected: Date(),
       lastContactSync: 0,
-      isActive: false,
+      pairingState: .paired,
       ocvPreset: nil,
       customOCVArrayString: nil,
       connectionMethods: [.bluetooth(peripheralUUID: id, displayName: "Radio")]

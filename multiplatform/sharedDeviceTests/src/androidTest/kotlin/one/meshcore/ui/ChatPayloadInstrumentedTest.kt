@@ -192,7 +192,7 @@ class ChatPayloadInstrumentedTest {
         val fixture = PayloadChatFixture(InstrumentationRegistry.getInstrumentation().targetContext, scope)
         chatFixture = fixture
         compose.runOnUiThread {
-            navigation.navigateToChat(fixture.contact.id.value, displayTitle = fixture.contact.name)
+            navigation.navigateToChat(fixture.contact.id, displayTitle = fixture.contact.name)
         }
         val pending = coordinatorChatScroll(navigation)
         val listFactory = ConversationListScreenViewModel.Factory { savedStateHandle ->
@@ -499,7 +499,7 @@ internal class PayloadChatFixture(
     init {
         runBlocking {
             runtime.seedBackup(
-                devices = listOf(testDeviceDto(radioID = radioID, isActive = true)),
+                devices = listOf(testDeviceDto(radioID = radioID)),
                 contacts = listOf(contact),
             )
         }
@@ -569,7 +569,7 @@ internal class NodeRemovalFixture(@Suppress("UnusedPrivateProperty") private val
     init {
         runBlocking {
             runtime.seedBackup(
-                devices = listOf(testDeviceDto(radioID = contact.radioID, isActive = true)),
+                devices = listOf(testDeviceDto(radioID = contact.radioID)),
                 contacts = listOf(contact),
             )
         }

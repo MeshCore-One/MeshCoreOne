@@ -11,7 +11,7 @@ public struct ChatConversationID: Hashable, Sendable {
 
   enum ConversationKey: Hashable {
     case dm(contactID: UUID)
-    case channel(channelIndex: UInt8)
+    case channel(channelID: UUID)
   }
 }
 
@@ -20,31 +20,43 @@ public extension ChatConversationID {
     ChatConversationID(radioID: radioID, conversation: .dm(contactID: contactID))
   }
 
-  static func channel(radioID: UUID, channelIndex: UInt8) -> ChatConversationID {
-    ChatConversationID(radioID: radioID, conversation: .channel(channelIndex: channelIndex))
+  static func channel(radioID: UUID, channelID: UUID) -> ChatConversationID {
+    ChatConversationID(radioID: radioID, conversation: .channel(channelID: channelID))
   }
 }
 
 public extension ChatConversationID {
-  /// Separator between the segments of a draft storage key.
   private static let keySeparator = "|"
-  /// Segment marking a direct-message draft key.
   private static let dmKeySegment = "dm"
-  /// Segment marking a channel draft key.
   private static let channelKeySegment = "ch"
 
-  /// Stable, pinned string encoding used as the `DraftStore` dictionary key.
-  /// Always namespaced by `radioID` so drafts never leak across radios; DMs key
-  /// on the contact UUID, channels on the slot index. The format is frozen by a
-  /// unit test — changing it silently orphans every previously persisted draft.
+  /// Pinned encoding used as the `DraftStore` dictionary key; changing it orphans persisted drafts.
   var draftStorageKey: String {
     switch conversation {
     case let .dm(contactID):
       [radioID.uuidString, Self.dmKeySegment, contactID.uuidString]
         .joined(separator: Self.keySeparator)
-    case let .channel(channelIndex):
-      [radioID.uuidString, Self.channelKeySegment, String(channelIndex)]
+    case let .channel(channelID):
+      [radioID.uuidString, Self.channelKeySegment, channelID.uuidString]
         .joined(separator: Self.keySeparator)
     }
+  }
+}
+
+extension ChatConversationID {
+  static func legacyChannelDraftStorageKey(radioID: UUID, channelIndex: UInt8) -> String {
+    [radioID.uuidString, channelKeySegment, String(channelIndex)]
+      .joined(separator: keySeparator)
+  }
+
+  static func parseLegacyChannelDraftStorageKey(_ key: String) -> (radioID: UUID, channelIndex: UInt8)? {
+    let parts = key.split(separator: keySeparator, omittingEmptySubsequences: false)
+    guard parts.count == 3,
+          parts[1] == channelKeySegment,
+          let radioID = UUID(uuidString: String(parts[0])),
+          let channelIndex = UInt8(parts[2]) else {
+      return nil
+    }
+    return (radioID, channelIndex)
   }
 }

@@ -6,6 +6,7 @@ import one.meshcore.contact.contactType
 import one.meshcore.contact.displayName
 import one.meshcore.map.containsIgnoringCaseAndDiacritics
 import one.meshcore.model.ContactType
+import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.navigation.MeshCoreUrlParser
 import one.meshcore.runExceptionFallback
@@ -159,10 +160,10 @@ object HashtagDeeplink {
     }
 }
 
-data class HashtagChannelRef(val id: String, val name: String)
+data class HashtagChannelRef(val id: Uuid, val name: String)
 
 sealed interface HashtagTapResult {
-    data class OpenChannel(val channelId: String) : HashtagTapResult
+    data class OpenChannel(val channelId: Uuid) : HashtagTapResult
 
     data class StageJoin(val fullName: String) : HashtagTapResult
 

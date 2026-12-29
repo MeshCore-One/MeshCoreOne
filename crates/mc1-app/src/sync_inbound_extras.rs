@@ -9,17 +9,19 @@ use crate::types::{
     REACTION_CANDIDATE_QUERY_LIMIT,
 };
 use mc1_codecs::media::{
-    MCO_IMAGE_APP_DATA_TYPE, MESH_SEQ_APP_DATA_TYPE, MessageTransport, encode_base91,
+    MCO_IMAGE_APP_DATA_TYPE, MESH_SEQ_APP_DATA_TYPE, decode_channel_app_data_envelope,
 };
 use mc1_codecs::meshseq::{FORMAT_BYTE as MESH_SEQ_FORMAT_BYTE, validate_payload};
 use mc1_codecs::reactions::{
     compute_mco_reaction_hash, generate_untimed_hash, parse_dm_reaction, parse_mco_reaction,
 };
-use mc1_codecs::{RadioId, channel_mco_image_dedup_key, channel_mesh_seq_dedup_key};
-use mc1_store::backup::dto::{ContactDto, MessageDto, ReactionDto};
+use mc1_codecs::{RadioId, channel_datagram_dedup_key};
+use mc1_store::backup::dto::{
+    ContactDto, MessageDto, MessagePayloadKind, ReactionDto, ReactionStatus,
+};
 use mc1_store::codec::uuid_v4::UuidBytes;
-use mc1_store::store::messages::MESSAGE_DIRECTION_OUTGOING;
-use mc1_store::store::{ChannelTextRulesDecision, ChannelTextRulesInput};
+use mc1_store::store::messages::{ChannelMessageSaveOutcome, MESSAGE_DIRECTION_OUTGOING};
+use mc1_store::store::{ChannelIdTextRulesInput, ChannelTextRulesDecision, UnassignedChannelFrame};
 use meshcore::{ChannelDatagram, PayloadType};
 use std::collections::VecDeque;
 
@@ -47,18 +49,6 @@ fn drain_matching_items<T>(queue: &mut VecDeque<T>, mut pred: impl FnMut(&T) -> 
     matched
 }
 
-pub(crate) fn channel_datagram_dedup_key(
-    channel_index: u8,
-    data_type: u16,
-    raw_data: &[u8],
-) -> Option<String> {
-    match data_type {
-        MCO_IMAGE_APP_DATA_TYPE => Some(channel_mco_image_dedup_key(channel_index, raw_data)),
-        MESH_SEQ_APP_DATA_TYPE => Some(channel_mesh_seq_dedup_key(channel_index, raw_data)),
-        _ => None,
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ReactionPayload {
     pub(crate) sender_name: String,
@@ -73,7 +63,7 @@ pub(crate) fn emit_reaction_committed(
     radio_id: RadioId,
     admission: mc1_store::store::reactions::ReactionAdmission,
     contact_id: Option<UuidBytes>,
-    channel_index: Option<u8>,
+    channel_id: Option<UuidBytes>,
 ) {
     if admission.inserted {
         fx.push(EngineEffect::Push(
@@ -82,7 +72,7 @@ pub(crate) fn emit_reaction_committed(
                 message_id: admission.message_id,
                 summary: admission.summary,
                 contact_id,
-                channel_index,
+                channel_id,
             },
         ));
     }
@@ -90,7 +80,7 @@ pub(crate) fn emit_reaction_committed(
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PendingChannelReaction {
-    pub(crate) channel_index: u8,
+    pub(crate) channel_id: UuidBytes,
     pub(crate) target_sender: String,
     pub(crate) payload: ReactionPayload,
 }
@@ -101,34 +91,28 @@ pub(crate) struct PendingDmReaction {
     pub(crate) payload: ReactionPayload,
 }
 
-use mc1_codecs::media::decode_channel_app_data_envelope;
+struct DecodedChannelDatagram {
+    payload_kind: MessagePayloadKind,
+    wire_send_time: Option<u32>,
+}
 
 fn decode_channel_datagram_payload(
-    channel_index: u8,
     data_type: u16,
-    raw_data: &[u8],
     app_payload: &[u8],
-) -> Option<(String, String, Option<u32>)> {
+) -> Option<DecodedChannelDatagram> {
     match data_type {
         MCO_IMAGE_APP_DATA_TYPE => {
             let &first = app_payload.first()?;
             if (first >> 4) != MCO_IMAGE_SUBTYPE_NIBBLE {
                 return None;
             }
-            let encoded = if first == MCO_IMAGE_V4_SUBTYPE {
-                let body = app_payload.get(1..)?;
-                if body.is_empty() {
-                    return None;
-                }
-                format!("im4:{}", encode_base91(body))
-            } else {
-                format!("im{}:{}", first & 0x0F, encode_base91(app_payload))
-            };
-            Some((
-                channel_mco_image_dedup_key(channel_index, raw_data),
-                encoded,
-                None,
-            ))
+            if first == MCO_IMAGE_V4_SUBTYPE && app_payload.len() <= 1 {
+                return None;
+            }
+            Some(DecodedChannelDatagram {
+                payload_kind: MessagePayloadKind::McoImage,
+                wire_send_time: None,
+            })
         }
         MESH_SEQ_APP_DATA_TYPE => {
             if app_payload.len() <= 5
@@ -138,11 +122,10 @@ fn decode_channel_datagram_payload(
                 return None;
             }
             let ts = u32::from_le_bytes(app_payload[1..5].try_into().ok()?);
-            Some((
-                channel_mesh_seq_dedup_key(channel_index, raw_data),
-                format!("sq1:{}", encode_base91(&app_payload[5..])),
-                Some(ts),
-            ))
+            Some(DecodedChannelDatagram {
+                payload_kind: MessagePayloadKind::MeshSeq,
+                wire_send_time: Some(ts),
+            })
         }
         _ => None,
     }
@@ -223,7 +206,6 @@ impl AppEngine {
         &mut self,
         radio_id: RadioId,
         message_id: UuidBytes,
-        channel_index: Option<u8>,
         contact_id: Option<UuidBytes>,
         p: ReactionPayload,
     ) -> AppRes<ReactionDto> {
@@ -235,9 +217,10 @@ impl AppEngine {
             message_hash: p.message_hash,
             raw_text: p.raw_text,
             received_at: p.received_at,
-            channel_index,
             contact_id,
             radio_id: radio_id.0,
+            status: ReactionStatus::Incoming,
+            failure_seen: false,
         })
     }
 
@@ -249,8 +232,7 @@ impl AppEngine {
         payload: ReactionPayload,
         fx: &mut Fx,
     ) -> AppRes {
-        let dto =
-            self.build_reaction(radio_id, target_message_id, None, Some(contact.id), payload)?;
+        let dto = self.build_reaction(radio_id, target_message_id, Some(contact.id), payload)?;
         if let Some(adm) = self.store.admit_direct_message_reaction(&dto, contact)? {
             emit_reaction_committed(fx, radio_id, adm, Some(contact.id), None);
         }
@@ -290,19 +272,76 @@ impl AppEngine {
         let Some((radio_id, _, suppress)) = self.active_inbound_scope() else {
             return Ok(());
         };
-        let Some((sender, app_payload)) = decode_channel_app_data_envelope(&dgram.data) else {
-            return Ok(());
+        let is_verified = self
+            .active
+            .as_ref()
+            .is_some_and(|a| a.verified_slots.contains(&dgram.channel_index));
+        let channel_id = if is_verified {
+            self.store
+                .fetch_channel_id_for_slot(radio_id.0, dgram.channel_index)?
+        } else {
+            None
         };
-        let Some((dedup_key, text, wire_send_time)) = decode_channel_datagram_payload(
-            dgram.channel_index,
-            dgram.data_type,
-            &dgram.data,
-            app_payload,
-        ) else {
+        let Some(channel_id) = channel_id else {
+            if is_verified && let Some(a) = self.active.as_mut() {
+                a.verified_slots.remove(&dgram.channel_index);
+            }
+            let frame = UnassignedChannelFrame::GroupData {
+                data_type: dgram.data_type,
+                payload_bytes: dgram.data,
+                path_len: dgram.path_length,
+                snr_quarter_db: dgram.snr_quarter_db,
+            };
+            self.store.append_unassigned_channel_message(
+                radio_id.0,
+                dgram.channel_index,
+                f64::from(clock.unix.0),
+                &frame,
+            )?;
             return Ok(());
         };
         let receive_unix = clock.unix.0;
         let received_at = f64::from(receive_unix);
+        self.admit_inbound_channel_datagram_for_channel(
+            radio_id,
+            channel_id,
+            suppress,
+            dgram.data_type,
+            &dgram.data,
+            dgram.path_length,
+            dgram.snr(),
+            ctx,
+            receive_unix,
+            received_at,
+            fx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn admit_inbound_channel_datagram_for_channel(
+        &mut self,
+        radio_id: RadioId,
+        channel_id: UuidBytes,
+        suppress: bool,
+        data_type: u16,
+        data: &[u8],
+        path_length: u8,
+        snr: f64,
+        ctx: DeliveryContext,
+        receive_unix: u32,
+        received_at: f64,
+        fx: &mut Fx,
+    ) -> AppRes {
+        let Some((sender, app_payload)) = decode_channel_app_data_envelope(data) else {
+            return Ok(());
+        };
+        let Some(decoded) = decode_channel_datagram_payload(data_type, app_payload) else {
+            return Ok(());
+        };
+        let Some(canonical_secret) = self.channel_canonical_secret(channel_id)? else {
+            return Ok(());
+        };
+        let dedup_key = channel_datagram_dedup_key(&canonical_secret, data_type, data);
         if let Some(existing) = self
             .store
             .fetch_message_by_dedup_key(&dedup_key, radio_id.0)?
@@ -311,8 +350,8 @@ impl AppEngine {
                 self.harvest_datagram_paths(
                     radio_id,
                     &existing,
-                    dgram.data_type,
-                    &dgram.data,
+                    data_type,
+                    data,
                     existing.created_at,
                     fx,
                 )?;
@@ -322,20 +361,16 @@ impl AppEngine {
         if self.is_channel_sender_blocked(&sender) {
             return Ok(());
         }
-        let channel = self
-            .store
-            .fetch_channel_by_index(radio_id.0, dgram.channel_index)?;
-        let wire_text = format!("{sender}: {text}");
         if let ChannelTextRulesDecision::Suppressed { recorded } =
-            self.store.admit_channel_text_rules(
-                &ChannelTextRulesInput {
+            self.store.admit_channel_text_rules_by_id(
+                &ChannelIdTextRulesInput {
                     radio_id: radio_id.0,
-                    channel_index: dgram.channel_index,
-                    sender_timestamp: wire_send_time.unwrap_or(0),
+                    channel_id,
+                    sender_timestamp: decoded.wire_send_time.unwrap_or(0),
                     wire_text_type: meshcore::TextType::PlainText.as_byte(),
-                    wire_text: wire_text.as_bytes(),
+                    wire_text: data,
                     field_sender: (!sender.is_empty()).then_some(sender.as_str()),
-                    field_body: &text,
+                    field_body: "",
                     arrived_at: received_at,
                     is_reaction: false,
                 },
@@ -347,11 +382,12 @@ impl AppEngine {
             }
             return Ok(());
         }
-        let ts = match wire_send_time {
+        let has_wire_send_time = decoded.wire_send_time.is_some_and(|ts| ts != 0);
+        let ts = match decoded.wire_send_time {
             Some(ts) if ts != 0 => adjust_inbound_timestamp(ts, receive_unix),
             _ => (receive_unix, true, Some(0)),
         };
-        let sender_node_name = if dgram.data_type == MESH_SEQ_APP_DATA_TYPE || !sender.is_empty() {
+        let sender_node_name = if data_type == MESH_SEQ_APP_DATA_TYPE || !sender.is_empty() {
             Some(sender.clone())
         } else {
             None
@@ -359,58 +395,45 @@ impl AppEngine {
         let mut dto = new_incoming_message_dto(
             mc1_store::codec::uuid_v4::new_uuid_v4()?,
             radio_id,
-            text,
+            String::new(),
             ts,
             (received_at, ctx),
-            dgram.path_length,
+            path_length,
             InboundRxContext::default(),
         );
-        dto.channel_index = Some(dgram.channel_index);
-        dto.snr = Some(dgram.snr());
+        dto.channel_id = Some(channel_id);
+        dto.snr = Some(snr);
         dto.sender_node_name = sender_node_name;
-        dto.deduplication_key = Some(dedup_key.clone());
-        dto.transport_raw_value = Some(
-            match dgram.data_type {
-                MCO_IMAGE_APP_DATA_TYPE => MessageTransport::ChannelDataMcoImage,
-                MESH_SEQ_APP_DATA_TYPE => MessageTransport::ChannelDataMeshSeq,
-                _ => MessageTransport::Text,
+        dto.deduplication_key = Some(dedup_key);
+        dto.payload_kind = decoded.payload_kind;
+        dto.media_blob = Some(data.to_vec());
+        dto.has_wire_send_time = has_wire_send_time;
+        dto.has_inline_media = false;
+        dto.transport_raw_value = Some(decoded.payload_kind.to_transport().as_i64() as u8);
+        if let ChannelMessageSaveOutcome::Duplicate(existing_id) =
+            self.store.save_received_channel_message(&dto)?
+        {
+            if let Some(existing) = self.store.fetch_message(existing_id)?
+                && existing.direction != MESSAGE_DIRECTION_OUTGOING
+            {
+                self.harvest_datagram_paths(
+                    radio_id,
+                    &existing,
+                    data_type,
+                    data,
+                    existing.created_at,
+                    fx,
+                )?;
             }
-            .as_i64() as u8,
-        );
-        let _ = self.store.save_received_channel_message(&dto)?;
-        self.harvest_datagram_paths(
-            radio_id,
-            &dto,
-            dgram.data_type,
-            &dgram.data,
-            dto.created_at,
-            fx,
-        )?;
-        if !sender.is_empty() {
-            let hash = generate_untimed_hash(&dgram.data);
-            self.flush_pending_channel_reactions(
-                radio_id,
-                dgram.channel_index,
-                &sender,
-                &hash,
-                dto.id,
-                fx,
-            )?;
+            return Ok(());
         }
-        self.update_channel_counters_after_receive(
-            channel.as_ref().map(|c| c.id),
-            dgram.channel_index,
-            received_at,
-            false,
-        )?;
-        emit_inbound_committed(
-            fx,
-            radio_id,
-            dto.id,
-            None,
-            Some(dgram.channel_index),
-            suppress,
-        );
+        self.harvest_datagram_paths(radio_id, &dto, data_type, data, dto.created_at, fx)?;
+        if !sender.is_empty() {
+            let hash = generate_untimed_hash(data);
+            self.flush_pending_channel_reactions(radio_id, channel_id, &sender, &hash, dto.id, fx)?;
+        }
+        self.update_channel_counters_after_receive(channel_id, received_at, false)?;
+        emit_inbound_committed(fx, radio_id, dto.id, None, Some(channel_id), suppress);
         Ok(())
     }
 
@@ -423,12 +446,12 @@ impl AppEngine {
         anchor_epoch: f64,
         fx: &mut Fx,
     ) -> AppRes {
-        let Some(channel_index) = message.channel_index else {
+        let Some(channel_id) = message.channel_id else {
             return Ok(());
         };
         let raw = self.store.fetch_rx_log_entries_in_window(
             radio_id.0,
-            channel_index,
+            channel_id,
             PayloadType::GroupData.as_byte(),
             anchor_epoch - DATAGRAM_RX_CORRELATION_WINDOW_SECS,
             anchor_epoch + DATAGRAM_RX_CORRELATION_WINDOW_SECS,
@@ -436,7 +459,7 @@ impl AppEngine {
         let matching: Vec<_> = raw
             .into_iter()
             .filter(|e| {
-                e.channel_index == Some(i64::from(channel_index))
+                e.channel_id == Some(channel_id)
                     && e.datagram_data_type == Some(data_type)
                     && e.datagram_data.as_deref() == Some(blob)
             })
@@ -450,20 +473,14 @@ impl AppEngine {
     pub(crate) fn admit_channel_reaction(
         &mut self,
         radio_id: RadioId,
-        channel_index: u8,
+        channel_id: UuidBytes,
         target_message_id: UuidBytes,
         payload: ReactionPayload,
         fx: &mut Fx,
     ) -> AppRes {
-        let dto = self.build_reaction(
-            radio_id,
-            target_message_id,
-            Some(channel_index),
-            None,
-            payload,
-        )?;
+        let dto = self.build_reaction(radio_id, target_message_id, None, payload)?;
         if let Some(adm) = self.store.admit_reaction(&dto)? {
-            emit_reaction_committed(fx, radio_id, adm, None, Some(channel_index));
+            emit_reaction_committed(fx, radio_id, adm, None, Some(channel_id));
         }
         Ok(())
     }
@@ -480,7 +497,7 @@ impl AppEngine {
     pub(crate) fn flush_pending_channel_reactions(
         &mut self,
         radio_id: RadioId,
-        channel_index: u8,
+        channel_id: UuidBytes,
         sender_name: &str,
         message_hash: &str,
         target_message_id: UuidBytes,
@@ -491,14 +508,14 @@ impl AppEngine {
             .get_mut(&radio_id)
             .map(|q| {
                 drain_matching_items(q, |i| {
-                    i.channel_index == channel_index
+                    i.channel_id == channel_id
                         && i.target_sender == sender_name
                         && i.payload.message_hash == message_hash
                 })
             })
             .unwrap_or_default();
         for i in matched {
-            self.admit_channel_reaction(radio_id, channel_index, target_message_id, i.payload, fx)?;
+            self.admit_channel_reaction(radio_id, channel_id, target_message_id, i.payload, fx)?;
         }
         Ok(())
     }

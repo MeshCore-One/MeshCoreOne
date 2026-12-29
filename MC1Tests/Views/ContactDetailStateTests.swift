@@ -362,7 +362,7 @@ struct ContactDetailStateTests {
       status: .delivered
     )
     try await store.saveMessage(message)
-    #expect(try await store.fetchMessages(contactID: contact.id).count == 1)
+    #expect(try await store.fetchMessages(radioID: fixture.radioID, contactID: contact.id).count == 1)
 
     var clearedCallbacks = 0
     var closeCallbacks = 0
@@ -381,7 +381,7 @@ struct ContactDetailStateTests {
     #expect(clearedCallbacks == 1)
     #expect(closeCallbacks == 1)
     #expect(fixture.appState.conversationsVersion == conversationsBefore + 1)
-    #expect(try await store.fetchMessages(contactID: contact.id).isEmpty)
+    #expect(try await store.fetchMessages(radioID: fixture.radioID, contactID: contact.id).isEmpty)
     let refreshed = try #require(try await store.fetchContact(id: contact.id))
     #expect(refreshed.unreadCount == 0)
     #expect(refreshed.unreadMentionCount == 0)

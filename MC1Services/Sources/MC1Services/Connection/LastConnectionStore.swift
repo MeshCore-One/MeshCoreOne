@@ -55,6 +55,15 @@ struct LastConnectionStore: @unchecked Sendable {
     }
   }
 
+  /// Removes the last-connection slot when `radioID` holds it.
+  func clear(forRadioID radioID: UUID) {
+    if self.radioID == radioID {
+      defaults.removeObject(forKey: PersistenceKeys.lastConnectedDeviceID)
+      defaults.removeObject(forKey: PersistenceKeys.lastConnectedRadioID)
+      defaults.removeObject(forKey: PersistenceKeys.lastConnectedDeviceName)
+    }
+  }
+
   /// Most recent disconnect diagnostic summary persisted across app launches.
   var disconnectDiagnostic: String? {
     defaults.string(forKey: PersistenceKeys.lastDisconnectDiagnostic)

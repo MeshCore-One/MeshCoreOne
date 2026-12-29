@@ -1,7 +1,71 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::codec::uuid_v4::UuidBytes;
+use crate::error::StorageError;
 use mc1_codecs::{ChannelId, ChannelSlotIndex};
 use meshcore::{ChannelInfo, ChannelSecret, Secret};
+
+pub const PUBLIC_CHANNEL_SECRET: [u8; 16] = [
+    0x8b, 0x33, 0x87, 0xe9, 0xc5, 0xcd, 0xea, 0x6a, 0xc9, 0xe5, 0xed, 0xba, 0xa1, 0x15, 0xcd, 0x72,
+];
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum ChannelKind {
+    #[serde(rename = "public")]
+    Public,
+    #[serde(rename = "hashtag")]
+    Hashtag,
+    #[serde(rename = "private")]
+    Private,
+}
+
+impl ChannelKind {
+    pub const fn as_sql_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Hashtag => "hashtag",
+            Self::Private => "private",
+        }
+    }
+
+    pub fn from_sql_str(raw: &str) -> Result<Self, StorageError> {
+        match raw {
+            "public" => Ok(Self::Public),
+            "hashtag" => Ok(Self::Hashtag),
+            "private" => Ok(Self::Private),
+            _ => Err(StorageError::InvalidData("unknown channel kind")),
+        }
+    }
+
+    pub fn classify(name: &str, secret: &[u8]) -> Self {
+        let canon = canonical_channel_secret(secret);
+        if canon == PUBLIC_CHANNEL_SECRET.as_slice() {
+            return Self::Public;
+        }
+        if let Some(body) = name.strip_prefix('#')
+            && !body.is_empty()
+        {
+            if canon == meshcore::hashtag_channel_secret(name).as_slice() {
+                return Self::Hashtag;
+            }
+            let lower = name.to_lowercase();
+            if lower != name && canon == meshcore::hashtag_channel_secret(&lower).as_slice() {
+                return Self::Hashtag;
+            }
+        }
+        Self::Private
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct RadioChannelSlotBinding {
+    pub slot_index: u8,
+    pub channel_id: UuidBytes,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -75,12 +139,36 @@ pub struct ChannelBatchSyncPlan {
     pub occupant_changed_slots: BTreeSet<ChannelSlotIndex>,
 }
 
-pub(crate) fn canonical_channel_secret(secret: &[u8]) -> &[u8] {
+pub fn canonical_channel_secret(secret: &[u8]) -> &[u8] {
     if secret.len() == 32 && secret[16..].iter().all(|&b| b == 0) {
         &secret[..16]
     } else {
         secret
     }
+}
+
+pub fn is_empty_zero_secret_channel(name: &str, secret: &[u8]) -> bool {
+    (name.trim().is_empty() || name.starts_with('\0')) && secret.iter().all(|&b| b == 0)
+}
+
+pub fn normalize_legacy_channel_secret(
+    name: &str,
+    secret: &[u8],
+    legacy_slot: Option<u8>,
+) -> Vec<u8> {
+    let canon = canonical_channel_secret(secret);
+    if legacy_slot == Some(0)
+        && canon == [0u8; 16].as_slice()
+        && name.trim().eq_ignore_ascii_case("Public")
+    {
+        return PUBLIC_CHANNEL_SECRET.to_vec();
+    }
+    canon.to_vec()
+}
+
+pub fn canonical_channel_secret_key(secret: &[u8]) -> Option<&[u8]> {
+    let canon = canonical_channel_secret(secret);
+    canon.iter().any(|&b| b != 0).then_some(canon)
 }
 
 pub(crate) fn channel_secrets_match(stored_secret: &[u8], radio_secret: &[u8; 16]) -> bool {

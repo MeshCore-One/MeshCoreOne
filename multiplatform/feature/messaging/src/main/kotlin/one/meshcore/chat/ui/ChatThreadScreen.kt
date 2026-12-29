@@ -7,9 +7,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -17,8 +22,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
@@ -102,6 +110,7 @@ import one.meshcore.meshseq.ChannelRichDraft
 import one.meshcore.meshseq.MeshSeqPlaybackScope
 import one.meshcore.meshseq.MeshSeqPlaybackTarget
 import one.meshcore.model.Uuid
+import one.meshcore.navigation.ChannelRef
 import one.meshcore.navigation.ShellOverlayRoute
 import one.meshcore.quickreplies.QuickRepliesStore
 import one.meshcore.ui.AppNestedTopBar
@@ -197,7 +206,7 @@ private class ThreadOverlayChromeState(private val scope: CoroutineScope) {
     ) {
         val held = channel ?: return
         if (overlayNavigator != null) {
-            overlayNavigator.push(ShellOverlayRoute.ChannelInfo(held.id.value))
+            overlayNavigator.push(ShellOverlayRoute.ChannelInfo(ChannelRef.ById(held.id)))
             return
         }
         val generation = ++infoGeneration
@@ -341,27 +350,33 @@ fun ChatThreadScreen(
             state.errorBannerMessage?.let { banner ->
                 ThreadErrorBanner(message = banner, onDismiss = actions.onClearErrorBanner)
             }
-            if (screenState.search.isActive) {
-                ChatSearchFindBar(
-                    state = screenState.search,
-                    onQueryChange = actions.onSearchQueryChange,
-                    onStepOlder = actions.onStepOlderSearch,
-                    onStepNewer = actions.onStepNewerSearch,
-                    onOpenResultsSheet = actions.onOpenSearchResults,
-                    onDismiss = actions.onDismissSearch,
-                )
-            } else {
-                ChatThreadComposerHost(
-                    composerStateFlow = composerStateFlow,
-                    channelRichDraftFlow = channelRichDraftFlow,
-                    fallbackState = screenState.composer,
-                    isReady = isReady,
-                    isEncrypted = isEncrypted,
-                    channel = channel,
-                    actions = actions,
-                    dependencies = dependencies,
-                    conversationID = screenState.conversationID,
-                )
+            when {
+                screenState.search.isActive -> {
+                    ChatSearchFindBar(
+                        state = screenState.search,
+                        onQueryChange = actions.onSearchQueryChange,
+                        onStepOlder = actions.onStepOlderSearch,
+                        onStepNewer = actions.onStepNewerSearch,
+                        onOpenResultsSheet = actions.onOpenSearchResults,
+                        onDismiss = actions.onDismissSearch,
+                    )
+                }
+                channel != null && !channel.isSlotted -> {
+                    UnslottedChannelReadOnlyBanner()
+                }
+                else -> {
+                    ChatThreadComposerHost(
+                        composerStateFlow = composerStateFlow,
+                        channelRichDraftFlow = channelRichDraftFlow,
+                        fallbackState = screenState.composer,
+                        isReady = isReady,
+                        isEncrypted = isEncrypted,
+                        channel = channel,
+                        actions = actions,
+                        dependencies = dependencies,
+                        conversationID = screenState.conversationID,
+                    )
+                }
             }
         }
     }
@@ -545,7 +560,17 @@ internal fun ChatThreadTimeline(
                     state = state,
                     listState = listState,
                     onLongPress = onLongPress,
-                    onRetry = actions.onRetry,
+                    onRetry = if (channel != null && !channel.isSlotted) {
+                        {}
+                    } else {
+                        actions.onRetry
+                    },
+                    onRetryReaction = if (channel != null && !channel.isSlotted) {
+                        {}
+                    } else {
+                        actions.onRetryReaction
+                    },
+                    onDeleteReaction = actions.onDeleteReaction,
                     onLinkTap = onLinkTap,
                     mapSnapshotStore = mapSnapshotStore,
                     previews = previews,
@@ -652,6 +677,46 @@ private fun ChatThreadComposerHost(
         dependencies = dependencies,
         conversationID = conversationID,
     )
+}
+
+@Composable
+internal fun UnslottedChannelReadOnlyBanner(modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.fillMaxWidth().testTag("unslotted_channel_readonly_banner"),
+        color = colors.surfaceContainerLow,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            ListItem(
+                supportingContent = {
+                    Text(
+                        text = stringResource(R.string.android_chats_channel_not_slotted_banner_subtitle),
+                        color = colors.onSurfaceVariant,
+                    )
+                },
+                leadingContent = {
+                    Icon(
+                        painter = painterResource(AppIcons.Info),
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                    )
+                },
+                colors = ListItemDefaults.colors(containerColor = colors.surfaceContainerHigh),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = stringResource(R.string.android_chats_channel_not_slotted_banner_title),
+                    color = colors.onSurface,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -911,6 +976,8 @@ internal fun ThreadList(
     listState: LazyListState,
     onLongPress: (MessageItem) -> Unit,
     onRetry: (Uuid) -> Unit,
+    onRetryReaction: (Uuid) -> Unit = {},
+    onDeleteReaction: (Uuid) -> Unit = {},
     onLinkTap: (LinkTarget) -> Unit,
     mapSnapshotStore: MapSnapshotStore?,
     previews: MessagePreviewActions,
@@ -989,6 +1056,9 @@ internal fun ThreadList(
                     onRetryMapSnapshot = onRetryMapSnapshot,
                     onTapReaction = rowOnTapReaction,
                     onOpenReactionDetails = rowOnOpenReactionDetails,
+                    failedOutgoingReactions = state.failedOutgoingReactionsByMessageID[item.id].orEmpty(),
+                    onRetryReaction = onRetryReaction,
+                    onDeleteReaction = onDeleteReaction,
                     translationPhase = if (item.envelope.isOutgoing) {
                         null
                     } else {

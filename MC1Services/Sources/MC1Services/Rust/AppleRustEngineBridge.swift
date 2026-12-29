@@ -36,6 +36,7 @@ public final class AppleRustEngineBridge: Sendable {
 
   public enum PairingRemovalDisposition: Sendable, Equatable {
     case removed
+    case notFound
     case cancelled
     case failed
   }
@@ -75,7 +76,7 @@ public final class AppleRustEngineBridge: Sendable {
   private let host: RustRuntimeHost
   private let clock: any RustBridgeClock
   private let bleStateMachine: (any BLEStateMachineProtocol)?
-  private let pairingRemovalHandler: (@Sendable (UUID, UUID) async -> PairingOutcome)?
+  private let pairingRemovalHandler: (@Sendable (UUID, UUID?) async -> PairingOutcome)?
   private let warningHandler: (@Sendable (String) -> Void)?
   private let logger = PersistentLogger(subsystem: "com.mc1", category: "AppleRustEngineBridge")
 
@@ -102,7 +103,7 @@ public final class AppleRustEngineBridge: Sendable {
     host: RustRuntimeHost,
     clock: (any RustBridgeClock)? = nil,
     bleStateMachine: (any BLEStateMachineProtocol)? = nil,
-    onRemovePairing: (@Sendable (_ radioID: UUID, _ pairingID: UUID) async -> PairingRemovalDisposition)? = nil,
+    onRemovePairing: (@Sendable (_ radioID: UUID, _ bluetoothPeripheralID: UUID?) async -> PairingRemovalDisposition)? = nil,
     onWarning: (@Sendable (String) -> Void)? = nil
   ) {
     self.host = host
@@ -111,9 +112,9 @@ public final class AppleRustEngineBridge: Sendable {
     warningHandler = onWarning
 
     if let onRemovePairing {
-      pairingRemovalHandler = { radioID, pairingID in
-        switch await onRemovePairing(radioID, pairingID) {
-        case .removed: .removed
+      pairingRemovalHandler = { radioID, bluetoothPeripheralID in
+        switch await onRemovePairing(radioID, bluetoothPeripheralID) {
+        case .removed, .notFound: .removed
         case .cancelled: .cancelled
         case .failed: .failed
         }
@@ -206,7 +207,6 @@ public final class AppleRustEngineBridge: Sendable {
     )
     return try await attachLink(
       adapter,
-      transportID: deviceID,
       endpoint: .bluetooth(peripheralUUID: deviceID, displayName: displayName),
       utcOffsetSeconds: utcOffsetSeconds
     )
@@ -214,7 +214,6 @@ public final class AppleRustEngineBridge: Sendable {
 
   public func attachWiFi(
     transport: any WiFiMeshTransport,
-    transportID: UUID,
     host: String,
     port: UInt16,
     displayName: String? = nil,
@@ -229,7 +228,6 @@ public final class AppleRustEngineBridge: Sendable {
     )
     return try await attachLink(
       adapter,
-      transportID: transportID,
       endpoint: .wifi(host: host, port: port, displayName: displayName),
       utcOffsetSeconds: utcOffsetSeconds
     )
@@ -237,7 +235,6 @@ public final class AppleRustEngineBridge: Sendable {
 
   func attachLink(
     _ link: any RustMeshLink,
-    transportID: UUID,
     endpoint: ConnectionMethod,
     utcOffsetSeconds: Int32? = nil
   ) async throws -> UInt64 {
@@ -280,7 +277,6 @@ public final class AppleRustEngineBridge: Sendable {
       let generation = try await connectTransportGeneration(
         holder: holder,
         onDisconnected: onDisconnected,
-        transportID: transportID,
         endpoint: endpoint,
         utcOffsetSeconds: utcOffsetSeconds
       )
@@ -396,7 +392,6 @@ public final class AppleRustEngineBridge: Sendable {
   private func connectTransportGeneration(
     holder: ActiveLink,
     onDisconnected: @escaping @Sendable (LinkDropReason) -> Void,
-    transportID: UUID,
     endpoint: ConnectionMethod,
     utcOffsetSeconds: Int32?
   ) async throws -> UInt64 {
@@ -415,8 +410,7 @@ public final class AppleRustEngineBridge: Sendable {
         let generation: UInt64
         do {
           generation = try runtime.transportConnected(
-            transportId: transportID.ffiBytes,
-            connectionMethod: endpoint.ffiValue,
+            endpoint: endpoint.ffiRadioEndpoint,
             utcOffsetSecs: utcOffsetSeconds,
             monotonicMs: clock.monotonicMilliseconds(),
             unixSecs: clock.unixSeconds()
@@ -546,62 +540,29 @@ public final class AppleRustEngineBridge: Sendable {
         }
       }
 
-    case let .removePairing(radioId, pairingId):
-      handleRemovePairingDirective(radioIDBytes: radioId, pairingIDBytes: pairingId)
+    case let .removePairing(radioId, bluetoothAddress):
+      handleRemovePairingDirective(radioID: radioId, bluetoothAddress: bluetoothAddress)
     }
   }
 
-  private func handleRemovePairingDirective(radioIDBytes: Data, pairingIDBytes: Data) {
+  private func handleRemovePairingDirective(radioID: RadioId, bluetoothAddress: BluetoothAddress?) {
     guard let handler = pairingRemovalHandler else { return }
+    let peripheralID: UUID? = switch bluetoothAddress {
+    case let .coreBluetoothUuid(bytes):
+      UUID(ffiBytes: bytes)
+    case .bleMac, nil:
+      nil
+    }
     enqueuePairingRemoval { [self] in
-      guard let radioID = UUID(ffiBytes: radioIDBytes) else { return }
-      let outcome: PairingOutcome = if let targetPeripheralID = await resolveBluetoothPeripheralID(
-        radioIDBytes: radioIDBytes,
-        pairingIDBytes: pairingIDBytes
-      ) {
-        await handler(radioID, targetPeripheralID)
-      } else if let directPairingID = UUID(ffiBytes: pairingIDBytes) {
-        await handler(radioID, directPairingID)
-      } else {
-        .removed
-      }
+      let outcome = await handler(radioID.uuid, peripheralID)
       await invokeRuntimeWriteIgnoringClosed { [self] runtime in
         try runtime.dispatchSessionAction(
-          action: .reportPairingRemoved(radioId: radioIDBytes, outcome: outcome),
+          action: .reportPairingRemoved(radioId: radioID, outcome: outcome),
           clock: currentClock()
         )
       }
-      pairingSettledHub.publish(radioID)
+      pairingSettledHub.publish(radioID.uuid)
     }
-  }
-
-  private func resolveBluetoothPeripheralID(
-    radioIDBytes: Data,
-    pairingIDBytes: Data
-  ) async -> UUID? {
-    guard let device = try? await host.runRead({ runtime in
-      if let direct = try runtime.fetchDevice(query: .byId(id: pairingIDBytes)) {
-        return direct
-      }
-      return try runtime.fetchDevices().first { candidate in
-        candidate.radioId == radioIDBytes || candidate.connectionMethods.contains { method in
-          if case let .bluetooth(_, peripheralUuid) = method {
-            return peripheralUuid == pairingIDBytes
-          }
-          return false
-        }
-      }
-    }) else {
-      return UUID(ffiBytes: pairingIDBytes)
-    }
-
-    for method in device.connectionMethods {
-      if case let .bluetooth(_, peripheralUuid) = method,
-         let uuid = UUID(ffiBytes: peripheralUuid) {
-        return uuid
-      }
-    }
-    return UUID(ffiBytes: device.id)
   }
 
   private func dispatchOutboundFrame(_ frame: SendDirective) async {

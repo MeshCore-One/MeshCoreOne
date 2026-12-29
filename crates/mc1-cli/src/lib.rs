@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use mc1_app::{EngineConnectionState as Conn, EngineEffect as Eff, EngineInput as In, *};
-use mc1_codecs::{DeviceId, MonotonicMillis, PublicKey, RadioId, UnixSeconds};
-use mc1_store::{backup::dto::*, codec::uuid_v4::new_uuid_v4, db::*, store::messages::*};
+use mc1_codecs::{MonotonicMillis, PublicKey, RadioId, UnixSeconds};
+use mc1_store::{backup::dto::*, codec::uuid_v4::new_uuid_v4, db::*};
 use meshcore::{encode_hex_lower as hex, *};
 use serde_json::{Value, json, to_string, to_string_pretty};
 use std::io::{self, ErrorKind::*, Read, Write};
@@ -244,12 +244,11 @@ pub fn execute_on_stream<S: CliStream>(args: CliArgs, s: S) -> Res<String> {
 }
 fn dispatch<S: CliStream>(h: &mut Host<S>, st: &SqliteStore, args: &CliArgs) -> Res<Value> {
     use Subcommand as S;
-    let tid = DeviceId(new_uuid_v4().map_err(proto)?);
-    let (dev_id, rid) = step_wait!(h, TransportConnected { transport_id: tid, connection_method: None, utc_offset_secs: None } =>
+    let rid = step_wait!(h, TransportConnected { endpoint: None, utc_offset_secs: None } =>
         Eff::Push(mc1_app::PushEvent::SyncCompleted { result, .. }) if !result.is_connection_usable() => Some(Err(proto("initial sync failed"))),
-        Eff::Push(mc1_app::PushEvent::ConnectionStateChanged(Conn::Ready { device_id, radio_id, .. })) => Some(Ok((*device_id, *radio_id))),
+        Eff::Push(mc1_app::PushEvent::ConnectionStateChanged(Conn::Ready { radio_id, .. })) => Some(Ok(*radio_id)),
     )?;
-    let dev = st.fetch_device_by_id(dev_id.0).map_err(proto)?;
+    let dev = st.fetch_device_by_radio_id(rid.0).map_err(proto)?;
     let dev = dev.ok_or_else(|| proto("no device"))?;
     let pfx = |k: &[u8]| hex(k.get(..6).unwrap_or(&[]));
     Ok(match &args.command {
@@ -273,34 +272,31 @@ fn dispatch<S: CliStream>(h: &mut Host<S>, st: &SqliteStore, args: &CliArgs) -> 
         S::Channels(count) => {
             let req = count.unwrap_or(dev.max_channels);
             let mut rows = st.fetch_channels(rid.0).map_err(proto)?;
-            rows.retain(|ch| ch.index < req);
-            rows.sort_by_key(|ch| ch.index);
-            let row = |c: &ChannelDto| json!({ "index": c.index, "name": c.name, "secret_len": c.secret.len() });
+            rows.retain(|ch| ch.slot_index.is_some_and(|idx| idx < req));
+            rows.sort_by_key(|ch| ch.slot_index);
+            let row = |c: &ChannelDto| json!({ "index": c.slot_index.unwrap_or(0), "name": c.name, "secret_len": c.secret.len() });
             let chs: Vec<_> = rows.iter().map(row).collect();
             json!({ "requested_count": usize::from(req), "received_count": chs.len(), "channels": chs })
         }
         S::SendDm(to, text) => {
             let (c, mid) = (resolve(st, rid, to)?, new_uuid_v4().map_err(proto)?);
             let code = step_wait!(h, EnqueueDirectMessage { message_id: mid, contact_id: c.id, text: text.clone(), text_type: TextType::PlainText.as_byte(), reply_to_id: None, is_resend: false, is_single_attempt: true } =>
-                Eff::Push(mc1_app::PushEvent::MessageStatusResolved { message_id, status, .. }) if *message_id == mid && *status == MESSAGE_STATUS_FAILED => Some(Err(proto("send failed"))),
-                Eff::Push(mc1_app::PushEvent::MessageStatusResolved { message_id, status, .. }) if *message_id == mid && matches!(*status, MESSAGE_STATUS_SENT | MESSAGE_STATUS_DELIVERED) => Some(Ok(*status)),
+                Eff::Push(mc1_app::PushEvent::MessageStatusResolved { message_id, status: MessageStatus::DmOutgoing(DmDeliveryStatus::Failed), .. }) if *message_id == mid => Some(Err(proto("send failed"))),
+                Eff::Push(mc1_app::PushEvent::MessageStatusResolved { message_id, status: MessageStatus::DmOutgoing(s @ (DmDeliveryStatus::Sent | DmDeliveryStatus::Delivered)), .. }) if *message_id == mid => Some(Ok(*s)),
             )?;
-            let status = ["sent", "delivered"][usize::from(code == MESSAGE_STATUS_DELIVERED)];
+            let status = ["sent", "delivered"][usize::from(code == DmDeliveryStatus::Delivered)];
             json!({ "to_prefix_hex": pfx(&c.public_key), "sent": true, "status": status })
         }
         S::SendChannel(ch, text) => {
-            if *ch >= dev.max_channels
-                || st
-                    .fetch_channel_by_index(rid.0, *ch)
-                    .map_err(proto)?
-                    .is_none()
-            {
-                return Err(inv(format!("channel {ch} is out of range or unconfigured")));
-            }
+            let channel = (*ch < dev.max_channels)
+                .then(|| st.fetch_channel_by_index(rid.0, *ch).map_err(proto))
+                .transpose()?
+                .flatten()
+                .ok_or_else(|| inv(format!("channel {ch} is out of range or unconfigured")))?;
             let mid = new_uuid_v4().map_err(proto)?;
-            step_wait!(h, EnqueueChannelMessage { message_id: mid, channel_index: *ch, text: text.clone(), text_type: TextType::PlainText.as_byte(), is_resend: false, force_group_text: false } =>
-                Eff::Push(mc1_app::PushEvent::MessageStatusResolved { message_id, status, .. }) if *message_id == mid && *status == MESSAGE_STATUS_FAILED => Some(Err(proto("send failed"))),
-                Eff::Push(mc1_app::PushEvent::MessageStatusResolved { message_id, status, .. }) if *message_id == mid && *status == MESSAGE_STATUS_SENT => Some(Ok(())),
+            step_wait!(h, EnqueueChannelMessage { message_id: mid, channel_id: channel.id, text: text.clone(), text_type: TextType::PlainText.as_byte(), is_resend: false, force_group_text: false } =>
+                Eff::Push(mc1_app::PushEvent::MessageStatusResolved { message_id, status: MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Failed), .. }) if *message_id == mid => Some(Err(proto("send failed"))),
+                Eff::Push(mc1_app::PushEvent::MessageStatusResolved { message_id, status: MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Sent), .. }) if *message_id == mid => Some(Ok(())),
             )?;
             json!({ "channel": ch, "sent": true })
         }

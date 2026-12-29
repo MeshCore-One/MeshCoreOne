@@ -50,7 +50,8 @@ struct RoomMessageActionsSheet: View {
         action: { performAction(.sendAgain) }
       ))
     }
-    if !(MeshSeqCodec.parsedSequenceMessage(from: message.text)?.isPureSequenceMessage ?? false) {
+    if !message.hasInlineMedia
+      || !(MeshSeqCodec.parsedSequenceMessage(from: message.text)?.isPureSequenceMessage ?? false) {
       tiles.append(ActionsPrimaryTilesRow.Tile(
         id: "translate",
         title: L10n.Chats.Chats.Message.Action.translate,

@@ -10,6 +10,7 @@ import one.meshcore.backup.NodeStatusSnapshotDto
 import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.backup.TelemetrySnapshotEntry
 import one.meshcore.battery.OCVPreset
+import one.meshcore.battery.OcvCurveError
 import one.meshcore.contact.ContactLocalFieldsPatch
 import one.meshcore.contact.ContactService
 import one.meshcore.contact.ContactStore
@@ -393,7 +394,7 @@ class RoomStatusViewModelTest {
             val contactId = Uuid.normalized("C0000000-0000-0000-0000-0000000000A1")
             val session = roomSession(radioID = radioId, publicKey = publicKey)
             runtime.seedBackup(
-                devices = listOf(seedDevice(testUuid(91), radioId, ByteArray(32) { 0x01 }, emptyList())),
+                devices = listOf(seedDevice(radioId, ByteArray(32) { 0x01 }, emptyList())),
                 contacts = listOf(
                     testContactDto(
                         id = contactId,
@@ -434,7 +435,7 @@ class RoomStatusViewModelTest {
             vm.commitOcvValues(bad)
             runCurrent()
             assertEquals(OCVPreset.LI_ION, vm.state.value.ocvPreset)
-            assertEquals("not_descending", (vm.state.value.ocvError as? NodeSectionError.Message)?.text)
+            assertEquals(OcvCurveError.NotDescending, vm.state.value.ocvError)
             assertNull(runtime.contactStore.fetchContact(contactId)?.customOCVArrayString)
             vm.close()
         }
@@ -448,7 +449,7 @@ class RoomStatusViewModelTest {
             val contactId = Uuid.normalized("C0000000-0000-0000-0000-0000000000A2")
             val session = roomSession(radioID = radioId, publicKey = publicKey)
             runtime.seedBackup(
-                devices = listOf(seedDevice(testUuid(92), radioId, ByteArray(32) { 0x01 }, emptyList())),
+                devices = listOf(seedDevice(radioId, ByteArray(32) { 0x01 }, emptyList())),
                 contacts = listOf(
                     testContactDto(
                         id = contactId,
@@ -480,7 +481,7 @@ class RoomStatusViewModelTest {
             awaitCondition { failLoadVm.state.value.ocvLoaded }
             assertTrue(failLoadVm.state.value.ocvLoaded)
             assertEquals(
-                NodeSectionError.Message(RoomStatusViewModel.OCV_LOAD_FAILED_KEY),
+                OcvCurveError.LoadFailed,
                 failLoadVm.state.value.ocvError,
             )
             failLoadVm.close()
@@ -525,7 +526,7 @@ class RoomStatusViewModelTest {
             vm.selectOcvPreset(OCVPreset.LI_ION)
             awaitCondition { !vm.state.value.isSavingOcv && vm.state.value.ocvError != null }
             assertEquals(
-                NodeSectionError.Message(RoomStatusViewModel.OCV_SAVE_FAILED_KEY),
+                OcvCurveError.SaveFailed,
                 vm.state.value.ocvError,
             )
             assertEquals(OCVPreset.LI_FE_PO4.rawValue, backing.fetchContact(contactId)?.ocvPreset)

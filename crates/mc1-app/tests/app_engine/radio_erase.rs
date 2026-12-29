@@ -6,13 +6,13 @@ use mc1_app::{
     AppEngine, EngineConnectionState, EngineEffect, EngineInput, PairingOutcome,
     RADIO_ERASE_REBOOT_GRACE_MS, WriteOutcome,
 };
-use mc1_codecs::{DeviceId, MonotonicMillis, RadioId};
+use mc1_codecs::{MonotonicMillis, RadioId};
+use mc1_store::backup::dto::{BluetoothAddress, RadioEndpoint};
 use meshcore::ContactType;
 use serde_json::Value;
 
 fn begin_erase(
     e: &mut AppEngine,
-    device_id: DeviceId,
     radio_id: RadioId,
     is_factory_reset: bool,
     ms: u64,
@@ -20,7 +20,6 @@ fn begin_erase(
 ) -> Vec<EngineEffect> {
     e.step(
         EngineInput::BeginRadioErase {
-            device_id,
             radio_id,
             is_factory_reset,
         },
@@ -53,20 +52,16 @@ fn parity_pending_radio_erase_and_active_radio_isolation() {
         .unwrap()
         .clone();
     let (_d, store, mut e) = open_engine();
-    let (da, ra, pka) = (
-        DeviceId(seed_uuid(10)),
-        RadioId(seed_uuid(11)),
-        seed_pubkey(0x41),
-    );
-    let (db, rb, pkb) = (
-        DeviceId(seed_uuid(20)),
+    let (ra, pka) = (RadioId(seed_uuid(11)), seed_pubkey(0x41));
+    let (rb, pkb, ble_b) = (
         RadioId(seed_uuid(21)),
         seed_pubkey(0x42),
+        BluetoothAddress::CoreBluetoothUuid(seed_uuid(20)),
     );
     store
-        .save_device(&seed_device(da.0, ra.0, pka, "Radio-A", false))
+        .save_device(&seed_device(ra.0, pka, "Radio-A"))
         .unwrap();
-    let mut b_dto = seed_device(db.0, rb.0, pkb, "Radio-B", true);
+    let mut b_dto = seed_device(rb.0, pkb, "Radio-B");
     b_dto.last_contact_sync = FIXED_EPOCH;
     store.save_device(&b_dto).unwrap();
     let peer_b = mesh_contact_for(
@@ -95,17 +90,19 @@ fn parity_pending_radio_erase_and_active_radio_isolation() {
     }
     let _ = complete_handshake_with_contacts(
         &mut e,
-        db,
         pkb,
         "Radio-B",
         11,
-        None,
+        Some(RadioEndpoint::Bluetooth {
+            address: ble_b,
+            display_name: Some("Radio-B".into()),
+        }),
         &[peer_b],
         clock(0, 0),
     );
     assert_eq!(e.active().unwrap().radio_id(), Some(rb));
 
-    let chk = |exp: &Value| {
+    let chk = |eng: &AppEngine, exp: &Value| {
         let name = exp["name"].as_str().unwrap();
         let erases = store.fetch_pending_radio_erases().unwrap();
         let flags: Vec<_> = exp["pendingIsFactoryReset"]
@@ -140,7 +137,7 @@ fn parity_pending_radio_erase_and_active_radio_isolation() {
         assert_eq!(
             (
                 fb.is_some(),
-                fb.is_some_and(|d| d.is_active),
+                eng.active().and_then(|a| a.radio_id()) == Some(rb),
                 store.fetch_contacts_without_avatars(rb.0).unwrap().len()
             ),
             (
@@ -152,20 +149,17 @@ fn parity_pending_radio_erase_and_active_radio_isolation() {
         );
     };
 
-    assert!(has_rm_pairing(
-        &begin_erase(&mut e, da, ra, false, 100, 1),
-        ra
-    ));
-    chk(&steps[0]);
+    assert!(has_rm_pairing(&begin_erase(&mut e, ra, false, 100, 1), ra));
+    chk(&e, &steps[0]);
     let _ = removed(&mut e, ra, PairingOutcome::Cancelled, 150, 1);
-    chk(&steps[1]);
-    let _ = begin_erase(&mut e, da, ra, true, 200, 2);
+    chk(&e, &steps[1]);
+    let _ = begin_erase(&mut e, ra, true, 200, 2);
     assert!(
         removed(&mut e, ra, PairingOutcome::Cancelled, 210, 2).contains(&EngineEffect::Push(
             mc1_app::PushEvent::RadioEraseDeferred { radio_id: ra }
         ))
     );
-    chk(&steps[2]);
+    chk(&e, &steps[2]);
     let e3 = removed(&mut e, ra, PairingOutcome::Removed, 250, 2);
     assert!(
         !e3.iter().any(|x| matches!(
@@ -173,19 +167,16 @@ fn parity_pending_radio_erase_and_active_radio_isolation() {
             EngineEffect::Transport(mc1_app::TransportDirective::TransportClose { .. })
         )) && e.active().unwrap().radio_id() == Some(rb)
     );
-    chk(&steps[3]);
+    chk(&e, &steps[3]);
 
-    assert!(has_rm_pairing(
-        &begin_erase(&mut e, db, rb, false, 500, 5),
-        rb
-    ));
+    assert!(has_rm_pairing(&begin_erase(&mut e, rb, false, 500, 5), rb));
     let _ = removed(&mut e, rb, PairingOutcome::Cancelled, 510, 5);
     assert!(store.fetch_pending_radio_erases().unwrap().is_empty());
 
-    let eb = begin_erase(&mut e, db, rb, true, 1_000, 10);
-    let pid_b = store.fetch_pending_radio_erases().unwrap()[0].pairing_id;
+    let eb = begin_erase(&mut e, rb, true, 1_000, 10);
+    let addr_b = store.fetch_pending_radio_erases().unwrap()[0].bluetooth_address;
     assert!(
-        pid_b != [0; 16]
+        addr_b == Some(ble_b)
             && !eb.iter().any(|x| matches!(
                 x,
                 EngineEffect::Transport(mc1_app::TransportDirective::RemovePairing { .. })
@@ -201,7 +192,7 @@ fn parity_pending_radio_erase_and_active_radio_isolation() {
         tick(&mut e, clock(1_050 + RADIO_ERASE_REBOOT_GRACE_MS, 11)).contains(
             &EngineEffect::Transport(mc1_app::TransportDirective::RemovePairing {
                 radio_id: rb,
-                pairing_id: pid_b
+                bluetooth_address: Some(ble_b),
             })
         )
     );
@@ -234,18 +225,28 @@ fn parity_pending_radio_erase_and_active_radio_isolation() {
     );
     assert!(e.active().is_none() && store.fetch_device_by_radio_id(rb.0).unwrap().is_none());
 
-    let (dc, rc, pkc) = (
-        DeviceId(seed_uuid(30)),
+    let (rc, pkc, ble_c) = (
         RadioId(seed_uuid(31)),
         seed_pubkey(0x43),
+        BluetoothAddress::CoreBluetoothUuid(seed_uuid(30)),
     );
     store
-        .save_device(&seed_device(dc.0, rc.0, pkc, "Radio-C", false))
+        .save_device(&seed_device(rc.0, pkc, "Radio-C"))
         .unwrap();
-    let (gc, _, _) = complete_handshake(&mut e, dc, pkc, "Radio-C", 7, None, clock(2_300, 13));
-    let ec = begin_erase(&mut e, dc, rc, true, 2_400, 13);
-    let pid_c = store.fetch_pending_radio_erases().unwrap()[0].pairing_id;
-    assert_ne!(pid_c, [0; 16]);
+    let (gc, _, _) = complete_handshake(
+        &mut e,
+        pkc,
+        "Radio-C",
+        7,
+        Some(RadioEndpoint::Bluetooth {
+            address: ble_c,
+            display_name: Some("Radio-C".into()),
+        }),
+        clock(2_300, 13),
+    );
+    let ec = begin_erase(&mut e, rc, true, 2_400, 13);
+    let addr_c = store.fetch_pending_radio_erases().unwrap()[0].bluetooth_address;
+    assert_eq!(addr_c, Some(ble_c));
     let wid_c = ec
         .iter()
         .find_map(|x| match x {
@@ -275,16 +276,12 @@ fn parity_pending_radio_erase_and_active_radio_isolation() {
             && store.fetch_device_by_radio_id(rc.0).unwrap().is_some()
     );
 
-    let (dd, rd, pkd) = (
-        DeviceId(seed_uuid(32)),
-        RadioId(seed_uuid(33)),
-        seed_pubkey(0x44),
-    );
+    let (rd, pkd) = (RadioId(seed_uuid(33)), seed_pubkey(0x44));
     store
-        .save_device(&seed_device(dd.0, rd.0, pkd, "Radio-D", false))
+        .save_device(&seed_device(rd.0, pkd, "Radio-D"))
         .unwrap();
-    let _ = complete_handshake(&mut e, dd, pkd, "Radio-D", 7, None, clock(2_500, 14));
-    let ed = begin_erase(&mut e, dd, rd, true, 2_600, 14);
+    let _ = complete_handshake(&mut e, pkd, "Radio-D", 7, None, clock(2_500, 14));
+    let ed = begin_erase(&mut e, rd, true, 2_600, 14);
     let _ = ack_writes(&mut e, &ed, clock(2_650, 14));
     assert_eq!(
         e.next_deadline(),
@@ -296,8 +293,12 @@ fn parity_pending_radio_erase_and_active_radio_isolation() {
             && tick(&mut e, clock(2_650 + RADIO_ERASE_REBOOT_GRACE_MS + 10, 16)).is_empty()
     );
 
+    let legacy_addr = BluetoothAddress::CoreBluetoothUuid(seed_uuid(97));
     store.with_write_tx(|tx| {
-        tx.execute("INSERT INTO pending_radio_erases (radio_id, device_id, pairing_id, radio_name, is_factory_reset) VALUES (?1, ?2, ?3, 'Legacy', NULL);", (&seed_uuid(99)[..], &seed_uuid(98)[..], &seed_uuid(97)[..]))?;
+        tx.execute(
+            "INSERT INTO pending_radio_erases (radio_id, bluetooth_address_kind, bluetooth_address, radio_name, is_factory_reset) VALUES (?1, ?2, ?3, 'Legacy', NULL);",
+            (&seed_uuid(99)[..], legacy_addr.sql_transport_kind(), legacy_addr.as_bytes()),
+        )?;
         Ok(())
     }).unwrap();
     let lrid = RadioId(seed_uuid(99));
@@ -312,7 +313,7 @@ fn parity_pending_radio_erase_and_active_radio_isolation() {
         .contains(&EngineEffect::Transport(
             mc1_app::TransportDirective::RemovePairing {
                 radio_id: lrid,
-                pairing_id: seed_uuid(97)
+                bluetooth_address: Some(legacy_addr),
             }
         ))
     );

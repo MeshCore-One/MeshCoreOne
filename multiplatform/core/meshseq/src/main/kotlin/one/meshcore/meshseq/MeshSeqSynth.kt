@@ -3,10 +3,11 @@ package one.meshcore.meshseq
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import one.meshcore.rustffi.withFfiCancelToken
+import one.meshcore.rust.ffi.withFfiCancelToken
 import uniffi.mc1_ffi.MeshSeqPreparedPlan
 import uniffi.mc1_ffi.MeshSeqSynthHandle
 import uniffi.mc1_ffi.prepareMeshSeqPlan
+import uniffi.mc1_ffi.prepareMeshSeqPlanBytes
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
@@ -94,6 +95,21 @@ object MeshSeqSynth {
         return try {
             withFfiCancelToken(dispatcher) { cancel ->
                 prepareMeshSeqPlan(canonicalText = canonicalText, cancel = cancel)?.let(::Plan).also {
+                    produced = it
+                }
+            }.also { produced = null }
+        } catch (cancelled: CancellationException) {
+            produced?.close()
+            throw cancelled
+        }
+    }
+
+    suspend fun prepare(bytes: ByteArray, dispatcher: CoroutineDispatcher = Dispatchers.Default): Plan? {
+        val snapshot = bytes.copyOf()
+        var produced: Plan? = null
+        return try {
+            withFfiCancelToken(dispatcher) { cancel ->
+                prepareMeshSeqPlanBytes(bytes = snapshot, cancel = cancel)?.let(::Plan).also {
                     produced = it
                 }
             }.also { produced = null }

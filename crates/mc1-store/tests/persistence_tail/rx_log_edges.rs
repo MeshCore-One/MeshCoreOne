@@ -1,6 +1,7 @@
 use crate::common::persistence_seeds::{
     make_device, open_temp_store, seed_date, seed_pubkey, seed_uuid,
 };
+use mc1_store::channel_slots::{ChannelBatchSyncPlan, ChannelSlotUpsert};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::store::RxLogEntryDto;
 use mc1_store::store::diagnostics::{
@@ -8,6 +9,7 @@ use mc1_store::store::diagnostics::{
     RX_LOG_PRUNE_THRESHOLD, RxLogDecryptionUpdate, RxLogRegionUpdate,
 };
 use meshcore::{PayloadType, RouteType, calculate_packet_hash, encode_hex_lower};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 fn count_rx(store: &mc1_store::db::SqliteStore, radio_id: UuidBytes) -> usize {
@@ -19,7 +21,7 @@ fn make_rx(
     id: UuidBytes,
     radio_id: UuidBytes,
     received_at: f64,
-    channel_index: Option<i64>,
+    channel_id: Option<UuidBytes>,
     payload_type: PayloadType,
     sender_timestamp: Option<i64>,
     decrypt_status: i64,
@@ -45,8 +47,8 @@ fn make_rx(
         )),
         raw_payload: packet_payload.clone(),
         packet_payload,
-        channel_index,
-        channel_name: channel_index.map(|i| format!("Ch{i}")),
+        channel_id,
+        channel_name: channel_id.map(|_| "Ch1".to_owned()),
         decrypt_status,
         from_contact_name: None,
         to_contact_name: None,
@@ -67,26 +69,66 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
     let (r1, r2) = (seed_uuid(1), seed_uuid(2));
     store
         .save_device(&make_device(
-            seed_uuid(901),
             r1,
             seed_pubkey(0x11, 0).to_vec(),
             "R1",
-            true,
+            mc1_store::backup::dto::PairingState::Paired,
             vec![],
             vec![],
         ))
         .unwrap();
     store
         .save_device(&make_device(
-            seed_uuid(902),
             r2,
             seed_pubkey(0x12, 0).to_vec(),
             "R2",
-            false,
+            mc1_store::backup::dto::PairingState::Paired,
             vec![],
             vec![],
         ))
         .unwrap();
+
+    let r1_slots = store
+        .apply_channel_batch_sync_plan(
+            r1,
+            &ChannelBatchSyncPlan {
+                upserts: vec![
+                    ChannelSlotUpsert::InsertNew {
+                        slot: mc1_codecs::ChannelSlotIndex(1),
+                        name: "Ch1".to_owned(),
+                        secret: meshcore::Secret::new([0xA1; 16]),
+                    },
+                    ChannelSlotUpsert::InsertNew {
+                        slot: mc1_codecs::ChannelSlotIndex(3),
+                        name: "Three".to_owned(),
+                        secret: meshcore::Secret::new([0xA3; 16]),
+                    },
+                ],
+                deletions: Vec::new(),
+                message_wipes: Vec::new(),
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap();
+    let ch1 = r1_slots[0].id.0;
+    let ch3 = r1_slots[1].id.0;
+    let r2_ch0 = store
+        .apply_channel_batch_sync_plan(
+            r2,
+            &ChannelBatchSyncPlan {
+                upserts: vec![ChannelSlotUpsert::InsertNew {
+                    slot: mc1_codecs::ChannelSlotIndex(0),
+                    name: "Public".to_owned(),
+                    secret: meshcore::Secret::new([0xB0; 16]),
+                }],
+                deletions: Vec::new(),
+                message_wipes: Vec::new(),
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap()[0]
+        .id
+        .0;
 
     for i in 0..19u32 {
         let is_dm = i % 3 == 0;
@@ -100,7 +142,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
                 seed_uuid(100 + i),
                 if i == 18 { r2 } else { r1 },
                 seed_date(1000 + i as i64),
-                (!is_dm).then_some(1),
+                (!is_dm).then_some(if i == 18 { r2_ch0 } else { ch1 }),
                 if is_dm {
                     PayloadType::TextMessage
                 } else {
@@ -125,7 +167,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
     );
     assert_eq!(
         store
-            .find_rx_log_entry(r1, Some(1), 1_700_001_001)
+            .find_rx_log_entry(r1, Some(ch1), 1_700_001_001)
             .unwrap()
             .map(|e| e.id),
         Some(seed_uuid(101))
@@ -139,7 +181,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
     );
     assert_eq!(
         store
-            .fetch_rx_log_entries_for_channel_sender_ts(r1, 1, 1_700_001_002)
+            .fetch_rx_log_entries_for_channel_sender_ts(r1, ch1, 1_700_001_002)
             .unwrap()
             .len(),
         1
@@ -148,7 +190,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
         store
             .fetch_rx_log_entries_in_window(
                 r1,
-                1,
+                ch1,
                 PayloadType::GroupText.as_byte(),
                 seed_date(1001),
                 seed_date(1005),
@@ -178,7 +220,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
     store
         .batch_update_rx_log_decryption(&[RxLogDecryptionUpdate {
             id: seed_uuid(101),
-            channel_index: Some(3),
+            channel_id: Some(ch3),
             channel_name: Some("Three".into()),
             sender_timestamp: Some(1_700_009_999),
             decoded_text: Some("Alice: hi".into()),
@@ -187,7 +229,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
         }])
         .unwrap();
     let updated = store
-        .find_rx_log_entry(r1, Some(3), 1_700_009_999)
+        .find_rx_log_entry(r1, Some(ch3), 1_700_009_999)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -206,7 +248,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
     assert_eq!(count_rx(&store, r1), 18);
     assert_eq!(
         store
-            .find_rx_log_entry(r1, Some(3), 1_700_009_999)
+            .find_rx_log_entry(r1, Some(ch3), 1_700_009_999)
             .unwrap()
             .unwrap()
             .channel_name
@@ -221,8 +263,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
         0
     );
 
-    let dev = store.fetch_device_by_id(seed_uuid(901)).unwrap().unwrap();
-    store.begin_radio_erase(&dev, false).unwrap();
+    store.begin_radio_erase(r1, false).unwrap();
     store.complete_radio_erase(r1).unwrap();
     assert_eq!(count_rx(&store, r1), 0);
 
@@ -232,7 +273,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
                 seed_uuid(10_000 + i as u32),
                 r2,
                 seed_date(3000 + i as i64),
-                Some(0),
+                Some(r2_ch0),
                 PayloadType::GroupText,
                 None,
                 DECRYPT_STATUS_SUCCESS,
@@ -248,7 +289,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
             seed_uuid(99_001),
             r2,
             seed_date(99_001),
-            Some(0),
+            Some(r2_ch0),
             PayloadType::GroupText,
             None,
             DECRYPT_STATUS_SUCCESS,

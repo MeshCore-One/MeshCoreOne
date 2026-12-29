@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS rx_log_entries (
     packet_payload BLOB NOT NULL,
     raw_payload BLOB NOT NULL,
     packet_hash TEXT NOT NULL,
-    channel_index INTEGER,
+    channel_id BLOB REFERENCES channels(id) ON DELETE SET NULL,
     channel_name TEXT,
     decrypt_status INTEGER NOT NULL,
     from_contact_name TEXT,
@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS rx_log_entries (
     datagram_data_type INTEGER,
     datagram_data BLOB
 );
-CREATE INDEX IF NOT EXISTS idx_rx_log_radio_ch_sts ON rx_log_entries(radio_id, channel_index, sender_timestamp, received_at);
+CREATE INDEX IF NOT EXISTS idx_rx_log_ch_radio_sts ON rx_log_entries(channel_id, radio_id, sender_timestamp, received_at);
 CREATE INDEX IF NOT EXISTS idx_rx_log_radio_recv ON rx_log_entries(radio_id, received_at);
 
 CREATE TABLE IF NOT EXISTS debug_log_entries (
@@ -100,19 +100,38 @@ CREATE TABLE IF NOT EXISTS link_preview_data (
 
 CREATE TABLE IF NOT EXISTS pending_radio_erases (
     radio_id BLOB PRIMARY KEY NOT NULL,
-    device_id BLOB NOT NULL,
-    pairing_id BLOB NOT NULL,
+    bluetooth_address_kind TEXT CHECK (bluetooth_address_kind IN ('bluetooth_uuid', 'bluetooth_mac')),
+    bluetooth_address BLOB,
     radio_name TEXT NOT NULL,
-    is_factory_reset INTEGER
+    is_factory_reset INTEGER,
+    CHECK (
+        (bluetooth_address_kind IS NULL AND bluetooth_address IS NULL)
+        OR (bluetooth_address_kind = 'bluetooth_uuid' AND LENGTH(bluetooth_address) = 16)
+        OR (bluetooth_address_kind = 'bluetooth_mac' AND LENGTH(bluetooth_address) = 6)
+    )
+);
+
+CREATE TABLE IF NOT EXISTS admitted_seq_counter (
+    singleton INTEGER PRIMARY KEY NOT NULL CHECK (singleton = 1),
+    high_water INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO admitted_seq_counter (singleton, high_water) VALUES (1, 0);
+
+CREATE TABLE IF NOT EXISTS pending_identity_import (
+    singleton INTEGER PRIMARY KEY NOT NULL CHECK (singleton = 1),
+    radio_id BLOB NOT NULL REFERENCES radios(radio_id) ON DELETE CASCADE,
+    target_public_key BLOB NOT NULL CHECK (LENGTH(target_public_key) = 32)
 );
 
 CREATE TABLE IF NOT EXISTS pending_sends (
     id BLOB PRIMARY KEY NOT NULL,
     radio_id BLOB NOT NULL REFERENCES radios(radio_id) ON DELETE CASCADE,
-    message_id BLOB NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-    kind_raw_value INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('text_send', 'datagram_send', 'reaction_send', 'room_post_send')),
+    message_id BLOB REFERENCES messages(id) ON DELETE CASCADE,
+    reaction_id BLOB REFERENCES reactions(id) ON DELETE CASCADE,
+    room_message_id BLOB REFERENCES room_messages(id) ON DELETE CASCADE,
     contact_id BLOB,
-    channel_index INTEGER,
+    channel_id BLOB REFERENCES channels(id) ON DELETE CASCADE,
     is_resend INTEGER NOT NULL,
     is_single_attempt INTEGER NOT NULL DEFAULT 0,
     message_text TEXT NOT NULL,
@@ -124,8 +143,41 @@ CREATE TABLE IF NOT EXISTS pending_sends (
     next_wire_attempt INTEGER NOT NULL DEFAULT 0,
     ack_codes BLOB,
     ack_sent_at REAL,
-    ack_deadline REAL
+    ack_deadline REAL,
+    CHECK (
+        (kind = 'text_send'
+            AND message_id IS NOT NULL
+            AND reaction_id IS NULL
+            AND room_message_id IS NULL
+            AND ((contact_id IS NOT NULL AND channel_id IS NULL) OR (contact_id IS NULL AND channel_id IS NOT NULL)))
+        OR (kind = 'datagram_send'
+            AND message_id IS NOT NULL
+            AND reaction_id IS NULL
+            AND room_message_id IS NULL
+            AND contact_id IS NULL
+            AND channel_id IS NOT NULL)
+        OR (kind = 'reaction_send'
+            AND message_id IS NULL
+            AND reaction_id IS NOT NULL
+            AND room_message_id IS NULL
+            AND ((contact_id IS NOT NULL AND channel_id IS NULL) OR (contact_id IS NULL AND channel_id IS NOT NULL)))
+        OR (kind = 'room_post_send'
+            AND message_id IS NULL
+            AND reaction_id IS NULL
+            AND room_message_id IS NOT NULL
+            AND contact_id IS NULL
+            AND channel_id IS NULL)
+    )
 );
+
+CREATE TABLE IF NOT EXISTS text_rules (
+    id BLOB PRIMARY KEY NOT NULL,
+    phrase TEXT NOT NULL,
+    look_in TEXT NOT NULL CHECK (look_in IN ('message', 'sender', 'message_or_sender')),
+    match_kind TEXT NOT NULL CHECK (match_kind IN ('contains', 'whole_field')),
+    sort_order INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_text_rules_sort_order ON text_rules(sort_order, id);
 
 CREATE TABLE IF NOT EXISTS recently_blocked_messages (
     id BLOB PRIMARY KEY NOT NULL,
@@ -151,6 +203,35 @@ CREATE TABLE IF NOT EXISTS watchlist_failures (
     kind INTEGER NOT NULL,
     failed_at_secs INTEGER NOT NULL,
     PRIMARY KEY (radio_id, contact_id)
+);
+
+CREATE TABLE IF NOT EXISTS radio_channel_slots (
+    radio_id BLOB NOT NULL REFERENCES radios(radio_id) ON DELETE CASCADE,
+    slot_index INTEGER NOT NULL,
+    channel_id BLOB NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    PRIMARY KEY (radio_id, slot_index)
+);
+CREATE INDEX IF NOT EXISTS idx_radio_channel_slots_channel_id
+    ON radio_channel_slots(channel_id);
+
+CREATE TABLE IF NOT EXISTS unassigned_channel_messages (
+    radio_id BLOB NOT NULL REFERENCES radios(radio_id) ON DELETE CASCADE,
+    slot_index INTEGER NOT NULL,
+    arrival_seq INTEGER NOT NULL,
+    frame_kind TEXT NOT NULL CHECK (frame_kind IN ('text', 'group_data')),
+    txt_type INTEGER,
+    data_type INTEGER,
+    text TEXT,
+    payload_bytes BLOB,
+    path_len INTEGER NOT NULL,
+    snr_quarter_db INTEGER,
+    sender_timestamp INTEGER,
+    received_at REAL NOT NULL,
+    PRIMARY KEY (radio_id, slot_index, arrival_seq),
+    CHECK (
+        (frame_kind = 'text' AND txt_type IS NOT NULL AND text IS NOT NULL AND sender_timestamp IS NOT NULL AND data_type IS NULL AND payload_bytes IS NULL)
+        OR (frame_kind = 'group_data' AND data_type IS NOT NULL AND payload_bytes IS NOT NULL AND snr_quarter_db IS NOT NULL AND txt_type IS NULL AND text IS NULL AND sender_timestamp IS NULL)
+    )
 );
 "#
 );

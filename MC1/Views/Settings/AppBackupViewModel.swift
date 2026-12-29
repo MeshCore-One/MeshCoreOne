@@ -120,19 +120,16 @@ final class AppBackupViewModel {
   private let connectionManager: ConnectionManager
   private let backgroundTaskRunner: BackgroundTaskRunner
   private let onImportRestoredData: (@MainActor () -> Void)?
-  private let onChannelDraftSlotsAffected: (@MainActor ([UUID: Set<UInt8>]) -> Void)?
   private let logger = Logger(subsystem: "com.mc1", category: "AppBackupViewModel")
 
   init(
     connectionManager: ConnectionManager,
     backgroundTaskRunner: BackgroundTaskRunner = .live,
-    onImportRestoredData: (@MainActor () -> Void)? = nil,
-    onChannelDraftSlotsAffected: (@MainActor ([UUID: Set<UInt8>]) -> Void)? = nil
+    onImportRestoredData: (@MainActor () -> Void)? = nil
   ) {
     self.connectionManager = connectionManager
     self.backgroundTaskRunner = backgroundTaskRunner
     self.onImportRestoredData = onImportRestoredData
-    self.onChannelDraftSlotsAffected = onChannelDraftSlotsAffected
   }
 
   // MARK: - Export
@@ -284,11 +281,6 @@ final class AppBackupViewModel {
           return try await backupService.commitImport(staged)
         }
         importState = .success(result)
-        // Channel relocation during import can change which channel occupies a
-        // slot; clear drafts for the affected slots before they are re-entered.
-        if !result.channelSlotsAffectedByImport.isEmpty {
-          onChannelDraftSlotsAffected?(result.channelSlotsAffectedByImport)
-        }
         if result.hasRestoredChanges {
           // The import wrote directly to the persistence store, bypassing the
           // sync-path callbacks that normally bump contacts/conversations

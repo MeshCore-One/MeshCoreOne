@@ -12,6 +12,84 @@ extension RoomConversationViewModel {
     refreshTiledRows()
   }
 
+  private struct RoomMediaPrebakeResult: Sendable {
+    let mcoImages: [(UUID, String, MCOImageContent?)]
+    let meshSeqs: [(UUID, String, ParsedMeshSeqMessage?)]
+  }
+
+  func isInlineMediaPrebaked(for message: RoomMessageDTO) -> Bool {
+    guard message.hasInlineMedia else { return true }
+    return mcoImageCache[message.id]?.text == message.text
+      && meshSeqCache[message.id]?.text == message.text
+  }
+
+  private func pendingInlineMedia(in targetMessages: [RoomMessageDTO]) -> [(id: UUID, text: String)] {
+    targetMessages.compactMap { message in
+      guard message.hasInlineMedia, !isInlineMediaPrebaked(for: message) else { return nil }
+      return (id: message.id, text: message.text)
+    }
+  }
+
+  func prebakeInlineMediaIfNeeded(for targetMessages: [RoomMessageDTO]) async {
+    let pending = pendingInlineMedia(in: targetMessages)
+    guard !pending.isEmpty else { return }
+    let decoders = mediaDecoders
+    guard let result = await Self.prebakeMediaOffMain(pendingMessages: pending, decoders: decoders) else {
+      return
+    }
+    commitPrebakedMedia(result)
+  }
+
+  func scheduleMediaPrebakeIfNeeded() {
+    let pending = pendingInlineMedia(in: messages)
+    guard !pending.isEmpty else { return }
+    mediaPrebakeTask?.cancel()
+    mediaPrebakeGeneration &+= 1
+    let generation = mediaPrebakeGeneration
+    let decoders = mediaDecoders
+    mediaPrebakeTask = Task { @MainActor [weak self] in
+      guard let result = await Self.prebakeMediaOffMain(pendingMessages: pending, decoders: decoders) else {
+        return
+      }
+      guard let self, !Task.isCancelled, mediaPrebakeGeneration == generation else { return }
+      commitPrebakedMedia(result)
+      refreshTiledRows()
+    }
+  }
+
+  private func commitPrebakedMedia(_ result: RoomMediaPrebakeResult) {
+    for (id, text, content) in result.mcoImages {
+      mcoImageCache[id] = (text: text, content: content)
+    }
+    for (id, text, parsed) in result.meshSeqs {
+      meshSeqCache[id] = (text: text, parsed: parsed)
+    }
+  }
+
+  @concurrent
+  private nonisolated static func prebakeMediaOffMain(
+    pendingMessages: [(id: UUID, text: String)],
+    decoders: MessageMediaDecoders
+  ) async -> RoomMediaPrebakeResult? {
+    var mcoImages: [(UUID, String, MCOImageContent?)] = []
+    var meshSeqs: [(UUID, String, ParsedMeshSeqMessage?)] = []
+    mcoImages.reserveCapacity(pendingMessages.count)
+    meshSeqs.reserveCapacity(pendingMessages.count)
+    for item in pendingMessages {
+      if Task.isCancelled { return nil }
+      let mcoImage = decoders.decodeMCOImageText(item.text)
+      mcoImages.append((item.id, item.text, mcoImage))
+      if mcoImage == nil {
+        let parsed = decoders.parseMeshSeqText(item.text)
+        meshSeqs.append((item.id, item.text, parsed))
+      } else {
+        meshSeqs.append((item.id, item.text, nil))
+      }
+    }
+    if Task.isCancelled { return nil }
+    return RoomMediaPrebakeResult(mcoImages: mcoImages, meshSeqs: meshSeqs)
+  }
+
   func cachedParsedMeshSeqByID() -> [UUID: ParsedMeshSeqMessage] {
     var result: [UUID: ParsedMeshSeqMessage] = [:]
     let liveIDs = Set(messages.map(\.id))
@@ -24,19 +102,9 @@ extension RoomConversationViewModel {
     if formattedProseCache.count > liveIDs.count {
       formattedProseCache = formattedProseCache.filter { liveIDs.contains($0.key) }
     }
-    for message in messages {
-      if let cached = meshSeqCache[message.id], cached.text == message.text {
-        if let parsed = cached.parsed {
-          result[message.id] = parsed
-        }
-      } else if MeshSeqCodec.containsTextPrefix(message.text) {
-        let parsed = MeshSeqCodec.parsedSequenceMessage(from: message.text)
-        meshSeqCache[message.id] = (text: message.text, parsed: parsed)
-        if let parsed {
-          result[message.id] = parsed
-        }
-      } else {
-        meshSeqCache[message.id] = (text: message.text, parsed: nil)
+    for message in messages where message.hasInlineMedia {
+      if let cached = meshSeqCache[message.id], cached.text == message.text, let parsed = cached.parsed {
+        result[message.id] = parsed
       }
     }
     return result
@@ -108,17 +176,9 @@ extension RoomConversationViewModel {
 
   func cachedMCOImageByID() -> [UUID: MCOImageContent] {
     var result: [UUID: MCOImageContent] = [:]
-    for message in messages {
-      if let cached = mcoImageCache[message.id], cached.text == message.text {
-        if let content = cached.content {
-          result[message.id] = content
-        }
-      } else {
-        let content = MCOImageCodec.content(from: message.text)
-        mcoImageCache[message.id] = (text: message.text, content: content)
-        if let content {
-          result[message.id] = content
-        }
+    for message in messages where message.hasInlineMedia {
+      if let cached = mcoImageCache[message.id], cached.text == message.text, let content = cached.content {
+        result[message.id] = content
       }
     }
     return result
@@ -153,12 +213,20 @@ extension RoomConversationViewModel {
   ) -> [RoomTiledRow] {
     let bookends = incomingBookends(in: messages)
     return messages.enumerated().map { index, message in
-      let mcoImage = mcoImageByID != nil
-        ? mcoImageByID?[message.id]
-        : MCOImageCodec.content(from: message.text)
-      let parsed = parseByID != nil
-        ? parseByID?[message.id]
-        : MeshSeqCodec.parsedSequenceMessage(from: message.text)
+      let mcoImage: MCOImageContent? = if let mcoImageByID {
+        mcoImageByID[message.id]
+      } else if message.hasInlineMedia {
+        MCOImageCodec.content(from: message.text)
+      } else {
+        nil
+      }
+      let parsed: ParsedMeshSeqMessage? = if let parseByID {
+        parseByID[message.id]
+      } else if message.hasInlineMedia {
+        MeshSeqCodec.parsedSequenceMessage(from: message.text)
+      } else {
+        nil
+      }
       let proseText = parsed?.proseText
       let effectiveProse = proseText ?? message.text
       let formatted = formattedProse?(

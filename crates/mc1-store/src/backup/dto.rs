@@ -1,12 +1,12 @@
 use crate::backup::serde_codecs::{
-    base64_bytes, finite_ts, opt_base64_bytes, opt_finite_ts, opt_uuid_str,
+    base64_bytes, finite_ts, mac_str, opt_base64_bytes, opt_finite_ts, opt_uuid_str,
     serialize_finite_number, uuid_str,
 };
-use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
+pub use crate::channel_slots::ChannelKind;
+use crate::codec::uuid_v4::{BleMacBytes, UuidBytes};
 use crate::error::StorageError;
-use serde::{
-    Deserialize, Deserializer, Serialize, Serializer, de::Error as _, ser::SerializeStruct,
-};
+use mc1_codecs::media::{MessageTransport, has_inline_media_text};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 const DEFAULT_DEVICE_FREQUENCY_KHZ: u32 = 915_000;
 const DEFAULT_DEVICE_BANDWIDTH_KHZ: u32 = 250_000;
@@ -94,26 +94,103 @@ pub struct BackupManifest {
     pub saved_trace_path_count: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum ConnectionMethodDto {
-    #[serde(rename = "bluetooth", rename_all = "camelCase")]
-    Bluetooth {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        display_name: Option<String>,
-        #[serde(rename = "peripheralUUID", with = "uuid_str")]
-        peripheral_uuid: UuidBytes,
-    },
-    #[serde(rename = "wifi", rename_all = "camelCase")]
-    Wifi {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        display_name: Option<String>,
-        host: String,
-        port: u16,
-    },
+pub enum PairingState {
+    #[serde(rename = "paired")]
+    Paired,
+    #[serde(rename = "ghost")]
+    Ghost,
+    #[serde(rename = "importedUnpaired")]
+    ImportedUnpaired,
 }
 
-impl ConnectionMethodDto {
+impl PairingState {
+    pub const fn as_sql_str(self) -> &'static str {
+        match self {
+            Self::Paired => "paired",
+            Self::Ghost => "ghost",
+            Self::ImportedUnpaired => "imported_unpaired",
+        }
+    }
+
+    pub fn from_sql_str(raw: &str) -> Result<Self, StorageError> {
+        match raw {
+            "paired" => Ok(Self::Paired),
+            "ghost" => Ok(Self::Ghost),
+            "imported_unpaired" => Ok(Self::ImportedUnpaired),
+            _ => Err(StorageError::InvalidData("unknown radio pairing_state")),
+        }
+    }
+}
+
+fn default_imported_unpaired() -> PairingState {
+    PairingState::ImportedUnpaired
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum BluetoothAddress {
+    #[serde(rename = "coreBluetoothUuid")]
+    CoreBluetoothUuid(#[serde(with = "uuid_str")] UuidBytes),
+    #[serde(rename = "bleMac")]
+    BleMac(#[serde(with = "mac_str")] BleMacBytes),
+}
+
+impl BluetoothAddress {
+    pub const fn sql_transport_kind(self) -> &'static str {
+        match self {
+            Self::CoreBluetoothUuid(_) => "bluetooth_uuid",
+            Self::BleMac(_) => "bluetooth_mac",
+        }
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::CoreBluetoothUuid(uuid) => uuid,
+            Self::BleMac(mac) => mac,
+        }
+    }
+
+    pub fn from_sql(kind: &str, bytes: &[u8]) -> Result<Self, StorageError> {
+        match kind {
+            "bluetooth_uuid" => bytes
+                .try_into()
+                .map(Self::CoreBluetoothUuid)
+                .map_err(|_| StorageError::InvalidData("invalid bluetooth_uuid length")),
+            "bluetooth_mac" => bytes
+                .try_into()
+                .map(Self::BleMac)
+                .map_err(|_| StorageError::InvalidData("invalid bluetooth_mac length")),
+            _ => Err(StorageError::InvalidData("unknown bluetooth address kind")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[serde(rename_all = "camelCase")]
+pub struct WifiEndpoint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum RadioEndpoint {
+    #[serde(rename = "bluetooth", rename_all = "camelCase")]
+    Bluetooth {
+        address: BluetoothAddress,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
+    },
+    #[serde(rename = "wifi")]
+    Wifi(WifiEndpoint),
+}
+
+impl RadioEndpoint {
     pub const fn is_bluetooth(&self) -> bool {
         matches!(self, Self::Bluetooth { .. })
     }
@@ -143,27 +220,6 @@ mod sort_date_serde {
     }
 }
 
-struct UuidStr<'a>(&'a UuidBytes);
-impl Serialize for UuidStr<'_> {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        uuid_str::serialize(self.0, s)
-    }
-}
-
-struct FiniteTs(f64);
-impl Serialize for FiniteTs {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        serialize_finite_number(self.0, s)
-    }
-}
-
-struct Base64Bytes<'a>(&'a [u8]);
-impl Serialize for Base64Bytes<'_> {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        base64_bytes::serialize(self.0, s)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
@@ -185,8 +241,6 @@ pub struct DeviceDto {
     #[serde(default)]
     pub client_repeat: bool,
     pub coding_rate: u8,
-    #[serde(default)]
-    pub connection_methods: Vec<ConnectionMethodDto>,
     #[serde(
         rename = "customOCVArrayString",
         default,
@@ -195,12 +249,11 @@ pub struct DeviceDto {
     pub custom_ocv_array_string: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_flood_scope_name: Option<String>,
+    #[serde(default)]
+    pub endpoints: Vec<RadioEndpoint>,
     pub firmware_version: u8,
     pub firmware_version_string: String,
     pub frequency: u32,
-    #[serde(with = "uuid_str")]
-    pub id: UuidBytes,
-    pub is_active: bool,
     #[serde(default)]
     pub known_regions: Vec<String>,
     #[serde(with = "finite_ts")]
@@ -219,6 +272,8 @@ pub struct DeviceDto {
     pub node_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocv_preset: Option<String>,
+    #[serde(default = "default_imported_unpaired")]
+    pub pairing_state: PairingState,
     #[serde(default)]
     pub path_hash_mode: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -241,9 +296,15 @@ pub struct DeviceDto {
 }
 
 impl DeviceDto {
-    pub fn redacted_for_backup(&self) -> Result<Self, StorageError> {
+    pub fn bluetooth_address(&self) -> Option<BluetoothAddress> {
+        self.endpoints.iter().find_map(|ep| match ep {
+            RadioEndpoint::Bluetooth { address, .. } => Some(*address),
+            RadioEndpoint::Wifi(_) => None,
+        })
+    }
+
+    pub fn redacted_for_backup(&self) -> Self {
         let mut copy = Self {
-            id: new_uuid_v4()?,
             frequency: DEFAULT_DEVICE_FREQUENCY_KHZ,
             bandwidth: DEFAULT_DEVICE_BANDWIDTH_KHZ,
             spreading_factor: DEFAULT_DEVICE_SPREADING_FACTOR,
@@ -268,10 +329,11 @@ impl DeviceDto {
             telemetry_mode_loc: 0,
             telemetry_mode_env: 0,
             advert_location_policy: 0,
+            pairing_state: PairingState::ImportedUnpaired,
             ..self.clone()
         };
-        copy.connection_methods.retain(|m| !m.is_bluetooth());
-        Ok(copy)
+        copy.endpoints.retain(|e| !e.is_bluetooth());
+        copy
     }
 }
 
@@ -283,16 +345,19 @@ pub struct ContactDto {
     pub custom_ocv_array_string: Option<String>,
     pub flags: u8,
     pub has_avatar: bool,
+    pub has_unread_reminder: bool,
     pub id: UuidBytes,
     pub is_blocked: bool,
     pub is_favorite: bool,
     pub is_muted: bool,
     pub is_my_node: bool,
     pub is_pinned: bool,
+    pub is_virtual_local_cli: bool,
     pub last_advert_timestamp: u32,
     pub last_heard_timestamp: Option<u32>,
     pub last_message_date: Option<f64>,
     pub last_modified: u32,
+    pub last_read_watermark: Option<i64>,
     pub latitude: f64,
     pub longitude: f64,
     pub my_node_firmware_version: Option<String>,
@@ -328,6 +393,8 @@ struct ContactDtoSerde {
     flags: u8,
     #[serde(skip)]
     has_avatar: bool,
+    #[serde(skip)]
+    has_unread_reminder: bool,
     #[serde(with = "uuid_str")]
     id: UuidBytes,
     is_blocked: bool,
@@ -337,6 +404,8 @@ struct ContactDtoSerde {
     is_my_node: bool,
     #[serde(default)]
     is_pinned: bool,
+    #[serde(skip)]
+    is_virtual_local_cli: bool,
     last_advert_timestamp: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_heard_timestamp: Option<u32>,
@@ -347,6 +416,8 @@ struct ContactDtoSerde {
     )]
     last_message_date: Option<f64>,
     last_modified: u32,
+    #[serde(skip)]
+    last_read_watermark: Option<i64>,
     #[serde(with = "finite_ts")]
     latitude: f64,
     #[serde(with = "finite_ts")]
@@ -393,20 +464,27 @@ impl<'de> Deserialize<'de> for ContactDto {
     }
 }
 
+fn default_channel_kind() -> ChannelKind {
+    ChannelKind::Private
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ChannelDto {
     pub flood_scope_mode_raw_value: String,
+    pub has_unread_reminder: bool,
     pub id: UuidBytes,
-    pub index: u8,
     pub is_enabled: bool,
     pub is_pinned: bool,
+    pub kind: ChannelKind,
     pub last_message_date: Option<f64>,
+    pub last_read_watermark: Option<i64>,
     pub name: String,
     pub notification_level: u8,
     pub radio_id: UuidBytes,
     pub region_scope: Option<String>,
     pub secret: Vec<u8>,
+    pub slot_index: Option<u8>,
     pub unread_count: i64,
     pub unread_mention_count: i64,
 }
@@ -416,18 +494,23 @@ pub struct ChannelDto {
 struct ChannelDtoSerde {
     #[serde(default)]
     flood_scope_mode_raw_value: String,
+    #[serde(skip)]
+    has_unread_reminder: bool,
     #[serde(with = "uuid_str")]
     id: UuidBytes,
-    index: u8,
     is_enabled: bool,
     #[serde(default)]
     is_pinned: bool,
+    #[serde(default = "default_channel_kind")]
+    kind: ChannelKind,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         with = "opt_finite_ts"
     )]
     last_message_date: Option<f64>,
+    #[serde(skip)]
+    last_read_watermark: Option<i64>,
     name: String,
     #[serde(default)]
     notification_level: u8,
@@ -437,6 +520,8 @@ struct ChannelDtoSerde {
     region_scope: Option<String>,
     #[serde(with = "base64_bytes")]
     secret: Vec<u8>,
+    #[serde(skip)]
+    slot_index: Option<u8>,
     unread_count: i64,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     unread_mention_count: i64,
@@ -460,6 +545,8 @@ impl<'de> Deserialize<'de> for ChannelDto {
             #[serde(default)]
             is_favorite: Option<bool>,
             #[serde(default)]
+            kind: Option<ChannelKind>,
+            #[serde(default)]
             notification_level: Option<u8>,
             #[serde(flatten, with = "ChannelDtoSerde")]
             dto: ChannelDto,
@@ -481,7 +568,351 @@ impl<'de> Deserialize<'de> for ChannelDto {
         w.dto.is_pinned = w
             .is_pinned
             .unwrap_or_else(|| w.is_favorite.unwrap_or(false));
+        w.dto.kind = w
+            .kind
+            .unwrap_or_else(|| ChannelKind::classify(&w.dto.name, &w.dto.secret));
         Ok(w.dto)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum MessagePayloadKind {
+    #[default]
+    #[serde(rename = "text")]
+    Text,
+    #[serde(rename = "mcoImage")]
+    McoImage,
+    #[serde(rename = "meshSeq")]
+    MeshSeq,
+}
+
+impl MessagePayloadKind {
+    pub const fn as_sql_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::McoImage => "mco_image",
+            Self::MeshSeq => "mesh_seq",
+        }
+    }
+
+    pub fn from_sql_str(raw: &str) -> Result<Self, StorageError> {
+        match raw {
+            "text" => Ok(Self::Text),
+            "mco_image" => Ok(Self::McoImage),
+            "mesh_seq" => Ok(Self::MeshSeq),
+            _ => Err(StorageError::InvalidData("unknown message payload_kind")),
+        }
+    }
+
+    pub const fn from_transport(transport: MessageTransport) -> Self {
+        match transport {
+            MessageTransport::Text => Self::Text,
+            MessageTransport::ChannelDataMcoImage => Self::McoImage,
+            MessageTransport::ChannelDataMeshSeq => Self::MeshSeq,
+        }
+    }
+
+    pub const fn to_transport(self) -> MessageTransport {
+        match self {
+            Self::Text => MessageTransport::Text,
+            Self::McoImage => MessageTransport::ChannelDataMcoImage,
+            Self::MeshSeq => MessageTransport::ChannelDataMeshSeq,
+        }
+    }
+}
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum ReactionStatus {
+    #[default]
+    #[serde(rename = "incoming")]
+    Incoming = 0,
+    #[serde(rename = "outgoingPending")]
+    OutgoingPending = 1,
+    #[serde(rename = "outgoingSent")]
+    OutgoingSent = 2,
+    #[serde(rename = "outgoingDelivered")]
+    OutgoingDelivered = 3,
+    #[serde(rename = "outgoingFailed")]
+    OutgoingFailed = 4,
+}
+
+impl ReactionStatus {
+    pub const fn as_i64(self) -> i64 {
+        self as u8 as i64
+    }
+
+    pub fn from_sql_i64(raw: i64) -> Result<Self, StorageError> {
+        match raw {
+            0 => Ok(Self::Incoming),
+            1 => Ok(Self::OutgoingPending),
+            2 => Ok(Self::OutgoingSent),
+            3 => Ok(Self::OutgoingDelivered),
+            4 => Ok(Self::OutgoingFailed),
+            _ => Err(StorageError::InvalidData("unknown reaction status")),
+        }
+    }
+
+    pub const fn counts_in_summary(self) -> bool {
+        matches!(
+            self,
+            Self::Incoming | Self::OutgoingSent | Self::OutgoingDelivered
+        )
+    }
+
+    pub const fn delivery_rank(self) -> u8 {
+        match self {
+            Self::OutgoingFailed => 0,
+            Self::OutgoingPending => 1,
+            Self::OutgoingSent => 2,
+            Self::OutgoingDelivered | Self::Incoming => 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum DmDeliveryStatus {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "sent")]
+    Sent,
+    #[serde(rename = "delivered")]
+    Delivered,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+impl DmDeliveryStatus {
+    pub const fn as_sql_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Sent => "sent",
+            Self::Delivered => "delivered",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn from_sql_str(raw: &str) -> Result<Self, StorageError> {
+        match raw {
+            "pending" => Ok(Self::Pending),
+            "sent" => Ok(Self::Sent),
+            "delivered" => Ok(Self::Delivered),
+            "failed" => Ok(Self::Failed),
+            _ => Err(StorageError::InvalidData("unknown DM delivery status")),
+        }
+    }
+
+    pub const fn from_legacy_i64(raw: i64) -> Option<Self> {
+        match raw {
+            0 | 1 | 5 => Some(Self::Pending),
+            2 => Some(Self::Sent),
+            3 => Some(Self::Delivered),
+            4 => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum BroadcastDeliveryStatus {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "sent")]
+    Sent,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+impl BroadcastDeliveryStatus {
+    pub const fn as_sql_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Sent => "sent",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn from_sql_str(raw: &str) -> Result<Self, StorageError> {
+        match raw {
+            "pending" => Ok(Self::Pending),
+            "sent" => Ok(Self::Sent),
+            "failed" => Ok(Self::Failed),
+            _ => Err(StorageError::InvalidData(
+                "unknown broadcast delivery status",
+            )),
+        }
+    }
+
+    pub const fn from_legacy_i64(raw: i64) -> Option<Self> {
+        match raw {
+            0 | 1 | 5 => Some(Self::Pending),
+            2 | 3 => Some(Self::Sent),
+            4 => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum MessageStatus {
+    #[serde(rename = "received")]
+    Received,
+    #[serde(rename = "dmOutgoing")]
+    DmOutgoing(DmDeliveryStatus),
+    #[serde(rename = "channelOutgoing")]
+    ChannelOutgoing(BroadcastDeliveryStatus),
+}
+
+impl MessageStatus {
+    pub const fn as_sql_str(self) -> &'static str {
+        match self {
+            Self::Received => "received",
+            Self::DmOutgoing(s) => s.as_sql_str(),
+            Self::ChannelOutgoing(s) => s.as_sql_str(),
+        }
+    }
+
+    pub fn from_sql(direction: i64, is_channel: bool, raw: &str) -> Result<Self, StorageError> {
+        match direction {
+            0 => {
+                if raw == "received" {
+                    Ok(Self::Received)
+                } else {
+                    Err(StorageError::InvalidData(
+                        "incoming message must have received status",
+                    ))
+                }
+            }
+            1 if is_channel => Ok(Self::ChannelOutgoing(
+                BroadcastDeliveryStatus::from_sql_str(raw)?,
+            )),
+            1 => Ok(Self::DmOutgoing(DmDeliveryStatus::from_sql_str(raw)?)),
+            _ => Err(StorageError::InvalidData("unknown message direction")),
+        }
+    }
+
+    pub const fn from_legacy_i64(direction: i64, is_channel: bool, raw: i64) -> Option<Self> {
+        if raw < 0 || raw > 5 {
+            return None;
+        }
+        match direction {
+            0 => Some(Self::Received),
+            1 if is_channel => match BroadcastDeliveryStatus::from_legacy_i64(raw) {
+                Some(s) => Some(Self::ChannelOutgoing(s)),
+                None => None,
+            },
+            1 => match DmDeliveryStatus::from_legacy_i64(raw) {
+                Some(s) => Some(Self::DmOutgoing(s)),
+                None => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub const fn matches_context(self, direction: i64, is_channel: bool) -> bool {
+        match self {
+            Self::Received => direction == 0,
+            Self::DmOutgoing(_) => direction == 1 && !is_channel,
+            Self::ChannelOutgoing(_) => direction == 1 && is_channel,
+        }
+    }
+
+    pub const fn is_pending(self) -> bool {
+        matches!(
+            self,
+            Self::DmOutgoing(DmDeliveryStatus::Pending)
+                | Self::ChannelOutgoing(BroadcastDeliveryStatus::Pending)
+        )
+    }
+
+    pub const fn is_sent(self) -> bool {
+        matches!(
+            self,
+            Self::DmOutgoing(DmDeliveryStatus::Sent)
+                | Self::ChannelOutgoing(BroadcastDeliveryStatus::Sent)
+        )
+    }
+
+    pub const fn is_delivered(self) -> bool {
+        matches!(self, Self::DmOutgoing(DmDeliveryStatus::Delivered))
+    }
+
+    pub const fn is_failed(self) -> bool {
+        matches!(
+            self,
+            Self::DmOutgoing(DmDeliveryStatus::Failed)
+                | Self::ChannelOutgoing(BroadcastDeliveryStatus::Failed)
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum RoomMessageStatus {
+    #[serde(rename = "received")]
+    Received,
+    #[serde(rename = "outgoing")]
+    Outgoing(BroadcastDeliveryStatus),
+}
+
+impl RoomMessageStatus {
+    pub const fn as_sql_str(self) -> &'static str {
+        match self {
+            Self::Received => "received",
+            Self::Outgoing(s) => s.as_sql_str(),
+        }
+    }
+
+    pub fn from_sql(is_from_self: bool, raw: &str) -> Result<Self, StorageError> {
+        if !is_from_self {
+            if raw == "received" {
+                Ok(Self::Received)
+            } else {
+                Err(StorageError::InvalidData(
+                    "incoming room message must have received status",
+                ))
+            }
+        } else {
+            Ok(Self::Outgoing(BroadcastDeliveryStatus::from_sql_str(raw)?))
+        }
+    }
+
+    pub const fn from_legacy_i64(is_from_self: bool, raw: i64) -> Option<Self> {
+        if raw < 0 || raw > 5 {
+            return None;
+        }
+        if !is_from_self {
+            Some(Self::Received)
+        } else {
+            match BroadcastDeliveryStatus::from_legacy_i64(raw) {
+                Some(s) => Some(Self::Outgoing(s)),
+                None => None,
+            }
+        }
+    }
+
+    pub const fn matches_context(self, is_from_self: bool) -> bool {
+        match self {
+            Self::Received => !is_from_self,
+            Self::Outgoing(_) => is_from_self,
+        }
+    }
+
+    pub const fn is_pending(self) -> bool {
+        matches!(self, Self::Outgoing(BroadcastDeliveryStatus::Pending))
+    }
+
+    pub const fn is_sent(self) -> bool {
+        matches!(self, Self::Outgoing(BroadcastDeliveryStatus::Sent))
+    }
+
+    pub const fn is_failed(self) -> bool {
+        matches!(self, Self::Outgoing(BroadcastDeliveryStatus::Failed))
     }
 }
 
@@ -489,25 +920,29 @@ impl<'de> Deserialize<'de> for ChannelDto {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MessageDto {
     pub ack_code: Option<u32>,
-    pub channel_index: Option<u8>,
+    pub admitted_seq: i64,
+    pub channel_id: Option<UuidBytes>,
     pub contact_id: Option<UuidBytes>,
     pub contains_self_mention: bool,
     pub created_at: f64,
     pub deduplication_key: Option<String>,
     pub direction: i64,
     pub failure_seen: bool,
+    pub has_inline_media: bool,
+    pub has_wire_send_time: bool,
     pub heard_repeats: i64,
     pub id: UuidBytes,
-    pub is_read: bool,
     pub link_preview_fetched: bool,
     pub link_preview_icon_data: Option<Vec<u8>>,
     pub link_preview_image_data: Option<Vec<u8>>,
     pub link_preview_title: Option<String>,
     pub link_preview_url: Option<String>,
     pub max_retry_attempts: i64,
+    pub media_blob: Option<Vec<u8>>,
     pub mention_seen: bool,
     pub path_length: u8,
     pub path_nodes: Option<Vec<u8>>,
+    pub payload_kind: MessagePayloadKind,
     pub radio_id: UuidBytes,
     pub reaction_sender_name: Option<String>,
     pub reaction_summary: Option<String>,
@@ -525,7 +960,7 @@ pub struct MessageDto {
     pub sender_timestamp: Option<u32>,
     pub snr: Option<f64>,
     pub sort_date: f64,
-    pub status: i64,
+    pub status: MessageStatus,
     pub text: String,
     pub text_type: u8,
     pub timestamp: u32,
@@ -538,8 +973,15 @@ pub struct MessageDto {
 struct MessageDtoSerde {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ack_code: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    channel_index: Option<u8>,
+    #[serde(skip)]
+    admitted_seq: i64,
+    #[serde(
+        rename = "channelID",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "opt_uuid_str"
+    )]
+    channel_id: Option<UuidBytes>,
     #[serde(
         rename = "contactID",
         default,
@@ -550,15 +992,18 @@ struct MessageDtoSerde {
     contains_self_mention: bool,
     #[serde(with = "finite_ts")]
     created_at: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip)]
     deduplication_key: Option<String>,
     direction: i64,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     failure_seen: bool,
+    #[serde(skip)]
+    has_inline_media: bool,
+    #[serde(default)]
+    has_wire_send_time: bool,
     heard_repeats: i64,
     #[serde(with = "uuid_str")]
     id: UuidBytes,
-    is_read: bool,
     link_preview_fetched: bool,
     #[serde(
         default,
@@ -581,6 +1026,12 @@ struct MessageDtoSerde {
     )]
     link_preview_url: Option<String>,
     max_retry_attempts: i64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "opt_base64_bytes"
+    )]
+    media_blob: Option<Vec<u8>>,
     mention_seen: bool,
     path_length: u8,
     #[serde(
@@ -589,6 +1040,8 @@ struct MessageDtoSerde {
         with = "opt_base64_bytes"
     )]
     path_nodes: Option<Vec<u8>>,
+    #[serde(default)]
+    payload_kind: MessagePayloadKind,
     #[serde(rename = "radioID", with = "uuid_str")]
     radio_id: UuidBytes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -639,7 +1092,7 @@ struct MessageDtoSerde {
     snr: Option<f64>,
     #[serde(default = "missing_sort_date", with = "sort_date_serde")]
     sort_date: f64,
-    status: i64,
+    status: MessageStatus,
     text: String,
     text_type: u8,
     timestamp: u32,
@@ -654,55 +1107,131 @@ impl Serialize for MessageDto {
     }
 }
 
+pub(crate) fn deserialize_message_dto_with_scope<'de, D: Deserializer<'de>>(
+    d: D,
+    legacy_is_channel: bool,
+) -> Result<MessageDto, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Wire {
+        #[serde(default)]
+        has_wire_send_time: Option<bool>,
+        #[serde(default)]
+        payload_kind: Option<MessagePayloadKind>,
+        #[serde(flatten, with = "MessageDtoSerde")]
+        dto: MessageDto,
+    }
+    let mut w = Wire::deserialize(d)?;
+    if w.dto.sort_date.is_nan() {
+        w.dto.sort_date = w.dto.created_at;
+    }
+    if !(0..=1).contains(&w.dto.direction) {
+        return Err(D::Error::custom("invalid MessageDirection"));
+    }
+    let is_channel = legacy_is_channel || w.dto.channel_id.is_some();
+    if !w.dto.status.matches_context(w.dto.direction, is_channel) {
+        return Err(D::Error::custom(
+            "message status does not match direction or scope",
+        ));
+    }
+    if w.dto.text_type > 3 {
+        return Err(D::Error::custom("invalid TextType"));
+    }
+    if w.dto.route_type.is_some_and(|rt| rt > 3) {
+        return Err(D::Error::custom("invalid RouteType"));
+    }
+    w.dto.payload_kind = w.payload_kind.unwrap_or_else(|| {
+        w.dto
+            .transport_raw_value
+            .map_or(MessagePayloadKind::Text, |raw| {
+                MessagePayloadKind::from_transport(MessageTransport::from_i64(i64::from(raw)))
+            })
+    });
+    w.dto.has_wire_send_time = w
+        .has_wire_send_time
+        .unwrap_or_else(|| w.dto.sender_timestamp.is_some_and(|ts| ts != 0));
+    w.dto.has_inline_media =
+        w.dto.payload_kind == MessagePayloadKind::Text && has_inline_media_text(&w.dto.text);
+    Ok(w.dto)
+}
+
 impl<'de> Deserialize<'de> for MessageDto {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let mut msg = MessageDtoSerde::deserialize(d)?;
-        if msg.sort_date.is_nan() {
-            msg.sort_date = msg.created_at;
-        }
-        if !(0..=1).contains(&msg.direction) {
-            return Err(D::Error::custom("invalid MessageDirection"));
-        }
-        if !(0..=5).contains(&msg.status) {
-            return Err(D::Error::custom("invalid MessageStatus"));
-        }
-        if msg.text_type > 3 {
-            return Err(D::Error::custom("invalid TextType"));
-        }
-        if msg.route_type.is_some_and(|rt| rt > 3) {
-            return Err(D::Error::custom("invalid RouteType"));
-        }
-        Ok(msg)
+        deserialize_message_dto_with_scope(d, false)
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[serde(rename_all = "camelCase")]
 pub struct RoomMessageDto {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ack_code: Option<u32>,
-    #[serde(with = "base64_bytes")]
+    pub admitted_seq: i64,
     pub author_key_prefix: Vec<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_name: Option<String>,
-    #[serde(with = "finite_ts")]
     pub created_at: f64,
     pub deduplication_key: String,
-    #[serde(default)]
     pub failure_seen: bool,
-    #[serde(with = "uuid_str")]
+    pub has_inline_media: bool,
     pub id: UuidBytes,
     pub is_from_self: bool,
     pub max_retry_attempts: i64,
     pub retry_attempt: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round_trip_time: Option<u32>,
-    #[serde(rename = "sessionID", with = "uuid_str")]
     pub session_id: UuidBytes,
-    pub status_raw_value: i64,
+    pub status: RoomMessageStatus,
     pub text: String,
     pub timestamp: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "RoomMessageDto", rename_all = "camelCase")]
+struct RoomMessageDtoSerde {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ack_code: Option<u32>,
+    #[serde(skip)]
+    admitted_seq: i64,
+    #[serde(with = "base64_bytes")]
+    author_key_prefix: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    author_name: Option<String>,
+    #[serde(with = "finite_ts")]
+    created_at: f64,
+    deduplication_key: String,
+    #[serde(default)]
+    failure_seen: bool,
+    #[serde(skip)]
+    has_inline_media: bool,
+    #[serde(with = "uuid_str")]
+    id: UuidBytes,
+    is_from_self: bool,
+    max_retry_attempts: i64,
+    retry_attempt: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    round_trip_time: Option<u32>,
+    #[serde(rename = "sessionID", with = "uuid_str")]
+    session_id: UuidBytes,
+    status: RoomMessageStatus,
+    text: String,
+    timestamp: u32,
+}
+
+impl Serialize for RoomMessageDto {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        RoomMessageDtoSerde::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomMessageDto {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut dto = RoomMessageDtoSerde::deserialize(d)?;
+        if !dto.status.matches_context(dto.is_from_self) {
+            return Err(D::Error::custom(
+                "room message status does not match isFromSelf",
+            ));
+        }
+        dto.has_inline_media = has_inline_media_text(&dto.text);
+        Ok(dto)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -739,8 +1268,6 @@ pub struct MessageRepeatDto {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct ReactionDto {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub channel_index: Option<u8>,
     #[serde(
         rename = "contactID",
         default,
@@ -749,6 +1276,8 @@ pub struct ReactionDto {
     )]
     pub contact_id: Option<UuidBytes>,
     pub emoji: String,
+    #[serde(default)]
+    pub failure_seen: bool,
     #[serde(with = "uuid_str")]
     pub id: UuidBytes,
     pub message_hash: String,
@@ -760,6 +1289,8 @@ pub struct ReactionDto {
     #[serde(with = "finite_ts")]
     pub received_at: f64,
     pub sender_name: String,
+    #[serde(default)]
+    pub status: ReactionStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -946,13 +1477,14 @@ pub struct DiscoveredNodeDto {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RemoteNodeSessionDto {
+    pub has_unread_reminder: bool,
     pub id: UuidBytes,
-    pub is_connected: bool,
     pub is_pinned: bool,
     pub last_battery_millivolts: Option<u16>,
     pub last_connected_date: Option<f64>,
     pub last_message_date: Option<f64>,
     pub last_noise_floor: Option<i16>,
+    pub last_read_watermark: Option<i64>,
     pub last_rx_airtime_seconds: Option<u32>,
     pub last_sync_timestamp: u32,
     pub last_uptime_seconds: Option<u32>,
@@ -968,27 +1500,37 @@ pub struct RemoteNodeSessionDto {
     pub unread_count: i64,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(remote = "RemoteNodeSessionDto", rename_all = "camelCase")]
 struct RemoteNodeSessionDtoSerde {
+    #[serde(skip)]
+    has_unread_reminder: bool,
     #[serde(with = "uuid_str")]
     id: UuidBytes,
-    #[serde(skip)]
-    is_connected: bool,
     #[serde(default)]
     is_pinned: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     last_battery_millivolts: Option<u16>,
-    #[serde(default, with = "opt_finite_ts")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "opt_finite_ts"
+    )]
     last_connected_date: Option<f64>,
-    #[serde(default, with = "opt_finite_ts")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "opt_finite_ts"
+    )]
     last_message_date: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     last_noise_floor: Option<i16>,
-    #[serde(default)]
+    #[serde(skip)]
+    last_read_watermark: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     last_rx_airtime_seconds: Option<u32>,
     last_sync_timestamp: u32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     last_uptime_seconds: Option<u32>,
     #[serde(with = "finite_ts")]
     latitude: f64,
@@ -996,7 +1538,7 @@ struct RemoteNodeSessionDtoSerde {
     longitude: f64,
     name: String,
     neighbor_count: i64,
-    #[serde(default)]
+    #[serde(default = "default_notification_level")]
     notification_level: u8,
     permission_level: u8,
     #[serde(with = "base64_bytes")]
@@ -1007,74 +1549,28 @@ struct RemoteNodeSessionDtoSerde {
     unread_count: i64,
 }
 
+fn default_notification_level() -> u8 {
+    NOTIFICATION_LEVEL_ALL
+}
+
 impl Serialize for RemoteNodeSessionDto {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut st = serializer.serialize_struct("RemoteNodeSessionDto", 20)?;
-        st.serialize_field("id", &UuidStr(&self.id))?;
-        st.serialize_field("isConnected", &false)?;
-        st.serialize_field("isPinned", &self.is_pinned)?;
-        if let Some(v) = self.last_battery_millivolts {
-            st.serialize_field("lastBatteryMillivolts", &v)?;
-        }
-        if let Some(v) = self.last_connected_date {
-            st.serialize_field("lastConnectedDate", &FiniteTs(v))?;
-        }
-        if let Some(v) = self.last_message_date {
-            st.serialize_field("lastMessageDate", &FiniteTs(v))?;
-        }
-        if let Some(v) = self.last_noise_floor {
-            st.serialize_field("lastNoiseFloor", &v)?;
-        }
-        if let Some(v) = self.last_rx_airtime_seconds {
-            st.serialize_field("lastRxAirtimeSeconds", &v)?;
-        }
-        st.serialize_field("lastSyncTimestamp", &self.last_sync_timestamp)?;
-        if let Some(v) = self.last_uptime_seconds {
-            st.serialize_field("lastUptimeSeconds", &v)?;
-        }
-        st.serialize_field("latitude", &FiniteTs(self.latitude))?;
-        st.serialize_field("longitude", &FiniteTs(self.longitude))?;
-        st.serialize_field("name", &self.name)?;
-        st.serialize_field("neighborCount", &self.neighbor_count)?;
-        st.serialize_field("notificationLevel", &self.notification_level)?;
-        st.serialize_field("permissionLevel", &self.permission_level)?;
-        st.serialize_field("publicKey", &Base64Bytes(&self.public_key))?;
-        st.serialize_field("radioID", &UuidStr(&self.radio_id))?;
-        st.serialize_field("role", &self.role)?;
-        st.serialize_field("unreadCount", &self.unread_count)?;
-        st.end()
+        RemoteNodeSessionDtoSerde::serialize(self, serializer)
     }
 }
 
 impl<'de> Deserialize<'de> for RemoteNodeSessionDto {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Wire {
-            #[serde(default)]
-            is_pinned: Option<bool>,
-            #[serde(default)]
-            is_favorite: Option<bool>,
-            #[serde(default)]
-            notification_level: Option<u8>,
-            #[serde(flatten, with = "RemoteNodeSessionDtoSerde")]
-            dto: RemoteNodeSessionDto,
-        }
-        let mut w = Wire::deserialize(d)?;
-        let notification_level = w.notification_level.unwrap_or(NOTIFICATION_LEVEL_ALL);
-        if notification_level > NOTIFICATION_LEVEL_ALL {
+        let dto = RemoteNodeSessionDtoSerde::deserialize(d)?;
+        if dto.notification_level > NOTIFICATION_LEVEL_ALL {
             return Err(D::Error::custom("invalid NotificationLevel value"));
         }
-        if !(2..=4).contains(&w.dto.role) {
+        if !(2..=4).contains(&dto.role) {
             return Err(D::Error::custom("invalid RemoteNodeRole value"));
         }
-        if w.dto.permission_level > 2 {
+        if dto.permission_level > 2 {
             return Err(D::Error::custom("invalid RoomPermissionLevel value"));
         }
-        w.dto.notification_level = notification_level;
-        w.dto.is_pinned = w
-            .is_pinned
-            .unwrap_or_else(|| w.is_favorite.unwrap_or(false));
-        Ok(w.dto)
+        Ok(dto)
     }
 }

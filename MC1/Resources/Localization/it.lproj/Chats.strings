@@ -167,6 +167,15 @@
 /* Location: ChatConversationView.swift - Fallback channel name format - %d is channel index */
 "chats.channel.defaultName" = "Canale %d";
 
+// TODO(translate)
+"chats.channel.unnamed" = "Channel";
+
+// TODO(translate)
+"chats.channel.readOnlyBanner" = "Channel not on radio — read-only";
+
+// TODO(translate)
+"chats.channel.readOnlyHint" = "Rejoin this channel to a radio slot to send messages.";
+
 /* Location: ChatConversationView.swift - Header subtitle for public channels */
 "chats.channel.typePublic" = "Canale pubblico";
 

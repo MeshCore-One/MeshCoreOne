@@ -10,7 +10,6 @@ public struct GlobalMessageSearchHit: Identifiable, Sendable, Equatable, Hashabl
   public let id: UUID
   public let conversationID: UUID
   public let conversationKind: ConversationKind
-  public let channelIndex: UInt8?
   public let conversationTitle: String
   public let senderName: String?
   public let isOutgoing: Bool
@@ -22,7 +21,6 @@ public struct GlobalMessageSearchHit: Identifiable, Sendable, Equatable, Hashabl
     id: UUID,
     conversationID: UUID,
     conversationKind: ConversationKind,
-    channelIndex: UInt8?,
     conversationTitle: String,
     senderName: String?,
     isOutgoing: Bool,
@@ -33,7 +31,6 @@ public struct GlobalMessageSearchHit: Identifiable, Sendable, Equatable, Hashabl
     self.id = id
     self.conversationID = conversationID
     self.conversationKind = conversationKind
-    self.channelIndex = channelIndex
     self.conversationTitle = conversationTitle
     self.senderName = senderName
     self.isOutgoing = isOutgoing

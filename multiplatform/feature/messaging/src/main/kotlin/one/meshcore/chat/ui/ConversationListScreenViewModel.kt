@@ -59,6 +59,8 @@ import one.meshcore.notification.removeDeliveredForRoom
 import one.meshcore.room.RoomServerEvent
 import one.meshcore.runExceptionFallback
 import one.meshcore.rust.RustHostServices
+import one.meshcore.rust.RustRuntimeHostProvider
+import one.meshcore.rust.stores.RustConversationListStore
 import one.meshcore.settings.ActivePartitionTracker
 
 private const val KEY_SEARCH_TEXT = "conversationSearchText"
@@ -80,6 +82,7 @@ class ConversationListScreenViewModel(
     internal val store: () -> ConversationListStore? = { null },
     private val contactService: () -> ContactService? = { null },
     internal val channelService: () -> ChannelService? = { null },
+    internal val offlineChannelService: (suspend () -> ChannelService?)? = null,
     internal val radioId: () -> Uuid? = { null },
     val connectionState: StateFlow<RadioConnectionState> =
         MutableStateFlow(RadioConnectionState.Disconnected.Idle),
@@ -87,7 +90,7 @@ class ConversationListScreenViewModel(
     val listInvalidations: Flow<Unit> = emptyFlow(),
     private val statusEvents: () -> Flow<MessageStatusEvent> = { emptyFlow() },
     private val roomEvents: () -> Flow<RoomServerEvent> = { emptyFlow() },
-    internal val clearChannelNotifications: suspend (channelIndex: Int, radioID: Uuid) -> Unit = { _, _ -> },
+    internal val clearChannelNotifications: suspend (channelID: Uuid, radioID: Uuid) -> Unit = { _, _ -> },
     internal val updateBadge: suspend () -> Unit = {},
     internal val clearDeliveredNotifications: suspend (Conversation) -> Unit = {},
     internal val removeConversationShortcut: suspend (Conversation) -> Unit = {},
@@ -98,7 +101,7 @@ class ConversationListScreenViewModel(
     private val contactStore: () -> ContactStore? = { contactService()?.store },
     internal val errorMessages: (() -> ChatErrorMessages)? = null,
     internal val isReaction: (MessageDto) -> Boolean = { message ->
-        ReactionParser.isSentReactionText(message.text, isDM = message.channelIndex == null)
+        ReactionParser.isSentReactionText(message.text, isDM = message.channelID == null)
     },
     private val isReadyOverride: (() -> Boolean)? = null,
     observeLiveUpdates: Boolean = false,
@@ -112,6 +115,7 @@ class ConversationListScreenViewModel(
         activePartition: ActivePartitionTracker,
         contactStore: ContactStore,
         conversationListStore: ConversationListStore,
+        rustHostProvider: RustRuntimeHostProvider,
         activeSession: ActiveSessionProvider,
         appState: AppSessionCoordinator,
         notificationCoordinator: NotificationCoordinator,
@@ -124,14 +128,17 @@ class ConversationListScreenViewModel(
         store = { activeSession.services?.conversationListStore ?: conversationListStore },
         contactService = { activeSession.services?.contactService },
         channelService = { activeSession.services?.channelService },
+        offlineChannelService = {
+            ChannelService(rustHostProvider.awaitHost(), RustConversationListStore(rustHostProvider))
+        },
         radioId = { activePartition.currentRadioId() },
         connectionState = appState.connectionState,
         selectedRouteFlow = navigationCoordinator.chatsSelectedRoute,
         listInvalidations = listInvalidationBus.conversationInvalidations,
         statusEvents = { liveMessageStatusEventsForSession(activeSession) },
         roomEvents = { activeSession.services?.roomServerService?.events ?: emptyFlow() },
-        clearChannelNotifications = { index, radio ->
-            notificationCoordinator.removeDeliveredForChannel(radio, index)
+        clearChannelNotifications = { channelID, radio ->
+            notificationCoordinator.removeDeliveredForChannel(radio, channelID)
             notificationCoordinator.updateBadge()
         },
         updateBadge = { notificationCoordinator.updateBadge() },
@@ -141,7 +148,7 @@ class ConversationListScreenViewModel(
                     notificationCoordinator.removeDeliveredForContact(conversation.contact.id)
                 is Conversation.Channel -> notificationCoordinator.removeDeliveredForChannel(
                     conversation.channel.radioID,
-                    conversation.channel.index,
+                    conversation.channel.id,
                 )
                 is Conversation.Room ->
                     notificationCoordinator.removeDeliveredForRoom(conversation.session.id)
@@ -152,7 +159,7 @@ class ConversationListScreenViewModel(
                 is Conversation.Direct -> null
                 is Conversation.Channel -> ConversationKey.channel(
                     conversation.channel.radioID,
-                    conversation.channel.index,
+                    conversation.channel.id,
                 )
                 is Conversation.Room -> ConversationKey.room(conversation.session.id)
             }
@@ -179,7 +186,6 @@ class ConversationListScreenViewModel(
     internal val reloadMutex = Mutex()
     internal val failedSendRefreshGeneration = MutableStateFlow(0L)
     internal var loadedRadioID: Uuid? = null
-    internal var lastObservedPreviewFingerprint: ObservedPreviewFingerprint? = null
     internal val loadedRadioIDState: Uuid? get() = loadedRadioID
     internal val observedRadioId = MutableStateFlow<Uuid?>(null)
 
@@ -348,8 +354,8 @@ class ConversationListScreenViewModel(
     }
 
     companion object {
-        const val CONTACT_PREVIEW_LIMIT = 10
-        const val CHANNEL_PREVIEW_LIMIT = 20
+        const val CONTACT_PREVIEW_LIMIT = 1
+        const val CHANNEL_PREVIEW_LIMIT = 1
         const val DEFAULT_MCO_IMAGE_PREVIEW_LABEL = "Pixel drawing"
         const val RADIO_DELETE_TIMEOUT_MS = 7_000L
     }

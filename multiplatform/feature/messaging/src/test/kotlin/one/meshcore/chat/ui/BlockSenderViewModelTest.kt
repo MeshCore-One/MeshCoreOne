@@ -7,7 +7,7 @@ import one.meshcore.backup.ContactDto
 import one.meshcore.contact.BlockedChannelSenderService
 import one.meshcore.contact.BlockedChannelSenderStore
 import one.meshcore.contact.ChannelMessageDeleting
-import one.meshcore.contact.ContactLocalFieldsPatch
+import one.meshcore.contact.ContactRadioBackend
 import one.meshcore.contact.ContactService
 import one.meshcore.contact.ContactStore
 import one.meshcore.model.ContactType
@@ -18,11 +18,14 @@ import one.meshcore.rust.stores.RustBlockedChannelSenderStore
 import one.meshcore.testing.chat.ChatFixtures
 import one.meshcore.testing.persistence.seedDevice
 import one.meshcore.testing.testContactDto
+import uniffi.mc1_app.ContactMutationAction
+import uniffi.mc1_ffi.FfiRadioWrite
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import uniffi.meshcore.PathInfo as RustPathInfo
 
 class BlockSenderViewModelTest {
     private class Fixture(
@@ -45,7 +48,7 @@ class BlockSenderViewModelTest {
     private suspend fun openFixture(vararg contacts: ContactDto): Fixture {
         val runtime = TestRustRuntime(prefix = "mc1-block-sender-")
         val selfKey = ByteArray(32) { 0x7F }
-        val device = seedDevice(ChatFixtures.freshUuid(), ChatFixtures.RADIO, selfKey, emptyList())
+        val device = seedDevice(ChatFixtures.RADIO, selfKey, emptyList())
         runtime.seedBackup(devices = listOf(device), contacts = contacts.toList())
         runtime.connectLink(TestMeshLink(publicKey = selfKey, initialContacts = contacts.toList()))
         val deleted = mutableListOf<Pair<String, Uuid>>()
@@ -239,12 +242,17 @@ class BlockSenderViewModelTest {
             assertTrue(vm1.state.value.blockCompleted)
             assertFalse(f.contactStore.fetchContact(alice.id)?.isBlocked == true)
 
-            val cancelContactStore = object : ContactStore by f.contactStore {
-                override suspend fun updateContactLocalFields(id: Uuid, patch: ContactLocalFieldsPatch): Boolean =
+            val cancelContactBackend = object : ContactRadioBackend {
+                override suspend fun activeRadioId(): Uuid? = ChatFixtures.RADIO
+                override suspend fun applyRadioWrite(write: FfiRadioWrite) = error("unexpected")
+                override suspend fun mutateContact(contactId: ByteArray, action: ContactMutationAction): Unit =
                     throw CancellationException("stopped")
+                override suspend fun discoverContactPath(contactId: ByteArray, isBackground: Boolean): RustPathInfo =
+                    error("unexpected")
+                override suspend fun triggerFullSync(forceFullSync: Boolean) = Unit
             }
             val vm2 = BlockSenderViewModel(
-                contactServiceProvider = { ContactService(cancelContactStore, { CLOCK }, f.runtime.host) },
+                contactServiceProvider = { ContactService(f.contactStore, { CLOCK }, cancelContactBackend) },
                 blockedSenderServiceProvider = { f.senderService },
             )
             vm2.toggleContact(alice.id)

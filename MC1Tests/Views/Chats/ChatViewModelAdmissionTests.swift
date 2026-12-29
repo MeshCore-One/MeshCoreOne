@@ -426,11 +426,10 @@ struct ChatViewModelAdmissionTests {
     viewModel.linkPreviewPreferences.autoResolveDM = !isChannelMessage
     viewModel.linkPreviewPreferences.autoResolveChannels = isChannelMessage
     if isChannelMessage {
-      let channelIndex: UInt8 = 1
       viewModel.currentChannel = ChannelDTO(
         id: UUID(),
         radioID: UUID(),
-        index: channelIndex,
+        slotIndex: 1,
         name: "Preview test channel",
         secret: Data(),
         isEnabled: true,
@@ -457,7 +456,7 @@ struct ChatViewModelAdmissionTests {
       id: UUID(),
       radioID: channel?.radioID ?? UUID(),
       contactID: channel == nil ? UUID() : nil,
-      channelIndex: channel?.index,
+      channelID: channel?.id,
       text: text,
       timestamp: 1000,
       createdAt: Date(timeIntervalSince1970: 1000),

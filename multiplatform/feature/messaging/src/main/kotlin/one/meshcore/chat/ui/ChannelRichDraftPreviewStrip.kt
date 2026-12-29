@@ -240,6 +240,7 @@ private fun MeshSeqDraftAuditionButton(
                     canonicalText = summary.canonicalText,
                     defaultLoop = false,
                     errorMessage = playbackFailedCopy,
+                    payloadBytes = summary.playbackPayloadBytes(),
                 )
             }
             .semantics { contentDescription = actionLabel },

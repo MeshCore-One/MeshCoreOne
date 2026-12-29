@@ -63,12 +63,12 @@ public actor ContactService {
     for await event in pushStream {
       try Task.checkCancellation()
       switch event {
-      case let .syncCompleted(rawRadioID, result) where UUID(ffiBytes: rawRadioID) == radioID:
+      case let .syncCompleted(eventRadioID, result) where eventRadioID.uuid == radioID:
         if result.contacts == .failed {
           throw ContactServiceError.syncInterrupted
         }
         return
-      case let .syncExhausted(rawRadioID, _) where UUID(ffiBytes: rawRadioID) == radioID:
+      case let .syncExhausted(eventRadioID, _) where eventRadioID.uuid == radioID:
         throw ContactServiceError.syncInterrupted
       case let .connectionStateChanged(state) where state.radioIDOrNil != radioID:
         throw ContactServiceError.notConnected
@@ -101,41 +101,10 @@ public actor ContactService {
         throw ContactServiceError.notConnected
       }
     }
-    let existing = try await dataStore.fetchContact(radioID: radioID, publicKey: contact.publicKey)
     guard host.connectionState.radioIDOrNil == radioID else {
       throw ContactServiceError.notConnected
     }
-    let dto = ContactDTO(
-      id: existing?.id ?? UUID(),
-      radioID: radioID,
-      publicKey: contact.publicKey,
-      name: contact.name,
-      typeRawValue: contact.typeRawValue,
-      flags: contact.flags,
-      outPathLength: contact.outPathLength,
-      outPath: contact.outPath,
-      lastAdvertTimestamp: contact.lastAdvertTimestamp,
-      latitude: contact.latitude,
-      longitude: contact.longitude,
-      lastModified: contact.lastModified,
-      lastHeardTimestamp: existing?.lastHeardTimestamp,
-      nickname: existing?.nickname,
-      isBlocked: existing?.isBlocked ?? false,
-      isMuted: existing?.isMuted ?? false,
-      isFavorite: existing?.isFavorite ?? ContactFlags(rawValue: contact.flags).contains(.favorite),
-      isPinned: existing?.isPinned ?? false,
-      lastMessageDate: existing?.lastMessageDate,
-      unreadCount: existing?.unreadCount ?? 0,
-      unreadMentionCount: existing?.unreadMentionCount ?? 0,
-      ocvPreset: existing?.ocvPreset,
-      customOCVArrayString: existing?.customOCVArrayString,
-      avatarImageData: existing?.avatarImageData,
-      isMyNode: existing?.isMyNode ?? false,
-      myNodeFirmwareVersion: existing?.myNodeFirmwareVersion,
-      hasAvatar: existing?.hasAvatar,
-      avatarUpdatedAt: existing?.avatarUpdatedAt
-    )
-    let meshContact = dto.ffiMeshContact
+    let meshContact = contact.ffiMeshContact
     do {
       try await host.runAsyncOp { runtime, clock in
         try await runtime.applyRadioWrite(write: .addContact(contact: meshContact), clock: clock)
@@ -186,7 +155,7 @@ public actor ContactService {
 
   public func unfavoritedNodeCount(radioID: UUID) async throws -> Int {
     let allContacts = try await dataStore.fetchContacts(radioID: radioID)
-    return allContacts.count(where: { !$0.isFavorite })
+    return allContacts.count(where: { !$0.isFavorite && !$0.isVirtualLocalCli })
   }
 
   public func removeUnfavoritedNodes(
@@ -246,7 +215,7 @@ public actor ContactService {
     }
     // Never bulk-remove the ZephCore V-contact: CMD_REMOVE turns firmware v.contact off.
     var targets = allContacts.filter { contact in
-      guard predicate(contact) else { return false }
+      guard predicate(contact), !contact.isVirtualLocalCli else { return false }
       if let selfPublicKey,
          VContactIdentity.isVContact(publicKey: contact.publicKey, selfPublicKey: selfPublicKey) {
         return false
@@ -388,9 +357,15 @@ public actor ContactService {
   }
 
   public func shareContact(publicKey: Data) async throws {
+    let ffiPublicKey: PublicKey
+    do {
+      ffiPublicKey = try PublicKey(data: publicKey)
+    } catch {
+      throw ContactServiceError.sessionError(.invalidInput(error.localizedDescription))
+    }
     do {
       try await host.runAsyncOp { runtime, clock in
-        try await runtime.applyRadioWrite(write: .shareContact(publicKey: publicKey), clock: clock)
+        try await runtime.applyRadioWrite(write: .shareContact(publicKey: ffiPublicKey), clock: clock)
       }
     } catch {
       let mapped = RustErrorBridge.mapContactError(error)
@@ -421,28 +396,27 @@ public actor ContactService {
     } else {
       nicknameUpdate = .unchanged
     }
-    if isBlocked == true,
-       !existing.isBlocked,
-       Self.hasRemoteCLIAllowed(flags: existing.flags),
-       host.connectionState.radioIDOrNil == existing.radioID {
-      do {
-        try await performContactMutation(
-          contactID: contactID,
-          action: .setRemoteCliAllowed(allowed: false)
-        )
-      } catch ContactServiceError.contactNotFound {}
+    let isConnectedToContactRadio = host.connectionState.radioIDOrNil == existing.radioID
+    if let isBlocked, isConnectedToContactRadio {
+      try await performContactMutation(
+        contactID: contactID,
+        action: .setBlocked(isBlocked: isBlocked)
+      )
     }
-    if nicknameUpdate != .unchanged || isBlocked != nil {
+    let localBlockedUpdate: Bool? = isConnectedToContactRadio ? nil : isBlocked
+    if nicknameUpdate != .unchanged || localBlockedUpdate != nil {
       do {
         try await dataStore.updateContactLocalPreferences(
           contactID: contactID,
           nickname: nicknameUpdate,
-          isBlocked: isBlocked,
+          isBlocked: localBlockedUpdate,
           isFavorite: nil,
-          clearRemoteCLI: isBlocked == true
+          clearRemoteCLI: localBlockedUpdate == true
         )
       } catch PersistenceStoreError.contactNotFound {
         throw ContactServiceError.contactNotFound
+      } catch PersistenceStoreError.virtualLocalCliNotAllowed {
+        throw ContactServiceError.virtualLocalCliNotAllowed
       }
     }
     if let isFavorite, isFavorite != existing.isFavorite {
@@ -677,13 +651,16 @@ public actor ChannelService {
     guard host.connectionState.radioIDOrNil == radioID else {
       throw ChannelServiceError.notConnected
     }
-    guard secret.count == Self.secretByteCount else {
+    let secret16: ChannelSecret16
+    do {
+      secret16 = try ChannelSecret16(data: secret)
+    } catch {
       throw ChannelServiceError.secretHashingFailed
     }
     do {
       try await host.runAsyncOp { runtime, clock in
         try await runtime.applyRadioWrite(
-          write: .setChannel(channelIndex: index, name: name, secret16: secret),
+          write: .setChannel(channelIndex: index, name: name, secret16: secret16),
           clock: clock
         )
       }
@@ -708,11 +685,15 @@ public actor ChannelService {
     }
   }
 
-  public func clearChannelMessages(radioID: UUID, channelIndex: UInt8) async throws {
-    try await dataStore.deleteMessagesForChannel(radioID: radioID, channelIndex: channelIndex)
-    if let channel = try await dataStore.fetchChannel(radioID: radioID, index: channelIndex) {
+  public func deleteChannel(radioID: UUID, channelID: UUID) async throws {
+    try await dataStore.deleteChannel(radioID: radioID, channelID: channelID)
+  }
+
+  public func clearChannelMessages(radioID: UUID, channelID: UUID) async throws {
+    try await dataStore.deleteMessagesForChannel(radioID: radioID, channelID: channelID)
+    if let channel = try await dataStore.fetchChannel(id: channelID) {
       try await dataStore.clearChannelUnreadCount(channelID: channel.id)
-      _ = try await dataStore.markMentionsSeen(radioID: radioID, channelIndex: channelIndex)
+      _ = try await dataStore.markMentionsSeen(radioID: radioID, channelID: channelID)
     }
   }
 
@@ -799,7 +780,7 @@ public actor MessageService {
     }
     var refreshed = message
     do {
-      if message.channelIndex != nil {
+      if message.channelID != nil {
         let forceGroupText = Self.shouldForceGroupTextOnResend(for: message)
         let senderNameOverride = message.senderNodeName.flatMap { $0.isEmpty ? nil : $0 }
         let prepared = try await Self.prepareChannelMessage(
@@ -843,13 +824,13 @@ public actor MessageService {
   @discardableResult
   public func sendChannelMessage(
     text: String,
-    channelIndex: UInt8,
+    channelID: UUID,
     radioID: UUID,
     textType: TextType = .plain
   ) async throws -> (id: UUID, timestamp: UInt32) {
     let persisted = try await enqueueChannelMessage(
       text: text,
-      channelIndex: channelIndex,
+      channelID: channelID,
       radioID: radioID,
       textType: textType
     )
@@ -895,6 +876,63 @@ public actor MessageService {
   }
 
   @discardableResult
+  public func enqueueChannelDatagram(
+    payloadKind: MessagePayloadKind,
+    mediaBlob: Data,
+    to channel: ChannelDTO,
+    onMessageCreated: (@MainActor (MessageDTO) -> Void)? = nil
+  ) async throws -> MessageDTO {
+    try await enqueueChannelDatagram(
+      messageID: UUID(),
+      payloadKind: payloadKind,
+      mediaBlob: mediaBlob,
+      channelID: channel.id,
+      radioID: channel.radioID,
+      isResend: false,
+      onMessageCreated: onMessageCreated
+    )
+  }
+
+  @discardableResult
+  public func enqueueChannelDatagram(
+    messageID: UUID = UUID(),
+    payloadKind: MessagePayloadKind,
+    mediaBlob: Data,
+    channelID: UUID,
+    radioID: UUID,
+    isResend: Bool = false,
+    onMessageCreated: (@MainActor (MessageDTO) -> Void)? = nil
+  ) async throws -> MessageDTO {
+    guard payloadKind != .text else {
+      throw MessageServiceError.sendFailed("Channel datagram requires a binary payload kind.")
+    }
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw MessageServiceError.notConnected
+    }
+    do {
+      try await host.dispatch(
+        .enqueueChannelDatagram(
+          messageId: messageID.ffiBytes,
+          channelId: ChannelId(channelID),
+          payloadKind: payloadKind.ffiValue,
+          mediaBlob: mediaBlob,
+          isResend: isResend
+        )
+      )
+    } catch {
+      throw RustErrorBridge.mapMessageError(error)
+    }
+
+    guard let message = try await dataStore.fetchMessage(id: messageID) else {
+      throw MessageServiceError.notConnected
+    }
+    if let onMessageCreated {
+      await onMessageCreated(message)
+    }
+    return message
+  }
+
+  @discardableResult
   public func enqueueChannelMessage(
     text: String,
     to channel: ChannelDTO,
@@ -902,7 +940,7 @@ public actor MessageService {
   ) async throws -> MessageDTO {
     try await enqueueChannelMessage(
       text: text,
-      channelIndex: channel.index,
+      channelID: channel.id,
       radioID: channel.radioID,
       textType: .plain,
       onMessageCreated: onMessageCreated
@@ -911,7 +949,7 @@ public actor MessageService {
 
   func enqueueChannelMessage(
     text: String,
-    channelIndex: UInt8,
+    channelID: UUID,
     radioID: UUID,
     textType: TextType,
     onMessageCreated: (@MainActor (MessageDTO) -> Void)? = nil
@@ -928,11 +966,26 @@ public actor MessageService {
       throw MessageServiceError.notConnected
     }
     let messageID = UUID()
+    if !prepared.forceGroupText,
+       let datagram = try Self.buildChannelDatagram(
+         from: prepared,
+         sendTime: host.currentClock().unix
+       ) {
+      return try await enqueueChannelDatagram(
+        messageID: messageID,
+        payloadKind: datagram.payloadKind,
+        mediaBlob: datagram.mediaBlob,
+        channelID: channelID,
+        radioID: radioID,
+        isResend: false,
+        onMessageCreated: onMessageCreated
+      )
+    }
     do {
       try await host.dispatch(
         .enqueueChannelMessage(
           messageId: messageID.ffiBytes,
-          channelIndex: channelIndex,
+          channelId: ChannelId(channelID),
           text: prepared.canonicalText,
           textType: textType.rawValue,
           isResend: false,
@@ -960,26 +1013,70 @@ public actor MessageService {
     let existing = envelope.isResend
       ? try await dataStore.fetchMessage(id: envelope.messageID)
       : nil
+    let datagramKind: MessagePayloadKind? = if let existing, existing.payloadKind != .text {
+      existing.payloadKind
+    } else if envelope.payloadKind != .text {
+      envelope.payloadKind
+    } else {
+      nil
+    }
+    if let datagramKind {
+      let blob = envelope.mediaBlob ?? existing?.mediaBlob ?? Data()
+      do {
+        try await host.dispatch(
+          .enqueueChannelDatagram(
+            messageId: envelope.messageID.ffiBytes,
+            channelId: ChannelId(envelope.channelID),
+            payloadKind: datagramKind.ffiValue,
+            mediaBlob: blob,
+            isResend: envelope.isResend
+          )
+        )
+      } catch {
+        throw RustErrorBridge.mapMessageError(error)
+      }
+      return
+    }
     let forceGroupText = existing.map(Self.shouldForceGroupTextOnResend) ?? false
-    let (canonicalText, resolvedForceGroupText) = try await Self.prepareChannelTextForSend(
+    let prepared = try await Self.prepareChannelMessage(
       envelope.messageText,
       radioID: targetRadioID,
       forceGroupText: forceGroupText,
-      storedSenderName: existing?.senderNodeName,
+      senderNameOverride: existing?.senderNodeName.flatMap { $0.isEmpty ? nil : $0 },
       host: host
     )
     guard host.connectionState.radioIDOrNil == targetRadioID else {
       throw MessageServiceError.notConnected
     }
+    if !prepared.forceGroupText,
+       let datagram = try Self.buildChannelDatagram(
+         from: prepared,
+         sendTime: host.currentClock().unix
+       ) {
+      do {
+        try await host.dispatch(
+          .enqueueChannelDatagram(
+            messageId: envelope.messageID.ffiBytes,
+            channelId: ChannelId(envelope.channelID),
+            payloadKind: datagram.payloadKind.ffiValue,
+            mediaBlob: datagram.mediaBlob,
+            isResend: envelope.isResend
+          )
+        )
+      } catch {
+        throw RustErrorBridge.mapMessageError(error)
+      }
+      return
+    }
     do {
       try await host.dispatch(
         .enqueueChannelMessage(
           messageId: envelope.messageID.ffiBytes,
-          channelIndex: envelope.channelIndex,
-          text: canonicalText,
+          channelId: ChannelId(envelope.channelID),
+          text: prepared.canonicalText,
           textType: TextType.plain.rawValue,
           isResend: envelope.isResend,
-          forceGroupText: resolvedForceGroupText
+          forceGroupText: prepared.forceGroupText
         )
       )
     } catch {
@@ -987,11 +1084,12 @@ public actor MessageService {
     }
   }
 
+  @discardableResult
   public func enqueueReaction(
     to target: MessageDTO,
     emoji: String,
     senderName: String
-  ) async throws -> MessageDTO? {
+  ) async throws -> ReactionDTO? {
     guard host.connectionState.radioIDOrNil == target.radioID else {
       throw MessageServiceError.notConnected
     }
@@ -1002,22 +1100,74 @@ public actor MessageService {
     ) {
       return nil
     }
-    let messageID = UUID()
+    let reactionID = UUID()
     do {
       try await host.dispatch(
         .enqueueReaction(
-          messageId: messageID.ffiBytes,
+          reactionId: reactionID.ffiBytes,
           targetMessageId: target.id.ffiBytes,
           emoji: emoji,
           contactId: target.contactID?.ffiBytes,
-          channelIndex: target.channelIndex,
+          channelId: target.channelID.map(ChannelId.init),
           senderName: senderName
         )
       )
     } catch {
       throw RustErrorBridge.mapMessageError(error)
     }
-    return try await dataStore.fetchMessage(id: messageID)
+    let reactions = try await dataStore.fetchReactions(for: target.id)
+    return reactions.first { $0.id == reactionID }
+  }
+
+  public func retryReaction(id reactionID: UUID) async throws {
+    if let radioID, host.connectionState.radioIDOrNil != radioID {
+      throw MessageServiceError.notConnected
+    }
+    do {
+      try await host.dispatch(.retryReaction(reactionId: reactionID.ffiBytes))
+    } catch {
+      throw RustErrorBridge.mapMessageError(error)
+    }
+  }
+
+  public func deleteReaction(id reactionID: UUID) async throws {
+    do {
+      try await host.dispatch(.deleteReaction(reactionId: reactionID.ffiBytes))
+    } catch {
+      throw RustErrorBridge.mapMessageError(error)
+    }
+  }
+
+  private static func buildChannelDatagram(
+    from prepared: PreparedChannelMessage,
+    sendTime: UInt32
+  ) throws -> (payloadKind: MessagePayloadKind, mediaBlob: Data)? {
+    if MCOImageCodec.isMCOImageText(prepared.canonicalText) {
+      guard let senderName = prepared.senderNodeName, !senderName.isEmpty else {
+        throw MessageServiceError.sendFailed("Missing sender name for MCO image datagram.")
+      }
+      do {
+        return try (.mcoImage, MCOImageCodec.dataField(text: prepared.canonicalText, senderName: senderName))
+      } catch let error as MCOImageCodecError {
+        throw Self.mapMCOImageCodecError(error)
+      }
+    }
+    if MeshSeqCodec.isMeshSeqText(prepared.canonicalText) {
+      let senderName = prepared.senderNodeName ?? ""
+      do {
+        return try (
+          .meshSeq,
+          MeshSeqTransport.dataField(
+            text: prepared.canonicalText,
+            senderName: senderName,
+            sendTime: sendTime
+          )
+        )
+      } catch {
+        throw MessageServiceError.sendFailed("Damaged MeshSeq payload.")
+      }
+    }
+    return nil
   }
 
   static func prepareChannelMessage(
@@ -1027,11 +1177,11 @@ public actor MessageService {
     senderNameOverride: String? = nil,
     host: RustRuntimeHost
   ) async throws -> PreparedChannelMessage {
-    let rawRadioID = radioID.ffiBytes
+    let ffiRadioID = RadioId(radioID)
     do {
       return try await host.runRead { runtime in
         try runtime.prepareChannelMessage(
-          radioId: rawRadioID,
+          radioId: ffiRadioID,
           text: text,
           forceGroupText: forceGroupText,
           senderNameOverride: senderNameOverride

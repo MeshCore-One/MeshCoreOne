@@ -41,6 +41,13 @@ pub struct ReactionSummaryInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ReactionSummaryEntry {
+    pub emoji: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ChannelReactionTarget {
     pub sender_name: String,
     pub message_hash: String,
@@ -406,23 +413,20 @@ pub fn compute_mco_reaction_hash(timestamp: u32, sender_name: Option<&str>, text
     format!("{hash:04x}")
 }
 
-pub fn format_reaction_summary<'a>(
+pub fn build_reaction_summary_entries<'a>(
     reactions: impl IntoIterator<Item = (&'a str, f64)>,
-) -> Option<String> {
-    let mut grouped: BTreeMap<&'a str, (usize, f64)> = BTreeMap::new();
+) -> Vec<ReactionSummaryEntry> {
+    let mut grouped: BTreeMap<&'a str, (u32, f64)> = BTreeMap::new();
     for (emoji, received_at) in reactions {
         grouped
             .entry(emoji)
             .and_modify(|(count, earliest)| {
-                *count += 1;
+                *count = count.saturating_add(1);
                 *earliest = earliest.min(received_at);
             })
             .or_insert((1, received_at));
     }
-    if grouped.is_empty() {
-        return None;
-    }
-    let mut entries: Vec<(&'a str, usize, f64)> = grouped
+    let mut entries: Vec<(&'a str, u32, f64)> = grouped
         .into_iter()
         .map(|(emoji, (count, earliest))| (emoji, count, earliest))
         .collect();
@@ -431,13 +435,52 @@ pub fn format_reaction_summary<'a>(
             .then_with(|| a.2.total_cmp(&b.2))
             .then_with(|| a.0.cmp(b.0))
     });
+    entries
+        .into_iter()
+        .map(|(emoji, count, _)| ReactionSummaryEntry {
+            emoji: emoji.to_owned(),
+            count,
+        })
+        .collect()
+}
+
+pub fn format_reaction_summary_entries(entries: &[ReactionSummaryEntry]) -> Option<String> {
+    if entries.is_empty() {
+        return None;
+    }
     Some(
         entries
-            .into_iter()
-            .map(|(emoji, count, _)| format!("{emoji}:{count}"))
+            .iter()
+            .map(|entry| format!("{}:{}", entry.emoji, entry.count))
             .collect::<Vec<_>>()
             .join(","),
     )
+}
+
+pub fn parse_reaction_summary(summary: &str) -> Vec<ReactionSummaryEntry> {
+    if summary.is_empty() {
+        return Vec::new();
+    }
+    summary
+        .split(',')
+        .filter_map(|item| {
+            let (emoji, raw_count) = item.rsplit_once(':')?;
+            if emoji.is_empty() {
+                return None;
+            }
+            let count = raw_count.parse::<u32>().ok().filter(|&c| c > 0)?;
+            Some(ReactionSummaryEntry {
+                emoji: emoji.to_owned(),
+                count,
+            })
+        })
+        .collect()
+}
+
+pub fn format_reaction_summary<'a>(
+    reactions: impl IntoIterator<Item = (&'a str, f64)>,
+) -> Option<String> {
+    format_reaction_summary_entries(&build_reaction_summary_entries(reactions))
 }
 
 #[allow(clippy::too_many_arguments)]

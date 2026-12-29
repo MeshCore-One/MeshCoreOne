@@ -3,6 +3,7 @@
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
 
+pub mod channel_sender;
 pub mod dedup;
 pub mod grapheme;
 pub mod identity;
@@ -16,4 +17,4 @@ pub mod reactions;
 pub mod rf;
 pub mod url_safety;
 
-pub use {dedup::*, identity::*};
+pub use {channel_sender::*, dedup::*, identity::*};

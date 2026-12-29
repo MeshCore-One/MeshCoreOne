@@ -15,6 +15,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import one.meshcore.contact.ContactLocalFieldsPatch
 import one.meshcore.contact.ContactPingResult
+import one.meshcore.contact.VContactIdentity
 import one.meshcore.contact.displayName
 import one.meshcore.model.Uuid
 import one.meshcore.rust.TestRustRuntime
@@ -50,7 +51,7 @@ class ContactDetailScreenViewModelBehaviorTest {
             val contactId = Uuid.normalized("C0000000-0000-0000-0000-000000000010")
             TestRustRuntime("mc1-contact-detail-").use { runtime ->
                 runtime.seedBackup(
-                    devices = listOf(testDeviceDto(radioID = radioId, isActive = true)),
+                    devices = listOf(testDeviceDto(radioID = radioId)),
                     contacts = listOf(
                         testContactDto(
                             id = contactId,
@@ -150,6 +151,76 @@ class ContactDetailScreenViewModelBehaviorTest {
 
         assertFalse(vm.uiState.value.isPinging)
         assertEquals(expected, vm.uiState.value.pingResult)
+    }
+
+    @Test
+    fun virtualLocalCliDisallowsDeleteAndBlockWhileKeepingNormalContactEnabled() {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        runBlocking {
+            val radioId = DEFAULT_TEST_RADIO_ID
+            val selfKey = ByteArray(32) { 0x77 }
+            val vKey = requireNotNull(VContactIdentity.publicKey(selfKey))
+            val virtualId = Uuid.normalized("C0000000-0000-0000-0000-000000000020")
+            val normalId = Uuid.normalized("C0000000-0000-0000-0000-000000000021")
+            val virtualContact = testContactDto(
+                id = virtualId,
+                radioID = radioId,
+                publicKey = vKey,
+                name = "Local CLI",
+                isVirtualLocalCli = true,
+            )
+            val normalContact = testContactDto(
+                id = normalId,
+                radioID = radioId,
+                publicKey = ByteArray(32) { 0x21 },
+                name = "Alice",
+            )
+            assertFalse(allowDeleteContact(null, virtualContact.publicKey, virtualContact.isVirtualLocalCli))
+            assertTrue(allowDeleteContact(null, normalContact.publicKey, normalContact.isVirtualLocalCli))
+
+            TestRustRuntime("mc1-contact-detail-vcli-").use { runtime ->
+                runtime.seedBackup(
+                    devices = listOf(testDeviceDto(radioID = radioId, publicKey = selfKey)),
+                    contacts = listOf(virtualContact, normalContact),
+                )
+                assertTrue(checkNotNull(runtime.contactStore.fetchContact(virtualId)).isVirtualLocalCli)
+                assertFalse(checkNotNull(runtime.contactStore.fetchContact(normalId)).isVirtualLocalCli)
+                val errors = ContactDetailErrors(
+                    servicesUnavailable = "unavailable",
+                    avatarInvalidImage = "invalid",
+                    shareUnavailable = "share-unavailable",
+                    errorOccurred = "error",
+                    contactErrorText = { it.message ?: "error" },
+                )
+                val virtualVm = ContactDetailScreenViewModel(
+                    contactId = virtualId.value,
+                    contactStoreProvider = { runtime.contactStore },
+                    radioIdProvider = { radioId },
+                    computeDispatcher = Dispatchers.Unconfined,
+                )
+                val normalVm = ContactDetailScreenViewModel(
+                    contactId = normalId.value,
+                    contactStoreProvider = { runtime.contactStore },
+                    radioIdProvider = { radioId },
+                    computeDispatcher = Dispatchers.Unconfined,
+                )
+                virtualVm.reload()
+                normalVm.reload()
+
+                assertFalse(virtualVm.uiState.value.allowDelete)
+                assertTrue(virtualVm.uiState.value.isVContact)
+                assertTrue(normalVm.uiState.value.allowDelete)
+                assertFalse(normalVm.uiState.value.isVContact)
+
+                var deletedCalled = false
+                virtualVm.blockContact(virtualContact, errors)
+                virtualVm.unblockContact(virtualContact, errors)
+                virtualVm.deleteContact(virtualContact, errors) { deletedCalled = true }
+                assertFalse(deletedCalled)
+                assertFalse(checkNotNull(runtime.contactStore.fetchContact(virtualId)).isBlocked)
+                assertEquals(null, virtualVm.uiState.value.errorMessage)
+            }
+        }
     }
 
     private companion object {

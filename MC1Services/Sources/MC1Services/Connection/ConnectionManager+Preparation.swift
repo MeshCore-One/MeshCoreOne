@@ -78,7 +78,6 @@ extension ConnectionManager {
       do {
         rustGeneration = try await bridge.attachWiFi(
           transport: socket,
-          transportID: UUID(),
           host: hostName,
           port: port,
           utcOffsetSeconds: utcOffsetSeconds,
@@ -172,7 +171,11 @@ extension ConnectionManager {
       link.pendingCleanRecipientData = summary.summary.contacts == .clean && summary.summary.channels == .clean
     }
 
-    persistConnection(deviceID: link.device.id, radioID: link.device.radioID, deviceName: link.device.nodeName)
+    persistConnection(
+      deviceID: link.target.deviceID ?? link.device.bluetoothPeripheralID ?? link.device.radioID,
+      radioID: link.device.radioID,
+      deviceName: link.device.nodeName
+    )
     try publish(link)
     attempt.publishedLink = link
     request.committedGeneration = link.generation

@@ -84,7 +84,7 @@ struct JoinChannelConfirmationSheet: View {
 
     do {
       let existingChannels = try await appState.services?.dataStore.fetchChannels(radioID: radioID) ?? []
-      let usedSlots = Set(existingChannels.map(\.index))
+      let usedSlots = Set(existingChannels.compactMap(\.slotIndex))
 
       let maxChannels = appState.connectedDevice?.maxChannels ?? 0
       if maxChannels > 1 {

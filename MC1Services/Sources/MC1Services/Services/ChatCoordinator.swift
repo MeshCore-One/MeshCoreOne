@@ -74,6 +74,18 @@ public final class ChatCoordinator {
   /// from `messages` by the off-main builder; assigned on main only.
   public internal(set) var renderState: ChatRenderState = .empty
 
+  /// Pending and failed outgoing reactions targeting messages in this conversation,
+  /// ordered by `receivedAt` ascending.
+  public internal(set) var activeOutgoingReactions: [ReactionDTO] = []
+
+  public var failedOutgoingReactions: [ReactionDTO] {
+    activeOutgoingReactions.filter(\.status.hasFailed)
+  }
+
+  public func activeOutgoingReactions(forMessageID messageID: UUID) -> [ReactionDTO] {
+    activeOutgoingReactions.filter { $0.messageID == messageID }
+  }
+
   /// Monotonic counter incremented on every mutation of `messages` or
   /// every assignment to `renderState`. The off-main build captures
   /// this at start and discards its result if the counter has advanced
@@ -125,6 +137,9 @@ public final class ChatCoordinator {
   /// teardown rationale.
   @ObservationIgnored
   public internal(set) var hardResetTask: Task<Void, Never>?
+
+  @ObservationIgnored
+  var activeReactionsRefreshTask: Task<Void, Never>?
 
   /// One reaction-scroll wait. Resumed when a render-state write can honor
   /// or retire that message. A later register replaces it.

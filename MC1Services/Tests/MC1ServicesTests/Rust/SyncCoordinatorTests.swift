@@ -328,7 +328,7 @@ struct SyncCoordinatorTests {
     let secondDoneStream = fixture.host.pushEvents()
     let secondDoneTask = Task { () -> Bool in
       for await event in secondDoneStream {
-        if case let .syncCompleted(rawRadioID, _) = event, UUID(ffiBytes: rawRadioID) == radioID {
+        if case let .syncCompleted(eventRadioID, _) = event, eventRadioID.uuid == radioID {
           return true
         }
       }
@@ -410,9 +410,9 @@ struct SyncCoordinatorTests {
     let pushWatcher = Task {
       for await event in pushStream {
         switch event {
-        case let .syncCompleted(rawRadioID, _) where UUID(ffiBytes: rawRadioID) == radioID:
+        case let .syncCompleted(eventRadioID, _) where eventRadioID.uuid == radioID:
           completedCount.withLock { $0 += 1 }
-        case let .syncExhausted(rawRadioID, _) where UUID(ffiBytes: rawRadioID) == radioID:
+        case let .syncExhausted(eventRadioID, _) where eventRadioID.uuid == radioID:
           sawExhausted.withLock { $0 = true }
           return
         default:
@@ -547,6 +547,7 @@ struct SyncCoordinatorTests {
     #expect(notifications.badgeLookupCount == lookupsAfterAlice)
     #expect(notifications.badgeCounts.count == badgesAfterAlice)
 
+    let publicChannel = try #require(try await store.fetchChannel(radioID: radioID, index: 0))
     messageQueue.withLock {
       $0.append(Self.inboundChannelFrame(channelIndex: 0, text: "Alice: Channel hello"))
     }
@@ -554,8 +555,8 @@ struct SyncCoordinatorTests {
     try await waitUntil {
       recordedEvents.withLock { events in
         events.contains {
-          if case let .channelMessageReceived(message, channelIndex, _) = $0 {
-            return channelIndex == 0 && message.text == "Channel hello"
+          if case let .channelMessageReceived(message, channelID, _) = $0 {
+            return channelID == publicChannel.id && message.text == "Channel hello"
           }
           return false
         }

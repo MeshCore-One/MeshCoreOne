@@ -147,7 +147,6 @@ public final class ConnectionManager {
   struct InFlightSwitchover {
     let id: UUID
     let rustGeneration: UInt64
-    let newDeviceID: UUID
     let newRadioID: UUID
     let newPublicKey: Data
     let task: Task<Void, Never>
@@ -268,8 +267,7 @@ public final class ConnectionManager {
   @MainActor
   struct ActiveRadioEraseTarget: Equatable {
     let radioID: UUID
-    let deviceID: UUID
-    let pairingID: UUID
+    let bluetoothPeripheralID: UUID?
     let wifiMethod: ConnectionMethod?
     let generation: UUID?
 
@@ -277,7 +275,11 @@ public final class ConnectionManager {
       if let generation {
         return link.generation == generation
       }
-      if link.device.radioID == radioID || link.device.id == deviceID || link.device.id == pairingID {
+      if link.device.radioID == radioID {
+        return true
+      }
+      if let bluetoothPeripheralID,
+         link.device.bluetoothPeripheralID == bluetoothPeripheralID || link.target.deviceID == bluetoothPeripheralID {
         return true
       }
       return ConnectionDeviceIdentity.matchesWiFiEndpoint(wifiMethod, link.target.method)
@@ -290,8 +292,9 @@ public final class ConnectionManager {
       if let generation, request.committedGeneration == generation {
         return true
       }
-      if let targetDeviceID = request.target.deviceID,
-         targetDeviceID == deviceID || targetDeviceID == pairingID {
+      if let bluetoothPeripheralID,
+         let targetDeviceID = request.target.deviceID,
+         targetDeviceID == bluetoothPeripheralID {
         return true
       }
       if ConnectionDeviceIdentity.matchesWiFiEndpoint(wifiMethod, request.target.method) {
@@ -299,11 +302,11 @@ public final class ConnectionManager {
       }
       if let attempt = request.attempt {
         let identity = ConnectionDeviceIdentity(
-          deviceID: deviceID,
+          bluetoothPeripheralID: bluetoothPeripheralID,
           radioID: radioID,
           wifiMethod: wifiMethod
         )
-        if identity.matches(attempt.identity) || attempt.identity.deviceID == pairingID {
+        if identity.matches(attempt.identity) {
           return true
         }
       }
@@ -328,8 +331,7 @@ public final class ConnectionManager {
     if installedLink == nil, desiredRequest == nil {
       return radioEraseTargets.values.contains { target in
         if let lastRadioID = lastConnectedRadioID, target.radioID == lastRadioID { return true }
-        if let lastDeviceID = lastConnectedDeviceID,
-           target.deviceID == lastDeviceID || target.pairingID == lastDeviceID { return true }
+        if let lastDeviceID = lastConnectedDeviceID, target.bluetoothPeripheralID == lastDeviceID { return true }
         return false
       }
     }
@@ -409,6 +411,14 @@ public final class ConnectionManager {
   func clearPersistedConnection(for deviceID: UUID, notifyingRequestID: UUID?) async {
     let wasLastConnected = lastConnectionStore.deviceID == deviceID
     lastConnectionStore.clear(for: deviceID)
+    if wasLastConnected, desiredRequest?.id == notifyingRequestID {
+      onLastConnectedDeviceCleared?()
+    }
+  }
+
+  func clearPersistedConnection(forRadioID radioID: UUID, notifyingRequestID: UUID?) async {
+    let wasLastConnected = lastConnectionStore.radioID == radioID
+    lastConnectionStore.clear(forRadioID: radioID)
     if wasLastConnected, desiredRequest?.id == notifyingRequestID {
       onLastConnectedDeviceCleared?()
     }
@@ -544,9 +554,12 @@ public final class ConnectionManager {
     AppleRustEngineBridge(
       host: host,
       bleStateMachine: stateMachine,
-      onRemovePairing: { [weak self] radioID, pairingID in
+      onRemovePairing: { [weak self] radioID, bluetoothPeripheralID in
         guard let self else { return .failed }
-        return await self.performEnginePairingRemoval(radioID: radioID, pairingID: pairingID)
+        return await self.performEnginePairingRemoval(
+          radioID: radioID,
+          bluetoothPeripheralID: bluetoothPeripheralID
+        )
       }
     )
   }
@@ -600,10 +613,6 @@ public final class ConnectionManager {
       } catch {
         logger.warning("Failed to push remote flood fallback preference: \(RustErrorBridge.describeError(error))")
       }
-    }
-
-    if force, !persistenceStore.isTextRulesLoading {
-      await persistenceStore.pushTextRulesToRuntime()
     }
   }
 
@@ -688,7 +697,7 @@ public final class ConnectionManager {
     connectedDevice = replacement.device
     desiredRequest?.committedGeneration = replacement.generation
     persistConnection(
-      deviceID: replacement.device.id,
+      deviceID: replacement.target.deviceID ?? replacement.device.bluetoothPeripheralID ?? replacement.device.radioID,
       radioID: replacement.device.radioID,
       deviceName: replacement.device.nodeName
     )
@@ -729,7 +738,7 @@ public final class ConnectionManager {
 
   func setPublishedDevice(_ device: DeviceDTO) {
     guard let link = installedLink else { return }
-    guard device.id == link.device.id else { return }
+    guard device.radioID == link.device.radioID else { return }
     link.device = device
     connectedDevice = device
   }

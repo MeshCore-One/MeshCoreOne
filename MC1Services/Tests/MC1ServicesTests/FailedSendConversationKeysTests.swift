@@ -255,9 +255,9 @@ struct FailedSendConversationKeysTests {
         .init(radioID: radioB, publicKey: Data(repeating: 0x12, count: 32), isActive: false)
       ],
       channels: [
-        .init(id: channelA0, radioID: radioA, index: 0, name: "A0"),
-        .init(id: channelA1, radioID: radioA, index: 1, name: "A1"),
-        .init(id: channelB0, radioID: radioB, index: 0, name: "B0")
+        .init(id: channelA0, radioID: radioA, index: 0, name: "A0", secret: Data(repeating: 0x31, count: 16)),
+        .init(id: channelA1, radioID: radioA, index: 1, name: "A1", secret: Data(repeating: 0x32, count: 16)),
+        .init(id: channelB0, radioID: radioB, index: 0, name: "B0", secret: Data(repeating: 0x33, count: 16))
       ],
       messages: [
         .init(radioID: radioA, channelIndex: 0, status: .failed),
@@ -267,7 +267,7 @@ struct FailedSendConversationKeysTests {
     )
     defer { runtime.shutdown() }
 
-    try await store.markFailedSendsSeen(radioID: radioA, channelIndex: 0)
+    try await store.markFailedSendsSeen(radioID: radioA, channelID: channelA0)
     let keysA = try await store.fetchFailedSendConversationKeys(radioID: radioA)
     let keysB = try await store.fetchFailedSendConversationKeys(radioID: radioB)
 

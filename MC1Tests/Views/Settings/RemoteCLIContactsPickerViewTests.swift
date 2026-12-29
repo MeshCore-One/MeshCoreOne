@@ -9,7 +9,8 @@ struct RemoteCLIContactsPickerViewTests {
     name: String,
     type: ContactType = .chat,
     flags: UInt8,
-    isBlocked: Bool = false
+    isBlocked: Bool = false,
+    isVirtualLocalCli: Bool = false
   ) -> ContactDTO {
     ContactDTO(
       id: UUID(),
@@ -31,8 +32,25 @@ struct RemoteCLIContactsPickerViewTests {
       isFavorite: false,
       lastMessageDate: nil,
       unreadCount: 0,
-      unreadMentionCount: 0
+      unreadMentionCount: 0,
+      isVirtualLocalCli: isVirtualLocalCli
     )
+  }
+
+  @Test
+  func `virtual local CLI contact is absent from eligible and granted sets`() {
+    let allowed = contact(name: "Allowed", flags: ContactFlags.remoteCLIAllowed.rawValue)
+    let vContact = contact(
+      name: "Local CLI",
+      flags: ContactFlags.remoteCLIAllowed.rawValue,
+      isVirtualLocalCli: true
+    )
+
+    let eligible = RemoteCLIContactsPickerView.Selection.eligibleContacts([allowed, vContact])
+    #expect(eligible.map(\.id) == [allowed.id])
+
+    let granted = RemoteCLIContactsPickerView.Selection.grantedIDs(in: [allowed, vContact])
+    #expect(granted == [allowed.id])
   }
 
   @Test

@@ -435,6 +435,9 @@
 /* Channel datagram image sent on firmware without group data support */
 "error.messageService.channelDataUnsupported" = "此图片需要无线电固件 1.15 或更高版本。";
 
+// TODO(translate)
+"error.messageService.channelNotSlotted" = "Channel is not assigned to a radio slot.";
+
 /* Location: ChannelServiceError+UserFacingMessage.swift - No active connection to the radio */
 "error.channelService.notConnected" = "未连接到设备。";
 
@@ -443,6 +446,9 @@
 
 /* Location: ChannelServiceError+UserFacingMessage.swift - Channel slot index out of range */
 "error.channelService.invalidChannelIndex" = "频道索引无效。";
+
+// TODO(translate)
+"error.channelService.channelNotSlotted" = "Channel is not assigned to a radio slot.";
 
 /* Location: ChannelServiceError+UserFacingMessage.swift - Hashing the channel secret key failed */
 "error.channelService.secretHashingFailed" = "频道密钥哈希计算失败。";

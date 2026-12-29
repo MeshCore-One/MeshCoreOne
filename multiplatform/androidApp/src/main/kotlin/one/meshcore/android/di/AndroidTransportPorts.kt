@@ -27,8 +27,6 @@ import one.meshcore.di.IoDispatcher
 import one.meshcore.di.SimulatorSessionSpec
 import one.meshcore.map.LocationService
 import one.meshcore.model.Uuid
-import one.meshcore.simulator.MockDataProvider
-import one.meshcore.simulator.SimulatorMeshLink
 import one.meshcore.transport.BleLinkDefaults
 import one.meshcore.transport.MeshLink
 import one.meshcore.transport.TcpMeshLink
@@ -114,16 +112,12 @@ class AndroidTransportPorts(
 
     override fun bluetoothConnectAuthorized(): Boolean = appContext.hasBleConnectPermission()
 
-    override fun isSimulatorHandle(handle: String): Boolean = handle == MockDataProvider.SIMULATOR_HANDLE
+    override fun isSimulatorHandle(handle: String): Boolean = DemoRuntimeBindings.isSimulatorHandle(handle)
 
-    override fun isSimulatorDeviceId(id: Uuid): Boolean = MockDataProvider.isSimulatorDeviceId(id)
+    override fun isSimulatorDeviceId(id: Uuid): Boolean = DemoRuntimeBindings.isSimulatorDeviceId(id)
 
-    override fun createSimulatorSession(nowEpochSeconds: Double): SimulatorSessionSpec = SimulatorSessionSpec(
-        handle = MockDataProvider.SIMULATOR_HANDLE,
-        deviceName = MockDataProvider.SIMULATOR_DEVICE_NAME,
-        device = MockDataProvider.simulatorDevice(nowEpochSeconds),
-        link = SimulatorMeshLink(),
-    )
+    override fun createSimulatorSession(nowEpochSeconds: Double): SimulatorSessionSpec? =
+        DemoRuntimeBindings.createSimulatorSession(nowEpochSeconds)
 
     override fun isDarkAppearancePreferred(): Boolean =
         (appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==

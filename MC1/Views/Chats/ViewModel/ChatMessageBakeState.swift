@@ -47,9 +47,15 @@ final class ChatMessageBakeState {
   /// O(new page); every already-loaded row is a cache hit.
   var formattedTextCache: [UUID: (text: AttributedString, mapCoordinate: CLLocationCoordinate2D?, firstURL: URL?)] = [:]
 
-  /// Cached chat-message MeshSeq parses keyed by message ID and text so
+  /// Cached MCO image decodes keyed by message ID and content so hits and
+  /// misses avoid re-decoding on scroll, pagination, and rebakes.
+  var mcoImageCache: [UUID: (content: MessageContent, image: MCOImageContent?)] = [:]
+
+  /// Cached chat-message MeshSeq parses keyed by message ID and content so
   /// hits and `nil` misses avoid re-decoding on scroll, pagination, and rebakes.
-  var meshSeqParseCache: [UUID: (text: String, parsed: ParsedMeshSeqMessage?)] = [:]
+  var meshSeqParseCache: [UUID: (content: MessageContent, parsed: ParsedMeshSeqMessage?)] = [:]
+
+  var mediaDecoders: MessageMediaDecoders = .live
 
   /// Cached URL detection results to avoid re-running NSDataDetector on rebuilds
   var cachedURLs: [UUID: URL?] = [:]
@@ -108,6 +114,7 @@ final class ChatMessageBakeState {
   /// Drops cached per-message bake entries outside `liveIDs` after a disjoint window replacement.
   func pruneToLiveIDs(_ liveIDs: Set<UUID>) {
     formattedTextCache = formattedTextCache.filter { liveIDs.contains($0.key) }
+    mcoImageCache = mcoImageCache.filter { liveIDs.contains($0.key) }
     meshSeqParseCache = meshSeqParseCache.filter { liveIDs.contains($0.key) }
     previewStates = previewStates.filter { liveIDs.contains($0.key) }
     loadedPreviews = loadedPreviews.filter { liveIDs.contains($0.key) }

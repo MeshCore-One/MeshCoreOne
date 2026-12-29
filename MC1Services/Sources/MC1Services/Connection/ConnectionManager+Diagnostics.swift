@@ -13,7 +13,7 @@ extension ConnectionManager {
     let requestID = request?.id ?? link?.requestID
     let origin = link != nil && attempt != nil ? request?.physicalOrigin : nil
     let cycle = activeBLERecovery.flatMap { $0.requestID == requestID ? $0 : nil }
-    let deviceID = link?.device.id ?? attempt?.identity.deviceID ?? origin?.deviceID ?? request?.target.deviceID
+    let deviceID = link?.device.radioID ?? attempt?.identity.bluetoothPeripheralID ?? origin?.deviceID ?? request?.target.deviceID
     let target = link?.target ?? attempt?.target ?? request?.target
     let transport = target == .disconnected ? nil : target?.transportType
     return "request=\(requestID?.uuidString ?? "none"), "

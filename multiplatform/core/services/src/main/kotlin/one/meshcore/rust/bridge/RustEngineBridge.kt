@@ -20,14 +20,14 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import one.meshcore.backup.ConnectionMethod
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.model.Uuid
 import one.meshcore.rust.RustRuntimeHost
 import one.meshcore.rust.TransportBatchSink
-import one.meshcore.rust.stores.toFfiConnectionMethod
+import one.meshcore.rust.ffi.toMc1Uuid
+import one.meshcore.rust.stores.toFfiEndpoint
 import one.meshcore.rust.toMeshBridgeException
-import one.meshcore.rustffi.toFfiBytes
-import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.rustffi.RadioId
 import one.meshcore.settings.PersistentLogger
 import one.meshcore.transport.BondLostException
 import one.meshcore.transport.FrameTooLargeException
@@ -46,6 +46,7 @@ import uniffi.mc1_ffi.FfiDeadlineUpdate
 import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiSessionAction
 import uniffi.mc1_ffi.Mc1Runtime
+import uniffi.mc1_store.BluetoothAddress
 import uniffi.mc1_store.CheckpointReport
 import java.io.Closeable
 import java.util.concurrent.ConcurrentHashMap
@@ -61,7 +62,7 @@ class RustEngineBridge(
     private val ioDispatcher: CoroutineDispatcher,
     private val scope: CoroutineScope,
     private val wakeLockGuard: WakeLockGuard? = null,
-    private val onRemovePairing: (suspend (radioId: ByteArray, pairingId: ByteArray) -> Unit)? = null,
+    private val onRemovePairing: (suspend (radioId: RadioId, bluetoothAddress: BluetoothAddress?) -> Unit)? = null,
     private val onWarning: ((String) -> Unit)? = null,
 ) : Closeable {
     private val logger = PersistentLogger(scope, category = "RustEngineBridge")
@@ -136,12 +137,7 @@ class RustEngineBridge(
         }
     }
 
-    suspend fun attachLink(
-        link: MeshLink,
-        transportId: Uuid,
-        connectionMethod: ConnectionMethod,
-        utcOffsetSecs: Int? = null,
-    ): ULong {
+    suspend fun attachLink(link: MeshLink, endpoint: RadioEndpoint?, utcOffsetSecs: Int? = null): ULong {
         detachActiveLink(notifyEngine = true)
         val holder = ActiveLink(link)
         activeLink.set(holder)
@@ -165,7 +161,7 @@ class RustEngineBridge(
         var attached = false
         try {
             link.connect()
-            val gen = connectTransportGeneration(holder, transportId, connectionMethod, utcOffsetSecs)
+            val gen = connectTransportGeneration(holder, endpoint, utcOffsetSecs)
             cancelledWrites.removeIf { it.first < gen }
             attached = true
             return gen
@@ -185,16 +181,14 @@ class RustEngineBridge(
 
     private suspend fun connectTransportGeneration(
         holder: ActiveLink,
-        transportId: Uuid,
-        connectionMethod: ConnectionMethod,
+        endpoint: RadioEndpoint?,
         utcOffsetSecs: Int?,
     ): ULong = host.runBlockingWrite { rt ->
         if (activeLink.get() !== holder || closed.get() || holder.state.get() != ActiveLink.STATE_ATTACHING) {
             throw attachAbortedException(holder, "before transportConnected")
         }
         val gen = rt.transportConnected(
-            transportId.toFfiBytes(),
-            connectionMethod.toFfiConnectionMethod(),
+            endpoint?.toFfiEndpoint(),
             utcOffsetSecs,
             clock.monotonicMs(),
             clock.unixSeconds(),
@@ -333,7 +327,7 @@ class RustEngineBridge(
                 scope.launch(ioDispatcher) {
                     @Suppress("TooGenericExceptionCaught")
                     try {
-                        handler(directive.radioId, directive.pairingId)
+                        handler(directive.radioId, directive.bluetoothAddress)
                         mutablePairingRemovalSettled.tryEmit(directive.radioId.toMc1Uuid())
                     } catch (cancelled: CancellationException) {
                         throw cancelled

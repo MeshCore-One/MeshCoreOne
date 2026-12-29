@@ -54,7 +54,7 @@ struct ChatTimelineFreshnessTests {
       id: UUID(),
       radioID: radioID,
       contactID: contactID,
-      channelIndex: nil,
+      channelID: nil,
       text: text,
       timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
@@ -75,13 +75,13 @@ struct ChatTimelineFreshnessTests {
     )
   }
 
-  private func makeChannel(radioID: UUID, index: UInt8 = 0) -> ChannelDTO {
+  private func makeChannel(radioID: UUID, slotIndex: UInt8 = 0) -> ChannelDTO {
     ChannelDTO(
       id: UUID(),
       radioID: radioID,
-      index: index,
+      slotIndex: slotIndex,
       name: "TestChannel",
-      secret: Data(),
+      secret: Data(repeating: slotIndex + 1, count: ProtocolLimits.channelSecretSize),
       isEnabled: true,
       lastMessageDate: Date(),
       unreadCount: 0,
@@ -93,7 +93,7 @@ struct ChatTimelineFreshnessTests {
 
   private func makeChannelMessage(
     radioID: UUID,
-    channelIndex: UInt8 = 0,
+    channelID: UUID,
     timestamp: UInt32,
     text: String,
     senderNodeName: String = "Sender"
@@ -102,7 +102,7 @@ struct ChatTimelineFreshnessTests {
       id: UUID(),
       radioID: radioID,
       contactID: nil,
-      channelIndex: channelIndex,
+      channelID: channelID,
       text: text,
       timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
@@ -183,7 +183,7 @@ struct ChatTimelineFreshnessTests {
 
     let channel = makeChannel(radioID: radioID)
     try await store.saveChannel(channel)
-    try await store.saveMessage(makeChannelMessage(radioID: radioID, timestamp: 1000, text: "old"))
+    try await store.saveMessage(makeChannelMessage(radioID: radioID, channelID: channel.id, timestamp: 1000, text: "old"))
 
     // The chats list rendered at least once: env snapshot captured.
     _ = appState.chatEnvInputs(
@@ -202,17 +202,17 @@ struct ChatTimelineFreshnessTests {
     )
     await primer.prebakeFirstFrame(.channel(channel), envInputs: .default)
 
-    let id = ChatConversationID.channel(radioID: radioID, channelIndex: channel.index)
+    let id = ChatConversationID.channel(radioID: radioID, channelID: channel.id)
     let coordinator = try #require(registry.existingCoordinator(for: id))
     #expect(coordinator.renderState.phase == .loaded)
     #expect(coordinator.messages.count == 1)
 
     // Message arrives while the chat is closed.
-    let newMessage = makeChannelMessage(radioID: radioID, timestamp: 2000, text: "new")
+    let newMessage = makeChannelMessage(radioID: radioID, channelID: channel.id, timestamp: 2000, text: "new")
     try await store.saveMessage(newMessage)
 
     let refresher = appState.ensureClosedChatTailSync()
-    refresher.noteChannelMessage(radioID: radioID, channelIndex: channel.index)
+    refresher.noteChannelMessage(radioID: radioID, channelID: channel.id)
 
     // The schedule gates must have passed for an entry to exist at all.
     let task = try #require(refresher.inFlight[id])

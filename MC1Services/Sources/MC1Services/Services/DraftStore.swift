@@ -22,27 +22,21 @@ import Foundation
 /// Do not add a `BackupUserDefaults` mapping for ``storageKey``.
 @MainActor
 public final class DraftStore {
-  /// Top-level `UserDefaults` key holding the `[draftStorageKey: text]` map.
   public static let storageKey = "chat.drafts.v1"
+  public static let channelIDMigrationKey = "chat.drafts.channelIDMigrated.v1"
 
   private let defaults: UserDefaults
   private var cache: [String: String]
 
-  /// - Parameter defaults: Injectable for tests; production uses `.standard`.
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
     cache = (defaults.dictionary(forKey: Self.storageKey) as? [String: String]) ?? [:]
   }
 
-  /// The stored draft for a conversation, or `nil` if none.
   public func draft(for id: ChatConversationID) -> String? {
     cache[id.draftStorageKey]
   }
 
-  /// Stores `text` as the draft for a conversation, or removes the entry when
-  /// `text` is empty or whitespace/newline-only. Trimming is used only for the
-  /// emptiness test; a non-empty draft (e.g. with a trailing newline) is stored
-  /// verbatim.
   public func setDraft(_ text: String, for id: ChatConversationID) {
     if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       clearDraft(for: id)
@@ -52,34 +46,66 @@ public final class DraftStore {
     }
   }
 
-  /// Removes the draft for a conversation, if present.
   public func clearDraft(for id: ChatConversationID) {
     guard cache.removeValue(forKey: id.draftStorageKey) != nil else { return }
     persist()
   }
 
-  /// Removes the drafts for the given channel slots on `radioID`, persisting once for
-  /// the whole batch. Used by the slot-vacate paths (channel delete, sync prune) so a
-  /// channel later reusing a freed slot can't surface the prior channel's draft.
-  public func clearChannelDrafts(radioID: UUID, indices: Set<UInt8>) {
-    clearChannelDrafts(slotsByRadio: [radioID: indices])
-  }
-
-  /// Removes the drafts for the given channel slots grouped by radio, persisting once for
-  /// the whole batch. Used by the backup-import path, where affected slots arrive per radio.
-  public func clearChannelDrafts(slotsByRadio: [UUID: Set<UInt8>]) {
+  public func clearChannelDrafts(radioID: UUID, channelIDs: Set<UUID>) {
     var didChange = false
-    for (radioID, indices) in slotsByRadio {
-      for index in indices {
-        let key = ChatConversationID.channel(radioID: radioID, channelIndex: index).draftStorageKey
-        if cache.removeValue(forKey: key) != nil {
-          didChange = true
-        }
+    for channelID in channelIDs {
+      let key = ChatConversationID.channel(radioID: radioID, channelID: channelID).draftStorageKey
+      if cache.removeValue(forKey: key) != nil {
+        didChange = true
       }
     }
     if didChange {
       persist()
     }
+  }
+
+  /// One-time startup upcast of 1.x `(radioID, slot)` channel drafts to `(radioID, channelID)`.
+  @discardableResult
+  public func migrateLegacyChannelDrafts(using dataStore: RustDataStore) async throws -> Bool {
+    guard !defaults.bool(forKey: Self.channelIDMigrationKey) else { return false }
+
+    var legacyByRadio: [UUID: [(key: String, channelIndex: UInt8, text: String)]] = [:]
+    for (key, text) in cache {
+      if let parsed = ChatConversationID.parseLegacyChannelDraftStorageKey(key) {
+        legacyByRadio[parsed.radioID, default: []].append((key, parsed.channelIndex, text))
+      }
+    }
+
+    guard !legacyByRadio.isEmpty else {
+      defaults.set(true, forKey: Self.channelIDMigrationKey)
+      return false
+    }
+
+    var slotsByRadio: [UUID: [UInt8: UUID]] = [:]
+    for radioID in legacyByRadio.keys {
+      slotsByRadio[radioID] = try await dataStore.fetchRadioChannelSlots(radioID: radioID)
+    }
+
+    var didChange = false
+    for (radioID, entries) in legacyByRadio {
+      let slots = slotsByRadio[radioID] ?? [:]
+      for entry in entries {
+        cache.removeValue(forKey: entry.key)
+        didChange = true
+        if let channelID = slots[entry.channelIndex] {
+          let newKey = ChatConversationID.channel(radioID: radioID, channelID: channelID).draftStorageKey
+          if cache[newKey] == nil {
+            cache[newKey] = entry.text
+          }
+        }
+      }
+    }
+
+    if didChange {
+      persist()
+    }
+    defaults.set(true, forKey: Self.channelIDMigrationKey)
+    return didChange
   }
 
   private func persist() {

@@ -170,6 +170,12 @@ NDK_HOST_TAG := $(if $(filter aarch64 arm64,$(HOST_ARCH)),$(if $(wildcard $(ANDR
 endif
 NDK_LLVM_BIN := $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(NDK_HOST_TAG)/bin
 
+# Bound Rust test binaries so a deadlocked test fails deterministically instead of hanging agent runners.
+RUST_TEST_TIMEOUT ?= 180s
+RUST_SIM_TIMEOUT ?= 600s
+RUST_TIMEOUT = $(if $(shell command -v timeout 2>/dev/null),timeout $(RUST_TEST_TIMEOUT),)
+RUST_SIM_TIMEOUT_CMD = $(if $(shell command -v timeout 2>/dev/null),timeout $(RUST_SIM_TIMEOUT),)
+
 rust-check: ## Format, clippy, cargo-deny, cargo tree boundaries, and unit tests
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets -- -D warnings
@@ -194,8 +200,8 @@ rust-check: ## Format, clippy, cargo-deny, cargo tree boundaries, and unit tests
 		echo "ERROR: Debug-formatted payload/error leaked into mc1-ffi (use typed UniFFI enums/records)" >&2; exit 1; \
 	fi
 	python3 scripts/check-ffi-wiring.py
-	cargo test --workspace
-	cargo test -p mc1-store -p mc1-ffi --features apple-swiftdata-migration
+	$(RUST_TIMEOUT) cargo test --workspace
+	$(RUST_TIMEOUT) cargo test -p mc1-store -p mc1-ffi --features apple-swiftdata-migration
 
 rust-ios: ## Build Apple staticlibs, verify hidden sqlite3_* symbols, generate Swift bindings, and create XCFramework
 	IPHONEOS_DEPLOYMENT_TARGET=18.0 \
@@ -218,6 +224,7 @@ rust-ios: ## Build Apple staticlibs, verify hidden sqlite3_* symbols, generate S
 	rm -rf target/ios/bindings target/ios/headers
 	mkdir -p target/ios/bindings target/ios/headers
 	cargo run -p mc1-ffi --features bindgen-cli --bin uniffi-bindgen -- generate --library target/aarch64-apple-darwin/release/libmc1_ffi.a --language swift --out-dir target/ios/bindings
+	cp crates/mc1-ffi/bindings/swift/FfiCustomTypes.swift target/ios/bindings/FfiCustomTypes.swift
 	cp target/ios/bindings/*.h target/ios/headers/
 	cat target/ios/bindings/*.modulemap > target/ios/headers/module.modulemap
 	rm -rf target/ios/MC1FFI.xcframework
@@ -237,6 +244,15 @@ rust-ios: ## Build Apple staticlibs, verify hidden sqlite3_* symbols, generate S
 		base="$$(basename "$$f")"; \
 		if [ ! -f "target/ios/bindings/$$base" ]; then rm -f "$$f"; fi; \
 	done
+	@if [ -d .derivedData/Build/Products/Debug-iphonesimulator ]; then \
+		cp target/ios/MC1FFI.xcframework/ios-arm64-simulator/libmc1_ffi.a .derivedData/Build/Products/Debug-iphonesimulator/libmc1_ffi.a; \
+		if [ -d .derivedData/Build/Products/Debug-iphonesimulator/PackageFrameworks ]; then \
+			cp target/ios/MC1FFI.xcframework/ios-arm64-simulator/libmc1_ffi.a .derivedData/Build/Products/Debug-iphonesimulator/PackageFrameworks/libmc1_ffi.a; \
+		fi; \
+		if [ -d .derivedData/Build/Products/Debug-iphonesimulator/include ]; then \
+			cp target/ios/MC1FFI.xcframework/ios-arm64-simulator/Headers/* .derivedData/Build/Products/Debug-iphonesimulator/include/; \
+		fi; \
+	fi
 	$(if $(POST_RUST_IOS),$(POST_RUST_IOS))
 
 rust-android: ## Build Android cdylibs, verify hidden sqlite3_* & 16KB ELF alignment, strip, and generate Kotlin bindings
@@ -263,6 +279,8 @@ rust-android: ## Build Android cdylibs, verify hidden sqlite3_* & 16KB ELF align
 		fi; \
 	done
 	cargo run -p mc1-ffi --features bindgen-cli --bin uniffi-bindgen -- generate --library target/android/unstripped/arm64-v8a/libmc1_ffi.so --language kotlin --out-dir target/android/kotlin
+	mkdir -p target/android/kotlin/one/meshcore/rustffi
+	cp crates/mc1-ffi/bindings/kotlin/one/meshcore/rustffi/FfiCustomTypes.kt target/android/kotlin/one/meshcore/rustffi/FfiCustomTypes.kt
 	$(if $(POST_RUST_ANDROID),$(POST_RUST_ANDROID))
 
 rust-ffi-test-swift: rust-ios ## Run Swift 6 strict-concurrency FFI binding contract tests against MC1FFI.xcframework
@@ -271,6 +289,11 @@ rust-ffi-test-swift: rust-ios ## Run Swift 6 strict-concurrency FFI binding cont
 		base="$$(basename "$$f")"; \
 		cmp -s "$$f" "crates/mc1-ffi/contract-tests/swift/GeneratedSources/$$base" \
 			|| cp "$$f" "crates/mc1-ffi/contract-tests/swift/GeneratedSources/$$base"; \
+	done
+	@for f in crates/mc1-ffi/contract-tests/swift/GeneratedSources/*.swift; do \
+		[ -e "$$f" ] || continue; \
+		base="$$(basename "$$f")"; \
+		if [ ! -f "target/ios/bindings/$$base" ]; then rm -f "$$f"; fi; \
 	done
 	CLANG_MODULE_CACHE_PATH="$(WS_ROOT)/tmp/swift-cache/modules" \
 	SWIFT_MODULE_CACHE_PATH="$(WS_ROOT)/tmp/swift-cache/modules" \
@@ -281,6 +304,8 @@ rust-host-kotlin: ## Build host libmc1_ffi cdylib and regenerate host and multip
 	cargo rustc -p mc1-ffi --release --lib --crate-type cdylib
 	mkdir -p target/host-kotlin target/android/kotlin
 	cargo run -p mc1-ffi --features bindgen-cli --bin uniffi-bindgen -- generate --library target/release/libmc1_ffi.$(HOST_DYLIB_EXT) --language kotlin --out-dir target/host-kotlin
+	mkdir -p target/host-kotlin/one/meshcore/rustffi
+	cp crates/mc1-ffi/bindings/kotlin/one/meshcore/rustffi/FfiCustomTypes.kt target/host-kotlin/one/meshcore/rustffi/FfiCustomTypes.kt
 	cp -R target/host-kotlin/. target/android/kotlin/
 	$(if $(POST_RUST_HOST),$(POST_RUST_HOST))
 

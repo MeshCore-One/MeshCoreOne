@@ -1,6 +1,5 @@
 package one.meshcore.connection
 
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.model.Uuid
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -9,94 +8,59 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DeviceSelectionFilterTest {
-    private val rowId = Uuid.normalized("11111111-1111-1111-1111-111111111111")
+    private val iosUuid = Uuid.normalized("11111111-1111-1111-1111-111111111111")
 
     @Test
-    fun wifiCapableIsConnectableWithoutBleHandle() {
-        val methods = listOf(ConnectionMethod.WiFi("10.0.0.2", 5000, "Home"))
-        assertTrue(DeviceSelectionFilter.isConnectable(methods, bleHandle = null))
+    fun wifiCapableIsConnectableWithoutBleMac() {
+        val endpoints = listOf(RadioEndpoint.Wifi("10.0.0.2", 5000, "Home"))
+        assertTrue(DeviceSelectionFilter.isConnectable(endpoints))
+        assertNull(DeviceSelectionFilter.bleMac(endpoints))
     }
 
     @Test
-    fun bleWithStoredHandleIsConnectable() {
-        val methods = listOf(ConnectionMethod.Bluetooth(rowId, displayName = "AA:BB:CC:DD:EE:FF"))
-        val handle = DeviceSelectionFilter.bleHandle(methods, lastHandleIfThisDevice = null)
-        assertEquals("AA:BB:CC:DD:EE:FF", handle)
-        assertTrue(DeviceSelectionFilter.isConnectable(methods, handle))
+    fun bleWithSixByteMacIsConnectable() {
+        val mac = BleMac.parse("AA:BB:CC:DD:EE:FF")
+        val endpoints = listOf(RadioEndpoint.Ble(mac, displayName = "FieldNode"))
+        assertEquals(mac, DeviceSelectionFilter.bleMac(endpoints))
+        assertEquals("AA:BB:CC:DD:EE:FF", DeviceSelectionFilter.bleHandle(endpoints))
+        assertTrue(DeviceSelectionFilter.isConnectable(endpoints))
     }
 
     @Test
-    fun legacyBleRowUsesLastConnectionHandle() {
-        val methods = listOf(ConnectionMethod.Bluetooth(rowId, displayName = null))
-        val handle = DeviceSelectionFilter.bleHandle(methods, lastHandleIfThisDevice = "11:22:33:44:55:66")
-        assertEquals("11:22:33:44:55:66", handle)
-        assertTrue(DeviceSelectionFilter.isConnectable(methods, handle))
+    fun backupShadowWithEmptyEndpointsIsHidden() {
+        val endpoints = emptyList<RadioEndpoint>()
+        assertNull(DeviceSelectionFilter.bleHandle(endpoints))
+        assertFalse(DeviceSelectionFilter.isConnectable(endpoints))
     }
 
     @Test
-    fun backupShadowWithEmptyMethodsIsHidden() {
-        val methods = emptyList<ConnectionMethod>()
-        val handle = DeviceSelectionFilter.bleHandle(methods, lastHandleIfThisDevice = null)
-        assertNull(handle)
-        assertFalse(DeviceSelectionFilter.isConnectable(methods, handle))
+    fun coreBluetoothOnlyEndpointIsNotConnectableOnAndroid() {
+        val endpoints = listOf(RadioEndpoint.CoreBluetooth(iosUuid, displayName = "iOS Radio"))
+        assertNull(DeviceSelectionFilter.bleMac(endpoints))
+        assertNull(DeviceSelectionFilter.bleHandle(endpoints))
+        assertFalse(DeviceSelectionFilter.isConnectable(endpoints))
     }
 
     @Test
-    fun bluetoothWithoutHandleIsHidden() {
-        val methods = listOf(ConnectionMethod.Bluetooth(rowId, displayName = "  "))
-        val handle = DeviceSelectionFilter.bleHandle(methods, lastHandleIfThisDevice = null)
-        assertNull(handle)
-        assertFalse(DeviceSelectionFilter.isConnectable(methods, handle))
-    }
-
-    @Test
-    fun wifiPlusBlePrefersWifiPrimary() {
-        val methods = listOf(
-            ConnectionMethod.Bluetooth(rowId, displayName = "AA:BB:CC:DD:EE:FF"),
-            ConnectionMethod.WiFi("10.0.0.2", 5000, null),
+    fun wifiPlusBlePrefersWifiPrimaryAndExposesBleMac() {
+        val endpoints = listOf(
+            RadioEndpoint.Ble("AA:BB:CC:DD:EE:FF"),
+            RadioEndpoint.Wifi("10.0.0.2", 5000),
         )
-        assertEquals("10.0.0.2", DeviceSelectionFilter.primaryWifi(methods)?.host)
-        assertTrue(DeviceSelectionFilter.isConnectable(methods, bleHandle = null))
-    }
-
-    @Test
-    fun blankLastHandleIsIgnored() {
-        val methods = listOf(ConnectionMethod.Bluetooth(rowId, displayName = null))
-        assertNull(DeviceSelectionFilter.bleHandle(methods, lastHandleIfThisDevice = " "))
-    }
-
-    @Test
-    fun lastWifiTransportHandleIsNotABleHandle() {
-        val methods = listOf(
-            ConnectionMethod.WiFi("10.0.0.2", 5000, null),
-            ConnectionMethod.Bluetooth(rowId, displayName = null),
-        )
-        val last = DeviceSelectionFilter.wifiTransportHandle("10.0.0.2", 5000)
-        assertNull(DeviceSelectionFilter.bleHandle(methods, lastHandleIfThisDevice = last))
-    }
-
-    @Test
-    fun bluetoothDisplayNameWinsOverAWifiLastHandle() {
-        val methods = listOf(
-            ConnectionMethod.WiFi("10.0.0.2", 5000, null),
-            ConnectionMethod.Bluetooth(rowId, displayName = "AA:BB:CC:DD:EE:FF"),
-        )
-        val last = DeviceSelectionFilter.wifiTransportHandle("10.0.0.2", 5000)
-        assertEquals(
-            "AA:BB:CC:DD:EE:FF",
-            DeviceSelectionFilter.bleHandle(methods, lastHandleIfThisDevice = last),
-        )
+        assertEquals("10.0.0.2", DeviceSelectionFilter.primaryWifi(endpoints)?.host)
+        assertEquals(BleMac.parse("AA:BB:CC:DD:EE:FF"), DeviceSelectionFilter.bleMac(endpoints))
+        assertTrue(DeviceSelectionFilter.isConnectable(endpoints))
     }
 
     @Test
     fun wifiListDescriptionOmitsDefaultPort() {
-        val wifi = ConnectionMethod.WiFi("radio.local", 5000, null)
+        val wifi = RadioEndpoint.Wifi("radio.local", 5000)
         assertEquals("radio.local", wifiShortDescription(wifi))
     }
 
     @Test
     fun wifiListDescriptionIncludesNonDefaultPort() {
-        val wifi = ConnectionMethod.WiFi("10.0.0.2", 5001, null)
+        val wifi = RadioEndpoint.Wifi("10.0.0.2", 5001)
         assertEquals("10.0.0.2:5001", wifiShortDescription(wifi))
     }
 

@@ -59,6 +59,9 @@
     <string name="chats_contact_info_has_location">Має місцезнаходження</string>
     <string name="chats_input_placeholder_direct_message">Пряме повідомлення</string>
     <string name="chats_channel_default_name">Канал %1$d</string>
+    <string name="chats_channel_unnamed">Channel</string>
+    <string name="chats_channel_read_only_banner">Channel not on radio — read-only</string>
+    <string name="chats_channel_read_only_hint">Rejoin this channel to a radio slot to send messages.</string>
     <string name="chats_channel_type_public">Публічний канал</string>
     <string name="chats_channel_type_private">Приватний канал</string>
     <string name="chats_channel_header_region">Регіон: %1$s</string>
@@ -1079,9 +1082,11 @@
     <string name="localizable_error_message_service_invalid_recipient">Неможливо надсилати повідомлення цьому отримувачу.</string>
     <string name="localizable_error_message_service_message_too_long">Повідомлення перевищує максимально допустиму довжину.</string>
     <string name="localizable_error_message_service_channel_data_unsupported">Це зображення потребує радіо з прошивкою 1.15 або новішою.</string>
+    <string name="localizable_error_message_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_not_connected">Немає з\'єднання з пристроєм.</string>
     <string name="localizable_error_channel_service_channel_not_found">Канал не знайдено.</string>
     <string name="localizable_error_channel_service_invalid_channel_index">Неприпустимий індекс каналу.</string>
+    <string name="localizable_error_channel_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_secret_hashing_failed">Не вдалося обчислити хеш секретного ключа каналу.</string>
     <string name="localizable_error_channel_service_save_failed">Не вдалося зберегти канал: %1$s</string>
     <string name="localizable_error_channel_service_send_failed">Не вдалося надіслати: %1$s</string>
@@ -3222,6 +3227,9 @@
     <string name="android_connection_status_accessibility_label">Стан підключення рації</string>
     <string name="android_settings_danger_zone_alert_reset_message">Це видалить усі дані на пристрої, включаючи контакти, повідомлення та налаштування.</string>
     <string name="android_settings_danger_zone_alert_reset_message_ble_settings">Це видалить усі дані на пристрої, включаючи контакти, повідомлення та налаштування. Якщо ця рація спарена в налаштуваннях Bluetooth Android, забудьте її там перед повторним спарюванням.</string>
+    <string name="android_chats_channel_not_slotted_banner_title">Канал лише для читання</string>
+    <string name="android_chats_channel_not_slotted_banner_subtitle">Не призначено слоту рації. Історія залишається доступною для читання до повторного приєднання.</string>
+    <string name="android_localizable_error_channel_not_slotted">Цей канал не призначено слоту рації.</string>
     <plurals name="android_remotenodes_status_uptime_days">
         <item quantity="one">%1$d день %2$d год %3$d хв</item>
         <item quantity="few">%1$d дні %2$d год %3$d хв</item>

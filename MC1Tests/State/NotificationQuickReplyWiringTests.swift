@@ -15,13 +15,14 @@ struct NotificationQuickReplyWiringTests {
     let harness = try await makeHarness()
     defer { harness.cleanup() }
     let notificationRadioID = UUID()
+    let channelID = UUID()
 
     await harness.appState.handleNotificationAction(
-      .channelReply(radioID: notificationRadioID, channelIndex: Self.channelIndex, text: Self.replyText)
+      .channelReply(radioID: notificationRadioID, channel: .channelID(channelID), text: Self.replyText)
     )
 
-    #expect(try await messages(in: harness.services, radioID: notificationRadioID).isEmpty)
-    #expect(try await messages(in: harness.services, radioID: harness.radioID).isEmpty)
+    #expect(try await messages(in: harness.services, radioID: notificationRadioID, channelID: channelID).isEmpty)
+    #expect(try await messages(in: harness.services, radioID: harness.radioID, channelID: channelID).isEmpty)
   }
 
   @Test
@@ -32,26 +33,27 @@ struct NotificationQuickReplyWiringTests {
     _ = try await harness.appState.connectionManager.connect(to: UUID(), forceReconnect: true)
     #expect(harness.appState.connectionManager.services !== staleServices)
 
+    let channelID = UUID()
     await staleServices.notificationActionHandler.handleChannelQuickReply(
       radioID: harness.radioID,
-      channelIndex: Self.channelIndex,
+      channel: .channelID(channelID),
       text: Self.replyText
     )
 
-    #expect(try await messages(in: staleServices, radioID: harness.radioID).isEmpty)
+    #expect(try await messages(in: staleServices, radioID: harness.radioID, channelID: channelID).isEmpty)
   }
 
   @Test
   func `matching radio sends the reply and clears channel unread count`() async throws {
     let radioID = UUID()
     let channel = ChannelDTO(
-      id: UUID(), radioID: radioID, index: Self.channelIndex, name: "Ops",
+      id: UUID(), radioID: radioID, slotIndex: Self.channelIndex, name: "Ops",
       secret: Data(repeating: 0x5A, count: 16), isEnabled: true,
       lastMessageDate: nil, unreadCount: 3
     )
     let harness = try await makeHarness(preSeededRadioID: radioID, channels: [channel])
     defer { harness.cleanup() }
-    try await verifyAcceptedReply(harness, radioID: harness.radioID)
+    try await verifyAcceptedReply(harness, radioID: harness.radioID, channelID: channel.id)
   }
 
   @Test
@@ -96,26 +98,6 @@ struct NotificationQuickReplyWiringTests {
     #expect(editor.text == "typed after")
   }
 
-  @Test
-  func `a retired editor leaves the reply for its replacement`() async throws {
-    let contactID = UUID()
-    let harness = try await seededHarness(contactID: contactID, text: "saved")
-    defer { harness.cleanup() }
-    let id = ChatConversationID.dm(radioID: harness.radioID, contactID: contactID)
-    let retired = harness.appState.chatDraftEditor(for: id)
-    harness.appState.retireChatDraftEditor(for: id)
-    harness.appState.savePendingDirectReply("for the new one", forContactID: contactID)
-
-    harness.appState.applyPendingDirectReply(contactID: contactID, to: retired)
-    let replacement = harness.appState.chatDraftEditor(for: id)
-    harness.appState.applyPendingDirectReply(contactID: contactID, to: replacement)
-
-    #expect(replacement !== retired)
-    #expect(retired.text == "saved")
-    #expect(replacement.text == "for the new one")
-    #expect(harness.appState.consumePendingDirectReply(forContactID: contactID) == nil)
-  }
-
   private func seededHarness(contactID: UUID, text: String) async throws -> Harness {
     try await makeHarness { defaults, radioID in
       DraftStore(defaults: defaults).setDraft(
@@ -131,30 +113,28 @@ struct NotificationQuickReplyWiringTests {
     )
   }
 
-  private func verifyAcceptedReply(_ harness: Harness, radioID: UUID) async throws {
+  private func verifyAcceptedReply(_ harness: Harness, radioID: UUID, channelID: UUID) async throws {
     await harness.appState.handleNotificationAction(
-      .channelReply(radioID: radioID, channelIndex: Self.channelIndex, text: Self.replyText)
+      .channelReply(radioID: radioID, channel: .channelID(channelID), text: Self.replyText)
     )
 
     try await waitUntil("channel reply should persist and send") {
-      let stored = await (try? messages(in: harness.services, radioID: radioID)) ?? []
+      let stored = await (try? messages(in: harness.services, radioID: radioID, channelID: channelID)) ?? []
       return stored.first?.status == .sent
     }
-    let storedMessages = try await messages(in: harness.services, radioID: radioID)
+    let storedMessages = try await messages(in: harness.services, radioID: radioID, channelID: channelID)
     #expect(storedMessages.count == 1)
     let stored = try #require(storedMessages.first)
     #expect(stored.text == Self.replyText)
     #expect(stored.status == .sent)
-    let updatedChannel = try await harness.services.dataStore.fetchChannel(
-      radioID: radioID, index: Self.channelIndex
-    )
+    let updatedChannel = try await harness.services.dataStore.fetchChannel(id: channelID)
     #expect(updatedChannel?.unreadCount == 0)
     #expect(await harness.radio.sentCount(for: .sendChannelMessage) == 1)
   }
 
-  private func messages(in services: ServiceContainer, radioID: UUID) async throws -> [MessageDTO] {
+  private func messages(in services: ServiceContainer, radioID: UUID, channelID: UUID) async throws -> [MessageDTO] {
     try await services.dataStore.fetchMessages(
-      radioID: radioID, channelIndex: Self.channelIndex, limit: 50
+      radioID: radioID, channelID: channelID, limit: 50
     )
   }
 
@@ -176,7 +156,11 @@ struct NotificationQuickReplyWiringTests {
     let publicKey = Data(repeating: 0x01, count: ProtocolLimits.publicKeySize)
     let deviceID = UUID()
     let devices: [DeviceDTO] = if let preSeededRadioID {
-      [DeviceDTO.testFixture(id: deviceID, radioID: preSeededRadioID, publicKey: publicKey)]
+      [DeviceDTO.testFixture(
+        radioID: preSeededRadioID,
+        publicKey: publicKey,
+        connectionMethods: [.bluetooth(peripheralUUID: deviceID, displayName: "Radio")]
+      )]
     } else {
       []
     }
@@ -189,7 +173,9 @@ struct NotificationQuickReplyWiringTests {
       maxChannels: 4
     )
     for channel in channels {
-      await radio.setChannel(index: channel.index, name: channel.name, secret: channel.secret)
+      if let slotIndex = channel.slotIndex {
+        await radio.setChannel(index: slotIndex, name: channel.name, secret: channel.secret)
+      }
     }
     let picker = MockAccessorySetupKitService(requiresActiveSession: false)
     picker.isSessionActive = false

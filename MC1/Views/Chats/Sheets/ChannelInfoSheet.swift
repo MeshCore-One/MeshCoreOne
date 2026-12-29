@@ -110,13 +110,13 @@ struct ChannelInfoSheet: View {
           }
         )
 
-        // QR Code Section (only for private channels with secrets)
-        if channel.hasSecret, !channel.isPublicChannel {
+        // QR Code Section (only for non-public channels with secrets)
+        if channel.hasSecret, channel.kind != .public {
           ChannelInfoQRCodeSection(channel: channel, floodScope: selectedFloodScope)
         }
 
-        // Secret Key Section (only for private channels)
-        if channel.hasSecret, !channel.isPublicChannel {
+        // Secret Key Section (only for non-public channels with secrets)
+        if channel.hasSecret, channel.kind != .public {
           ChannelInfoSecretKeySection(
             channel: channel,
             copyHapticTrigger: $copyHapticTrigger
@@ -235,8 +235,9 @@ struct ChannelInfoSheet: View {
 
   private func clearNotificationsForChannel(radioID: UUID) async {
     await appState.services?.notificationService.removeDeliveredNotifications(
-      forChannelIndex: channel.index,
-      radioID: radioID
+      forChannelID: channel.id,
+      radioID: radioID,
+      legacyChannelIndex: channel.slotIndex
     )
     await appState.services?.notificationService.updateBadgeCount()
   }
@@ -246,30 +247,23 @@ struct ChannelInfoSheet: View {
     errorMessage = nil
     failedAction = nil
 
-    guard let radioID = appState.connectedDevice?.radioID else {
-      errorMessage = L10n.Chats.Chats.Error.noDeviceConnected
-      failedAction = .deleteChannel
-      return
-    }
-
-    guard let channelService = appState.services?.channelService else {
-      errorMessage = L10n.Chats.Chats.Error.servicesUnavailable
-      failedAction = .deleteChannel
-      return
+    if channel.isSlotted {
+      guard appState.connectedDevice?.radioID != nil else {
+        errorMessage = L10n.Chats.Chats.Error.noDeviceConnected
+        failedAction = .deleteChannel
+        return
+      }
+      guard appState.services?.channelService != nil else {
+        errorMessage = L10n.Chats.Chats.Error.servicesUnavailable
+        failedAction = .deleteChannel
+        return
+      }
     }
 
     isDeleting = true
 
     do {
-      // Clear channel on device (sends empty name + zero secret via BLE)
-      // and deletes from local database
-      try await channelService.clearChannel(
-        radioID: radioID,
-        index: channel.index
-      )
-
-      await clearNotificationsForChannel(radioID: radioID)
-
+      try await ChatConversationActions.deleteChannel(channel, appState: appState)
       dismiss()
       onDelete()
     } catch {
@@ -284,27 +278,28 @@ struct ChannelInfoSheet: View {
     errorMessage = nil
     failedAction = nil
 
-    guard let radioID = appState.connectedDevice?.radioID else {
-      errorMessage = L10n.Chats.Chats.Error.noDeviceConnected
-      failedAction = .clearMessages
-      return
-    }
-
-    guard let channelService = appState.services?.channelService else {
-      errorMessage = L10n.Chats.Chats.Error.servicesUnavailable
-      failedAction = .clearMessages
-      return
-    }
-
     isClearingMessages = true
 
     do {
-      try await channelService.clearChannelMessages(
-        radioID: radioID,
-        channelIndex: channel.index
-      )
+      if let channelService = appState.services?.channelService {
+        try await channelService.clearChannelMessages(
+          radioID: channel.radioID,
+          channelID: channel.id
+        )
+      } else if !channel.isSlotted, let dataStore = appState.offlineDataStore {
+        try await dataStore.deleteMessagesForChannel(radioID: channel.radioID, channelID: channel.id)
+        try await dataStore.clearChannelUnreadCount(channelID: channel.id)
+        _ = try await dataStore.markMentionsSeen(radioID: channel.radioID, channelID: channel.id)
+      } else {
+        errorMessage = appState.connectedDevice?.radioID == nil
+          ? L10n.Chats.Chats.Error.noDeviceConnected
+          : L10n.Chats.Chats.Error.servicesUnavailable
+        failedAction = .clearMessages
+        isClearingMessages = false
+        return
+      }
 
-      await clearNotificationsForChannel(radioID: radioID)
+      await clearNotificationsForChannel(radioID: channel.radioID)
 
       onClearMessages()
       dismiss()
@@ -390,11 +385,12 @@ private struct ChannelInfoHeaderSection: View {
   @Binding var measuredHeight: CGFloat
 
   private var channelTypeLabel: String {
-    if channel.isPublicChannel {
+    switch channel.kind {
+    case .public:
       L10n.Chats.Chats.ChannelInfo.ChannelType.public
-    } else if channel.name.hasPrefix("#") {
+    case .hashtag:
       L10n.Chats.Chats.ChannelInfo.ChannelType.hashtag
-    } else {
+    case .private:
       L10n.Chats.Chats.ChannelInfo.ChannelType.private
     }
   }
@@ -760,7 +756,7 @@ private extension View {
     channel: ChannelDTO(
       id: UUID(),
       radioID: UUID(),
-      index: 1,
+      slotIndex: 1,
       name: "General",
       secret: Data(repeating: 0xAB, count: 16),
       isEnabled: true,

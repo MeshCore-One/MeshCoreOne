@@ -8,10 +8,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.connection.AndroidRadioTransport
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.RadioConnectionState
-import one.meshcore.connection.deriveBleDeviceId
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.meshLinkFactory
 import one.meshcore.model.Uuid
 import one.meshcore.prefs.InMemoryPreferencesStore
@@ -30,19 +30,18 @@ class BluetoothPowerOnReconnectTest {
     @Test
     fun btPowerOnStartsServiceExecutesSingleBleReconnectWithoutWifiAndHoldsWakeLockUntilSettled() = runBlocking {
         val bleHandle = "AA:BB:CC:DD:EE:65"
-        val deviceId = deriveBleDeviceId(bleHandle)
+        val bleMac = BleMac.parse(bleHandle)
         val radioId = Uuid.normalized("B0000000-0000-4000-8000-000000000065")
         val radioKey = ByteArray(32) { 0x65 }
         val runtime = TestRustRuntime(
             prefix = "bt-power-on-6-5-",
             initialDevices = listOf(
                 seedDevice(
-                    id = deviceId,
                     radioID = radioId,
                     publicKey = radioKey,
-                    methods = listOf(
-                        ConnectionMethod.Bluetooth(deviceId, bleHandle),
-                        ConnectionMethod.WiFi("192.168.4.1", 5000, null),
+                    endpoints = listOf(
+                        RadioEndpoint.Ble(bleMac, bleHandle),
+                        RadioEndpoint.Wifi("192.168.4.1", 5000, null),
                     ),
                 ),
             ),
@@ -93,7 +92,7 @@ class BluetoothPowerOnReconnectTest {
                 rustBridgeProvider = runtime.bridgeProvider,
             )
 
-            withTimeout(10_000L) { transport.connectBle(bleHandle) }
+            withTimeout(10_000L) { transport.connectBle(bleMac) }
             assertTrue(transport.state.value is RadioConnectionState.Ready)
             adapterEnabled.set(false)
             initialLink.drop(LinkDropReason.CONNECTION_LOST)
@@ -153,19 +152,18 @@ class BluetoothPowerOnReconnectTest {
     @Test
     fun btPowerOnAbortsEarlyAndPostsPromptWhenForegroundServiceDenied() = runBlocking {
         val bleHandle = "AA:BB:CC:DD:EE:66"
-        val deviceId = deriveBleDeviceId(bleHandle)
+        val bleMac = BleMac.parse(bleHandle)
         val radioId = Uuid.normalized("B0000000-0000-4000-8000-000000000066")
         val radioKey = ByteArray(32) { 0x66 }
         val runtime = TestRustRuntime(
             prefix = "bt-power-on-denied-6-5-",
             initialDevices = listOf(
                 seedDevice(
-                    id = deviceId,
                     radioID = radioId,
                     publicKey = radioKey,
-                    methods = listOf(
-                        ConnectionMethod.Bluetooth(deviceId, bleHandle),
-                        ConnectionMethod.WiFi("192.168.4.1", 5000, null),
+                    endpoints = listOf(
+                        RadioEndpoint.Ble(bleMac, bleHandle),
+                        RadioEndpoint.Wifi("192.168.4.1", 5000, null),
                     ),
                 ),
             ),
@@ -201,7 +199,7 @@ class BluetoothPowerOnReconnectTest {
                 rustBridgeProvider = runtime.bridgeProvider,
             )
 
-            withTimeout(10_000L) { transport.connectBle(bleHandle) }
+            withTimeout(10_000L) { transport.connectBle(bleMac) }
             adapterEnabled.set(false)
             initialLink.drop(LinkDropReason.CONNECTION_LOST)
             withTimeout(5_000L) {

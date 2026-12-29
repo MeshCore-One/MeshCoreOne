@@ -366,14 +366,21 @@ internal fun ThreadMessageActionsOverlay(
         var showQuickRepliesSettings by remember(item.id) { mutableStateOf(false) }
         val quickRepliesStore = dependencies.quickRepliesStore
         val quickRepliesState = quickRepliesStore?.state?.collectAsStateWithLifecycle()?.value
-        val showQuickReplyStrip = !item.envelope.isOutgoing &&
+        val isReadOnlyChannel = channel != null && !channel.isSlotted
+        val showQuickReplyStrip = !isReadOnlyChannel &&
+            !item.envelope.isOutgoing &&
             quickRepliesState?.messageReplyTemplates?.isNotEmpty() == true
         val needsHopNames = showQuickReplyStrip &&
             quickRepliesState.messageReplyTokens.hasHopNameToken()
         LaunchedEffect(item.id, item.actionAvailability.canViewPath) {
             messageDetails = dependencies.fetchMessage(item.id)
         }
-        val availability = messageActionsAvailability(item.actionAvailability, messageDetails)
+        val baseAvailability = messageActionsAvailability(item.actionAvailability, messageDetails)
+        val availability = if (isReadOnlyChannel) {
+            baseAvailability.copy(canReply = false, canSendAgain = false, canReact = false)
+        } else {
+            baseAvailability
+        }
         suspend fun loadInlinePath(): MessagePathPresentation = loadThreadPathPresentation(
             fetches = ThreadPathFetches(
                 messageId = item.id,

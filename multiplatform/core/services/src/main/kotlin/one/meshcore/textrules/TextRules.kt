@@ -1,3 +1,5 @@
+@file:Suppress("MatchingDeclarationName")
+
 package one.meshcore.textrules
 
 import dev.zacsweers.metro.AppScope
@@ -8,21 +10,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import one.meshcore.prefs.PreferencesStore
+import one.meshcore.model.Uuid
 import one.meshcore.rust.stores.RustTextRulesRepository
-
-private const val TEXT_RULES_PREFERENCE_KEY = "textRulesPreference"
 
 @Inject
 @SingleIn(AppScope::class)
-class TextRulesStore(private val preferences: PreferencesStore, private val rustRepository: RustTextRulesRepository) {
+class TextRulesStore(private val rustRepository: RustTextRulesRepository) {
     private val mutex = Mutex()
-    private val json = Json {
-        encodeDefaults = true
-        ignoreUnknownKeys = true
-    }
     private var hasLoaded = false
     private val mutableState = MutableStateFlow<TextRulesPreference?>(null)
     private val mutableLoading = MutableStateFlow(true)
@@ -41,27 +35,13 @@ class TextRulesStore(private val preferences: PreferencesStore, private val rust
     private suspend fun readPreferences() {
         mutableLoading.value = true
         try {
-            val encoded = preferences.getString(TEXT_RULES_PREFERENCE_KEY)
-            val loaded = if (encoded == null) {
-                TextRulesPreference()
-            } else {
-                val fields = json.parseToJsonElement(encoded).jsonObject
-                require("rules" in fields && "selections" in fields)
-                json.decodeFromString<TextRulesPreference>(encoded).also { require(it.isValid) }
-            }
-            rustRepository.setPreference(loaded)
+            val loaded = rustRepository.fetchPreference().also { require(it.isValid) }
             mutableState.value = loaded
             mutableLoadError.value = null
             hasLoaded = true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            try {
-                rustRepository.setPreference(null)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-            }
             mutableState.value = null
             mutableLoadError.value = error
             hasLoaded = false
@@ -79,12 +59,54 @@ class TextRulesStore(private val preferences: PreferencesStore, private val rust
         val next = update(current)
         require(next.isValid)
         if (current != next) {
-            preferences.putString(TEXT_RULES_PREFERENCE_KEY, json.encodeToString(next))
-            rustRepository.setPreference(next)
+            rustRepository.savePreference(next)
             mutableState.value = next
         }
     }
 
+    suspend fun rules(): List<TextRulesPreference.Rule> = rustRepository.fetchRules()
+
+    suspend fun upsertRule(rule: TextRulesPreference.Rule): Boolean = mutex.withLock {
+        require(rule.isValid)
+        val changed = rustRepository.upsertRule(rule)
+        if (changed) refreshLoadedStateLocked()
+        changed
+    }
+
+    suspend fun deleteRule(id: Uuid): Boolean = mutex.withLock {
+        val changed = rustRepository.deleteRule(id)
+        if (changed) refreshLoadedStateLocked()
+        changed
+    }
+
+    suspend fun replaceRules(rules: List<TextRulesPreference.Rule>) = mutex.withLock {
+        require(rules.all { it.isValid } && rules.map { it.id }.distinct().size == rules.size)
+        rustRepository.replaceRules(rules)
+        refreshLoadedStateLocked()
+    }
+
+    suspend fun setSelection(kind: TextRulesPreference.Kind, selection: TextRulesPreference.Selection) =
+        mutex.withLock {
+            rustRepository.setSelection(kind, selection)
+            refreshLoadedStateLocked()
+        }
+
+    suspend fun setConversationOverride(
+        kind: TextRulesPreference.Kind,
+        key: TextRulesPreference.Key,
+        enabled: Boolean?,
+    ): Boolean = mutex.withLock {
+        val changed = rustRepository.setConversationOverride(kind, key, enabled)
+        if (changed) refreshLoadedStateLocked()
+        changed
+    }
+
     suspend fun conversations(kind: TextRulesPreference.Kind? = null): List<TextRulesPreference.Conversation> =
         rustRepository.conversations(kind)
+
+    private suspend fun refreshLoadedStateLocked() {
+        mutableState.value = rustRepository.fetchPreference()
+        mutableLoadError.value = null
+        hasLoaded = true
+    }
 }

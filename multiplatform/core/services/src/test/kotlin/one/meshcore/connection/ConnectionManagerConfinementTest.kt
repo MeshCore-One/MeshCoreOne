@@ -13,7 +13,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.channel.ChannelSlotOccupantChanged
 import one.meshcore.model.Uuid
 import one.meshcore.prefs.InMemoryPreferencesStore
@@ -67,7 +66,7 @@ class ConnectionManagerConfinementTest {
             )
 
             transport.wantsConnection = true
-            transport.currentEndpoint = RadioEndpoint.Ble("AA:BB:CC:DD:EE:01")
+            transport.currentEndpoint = RadioEndpoint.Ble(BleMac.parse("AA:BB:CC:DD:EE:01"))
             val armedCount = AtomicInteger(0)
             val jobs = (0 until 24).map { idx ->
                 async(Dispatchers.IO) {
@@ -128,14 +127,14 @@ class ConnectionManagerConfinementTest {
                 rustBridgeProvider = runtime.bridgeProvider,
             )
 
-            transport.connectBle("AA:BB:CC:DD:EE:0B")
+            transport.connectBle(BleMac.parse("AA:BB:CC:DD:EE:0B"))
             val storedRadioB = checkNotNull(transport.radioId)
             transport.disconnect()
             timeline.clear()
 
             val connectA = async(Dispatchers.IO) {
                 try {
-                    transport.connectBle("AA:BB:CC:DD:EE:0A")
+                    transport.connectBle(BleMac.parse("AA:BB:CC:DD:EE:0A"))
                     timeline += "A:completed"
                 } catch (cancelled: CancellationException) {
                     timeline += "A:cancelled"
@@ -146,7 +145,7 @@ class ConnectionManagerConfinementTest {
             withTimeout(5_000L) { stall.firstFrameSent.await() }
             assertFalse(connectA.isCompleted)
 
-            withTimeout(10_000L) { transport.connectBle("AA:BB:CC:DD:EE:0B") }
+            withTimeout(10_000L) { transport.connectBle(BleMac.parse("AA:BB:CC:DD:EE:0B")) }
 
             val connectAResult = runCatching { connectA.await() }
             assertIs<CancellationException>(connectAResult.exceptionOrNull())
@@ -187,23 +186,25 @@ class ConnectionManagerConfinementTest {
                 rustBridgeProvider = runtime.bridgeProvider,
             )
 
-            transport.connectBle("aa:bb:cc:dd:ee:ff")
+            val expectedMac = BleMac.parse("AA:BB:CC:DD:EE:FF")
+            transport.connectBle(BleMac.parse("aa:bb:cc:dd:ee:ff"))
             assertIs<RadioConnectionState.Ready>(transport.state.value)
             val firstRadioId = checkNotNull(transport.radioId)
             val firstDevice = runtime.deviceStore.fetchDevices().single()
-            assertEquals(deriveBleDeviceId("AA:BB:CC:DD:EE:FF"), firstDevice.id)
+            assertEquals(expectedMac, DeviceSelectionFilter.bleMac(firstDevice.endpoints))
+            assertEquals(firstRadioId, runtime.deviceStore.fetchDeviceByBluetoothAddress(expectedMac)?.radioID)
             assertEquals(firstRadioId, firstDevice.radioID)
             assertContentEquals(radioKey, firstDevice.publicKey)
 
             transport.disconnect()
 
-            transport.connectBle("AA:BB:CC:DD:EE:FF")
+            transport.connectBle(expectedMac)
             assertIs<RadioConnectionState.Ready>(transport.state.value)
             val secondRadioId = checkNotNull(transport.radioId)
             val devicesAfter = runtime.deviceStore.fetchDevices()
             assertEquals(1, devicesAfter.size, "Case-variant MAC must not create a ghost device row")
             val secondDevice = devicesAfter.single()
-            assertEquals(firstDevice.id, secondDevice.id)
+            assertEquals(expectedMac, DeviceSelectionFilter.bleMac(secondDevice.endpoints))
             assertEquals(firstRadioId, secondRadioId)
             assertEquals(firstRadioId, secondDevice.radioID)
             assertContentEquals(radioKey, secondDevice.publicKey)
@@ -373,7 +374,7 @@ class ConnectionManagerConfinementTest {
                 rustBridgeProvider = runtime.bridgeProvider,
             )
             transport.wantsConnection = true
-            val endpoint = RadioEndpoint.Ble("AA:BB:CC:DD:EE:09")
+            val endpoint = RadioEndpoint.Ble(BleMac.parse("AA:BB:CC:DD:EE:09"))
             transport.currentEndpoint = endpoint
             transport.currentTransportType = TransportType.BLUETOOTH
 
@@ -427,7 +428,7 @@ class ConnectionManagerConfinementTest {
                 rustBridgeProvider = runtime.bridgeProvider,
             )
             transport.wantsConnection = true
-            val endpoint = RadioEndpoint.Ble("AA:BB:CC:DD:EE:01")
+            val endpoint = RadioEndpoint.Ble(BleMac.parse("AA:BB:CC:DD:EE:01"))
             transport.currentEndpoint = endpoint
             transport.currentTransportType = TransportType.BLUETOOTH
 
@@ -555,7 +556,7 @@ class ConnectionManagerConfinementTest {
                 rustBridgeProvider = runtime.bridgeProvider,
             )
 
-            transport.connectBle("AA:BB:CC:DD:EE:02")
+            transport.connectBle(BleMac.parse("AA:BB:CC:DD:EE:02"))
             assertIs<RadioConnectionState.Ready>(transport.state.value)
             val first = checkNotNull(transport.services)
             val firstGen = transport.sessionGeneration
@@ -565,7 +566,7 @@ class ConnectionManagerConfinementTest {
             assertIs<RadioConnectionState.Disconnected>(transport.state.value)
             assertNull(first.activeRadioId)
 
-            transport.connectBle("AA:BB:CC:DD:EE:02")
+            transport.connectBle(BleMac.parse("AA:BB:CC:DD:EE:02"))
             assertIs<RadioConnectionState.Ready>(transport.state.value)
             val second = checkNotNull(transport.services)
 
@@ -631,7 +632,7 @@ class ConnectionManagerConfinementTest {
                 rustHostProvider = runtime.hostProvider,
                 rustBridgeProvider = runtime.bridgeProvider,
             )
-            val endpoint = RadioEndpoint.Ble("AA:BB:CC:DD:EE:12")
+            val endpoint = RadioEndpoint.Ble(BleMac.parse("AA:BB:CC:DD:EE:12"))
             transport.wantsConnection = true
             transport.currentEndpoint = endpoint
             transport.currentTransportType = TransportType.BLUETOOTH
@@ -645,8 +646,9 @@ class ConnectionManagerConfinementTest {
             assertIs<RadioConnectionState.Ready>(transport.state.value)
             transport.disconnect()
 
-            assertFailsWith<BondLostException> { transport.connectBle("AA:BB:CC:DD:EE:13") }
-            assertEquals(RadioConnectionState.BondLost("AA:BB:CC:DD:EE:13"), transport.state.value)
+            val bondLostMac = BleMac.parse("AA:BB:CC:DD:EE:13")
+            assertFailsWith<BondLostException> { transport.connectBle(bondLostMac) }
+            assertEquals(RadioConnectionState.BondLost(bondLostMac), transport.state.value)
         } finally {
             actorScope.cancel()
             runtime.close()
@@ -684,7 +686,8 @@ class ConnectionManagerConfinementTest {
                 rustBridgeProvider = runtime.bridgeProvider,
             )
 
-            transport.connectBle("AA:BB:CC:DD:EE:41")
+            val liveMac = BleMac.parse("AA:BB:CC:DD:EE:41")
+            transport.connectBle(liveMac)
             assertIs<RadioConnectionState.Ready>(transport.state.value)
             assertEquals(0, reconnectAttempts.get())
 
@@ -692,11 +695,12 @@ class ConnectionManagerConfinementTest {
             withTimeout(5_000L) {
                 while (transport.state.value !is RadioConnectionState.BondLost) delay(5)
             }
-            assertEquals(RadioConnectionState.BondLost("AA:BB:CC:DD:EE:41"), transport.state.value)
+            assertEquals(RadioConnectionState.BondLost(liveMac), transport.state.value)
             assertNull(transport.reconnectJob, "Live BOND_LOST must not launch background BLE reconnect")
             assertEquals(0, reconnectAttempts.get())
 
-            val reconnectEndpoint = RadioEndpoint.Ble("AA:BB:CC:DD:EE:42")
+            val reconnectMac = BleMac.parse("AA:BB:CC:DD:EE:42")
+            val reconnectEndpoint = RadioEndpoint.Ble(reconnectMac)
             transport.wantsConnection = true
             transport.currentEndpoint = reconnectEndpoint
             transport.currentTransportType = TransportType.BLUETOOTH
@@ -704,19 +708,19 @@ class ConnectionManagerConfinementTest {
             withTimeout(5_000L) { transport.reconnectJob?.join() }
 
             assertEquals(1, reconnectAttempts.get(), "Positive witness: reconnect ran once before ESCALATE_BOND_LOST")
-            assertEquals(RadioConnectionState.BondLost("AA:BB:CC:DD:EE:42"), transport.state.value)
+            assertEquals(RadioConnectionState.BondLost(reconnectMac), transport.state.value)
             assertNull(transport.reconnectJob, "ESCALATE_BOND_LOST must terminate background BLE reconnect loop")
 
-            assertNull(transport.bleHandleEligibleForAdapterPowerOn())
+            assertNull(transport.bleMacEligibleForAdapterPowerOn())
             assertFalse(transport.armBleReconnectIfWanted())
             transport.withPairingSuspended {}
-            assertEquals(RadioConnectionState.BondLost("AA:BB:CC:DD:EE:42"), transport.state.value)
+            assertEquals(RadioConnectionState.BondLost(reconnectMac), transport.state.value)
             assertNull(transport.reconnectJob, "resumeConnectionAfterPairing must not arm reconnect while BondLost")
             assertEquals(1, reconnectAttempts.get(), "resumeConnectionAfterPairing must make zero connect attempts")
 
-            transport.reconnectBleOnAdapterPowerOn("AA:BB:CC:DD:EE:42")
+            transport.reconnectBleOnAdapterPowerOn(reconnectMac)
             assertEquals(2, reconnectAttempts.get(), "Positive witness: direct power-on ran a single attempt")
-            assertEquals(RadioConnectionState.BondLost("AA:BB:CC:DD:EE:42"), transport.state.value)
+            assertEquals(RadioConnectionState.BondLost(reconnectMac), transport.state.value)
             assertNull(transport.reconnectJob, "reconnectBleOnAdapterPowerOn must not arm reconnect after BondLost")
             assertEquals(2, reconnectAttempts.get(), "No further attempts may follow BondLost")
         } finally {
@@ -727,21 +731,19 @@ class ConnectionManagerConfinementTest {
 
     @Test
     fun wifiOnlyFailedConnectRetainsWifiEndpointForReconnectAndNeverDialsBle() = runBlocking {
-        val deviceId = Uuid.normalized("A1000000-0000-4000-8000-000000000001")
         val radioId = Uuid.normalized("B1000000-0000-4000-8000-000000000002")
         val bleHandle = "AA:BB:CC:DD:EE:19"
         val prefs = InMemoryPreferencesStore()
-        prefs.persistLastConnection(deviceId, radioId, "DualRadio", handle = bleHandle)
+        prefs.persistLastConnection(radioId, "DualRadio", handle = bleHandle)
         val runtime = TestRustRuntime(
             "conn-wifi-only-ble-guard-",
             initialDevices = listOf(
                 seedDevice(
-                    deviceId,
                     radioId,
                     ByteArray(32) { 0x31 },
                     listOf(
-                        ConnectionMethod.WiFi("192.168.4.1", 5000, null),
-                        ConnectionMethod.Bluetooth(deviceId, bleHandle),
+                        RadioEndpoint.Wifi("192.168.4.1", 5000),
+                        RadioEndpoint.Ble(BleMac.parse(bleHandle)),
                     ),
                 ),
             ),
@@ -851,12 +853,13 @@ class ConnectionManagerConfinementTest {
                 rustBridgeProvider = runtime.bridgeProvider,
             )
 
-            transport.connectBle("AA:BB:CC:DD:EE:20")
+            val syncMac = BleMac.parse("AA:BB:CC:DD:EE:20")
+            transport.connectBle(syncMac)
             assertIs<RadioConnectionState.Ready>(transport.state.value)
             assertEquals(1, syncCount.get(), "Clean initial connect must fire onDeviceSynced exactly once")
             transport.disconnect()
 
-            transport.connectBle("AA:BB:CC:DD:EE:20")
+            transport.connectBle(syncMac)
             assertIs<RadioConnectionState.Ready>(transport.state.value)
             assertEquals(2, syncCount.get(), "Second clean connect must fire onDeviceSynced once more")
             withTimeout(5_000L) {

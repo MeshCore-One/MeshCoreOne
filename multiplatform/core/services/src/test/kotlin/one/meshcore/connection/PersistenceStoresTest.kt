@@ -9,22 +9,21 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class PersistenceStoresTest {
-    private val deviceId = Uuid.normalized("A0000000-0000-0000-0000-000000000001")
     private val radioId = Uuid.normalized("B0000000-0000-0000-0000-000000000002")
 
     @Test
     fun lastConnectionRoundTripsAndClears() = runTest {
         val prefs = InMemoryPreferencesStore()
-        prefs.persistLastConnection(deviceId, radioId, "Field Radio", handle = "AA:BB:CC:DD")
+        prefs.persistLastConnection(radioId, "Field Radio", handle = "AA:BB:CC:DD:EE:FF")
 
-        assertEquals(deviceId, prefs.lastConnectedDeviceId())
         assertEquals(radioId, prefs.lastConnectedRadioId())
+        assertEquals(radioId, prefs.lastConnectedReconnectRadioId())
         assertEquals("Field Radio", prefs.lastConnectedDeviceName())
-        assertEquals("AA:BB:CC:DD", prefs.lastConnectedDeviceHandle())
+        assertEquals("AA:BB:CC:DD:EE:FF", prefs.lastConnectedDeviceHandle())
 
         prefs.clearLastConnection()
-        assertNull(prefs.lastConnectedDeviceId())
         assertNull(prefs.lastConnectedRadioId())
+        assertNull(prefs.lastConnectedReconnectRadioId())
         assertNull(prefs.lastConnectedDeviceName())
         assertNull(prefs.lastConnectedDeviceHandle())
     }
@@ -35,64 +34,64 @@ class PersistenceStoresTest {
         prefs.persistOfflineScopeIfAbsent(radioId, "Imported Radio")
 
         assertEquals(radioId, prefs.lastConnectedRadioId())
+        assertNull(prefs.lastConnectedReconnectRadioId())
         assertEquals("Imported Radio", prefs.lastConnectedDeviceName())
-        assertNull(prefs.lastConnectedDeviceId())
         assertNull(prefs.lastConnectedDeviceHandle())
     }
 
     @Test
     fun persistOfflineScopeIfAbsentDoesNotOverwriteAnExistingRadio() = runTest {
         val prefs = InMemoryPreferencesStore()
-        prefs.persistLastConnection(deviceId, radioId, "Field Radio", handle = "AA:BB:CC:DD")
+        prefs.persistLastConnection(radioId, "Field Radio", handle = "AA:BB:CC:DD:EE:FF")
         val other = Uuid.normalized("C0000000-0000-0000-0000-000000000003")
 
         prefs.persistOfflineScopeIfAbsent(other, "Imported Radio")
 
         assertEquals(radioId, prefs.lastConnectedRadioId())
-        assertEquals(deviceId, prefs.lastConnectedDeviceId())
+        assertEquals(radioId, prefs.lastConnectedReconnectRadioId())
         assertEquals("Field Radio", prefs.lastConnectedDeviceName())
-        assertEquals("AA:BB:CC:DD", prefs.lastConnectedDeviceHandle())
+        assertEquals("AA:BB:CC:DD:EE:FF", prefs.lastConnectedDeviceHandle())
     }
 
     @Test
     fun adoptOfflineScopeSwitchesToDifferentRadioAndClearsReconnectTarget() = runTest {
         val prefs = InMemoryPreferencesStore()
-        prefs.persistLastConnection(deviceId, radioId, "Field Radio", handle = "AA:BB:CC:DD")
+        prefs.persistLastConnection(radioId, "Field Radio", handle = "AA:BB:CC:DD:EE:FF")
         val backupRadio = Uuid.normalized("C0000000-0000-0000-0000-000000000003")
 
         prefs.adoptOfflineScope(backupRadio, "Backup Radio")
 
         assertEquals(backupRadio, prefs.lastConnectedRadioId())
+        assertNull(prefs.lastConnectedReconnectRadioId())
         assertEquals("Backup Radio", prefs.lastConnectedDeviceName())
-        assertNull(prefs.lastConnectedDeviceId())
         assertNull(prefs.lastConnectedDeviceHandle())
     }
 
     @Test
     fun adoptOfflineScopeRemovesStaleNameWhenNewNameIsBlank() = runTest {
         val prefs = InMemoryPreferencesStore()
-        prefs.persistLastConnection(deviceId, radioId, "Field Radio", handle = "AA:BB:CC:DD")
+        prefs.persistLastConnection(radioId, "Field Radio", handle = "AA:BB:CC:DD:EE:FF")
         val backupRadio = Uuid.normalized("C0000000-0000-0000-0000-000000000003")
 
         prefs.adoptOfflineScope(backupRadio, "   ")
 
         assertEquals(backupRadio, prefs.lastConnectedRadioId())
+        assertNull(prefs.lastConnectedReconnectRadioId())
         assertNull(prefs.lastConnectedDeviceName())
-        assertNull(prefs.lastConnectedDeviceId())
         assertNull(prefs.lastConnectedDeviceHandle())
     }
 
     @Test
     fun adoptOfflineScopePreservesReconnectTargetWhenRadioMatches() = runTest {
         val prefs = InMemoryPreferencesStore()
-        prefs.persistLastConnection(deviceId, radioId, "Field Radio", handle = "AA:BB:CC:DD")
+        prefs.persistLastConnection(radioId, "Field Radio", handle = "AA:BB:CC:DD:EE:FF")
 
         prefs.adoptOfflineScope(radioId, "Renamed In Backup")
 
         assertEquals(radioId, prefs.lastConnectedRadioId())
-        assertEquals(deviceId, prefs.lastConnectedDeviceId())
+        assertEquals(radioId, prefs.lastConnectedReconnectRadioId())
         assertEquals("Field Radio", prefs.lastConnectedDeviceName())
-        assertEquals("AA:BB:CC:DD", prefs.lastConnectedDeviceHandle())
+        assertEquals("AA:BB:CC:DD:EE:FF", prefs.lastConnectedDeviceHandle())
     }
 
     @Test

@@ -11,25 +11,31 @@ import Foundation
 /// post-send reaction indexing does not read a later channel selection or device name.
 public struct ChannelMessageEnvelope: Sendable {
   public let messageID: UUID
-  public let channelIndex: UInt8
+  public let channelID: UUID
   public let isResend: Bool
   public let messageText: String
   public let messageTimestamp: UInt32
   public let localNodeName: String?
+  public let payloadKind: MessagePayloadKind
+  public let mediaBlob: Data?
 
   public init(
     messageID: UUID,
-    channelIndex: UInt8,
+    channelID: UUID,
     isResend: Bool,
     messageText: String,
     messageTimestamp: UInt32,
-    localNodeName: String?
+    localNodeName: String?,
+    payloadKind: MessagePayloadKind = .text,
+    mediaBlob: Data? = nil
   ) {
     self.messageID = messageID
-    self.channelIndex = channelIndex
+    self.channelID = channelID
     self.isResend = isResend
     self.messageText = messageText
     self.messageTimestamp = messageTimestamp
     self.localNodeName = localNodeName
+    self.payloadKind = payloadKind
+    self.mediaBlob = mediaBlob
   }
 }

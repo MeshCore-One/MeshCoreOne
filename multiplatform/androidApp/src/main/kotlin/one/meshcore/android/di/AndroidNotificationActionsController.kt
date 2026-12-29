@@ -36,7 +36,7 @@ import one.meshcore.chat.sendChannelMessage
 import one.meshcore.chat.sendDirectMessage
 import one.meshcore.connection.AndroidRadioTransport
 import one.meshcore.connection.ConnectionIntentStore
-import one.meshcore.connection.lastConnectedDeviceId
+import one.meshcore.connection.lastConnectedRadioId
 import one.meshcore.contact.ContactStore
 import one.meshcore.contact.getContactByID
 import one.meshcore.di.AppCoroutineScope
@@ -65,7 +65,6 @@ import one.meshcore.navigation.navigateToRoom
 import one.meshcore.navigation.openDirectNotification
 import one.meshcore.navigation.resolveChannelTarget
 import one.meshcore.navigation.resolveContactTarget
-import one.meshcore.navigation.sendMessageShortcutSpecs
 import one.meshcore.navigation.stageSharedText
 import one.meshcore.notification.ConversationKey
 import one.meshcore.notification.ConversationTarget
@@ -81,8 +80,8 @@ import one.meshcore.room.RoomReadStore
 import one.meshcore.runLoggedException
 import one.meshcore.rust.RustHostServices
 import one.meshcore.rust.RustRuntimeHostProvider
+import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.rust.stores.RustDeviceStore
-import one.meshcore.rustffi.toFfiBytes
 import one.meshcore.settings.ActivePartitionTracker
 import one.meshcore.settings.PersistentLogger
 import one.meshcore.transport.withOptionalWakeLock
@@ -150,14 +149,14 @@ class AndroidNotificationActionsController(
                     }
                 }
                 is ConversationTarget.Channel -> {
-                    notificationCoordinator.removeDeliveredForChannel(target.radioID, target.channelIndex)
+                    notificationCoordinator.removeDeliveredForChannel(target.radioID, target.channelID)
                     val channels = conversationListStore.fetchChannels(target.radioID)
-                    val channelId = channelRowIdForNotification(channels, target.channelIndex)?.value
+                    val channelId = channelRowIdForNotification(channels, target.channelID)
                     if (channelId != null) {
                         withContext(mainDispatcher) {
                             navigationCoordinator.navigateToChannel(
                                 channelId = channelId,
-                                scrollToMessageId = open.messageId,
+                                scrollToMessageId = open.messageId?.let(Uuid::parseOrNull),
                             )
                         }
                     }
@@ -188,12 +187,12 @@ class AndroidNotificationActionsController(
             val exists = contactId != null && contactStore.fetchContact(contactId) != null
             if (exists) {
                 withContext(mainDispatcher) {
-                    navigationCoordinator.navigateToContactDetail(contactId.value)
+                    navigationCoordinator.navigateToContactDetail(contactId)
                 }
                 return@launch
             }
             val device = radioTransport.radioId?.let { deviceStore.fetchDeviceByRadioId(it) }
-                ?: preferences.lastConnectedDeviceId()?.let { deviceStore.fetchDeviceById(it) }
+                ?: preferences.lastConnectedRadioId()?.let { deviceStore.fetchDeviceByRadioId(it) }
             if (device?.manualAddContacts == true) {
                 withContext(mainDispatcher) {
                     navigationCoordinator.navigateToDiscovery()
@@ -232,7 +231,7 @@ class AndroidNotificationActionsController(
                 }
                 val chatId = ChatConversationID.dm(activeRadioId, contact.id)
                 stageOrPreserveDraft(chatId, sharedText) {
-                    navigationCoordinator.navigateToChat(contactId = contact.id.value)
+                    navigationCoordinator.navigateToChat(contactId = contact.id)
                 }
             }
             is ConversationTarget.Channel -> {
@@ -241,14 +240,16 @@ class AndroidNotificationActionsController(
                     return
                 }
                 val channelsList = conversationListStore.fetchChannels(activeRadioId)
-                val channel = channelsList.firstOrNull { it.index == target.channelIndex && it.isEnabled }
+                val channel = channelsList.firstOrNull {
+                    it.id == target.channelID && it.isEnabled && it.isSlotted
+                }
                 if (channel == null) {
                     withContext(mainDispatcher) { navigationCoordinator.stageSharedText(sharedText) }
                     return
                 }
-                val chatId = ChatConversationID.channel(activeRadioId, channel.index)
+                val chatId = ChatConversationID.channel(activeRadioId, channel.id)
                 stageOrPreserveDraft(chatId, sharedText) {
-                    navigationCoordinator.navigateToChannel(channelId = channel.id.value)
+                    navigationCoordinator.navigateToChannel(channelId = channel.id)
                 }
             }
             is ConversationTarget.Room, null -> {
@@ -341,7 +342,7 @@ class AndroidNotificationActionsController(
                 }
                 is ConversationTarget.Channel -> {
                     if (markReadChatConversation(target, contactRadioId = null) == null) return@launch
-                    markChannelNotificationRead(target.radioID, target.channelIndex, messageID)
+                    markChannelNotificationRead(target.channelID, messageID)
                 }
                 is ConversationTarget.Room -> {
                     roomReadStore.fetchSessionById(target.sessionID) ?: return@launch
@@ -388,7 +389,7 @@ class AndroidNotificationActionsController(
             }
             val contacts = contactStore.fetchContacts(radio)
             val channelsList = conversationListStore.fetchChannels(radio)
-            shortcutCoordinator.publishSendMessage(sendMessageShortcutSpecs(contacts, channelsList))
+            shortcutCoordinator.publishSendMessage(contacts, channelsList)
         }
     }
 
@@ -407,7 +408,7 @@ class AndroidNotificationActionsController(
         val transport = radioTransport
         if (transport.services != null && transport.state.value.isReady) return false
         if (appLifecycleController.value.hasCompletedActivation) return true
-        return connectionIntentStore.restore().isUserDisconnected || preferences.lastConnectedDeviceId() == null
+        return connectionIntentStore.restore().isUserDisconnected || preferences.lastConnectedRadioId() == null
     }
 
     private suspend fun quickReplyConversationInfo(key: ConversationKey): QuickReplyConversationInfo? =
@@ -418,9 +419,9 @@ class AndroidNotificationActionsController(
             }
             is ConversationTarget.Channel -> {
                 val stored = conversationListStore.fetchChannels(t.radioID)
-                    .firstOrNull { it.index == t.channelIndex }
+                    .firstOrNull { it.id == t.channelID }
                 val unnamedTemplate = appContext.getString(CoreR.string.chats_channel_default_name)
-                val name = channelDisplayName(stored?.name.orEmpty(), t.channelIndex) { index ->
+                val name = channelDisplayName(stored?.name.orEmpty(), stored?.slotIndex) { index ->
                     formatTemplate(unnamedTemplate, listOf(index))
                 }
                 QuickReplyConversationInfo(radioID = t.radioID, name = name)
@@ -437,7 +438,7 @@ class AndroidNotificationActionsController(
             }
             is ConversationTarget.Channel -> {
                 if (markReadChatConversation(target, contactRadioId = null) == null) return
-                markChannelNotificationRead(target.radioID, target.channelIndex, messageID)
+                markChannelNotificationRead(target.channelID, messageID)
             }
             is ConversationTarget.Room, null -> return
         }
@@ -460,7 +461,7 @@ class AndroidNotificationActionsController(
         }
     }
 
-    private suspend fun markChannelNotificationRead(radioID: Uuid, channelIndex: Int, messageID: Uuid?) {
+    private suspend fun markChannelNotificationRead(channelID: Uuid, messageID: Uuid?) {
         if (messageID != null) {
             runLoggedException(logger::warning, NOTIFICATION_READ_PERSIST_FAILED, fallback = {}) {
                 rustHostProvider.awaitHost()
@@ -468,17 +469,12 @@ class AndroidNotificationActionsController(
             }
         }
         runLoggedException(logger::warning, NOTIFICATION_READ_PERSIST_FAILED, fallback = {}) {
-            val channelID = conversationListStore.fetchChannels(radioID)
-                .firstOrNull { it.index == channelIndex }
-                ?.id
-            if (channelID != null) {
-                rustHostProvider.awaitHost().applyPureStoreMutation(
-                    PureStoreMutation.ClearConversationUnread(
-                        RustSearchConversationKind.CHANNEL,
-                        channelID.toFfiBytes(),
-                    ),
-                )
-            }
+            rustHostProvider.awaitHost().applyPureStoreMutation(
+                PureStoreMutation.ClearConversationUnread(
+                    RustSearchConversationKind.CHANNEL,
+                    channelID.toFfiBytes(),
+                ),
+            )
         }
     }
 
@@ -490,6 +486,7 @@ class AndroidNotificationActionsController(
         return sendQuickReplyOnRadio(
             target = target,
             fetchContact = { id -> services.contactService.getContactByID(id) },
+            fetchChannel = { id -> services.channelService.getChannel(id) },
             isConnectionReady = quickReplyReadiness(
                 owner = services,
                 currentOwner = { transport.services },
@@ -497,7 +494,7 @@ class AndroidNotificationActionsController(
                 radioId = { transport.radioId },
             ),
             sendDirect = { contact -> messageService.sendDirectMessage(text, contact) },
-            sendChannel = { index, radio -> messageService.sendChannelMessage(text, index, radio) },
+            sendChannel = { channel -> messageService.sendChannelMessage(text, channel.id, channel.radioID) },
         )
     }
 
@@ -536,14 +533,14 @@ class AndroidNotificationActionsController(
                     enqueueChannel = { channel ->
                         val pending = services.messageService.createPendingChannelMessage(
                             request.text,
-                            channel.index,
+                            channel.id,
                             channel.radioID,
                         )
                         val message = pending.message
                         services.messageService.enqueueChannel(
                             ChannelMessageEnvelope(
                                 messageID = message.id,
-                                channelIndex = channel.index,
+                                channelID = channel.id,
                                 messageText = message.text,
                                 messageTimestamp = message.timestamp,
                                 localNodeName = channels.localNodeName.value,
@@ -557,6 +554,8 @@ class AndroidNotificationActionsController(
             )
         } catch (_: MessageServiceException.MessageTooLong) {
             SendMessageShortcutOutcome.MessageTooLong
+        } catch (_: MessageServiceException.ChannelNotSlotted) {
+            SendMessageShortcutOutcome.InvalidRecipient
         }
     }
 }

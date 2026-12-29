@@ -350,7 +350,7 @@ impl AppEngine {
         for id in failed_room_sends {
             let _ = self.store.update_room_message_status(
                 id,
-                mc1_store::store::messages::MESSAGE_STATUS_FAILED,
+                mc1_store::backup::dto::BroadcastDeliveryStatus::Failed,
                 None,
                 None,
             );

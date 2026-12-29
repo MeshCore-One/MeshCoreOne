@@ -38,7 +38,9 @@ import one.meshcore.map.ui.MapScreenViewModel
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.navigation.AppTab
+import one.meshcore.navigation.ChannelRef
 import one.meshcore.navigation.ChatRoute
+import one.meshcore.navigation.ContactRef
 import one.meshcore.navigation.MeshCoreDeepLink
 import one.meshcore.navigation.NavKey
 import one.meshcore.navigation.NavigationCoordinator
@@ -87,7 +89,7 @@ class ChatRoutePayloadTest {
     fun matchingContactRefreshesTheOpenRouteTitle() = runTest(UnconfinedTestDispatcher()) {
         val nav = NavigationCoordinator(backgroundScope)
         val contact = ChatFixtures.contact("Renamed", id = ChatFixtures.CONTACT, lastMessageDate = 1.0)
-        nav.navigateToChat(contact.id.value, displayTitle = "Old name")
+        nav.navigateToChat(contact.id, displayTitle = "Old name")
         val conversations = listOf(Conversation.Direct(contact))
         nav.reconcileSelectedChatRoute(setOf(contact.id)) { it.refreshedPayload(conversations) }
         assertEquals("Renamed", nav.chatsSelectedRoute.value?.displayTitle)
@@ -110,9 +112,9 @@ class ChatRoutePayloadTest {
         val nav = NavigationCoordinator(backgroundScope)
         val contact = ChatFixtures.contact("Updated", id = ChatFixtures.CONTACT, lastMessageDate = 1.0)
         val messageID = ChatFixtures.freshUuid()
-        nav.navigateToChat(contact.id.value, scrollToMessageId = messageID.value, displayTitle = "Old")
+        nav.navigateToChat(contact.id, scrollToMessageId = messageID, displayTitle = "Old")
         val request = nav.pendingScrollTarget.value
-        nav.navigateToContactDetailFromChat(contact.id.value)
+        nav.navigateToContactDetailFromChat(contact.id)
         val depth = nav.backStackOf(AppTab.CHATS).size
         nav.selectTab(AppTab.NODES)
         nav.reconcileSelectedChatRoute(setOf(contact.id)) { it.refreshedPayload(listOf(Conversation.Direct(contact))) }
@@ -129,14 +131,14 @@ class ChatRoutePayloadTest {
         val nav = NavigationCoordinator(backgroundScope)
         val channel = ChatFixtures.channel("Updated")
         nav.navigateToChannel(
-            channel.id.value,
-            scrollToMessageId = ChatFixtures.freshUuid().value,
+            channel.id,
+            scrollToMessageId = ChatFixtures.freshUuid(),
             displayTitle = "Old",
         )
         val request = nav.pendingScrollTarget.value
         nav.reconcileSelectedChatRoute(emptySet()) { it.refreshedPayload(listOf(Conversation.Channel(channel))) }
         assertSame(request, nav.pendingScrollTarget.value)
-        assertEquals(ChatRoute.Channel(channel.id.value, "Updated"), nav.chatsSelectedRoute.value)
+        assertEquals(ChatRoute.Channel(ChannelRef.ById(channel.id), "Updated"), nav.chatsSelectedRoute.value)
         assertEquals(1, nav.backStackOf(AppTab.CHATS).size)
     }
 
@@ -144,7 +146,7 @@ class ChatRoutePayloadTest {
     fun snapshotRoomAuthenticationKeepsTheCurrentTabAndClearsAllChatsHistory() = runTest(UnconfinedTestDispatcher()) {
         val nav = NavigationCoordinator(backgroundScope)
         val room = ChatFixtures.room("Room")
-        nav.navigateToChat(ChatFixtures.CONTACT.value)
+        nav.navigateToChat(ChatFixtures.CONTACT)
         nav.navigateToRoom(room.id.value)
         nav.selectTab(AppTab.NODES)
         nav.reconcileSelectedChatRoute(emptySet()) { it.refreshedPayload(listOf(Conversation.Room(room))) }
@@ -160,7 +162,7 @@ class ChatRoutePayloadTest {
     @Test
     fun explicitDisconnectedRoomTapSelectsChatsAndDoesNotRestoreAnOlderChat() = runTest(UnconfinedTestDispatcher()) {
         val nav = NavigationCoordinator(backgroundScope)
-        nav.navigateToChat(ChatFixtures.CONTACT.value)
+        nav.navigateToChat(ChatFixtures.CONTACT)
         nav.selectTab(AppTab.NODES)
         nav.navigateToRoom("room", isConnected = false)
         assertEquals(AppTab.CHATS, nav.selectedTab.value)
@@ -311,7 +313,7 @@ class SavedHistoryTabRetentionTest {
                     }
                 }
             }
-            coordinator.navigateToContactDetail(contact.id.value)
+            coordinator.navigateToContactDetail(contact.id)
             waitForIdle()
             waitUntil(timeoutMillis = WAIT_MILLIS) {
                 onAllNodesWithText(CONTACT_NAME).fetchSemanticsNodes().isNotEmpty()
@@ -332,7 +334,7 @@ class SavedHistoryTabRetentionTest {
             coordinator.selectTab(AppTab.NODES)
             waitForIdle()
             val restored = onAllNodesWithText(EMPTY_HISTORY).fetchSemanticsNodes().size
-            assertEquals(contact.id.value, coordinator.selectedContactId.value)
+            assertEquals(ContactRef.ById(contact.id), coordinator.selectedContact.value)
             assertTrue(restored == 1, "saved history restored hits=$restored")
         } finally {
             scope.cancel()
@@ -490,7 +492,6 @@ class StagedSheetTeardownTest {
                 id = dmMsg,
                 conversationID = Uuid.normalized("00000000-0000-4000-8000-000000000001"),
                 conversationKind = SearchConversationKind.DIRECT,
-                channelIndex = null,
                 conversationTitle = "Alice",
                 senderName = "Alice",
                 authorKeyPrefix = null,
@@ -505,12 +506,12 @@ class StagedSheetTeardownTest {
         assertEquals(ChatScrollDeliveryMode.CENTERED_WINDOW, nav.pendingScrollTarget.value?.deliveryMode)
         assertEquals(listOf("beacon"), nav.pendingScrollTarget.value?.highlightTokens)
 
+        val channelHitId = Uuid.normalized("00000000-0000-4000-8000-000000000002")
         nav.openGlobalSearchHit(
             hit = GlobalMessageSearchHit(
                 id = channelMsg,
-                conversationID = Uuid.normalized("00000000-0000-4000-8000-000000000002"),
+                conversationID = channelHitId,
                 conversationKind = SearchConversationKind.CHANNEL,
-                channelIndex = 1,
                 conversationTitle = "#ops",
                 senderName = "Bob",
                 authorKeyPrefix = null,
@@ -523,7 +524,7 @@ class StagedSheetTeardownTest {
             conversations = listOf(disconnectedRoom),
         )
         assertEquals(
-            ChatRoute.Channel("00000000-0000-4000-8000-000000000002", displayTitle = "#ops"),
+            ChatRoute.Channel(ChannelRef.ById(channelHitId), displayTitle = "#ops"),
             nav.chatsSelectedRoute.value,
         )
         assertEquals(ChatScrollDeliveryMode.CENTERED_WINDOW, nav.pendingScrollTarget.value?.deliveryMode)
@@ -533,7 +534,6 @@ class StagedSheetTeardownTest {
                 id = roomMsg,
                 conversationID = roomId,
                 conversationKind = SearchConversationKind.ROOM,
-                channelIndex = null,
                 conversationTitle = "OfflineLobby",
                 senderName = "Sam",
                 authorKeyPrefix = null,

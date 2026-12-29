@@ -2,11 +2,10 @@ use crate::common::persistence_seeds::{
     make_device, make_msg, open_temp_store, seed_pubkey, seed_uuid,
 };
 use mc1_codecs::reactions::generate_message_hash;
+use mc1_store::backup::dto::{DmDeliveryStatus, MessageStatus};
+use mc1_store::channel_slots::{ChannelBatchSyncPlan, ChannelSlotUpsert};
 use mc1_store::store::message_window::{MessagePageCursor, is_hidden_outgoing_reaction};
-use mc1_store::store::messages::{
-    MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING, MESSAGE_STATUS_DELIVERED,
-    MESSAGE_STATUS_FAILED,
-};
+use mc1_store::store::messages::{MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING};
 use std::collections::BTreeSet;
 
 #[test]
@@ -15,11 +14,10 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
     let (rid, cid) = (seed_uuid(1), seed_uuid(2));
     store
         .save_device(&make_device(
-            seed_uuid(9001),
             rid,
             seed_pubkey(0x01, 0).to_vec(),
             "R",
-            true,
+            mc1_store::backup::dto::PairingState::Paired,
             vec![],
             vec![],
         ))
@@ -50,7 +48,7 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
             1000,
             1000.0,
             MESSAGE_DIRECTION_INCOMING,
-            MESSAGE_STATUS_DELIVERED,
+            MessageStatus::Received,
             true,
         );
     }
@@ -65,7 +63,7 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
             ts,
             ca,
             MESSAGE_DIRECTION_INCOMING,
-            MESSAGE_STATUS_DELIVERED,
+            MessageStatus::Received,
             true,
         );
     }
@@ -81,7 +79,7 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
         3000,
         3000.0,
         MESSAGE_DIRECTION_OUTGOING,
-        MESSAGE_STATUS_DELIVERED,
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered),
         false,
     );
     save(
@@ -90,7 +88,7 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
         3001,
         3001.0,
         MESSAGE_DIRECTION_OUTGOING,
-        MESSAGE_STATUS_DELIVERED,
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered),
         false,
     );
     save(
@@ -99,7 +97,7 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
         3002,
         3002.0,
         MESSAGE_DIRECTION_OUTGOING,
-        MESSAGE_STATUS_FAILED,
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Failed),
         true,
     );
     save(
@@ -108,7 +106,7 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
         4000,
         4000.0,
         MESSAGE_DIRECTION_INCOMING,
-        MESSAGE_STATUS_DELIVERED,
+        MessageStatus::Received,
         true,
     );
 
@@ -172,22 +170,20 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
     let (r_a, r_b, c_a, c_b) = (seed_uuid(1), seed_uuid(2), seed_uuid(3), seed_uuid(4));
     store
         .save_device(&make_device(
-            seed_uuid(9002),
             r_a,
             seed_pubkey(0x02, 0).to_vec(),
             "RA",
-            true,
+            mc1_store::backup::dto::PairingState::Paired,
             vec![],
             vec![],
         ))
         .unwrap();
     store
         .save_device(&make_device(
-            seed_uuid(9003),
             r_b,
             seed_pubkey(0x03, 0).to_vec(),
             "RB",
-            false,
+            mc1_store::backup::dto::PairingState::Paired,
             vec![],
             vec![],
         ))
@@ -203,7 +199,7 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
                 ts,
                 f64::from(ts),
                 MESSAGE_DIRECTION_INCOMING,
-                MESSAGE_STATUS_DELIVERED,
+                MessageStatus::Received,
             ))
             .unwrap();
     }
@@ -217,7 +213,7 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
             5,
             5.0,
             MESSAGE_DIRECTION_INCOMING,
-            MESSAGE_STATUS_DELIVERED,
+            MessageStatus::Received,
         ))
         .unwrap();
     store
@@ -230,21 +226,62 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
             5,
             5.0,
             MESSAGE_DIRECTION_INCOMING,
-            MESSAGE_STATUS_DELIVERED,
+            MessageStatus::Received,
         ))
         .unwrap();
+
+    let ra_slots = store
+        .apply_channel_batch_sync_plan(
+            r_a,
+            &ChannelBatchSyncPlan {
+                upserts: vec![
+                    ChannelSlotUpsert::InsertNew {
+                        slot: mc1_codecs::ChannelSlotIndex(0),
+                        name: "Public".to_owned(),
+                        secret: meshcore::Secret::new([0x10; 16]),
+                    },
+                    ChannelSlotUpsert::InsertNew {
+                        slot: mc1_codecs::ChannelSlotIndex(2),
+                        name: "Ops".to_owned(),
+                        secret: meshcore::Secret::new([0x20; 16]),
+                    },
+                ],
+                deletions: Vec::new(),
+                message_wipes: Vec::new(),
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap();
+    let (ra_ch0, ra_ch2) = (ra_slots[0].id.0, ra_slots[1].id.0);
+    let rb_ch2 = store
+        .apply_channel_batch_sync_plan(
+            r_b,
+            &ChannelBatchSyncPlan {
+                upserts: vec![ChannelSlotUpsert::InsertNew {
+                    slot: mc1_codecs::ChannelSlotIndex(2),
+                    name: "OpsB".to_owned(),
+                    secret: meshcore::Secret::new([0x21; 16]),
+                }],
+                deletions: Vec::new(),
+                message_wipes: Vec::new(),
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap()[0]
+        .id
+        .0;
 
     store
         .save_message(&make_msg(
             seed_uuid(203),
             r_a,
             Some(c_a),
-            Some(0),
+            Some(ra_ch0),
             "channel-with-contact-id",
             11,
             11.0,
             MESSAGE_DIRECTION_INCOMING,
-            MESSAGE_STATUS_DELIVERED,
+            MessageStatus::Received,
         ))
         .unwrap();
 
@@ -268,7 +305,7 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
         w_all
             .messages
             .iter()
-            .all(|m| m.radio_id == r_a && m.channel_index.is_none())
+            .all(|m| m.radio_id == r_a && m.channel_id.is_none())
     );
     let w_rb = store.fetch_dm_message_window(r_b, c_a, None, 10).unwrap();
     assert_eq!(w_rb.messages.len(), 1);
@@ -301,12 +338,12 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
                 seed_uuid(300 + ts),
                 r_a,
                 None,
-                Some(2),
+                Some(ra_ch2),
                 &format!("c{ts}"),
                 ts * 10,
                 f64::from(ts * 10),
                 MESSAGE_DIRECTION_INCOMING,
-                MESSAGE_STATUS_DELIVERED,
+                MessageStatus::Received,
             ))
             .unwrap();
     }
@@ -315,16 +352,16 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
             seed_uuid(399),
             r_b,
             None,
-            Some(2),
+            Some(rb_ch2),
             "other",
             25,
             25.0,
             MESSAGE_DIRECTION_INCOMING,
-            MESSAGE_STATUS_DELIVERED,
+            MessageStatus::Received,
         ))
         .unwrap();
     let ch_win = store
-        .fetch_channel_message_window(r_a, 2, Some(30.0), 2)
+        .fetch_channel_message_window(r_a, ra_ch2, Some(30.0), 2)
         .unwrap();
     assert_eq!(
         ch_win
@@ -336,7 +373,7 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
     );
     assert!(ch_win.has_more);
     let chc = store
-        .fetch_centered_channel_message_window(seed_uuid(303), r_a, 2, 1, 1)
+        .fetch_centered_channel_message_window(seed_uuid(303), r_a, ra_ch2, 1, 1)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -345,10 +382,10 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
     );
     assert!(chc.has_more_older && chc.has_more_newer);
     let ch_old = store
-        .fetch_channel_messages_older_than(chc.oldest_cursor.unwrap(), r_a, 2, 5)
+        .fetch_channel_messages_older_than(chc.oldest_cursor.unwrap(), r_a, ra_ch2, 5)
         .unwrap();
     let ch_new = store
-        .fetch_channel_messages_newer_than(chc.newest_cursor.unwrap(), r_a, 2, 5)
+        .fetch_channel_messages_newer_than(chc.newest_cursor.unwrap(), r_a, ra_ch2, 5)
         .unwrap();
     assert_eq!(
         ch_old.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
@@ -372,7 +409,7 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
             ),
         )
         .unwrap();
-    let mut dm_valid = make_msg(
+    let dm_valid = make_msg(
         seed_uuid(401),
         r_a,
         Some(contact_id),
@@ -381,10 +418,9 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
         10,
         10.0,
         MESSAGE_DIRECTION_INCOMING,
-        MESSAGE_STATUS_DELIVERED,
+        MessageStatus::Received,
     );
-    dm_valid.is_read = false;
-    let mut dm_wrong_radio = make_msg(
+    let dm_wrong_radio = make_msg(
         seed_uuid(402),
         r_b,
         Some(contact_id),
@@ -393,21 +429,19 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
         20,
         20.0,
         MESSAGE_DIRECTION_INCOMING,
-        MESSAGE_STATUS_DELIVERED,
+        MessageStatus::Received,
     );
-    dm_wrong_radio.is_read = false;
-    let mut ch_with_contact = make_msg(
+    let ch_with_contact = make_msg(
         seed_uuid(403),
         r_a,
         Some(contact_id),
-        Some(0),
+        Some(ra_ch0),
         "ch-with-contact",
         30,
         30.0,
         MESSAGE_DIRECTION_INCOMING,
-        MESSAGE_STATUS_DELIVERED,
+        MessageStatus::Received,
     );
-    ch_with_contact.is_read = false;
     for msg in [&dm_valid, &dm_wrong_radio, &ch_with_contact] {
         store.save_message(msg).unwrap();
     }
@@ -442,11 +476,10 @@ fn cursor_pages_stay_canonical_and_post_merge_reorder_matches_assembled_window()
     let (rid, cid) = (seed_uuid(1), seed_uuid(2));
     store
         .save_device(&make_device(
-            seed_uuid(9004),
             rid,
             seed_pubkey(0x04, 0).to_vec(),
             "R",
-            true,
+            mc1_store::backup::dto::PairingState::Paired,
             vec![],
             vec![],
         ))
@@ -468,7 +501,7 @@ fn cursor_pages_stay_canonical_and_post_merge_reorder_matches_assembled_window()
                 ts,
                 sort,
                 MESSAGE_DIRECTION_INCOMING,
-                MESSAGE_STATUS_DELIVERED,
+                MessageStatus::Received,
             ))
             .unwrap();
     }
@@ -519,4 +552,88 @@ fn cursor_pages_stay_canonical_and_post_merge_reorder_matches_assembled_window()
     merged.extend(page1.messages);
     merged.extend(seed.messages);
     assert_eq!(merged, assembled.messages);
+}
+
+#[test]
+fn initial_window_load_caps_at_200_rows_when_more_than_200_unread_exist() {
+    use mc1_store::store::message_window::MAX_INITIAL_PAGE_SIZE;
+
+    let (_dir, store) = open_temp_store();
+    let (rid, cid) = (seed_uuid(601), seed_uuid(602));
+    store
+        .save_device(&make_device(
+            rid,
+            seed_pubkey(0x60, 0).to_vec(),
+            "R",
+            mc1_store::backup::dto::PairingState::Paired,
+            vec![],
+            vec![],
+        ))
+        .unwrap();
+    let ch_id = store
+        .apply_channel_batch_sync_plan(
+            rid,
+            &ChannelBatchSyncPlan {
+                upserts: vec![ChannelSlotUpsert::InsertNew {
+                    slot: mc1_codecs::ChannelSlotIndex(0),
+                    name: "Public".to_owned(),
+                    secret: meshcore::Secret::new([0x61; 16]),
+                }],
+                deletions: Vec::new(),
+                message_wipes: Vec::new(),
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap()[0]
+        .id
+        .0;
+
+    for i in 1..=250u32 {
+        store
+            .save_message(&make_msg(
+                seed_uuid(700 + i),
+                rid,
+                Some(cid),
+                None,
+                &format!("dm-{i}"),
+                i,
+                f64::from(i),
+                MESSAGE_DIRECTION_INCOMING,
+                MessageStatus::Received,
+            ))
+            .unwrap();
+        store
+            .save_message(&make_msg(
+                seed_uuid(1_000 + i),
+                rid,
+                None,
+                Some(ch_id),
+                &format!("ch-{i}"),
+                i,
+                f64::from(i),
+                MESSAGE_DIRECTION_INCOMING,
+                MessageStatus::Received,
+            ))
+            .unwrap();
+    }
+
+    let dm_anchor = store
+        .fetch_dm_message_window(rid, cid, Some(1.0), 50)
+        .unwrap();
+    assert_eq!(dm_anchor.messages.len(), MAX_INITIAL_PAGE_SIZE);
+    assert!(dm_anchor.has_more);
+    assert_eq!(dm_anchor.messages.first().unwrap().timestamp, 51);
+    assert_eq!(dm_anchor.messages.last().unwrap().timestamp, 250);
+
+    let dm_floor = store.fetch_dm_message_window(rid, cid, None, 500).unwrap();
+    assert_eq!(dm_floor.messages.len(), MAX_INITIAL_PAGE_SIZE);
+    assert!(dm_floor.has_more);
+
+    let ch_anchor = store
+        .fetch_channel_message_window(rid, ch_id, Some(1.0), 50)
+        .unwrap();
+    assert_eq!(ch_anchor.messages.len(), MAX_INITIAL_PAGE_SIZE);
+    assert!(ch_anchor.has_more);
+    assert_eq!(ch_anchor.messages.first().unwrap().timestamp, 51);
+    assert_eq!(ch_anchor.messages.last().unwrap().timestamp, 250);
 }

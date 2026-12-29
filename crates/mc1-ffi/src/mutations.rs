@@ -1,17 +1,19 @@
-use crate::custom_types::{PublicKey32, UuidBytes};
+use crate::custom_types::UuidBytes;
 use crate::error::FfiError;
 use crate::runtime::Mc1Runtime;
 use mc1_app::{AppEngine, DirtyScopes, EngineClock, EngineEffect, EngineInput, SendPurgeFilter};
-use mc1_codecs::RadioId;
+use mc1_codecs::{ChannelId, PublicKey, RadioId};
 use mc1_store::backup::dto::{
-    BlockedChannelSenderDto, ConnectionMethodDto, DeviceDto, TelemetrySnapshotEntryDto,
+    BlockedChannelSenderDto, BluetoothAddress, DeviceDto, RadioEndpoint, TelemetrySnapshotEntryDto,
     TracePathRunDto,
 };
 use mc1_store::db::SqliteStore;
 use mc1_store::store::contacts::ContactLocalFieldsPatch;
 use mc1_store::store::message_search::SearchConversationKind;
 use mc1_store::store::{
-    BlockTransition, ChannelFloodScope, ContactNicknameUpdate, DebugLogEntryDto, LinkPreviewDataDto,
+    BlockTransition, ChannelFloodScope, ContactNicknameUpdate, DebugLogEntryDto,
+    LinkPreviewDataDto, TextRule, TextRulesKey, TextRulesKind, TextRulesPreference,
+    TextRulesSelection,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -20,8 +22,8 @@ pub enum FfiConversationMutationKey {
         contact_id: UuidBytes,
     },
     Channel {
-        radio_id: UuidBytes,
-        channel_index: u8,
+        radio_id: RadioId,
+        channel_id: ChannelId,
     },
     Room {
         session_id: UuidBytes,
@@ -34,8 +36,8 @@ pub enum DirectOrChannelTarget {
         contact_id: UuidBytes,
     },
     Channel {
-        radio_id: UuidBytes,
-        channel_index: u8,
+        radio_id: RadioId,
+        channel_id: ChannelId,
     },
 }
 
@@ -60,7 +62,7 @@ pub enum PureStoreMutation {
     },
 
     SetChannelNotificationLevel {
-        channel_id: UuidBytes,
+        channel_id: ChannelId,
         level: u8,
     },
     SetRoomNotificationLevel {
@@ -77,32 +79,29 @@ pub enum PureStoreMutation {
         updated_at: f64,
     },
     ClearDiscoveredNodes {
-        radio_id: UuidBytes,
+        radio_id: RadioId,
     },
     DeleteDiscoveredNode {
-        radio_id: UuidBytes,
+        radio_id: RadioId,
         public_key: Vec<u8>,
     },
 
     MarkMentionSeen {
         message_id: UuidBytes,
     },
-    MarkMessageAsRead {
-        message_id: UuidBytes,
-    },
 
     SetChannelFloodScope {
-        channel_id: UuidBytes,
+        channel_id: ChannelId,
         scope: ChannelFloodScope,
     },
     DeleteChannelMessagesFromSender {
-        radio_id: UuidBytes,
+        radio_id: RadioId,
         sender_name: String,
     },
 
     CreateSavedTracePath {
         id: Option<UuidBytes>,
-        radio_id: UuidBytes,
+        radio_id: RadioId,
         name: String,
         path_bytes: Vec<u8>,
         hash_size: i64,
@@ -122,18 +121,18 @@ pub enum PureStoreMutation {
     },
 
     UpdateDeviceOcv {
-        device_id: UuidBytes,
+        radio_id: RadioId,
         preset: String,
         custom_array: Option<String>,
     },
     UpdateDeviceWifiEndpoint {
-        device_id: UuidBytes,
+        radio_id: RadioId,
         host: String,
         port: u16,
         display_name: Option<String>,
     },
     UpdateDevicePreRepeatParams {
-        device_id: UuidBytes,
+        radio_id: RadioId,
         frequency: Option<u32>,
         bandwidth: Option<u32>,
         spreading_factor: Option<u8>,
@@ -141,7 +140,7 @@ pub enum PureStoreMutation {
     },
 
     ClearRxLogEntries {
-        radio_id: UuidBytes,
+        radio_id: RadioId,
     },
     SaveLinkPreview {
         preview: LinkPreviewDataDto,
@@ -163,9 +162,8 @@ pub enum PureStoreMutation {
         older_than: f64,
     },
     RecordSelfTelemetrySnapshot {
-        device_id: UuidBytes,
-        radio_id: UuidBytes,
-        node_public_key: PublicKey32,
+        radio_id: RadioId,
+        node_public_key: PublicKey,
         telemetry: Option<Vec<TelemetrySnapshotEntryDto>>,
         latitude: Option<f64>,
         longitude: Option<f64>,
@@ -181,6 +179,9 @@ pub enum EngineStoreMutation {
     },
     DeleteConversationMessages {
         target: DirectOrChannelTarget,
+    },
+    ClearRoomConversation {
+        session_id: UuidBytes,
     },
     DeleteContact {
         contact_id: UuidBytes,
@@ -199,32 +200,32 @@ pub enum EngineStoreMutation {
         ocv_custom_array: Option<String>,
     },
     RemoveContactFromWatchlist {
-        radio_id: UuidBytes,
+        radio_id: RadioId,
         contact_id: UuidBytes,
     },
     SaveBlockedChannelSender {
         id: UuidBytes,
-        radio_id: UuidBytes,
+        radio_id: RadioId,
         name: String,
         date_blocked: f64,
     },
     DeleteBlockedChannelSender {
-        radio_id: UuidBytes,
+        radio_id: RadioId,
         name: String,
     },
     AddKnownRegion {
-        radio_id: UuidBytes,
+        radio_id: RadioId,
         region: String,
     },
     RemoveKnownRegion {
-        radio_id: UuidBytes,
+        radio_id: RadioId,
         region: String,
     },
     DemoteDeviceToGhost {
-        device_id: UuidBytes,
+        radio_id: RadioId,
     },
     DeleteDevice {
-        device_id: UuidBytes,
+        radio_id: RadioId,
     },
 }
 
@@ -240,22 +241,22 @@ const SET: u8 = DirtyScopes::SETTINGS.bits();
 fn apply_known_region(
     store: &SqliteStore,
     engine: &mut AppEngine,
-    radio_id: UuidBytes,
+    radio_id: RadioId,
     region: &str,
     add: bool,
     clock: EngineClock,
     effects: &mut Vec<EngineEffect>,
 ) -> Result<(), FfiError> {
     if add {
-        store.add_device_known_region(radio_id, region)?;
+        store.add_device_known_region(radio_id.0, region)?;
     } else {
-        store.remove_device_known_region(radio_id, region)?;
+        store.remove_device_known_region(radio_id.0, region)?;
     }
     let active_matches = engine
         .active()
         .and_then(|a| a.radio_id())
-        .is_some_and(|active_rid| active_rid.0 == radio_id);
-    if active_matches && let Some(device) = store.fetch_device_by_radio_id(radio_id)? {
+        .is_some_and(|active_rid| active_rid == radio_id);
+    if active_matches && let Some(device) = store.fetch_device_by_radio_id(radio_id.0)? {
         effects.extend(engine.step(
             EngineInput::UpdateKnownRegions {
                 regions: device.known_regions,
@@ -266,18 +267,18 @@ fn apply_known_region(
     Ok(())
 }
 
-fn ensure_not_active_device(
+fn ensure_not_active_radio(
     engine: &AppEngine,
-    id: UuidBytes,
+    radio_id: RadioId,
     action: &str,
 ) -> Result<(), FfiError> {
     let is_active = engine
         .active()
-        .and_then(|a| a.device_id())
-        .is_some_and(|active_id| active_id.0 == id);
+        .and_then(|a| a.radio_id())
+        .is_some_and(|active_rid| active_rid == radio_id);
     if is_active {
         return Err(FfiError::InvalidState {
-            detail: format!("cannot {action} active device"),
+            detail: format!("cannot {action} active radio"),
         });
     }
     Ok(())
@@ -285,20 +286,14 @@ fn ensure_not_active_device(
 
 pub(crate) fn ensure_not_active_bluetooth_method(
     engine: &AppEngine,
-    peripheral_id: UuidBytes,
+    address: BluetoothAddress,
 ) -> Result<(), FfiError> {
-    let is_active_ble = engine
-        .active()
-        .is_some_and(|a| match a.connection_method() {
-            Some(ConnectionMethodDto::Bluetooth {
-                peripheral_uuid, ..
-            }) => *peripheral_uuid == peripheral_id,
-            Some(ConnectionMethodDto::Wifi { .. }) => false,
-            None => {
-                a.transport_id().0 == peripheral_id
-                    || a.device_id().is_some_and(|id| id.0 == peripheral_id)
-            }
-        });
+    let is_active_ble = engine.active().is_some_and(|a| match a.endpoint() {
+        Some(RadioEndpoint::Bluetooth {
+            address: active, ..
+        }) => *active == address,
+        Some(RadioEndpoint::Wifi(_)) | None => false,
+    });
     if is_active_ble {
         return Err(FfiError::InvalidState {
             detail: "cannot remove active bluetooth method".into(),
@@ -405,13 +400,12 @@ pub(crate) fn execute_pure_store_mutation(
             MSG
         }
         M::MarkFailedSendsSeen {
-            target:
-                C::Channel {
-                    radio_id,
-                    channel_index,
-                },
+            target: C::Channel {
+                radio_id,
+                channel_id,
+            },
         } => {
-            store.mark_failed_sends_seen_for_channel(radio_id, channel_index)?;
+            store.mark_failed_sends_seen_for_channel(radio_id.0, channel_id.0)?;
             MSG
         }
         M::MarkFailedSendsSeen {
@@ -421,7 +415,7 @@ pub(crate) fn execute_pure_store_mutation(
             ROOM
         }
         M::SetChannelNotificationLevel { channel_id, level } => {
-            store.set_channel_notification_level(channel_id, level)?;
+            store.set_channel_notification_level(channel_id.0, level)?;
             CHAN
         }
         M::SetRoomNotificationLevel { session_id, level } => {
@@ -441,33 +435,29 @@ pub(crate) fn execute_pure_store_mutation(
             CONTACT
         }
         M::ClearDiscoveredNodes { radio_id } => {
-            store.clear_discovered_nodes(radio_id)?;
+            store.clear_discovered_nodes(radio_id.0)?;
             CONTACT
         }
         M::DeleteDiscoveredNode {
             radio_id,
             public_key,
         } => flag(
-            store.delete_discovered_node_by_public_key(radio_id, &public_key)?,
+            store.delete_discovered_node_by_public_key(radio_id.0, &public_key)?,
             CONTACT,
         ),
         M::MarkMentionSeen { message_id } => {
             store.mark_mention_seen(message_id)?;
             MSG
         }
-        M::MarkMessageAsRead { message_id } => {
-            store.mark_message_as_read(message_id)?;
-            MSG
-        }
         M::SetChannelFloodScope { channel_id, scope } => {
-            store.set_channel_flood_scope(channel_id, scope)?;
+            store.set_channel_flood_scope(channel_id.0, scope)?;
             CHAN
         }
         M::DeleteChannelMessagesFromSender {
             radio_id,
             sender_name,
         } => flag(
-            store.delete_channel_messages_from_sender(radio_id, &sender_name)? > 0,
+            store.delete_channel_messages_from_sender(radio_id.0, &sender_name)? > 0,
             MSG | CHAN,
         ),
         M::CreateSavedTracePath {
@@ -483,7 +473,7 @@ pub(crate) fn execute_pure_store_mutation(
             let _ = match id {
                 Some(eid) => store.create_saved_trace_path_with_id(
                     eid,
-                    radio_id,
+                    radio_id.0,
                     &name,
                     &path_bytes,
                     hash_size,
@@ -491,7 +481,7 @@ pub(crate) fn execute_pure_store_mutation(
                     r,
                 )?,
                 None => store.create_saved_trace_path(
-                    radio_id,
+                    radio_id.0,
                     &name,
                     &path_bytes,
                     hash_size,
@@ -517,31 +507,31 @@ pub(crate) fn execute_pure_store_mutation(
             SET
         }
         M::UpdateDeviceOcv {
-            device_id,
+            radio_id,
             preset,
             custom_array,
         } => {
-            store.update_device_ocv_settings(device_id, &preset, custom_array.as_deref())?;
+            store.update_device_ocv_settings(radio_id.0, &preset, custom_array.as_deref())?;
             DEV | SET
         }
         M::UpdateDeviceWifiEndpoint {
-            device_id,
+            radio_id,
             host,
             port,
             display_name,
         } => flag(
-            store.update_device_wifi_endpoint(device_id, host, port, display_name)?,
+            store.update_device_wifi_endpoint(radio_id.0, host, port, display_name)?,
             DEV | SET,
         ),
         M::UpdateDevicePreRepeatParams {
-            device_id,
+            radio_id,
             frequency,
             bandwidth,
             spreading_factor,
             coding_rate,
         } => flag(
             store.update_device_pre_repeat_settings(
-                device_id,
+                radio_id.0,
                 frequency,
                 bandwidth,
                 spreading_factor,
@@ -550,7 +540,7 @@ pub(crate) fn execute_pure_store_mutation(
             DEV | SET,
         ),
         M::ClearRxLogEntries { radio_id } => {
-            store.clear_rx_log_entries(radio_id)?;
+            store.clear_rx_log_entries(radio_id.0)?;
             RX
         }
         M::SaveLinkPreview { preview } => {
@@ -588,7 +578,6 @@ pub(crate) fn execute_pure_store_mutation(
             WATCH,
         ),
         M::RecordSelfTelemetrySnapshot {
-            device_id,
             radio_id,
             node_public_key,
             telemetry,
@@ -603,9 +592,8 @@ pub(crate) fn execute_pure_store_mutation(
             flag(
                 store
                     .record_self_telemetry_snapshot(
-                        device_id,
-                        radio_id,
-                        &node_public_key,
+                        radio_id.0,
+                        &node_public_key.0,
                         telemetry.as_deref(),
                         loc,
                         captured_at,
@@ -656,21 +644,27 @@ pub(crate) fn execute_engine_store_mutation(
             MSG | CONTACT
         }
         M::DeleteConversationMessages {
-            target:
-                T::Channel {
-                    radio_id,
-                    channel_index,
-                },
+            target: T::Channel {
+                radio_id,
+                channel_id,
+            },
         } => {
             effects.extend(engine.purge_sends(
                 SendPurgeFilter::ChannelConversation {
-                    radio_id: RadioId(radio_id),
-                    channel_index,
+                    radio_id,
+                    channel_id: channel_id.0,
                 },
                 clock,
             )?);
-            store.clear_channel_conversation(radio_id, channel_index)?;
+            store.clear_channel_conversation(radio_id.0, channel_id.0)?;
             MSG | CHAN
+        }
+        M::ClearRoomConversation { session_id } => {
+            effects.extend(
+                engine.purge_sends(SendPurgeFilter::RoomConversation { session_id }, clock)?,
+            );
+            store.clear_room_conversation(session_id)?;
+            ROOM
         }
         M::DeleteContact { contact_id } => {
             if let Some(c) = store.fetch_contact_without_avatar_by_id(contact_id)? {
@@ -725,12 +719,8 @@ pub(crate) fn execute_engine_store_mutation(
             radio_id,
             contact_id,
         } => {
-            store.update_watchlist_membership(contact_id, radio_id, false)?;
-            effects.extend(engine.cancel_watchlist_for_contacts(
-                RadioId(radio_id),
-                &[contact_id],
-                clock,
-            )?);
+            store.update_watchlist_membership(contact_id, radio_id.0, false)?;
+            effects.extend(engine.cancel_watchlist_for_contacts(radio_id, &[contact_id], clock)?);
             CONTACT | WATCH
         }
         M::SaveBlockedChannelSender {
@@ -741,7 +731,7 @@ pub(crate) fn execute_engine_store_mutation(
         } => {
             store.save_blocked_channel_sender(&BlockedChannelSenderDto {
                 id,
-                radio_id,
+                radio_id: radio_id.0,
                 name,
                 date_blocked,
             })?;
@@ -749,7 +739,7 @@ pub(crate) fn execute_engine_store_mutation(
             CONTACT | MSG
         }
         M::DeleteBlockedChannelSender { radio_id, name } => {
-            store.delete_blocked_channel_sender(radio_id, &name)?;
+            store.delete_blocked_channel_sender(radio_id.0, &name)?;
             refresh(engine, &mut effects)?;
             CONTACT | MSG
         }
@@ -761,16 +751,13 @@ pub(crate) fn execute_engine_store_mutation(
             apply_known_region(store, engine, radio_id, &region, false, clock, &mut effects)?;
             DEV | RX
         }
-        M::DemoteDeviceToGhost { device_id } => {
-            ensure_not_active_device(engine, device_id, "demote")?;
-            flag(
-                store.demote_device_to_ghost(device_id)?.is_some(),
-                DEV | SET,
-            )
+        M::DemoteDeviceToGhost { radio_id } => {
+            ensure_not_active_radio(engine, radio_id, "demote")?;
+            flag(store.demote_device_to_ghost(radio_id.0)?, DEV | SET)
         }
-        M::DeleteDevice { device_id } => {
-            ensure_not_active_device(engine, device_id, "delete")?;
-            flag(store.delete_device(device_id)?, DEV | SET)
+        M::DeleteDevice { radio_id } => {
+            ensure_not_active_radio(engine, radio_id, "delete")?;
+            flag(store.delete_device(radio_id.0)?, DEV | SET)
         }
     };
     dirty |= DirtyScopes::from_bits(bits);
@@ -792,16 +779,16 @@ impl Mc1Runtime {
                 }
                 DirectOrChannelTarget::Channel {
                     radio_id,
-                    channel_index,
-                } => Ok(s.mark_channel_mentions_seen_returning_ids(radio_id, channel_index)?),
+                    channel_id,
+                } => Ok(s.mark_channel_mentions_seen_returning_ids(radio_id.0, channel_id.0)?),
             },
         )
     }
 
     pub fn touch_contact_heard(
         &self,
-        radio_id: UuidBytes,
-        public_key: PublicKey32,
+        radio_id: RadioId,
+        public_key: PublicKey,
         at_epoch_secs: f64,
         unix_secs: u32,
     ) -> Result<bool, FfiError> {
@@ -810,8 +797,8 @@ impl Mc1Runtime {
             |u| *u,
             |s| {
                 Ok(s.touch_contact_heard(
-                    radio_id,
-                    &public_key,
+                    radio_id.0,
+                    &public_key.0,
                     at_epoch_secs,
                     f64::from(unix_secs),
                 )?)
@@ -821,8 +808,62 @@ impl Mc1Runtime {
 
     pub fn remove_bluetooth_method(
         &self,
-        peripheral_id: UuidBytes,
+        address: BluetoothAddress,
     ) -> Result<Option<DeviceDto>, FfiError> {
-        self.remove_bluetooth_method_on_worker(peripheral_id)
+        self.remove_bluetooth_method_on_worker(address)
+    }
+
+    pub fn upsert_text_rule(&self, rule: TextRule) -> Result<bool, FfiError> {
+        self.mutate_text_rules_on_worker(move |s| {
+            let changed = s.upsert_text_rule(&rule)?;
+            Ok((changed, changed))
+        })
+    }
+
+    pub fn delete_text_rule(&self, id: UuidBytes) -> Result<bool, FfiError> {
+        self.mutate_text_rules_on_worker(move |s| {
+            let changed = s.delete_text_rule(id)?;
+            Ok((changed, changed))
+        })
+    }
+
+    pub fn replace_text_rules(&self, rules: Vec<TextRule>) -> Result<(), FfiError> {
+        self.mutate_text_rules_on_worker(move |s| {
+            s.replace_text_rules(&rules)?;
+            Ok(((), true))
+        })
+    }
+
+    pub fn set_text_rules_selection(
+        &self,
+        kind: TextRulesKind,
+        selection: TextRulesSelection,
+    ) -> Result<(), FfiError> {
+        self.mutate_text_rules_on_worker(move |s| {
+            s.set_text_rules_selection(kind, &selection)?;
+            Ok(((), true))
+        })
+    }
+
+    pub fn set_conversation_text_rules_override(
+        &self,
+        kind: TextRulesKind,
+        key: TextRulesKey,
+        enabled: Option<bool>,
+    ) -> Result<bool, FfiError> {
+        self.mutate_text_rules_on_worker(move |s| {
+            let changed = s.set_conversation_text_rules_override(kind, key, enabled)?;
+            Ok((changed, changed))
+        })
+    }
+
+    pub fn save_text_rules_preference(
+        &self,
+        preference: TextRulesPreference,
+    ) -> Result<(), FfiError> {
+        self.mutate_text_rules_on_worker(move |s| {
+            s.save_text_rules_preference(&preference)?;
+            Ok(((), true))
+        })
     }
 }

@@ -13,9 +13,9 @@ use crate::watchlist::{
     WatchlistFailureEntry, WatchlistPhase, WatchlistRefreshScope, WatchlistTargetOutcome,
 };
 use mc1_codecs::{
-    ChannelSlotIndex, DeviceId, LinkGeneration, MonotonicMillis, PublicKey, RadioId, UnixSeconds,
+    ChannelSlotIndex, LinkGeneration, MonotonicMillis, PublicKey, RadioId, UnixSeconds,
 };
-use mc1_store::backup::dto::ConnectionMethodDto;
+use mc1_store::backup::dto::{BluetoothAddress, RadioEndpoint};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use meshcore::OtherParamsConfig;
 use meshcore::lpp::LppDataPoint;
@@ -262,7 +262,6 @@ pub enum EngineConnectionState {
     },
     Ready {
         generation: LinkGeneration,
-        device_id: DeviceId,
         radio_id: RadioId,
         public_key: PublicKey,
     },
@@ -370,8 +369,7 @@ impl DmSendBudget {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineInput {
     TransportConnected {
-        transport_id: DeviceId,
-        connection_method: Option<ConnectionMethodDto>,
+        endpoint: Option<RadioEndpoint>,
         utc_offset_secs: Option<i32>,
     },
     TransportDisconnected {
@@ -402,7 +400,7 @@ pub enum EngineInput {
     },
     SetActiveConversation {
         contact_id: Option<UuidBytes>,
-        channel_index: Option<u8>,
+        channel_id: Option<UuidBytes>,
     },
     SetTextRulesPreference(Option<mc1_store::store::TextRulesPreference>),
     RefreshBlockedNames,
@@ -427,22 +425,34 @@ pub enum EngineInput {
     },
     EnqueueChannelMessage {
         message_id: UuidBytes,
-        channel_index: u8,
+        channel_id: UuidBytes,
         text: String,
         text_type: u8,
         is_resend: bool,
         force_group_text: bool,
     },
+    EnqueueChannelDatagram {
+        message_id: UuidBytes,
+        channel_id: UuidBytes,
+        payload_kind: mc1_store::backup::dto::MessagePayloadKind,
+        media_blob: Vec<u8>,
+        is_resend: bool,
+    },
     EnqueueReaction {
-        message_id: Option<UuidBytes>,
+        reaction_id: Option<UuidBytes>,
         target_message_id: UuidBytes,
         emoji: String,
         contact_id: Option<UuidBytes>,
-        channel_index: Option<u8>,
+        channel_id: Option<UuidBytes>,
         sender_name: String,
     },
+    RetryReaction {
+        reaction_id: UuidBytes,
+    },
+    DeleteReaction {
+        reaction_id: UuidBytes,
+    },
     BeginRadioErase {
-        device_id: DeviceId,
         radio_id: RadioId,
         is_factory_reset: bool,
     },
@@ -597,6 +607,11 @@ pub enum EngineInput {
         op_id: RemoteOpId,
         channel_index: u8,
     },
+    DeleteChannel {
+        op_id: RemoteOpId,
+        radio_id: RadioId,
+        channel_id: UuidBytes,
+    },
     AddContact {
         op_id: RemoteOpId,
         contact: Box<MeshContact>,
@@ -717,7 +732,7 @@ pub enum TransportDirective {
     PrepareForBackground,
     RemovePairing {
         radio_id: RadioId,
-        pairing_id: UuidBytes,
+        bluetooth_address: Option<BluetoothAddress>,
     },
 }
 
@@ -732,7 +747,6 @@ impl TransportDirective {
 pub enum PushEvent {
     ConnectionStateChanged(EngineConnectionState),
     IdentityImportSucceeded {
-        device_id: DeviceId,
         radio_id: RadioId,
         public_key: PublicKey,
     },
@@ -748,7 +762,7 @@ pub enum PushEvent {
     },
     MessageStatusResolved {
         message_id: UuidBytes,
-        status: i64,
+        status: mc1_store::backup::dto::MessageStatus,
         round_trip_time: Option<u32>,
         timestamp_updated: bool,
     },
@@ -805,7 +819,7 @@ pub enum PushEvent {
         radio_id: RadioId,
         message_id: UuidBytes,
         contact_id: Option<UuidBytes>,
-        channel_index: Option<u8>,
+        channel_id: Option<UuidBytes>,
         suppress_notification: bool,
     },
     ReactionCommitted {
@@ -813,7 +827,24 @@ pub enum PushEvent {
         message_id: UuidBytes,
         summary: String,
         contact_id: Option<UuidBytes>,
-        channel_index: Option<u8>,
+        channel_id: Option<UuidBytes>,
+    },
+    ReactionStatusResolved {
+        radio_id: RadioId,
+        reaction_id: UuidBytes,
+        message_id: UuidBytes,
+        status: mc1_store::backup::dto::ReactionStatus,
+        summary: Option<String>,
+        contact_id: Option<UuidBytes>,
+        channel_id: Option<UuidBytes>,
+    },
+    ReactionDeleted {
+        radio_id: RadioId,
+        reaction_id: UuidBytes,
+        message_id: UuidBytes,
+        summary: Option<String>,
+        contact_id: Option<UuidBytes>,
+        channel_id: Option<UuidBytes>,
     },
     InboundCliResponse {
         radio_id: RadioId,
@@ -834,7 +865,7 @@ pub enum PushEvent {
     RoomMessageStatusUpdated {
         session_id: UuidBytes,
         message_id: UuidBytes,
-        status: i64,
+        status: mc1_store::backup::dto::RoomMessageStatus,
     },
     RoomConnectionRecovered {
         session_id: UuidBytes,
@@ -917,14 +948,24 @@ impl PushEvent {
             }
             Self::InboundMessageCommitted {
                 contact_id,
-                channel_index,
+                channel_id,
+                ..
+            }
+            | Self::ReactionStatusResolved {
+                contact_id,
+                channel_id,
+                ..
+            }
+            | Self::ReactionDeleted {
+                contact_id,
+                channel_id,
                 ..
             } => {
                 let mut scopes = DirtyScopes::MESSAGES;
                 if contact_id.is_some() {
                     scopes |= DirtyScopes::CONTACTS;
                 }
-                if channel_index.is_some() {
+                if channel_id.is_some() {
                     scopes |= DirtyScopes::CHANNELS;
                 }
                 scopes

@@ -2,16 +2,38 @@ import Foundation
 import os
 import UserNotifications
 
+public enum NotificationChannelTarget: Sendable, Equatable {
+  case channelID(UUID)
+  /// Read-only fallback for pre-upgrade delivered notifications that only carried `channelIndex`.
+  case legacySlotIndex(UInt8)
+
+  public var legacySlotIndex: UInt8? {
+    if case let .legacySlotIndex(index) = self {
+      return index
+    }
+    return nil
+  }
+
+  public func resolveChannel(radioID: UUID, in dataStore: RustDataStore) async -> ChannelDTO? {
+    switch self {
+    case let .channelID(id):
+      try? await dataStore.fetchChannel(id: id)
+    case let .legacySlotIndex(index):
+      try? await dataStore.fetchChannel(radioID: radioID, index: index)
+    }
+  }
+}
+
 public enum NotificationUserAction: Sendable, Equatable {
   case directMessageReply(contactID: UUID, text: String)
-  case channelReply(radioID: UUID, channelIndex: UInt8, text: String)
+  case channelReply(radioID: UUID, channel: NotificationChannelTarget, text: String)
   case directMessageMarkAsRead(contactID: UUID, messageID: UUID)
-  case channelMarkAsRead(radioID: UUID, channelIndex: UInt8, messageID: UUID)
+  case channelMarkAsRead(radioID: UUID, channel: NotificationChannelTarget, messageID: UUID)
   case roomMarkAsRead(sessionID: UUID, messageID: UUID)
-  case reactionTap(contactID: UUID?, channelIndex: UInt8?, radioID: UUID?, messageID: UUID)
+  case reactionTap(contactID: UUID?, channel: NotificationChannelTarget?, radioID: UUID?, messageID: UUID)
   case newContactTap(contactID: UUID)
   case directMessageTap(contactID: UUID)
-  case channelTap(radioID: UUID, channelIndex: UInt8)
+  case channelTap(radioID: UUID, channel: NotificationChannelTarget)
   case roomTap(sessionID: UUID)
 }
 
@@ -29,9 +51,9 @@ public extension NotificationService {
       if let contactID = uuidValue(forKey: "contactID", in: userInfo) {
         return .directMessageReply(contactID: contactID, text: replyText)
       }
-      if let channelIndex = channelIndexValue(in: userInfo),
+      if let channel = channelTargetValue(in: userInfo),
          let radioID = uuidValue(forKey: "radioID", in: userInfo) {
-        return .channelReply(radioID: radioID, channelIndex: channelIndex, text: replyText)
+        return .channelReply(radioID: radioID, channel: channel, text: replyText)
       }
       return nil
 
@@ -40,9 +62,9 @@ public extension NotificationService {
       if let contactID = uuidValue(forKey: "contactID", in: userInfo) {
         return .directMessageMarkAsRead(contactID: contactID, messageID: messageID)
       }
-      if let channelIndex = channelIndexValue(in: userInfo),
+      if let channel = channelTargetValue(in: userInfo),
          let radioID = uuidValue(forKey: "radioID", in: userInfo) {
-        return .channelMarkAsRead(radioID: radioID, channelIndex: channelIndex, messageID: messageID)
+        return .channelMarkAsRead(radioID: radioID, channel: channel, messageID: messageID)
       }
       if let sessionID = uuidValue(forKey: "sessionID", in: userInfo) {
         return .roomMarkAsRead(sessionID: sessionID, messageID: messageID)
@@ -55,7 +77,7 @@ public extension NotificationService {
          let messageID = uuidValue(forKey: "messageID", in: userInfo) {
         return .reactionTap(
           contactID: uuidValue(forKey: "contactID", in: userInfo),
-          channelIndex: channelIndexValue(in: userInfo),
+          channel: channelTargetValue(in: userInfo),
           radioID: uuidValue(forKey: "radioID", in: userInfo),
           messageID: messageID
         )
@@ -65,9 +87,9 @@ public extension NotificationService {
           ? .newContactTap(contactID: contactID)
           : .directMessageTap(contactID: contactID)
       }
-      if let channelIndex = channelIndexValue(in: userInfo),
+      if let channel = channelTargetValue(in: userInfo),
          let radioID = uuidValue(forKey: "radioID", in: userInfo) {
-        return .channelTap(radioID: radioID, channelIndex: channelIndex)
+        return .channelTap(radioID: radioID, channel: channel)
       }
       if let sessionID = uuidValue(forKey: "sessionID", in: userInfo) {
         return .roomTap(sessionID: sessionID)
@@ -84,9 +106,9 @@ public extension NotificationService {
        contactID == activeContactID {
       return []
     }
-    if let channelIndex = Self.channelIndexValue(in: userInfo),
+    if let channelID = Self.uuidValue(forKey: "channelID", in: userInfo),
        let radioID = Self.uuidValue(forKey: "radioID", in: userInfo),
-       channelIndex == activeChannelIndex,
+       channelID == activeChannelID,
        radioID == activeChannelRadioID {
       return []
     }
@@ -128,6 +150,13 @@ public extension NotificationService {
       options: [.customDismissAction]
     )
 
+    let channelMessageReadOnlyCategory = UNNotificationCategory(
+      identifier: NotificationCategory.channelMessageReadOnly.rawValue,
+      actions: [markReadAction],
+      intentIdentifiers: [],
+      options: [.customDismissAction]
+    )
+
     let roomMessageCategory = UNNotificationCategory(
       identifier: NotificationCategory.roomMessage.rawValue,
       actions: [markReadAction],
@@ -152,6 +181,7 @@ public extension NotificationService {
     return [
       directMessageCategory,
       channelMessageCategory,
+      channelMessageReadOnlyCategory,
       roomMessageCategory,
       reactionCategory,
       lowBatteryCategory
@@ -182,7 +212,7 @@ public extension NotificationService {
   static func postChannelQuickReplyFailedNotification(
     channelName: String,
     radioID: UUID,
-    channelIndex: UInt8,
+    channelID: UUID,
     stringProvider: (any NotificationStringProvider)? = nil,
     systemOperations: SystemOperations = .live
   ) async {
@@ -190,7 +220,7 @@ public extension NotificationService {
     let request = channelQuickReplyFailedRequest(
       channelName: channelName,
       radioID: radioID,
-      channelIndex: channelIndex,
+      channelID: channelID,
       stringProvider: stringProvider
     )
     await addNotificationRequest(request, via: systemOperations)
@@ -222,7 +252,7 @@ public extension NotificationService {
   static func channelQuickReplyFailedRequest(
     channelName: String,
     radioID: UUID,
-    channelIndex: UInt8,
+    channelID: UUID,
     stringProvider: (any NotificationStringProvider)?
   ) -> UNNotificationRequest {
     let content = UNMutableNotificationContent()
@@ -231,13 +261,13 @@ public extension NotificationService {
       ?? "Your reply to \(channelName) couldn't be sent."
     content.sound = .default
     content.userInfo = [
-      "channelIndex": Int(channelIndex),
+      "channelID": channelID.uuidString,
       "radioID": radioID.uuidString,
       "type": "channelQuickReplyFailed"
     ]
 
     return UNNotificationRequest(
-      identifier: "channel-reply-failed-\(radioID.uuidString)-\(channelIndex)-\(Date().timeIntervalSince1970)",
+      identifier: "channel-reply-failed-\(radioID.uuidString)-\(channelID.uuidString)-\(Date().timeIntervalSince1970)",
       content: content,
       trigger: nil
     )
@@ -256,6 +286,16 @@ public extension NotificationService {
 
   private nonisolated static func uuidValue(forKey key: String, in userInfo: [AnyHashable: Any]) -> UUID? {
     (userInfo[key] as? String).flatMap(UUID.init(uuidString:))
+  }
+
+  private nonisolated static func channelTargetValue(in userInfo: [AnyHashable: Any]) -> NotificationChannelTarget? {
+    if let channelID = uuidValue(forKey: "channelID", in: userInfo) {
+      return .channelID(channelID)
+    }
+    if let channelIndex = channelIndexValue(in: userInfo) {
+      return .legacySlotIndex(channelIndex)
+    }
+    return nil
   }
 
   private nonisolated static func channelIndexValue(in userInfo: [AnyHashable: Any]) -> UInt8? {

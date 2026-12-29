@@ -10,12 +10,12 @@ enum DeviceSelectionFilter {
   static func isConnectable(_ device: DeviceDTO, pairedAccessoryIDs: Set<UUID>, hasSystemPairingRegistry: Bool = true) -> Bool {
     if device.connectionMethods.contains(where: \.isWiFi) { return true }
     guard hasSystemPairingRegistry else {
-      // No AccessorySetupKit registry to validate against (macOS). A real saved BLE
-      // device retains its `.bluetooth` connection method, while demoted ghosts and
-      // backup shadows have it stripped — so the method itself is the reachability signal.
-      return device.connectionMethods.contains(where: \.isBluetooth)
+      return device.pairingState == .paired && device.connectionMethods.contains(where: \.isBluetooth)
     }
-    return pairedAccessoryIDs.contains(device.id)
+    guard device.pairingState == .paired, let peripheralID = device.bluetoothPeripheralID else {
+      return false
+    }
+    return pairedAccessoryIDs.contains(peripheralID)
   }
 }
 
@@ -157,7 +157,7 @@ struct DeviceSelectionSheet: View {
   private func deleteDevice(_ device: DeviceDTO) {
     Task {
       do {
-        try await appState.connectionManager.deleteDevice(id: device.id)
+        try await appState.connectionManager.deleteDevice(radioID: device.radioID)
         await loadDevices()
       } catch DevicePairingError.cancelled {
       } catch {
@@ -187,50 +187,51 @@ private struct DeviceListView: View {
     List {
       Section {
         ForEach(connectable) { device in
-          let selected = device.savedDeviceConnectTarget
-          let connectsViaWiFi = if case .wifi = selected { true } else { false }
-          let advertiseID = device.bluetoothPeripheralID ?? device.id
-          let tier = connectsViaWiFi ? nil : tracker.signalTier(for: advertiseID)
-          let choice = DeviceConnectionChoice.make(
-            device: device,
-            bluetoothAdvertising: tracker.isAdvertising(advertiseID),
-            selected: selected
-          )
-          HStack(spacing: 0) {
-            Button {
-              onConnect(device, selected)
-            } label: {
-              DeviceRow(
-                device: device,
-                dialTarget: selected,
-                connectsViaWiFi: connectsViaWiFi,
-                isConnectedElsewhere: devicesConnectedElsewhere.contains(device.id),
-                signalTier: tier
-              )
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .contentShape(.rect)
-            }
-            .buttonStyle(.borderless)
-            .contextMenu {
-              if device.wifiConnectionMethod != nil {
-                Button {
-                  editingWiFiDevice = device
-                } label: {
-                  Label(L10n.Localizable.Common.edit, systemImage: "pencil")
-                }
-                Divider()
-              }
-
-              Button(role: .destructive) {
-                onDelete(device)
+          if let selected = device.savedDeviceConnectTarget {
+            let connectsViaWiFi = if case .wifi = selected { true } else { false }
+            let advertiseID = device.bluetoothPeripheralID ?? device.radioID
+            let tier = connectsViaWiFi ? nil : tracker.signalTier(for: advertiseID)
+            let choice = DeviceConnectionChoice.make(
+              device: device,
+              bluetoothAdvertising: tracker.isAdvertising(advertiseID),
+              selected: selected
+            )
+            HStack(spacing: 0) {
+              Button {
+                onConnect(device, selected)
               } label: {
-                Label(L10n.Localizable.Common.delete, systemImage: "trash")
+                DeviceRow(
+                  device: device,
+                  dialTarget: selected,
+                  connectsViaWiFi: connectsViaWiFi,
+                  isConnectedElsewhere: devicesConnectedElsewhere.contains(device.id),
+                  signalTier: tier
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
               }
-            }
+              .buttonStyle(.borderless)
+              .contextMenu {
+                if device.wifiConnectionMethod != nil {
+                  Button {
+                    editingWiFiDevice = device
+                  } label: {
+                    Label(L10n.Localizable.Common.edit, systemImage: "pencil")
+                  }
+                  Divider()
+                }
 
-            if case let .available(bluetooth, wifi) = choice {
-              DeviceConnectionMenu(bluetooth: bluetooth, wifi: wifi) { target in
-                onConnect(device, target)
+                Button(role: .destructive) {
+                  onDelete(device)
+                } label: {
+                  Label(L10n.Localizable.Common.delete, systemImage: "trash")
+                }
+              }
+
+              if case let .available(bluetooth, wifi) = choice {
+                DeviceConnectionMenu(bluetooth: bluetooth, wifi: wifi) { target in
+                  onConnect(device, target)
+                }
               }
             }
           }

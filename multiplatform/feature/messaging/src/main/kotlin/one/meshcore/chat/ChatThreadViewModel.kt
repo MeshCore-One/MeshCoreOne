@@ -9,8 +9,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.MessageDto
+import one.meshcore.backup.OutgoingReactionRow
 import one.meshcore.chat.linkpreview.LinkPreviewCache
 import one.meshcore.chat.linkpreview.LinkPreviewController
 import one.meshcore.chat.linkpreview.clear
@@ -18,6 +20,7 @@ import one.meshcore.chat.linkpreview.previewState
 import one.meshcore.chat.linkpreview.rehydrate
 import one.meshcore.chat.reactions.ReactionParser
 import one.meshcore.chat.reactions.ReactionService
+import one.meshcore.chat.reactions.ReactionStore
 import one.meshcore.map.MapSnapshotStore
 import one.meshcore.map.shouldClearMapSnapshotFailures
 import one.meshcore.model.MessageStatus
@@ -38,6 +41,7 @@ class ChatThreadViewModel(
         val store: () -> ChatThreadStore?,
         val messageService: () -> MessageService?,
         val currentContact: () -> ContactDto?,
+        val currentChannel: () -> ChannelDto? = { null },
         val unreadCount: () -> Int,
         val isReady: () -> Boolean,
         val envInputs: () -> EnvInputs,
@@ -49,6 +53,7 @@ class ChatThreadViewModel(
         val linkPreviewCache: () -> LinkPreviewCache? = { null },
         val malwareFilter: () -> MalwareDomainFilter? = { null },
         val reactionService: () -> ReactionService? = { null },
+        val reactionStore: () -> ReactionStore? = { null },
         val pendingScrollRequest: () -> ChatScrollRequest?,
         val consumePendingScrollRequest: (Uuid) -> Boolean,
         val onTransientSearchHighlight: (Uuid, List<String>) -> Unit = { _, _ -> },
@@ -86,6 +91,7 @@ class ChatThreadViewModel(
     internal var channelSenderIndex = ChannelSenderIndex.EMPTY
     internal var lastEnvWasOffline: Boolean? = null
     internal var lastAppliedEnv: EnvInputs? = null
+    internal var failedOutgoingReactionsByMessageID: Map<Uuid, List<OutgoingReactionRow>> = emptyMap()
     val messages: ChatErrorMessages get() = dependencies.errorMessages()
 
     internal var eventJobs: List<Job> = emptyList()
@@ -196,7 +202,7 @@ suspend fun ChatThreadViewModel.handleIncoming(event: IncomingMessageEvent) {
         is IncomingMessageEvent.ChannelMessageReceived -> {
             val key = conversationID.conversation
             if (key is ChatConversationID.ConversationKey.Channel &&
-                key.channelIndex == event.channelIndex &&
+                key.channelID == event.channelID &&
                 event.message.radioID == conversationID.radioID
             ) {
                 admission.admit(event.message)
@@ -229,6 +235,20 @@ suspend fun ChatThreadViewModel.handleStatus(event: MessageStatusEvent) {
         is MessageStatusEvent.Retrying -> writer?.enqueueReload(event.messageID)
         is MessageStatusEvent.HeardRepeatRecorded -> writer?.enqueueReload(event.messageID)
         is MessageStatusEvent.ReactionCommitted -> writer?.enqueueReload(event.messageID)
+        is MessageStatusEvent.ReactionStatusResolved -> {
+            writer?.enqueueReload(event.messageID)
+            refreshFailedOutgoingReactions()
+            if (event.status.isFailed) {
+                markFailedReactionSeenIfCurrent(event.contactID, event.channelID, event.messageID)
+            }
+            dependencies.onConversationsChanged()
+        }
+        is MessageStatusEvent.ReactionDeleted -> {
+            writer?.enqueueReload(event.messageID)
+            removeFailedOutgoingReaction(event.reactionID)
+            publish()
+            dependencies.onConversationsChanged()
+        }
         is MessageStatusEvent.MessagesRegionUpdated ->
             writer?.enqueueReload(event.messageIDs.toSet())
 
@@ -250,7 +270,7 @@ private suspend fun ChatThreadViewModel.presentFailedOutgoingReaction(messageID:
         is ChatConversationID.ConversationKey.Dm ->
             message.radioID == conversationID.radioID && message.contactID == key.contactID
         is ChatConversationID.ConversationKey.Channel ->
-            message.radioID == conversationID.radioID && message.channelIndex == key.channelIndex
+            message.radioID == conversationID.radioID && message.channelID == key.channelID
     }
     if (!current) return
     sendErrorMessage = messages.unableToSend
@@ -282,6 +302,10 @@ suspend fun ChatThreadViewModel.retryMessage(messageID: Uuid, isResend: Boolean 
     sendActions.retryMessage(messageID, isResend)
 
 suspend fun ChatThreadViewModel.deleteMessage(messageID: Uuid) = sendActions.deleteMessage(messageID)
+
+suspend fun ChatThreadViewModel.retryReaction(reactionID: Uuid) = sendActions.retryReaction(reactionID)
+
+suspend fun ChatThreadViewModel.deleteReaction(reactionID: Uuid) = sendActions.deleteReaction(reactionID)
 
 fun ChatThreadViewModel.surfaceReactionFailure(error: Throwable) {
     errorMessage = messages.userFacing(error, messages.sendFailed)
@@ -462,6 +486,7 @@ internal fun ChatThreadViewModel.publish() {
         channelSenderOrder = channelSenderIndex.order,
         firstSnapshot = currentFirstSnapshot(),
         itemIndexByID = coordinatorState.itemIndexByID,
+        failedOutgoingReactionsByMessageID = failedOutgoingReactionsByMessageID,
     )
 }
 

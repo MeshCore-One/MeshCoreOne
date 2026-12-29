@@ -42,7 +42,7 @@ struct ChatViewModelCoordinatorSharingTests {
       id: UUID(),
       radioID: radioID,
       contactID: contactID,
-      channelIndex: nil,
+      channelID: nil,
       text: "shared",
       timestamp: 1000,
       createdAt: Date(timeIntervalSince1970: 1000),

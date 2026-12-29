@@ -11,14 +11,30 @@ use meshcore::{ContactFlags, ContactType, MeshContact};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-pub(crate) const CONTACT_SELECT_COLS: &str = "id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, last_heard_timestamp, nickname, is_blocked, is_muted, is_pinned, last_message_date, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version";
+pub(crate) const CONTACT_STAGE_COLS: &str = "id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, last_heard_timestamp, nickname, is_blocked, is_muted, is_pinned, last_message_date, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version";
 
-const CONTACT_SELECT_COLS_JOIN: &str = "c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.last_modified, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, (a.public_key IS NOT NULL), a.updated_at";
+const CONTACT_SELECT_COLS_WITH_RADIO: &str = "c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.last_modified, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, c.last_read_watermark, c.has_unread_reminder, r.public_key";
+
+const CONTACT_SELECT_COLS_JOIN: &str = "c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.last_modified, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, c.last_read_watermark, c.has_unread_reminder, r.public_key, (a.public_key IS NOT NULL), a.updated_at";
+
+pub(crate) fn is_virtual_local_cli_pk(contact_pk: &[u8], radio_pk: Option<&[u8]>) -> bool {
+    radio_pk
+        .and_then(mc1_codecs::zc_vcontact_public_key)
+        .is_some_and(|vpk| contact_pk == vpk.as_slice())
+}
+
+fn map_contact_with_radio_pk_row(row: &Row<'_>) -> Result<ContactDto, StorageError> {
+    let mut contact = map_contact_row(row)?;
+    let radio_pk: Option<Vec<u8>> = row.get(26)?;
+    contact.is_virtual_local_cli =
+        is_virtual_local_cli_pk(&contact.public_key, radio_pk.as_deref());
+    Ok(contact)
+}
 
 fn map_contact_with_meta_row(row: &Row<'_>) -> Result<ContactDto, StorageError> {
-    let mut contact = map_contact_row(row)?;
-    contact.has_avatar = row.get(24)?;
-    contact.avatar_updated_at = row.get(25)?;
+    let mut contact = map_contact_with_radio_pk_row(row)?;
+    contact.has_avatar = row.get(27)?;
+    contact.avatar_updated_at = row.get(28)?;
     Ok(contact)
 }
 
@@ -31,23 +47,25 @@ pub(crate) fn map_contact_row(row: &Row<'_>) -> Result<ContactDto, StorageError>
         latitude: g 9, longitude: g 10, last_modified: g 11,
         last_heard_timestamp = Some(row.get(12)?), nickname: g 13, is_blocked: g 14,
         is_muted: g 15, is_favorite = (flags & ContactFlags::FAVORITE.0) != 0,
-        is_pinned: g 16, last_message_date: g 17, unread_count: g 18,
-        unread_mention_count: g 19, ocv_preset: g 20, custom_ocv_array_string: g 21,
-        is_my_node: g 22, my_node_firmware_version: g 23, avatar_image_data = None,
-        has_avatar = false, avatar_updated_at = None,
+        is_pinned: g 16, is_virtual_local_cli = false, last_message_date: g 17,
+        unread_count: g 18, unread_mention_count: g 19, ocv_preset: g 20,
+        custom_ocv_array_string: g 21, is_my_node: g 22, my_node_firmware_version: g 23,
+        last_read_watermark: g 24, has_unread_reminder: g 25,
+        avatar_image_data = None, has_avatar = false, avatar_updated_at = None,
     })
 }
 
-const CONTACT_JOIN_FROM: &str =
-    "contacts c LEFT JOIN contact_avatars a ON a.public_key = c.public_key";
+const CONTACT_RADIO_JOIN_FROM: &str = "contacts c LEFT JOIN radios r ON r.radio_id = c.radio_id";
+const CONTACT_JOIN_FROM: &str = "contacts c LEFT JOIN radios r ON r.radio_id = c.radio_id LEFT JOIN contact_avatars a ON a.public_key = c.public_key";
 
-pub(crate) fn query_contact_without_avatar_opt(
+pub(crate) fn query_contact_without_avatar_by_id_conn(
     conn: &Connection,
-    where_clause: &str,
-    param: &dyn rusqlite::ToSql,
+    id: &UuidBytes,
 ) -> Result<Option<ContactDto>, StorageError> {
-    let sql = format!("SELECT {CONTACT_SELECT_COLS} FROM contacts WHERE {where_clause} LIMIT 1;");
-    query_opt(conn, &sql, [param], map_contact_row)
+    let sql = format!(
+        "SELECT {CONTACT_SELECT_COLS_WITH_RADIO} FROM {CONTACT_RADIO_JOIN_FROM} WHERE c.id = ?1 LIMIT 1;"
+    );
+    query_opt(conn, &sql, [&id[..]], map_contact_with_radio_pk_row)
 }
 
 fn query_contacts_list(
@@ -55,8 +73,10 @@ fn query_contacts_list(
     where_clause: &str,
     params: impl rusqlite::Params,
 ) -> Result<Vec<ContactDto>, StorageError> {
-    let sql = format!("SELECT {CONTACT_SELECT_COLS} FROM contacts WHERE {where_clause};");
-    store.with_read(|conn| query_all(conn, &sql, params, map_contact_row))
+    let sql = format!(
+        "SELECT {CONTACT_SELECT_COLS_WITH_RADIO} FROM {CONTACT_RADIO_JOIN_FROM} WHERE {where_clause};"
+    );
+    store.with_read(|conn| query_all(conn, &sql, params, map_contact_with_radio_pk_row))
 }
 
 fn query_contacts_meta_list(
@@ -82,12 +102,11 @@ fn query_contact_meta_opt(
     store.with_read(|conn| query_opt(conn, &sql, params, map_contact_with_meta_row))
 }
 
-pub(crate) fn query_contact_opt(
+pub(crate) fn query_contact_by_id_opt(
     conn: &Connection,
-    where_clause: &str,
-    param: &dyn rusqlite::ToSql,
+    id: &UuidBytes,
 ) -> Result<Option<ContactDto>, StorageError> {
-    let mut found = query_contact_without_avatar_opt(conn, where_clause, param)?;
+    let mut found = query_contact_without_avatar_by_id_conn(conn, id)?;
     if let Some(ref mut dto) = found {
         dto.avatar_image_data = fetch_avatar_by_pk_conn(conn, &dto.public_key)?;
     }
@@ -244,7 +263,13 @@ impl SqliteStore {
         &self,
         radio_id: UuidBytes,
     ) -> Result<Vec<ContactDto>, StorageError> {
-        query_contacts_list(self, "radio_id = ?1 AND is_my_node != 0", [&radio_id[..]])
+        let mut contacts = query_contacts_list(
+            self,
+            "c.radio_id = ?1 AND c.is_my_node != 0",
+            [&radio_id[..]],
+        )?;
+        contacts.retain(|c| !c.is_virtual_local_cli);
+        Ok(contacts)
     }
 
     pub fn fetch_repeater_contacts_without_avatars(
@@ -253,7 +278,7 @@ impl SqliteStore {
     ) -> Result<Vec<ContactDto>, StorageError> {
         query_contacts_list(
             self,
-            "radio_id = ?1 AND type_raw_value = ?2",
+            "c.radio_id = ?1 AND c.type_raw_value = ?2",
             params![&radio_id[..], ContactType::Repeater.as_byte()],
         )
     }
@@ -321,7 +346,7 @@ const FUTURE_CLOCK_TOLERANCE_SECS: u32 = 300;
 
 macro_rules! contact_or_not_found {
     ($tx:expr, $id:expr) => {
-        query_contact_opt($tx, "id = ?1", &&$id[..])?.ok_or(StorageError::ContactNotFound)
+        query_contact_by_id_opt($tx, &$id)?.ok_or(StorageError::ContactNotFound)
     };
 }
 
@@ -358,6 +383,9 @@ impl SqliteStore {
         } = patch;
         self.with_write_tx(|tx| {
             let current = contact_or_not_found!(tx, contact_id)?;
+            if is_blocked == Some(true) && current.is_virtual_local_cli {
+                return Err(StorageError::VirtualLocalCliNotAllowed);
+            }
             let new_nick = match nickname {
                 ContactNicknameUpdate::Unchanged => current.nickname,
                 ContactNicknameUpdate::Clear => None,
@@ -408,6 +436,9 @@ impl SqliteStore {
                     new_ocv_custom.as_deref(),
                 ],
             )?;
+            if block_transition == BlockTransition::Blocked {
+                mark_contact_read_tx(tx, &contact_id)?;
+            }
             Ok(ContactPreferenceCommit {
                 contact: contact_or_not_found!(tx, contact_id)?,
                 block_transition,
@@ -505,7 +536,7 @@ impl SqliteStore {
                 params![&radio_id[..], public_key],
                 |r| blob_uuid(r, 0),
             )?;
-            query_contact_opt(tx, "id = ?1", &&id[..])
+            query_contact_by_id_opt(tx, &id)
         })
     }
 
@@ -613,6 +644,31 @@ fn delete_contact_cascade_tx(
     Ok(())
 }
 
+pub(crate) fn mark_contact_read_tx(
+    tx: &Transaction<'_>,
+    contact_id: &UuidBytes,
+) -> Result<usize, StorageError> {
+    let max_seq: Option<i64> = tx.query_row(
+        "SELECT MAX(admitted_seq) FROM messages WHERE contact_id = ?1 AND contact_id IS NOT NULL;",
+        [&contact_id[..]],
+        |r| r.get(0),
+    )?;
+    let changed = tx.execute(
+        "UPDATE contacts
+         SET unread_count = 0,
+             unread_mention_count = 0,
+             has_unread_reminder = 0,
+             last_read_watermark = CASE
+                 WHEN ?2 IS NULL THEN last_read_watermark
+                 WHEN last_read_watermark IS NULL THEN ?2
+                 ELSE MAX(last_read_watermark, ?2)
+             END
+         WHERE id = ?1;",
+        params![&contact_id[..], max_seq],
+    )?;
+    Ok(changed)
+}
+
 impl SqliteStore {
     pub fn update_contact_last_message(
         &self,
@@ -636,17 +692,25 @@ impl SqliteStore {
     }
 
     pub fn clear_contact_unread(&self, contact_id: UuidBytes) -> Result<(), StorageError> {
-        let _ = self.exec_write(
-            "UPDATE contacts SET unread_count = 0, unread_mention_count = 0 WHERE id = ?1;",
-            [&contact_id[..]],
-        )?;
-        Ok(())
+        self.with_write_tx(|tx| {
+            mark_contact_read_tx(tx, &contact_id)?;
+            Ok(())
+        })
     }
 
     pub fn clear_direct_conversation(&self, contact_id: UuidBytes) -> Result<(), StorageError> {
         self.with_write_tx(|tx| {
             delete_contact_cascade_tx(tx, &contact_id, false)?;
-            tx.execute("UPDATE contacts SET unread_count = 0, unread_mention_count = 0, last_message_date = NULL WHERE id = ?1;", [&contact_id[..]])?;
+            tx.execute(
+                "UPDATE contacts
+                 SET unread_count = 0,
+                     unread_mention_count = 0,
+                     last_read_watermark = NULL,
+                     has_unread_reminder = 0,
+                     last_message_date = NULL
+                 WHERE id = ?1;",
+                [&contact_id[..]],
+            )?;
             Ok(())
         })
     }
@@ -663,24 +727,30 @@ impl SqliteStore {
         self.with_write_tx(|tx| {
             let meta = query_opt(
                 tx,
-                "SELECT public_key, is_my_node, is_blocked FROM contacts WHERE id = ?1 LIMIT 1;",
+                "SELECT c.public_key, c.is_my_node, c.is_blocked, r.public_key
+                 FROM contacts c
+                 LEFT JOIN radios r ON r.radio_id = c.radio_id
+                 WHERE c.id = ?1 LIMIT 1;",
                 [&id[..]],
                 |r| {
                     Ok((
                         r.get::<_, Vec<u8>>(0)?,
                         r.get::<_, bool>(1)?,
                         r.get::<_, bool>(2)?,
+                        r.get::<_, Option<Vec<u8>>>(3)?,
                     ))
                 },
             )?;
-            delete_contact_cascade_tx(tx, &id, true)?;
-            if let Some((pk, was_my_node, was_blocked)) = meta {
-                tx.execute("DELETE FROM contacts WHERE id = ?1;", [&id[..]])?;
-                reap_orphan_avatar_for_contact_tx(tx, &pk, &id)?;
-                Ok((was_my_node, was_blocked))
-            } else {
-                Ok((false, false))
+            let Some((pk, was_my_node, was_blocked, radio_pk)) = meta else {
+                return Ok((false, false));
+            };
+            if is_virtual_local_cli_pk(&pk, radio_pk.as_deref()) {
+                return Err(StorageError::VirtualLocalCliNotAllowed);
             }
+            delete_contact_cascade_tx(tx, &id, true)?;
+            tx.execute("DELETE FROM contacts WHERE id = ?1;", [&id[..]])?;
+            reap_orphan_avatar_for_contact_tx(tx, &pk, &id)?;
+            Ok((was_my_node, was_blocked))
         })
     }
 
@@ -693,9 +763,22 @@ impl SqliteStore {
             return Ok(Vec::new());
         }
         self.with_write_tx(|tx| {
+            let radio_pk: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT public_key FROM radios WHERE radio_id = ?1;",
+                    [&radio_id[..]],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let vcontact_pk = radio_pk
+                .as_deref()
+                .and_then(mc1_codecs::zc_vcontact_public_key);
             let mut deleted_ids = Vec::new();
             let mut deleted_keys = BTreeSet::new();
             for pk in public_keys {
+                if vcontact_pk.is_some_and(|vpk| pk.as_slice() == vpk.as_slice()) {
+                    continue;
+                }
                 let Some(contact_id) = query_opt(
                     tx,
                     "SELECT id FROM contacts WHERE radio_id = ?1 AND public_key = ?2 LIMIT 1;",

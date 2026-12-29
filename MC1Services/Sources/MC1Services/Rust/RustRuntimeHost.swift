@@ -62,39 +62,34 @@ extension EngineConnectionState {
       generation
     case let .syncing(generation, _):
       generation
-    case let .ready(generation, _, _, _):
+    case let .ready(generation, _, _):
       generation
     }
   }
 
   var radioIDOrNil: UUID? {
     switch self {
-    case let .syncing(_, radioId), let .ready(_, _, radioId, _):
-      UUID(ffiBytes: radioId)
+    case let .syncing(_, radioId), let .ready(_, radioId, _):
+      radioId.uuid
     case .disconnected, .handshaking:
       nil
     }
   }
 
-  var asConnectionPhase: RustRuntimeHost.ConnectionPhase? {
+  var asConnectionPhase: RustRuntimeHost.ConnectionPhase {
     switch self {
     case let .disconnected(generation):
       .disconnected(generation: generation)
     case let .handshaking(generation):
       .handshaking(generation: generation)
     case let .syncing(generation, radioId):
-      UUID(ffiBytes: radioId).map { .syncing(generation: generation, radioID: $0) }
-    case let .ready(generation, deviceId, radioId, publicKey):
-      if let deviceID = UUID(ffiBytes: deviceId), let radioID = UUID(ffiBytes: radioId) {
-        .ready(
-          generation: generation,
-          deviceID: deviceID,
-          radioID: radioID,
-          publicKey: publicKey
-        )
-      } else {
-        nil
-      }
+      .syncing(generation: generation, radioID: radioId.uuid)
+    case let .ready(generation, radioId, publicKey):
+      .ready(
+        generation: generation,
+        radioID: radioId.uuid,
+        publicKey: publicKey.data
+      )
     }
   }
 }
@@ -253,7 +248,7 @@ public final class RustRuntimeHost: Sendable {
     case disconnected(generation: UInt64?)
     case handshaking(generation: UInt64)
     case syncing(generation: UInt64, radioID: UUID)
-    case ready(generation: UInt64, deviceID: UUID, radioID: UUID, publicKey: Data)
+    case ready(generation: UInt64, radioID: UUID, publicKey: Data)
 
     var activeGeneration: UInt64? {
       switch self {
@@ -261,7 +256,7 @@ public final class RustRuntimeHost: Sendable {
         nil
       case let .handshaking(generation),
            let .syncing(generation, _),
-           let .ready(generation, _, _, _):
+           let .ready(generation, _, _):
         generation
       }
     }
@@ -520,7 +515,7 @@ public final class RustRuntimeHost: Sendable {
   }
 
   public var connectionPhase: ConnectionPhase {
-    connectionStateHub.current.asConnectionPhase ?? .disconnected(generation: nil)
+    connectionStateHub.current.asConnectionPhase
   }
 
   var connectionState: EngineConnectionState {
@@ -536,9 +531,7 @@ public final class RustRuntimeHost: Sendable {
     return AsyncStream { continuation in
       let forwardingTask = Task {
         for await state in rawStream {
-          if let phase = state.asConnectionPhase {
-            continuation.yield(phase)
-          }
+          continuation.yield(state.asConnectionPhase)
         }
         continuation.finish()
       }
@@ -806,7 +799,7 @@ public final class RustRuntimeHost: Sendable {
   public func clearWatchlistFailure(radioID: UUID, contactID: UUID) async throws {
     do {
       try await dispatch(
-        .clearWatchlistFailure(radioId: radioID.ffiBytes, contactId: contactID.ffiBytes)
+        .clearWatchlistFailure(radioId: RadioId(radioID), contactId: contactID.ffiBytes)
       )
     } catch {
       throw RustErrorBridge.mapContactError(error)
@@ -1005,12 +998,10 @@ public final class RustRuntimeHost: Sendable {
 
   private static func mapWatchlistEvent(_ event: PushEvent) -> WatchlistEvent? {
     switch event {
-    case let .watchlistRefreshStarted(rawRadioID, total):
-      guard let radioID = UUID(ffiBytes: rawRadioID) else { return nil }
-      return .refreshStarted(radioID: radioID, total: Int(total))
-    case let .watchlistPhaseChanged(rawRadioID, rawContactID, ffiPhase):
-      guard let radioID = UUID(ffiBytes: rawRadioID),
-            let contactID = UUID(ffiBytes: rawContactID) else { return nil }
+    case let .watchlistRefreshStarted(radioID, total):
+      return .refreshStarted(radioID: radioID.uuid, total: Int(total))
+    case let .watchlistPhaseChanged(radioID, rawContactID, ffiPhase):
+      guard let contactID = UUID(ffiBytes: rawContactID) else { return nil }
       let phase: WatchlistPhase = switch ffiPhase {
       case .checkingStatus: .checkingStatus
       case .loggingInDirect: .loggingInDirect
@@ -1018,10 +1009,9 @@ public final class RustRuntimeHost: Sendable {
       case .fetchingFirmware: .fetchingFirmware
       case .fetchingTelemetry: .fetchingTelemetry
       }
-      return .phaseChanged(radioID: radioID, contactID: contactID, phase: phase)
-    case let .watchlistTargetCompleted(rawRadioID, rawContactID, ffiOutcome, completed, total):
-      guard let radioID = UUID(ffiBytes: rawRadioID),
-            let contactID = UUID(ffiBytes: rawContactID) else { return nil }
+      return .phaseChanged(radioID: radioID.uuid, contactID: contactID, phase: phase)
+    case let .watchlistTargetCompleted(radioID, rawContactID, ffiOutcome, completed, total):
+      guard let contactID = UUID(ffiBytes: rawContactID) else { return nil }
       let outcome: WatchlistTargetOutcome = switch ffiOutcome {
       case .succeeded:
         .succeeded
@@ -1040,18 +1030,16 @@ public final class RustRuntimeHost: Sendable {
         .cancelled
       }
       return .targetCompleted(
-        radioID: radioID,
+        radioID: radioID.uuid,
         contactID: contactID,
         outcome: outcome,
         completed: Int(completed),
         total: Int(total)
       )
-    case let .watchlistFailuresUpdated(rawRadioID, entries):
-      guard let radioID = UUID(ffiBytes: rawRadioID) else { return nil }
-      return .failuresUpdated(radioID: radioID, failures: entries.compactMap(RustWatchlistFailure.init(ffi:)))
-    case let .watchlistRefreshFinished(rawRadioID, cancelled, completed, total):
-      guard let radioID = UUID(ffiBytes: rawRadioID) else { return nil }
-      return .refreshFinished(radioID: radioID, cancelled: cancelled, completed: Int(completed), total: Int(total))
+    case let .watchlistFailuresUpdated(radioID, entries):
+      return .failuresUpdated(radioID: radioID.uuid, failures: entries.compactMap(RustWatchlistFailure.init(ffi:)))
+    case let .watchlistRefreshFinished(radioID, cancelled, completed, total):
+      return .refreshFinished(radioID: radioID.uuid, cancelled: cancelled, completed: Int(completed), total: Int(total))
     default:
       return nil
     }
@@ -1442,11 +1430,10 @@ private final class EventObserver: Mc1EventObserver, Sendable {
         activeRadioID = state.radioIDOrNil
         stateTransitions.append(state)
       }
-      if case let .radioWiFiChanged(rawRadioID, rebootPending) = event,
-         let radioID = UUID(ffiBytes: rawRadioID) {
+      if case let .radioWiFiChanged(radioID, rebootPending) = event {
         radioWiFiRebootPendingHub.mutate { current in
           var next = current
-          let changed = rebootPending ? next.insert(radioID).inserted : (next.remove(radioID) != nil)
+          let changed = rebootPending ? next.insert(radioID.uuid).inserted : (next.remove(radioID.uuid) != nil)
           return changed ? next : nil
         }
       }

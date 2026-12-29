@@ -2,7 +2,7 @@ use thiserror::Error;
 
 pub const MAX_BACKUP_COMPRESSED_BYTES: u64 = 50 * 1_048_576;
 pub const MAX_BACKUP_UNCOMPRESSED_BYTES: u64 = 512 * 1_048_576;
-pub const MAX_SUPPORTED_BACKUP_VERSION: i64 = 2;
+pub const MAX_SUPPORTED_BACKUP_VERSION: i64 = 3;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -42,6 +42,8 @@ pub enum StorageError {
     RemoteNodeSessionNotFound,
     #[error("radio erase pending")]
     RadioErasePending,
+    #[error("operation not allowed on virtual local CLI contact")]
+    VirtualLocalCliNotAllowed,
     #[error("invalid data: {0}")]
     InvalidData(&'static str),
 }

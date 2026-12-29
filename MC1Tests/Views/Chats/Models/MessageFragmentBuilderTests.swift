@@ -82,12 +82,12 @@ struct MessageFragmentBuilderTests {
       Issue.record("expected .reactionSummary fragment at index 1")
       return
     }
-    #expect(summary == "👍:1")
+    #expect(summary == [ReactionSummaryItem(emoji: "👍", count: 1)])
   }
 
   @Test
   func `channel MCOimg keeps a stored reaction summary`() {
-    let message = makeMessage(text: "im4:pixel", reactionSummary: "👍:1", channelIndex: 0, contactID: nil)
+    let message = makeMessage(text: "im4:pixel", reactionSummary: "👍:1", channelID: UUID(), contactID: nil)
     let item = MessageFragmentBuilder.makeItem(for: message, inputs: makeInputs(messageID: message.id), envInputs: makeEnvInputs())
     #expect(item.content.map(Self.kind(of:)) == [.mcoImage, .reactionSummary])
   }
@@ -361,7 +361,7 @@ struct MessageFragmentBuilderTests {
       id: UUID(),
       radioID: Self.radioID,
       contactID: Self.contactID,
-      channelIndex: nil,
+      channelID: nil,
       text: "older message just arrived",
       timestamp: UInt32(sendTime.timeIntervalSince1970),
       createdAt: drainTime,
@@ -463,11 +463,21 @@ struct MessageFragmentBuilderTests {
 
   @Test
   func `footer does not flag correction on an incoming datagram MCOimg`() {
-    var message = makeIncomingMessage(
-      timestamp: 1_700_000_000, senderTimestamp: 0, timestampCorrected: true
-    )
-    message.channelIndex = 0
-    message.text = "im4:pixel"
+    let message = MessageDTO.testFixture(
+      channelID: UUID(),
+      text: "",
+      timestamp: 1_700_000_000,
+      createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+      direction: .incoming,
+      status: .delivered,
+      payloadKind: .mcoImage,
+      mediaBlob: Data([0x14, 0x01]),
+      hasInlineMedia: false,
+      content: .mcoImageBytes(Data([0x14, 0x01]))
+    ).copy {
+      $0.senderTimestamp = 0
+      $0.timestampCorrected = true
+    }
     let item = MessageFragmentBuilder.makeItem(
       for: message, inputs: makeInputs(messageID: message.id), envInputs: makeEnvInputs()
     )
@@ -648,7 +658,7 @@ struct MessageFragmentBuilderTests {
     text: String = "hello",
     status: MessageStatus = .sent,
     reactionSummary: String? = nil,
-    channelIndex: UInt8? = nil,
+    channelID: UUID? = nil,
     contactID: UUID? = Self.contactID,
     linkPreviewURL: String? = nil,
     linkPreviewTitle: String? = nil,
@@ -662,7 +672,7 @@ struct MessageFragmentBuilderTests {
       id: id,
       radioID: Self.radioID,
       contactID: contactID,
-      channelIndex: channelIndex,
+      channelID: channelID,
       text: text,
       timestamp: UInt32(Self.referenceDate.timeIntervalSince1970),
       createdAt: Self.referenceDate,
@@ -697,7 +707,7 @@ struct MessageFragmentBuilderTests {
       id: UUID(),
       radioID: Self.radioID,
       contactID: Self.contactID,
-      channelIndex: nil,
+      channelID: nil,
       text: "hi",
       timestamp: timestamp,
       createdAt: Self.referenceDate,
@@ -848,7 +858,7 @@ struct MessageFragmentBuilderTests {
         id: UUID(),
         radioID: Self.radioID,
         contactID: Self.contactID,
-        channelIndex: nil,
+        channelID: nil,
         text: text,
         timestamp: 1000,
         createdAt: Self.referenceDate,

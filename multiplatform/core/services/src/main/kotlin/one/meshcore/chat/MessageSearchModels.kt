@@ -55,7 +55,6 @@ data class GlobalMessageSearchHit(
     val id: Uuid,
     val conversationID: Uuid,
     val conversationKind: SearchConversationKind,
-    val channelIndex: Int?,
     val conversationTitle: String,
     val senderName: String?,
     val authorKeyPrefix: ByteArray?,
@@ -70,7 +69,6 @@ data class GlobalMessageSearchHit(
         return id == other.id &&
             conversationID == other.conversationID &&
             conversationKind == other.conversationKind &&
-            channelIndex == other.channelIndex &&
             conversationTitle == other.conversationTitle &&
             senderName == other.senderName &&
             authorKeyPrefix.contentEqualsNullable(other.authorKeyPrefix) &&
@@ -84,7 +82,6 @@ data class GlobalMessageSearchHit(
         var result = id.hashCode()
         result = 31 * result + conversationID.hashCode()
         result = 31 * result + conversationKind.hashCode()
-        result = 31 * result + (channelIndex ?: 0)
         result = 31 * result + conversationTitle.hashCode()
         result = 31 * result + (senderName?.hashCode() ?: 0)
         result = 31 * result + (authorKeyPrefix?.contentHashCode() ?: 0)

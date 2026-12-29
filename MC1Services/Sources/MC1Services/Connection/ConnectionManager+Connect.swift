@@ -29,20 +29,23 @@ public extension ConnectionManager {
     try await requestConnection(targets: [.simulator], origin: .simulator, forceReconnect: false)
   }
 
-  internal func reconnectLastUsedTransport(device: DeviceDTO?, lastDeviceID: UUID) async {
+  internal func reconnectLastUsedTransport(device: DeviceDTO?, lastDeviceID: UUID?) async {
     let bluetooth = device?.bluetoothPeripheralID.map { ConnectionRequest.Target.bluetooth($0) }
     let wifi: ConnectionRequest.Target? = if case let .wifi(host, port, _) = device?.wifiConnectionMethod { .wifi(host: host, port: port) } else { nil }
+    let fallbackBluetooth = lastDeviceID.map { ConnectionRequest.Target.bluetooth($0) }
     let targets: [ConnectionRequest.Target] = if case .wifi = device?.lastUsedConnectionMethod {
       [wifi, bluetooth].compactMap(\.self)
     } else {
-      [bluetooth ?? .bluetooth(lastDeviceID), wifi].compactMap(\.self)
+      [bluetooth ?? fallbackBluetooth, wifi].compactMap(\.self)
     }
+    guard !targets.isEmpty else { return }
     do {
       _ = try await requestConnection(targets: targets, origin: .launch, forceReconnect: false)
     } catch let failure as ConnectionRequestFailure {
       guard isCurrent(failure) else { return }
-      if case BLEError.authenticationFailed = failure.underlying {
-        surfaceAuthenticationFailure(deviceID: bluetooth?.deviceID ?? lastDeviceID)
+      if case BLEError.authenticationFailed = failure.underlying,
+         let authDeviceID = bluetooth?.deviceID ?? lastDeviceID {
+        surfaceAuthenticationFailure(deviceID: authDeviceID)
       }
       if targets.contains(where: { $0.transportType == .bluetooth }) { startReconnectionWatchdog() }
     } catch {
@@ -163,7 +166,6 @@ public extension ConnectionManager {
       do {
         rustGeneration = try await bridge.attachLink(
           physical,
-          transportID: MockDataProvider.simulatorDeviceID,
           endpoint: .bluetooth(
             peripheralUUID: MockDataProvider.simulatorDeviceID,
             displayName: MockDataProvider.simulatorDevice.nodeName

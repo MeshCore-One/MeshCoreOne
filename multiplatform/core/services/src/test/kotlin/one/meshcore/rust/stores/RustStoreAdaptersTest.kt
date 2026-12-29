@@ -23,10 +23,10 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import one.meshcore.backup.AppBackupError
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.chat.ChatConversationID
 import one.meshcore.chat.ChatFilter
 import one.meshcore.chat.ChatSearchQuery
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.Uuid
@@ -36,8 +36,8 @@ import one.meshcore.rust.TestRustRuntime
 import one.meshcore.rust.backup.RustBackupCoordinator
 import one.meshcore.rust.bridge.RustEngineBridge
 import one.meshcore.rust.bridge.SystemRustBridgeClock
-import one.meshcore.rustffi.toFfiBytes
-import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.rust.ffi.toFfiBytes
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.testing.testChannelDto
 import one.meshcore.testing.testContactDto
 import one.meshcore.testing.testDeviceDto
@@ -45,6 +45,7 @@ import one.meshcore.testing.testMessageDto
 import one.meshcore.testing.testRoomMessageDto
 import one.meshcore.testing.testRoomSessionDto
 import one.meshcore.textrules.TextRulesPreference
+import one.meshcore.textrules.TextRulesStore
 import one.meshcore.textrules.utf16HighlightToUtf8Span
 import one.meshcore.textrules.utf8SpanToUtf16Highlight
 import one.meshcore.transport.WakefulScheduler
@@ -63,6 +64,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -170,7 +172,7 @@ class RustStoreAdaptersTest {
                 contacts = listOf(
                     testContactDto(id = contactId, radioID = radioId, publicKey = ByteArray(32) { 0x22 }),
                 ),
-                channels = listOf(testChannelDto(radioID = radioId, index = 0, name = "Public")),
+                channels = listOf(testChannelDto(radioID = radioId, slotIndex = 0, name = "Public")),
                 messages = messages,
             )
             val chatStore = RustChatThreadStore({ radioId }, rt.hostProvider)
@@ -359,7 +361,7 @@ class RustStoreAdaptersTest {
             clock = fixedClock,
         ).use { rt ->
             rt.seedBackup(
-                devices = listOf(testDeviceDto(id = deviceId, radioID = radioId, publicKey = selfPk)),
+                devices = listOf(testDeviceDto(radioID = radioId, publicKey = selfPk)),
                 remoteNodeSessions = listOf(
                     testRoomSessionDto(id = sessionId, radioID = radioId, publicKey = roomPk, name = "Room"),
                 ),
@@ -386,7 +388,7 @@ class RustStoreAdaptersTest {
                     host.events.first { it is PushEvent.SyncCompleted }
                     syncDone.complete(Unit)
                 }
-                val gen = bridge.attachLink(link, deviceId, ConnectionMethod.Bluetooth(deviceId, "RxBurstRadio"))
+                val gen = bridge.attachLink(link, RadioEndpoint.Ble("AA:BB:CC:DD:EE:01", "RxBurstRadio"))
                 val ready = realTimeAwait {
                     val state = host.connectionState.first {
                         it is EngineConnectionState.Ready && it.generation == gen
@@ -701,6 +703,81 @@ class RustStoreAdaptersTest {
             if (fds[0] >= 0) PosixPipeLib.INSTANCE.close(fds[0])
             host.close()
             tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun textRulesStorePersistsDirectlyToSqliteAndRoomHasInlineMediaProjectsCorrectly() = runTest {
+        val radioId = Uuid("40000000-0000-4000-8000-000000000001")
+        val roomId = Uuid("40000000-0000-4000-8000-000000000002")
+        val plainMsgId = Uuid("40000000-0000-4000-8000-000000000003")
+        val mediaMsgId = Uuid("40000000-0000-4000-8000-000000000004")
+        TestRustRuntime("mc1-text-rules-sqlite-").use { rt ->
+            rt.seedBackup(
+                devices = listOf(testDeviceDto(radioID = radioId, publicKey = ByteArray(32) { 0x51 })),
+                remoteNodeSessions = listOf(testRoomSessionDto(id = roomId, radioID = radioId, name = "Lobby")),
+                roomMessages = listOf(
+                    testRoomMessageDto(
+                        id = plainMsgId,
+                        sessionID = roomId,
+                        text = "hello room",
+                        deduplicationKey = "r1",
+                    ),
+                    testRoomMessageDto(
+                        id = mediaMsgId,
+                        sessionID = roomId,
+                        text = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\"",
+                        deduplicationKey = "r2",
+                    ),
+                ),
+            )
+            val roomStore = RustRoomReadStore(rt.hostProvider) { radioId }
+            assertFalse(assertNotNull(roomStore.fetchRoomMessage(plainMsgId)).hasInlineMedia)
+            assertTrue(assertNotNull(roomStore.fetchRoomMessage(mediaMsgId)).hasInlineMedia)
+
+            val repo = RustTextRulesRepository(rt.hostProvider)
+            val store = TextRulesStore(repo)
+            store.load()
+            assertEquals(TextRulesPreference(), store.state.value)
+
+            val rule1 = TextRulesPreference.Rule(
+                id = Uuid("40000000-0000-4000-8000-000000000011"),
+                phrase = "spam",
+                lookIn = TextRulesPreference.Rule.LookIn.MESSAGE,
+                match = TextRulesPreference.Rule.Match.CONTAINS,
+            )
+            val rule2 = TextRulesPreference.Rule(
+                id = Uuid("40000000-0000-4000-8000-000000000012"),
+                phrase = "bot",
+                lookIn = TextRulesPreference.Rule.LookIn.SENDER,
+                match = TextRulesPreference.Rule.Match.WHOLE_FIELD,
+            )
+            assertTrue(store.upsertRule(rule1))
+            assertEquals(listOf(rule1), store.rules())
+            store.replaceRules(listOf(rule1, rule2))
+            assertEquals(2, store.rules().size)
+            assertTrue(store.deleteRule(rule1.id))
+            assertEquals(listOf(rule2), store.rules())
+
+            val key = TextRulesPreference.Key(radioId, roomId)
+            store.setSelection(TextRulesPreference.Kind.ROOM, TextRulesPreference.Selection.Fixed(setOf(key)))
+            assertEquals(
+                TextRulesPreference.Selection.Fixed(setOf(key)),
+                store.state.value?.selection(TextRulesPreference.Kind.ROOM),
+            )
+            assertTrue(store.setConversationOverride(TextRulesPreference.Kind.ROOM, key, enabled = null))
+
+            store.update {
+                it.withSelection(TextRulesPreference.Kind.DIRECT_MESSAGE, TextRulesPreference.Selection.All)
+            }
+
+            val reloaded = TextRulesStore(repo)
+            reloaded.load()
+            assertEquals(listOf(rule2), reloaded.state.value?.rules)
+            assertEquals(
+                TextRulesPreference.Selection.All,
+                reloaded.state.value?.selection(TextRulesPreference.Kind.DIRECT_MESSAGE),
+            )
         }
     }
 }

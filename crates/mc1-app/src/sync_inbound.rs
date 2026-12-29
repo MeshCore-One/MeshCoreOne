@@ -10,16 +10,19 @@ use mc1_codecs::reactions::{
     compute_mco_reaction_hash, generate_message_hash, is_reaction_text, parse_channel_reaction,
     parse_mco_reaction,
 };
-use mc1_codecs::{ContactId, RadioId, UnixSeconds, content_based_dedup_key};
-use mc1_store::backup::dto::{ContactDto, MessageDto};
+use mc1_codecs::{
+    ChannelSenderDisplayName, RadioId, UnixSeconds, channel_sender_display_names_match,
+    channel_text_dedup_key, direct_message_dedup_key,
+};
+use mc1_store::backup::dto::{ContactDto, MessageDto, MessageStatus};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::store::RxLogEntryDto;
 use mc1_store::store::messages::{
-    DirectMessageAdmission, IncomingCanonicalContext, IncomingPathAdmission,
-    MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING, MESSAGE_STATUS_DELIVERED,
+    ChannelMessageSaveOutcome, DirectMessageAdmission, IncomingCanonicalContext,
+    IncomingPathAdmission, MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING,
 };
 use mc1_store::store::reactions::is_channel_datagram;
-use mc1_store::store::{ChannelTextRulesDecision, ChannelTextRulesInput};
+use mc1_store::store::{ChannelIdTextRulesInput, ChannelTextRulesDecision, UnassignedChannelFrame};
 use meshcore::{ChannelMessage, ContactMessage, TextType};
 
 const UNKNOWN_CHANNEL_SENDER: &str = "Unknown";
@@ -85,7 +88,7 @@ pub(crate) fn emit_inbound_committed(
     radio_id: RadioId,
     message_id: UuidBytes,
     contact_id: Option<UuidBytes>,
-    channel_index: Option<u8>,
+    channel_id: Option<UuidBytes>,
     suppress_notification: bool,
 ) {
     fx.push(EngineEffect::Push(
@@ -93,7 +96,7 @@ pub(crate) fn emit_inbound_committed(
             radio_id,
             message_id,
             contact_id,
-            channel_index,
+            channel_id,
             suppress_notification,
         },
     ));
@@ -131,19 +134,24 @@ pub(crate) fn new_incoming_message_dto(
 ) -> MessageDto {
     let (timestamp, timestamp_corrected, sender_timestamp) = ts;
     let (received_at, ctx) = received;
-    let mut dto = crate::send_queue::outgoing_message_dto(id, radio_id, text, timestamp);
+    let mut dto = crate::send_queue::outgoing_message_dto(
+        id,
+        radio_id,
+        text,
+        timestamp,
+        MessageStatus::Received,
+    );
     dto.created_at = received_at;
     dto.sort_date = match ctx {
         DeliveryContext::Live => received_at,
         DeliveryContext::InitialSync { anchor } => f64::from(anchor.0),
     };
     dto.direction = MESSAGE_DIRECTION_INCOMING;
-    dto.status = MESSAGE_STATUS_DELIVERED;
+    dto.status = MessageStatus::Received;
     dto.text_type = TextType::PlainText.as_byte();
     dto.path_length = rx.path_length_override.unwrap_or(wire_path_length);
     dto.rssi = rx.rssi;
     dto.path_nodes = rx.path_nodes;
-    dto.is_read = false;
     dto.timestamp_corrected = timestamp_corrected;
     dto.sender_timestamp = sender_timestamp;
     dto.route_type = rx.route_type;
@@ -166,11 +174,12 @@ impl AppEngine {
     }
 
     pub(crate) fn is_channel_sender_blocked(&self, sender: &str) -> bool {
-        !sender.is_empty()
-            && self
-                .active
-                .as_ref()
-                .is_some_and(|a| a.sync.blocked_names.contains(sender))
+        let Some(norm) = ChannelSenderDisplayName::normalize(sender) else {
+            return false;
+        };
+        self.active
+            .as_ref()
+            .is_some_and(|a| a.sync.blocked_names.contains(&norm.match_key))
     }
 
     pub(crate) fn handle_inbound_contact_message(
@@ -218,11 +227,10 @@ impl AppEngine {
         let (display_ts, corrected, sender_ts) =
             adjust_inbound_timestamp(msg.sender_timestamp_secs, receive_unix);
         let contact_id = contact.as_ref().map(|c| c.id);
-        let dedup_key = content_based_dedup_key(
-            contact_id.map(ContactId).as_ref(),
-            None,
-            None,
+        let dedup_key = direct_message_dedup_key(
+            &msg.sender_public_key_prefix,
             msg.sender_timestamp_secs,
+            msg.text_type.as_byte(),
             &msg.text,
         );
         let rx_entry = self
@@ -299,18 +307,153 @@ impl AppEngine {
         let Some((radio_id, self_name, suppress)) = self.active_inbound_scope() else {
             return Ok(());
         };
-        let (sender_opt, body) = parse_channel_sender_and_body(&msg.text);
-        let dedup_key = content_based_dedup_key(
-            None,
-            Some(msg.channel_index),
-            sender_opt,
+        let is_verified = self
+            .active
+            .as_ref()
+            .is_some_and(|a| a.verified_slots.contains(&msg.channel_index));
+        let channel_id = if is_verified {
+            self.store
+                .fetch_channel_id_for_slot(radio_id.0, msg.channel_index)?
+        } else {
+            None
+        };
+        let Some(channel_id) = channel_id else {
+            if is_verified && let Some(a) = self.active.as_mut() {
+                a.verified_slots.remove(&msg.channel_index);
+            }
+            let frame = UnassignedChannelFrame::Text {
+                txt_type: msg.text_type.as_byte(),
+                text: msg.text,
+                path_len: msg.path_length,
+                snr_quarter_db: msg.snr_quarter_db,
+                sender_timestamp: msg.sender_timestamp_secs,
+            };
+            self.store.append_unassigned_channel_message(
+                radio_id.0,
+                msg.channel_index,
+                f64::from(clock.unix.0),
+                &frame,
+            )?;
+            return Ok(());
+        };
+        let receive_unix = clock.unix.0;
+        let received_at = f64::from(receive_unix);
+        self.admit_inbound_channel_text_for_channel(
+            radio_id,
+            channel_id,
+            &self_name,
+            suppress,
+            msg.text_type.as_byte(),
+            &msg.text,
+            msg.path_length,
+            msg.snr(),
             msg.sender_timestamp_secs,
-            body,
+            ctx,
+            receive_unix,
+            received_at,
+            fx,
+        )
+    }
+
+    pub(crate) fn promote_unassigned_channel_messages(
+        &mut self,
+        radio_id: RadioId,
+        slot_index: u8,
+        channel_id: UuidBytes,
+        fx: &mut Fx,
+    ) -> AppRes {
+        let rows = self
+            .store
+            .drain_unassigned_channel_messages(radio_id.0, slot_index)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let (self_name, suppress) = self.active.as_ref().map_or_else(
+            || (String::new(), true),
+            |a| (a.node_name().to_owned(), a.sync.suppress_notifications),
         );
+        for row in rows {
+            let receive_unix = row.received_at.clamp(0.0, f64::from(u32::MAX)).trunc() as u32;
+            let ctx = DeliveryContext::InitialSync {
+                anchor: UnixSeconds(receive_unix),
+            };
+            match row.frame {
+                UnassignedChannelFrame::Text {
+                    txt_type,
+                    text,
+                    path_len,
+                    snr_quarter_db,
+                    sender_timestamp,
+                } => {
+                    self.admit_inbound_channel_text_for_channel(
+                        radio_id,
+                        channel_id,
+                        &self_name,
+                        suppress,
+                        txt_type,
+                        &text,
+                        path_len,
+                        snr_quarter_db.map(|v| f64::from(v) / 4.0),
+                        sender_timestamp,
+                        ctx,
+                        receive_unix,
+                        row.received_at,
+                        fx,
+                    )?;
+                }
+                UnassignedChannelFrame::GroupData {
+                    data_type,
+                    payload_bytes,
+                    path_len,
+                    snr_quarter_db,
+                } => {
+                    self.admit_inbound_channel_datagram_for_channel(
+                        radio_id,
+                        channel_id,
+                        suppress,
+                        data_type,
+                        &payload_bytes,
+                        path_len,
+                        f64::from(snr_quarter_db) / 4.0,
+                        ctx,
+                        receive_unix,
+                        row.received_at,
+                        fx,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn admit_inbound_channel_text_for_channel(
+        &mut self,
+        radio_id: RadioId,
+        channel_id: UuidBytes,
+        self_name: &str,
+        suppress: bool,
+        txt_type: u8,
+        text: &str,
+        path_length: u8,
+        snr: Option<f64>,
+        sender_timestamp_secs: u32,
+        ctx: DeliveryContext,
+        receive_unix: u32,
+        received_at: f64,
+        fx: &mut Fx,
+    ) -> AppRes {
+        let (sender_opt, body) = parse_channel_sender_and_body(text);
+        let Some(canonical_secret) = self.channel_canonical_secret(channel_id)? else {
+            return Ok(());
+        };
+        let dedup_key =
+            channel_text_dedup_key(&canonical_secret, sender_timestamp_secs, sender_opt, body);
         let matching_rx = self.matching_channel_text_rx_entries(
             radio_id,
-            msg.channel_index,
-            msg.sender_timestamp_secs,
+            channel_id,
+            &canonical_secret,
+            sender_timestamp_secs,
             &dedup_key,
         )?;
         let rx_ctx = matching_rx
@@ -330,10 +473,10 @@ impl AppEngine {
                 let admission = self.store.admit_incoming_path(
                     existing.id,
                     path,
-                    rx_ctx.path_length_override.unwrap_or(msg.path_length),
-                    msg.snr(),
+                    rx_ctx.path_length_override.unwrap_or(path_length),
+                    snr,
                     rx_ctx.rssi,
-                    f64::from(clock.unix.0),
+                    received_at,
                     None,
                     Some(&cctx),
                 )?;
@@ -344,19 +487,14 @@ impl AppEngine {
         if sender_opt.is_some_and(|s| self.is_channel_sender_blocked(s)) {
             return Ok(());
         }
-        let channel = self
-            .store
-            .fetch_channel_by_index(radio_id.0, msg.channel_index)?;
-        let receive_unix = clock.unix.0;
-        let received_at = f64::from(receive_unix);
         if let ChannelTextRulesDecision::Suppressed { recorded } =
-            self.store.admit_channel_text_rules(
-                &ChannelTextRulesInput {
+            self.store.admit_channel_text_rules_by_id(
+                &ChannelIdTextRulesInput {
                     radio_id: radio_id.0,
-                    channel_index: msg.channel_index,
-                    sender_timestamp: msg.sender_timestamp_secs,
-                    wire_text_type: msg.text_type.as_byte(),
-                    wire_text: msg.text.as_bytes(),
+                    channel_id,
+                    sender_timestamp: sender_timestamp_secs,
+                    wire_text_type: txt_type,
+                    wire_text: text.as_bytes(),
                     field_sender: sender_opt,
                     field_body: body,
                     arrived_at: received_at,
@@ -374,7 +512,7 @@ impl AppEngine {
         if let Some(mco) = parse_mco_reaction(body) {
             let candidates = self.store.fetch_channel_message_candidates(
                 radio_id.0,
-                msg.channel_index,
+                channel_id,
                 REACTION_CANDIDATE_QUERY_LIMIT,
             )?;
             if let Some(target) = candidates.into_iter().find(|c| {
@@ -384,7 +522,7 @@ impl AppEngine {
                 let sender = if c.direction == MESSAGE_DIRECTION_OUTGOING {
                     c.sender_node_name
                         .as_deref()
-                        .or_else(|| (!self_name.is_empty()).then_some(self_name.as_str()))
+                        .or_else(|| (!self_name.is_empty()).then_some(self_name))
                 } else {
                     c.sender_node_name.as_deref()
                 };
@@ -396,7 +534,7 @@ impl AppEngine {
             }) {
                 self.admit_channel_reaction(
                     radio_id,
-                    msg.channel_index,
+                    channel_id,
                     target.id,
                     crate::sync_inbound_extras::ReactionPayload {
                         sender_name: reaction_sender.to_owned(),
@@ -415,9 +553,9 @@ impl AppEngine {
                 .store
                 .find_channel_message_for_reaction(
                     radio_id.0,
-                    msg.channel_index,
+                    channel_id,
                     &parsed,
-                    Some(&self_name),
+                    Some(self_name),
                     REACTION_CANDIDATE_QUERY_LIMIT,
                 )?
                 .map(|m| m.id);
@@ -429,12 +567,12 @@ impl AppEngine {
                 received_at,
             };
             if let Some(tid) = tid {
-                self.admit_channel_reaction(radio_id, msg.channel_index, tid, payload, fx)?;
+                self.admit_channel_reaction(radio_id, channel_id, tid, payload, fx)?;
             } else {
                 self.enqueue_pending_channel_reaction(
                     radio_id,
                     crate::sync_inbound_extras::PendingChannelReaction {
-                        channel_index: msg.channel_index,
+                        channel_id,
                         target_sender: parsed.target_sender,
                         payload,
                     },
@@ -442,54 +580,42 @@ impl AppEngine {
             }
             return Ok(());
         }
-        let ts = adjust_inbound_timestamp(msg.sender_timestamp_secs, receive_unix);
-        let is_own = sender_opt.is_some_and(|s| s == self_name);
-        let self_mention = !is_own && contains_self_mention(body, &self_name);
+        let ts = adjust_inbound_timestamp(sender_timestamp_secs, receive_unix);
+        let is_own = sender_opt.is_some_and(|s| channel_sender_display_names_match(s, self_name));
+        let self_mention = !is_own && contains_self_mention(body, self_name);
         let mut dto = new_incoming_message_dto(
             mc1_store::codec::uuid_v4::new_uuid_v4()?,
             radio_id,
             body.to_owned(),
             ts,
             (received_at, ctx),
-            msg.path_length,
-            rx_ctx.clone(),
+            path_length,
+            rx_ctx,
         );
-        dto.channel_index = Some(msg.channel_index);
-        dto.text_type = msg.text_type.as_byte();
-        dto.snr = msg.snr();
+        dto.channel_id = Some(channel_id);
+        dto.text_type = txt_type;
+        dto.snr = snr;
         dto.sender_node_name = sender_opt.map(ToOwned::to_owned);
-        dto.deduplication_key = Some(dedup_key.clone());
+        dto.deduplication_key = Some(dedup_key);
         dto.contains_self_mention = self_mention;
-        let _ = self.store.save_received_channel_message(&dto)?;
+        if let ChannelMessageSaveOutcome::Duplicate(existing_id) =
+            self.store.save_received_channel_message(&dto)?
+        {
+            for entry in &matching_rx {
+                self.admit_rx_entry_path(existing_id, entry, fx)?;
+            }
+            return Ok(());
+        }
         for entry in matching_rx.iter().skip(1) {
             self.admit_rx_entry_path(dto.id, entry, fx)?;
         }
         if let Some(sender) = sender_opt {
             let hash =
                 generate_message_hash(&dto.text, dto.sender_timestamp.unwrap_or(dto.timestamp));
-            self.flush_pending_channel_reactions(
-                radio_id,
-                msg.channel_index,
-                sender,
-                &hash,
-                dto.id,
-                fx,
-            )?;
+            self.flush_pending_channel_reactions(radio_id, channel_id, sender, &hash, dto.id, fx)?;
         }
-        self.update_channel_counters_after_receive(
-            channel.as_ref().map(|c| c.id),
-            msg.channel_index,
-            received_at,
-            self_mention,
-        )?;
-        emit_inbound_committed(
-            fx,
-            radio_id,
-            dto.id,
-            None,
-            Some(msg.channel_index),
-            suppress,
-        );
+        self.update_channel_counters_after_receive(channel_id, received_at, self_mention)?;
+        emit_inbound_committed(fx, radio_id, dto.id, None, Some(channel_id), suppress);
         Ok(())
     }
 
@@ -517,13 +643,14 @@ impl AppEngine {
     fn matching_channel_text_rx_entries(
         &self,
         radio_id: RadioId,
-        channel_index: u8,
+        channel_id: UuidBytes,
+        canonical_secret: &[u8; 16],
         sender_timestamp_secs: u32,
         dedup_key: &str,
     ) -> AppRes<Vec<RxLogEntryDto>> {
         let raw = self.store.fetch_rx_log_entries_for_channel_sender_ts(
             radio_id.0,
-            channel_index,
+            channel_id,
             sender_timestamp_secs,
         )?;
         Ok(raw
@@ -532,41 +659,31 @@ impl AppEngine {
                 let Some(text) = entry.decoded_text.as_deref() else {
                     return false;
                 };
-                let (Some(sender), body) = parse_channel_sender_and_body(text) else {
-                    return false;
-                };
-                content_based_dedup_key(
-                    None,
-                    Some(channel_index),
-                    Some(sender),
-                    sender_timestamp_secs,
-                    body,
-                ) == dedup_key
+                let (sender_opt, body) = parse_channel_sender_and_body(text);
+                channel_text_dedup_key(canonical_secret, sender_timestamp_secs, sender_opt, body)
+                    == dedup_key
             })
             .collect())
     }
 
     pub(crate) fn update_channel_counters_after_receive(
         &self,
-        channel_id: Option<UuidBytes>,
-        channel_index: u8,
+        channel_id: UuidBytes,
         received_at: f64,
         contains_self_mention: bool,
     ) -> AppRes {
-        let Some(cid) = channel_id else {
-            return Ok(());
-        };
         self.store
-            .update_channel_last_message(cid, Some(received_at))?;
+            .update_channel_last_message(channel_id, Some(received_at))?;
         let is_viewing = self.is_in_foreground
             && self
                 .active
                 .as_ref()
-                .is_some_and(|a| a.sync.active_conversation_channel == Some(channel_index));
+                .is_some_and(|a| a.sync.active_conversation_channel == Some(channel_id));
         if !is_viewing {
-            self.store.increment_channel_unread_count(cid)?;
+            self.store.increment_channel_unread_count(channel_id)?;
             if contains_self_mention {
-                self.store.increment_channel_unread_mention_count(cid)?;
+                self.store
+                    .increment_channel_unread_mention_count(channel_id)?;
             }
         }
         Ok(())

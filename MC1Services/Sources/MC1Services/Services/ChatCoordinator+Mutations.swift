@@ -78,6 +78,52 @@ extension ChatCoordinator {
     }
   }
 
+  public func replaceActiveOutgoingReactions(_ reactions: [ReactionDTO], owner: AnyObject) {
+    ifCurrentOwner(owner, operation: "replaceActiveOutgoingReactions") {
+      replaceActiveOutgoingReactions(reactions)
+    }
+  }
+
+  public func applyReactionStatusResolved(
+    reactionID: UUID,
+    messageID: UUID,
+    status: ReactionStatus,
+    summary: [ReactionSummaryItem],
+    contactID: UUID?,
+    channelID: UUID?,
+    owner: AnyObject
+  ) {
+    ifCurrentOwner(owner, operation: "applyReactionStatusResolved") {
+      applyReactionStatusResolved(
+        reactionID: reactionID,
+        messageID: messageID,
+        status: status,
+        summary: summary,
+        contactID: contactID,
+        channelID: channelID
+      )
+    }
+  }
+
+  public func applyReactionDeleted(
+    reactionID: UUID,
+    messageID: UUID,
+    summary: [ReactionSummaryItem],
+    contactID: UUID?,
+    channelID: UUID?,
+    owner: AnyObject
+  ) {
+    ifCurrentOwner(owner, operation: "applyReactionDeleted") {
+      applyReactionDeleted(
+        reactionID: reactionID,
+        messageID: messageID,
+        summary: summary,
+        contactID: contactID,
+        channelID: channelID
+      )
+    }
+  }
+
   // MARK: - Internal mutations
 
   /// Replace the entire canonical messages list. Rebuilds the lookup
@@ -323,7 +369,6 @@ extension ChatCoordinator {
         dto.roundTripTime = roundTripTime
       }
     }
-    guard !removeHiddenOutgoingReaction(messageID: messageID) else { return }
     updateRenderItem(id: messageID) { item in
       item.with(
         envelope: item.envelope.with(status: status),
@@ -332,15 +377,88 @@ extension ChatCoordinator {
     }
   }
 
-  @discardableResult
-  func removeHiddenOutgoingReaction(messageID: UUID) -> Bool {
-    guard let message = messagesByID[messageID],
-          message.isHiddenOutgoingReaction(isDM: message.contactID != nil) else { return false }
-    // The persisted row still occupies its page, so retain totalFetchedCount.
-    remove(messageID: messageID)
-    removeRenderItem(id: messageID)
-    renderStateInvalidated?(false)
-    return true
+  func replaceActiveOutgoingReactions(_ reactions: [ReactionDTO]) {
+    if activeOutgoingReactions != reactions {
+      activeOutgoingReactions = reactions
+    }
+  }
+
+  func applyReactionStatusResolved(
+    reactionID: UUID,
+    messageID: UUID,
+    status: ReactionStatus,
+    summary: [ReactionSummaryItem],
+    contactID: UUID?,
+    channelID: UUID?
+  ) {
+    guard matchesConversation(
+      messageID: messageID,
+      reactionID: reactionID,
+      contactID: contactID,
+      channelID: channelID
+    ) else {
+      return
+    }
+    applyReactionSummary(summary, toMessageID: messageID)
+    if status == .outgoingPending || status == .outgoingFailed {
+      if let index = activeOutgoingReactions.firstIndex(where: { $0.id == reactionID }) {
+        if activeOutgoingReactions[index].status != status {
+          activeOutgoingReactions[index].status = status
+        }
+      } else {
+        scheduleActiveOutgoingReactionsRefresh()
+      }
+    } else {
+      activeOutgoingReactions.removeAll { $0.id == reactionID }
+    }
+  }
+
+  func applyReactionDeleted(
+    reactionID: UUID,
+    messageID: UUID,
+    summary: [ReactionSummaryItem],
+    contactID: UUID?,
+    channelID: UUID?
+  ) {
+    guard matchesConversation(
+      messageID: messageID,
+      reactionID: reactionID,
+      contactID: contactID,
+      channelID: channelID
+    ) else {
+      return
+    }
+    activeOutgoingReactions.removeAll { $0.id == reactionID }
+    applyReactionSummary(summary, toMessageID: messageID)
+  }
+
+  private func matchesConversation(
+    messageID: UUID,
+    reactionID: UUID,
+    contactID: UUID?,
+    channelID: UUID?
+  ) -> Bool {
+    if messagesByID[messageID] != nil || activeOutgoingReactions.contains(where: { $0.id == reactionID }) {
+      return true
+    }
+    switch conversationID.conversation {
+    case let .dm(id):
+      return contactID == id
+    case let .channel(id):
+      return channelID == id
+    }
+  }
+
+  private func applyReactionSummary(_ summary: [ReactionSummaryItem], toMessageID messageID: UUID) {
+    guard messagesByID[messageID] != nil else { return }
+    let formatted: String? = summary.isEmpty
+      ? nil
+      : summary.map { "\($0.emoji):\($0.count)" }.joined(separator: ",")
+    update(messageID: messageID) { dto in
+      dto.reactionSummaryItems = summary
+      dto.reactionSummary = formatted
+    }
+    renderItemRebuilder?(messageID)
   }
 
   /// Resumes its continuation at most once.

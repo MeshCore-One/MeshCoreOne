@@ -59,6 +59,9 @@
     <string name="chats_contact_info_has_location">有位置</string>
     <string name="chats_input_placeholder_direct_message">私信</string>
     <string name="chats_channel_default_name">频道 %1$d</string>
+    <string name="chats_channel_unnamed">Channel</string>
+    <string name="chats_channel_read_only_banner">Channel not on radio — read-only</string>
+    <string name="chats_channel_read_only_hint">Rejoin this channel to a radio slot to send messages.</string>
     <string name="chats_channel_type_public">公共频道</string>
     <string name="chats_channel_type_private">私人频道</string>
     <string name="chats_channel_header_region">区域：%1$s</string>
@@ -1076,9 +1079,11 @@
     <string name="localizable_error_message_service_invalid_recipient">无法向此收件人发送消息。</string>
     <string name="localizable_error_message_service_message_too_long">消息超出允许的最大长度。</string>
     <string name="localizable_error_message_service_channel_data_unsupported">此图片需要无线电固件 1.15 或更高版本。</string>
+    <string name="localizable_error_message_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_not_connected">未连接到设备。</string>
     <string name="localizable_error_channel_service_channel_not_found">未找到频道。</string>
     <string name="localizable_error_channel_service_invalid_channel_index">频道索引无效。</string>
+    <string name="localizable_error_channel_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_secret_hashing_failed">频道密钥哈希计算失败。</string>
     <string name="localizable_error_channel_service_save_failed">保存频道失败：%1$s</string>
     <string name="localizable_error_channel_service_send_failed">发送失败：%1$s</string>
@@ -3189,6 +3194,9 @@
     <string name="android_connection_status_accessibility_label">电台连接状态</string>
     <string name="android_settings_danger_zone_alert_reset_message">这将擦除设备上的所有数据，包括联系人、消息和设置。</string>
     <string name="android_settings_danger_zone_alert_reset_message_ble_settings">这将擦除设备上的所有数据，包括联系人、消息和设置。如果此电台已在 Android 蓝牙设置中配对，请在重新配对前先在那里忘记它。</string>
+    <string name="android_chats_channel_not_slotted_banner_title">只读频道</string>
+    <string name="android_chats_channel_not_slotted_banner_subtitle">未分配到电台槽位。重新加入前历史记录仅可读。</string>
+    <string name="android_localizable_error_channel_not_slotted">此频道未分配到电台槽位。</string>
     <plurals name="android_remotenodes_status_uptime_days">
         <item quantity="other">%1$d 天 %2$d小时 %3$d分钟</item>
     </plurals>

@@ -69,7 +69,7 @@ class DiscoveryViewModelStateTest {
 
     private suspend fun TestRustRuntime.seedNode(keyByte: Int, name: String) {
         seedBackup(
-            devices = listOf(testDeviceDto(radioID = radio, isActive = true)),
+            devices = listOf(testDeviceDto(radioID = radio)),
             discoveredNodes = listOf(
                 testDiscoveredNodeDto(
                     radioID = radio,
@@ -165,7 +165,7 @@ class DiscoveryViewModelStateTest {
 
                     vm.bindListInvalidations()
                     runtime.seedBackup(
-                        devices = listOf(testDeviceDto(radioID = radio, isActive = true)),
+                        devices = listOf(testDeviceDto(radioID = radio)),
                         contacts = listOf(
                             testContactDto(radioID = radio, publicKey = ByteArray(32) { 0x01 }, name = "Alpha"),
                         ),

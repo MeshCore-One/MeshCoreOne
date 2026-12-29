@@ -55,6 +55,9 @@ final class RoomConversationViewModel {
   @ObservationIgnored private var activeLoadSessionID: UUID?
   @ObservationIgnored private var activeLoadGeneration: UInt64 = 0
   @ObservationIgnored private var pendingReloadSession: RemoteNodeSessionDTO?
+  @ObservationIgnored let mediaDecoders: MessageMediaDecoders
+  @ObservationIgnored var mediaPrebakeTask: Task<Void, Never>?
+  @ObservationIgnored var mediaPrebakeGeneration: UInt64 = 0
   @ObservationIgnored var mcoImageCache: [UUID: (text: String, content: MCOImageContent?)] = [:]
   @ObservationIgnored var meshSeqCache: [UUID: (text: String, parsed: ParsedMeshSeqMessage?)] = [:]
   @ObservationIgnored var formattingStyle: MessageFormattingStyle?
@@ -108,7 +111,9 @@ final class RoomConversationViewModel {
 
   // MARK: - Initialization
 
-  init() {}
+  init(mediaDecoders: MessageMediaDecoders = .live) {
+    self.mediaDecoders = mediaDecoders
+  }
 
   /// Nil services mirror a disconnected state; operations then no-op.
   func configure(
@@ -190,7 +195,7 @@ final class RoomConversationViewModel {
       if let roomServerService {
         fetched = try await roomServerService.fetchMessages(sessionID: session.id)
       } else if let dataStore {
-        fetched = try await dataStore.fetchRoomMessages(sessionID: session.id, limit: nil, offset: nil)
+        fetched = try await dataStore.fetchRoomMessages(radioID: session.radioID, sessionID: session.id, limit: nil, offset: nil)
       } else {
         guard activeLoadGeneration == generation else { return }
         hasLoadedOnce = true
@@ -205,6 +210,8 @@ final class RoomConversationViewModel {
       return
     }
 
+    guard activeLoadGeneration == generation else { return }
+    await prebakeInlineMediaIfNeeded(for: fetched)
     guard activeLoadGeneration == generation else { return }
     messages = fetched
     lastLoadFailed = false
@@ -330,7 +337,8 @@ final class RoomConversationViewModel {
 
     case .directMessageReceived, .channelMessageReceived,
          .messageStatusResolved, .messageResent, .messageFailed, .messageRetrying,
-         .heardRepeatRecorded, .reactionReceived, .messagesRegionUpdated, .routingChanged:
+         .heardRepeatRecorded, .reactionReceived, .reactionStatusResolved, .reactionDeleted,
+         .messagesRegionUpdated, .routingChanged:
       // Non-Room events are not Room-scoped. Enumerated explicitly so
       // adding a new MessageEvent case surfaces as a non-exhaustive
       // switch compile error rather than a silent skip.

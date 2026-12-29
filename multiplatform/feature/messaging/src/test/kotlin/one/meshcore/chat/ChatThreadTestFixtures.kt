@@ -8,6 +8,7 @@ import one.meshcore.backup.ContactDto
 import one.meshcore.backup.MessageDto
 import one.meshcore.chat.linkpreview.LinkPreviewCache
 import one.meshcore.chat.reactions.ReactionService
+import one.meshcore.chat.reactions.ReactionStore
 import one.meshcore.map.MapSnapshotStore
 import one.meshcore.model.Uuid
 import one.meshcore.testing.chat.ChatFixtures
@@ -28,6 +29,7 @@ fun TestScope.makeThreadViewModel(
     linkPreviewCache: () -> LinkPreviewCache? = { null },
     malwareFilter: () -> MalwareDomainFilter? = { null },
     reactionService: () -> ReactionService? = { null },
+    reactionStore: () -> ReactionStore? = { null },
     pendingScrollRequest: () -> ChatScrollRequest? = { null },
     consumePendingScrollRequest: (Uuid) -> Boolean = { false },
     onTransientSearchHighlight: (Uuid, List<String>) -> Unit = { _, _ -> },
@@ -61,6 +63,7 @@ fun TestScope.makeThreadViewModel(
             linkPreviewCache = linkPreviewCache,
             malwareFilter = malwareFilter,
             reactionService = reactionService,
+            reactionStore = reactionStore,
             pendingScrollRequest = pendingScrollRequest,
             consumePendingScrollRequest = consumePendingScrollRequest,
             onTransientSearchHighlight = onTransientSearchHighlight,

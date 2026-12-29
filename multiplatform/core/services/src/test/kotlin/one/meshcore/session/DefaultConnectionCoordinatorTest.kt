@@ -15,7 +15,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import one.meshcore.app.AppSessionCoordinator
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.RegionSelection
 import one.meshcore.backup.RegionSource
 import one.meshcore.billing.BillingClient
@@ -28,12 +27,14 @@ import one.meshcore.billing.PurchaseResult
 import one.meshcore.billing.PurchaseState
 import one.meshcore.billing.StoreCatalog
 import one.meshcore.connection.AndroidRadioTransport
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.CompanionAssociateResult
 import one.meshcore.connection.CompanionAssociation
 import one.meshcore.connection.CompanionDeviceRegistry
 import one.meshcore.connection.ConnectionIntentStore
 import one.meshcore.connection.ConnectionUiState
 import one.meshcore.connection.MeshLinkFactory
+import one.meshcore.connection.PairingTarget
 import one.meshcore.connection.RadioConnectionState
 import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.TransportType
@@ -114,9 +115,8 @@ class DefaultConnectionCoordinatorTest {
                 startAfterBoot = { false },
                 onPostReconnectPrompt = { reconnectPrompts += 1 },
             )
-            val id = Uuid.normalized("D0000000-0000-0000-0000-000000000050")
             val radio = Uuid.normalized("A0000000-0000-0000-0000-000000000050")
-            prefs.persistLastConnection(id, radio, "MyRadio", handle = "AA:BB:CC")
+            prefs.persistLastConnection(radio, "MyRadio", handle = "AA:BB:CC")
 
             coordinator.syncCompanionPresence()
             assertEquals(listOf(setOf("AA:BB:CC")), syncedHandles.map { it.toSet() })
@@ -195,8 +195,8 @@ class DefaultConnectionCoordinatorTest {
             )
 
             exposedManager.noteWantsConnection()
-            coordinator.removePairingForRetry("aa:bb:cc:dd:ee:ff")
-            assertEquals(listOf("aa:bb:cc:dd:ee:ff"), disassociated)
+            coordinator.removePairingForRetry(PairingTarget.Ble(BleMac.parse("aa:bb:cc:dd:ee:ff")))
+            assertEquals(listOf("AA:BB:CC:DD:EE:FF"), disassociated)
             assertEquals(RadioConnectionState.Disconnected.Idle, exposedManager.state.value)
             assertFalse(exposedManager.wantsConnection)
             assertFalse(exposedManager.pairingInProgress)
@@ -209,9 +209,8 @@ class DefaultConnectionCoordinatorTest {
                 initialDevices = listOf(
                     seedDevice(
                         rowId1,
-                        rowId1,
                         ByteArray(32) { 0x11 },
-                        listOf(ConnectionMethod.Bluetooth(rowId1, "AA:BB:CC:DD:EE:FF")),
+                        listOf(RadioEndpoint.Ble(BleMac.parse("AA:BB:CC:DD:EE:FF"))),
                     ),
                 ),
             ).also { extraRuntimes += it }
@@ -229,7 +228,7 @@ class DefaultConnectionCoordinatorTest {
                     override val associationRemovals: Flow<List<CompanionAssociation>> = removalsFlow
                 },
             )
-            coordinator1.removePairingForRetry("aa:bb:cc:dd:ee:ff")
+            coordinator1.removePairingForRetry(PairingTarget.Ble(BleMac.parse("aa:bb:cc:dd:ee:ff")))
             assertEquals(listOf("AA:BB:CC:DD:EE:FF"), disassociated)
             assertTrue(coordinator1.listSavedDevices().isEmpty())
 
@@ -240,9 +239,8 @@ class DefaultConnectionCoordinatorTest {
                 initialDevices = listOf(
                     seedDevice(
                         rowId2,
-                        rowId2,
                         ByteArray(32) { 0x22 },
-                        listOf(ConnectionMethod.Bluetooth(rowId2, "11:22:33:44:55:66")),
+                        listOf(RadioEndpoint.Ble(BleMac.parse("11:22:33:44:55:66"))),
                     ),
                 ),
             ).also { extraRuntimes += it }
@@ -260,7 +258,7 @@ class DefaultConnectionCoordinatorTest {
                     override val associationRemovals: Flow<List<CompanionAssociation>> = removalsFlow
                 },
             )
-            coordinator2.removePairingForRetry(rowId2.value)
+            coordinator2.removePairingForRetry(PairingTarget.SavedRadio(rowId2))
             assertEquals(listOf("11:22:33:44:55:66"), disassociated)
             assertFalse(rowId2.value in disassociated)
             assertTrue(coordinator2.listSavedDevices().isEmpty())
@@ -302,7 +300,6 @@ class DefaultConnectionCoordinatorTest {
             assertFalse(exposedManager.shouldMaintainConnectionService)
 
             prefs.persistLastConnection(
-                Uuid.normalized("D1000000-0000-0000-0000-000000000009"),
                 Uuid.normalized("D1000000-0000-0000-0000-000000000010"),
                 "Missing Radio",
                 "AA:BB:CC:DD:EE:09",

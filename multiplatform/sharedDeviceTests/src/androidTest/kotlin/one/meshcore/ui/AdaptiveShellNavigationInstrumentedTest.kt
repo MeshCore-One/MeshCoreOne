@@ -62,8 +62,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import one.meshcore.chat.ui.TimestampFormatting
 import one.meshcore.core.resources.R
+import one.meshcore.model.Uuid
 import one.meshcore.navigation.AppTab
+import one.meshcore.navigation.ChannelRef
 import one.meshcore.navigation.ChatRoute
+import one.meshcore.navigation.ContactRef
 import one.meshcore.navigation.NavigationCoordinator
 import one.meshcore.navigation.SettingsDestination
 import one.meshcore.navigation.ToolSelection
@@ -120,12 +123,12 @@ class AdaptiveShellNavigationInstrumentedTest {
 
     @Test
     fun directSelectionSurvivesMeasuredWidthChangesAndTabReturn() {
-        chatCycle(ChatRoute.Direct(CONTACT)) { navigation.navigateToChat(CONTACT) }
+        chatCycle(ChatRoute.Direct(ContactRef.ById(CONTACT))) { navigation.navigateToChat(CONTACT) }
     }
 
     @Test
     fun channelSelectionSurvivesMeasuredWidthChangesAndTabReturn() {
-        chatCycle(ChatRoute.Channel(CHANNEL)) { navigation.navigateToChannel(CHANNEL) }
+        chatCycle(ChatRoute.Channel(ChannelRef.ById(CHANNEL))) { navigation.navigateToChannel(CHANNEL) }
     }
 
     @Test
@@ -135,24 +138,25 @@ class AdaptiveShellNavigationInstrumentedTest {
 
     @Test
     fun nodeSelectionSurvivesWidthChangesTabReturnAndNativeBack() {
+        val contactRef = ContactRef.ById(CONTACT)
         show()
         compose.runOnIdle { navigation.navigateToContactDetail(CONTACT) }
         listOf(AdaptiveShellFixture.MEDIUM_WIDTH, AdaptiveShellFixture.WIDE_WIDTH, AdaptiveShellFixture.COMPACT_WIDTH)
             .forEach { width ->
                 resize(width)
-                compose.onNodeWithTag(CONTACT).assertIsDisplayed()
+                compose.onNodeWithTag(contactRef.routeKey).assertIsDisplayed()
                 val list = compose.onNodeWithTag(AdaptiveShellFixture.NODES)
                 if (width == AdaptiveShellFixture.WIDE_WIDTH) list.assertIsDisplayed() else list.assertDoesNotExist()
             }
         compose.runOnIdle { navigation.selectTab(AppTab.MAP) }
         resize(AdaptiveShellFixture.WIDE_WIDTH)
         tapTab(AppTab.NODES)
-        compose.runOnIdle { assertEquals(CONTACT, navigation.selectedContactId.value) }
-        compose.onNodeWithTag(CONTACT).assertIsDisplayed()
+        compose.runOnIdle { assertEquals(contactRef, navigation.selectedContact.value) }
+        compose.onNodeWithTag(contactRef.routeKey).assertIsDisplayed()
         pressBack()
-        compose.runOnIdle { assertNull(navigation.selectedContactId.value) }
+        compose.runOnIdle { assertNull(navigation.selectedContact.value) }
         compose.onNodeWithTag(AdaptiveShellFixture.NODES).assertIsDisplayed()
-        compose.onNodeWithTag(CONTACT).assertDoesNotExist()
+        compose.onNodeWithTag(contactRef.routeKey).assertDoesNotExist()
     }
 
     @Test
@@ -247,6 +251,8 @@ class AdaptiveShellNavigationInstrumentedTest {
 
     @Test
     fun radioResetCannotRestoreInactiveSelectionsAfterResizing() {
+        val contactRef = ContactRef.ById(CONTACT)
+        val directConvId = ChatRoute.Direct(contactRef).conversationId
         show()
         compose.runOnIdle {
             navigation.navigateToChat(CONTACT)
@@ -259,17 +265,17 @@ class AdaptiveShellNavigationInstrumentedTest {
         resize(AdaptiveShellFixture.WIDE_WIDTH)
         tapTab(AppTab.CHATS)
         compose.onNodeWithTag(AdaptiveShellFixture.CHATS).assertIsDisplayed()
-        compose.onNodeWithTag("direct:$CONTACT").assertDoesNotExist()
+        compose.onNodeWithTag(directConvId).assertDoesNotExist()
         tapTab(AppTab.NODES)
         compose.onNodeWithTag(AdaptiveShellFixture.NODES).assertIsDisplayed()
-        compose.onNodeWithTag(CONTACT).assertDoesNotExist()
+        compose.onNodeWithTag(contactRef.routeKey).assertDoesNotExist()
         tapTab(AppTab.TOOLS)
         compose.runOnIdle { assertNull(navigation.selectedTool.value) }
         tapTab(AppTab.SETTINGS)
         compose.runOnIdle { assertNull(navigation.selectedSetting.value) }
         resize(AdaptiveShellFixture.COMPACT_WIDTH)
         compose.runOnIdle {
-            assertNull(navigation.selectedContactId.value)
+            assertNull(navigation.selectedContact.value)
             assertNull(navigation.chatsSelectedRoute.value)
         }
     }
@@ -369,8 +375,8 @@ class AdaptiveShellNavigationInstrumentedTest {
     }
 
     private companion object {
-        const val CONTACT = "10000000-0000-0000-0000-000000000001"
-        const val CHANNEL = "20000000-0000-0000-0000-000000000001"
+        val CONTACT = Uuid.normalized("10000000-0000-0000-0000-000000000001")
+        val CHANNEL = Uuid.normalized("20000000-0000-0000-0000-000000000001")
         const val ROOM = "30000000-0000-0000-0000-000000000001"
         const val TIMEOUT_MS = 5_000L
         const val DP_TOLERANCE = 1f
@@ -460,7 +466,7 @@ internal class AdaptiveShellFixture(
                         discoveryContent = { Marker(DISCOVERY) },
                         chatsContent = { Marker(CHATS) },
                         chatDetailContent = { Marker(it.conversationId) },
-                        contactDetailContent = { id, _ -> Marker(id) },
+                        contactDetailContent = { contact, _ -> Marker(contact.routeKey) },
                         toolsContent = {
                             RolePane(TOOLS) {
                                 if (toolsStoreOwner == null) {

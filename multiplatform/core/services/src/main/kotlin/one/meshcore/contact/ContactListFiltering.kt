@@ -19,7 +19,8 @@ import one.meshcore.ui.formatTemplate
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
-internal fun ContactDto.matchesStaleNodePrune(cutoff: Long): Boolean = !isFavorite && recencyTimestamp < cutoff
+internal fun ContactDto.matchesStaleNodePrune(cutoff: Long): Boolean =
+    !isFavorite && !isVirtualLocalCli && recencyTimestamp < cutoff
 
 object ContactListFiltering {
     data class Inputs(

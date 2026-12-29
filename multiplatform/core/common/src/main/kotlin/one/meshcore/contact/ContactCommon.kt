@@ -256,6 +256,9 @@ sealed class ContactServiceError(message: String, cause: Throwable? = null) : Ex
     class RemoveFromWatchlistBeforeUnfavorite :
         ContactServiceError("Remove from your Watchlist before turning off Favorite.")
 
+    class VirtualLocalCliNotAllowed :
+        ContactServiceError("This action is not allowed for the virtual local CLI contact.")
+
     class SessionError(cause: Throwable) : ContactServiceError(cause.message ?: "Session error", cause)
 }
 

@@ -2,6 +2,8 @@ package one.meshcore.chat
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
+import one.meshcore.backup.MessageContent
+import one.meshcore.backup.MessagePayloadKind
 import one.meshcore.chat.reactions.ReactionParser
 import one.meshcore.chat.ui.ConversationListScreenViewModel
 import one.meshcore.chat.ui.conversationHasFailedSend
@@ -9,6 +11,7 @@ import one.meshcore.chat.ui.previewText
 import one.meshcore.chat.ui.refreshFailedSendIndicators
 import one.meshcore.chat.ui.reload
 import one.meshcore.chat.ui.shouldRefreshFailedSendIndicators
+import one.meshcore.meshseq.MeshSeqCodec
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.RemoteNodeRole
@@ -213,7 +216,7 @@ class ConversationListPreviewTest {
             ChatFixtures.contact(name = "Contact $idx", lastMessageDate = (1000 - idx).toDouble())
         }
         val channelsList = List(4) { idx ->
-            ChatFixtures.channel(name = "Channel $idx", index = idx, lastMessageDate = (900 - idx).toDouble())
+            ChatFixtures.channel(name = "Channel $idx", slotIndex = idx, lastMessageDate = (900 - idx).toDouble())
         }
         backing.contacts = contactsList
         backing.channels = channelsList
@@ -276,7 +279,7 @@ class ConversationListPreviewTest {
             ChatFixtures.contact(name = "Contact $idx", lastMessageDate = (1000 - idx).toDouble())
         }
         val channelsList = List(4) { idx ->
-            ChatFixtures.channel(name = "Channel $idx", index = idx, lastMessageDate = (900 - idx).toDouble())
+            ChatFixtures.channel(name = "Channel $idx", slotIndex = idx, lastMessageDate = (900 - idx).toDouble())
         }
         backing.contacts = contactsList
         backing.channels = channelsList
@@ -340,5 +343,81 @@ class ConversationListPreviewTest {
         assertEquals(2, channelFetchCalls)
         assertEquals("hello Contact 0", vm.previewText(contactsList.first().id))
         assertEquals("broadcast Channel 3", vm.previewText(channelsList.last().id))
+    }
+
+    @Test
+    fun reloadFetchesContactAndChannelPreviewsWithLimitOneAndBinaryMediaLabels() = runTest {
+        assertEquals(1, ConversationListScreenViewModel.CONTACT_PREVIEW_LIMIT)
+        assertEquals(1, ConversationListScreenViewModel.CHANNEL_PREVIEW_LIMIT)
+
+        val backing = FakeConversationListStore()
+        val contact = ChatFixtures.contact(name = "Alice", lastMessageDate = 1_000.0)
+        val channel = ChatFixtures.channel(name = "Ops", slotIndex = 0, lastMessageDate = 900.0)
+        val rawSeqBytes = MeshSeqCodec.findSequences("sq1:#fKAyc7W0pXd1Em&+\"uJPY\"").single().rawPayload
+        backing.contacts = listOf(contact)
+        backing.channels = listOf(channel)
+        backing.contactPreviews = mapOf(
+            contact.id to listOf(
+                ChatFixtures.message(
+                    text = "",
+                    direction = MessageDirection.INCOMING,
+                    status = MessageStatus.DELIVERED,
+                ).copy(
+                    payloadKind = MessagePayloadKind.MCO_IMAGE,
+                    mediaBlob = byteArrayOf(0x01, 0x02),
+                    content = MessageContent.McoImageBytes(byteArrayOf(0x01, 0x02)),
+                ),
+            ),
+        )
+        backing.channelPreviews = mapOf(
+            channel.id to listOf(
+                ChatFixtures.message(
+                    text = "",
+                    direction = MessageDirection.INCOMING,
+                    status = MessageStatus.DELIVERED,
+                    channelID = channel.id,
+                    contactID = null,
+                ).copy(
+                    payloadKind = MessagePayloadKind.MESH_SEQ,
+                    mediaBlob = rawSeqBytes,
+                    content = MessageContent.MeshSeqBytes(rawSeqBytes),
+                ),
+            ),
+        )
+        var capturedContactLimit: Int? = null
+        var capturedChannelLimit: Int? = null
+        val recordingStore = object : ConversationListStore by backing {
+            override suspend fun fetchLastContactMessages(
+                radioID: one.meshcore.model.Uuid,
+                contactIDs: List<one.meshcore.model.Uuid>,
+                limit: Int,
+            ): Map<one.meshcore.model.Uuid, List<one.meshcore.backup.MessageDto>> {
+                capturedContactLimit = limit
+                return backing.fetchLastContactMessages(radioID, contactIDs, limit)
+            }
+
+            override suspend fun fetchLastChannelMessages(
+                channels: List<ChannelPreviewKey>,
+                limit: Int,
+            ): Map<one.meshcore.model.Uuid, List<one.meshcore.backup.MessageDto>> {
+                capturedChannelLimit = limit
+                return backing.fetchLastChannelMessages(channels, limit)
+            }
+        }
+        val vm = ConversationListScreenViewModel(
+            errorMessages = { ChatErrorMessages.developerEnglish() },
+            store = { recordingStore },
+            radioId = { ChatFixtures.RADIO },
+            mcoImagePreviewLabel = { "Pixel drawing" },
+            meshSeqPreviewLabel = { "Music sequence" },
+            isReadyOverride = { true },
+        )
+
+        vm.reload()
+
+        assertEquals(1, capturedContactLimit)
+        assertEquals(1, capturedChannelLimit)
+        assertEquals("Pixel drawing", vm.previewText(contact.id))
+        assertTrue(vm.previewText(channel.id)?.isNotEmpty() == true)
     }
 }

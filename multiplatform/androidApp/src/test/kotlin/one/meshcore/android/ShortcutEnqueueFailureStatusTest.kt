@@ -20,10 +20,10 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import one.meshcore.android.di.AndroidAppGraph
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.ContactDto
 import one.meshcore.chat.MessageServiceException
 import one.meshcore.connection.RadioConnectionState
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.persistLastConnection
 import one.meshcore.model.ContactType
 import one.meshcore.model.MessageStatus
@@ -79,14 +79,13 @@ class ShortcutEnqueueFailureStatusTest {
         try {
             graph.appSessionCoordinator.awaitInitialOfflineData()
             val device = testDeviceDto(
-                id = DEVICE,
                 radioID = RADIO,
                 publicKey = ByteArray(PUBLIC_KEY_BYTES) { 0x11 },
                 nodeName = RADIO_NAME,
             )
             val contact = directContact()
             graph.seedRustStore(devices = listOf(device), contacts = listOf(contact))
-            graph.preferencesStore.persistLastConnection(DEVICE, RADIO, RADIO_NAME, DEVICE.value)
+            graph.preferencesStore.persistLastConnection(RADIO, RADIO_NAME, DEVICE.value)
             graph.activePartitionTracker.refresh()
             installReadyGraph(graph)
             graph.radioTransport.services?.deactivateSession()
@@ -170,14 +169,13 @@ class ShortcutSendListRefreshTest {
         try {
             graph.appSessionCoordinator.awaitInitialOfflineData()
             val device = testDeviceDto(
-                id = DEVICE,
                 radioID = RADIO,
                 publicKey = SELF_PUBLIC_KEY,
                 nodeName = RADIO_NAME,
             )
             val contact = directContact()
             graph.seedRustStore(devices = listOf(device), contacts = listOf(contact))
-            graph.preferencesStore.persistLastConnection(DEVICE, RADIO, RADIO_NAME, DEVICE.value)
+            graph.preferencesStore.persistLastConnection(RADIO, RADIO_NAME, DEVICE.value)
             graph.activePartitionTracker.refresh()
             val hits = AtomicInteger()
             val watch = graph.appScope.launch {
@@ -230,7 +228,7 @@ class ShortcutSendListRefreshTest {
                     it is PushEvent.ConnectionStateChanged && it.v1 is EngineConnectionState.Ready
                 }
             }
-            bridge.attachLink(link, DEVICE, ConnectionMethod.WiFi("127.0.0.1", WIFI_PORT, displayName = null))
+            bridge.attachLink(link, RadioEndpoint.Wifi("127.0.0.1", WIFI_PORT, displayName = null))
             withTimeout(CONNECT_TIMEOUT_MS) { ready.await() }
         }
         val services = RustHostServices(

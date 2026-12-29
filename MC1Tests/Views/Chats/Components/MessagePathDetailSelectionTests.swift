@@ -45,7 +45,7 @@ struct MessagePathDetailSelectionTests {
       id: UUID(),
       radioID: UUID(),
       contactID: nil,
-      channelIndex: 0,
+      channelID: UUID(),
       text: "flood",
       timestamp: 1,
       createdAt: Date(),
@@ -92,7 +92,6 @@ struct MessagePathDetailSelectionTests {
     let deviceLatitude = 51.5074
     let deviceLongitude = -0.1278
     let device = DeviceDTO(
-      id: UUID(),
       radioID: UUID(),
       publicKey: Data(repeating: 0x01, count: 32),
       nodeName: "Radio",
@@ -119,7 +118,7 @@ struct MessagePathDetailSelectionTests {
       advertLocationPolicy: 0,
       lastConnected: Date(),
       lastContactSync: 0,
-      isActive: true,
+      pairingState: .paired,
       ocvPreset: nil,
       customOCVArrayString: nil,
       connectionMethods: []
@@ -128,7 +127,7 @@ struct MessagePathDetailSelectionTests {
       id: UUID(),
       radioID: UUID(),
       contactID: nil,
-      channelIndex: 0,
+      channelID: UUID(),
       text: "out",
       timestamp: 1,
       createdAt: Date(),
@@ -173,7 +172,6 @@ struct MessagePathDetailSelectionTests {
     let hopLatitude = 51.51
     let hopLongitude = -0.14
     let device = DeviceDTO(
-      id: UUID(),
       radioID: UUID(),
       publicKey: Data(repeating: 0x01, count: 32),
       nodeName: "Radio",
@@ -200,7 +198,7 @@ struct MessagePathDetailSelectionTests {
       advertLocationPolicy: 0,
       lastConnected: Date(),
       lastContactSync: 0,
-      isActive: true,
+      pairingState: .paired,
       ocvPreset: nil,
       customOCVArrayString: nil,
       connectionMethods: []
@@ -216,7 +214,7 @@ struct MessagePathDetailSelectionTests {
       id: UUID(),
       radioID: UUID(),
       contactID: nil,
-      channelIndex: 0,
+      channelID: UUID(),
       text: "out",
       timestamp: 1,
       createdAt: Date(),
@@ -528,7 +526,7 @@ struct MessagePathDetailSelectionTests {
       id: UUID(),
       radioID: UUID(),
       contactID: nil,
-      channelIndex: 0,
+      channelID: UUID(),
       text: "flood",
       timestamp: 1,
       createdAt: Date(),
@@ -603,7 +601,7 @@ struct MessagePathDetailSelectionTests {
       id: UUID(),
       radioID: UUID(),
       contactID: nil,
-      channelIndex: 0,
+      channelID: UUID(),
       text: "flood",
       timestamp: 1,
       createdAt: Date(),

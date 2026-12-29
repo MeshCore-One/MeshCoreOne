@@ -13,8 +13,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.ContactDto
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.contact.AddContactError
 import one.meshcore.contact.ContactService
 import one.meshcore.contact.ContactStore
@@ -423,13 +423,12 @@ private suspend fun withAddHarness(
         val radioId = if (connected) {
             val deviceId = Uuid.random()
             val device = testDeviceDto(
-                id = deviceId,
                 radioID = MAP_TEST_RADIO,
                 publicKey = radioKey,
-                connectionMethods = listOf(ConnectionMethod.Bluetooth(deviceId, "TestRadio")),
+                endpoints = listOf(RadioEndpoint.CoreBluetooth(deviceId, "TestRadio")),
             )
             runtime.seedBackup(devices = listOf(device))
-            runtime.connectLink(link, transportId = deviceId, connectionMethod = device.connectionMethods.first())
+            runtime.connectLink(link, endpoint = device.endpoints.first())
         } else {
             MAP_TEST_RADIO
         }

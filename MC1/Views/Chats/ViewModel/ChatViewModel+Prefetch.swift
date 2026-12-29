@@ -28,7 +28,7 @@ extension ChatViewModel {
     guard let prefetcher else { return }
     // Master off: nothing to prefetch.
     guard envInputs.previewsEnabled else { return }
-    let urls = LinkPreviewService.extractAllURLs(in: message.text)
+    let urls = LinkPreviewService.extractAllURLs(in: message.content)
     guard !urls.isEmpty else { return }
     let messageID = message.id
     let allowImageProbes = linkPreviewPreferences.shouldAutoResolve(isChannelMessage: isChannelMessage)

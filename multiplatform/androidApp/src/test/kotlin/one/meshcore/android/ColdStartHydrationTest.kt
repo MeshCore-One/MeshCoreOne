@@ -12,7 +12,6 @@ import one.meshcore.android.di.AndroidAppGraph
 import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.DeviceDto
 import one.meshcore.connection.lastConnectedDeviceHandle
-import one.meshcore.connection.lastConnectedDeviceId
 import one.meshcore.connection.lastConnectedDeviceName
 import one.meshcore.connection.lastConnectedRadioId
 import one.meshcore.connection.persistLastConnection
@@ -57,9 +56,7 @@ class ColdStartHydrationTest {
     fun persistedOnboardingConnectionAndDatabaseSurviveGraphRecreation() = runBlocking {
         val base = ApplicationProvider.getApplicationContext<Context>()
         val radioId = Uuid.normalized("11111111-1111-1111-1111-111111111111")
-        val deviceId = Uuid.normalized("22222222-2222-2222-2222-222222222222")
         val channelId = Uuid.normalized("33333333-3333-3333-3333-333333333333")
-        val persistedDeviceId: Uuid
 
         val firstGraph = createGraphFactory<AndroidAppGraph.Factory>().create(IsolatedStorageContext(base, storageRoot))
         try {
@@ -67,7 +64,6 @@ class ColdStartHydrationTest {
             firstGraph.seedRustStore(
                 devices = listOf(
                     DeviceDto(
-                        id = deviceId,
                         radioID = radioId,
                         publicKey = ByteArray(32) { 0x11 },
                         nodeName = "Field Radio",
@@ -98,14 +94,13 @@ class ColdStartHydrationTest {
                         pathHashMode = 0,
                         lastConnected = 1_700_000_000.0,
                         lastContactSync = 0,
-                        isActive = true,
                     ),
                 ),
                 channels = listOf(
                     ChannelDto(
                         id = channelId,
                         radioID = radioId,
-                        index = 0,
+                        slotIndex = 0,
                         name = "Public",
                         secret = ByteArray(16) { 0x22 },
                         isEnabled = true,
@@ -117,9 +112,7 @@ class ColdStartHydrationTest {
                     ),
                 ),
             )
-            persistedDeviceId = checkNotNull(firstGraph.deviceStore.fetchDeviceByRadioId(radioId)).id
             firstGraph.preferencesStore.persistLastConnection(
-                deviceId = persistedDeviceId,
                 radioId = radioId,
                 deviceName = "Field Radio",
                 handle = "AA:BB:CC:DD:EE:FF",
@@ -138,9 +131,8 @@ class ColdStartHydrationTest {
             assertEquals("AA:BB:CC:DD:EE:FF", secondGraph.preferencesStore.lastConnectedDeviceHandle())
             assertEquals("Field Radio", secondGraph.preferencesStore.lastConnectedDeviceName())
             assertEquals(radioId, secondGraph.preferencesStore.lastConnectedRadioId())
-            assertEquals(persistedDeviceId, secondGraph.preferencesStore.lastConnectedDeviceId())
 
-            val restoredDevice = secondGraph.deviceStore.fetchDeviceById(persistedDeviceId)
+            val restoredDevice = secondGraph.deviceStore.fetchDeviceByRadioId(radioId)
             assertNotNull(restoredDevice)
             assertEquals("Field Radio", restoredDevice!!.nodeName)
             val conversations = RustConversationListStore(

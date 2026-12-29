@@ -92,7 +92,7 @@ private const val DOUBLE = 2f
 @Composable
 fun MeshSeqBubble(
     content: MeshSeqContent,
-    target: MeshSeqPlaybackTarget,
+    target: MeshSeqPlaybackTarget?,
     isFromSelf: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -109,14 +109,19 @@ fun MeshSeqBubble(
 @Composable
 private fun MeshSeqSequenceBubble(
     summary: MeshSeqSummary,
-    target: MeshSeqPlaybackTarget,
+    target: MeshSeqPlaybackTarget?,
     isFromSelf: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val controller = LocalMeshSeqPlayback.current
     val playbackState = controller?.state?.collectAsStateWithLifecycle()?.value ?: MeshSeqPlaybackState()
-    val isPlaying = playbackState.isPlaying(target)
-    val isLooping = playbackState.isLooping(target, summary.loopByDefault)
+    val isPlaying = target != null && playbackState.isPlaying(target)
+    val isLooping = if (target != null) {
+        playbackState.isLooping(target, summary.loopByDefault)
+    } else {
+        summary.loopByDefault
+    }
+    val canControlPlayback = summary.isPlayable && target != null
     val playbackFailedCopy = stringResource(R.string.chats_meshseq_playback_failed)
 
     val contentColor = LocalContentColor.current
@@ -142,16 +147,19 @@ private fun MeshSeqSequenceBubble(
             ) {
                 MeshSeqPlayButton(
                     isPlaying = isPlaying,
-                    isPlayable = summary.isPlayable,
+                    isPlayable = canControlPlayback,
                     accentForeground = accentForeground,
                     backdrop = controlBackdrop,
                     onClick = {
-                        controller?.togglePlay(
-                            target = target,
-                            canonicalText = summary.canonicalText,
-                            defaultLoop = summary.loopByDefault,
-                            errorMessage = playbackFailedCopy,
-                        )
+                        if (target != null) {
+                            controller?.togglePlay(
+                                target = target,
+                                canonicalText = summary.canonicalText,
+                                defaultLoop = summary.loopByDefault,
+                                errorMessage = playbackFailedCopy,
+                                payloadBytes = summary.playbackPayloadBytes(),
+                            )
+                        }
                     },
                 )
                 MeshSeqTimelineStrip(
@@ -162,7 +170,7 @@ private fun MeshSeqSequenceBubble(
                         summary.formattedDuration,
                         summary.bpm,
                     ),
-                    isPlayable = summary.isPlayable,
+                    isPlayable = canControlPlayback,
                     isPlaying = isPlaying,
                     target = target,
                     controller = controller,
@@ -186,16 +194,19 @@ private fun MeshSeqSequenceBubble(
             ) {
                 MeshSeqLoopButton(
                     isLooping = isLooping,
-                    isPlayable = summary.isPlayable,
+                    isPlayable = canControlPlayback,
                     accentForeground = accentForeground,
                     inactiveForeground = secondaryForeground,
                     backdrop = controlBackdrop,
                     onClick = {
-                        controller?.toggleLoop(
-                            target = target,
-                            canonicalText = summary.canonicalText,
-                            defaultLoop = summary.loopByDefault,
-                        )
+                        if (target != null) {
+                            controller?.toggleLoop(
+                                target = target,
+                                canonicalText = summary.canonicalText,
+                                defaultLoop = summary.loopByDefault,
+                                payloadBytes = summary.playbackPayloadBytes(),
+                            )
+                        }
                     },
                 )
                 MeshSeqMetadataLine(summary = summary, color = secondaryForeground)
@@ -207,16 +218,19 @@ private fun MeshSeqSequenceBubble(
             ) {
                 MeshSeqPlayButton(
                     isPlaying = isPlaying,
-                    isPlayable = summary.isPlayable,
+                    isPlayable = canControlPlayback,
                     accentForeground = accentForeground,
                     backdrop = controlBackdrop,
                     onClick = {
-                        controller?.togglePlay(
-                            target = target,
-                            canonicalText = summary.canonicalText,
-                            defaultLoop = summary.loopByDefault,
-                            errorMessage = playbackFailedCopy,
-                        )
+                        if (target != null) {
+                            controller?.togglePlay(
+                                target = target,
+                                canonicalText = summary.canonicalText,
+                                defaultLoop = summary.loopByDefault,
+                                errorMessage = playbackFailedCopy,
+                                payloadBytes = summary.playbackPayloadBytes(),
+                            )
+                        }
                     },
                 )
                 MeshSeqTimelineStrip(
@@ -227,7 +241,7 @@ private fun MeshSeqSequenceBubble(
                         summary.formattedDuration,
                         summary.bpm,
                     ),
-                    isPlayable = summary.isPlayable,
+                    isPlayable = canControlPlayback,
                     isPlaying = isPlaying,
                     target = target,
                     controller = controller,
@@ -246,16 +260,19 @@ private fun MeshSeqSequenceBubble(
                 )
                 MeshSeqLoopButton(
                     isLooping = isLooping,
-                    isPlayable = summary.isPlayable,
+                    isPlayable = canControlPlayback,
                     accentForeground = accentForeground,
                     inactiveForeground = secondaryForeground,
                     backdrop = controlBackdrop,
                     onClick = {
-                        controller?.toggleLoop(
-                            target = target,
-                            canonicalText = summary.canonicalText,
-                            defaultLoop = summary.loopByDefault,
-                        )
+                        if (target != null) {
+                            controller?.toggleLoop(
+                                target = target,
+                                canonicalText = summary.canonicalText,
+                                defaultLoop = summary.loopByDefault,
+                                payloadBytes = summary.playbackPayloadBytes(),
+                            )
+                        }
                     },
                 )
             }
@@ -279,11 +296,12 @@ private fun handleSeek(
     controller: MeshSeqPlaybackController?,
     isActivePlaying: Boolean,
     fraction: Double,
-    target: MeshSeqPlaybackTarget,
+    target: MeshSeqPlaybackTarget?,
     summary: MeshSeqSummary,
     playbackFailedCopy: String,
 ) {
-    if (!summary.isPlayable || controller == null) return
+    if (!summary.isPlayable || controller == null || target == null) return
+    val payloadBytes = summary.playbackPayloadBytes()
     if (isActivePlaying) {
         controller.seek(
             fraction = fraction,
@@ -291,6 +309,7 @@ private fun handleSeek(
             canonicalText = summary.canonicalText,
             defaultLoop = summary.loopByDefault,
             errorMessage = playbackFailedCopy,
+            payloadBytes = payloadBytes,
         )
     } else {
         val state = controller.state.value
@@ -300,6 +319,7 @@ private fun handleSeek(
             loop = state.isLooping(target, summary.loopByDefault),
             initialFraction = fraction,
             errorMessage = playbackFailedCopy,
+            payloadBytes = payloadBytes,
         )
     }
 }
@@ -385,7 +405,7 @@ fun MeshSeqTimelineStrip(
     accessibilityValue: String,
     isPlayable: Boolean,
     isPlaying: Boolean,
-    target: MeshSeqPlaybackTarget,
+    target: MeshSeqPlaybackTarget?,
     controller: MeshSeqPlaybackController?,
     primaryForeground: Color,
     inactiveForeground: Color,
@@ -397,8 +417,8 @@ fun MeshSeqTimelineStrip(
     var dragFraction by remember(target) { mutableStateOf<Float?>(null) }
 
     LaunchedEffect(isPlaying, target, controller, reduceMotion) {
-        if (!isPlaying || controller == null) {
-            liveFraction = controller?.progressFraction(target) ?: 0f
+        if (!isPlaying || controller == null || target == null) {
+            liveFraction = if (target != null) controller?.progressFraction(target) ?: 0f else 0f
             return@LaunchedEffect
         }
         while (true) {

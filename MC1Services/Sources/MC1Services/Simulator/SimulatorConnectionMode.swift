@@ -53,7 +53,7 @@ enum SimulatorConnectionMode {
       messages.append(contentsOf: MockDataProvider.messages(for: contact.id))
     }
     for channel in channels {
-      messages.append(contentsOf: MockDataProvider.channelMessages(for: channel.index))
+      messages.append(contentsOf: MockDataProvider.channelMessages(for: channel.id))
     }
 
     let previewByMessageID = Dictionary(
@@ -95,7 +95,7 @@ enum SimulatorConnectionMode {
     let seedSnapshots = snapshots.map(SeedNodeStatusSnapshot.init)
 
     return SeedEnvelope(
-      version: 2,
+      version: 3,
       exportDate: exportDate,
       appVersion: Bundle.main.appVersion,
       appBuild: Bundle.main.appBuild,
@@ -153,8 +153,41 @@ enum SimulatorConnectionMode {
     let discoveredNodes: [String] = []
   }
 
+  private struct SeedRadioEndpoint: Encodable {
+    private struct BluetoothAddressPayload: Encodable {
+      let coreBluetoothUuid: String
+    }
+
+    private struct BluetoothPayload: Encodable {
+      let address: BluetoothAddressPayload
+      let displayName: String?
+    }
+
+    private struct WifiPayload: Encodable {
+      let displayName: String?
+      let host: String
+      let port: UInt16
+    }
+
+    private let bluetooth: BluetoothPayload?
+    private let wifi: WifiPayload?
+
+    init(_ method: ConnectionMethod) {
+      switch method {
+      case let .bluetooth(peripheralUUID, displayName):
+        bluetooth = BluetoothPayload(
+          address: BluetoothAddressPayload(coreBluetoothUuid: peripheralUUID.uuidString),
+          displayName: displayName
+        )
+        wifi = nil
+      case let .wifi(host, port, displayName):
+        bluetooth = nil
+        wifi = WifiPayload(displayName: displayName, host: host, port: port)
+      }
+    }
+  }
+
   private struct SeedDevice: Encodable {
-    let id: UUID
     let radioID: UUID
     let publicKey: Data
     let nodeName: String
@@ -190,15 +223,14 @@ enum SimulatorConnectionMode {
     let advertLocationPolicy: UInt8
     let lastConnected: Date
     let lastContactSync: UInt32
-    let isActive: Bool
+    let pairingState: String
     let ocvPreset: String?
     let appliedRadioPresetID: String?
     let customOCVArrayString: String?
-    let connectionMethods: [ConnectionMethod]
+    let endpoints: [SeedRadioEndpoint]
     let knownRegions: [String]
 
     init(_ dto: DeviceDTO) {
-      id = dto.id
       radioID = dto.radioID
       publicKey = dto.publicKey
       nodeName = dto.nodeName
@@ -234,11 +266,15 @@ enum SimulatorConnectionMode {
       advertLocationPolicy = dto.advertLocationPolicy
       lastConnected = dto.lastConnected
       lastContactSync = dto.lastContactSync
-      isActive = dto.isActive
+      pairingState = switch dto.pairingState {
+      case .paired: "paired"
+      case .ghost: "ghost"
+      case .importedUnpaired: "importedUnpaired"
+      }
       ocvPreset = dto.ocvPreset
       appliedRadioPresetID = dto.appliedRadioPresetID
       customOCVArrayString = dto.customOCVArrayString
-      connectionMethods = dto.connectionMethods
+      endpoints = dto.connectionMethods.map(SeedRadioEndpoint.init)
       knownRegions = dto.knownRegions
     }
   }
@@ -304,7 +340,7 @@ enum SimulatorConnectionMode {
   private struct SeedChannel: Encodable {
     let id: UUID
     let radioID: UUID
-    let index: UInt8
+    let kind: String
     let name: String
     let secret: Data
     let isEnabled: Bool
@@ -319,7 +355,7 @@ enum SimulatorConnectionMode {
     init(_ dto: ChannelDTO) {
       id = dto.id
       radioID = dto.radioID
-      index = dto.index
+      kind = dto.kind.rawValue
       name = dto.name
       secret = dto.secret
       isEnabled = dto.isEnabled
@@ -337,7 +373,7 @@ enum SimulatorConnectionMode {
     let id: UUID
     let radioID: UUID
     let contactID: UUID?
-    let channelIndex: UInt8?
+    let channelID: UUID?
     let text: String
     let timestamp: UInt32
     let createdAt: Date
@@ -382,7 +418,7 @@ enum SimulatorConnectionMode {
       id = dto.id
       radioID = dto.radioID
       contactID = dto.contactID
-      channelIndex = dto.channelIndex
+      channelID = dto.channelID
       text = dto.text
       timestamp = dto.timestamp
       createdAt = dto.createdAt
@@ -455,7 +491,6 @@ enum SimulatorConnectionMode {
     let messageHash: String
     let rawText: String
     let receivedAt: Date
-    let channelIndex: UInt8?
     let contactID: UUID?
     let radioID: UUID
 
@@ -467,7 +502,6 @@ enum SimulatorConnectionMode {
       messageHash = dto.messageHash
       rawText = dto.rawText
       receivedAt = dto.receivedAt
-      channelIndex = dto.channelIndex
       contactID = dto.contactID
       radioID = dto.radioID
     }

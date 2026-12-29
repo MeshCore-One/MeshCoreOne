@@ -83,7 +83,6 @@ class BackupDtoEqualityTest {
     }
 
     private fun device(bytes: ByteArray) = testDeviceDto(
-        id = idA,
         radioID = idB,
         publicKey = bytes.copyOf(),
         nodeName = "Node",

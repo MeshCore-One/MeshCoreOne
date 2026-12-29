@@ -57,9 +57,23 @@ class StaleNodeCleanupTest {
             preferences = TestCleanupPreferences(thresholdDays = 0),
             remover = remover,
             nowSeconds = { 1_000L },
+            radioId = { RADIO_ID },
         )
 
         assertIs<StaleNodeCleanupOutcome.Disabled>(scheduler.performCleanup())
+        assertTrue(remover.requestedDays.isEmpty())
+    }
+
+    @Test
+    fun cleanupReturnsInterruptedWhenNoRadioIsActive() = runTest {
+        val remover = TestStaleNodeRemover()
+        val scheduler = StaleNodeCleanupScheduler(
+            preferences = TestCleanupPreferences(thresholdDays = 7),
+            remover = remover,
+            nowSeconds = { 1_000L },
+        )
+
+        assertIs<StaleNodeCleanupOutcome.Interrupted>(scheduler.performCleanup())
         assertTrue(remover.requestedDays.isEmpty())
     }
 
@@ -71,7 +85,7 @@ class StaleNodeCleanupTest {
             thresholdDays = 7,
             lastRunSeconds = now - (STALE_CLEANUP_COOLDOWN_SECONDS - 1),
         )
-        val scheduler = StaleNodeCleanupScheduler(prefs, remover, nowSeconds = { now })
+        val scheduler = StaleNodeCleanupScheduler(prefs, remover, nowSeconds = { now }, radioId = { RADIO_ID })
 
         assertIs<StaleNodeCleanupOutcome.CooldownActive>(scheduler.performCleanup())
         assertTrue(remover.requestedDays.isEmpty())
@@ -85,7 +99,7 @@ class StaleNodeCleanupTest {
             thresholdDays = 7,
             lastRunSeconds = now - STALE_CLEANUP_COOLDOWN_SECONDS,
         )
-        val scheduler = StaleNodeCleanupScheduler(prefs, remover, nowSeconds = { now })
+        val scheduler = StaleNodeCleanupScheduler(prefs, remover, nowSeconds = { now }, radioId = { RADIO_ID })
 
         val outcome = scheduler.performCleanup()
 
@@ -99,7 +113,7 @@ class StaleNodeCleanupTest {
     fun cleanupRunsWhenNeverRunBefore() = runTest {
         val remover = TestStaleNodeRemover()
         val prefs = TestCleanupPreferences(thresholdDays = 30, lastRunSeconds = 0L)
-        val scheduler = StaleNodeCleanupScheduler(prefs, remover, nowSeconds = { 500L })
+        val scheduler = StaleNodeCleanupScheduler(prefs, remover, nowSeconds = { 500L }, radioId = { RADIO_ID })
 
         assertIs<StaleNodeCleanupOutcome.Ran>(scheduler.performCleanup())
         assertEquals(listOf(30), remover.requestedDays)
@@ -120,6 +134,7 @@ class StaleNodeCleanupTest {
                 StaleNodeRemovalResult(removed = 1, total = 1)
             },
             nowSeconds = { 500L },
+            radioId = { RADIO_ID },
         )
 
         val first = async { scheduler.performCleanup() }
@@ -139,7 +154,7 @@ class StaleNodeCleanupTest {
         val now = 1_000_000L
         val remover = TestStaleNodeRemover()
         val prefs = TestCleanupPreferences(thresholdDays = 7, lastRunSeconds = now - 1)
-        val scheduler = StaleNodeCleanupScheduler(prefs, remover, nowSeconds = { now })
+        val scheduler = StaleNodeCleanupScheduler(prefs, remover, nowSeconds = { now }, radioId = { RADIO_ID })
 
         assertIs<StaleNodeCleanupOutcome.Ran>(scheduler.performCleanup(force = true))
         assertEquals(listOf(7), remover.requestedDays)
@@ -152,6 +167,7 @@ class StaleNodeCleanupTest {
             prefs,
             TestStaleNodeRemover(error = IllegalStateException("radio dropped")),
             nowSeconds = { 5_000L },
+            radioId = { RADIO_ID },
         )
         assertIs<StaleNodeCleanupOutcome.Failed>(failScheduler.performCleanup())
         assertEquals(0L, prefs.lastRunSeconds())
@@ -161,12 +177,18 @@ class StaleNodeCleanupTest {
             prefs,
             TestStaleNodeRemover(error = cancelled),
             nowSeconds = { 5_000L },
+            radioId = { RADIO_ID },
         )
         assertSame(cancelled, assertFailsWith<CancellationException> { cancelScheduler.performCleanup() })
         assertEquals(0L, prefs.lastRunSeconds())
 
         val unfinished = TestStaleNodeRemover(StaleNodeRemovalResult(removed = 1, total = 2, finished = false))
-        val interruptScheduler = StaleNodeCleanupScheduler(prefs, unfinished, nowSeconds = { 5_000L })
+        val interruptScheduler = StaleNodeCleanupScheduler(
+            prefs,
+            unfinished,
+            nowSeconds = { 5_000L },
+            radioId = { RADIO_ID },
+        )
         assertIs<StaleNodeCleanupOutcome.Interrupted>(interruptScheduler.performCleanup(force = true))
         assertEquals(0L, prefs.lastRunSeconds())
         assertEquals(listOf(7), unfinished.requestedDays)
@@ -406,11 +428,11 @@ class StaleNodeCleanupTest {
                 nowSeconds = { cleanupNow },
             )
 
-            assertEquals(2, remover.unfavoritedCount())
+            assertEquals(1, remover.unfavoritedCount())
             assertEquals(StaleNodeRemovalResult(removed = 1, total = 1), remover.removeAllNonFavorites())
             assertEquals(1, removedKeys(link).size)
             assertEquals("V", runtime.contactStore.fetchContacts(activeRadio).single().name)
-            assertEquals(1, remover.unfavoritedCount())
+            assertEquals(0, remover.unfavoritedCount())
         }
     }
 
@@ -545,6 +567,7 @@ class StaleNodeCleanupTest {
             remover = remover,
             nowSeconds = { 5_000L },
             isAppForeground = { false },
+            radioId = { RADIO_ID },
         )
 
         assertIs<StaleNodeCleanupOutcome.NotInForeground>(scheduler.performCleanup())

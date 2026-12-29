@@ -12,8 +12,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.DeviceDto
+import one.meshcore.backup.PairingState
 import one.meshcore.backup.RegionSelection
 import one.meshcore.battery.BatteryOcv
 import one.meshcore.battery.OcvEditorState
@@ -21,6 +21,7 @@ import one.meshcore.connection.ActiveSessionProvider
 import one.meshcore.connection.ConnectionSettingsSnapshot
 import one.meshcore.connection.DeviceSelectionFilter
 import one.meshcore.connection.RadioConnectionState
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.TransportType
 import one.meshcore.di.AppCoroutineScope
 import one.meshcore.model.Uuid
@@ -50,7 +51,7 @@ class ActiveDeviceSettings(
         val transportType: TransportType?,
     )
 
-    private data class PrefInputs(val region: RegionSelection?, val lastDeviceId: Uuid?, val lastHandle: String?)
+    private data class PrefInputs(val region: RegionSelection?, val lastRadioId: Uuid?)
 
     private val sessionInputs = combine(
         activeSession.connectionState,
@@ -66,13 +67,11 @@ class ActiveDeviceSettings(
 
     private val prefInputs = combine(
         preferences.observeString(PersistenceKeys.REGION_SELECTION),
-        preferences.observeString(PersistenceKeys.LAST_CONNECTED_DEVICE_ID),
-        preferences.observeString(PersistenceKeys.LAST_CONNECTED_DEVICE_HANDLE),
-    ) { rawRegion, rawDeviceId, lastHandle ->
+        preferences.observeString(PersistenceKeys.LAST_CONNECTED_RADIO_ID),
+    ) { rawRegion, rawRadioId ->
         PrefInputs(
             region = rawRegion?.let(RegionSelectionStore::decodeStored),
-            lastDeviceId = rawDeviceId?.let(Uuid::normalized),
-            lastHandle = lastHandle,
+            lastRadioId = rawRadioId?.let(Uuid::parseOrNull),
         )
     }
 
@@ -85,8 +84,8 @@ class ActiveDeviceSettings(
             null
         } else {
             session.servicesRadioId?.let { rid -> devices.firstOrNull { it.radioID == rid } }
-                ?: prefs.lastDeviceId?.let { id -> devices.firstOrNull { it.id == id } }
-                ?: devices.firstOrNull { it.isActive }
+                ?: prefs.lastRadioId?.let { rid -> devices.firstOrNull { it.radioID == rid } }
+                ?: devices.firstOrNull { it.pairingState == PairingState.PAIRED }
         }
         val snapshots = if (device == null) {
             DeviceSettingsSnapshots(region = prefs.region)
@@ -94,7 +93,7 @@ class ActiveDeviceSettings(
             DeviceSettingsSnapshots(
                 radio = device.toRadioDeviceSnapshot(),
                 location = device.toLocationSettingsSnapshot(),
-                connection = device.toConnectionSettingsSnapshot(session.transportType, prefs.lastHandle),
+                connection = device.toConnectionSettingsSnapshot(session.transportType),
                 nodesAutoAdd = device.toNodesAutoAddSnapshot(),
                 otherParams = device.toDeviceOtherParamsSnapshot(),
                 ocv = BatteryOcv.loadEditorState(device.ocvPreset, device.customOCVArrayString),
@@ -114,7 +113,6 @@ class ActiveDeviceSettings(
         .distinctUntilChanged()
         .stateIn(scope, SharingStarted.Eagerly, DeviceSettingsSnapshots())
 
-    val deviceRowId: String? get() = projection.value.device?.id?.value
     val radio: RadioDeviceSnapshot? get() = projection.value.snapshots.radio
     val location: LocationSettingsSnapshot? get() = projection.value.snapshots.location
     val connection: ConnectionSettingsSnapshot? get() = projection.value.snapshots.connection
@@ -128,13 +126,10 @@ class ActiveDeviceSettings(
     fun traceHashMode(): Int = otherParams?.pathHashMode ?: DEFAULT_PATH_HASH_MODE
 }
 
-internal fun DeviceDto.toConnectionSettingsSnapshot(
-    transportType: TransportType?,
-    lastHandle: String?,
-): ConnectionSettingsSnapshot {
-    val wifi = connectionMethods.filterIsInstance<ConnectionMethod.WiFi>().firstOrNull()
-    val hasBluetooth = connectionMethods.any { it is ConnectionMethod.Bluetooth }
-    val bluetoothHandle = DeviceSelectionFilter.bleHandle(connectionMethods, lastHandle)
+internal fun DeviceDto.toConnectionSettingsSnapshot(transportType: TransportType?): ConnectionSettingsSnapshot {
+    val wifi = DeviceSelectionFilter.primaryWifi(endpoints)
+    val bluetoothHandle = DeviceSelectionFilter.bleHandle(endpoints)
+    val hasBluetooth = endpoints.any { it is RadioEndpoint.Ble || it is RadioEndpoint.CoreBluetooth }
     return ConnectionSettingsSnapshot(
         transportType = transportType,
         blePin = blePin,

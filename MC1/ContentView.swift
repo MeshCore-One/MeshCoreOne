@@ -36,24 +36,28 @@ private struct InteractiveContentView: View {
     productionShell
       .animation(.default, value: appState.onboarding.hasCompletedOnboarding)
       .alert(
-        connectionUI.connectionFailedTitle ?? L10n.Localizable.Alert.ConnectionFailed.title,
-        isPresented: $connectionUI.showingConnectionFailedAlert
+        connectionUI.connectionAlert.title,
+        isPresented: Binding(
+          get: { connectionUI.connectionAlert.isPresented },
+          set: { if !$0 { connectionUI.dismissConnectionAlert() } }
+        )
       ) {
-        if appState.connectionUI.failedPairingDeviceID != nil {
-          switch appState.connectionUI.pairingFailureKind {
+        switch connectionUI.connectionAlert {
+        case .none:
+          EmptyView()
+        case .connectionFailed:
+          Button(L10n.Localizable.Common.ok, role: .cancel) {}
+        case let .pairingFailed(failure, _):
+          switch failure.kind {
           case .authentication, .pinRejected:
-            // A dead bond or a rejected PIN cannot proceed, so remove is the recovery.
-            // Both kinds share these buttons; only the alert copy differs.
             Button(L10n.Localizable.Alert.ConnectionFailed.removeAndRetry, role: .destructive) {
               appState.removeFailedPairingAndRetry()
             }
             .accessibilityLabel(L10n.Localizable.Accessibility.Alert.ConnectionFailed.removeAndRetry)
             Button(L10n.Localizable.Common.cancel, role: .cancel) {
-              appState.connectionUI.failedPairingDeviceID = nil
+              appState.connectionUI.clearPairingFailure(matching: failure.episodeID)
             }
-          case .transient, .none:
-            // A transient failure leaves the bond intact, so Try Again stays available.
-            // `.none` uses this branch so a missing kind cannot offer only destructive remove.
+          case .transient:
             Button(L10n.Localizable.Common.tryAgain) {
               Task { await appState.retryFailedPairingConnect() }
             }
@@ -62,14 +66,12 @@ private struct InteractiveContentView: View {
             }
             .accessibilityLabel(L10n.Localizable.Accessibility.Alert.ConnectionFailed.removeAndRetry)
             Button(L10n.Localizable.Common.cancel, role: .cancel) {
-              appState.connectionUI.failedPairingDeviceID = nil
+              appState.connectionUI.clearPairingFailure(matching: failure.episodeID)
             }
           }
-        } else {
-          Button(L10n.Localizable.Common.ok, role: .cancel) {}
         }
       } message: {
-        Text(appState.connectionUI.connectionFailedMessage ?? L10n.Localizable.Alert.ConnectionFailed.defaultMessage)
+        Text(connectionUI.connectionAlert.message)
       }
       .alert(
         L10n.Localizable.Alert.CouldNotConnect.title,
@@ -115,7 +117,7 @@ private struct InteractiveContentView: View {
 
   /// True when no connection alert or scan picker from this host is presenting.
   private var connectionUIQuiescent: Bool {
-    !appState.connectionUI.showingConnectionFailedAlert
+    !appState.connectionUI.connectionAlert.isPresented
       && appState.connectionUI.otherAppWarningDeviceID == nil
       && appState.connectionUI.pendingSystemPairingSetup == nil
       && !(appState.connectionManager.bluetoothScanPicker?.isPresenting ?? false)

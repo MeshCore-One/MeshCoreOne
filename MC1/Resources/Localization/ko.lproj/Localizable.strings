@@ -434,6 +434,9 @@
 /* Channel datagram image sent on firmware without group data support */
 "error.messageService.channelDataUnsupported" = "이 이미지는 무선 기기가 펌웨어 1.15 이상을 실행해야 보낼 수 있습니다.";
 
+// TODO(translate)
+"error.messageService.channelNotSlotted" = "Channel is not assigned to a radio slot.";
+
 /* Location: ChannelServiceError+UserFacingMessage.swift - No active connection to the radio */
 "error.channelService.notConnected" = "기기에 연결되어 있지 않습니다.";
 
@@ -442,6 +445,9 @@
 
 /* Location: ChannelServiceError+UserFacingMessage.swift - Channel slot index out of range */
 "error.channelService.invalidChannelIndex" = "잘못된 채널 인덱스입니다.";
+
+// TODO(translate)
+"error.channelService.channelNotSlotted" = "Channel is not assigned to a radio slot.";
 
 /* Location: ChannelServiceError+UserFacingMessage.swift - Hashing the channel secret key failed */
 "error.channelService.secretHashingFailed" = "채널 비밀 키를 해시하지 못했습니다.";

@@ -13,9 +13,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.connection.AndroidRadioTransport
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.RadioConnectionState
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.meshLinkFactory
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
@@ -25,8 +26,10 @@ import one.meshcore.rust.RustIdentityKeyGenerator
 import one.meshcore.rust.RustRuntimeHost
 import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
+import one.meshcore.rust.ffi.toFfiPublicKey
 import one.meshcore.rust.generationOrNull
 import one.meshcore.rust.withFloodRetryObserver
+import one.meshcore.rustffi.RadioId
 import one.meshcore.testing.testContactDto
 import one.meshcore.transport.BondLostException
 import one.meshcore.transport.CharacteristicNotFoundException
@@ -142,11 +145,13 @@ class RustEngineBridgeTest {
             val t1 = sysClock.monotonicMs()
             assertTrue(t1 >= t0)
 
-            val transportId = Uuid("10101010-1010-4010-8010-101010101010")
             val radioKey = ByteArray(32) { 0xCC.toByte() }
             val link = TestMeshLink(publicKey = radioKey, nodeName = "BridgeNode", emitDeliveryAck = true)
 
-            val generation = bridge.attachLink(link, transportId, ConnectionMethod.Bluetooth(transportId, "BridgeNode"))
+            val generation = bridge.attachLink(
+                link,
+                RadioEndpoint.Ble(BleMac.parse("AA:BB:CC:DD:EE:10"), displayName = "BridgeNode"),
+            )
             assertTrue(generation >= 1UL)
             val ready = withTimeout(5_000L) {
                 bridge.connectionState.first { it is EngineConnectionState.Ready } as EngineConnectionState.Ready
@@ -170,7 +175,7 @@ class RustEngineBridgeTest {
                     host.runAsyncOp { rt, c ->
                         rt.loginRemote(
                             FfiRemoteLoginTarget.Node(
-                                publicKey = repeaterKey,
+                                publicKey = repeaterKey.toFfiPublicKey(),
                                 role = 2u,
                                 name = "Ridge",
                                 password = LoginPasswordSource.StoredRequired,
@@ -295,8 +300,7 @@ class RustEngineBridgeTest {
                     receiveWindow = 999.seconds,
                 ),
             )
-            val transportId = Uuid("20202020-2020-4020-8020-202020202020")
-            val generation = bridge.attachLink(link, transportId, ConnectionMethod.WiFi("127.0.0.1", port, "TcpNode"))
+            val generation = bridge.attachLink(link, RadioEndpoint.Wifi("127.0.0.1", port, displayName = "TcpNode"))
             assertTrue(generation >= 1UL)
 
             val reachedReady = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
@@ -408,7 +412,7 @@ class RustEngineBridgeTest {
             assertFailsWith<FfiException.NotFound> {
                 host.applyEngineMutation(
                     EngineStoreMutation.AddKnownRegion(
-                        radioId = ByteArray(16) { 0x5A },
+                        radioId = RadioId.fromBytes(ByteArray(16) { 0x5A }),
                         region = "MissingRadioRegion",
                     ),
                 )
@@ -472,7 +476,7 @@ class RustEngineBridgeTest {
             scope = scope,
         )
         try {
-            bridge.attachLink(link, Uuid.random(), ConnectionMethod.WiFi("127.0.0.1", 5000, null))
+            bridge.attachLink(link, RadioEndpoint.Wifi("127.0.0.1", 5000))
             scope.cancel()
             bridge.close()
             withTimeout(5_000L) { disconnected.await() }
@@ -534,7 +538,7 @@ class RustEngineBridgeTest {
                     }
                 }
             }
-            bridge.attachLink(link, devId, ConnectionMethod.Bluetooth(devId, "CancelHost"))
+            bridge.attachLink(link, RadioEndpoint.Ble(BleMac.parse("AA:BB:CC:DD:EE:61"), displayName = "CancelHost"))
             withTimeout(5_000L) {
                 bridge.connectionState.first { it is EngineConnectionState.Ready }
             }
@@ -545,7 +549,7 @@ class RustEngineBridgeTest {
                     host.runAsyncOp { rt, c ->
                         rt.loginRemote(
                             FfiRemoteLoginTarget.Node(
-                                publicKey = repPk,
+                                publicKey = repPk.toFfiPublicKey(),
                                 role = 2u,
                                 name = "Rep62",
                                 password = LoginPasswordSource.Explicit("pw".encodeToByteArray()),
@@ -618,8 +622,7 @@ class RustEngineBridgeTest {
         try {
             bridge.attachLink(
                 link,
-                Uuid("20202020-2020-4020-8020-202020202020"),
-                ConnectionMethod.Bluetooth(Uuid("20202020-2020-4020-8020-202020202020"), "CloseNode"),
+                RadioEndpoint.Ble(BleMac.parse("AA:BB:CC:DD:EE:20"), displayName = "CloseNode"),
             )
             bridge.close()
             withTimeout(5_000L) { disconnectEntered.await() }
@@ -677,8 +680,7 @@ class RustEngineBridgeTest {
             }
         }
         try {
-            val transportId = Uuid("40404040-4040-4040-8040-404040404040")
-            bridge.attachLink(mtuLink, transportId, ConnectionMethod.Bluetooth(transportId, "MtuNode"))
+            bridge.attachLink(mtuLink, RadioEndpoint.Ble(BleMac.parse("AA:BB:CC:DD:EE:40"), displayName = "MtuNode"))
             withTimeout(5_000L) {
                 bridge.connectionState.first { it is EngineConnectionState.Ready }
             }
@@ -886,8 +888,7 @@ class RustEngineBridgeTest {
                     return innerLink.writeFrame(bytes)
                 }
             }
-            val transportId = Uuid.random()
-            val gen1 = bridge.attachLink(faultyLink, transportId, ConnectionMethod.WiFi("127.0.0.1", 5000, "Fault"))
+            val gen1 = bridge.attachLink(faultyLink, RadioEndpoint.Wifi("127.0.0.1", 5000, displayName = "Fault"))
             withTimeout(5_000L) {
                 host.connectionState.first { it is EngineConnectionState.Ready && it.generation == gen1 }
             }
@@ -919,7 +920,7 @@ class RustEngineBridgeTest {
             }
 
             val link2 = TestMeshLink(publicKey = ByteArray(32) { 0x61 }, nodeName = "FaultRadio")
-            val gen2 = bridge.attachLink(link2, transportId, ConnectionMethod.WiFi("127.0.0.1", 5000, "Fault"))
+            val gen2 = bridge.attachLink(link2, RadioEndpoint.Wifi("127.0.0.1", 5000, displayName = "Fault"))
             withTimeout(5_000L) {
                 host.connectionState.first { it is EngineConnectionState.Ready && it.generation == gen2 }
             }
@@ -966,7 +967,6 @@ class RustEngineBridgeTest {
         }
         try {
             val link1 = TestMeshLink(publicKey = ByteArray(32) { 0x62 }, nodeName = "CancelAttach")
-            val transportId = Uuid.random()
             var cancelTarget: kotlinx.coroutines.Job? = null
             val resumeDispatchCount = AtomicInteger(0)
             val cancelOnResumeDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
@@ -981,7 +981,7 @@ class RustEngineBridgeTest {
                 }
             }
             val attachJob = launch(cancelOnResumeDispatcher, start = CoroutineStart.LAZY) {
-                bridge.attachLink(link1, transportId, ConnectionMethod.WiFi("127.0.0.1", 5000, "CancelAttach"))
+                bridge.attachLink(link1, RadioEndpoint.Wifi("127.0.0.1", 5000, displayName = "CancelAttach"))
             }
             cancelTarget = attachJob
             attachJob.start()
@@ -1001,7 +1001,7 @@ class RustEngineBridgeTest {
             }
 
             val link2 = TestMeshLink(publicKey = ByteArray(32) { 0x62 }, nodeName = "CancelAttach")
-            val gen2 = bridge.attachLink(link2, transportId, ConnectionMethod.WiFi("127.0.0.1", 5000, "CancelAttach"))
+            val gen2 = bridge.attachLink(link2, RadioEndpoint.Wifi("127.0.0.1", 5000, displayName = "CancelAttach"))
             withTimeout(5_000L) {
                 host.connectionState.first { it is EngineConnectionState.Ready && it.generation == gen2 }
             }
@@ -1035,7 +1035,6 @@ class RustEngineBridgeTest {
             scope = scope,
         )
         try {
-            val transportId = Uuid.random()
             val failures = listOf(
                 CharacteristicNotFoundException(),
                 NotificationsNotEnabledException(),
@@ -1056,8 +1055,7 @@ class RustEngineBridgeTest {
                 val thrown = assertFailsWith<Exception> {
                     bridge.attachLink(
                         link = failingLink,
-                        transportId = transportId,
-                        connectionMethod = ConnectionMethod.Bluetooth(transportId, "AA:BB:CC:DD:EE:01"),
+                        endpoint = RadioEndpoint.Ble(BleMac.parse("AA:BB:CC:DD:EE:01")),
                     )
                 }
                 assertEquals(failure::class, thrown::class)
@@ -1103,11 +1101,10 @@ class RustEngineBridgeTest {
         }
         try {
             val radioPk = ByteArray(32) { 0x65 }
-            val transportId = Uuid.random()
-            val method = ConnectionMethod.WiFi("127.0.0.1", 5000, "DropRace")
+            val endpoint = RadioEndpoint.Wifi("127.0.0.1", 5000, displayName = "DropRace")
 
             val link1 = TestMeshLink(publicKey = radioPk, nodeName = "DropRace")
-            val gen1 = bridge.attachLink(link1, transportId, method)
+            val gen1 = bridge.attachLink(link1, endpoint)
             withTimeout(5_000L) {
                 host.connectionState.first { it is EngineConnectionState.Ready && it.generation == gen1 }
             }
@@ -1133,7 +1130,7 @@ class RustEngineBridgeTest {
                     staleDropInjected.incrementAndGet()
                 }
             }
-            val gen2 = bridge.attachLink(racingLink, transportId, method)
+            val gen2 = bridge.attachLink(racingLink, endpoint)
             withTimeout(5_000L) {
                 host.connectionState.first { it is EngineConnectionState.Ready && it.generation == gen2 }
             }
@@ -1144,7 +1141,7 @@ class RustEngineBridgeTest {
             assertEquals(2, staleDropInjected.get())
 
             val link3 = TestMeshLink(publicKey = radioPk, nodeName = "DropRace")
-            val gen3 = bridge.attachLink(link3, transportId, method)
+            val gen3 = bridge.attachLink(link3, endpoint)
             withTimeout(5_000L) {
                 host.connectionState.first { it is EngineConnectionState.Ready && it.generation == gen3 }
             }
@@ -1180,8 +1177,7 @@ class RustEngineBridgeTest {
                 }
             }
             try {
-                val transportId = Uuid.random()
-                val method = ConnectionMethod.WiFi("127.0.0.1", 5000, "DropMidConnect")
+                val endpoint = RadioEndpoint.Wifi("127.0.0.1", 5000, displayName = "DropMidConnect")
                 fun linkDroppingOnConnect(reason: LinkDropReason, witness: AtomicBoolean): MeshLink =
                     object : MeshLink {
                         private val listenerRef = AtomicReference<MeshLinkListener?>(null)
@@ -1204,8 +1200,7 @@ class RustEngineBridgeTest {
                 assertFailsWith<MeshLinkConnectException> {
                     bridge.attachLink(
                         linkDroppingOnConnect(LinkDropReason.CONNECTION_LOST, dropFired),
-                        transportId,
-                        method,
+                        endpoint,
                     )
                 }
                 assertTrue(dropFired.get(), "Positive witness: link dropped during attachLink")
@@ -1214,8 +1209,7 @@ class RustEngineBridgeTest {
                 assertFailsWith<BondLostException> {
                     bridge.attachLink(
                         linkDroppingOnConnect(LinkDropReason.BOND_LOST, bondLostFired),
-                        transportId,
-                        method,
+                        endpoint,
                     )
                 }
                 assertTrue(bondLostFired.get(), "Positive witness: bond lost during attachLink")
@@ -1236,7 +1230,7 @@ class RustEngineBridgeTest {
                     override suspend fun writeFrame(bytes: ByteArray): Boolean = false
                 }
                 assertFailsWith<CancellationException> {
-                    bridge.attachLink(supersededOnConnectLink, transportId, method)
+                    bridge.attachLink(supersededOnConnectLink, endpoint)
                 }
                 assertTrue(supersededFired.get(), "Positive witness: link superseded during attachLink")
                 kotlinx.coroutines.delay(50)
@@ -1251,7 +1245,7 @@ class RustEngineBridgeTest {
                 )
 
                 val healthy = TestMeshLink(publicKey = ByteArray(32) { 0x67 }, nodeName = "Recovered")
-                val gen = bridge.attachLink(healthy, transportId, method)
+                val gen = bridge.attachLink(healthy, endpoint)
                 withTimeout(5_000L) {
                     rt.host.connectionState.first { it is EngineConnectionState.Ready && it.generation == gen }
                 }

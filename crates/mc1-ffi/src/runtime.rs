@@ -1,4 +1,4 @@
-use crate::custom_types::{PublicKey32, UuidBytes};
+use crate::custom_types::UuidBytes;
 use crate::error::{FfiError, lock_unpoisoned};
 use crate::mutations::{
     EngineStoreMutation, PureStoreMutation, ensure_not_active_bluetooth_method,
@@ -13,8 +13,8 @@ use mc1_app::{
     RemoteOpId, SecretStore, SecretStoreError, SecretString, TransportDirective,
     is_secret_cli_command,
 };
-use mc1_codecs::{DeviceId, MonotonicMillis, PublicKey, UnixSeconds};
-use mc1_store::backup::dto::{ConnectionMethodDto, DeviceDto};
+use mc1_codecs::{MonotonicMillis, PublicKey, UnixSeconds};
+use mc1_store::backup::dto::{BluetoothAddress, DeviceDto, RadioEndpoint};
 use mc1_store::db::{CheckpointReport, SqliteStore, StoragePaths};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
@@ -82,9 +82,9 @@ impl From<FfiSecretLoadResult> for Result<Option<SecretString>, SecretStoreError
 
 #[uniffi::export(with_foreign)]
 pub trait FfiSecretStore: Send + Sync {
-    fn load_secret(&self, public_key: PublicKey32) -> FfiSecretLoadResult;
-    fn save_secret(&self, public_key: PublicKey32, secret_utf8: Vec<u8>) -> FfiSecretWriteResult;
-    fn delete_secret(&self, public_key: PublicKey32) -> FfiSecretWriteResult;
+    fn load_secret(&self, public_key: PublicKey) -> FfiSecretLoadResult;
+    fn save_secret(&self, public_key: PublicKey, secret_utf8: Vec<u8>) -> FfiSecretWriteResult;
+    fn delete_secret(&self, public_key: PublicKey) -> FfiSecretWriteResult;
 }
 
 struct FfiSecretStoreAdapter {
@@ -102,20 +102,20 @@ impl SecretStore for FfiSecretStoreAdapter {
         if lock_unpoisoned(&self.control.state).device_locked {
             return Err(SecretStoreError::DeviceLocked);
         }
-        call_cb(|| self.inner.load_secret(pk.0))?.into()
+        call_cb(|| self.inner.load_secret(pk))?.into()
     }
     fn save_secret(&self, pk: PublicKey, secret: &SecretString) -> Result<(), SecretStoreError> {
         if lock_unpoisoned(&self.control.state).device_locked {
             return Err(SecretStoreError::DeviceLocked);
         }
         let bytes = secret.as_str().as_bytes().to_vec();
-        call_cb(|| self.inner.save_secret(pk.0, bytes))?.into()
+        call_cb(|| self.inner.save_secret(pk, bytes))?.into()
     }
     fn delete_secret(&self, pk: PublicKey) -> Result<(), SecretStoreError> {
         if lock_unpoisoned(&self.control.state).device_locked {
             return Err(SecretStoreError::DeviceLocked);
         }
-        call_cb(|| self.inner.delete_secret(pk.0))?.into()
+        call_cb(|| self.inner.delete_secret(pk))?.into()
     }
 }
 
@@ -722,17 +722,32 @@ impl Mc1Runtime {
     }
     pub(crate) fn remove_bluetooth_method_on_worker(
         &self,
-        peripheral_id: UuidBytes,
+        address: BluetoothAddress,
     ) -> Result<Option<DeviceDto>, FfiError> {
         self.call_worker(WorkerFlags::NONE, None, move |store, state| {
-            ensure_not_active_bluetooth_method(&state.engine, peripheral_id)?;
-            let updated = store.remove_bluetooth_method(peripheral_id)?;
+            ensure_not_active_bluetooth_method(&state.engine, address)?;
+            let updated = store.remove_bluetooth_method(address)?;
             if updated.is_some() {
                 state
                     .dispatcher
                     .push_dirty_scopes(DirtyScopes::DEVICES | DirtyScopes::SETTINGS);
             }
             Ok(updated)
+        })
+    }
+    pub(crate) fn mutate_text_rules_on_worker<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&SqliteStore) -> Result<(T, bool), FfiError> + Send + 'static,
+    ) -> Result<T, FfiError> {
+        self.call_worker(WorkerFlags::NONE, None, move |store, state| {
+            let (out, changed) = f(store)?;
+            if changed {
+                let clock = lock_unpoisoned(&state.control.state).last_clock;
+                let pref = store.fetch_text_rules_preference()?;
+                state.run_step(EngineInput::SetTextRulesPreference(Some(pref)), clock)?;
+                state.dispatcher.push_dirty_scopes(DirtyScopes::SETTINGS);
+            }
+            Ok(out)
         })
     }
     fn call_worker<T: Send + 'static>(
@@ -833,6 +848,8 @@ impl Mc1Runtime {
                 now_unix,
             );
             state.run_step(EngineInput::BackupImportCommitted, clock)?;
+            let pref = store.fetch_text_rules_preference()?;
+            state.run_step(EngineInput::SetTextRulesPreference(Some(pref)), clock)?;
             state.dispatcher.push_dirty_scopes(DirtyScopes::ALL);
             Ok(out)
         })
@@ -933,13 +950,19 @@ impl Mc1Runtime {
             }),
             ..RuntimeControl::default()
         });
-        let engine = AppEngine::with_secret_store(
+        let mut engine = AppEngine::with_secret_store(
             Arc::clone(&store),
             Arc::new(FfiSecretStoreAdapter {
                 inner: secret_store,
                 control: Arc::clone(&control),
             }),
         );
+        if let Ok(pref) = store.fetch_text_rules_preference() {
+            let _ = engine.step(
+                EngineInput::SetTextRulesPreference(Some(pref)),
+                make_clock(0, 0),
+            );
+        }
         let last_deadline = engine.next_deadline().map(|d| d.0);
         let connected_sessions = Arc::new(RwLock::new(BTreeSet::new()));
         let dispatcher = Arc::new(EventDispatcher::start(
@@ -999,15 +1022,13 @@ impl Mc1Runtime {
     }
     pub fn transport_connected(
         &self,
-        transport_id: UuidBytes,
-        connection_method: Option<ConnectionMethodDto>,
+        endpoint: Option<RadioEndpoint>,
         utc_offset_secs: Option<i32>,
         monotonic_ms: u64,
         unix_secs: u32,
     ) -> Result<u64, FfiError> {
         let input = EngineInput::TransportConnected {
-            transport_id: DeviceId(transport_id),
-            connection_method,
+            endpoint,
             utc_offset_secs,
         };
         let clock = make_clock(monotonic_ms, unix_secs);
@@ -1290,18 +1311,18 @@ mod tests {
     }
 
     impl FfiSecretStore for StubSecretStore {
-        fn load_secret(&self, _public_key: PublicKey32) -> FfiSecretLoadResult {
+        fn load_secret(&self, _public_key: PublicKey) -> FfiSecretLoadResult {
             FfiSecretLoadResult::NotFound
         }
         fn save_secret(
             &self,
-            _public_key: PublicKey32,
+            _public_key: PublicKey,
             mut secret_utf8: Vec<u8>,
         ) -> FfiSecretWriteResult {
             secret_utf8.zeroize();
             lock_unpoisoned(&self.save_res).clone()
         }
-        fn delete_secret(&self, _public_key: PublicKey32) -> FfiSecretWriteResult {
+        fn delete_secret(&self, _public_key: PublicKey) -> FfiSecretWriteResult {
             self.delete_calls.fetch_add(1, Ordering::AcqRel);
             lock_unpoisoned(&self.delete_res).clone()
         }
@@ -1583,12 +1604,11 @@ mod tests {
         let st = tmp.path().join("staging").to_string_lossy().into_owned();
         let rt = Mc1Runtime::open(db, st, Arc::clone(&obs) as _, StubSecretStore::ok(), false)
             .expect("open runtime");
-        let radio_id = [0x11; 16];
+        let radio_id = mc1_codecs::RadioId([0x11; 16]);
         let contact_id = rt
             .with_store(|s| {
                 s.save_device(&mc1_store::backup::dto::DeviceDto {
-                    id: [0x10; 16],
-                    radio_id,
+                    radio_id: radio_id.0,
                     public_key: vec![0xAA; 32],
                     node_name: "BatchRadio".into(),
                     firmware_version: 10,
@@ -1623,16 +1643,16 @@ mod tests {
                     advert_location_policy: 0,
                     last_connected: 1_700_000_000.0,
                     last_contact_sync: 0,
-                    is_active: true,
+                    pairing_state: mc1_store::backup::dto::PairingState::Paired,
                     ocv_preset: None,
                     applied_radio_preset_id: None,
                     custom_ocv_array_string: None,
-                    connection_methods: vec![],
+                    endpoints: vec![],
                     known_regions: vec![],
                 })?;
                 let cid = s
                     .save_contact_from_frame(
-                        radio_id,
+                        radio_id.0,
                         &meshcore::MeshContact {
                             public_key: [0xBB; 32],
                             contact_type: meshcore::ContactType::Repeater,
@@ -1647,7 +1667,7 @@ mod tests {
                     )?
                     .0;
                 s.save_watchlist_failure(
-                    radio_id,
+                    radio_id.0,
                     cid,
                     mc1_store::store::WatchlistFailureKind::NoReply,
                     1_700_000_000,
@@ -1696,7 +1716,7 @@ mod tests {
         let want_dirty = (DirtyScopes::CONTACTS | DirtyScopes::WATCHLIST).bits();
         assert!(g[0].events.iter().any(|e| matches!(
             e,
-            PushEvent::WatchlistFailuresUpdated { radio_id: rid, .. } if rid.0 == radio_id
+            PushEvent::WatchlistFailuresUpdated { radio_id: rid, .. } if *rid == radio_id
         )));
         assert_eq!(g[0].dirty_scopes_bits & want_dirty, want_dirty);
         drop(g);
@@ -1795,14 +1815,13 @@ mod tests {
 
         assert!(matches!(rt.cancel_background_work(), Err(FfiError::Closed)));
         let search_res = rt.search_global_messages(
-            [1u8; 16],
+            mc1_codecs::RadioId([1u8; 16]),
             "probe".to_owned(),
             crate::queries::FfiGlobalSearchScope {
                 include_direct: true,
                 include_channels: true,
                 include_rooms: true,
             },
-            false,
             10,
             FfiCancelToken::new(),
         );

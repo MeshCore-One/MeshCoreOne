@@ -248,13 +248,17 @@ class RoomConversationViewModel(
         val pending = ArrayList<RoomMessageDto>()
         for (message in next) {
             val cached = prevState.prebakedMessages[message.id]
-            if (cached != null && cached.sourceText == message.text) {
+            val matchesCache = cached != null &&
+                cached.sourceText == message.text &&
+                cached.hasInlineMedia == message.hasInlineMedia
+            if (matchesCache) {
                 retained[message.id] = cached
-            } else if (!mightNeedMediaDecode(message.text)) {
+            } else if (!message.hasInlineMedia || !hasInlineMediaPrefix(message.text)) {
                 retained[message.id] = RoomMessagePrebaked(
                     sourceText = message.text,
                     mcoImage = null,
                     parsedMeshSeq = null,
+                    hasInlineMedia = message.hasInlineMedia,
                 )
             } else {
                 pending += message
@@ -277,18 +281,14 @@ class RoomConversationViewModel(
                 buildMap<Uuid, RoomMessagePrebaked>(pending.size) {
                     for (message in pending) {
                         currentCoroutineContext().ensureActive()
-                        val mcoImage = MCOImageCodec.content(text = message.text)
-                        val parsedMeshSeq = if (mcoImage == null && message.text.contains(MeshSeqCodec.TEXT_PREFIX)) {
-                            MeshSeqCodec.parsedSequenceMessage(message.text)
-                        } else {
-                            null
-                        }
+                        val decoded = dependencies.decodeInlineMedia(message.text)
                         put(
                             message.id,
                             RoomMessagePrebaked(
                                 sourceText = message.text,
-                                mcoImage = mcoImage,
-                                parsedMeshSeq = parsedMeshSeq,
+                                mcoImage = decoded.mcoImage,
+                                parsedMeshSeq = decoded.parsedMeshSeq,
+                                hasInlineMedia = message.hasInlineMedia,
                             ),
                         )
                     }
@@ -301,8 +301,8 @@ class RoomConversationViewModel(
         }
     }
 
-    private fun mightNeedMediaDecode(text: String): Boolean =
-        MCOImageCodec.isMCOImageText(text) || text.contains(MeshSeqCodec.TEXT_PREFIX)
+    private fun hasInlineMediaPrefix(text: String): Boolean =
+        MCOImageCodec.hasMCOImagePrefix(text) || text.contains(MeshSeqCodec.TEXT_PREFIX)
 
     suspend fun loadMessages(targetSession: RemoteNodeSessionDto = currentSession) {
         val sameSession = currentSession.hasSameRoomIdentity(targetSession)
@@ -673,6 +673,7 @@ class RoomConversationViewModel(
         val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
         val logWarning: ((String) -> Unit)? = null,
         val onPrebaked: () -> Unit = {},
+        val decodeInlineMedia: (String) -> RoomPrebakedMedia = ::decodeRoomInlineMedia,
     )
 
     companion object {
@@ -712,10 +713,24 @@ class RoomConversationViewModel(
 }
 
 @Immutable
+data class RoomPrebakedMedia(val mcoImage: MCOImageContent?, val parsedMeshSeq: ParsedMeshSeqMessage?)
+
+internal fun decodeRoomInlineMedia(text: String): RoomPrebakedMedia {
+    val mcoImage = MCOImageCodec.content(text = text)
+    val parsedMeshSeq = if (mcoImage == null && text.contains(MeshSeqCodec.TEXT_PREFIX)) {
+        MeshSeqCodec.parsedSequenceMessage(text)
+    } else {
+        null
+    }
+    return RoomPrebakedMedia(mcoImage = mcoImage, parsedMeshSeq = parsedMeshSeq)
+}
+
+@Immutable
 data class RoomMessagePrebaked(
     val sourceText: String,
     val mcoImage: MCOImageContent?,
     val parsedMeshSeq: ParsedMeshSeqMessage?,
+    val hasInlineMedia: Boolean = true,
 )
 
 data class RoomIncomingBookends(val nameIDs: Set<Uuid>, val avatarIDs: Set<Uuid>)

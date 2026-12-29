@@ -11,6 +11,8 @@ extension ChannelServiceError {
       L10n.Localizable.Error.ChannelService.channelNotFound
     case .invalidChannelIndex:
       L10n.Localizable.Error.ChannelService.invalidChannelIndex
+    case .channelNotSlotted:
+      L10n.Localizable.Error.ChannelService.channelNotSlotted
     case .secretHashingFailed:
       L10n.Localizable.Error.ChannelService.secretHashingFailed
     case let .saveFailed(reason):

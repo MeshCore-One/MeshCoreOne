@@ -617,7 +617,9 @@ internal fun RoomMessageRow(
 ) {
     val outgoing = message.isFromSelf
     val status = MessageStatus.fromRaw(message.statusRawValue)
-    val decoded = remember(message.text, prebaked) { resolveRoomMessageMedia(message.text, prebaked) }
+    val decoded = remember(message.text, message.hasInlineMedia, prebaked) {
+        resolveRoomMessageMedia(message, prebaked)
+    }
     val mcoImage = decoded.mcoImage
     val meshSeqContents = decoded.meshSeqContents
     val isPureMeshSeq = decoded.isPureMeshSeq
@@ -926,8 +928,20 @@ private data class RoomMessageDecodedMedia(
     val isPendingMedia: Boolean,
 )
 
-private fun resolveRoomMessageMedia(text: String, prebaked: RoomMessagePrebaked?): RoomMessageDecodedMedia {
-    val matchesPrebaked = prebaked != null && prebaked.sourceText == text
+private fun resolveRoomMessageMedia(message: RoomMessageDto, prebaked: RoomMessagePrebaked?): RoomMessageDecodedMedia {
+    val text = message.text
+    if (!message.hasInlineMedia) {
+        return RoomMessageDecodedMedia(
+            mcoImage = null,
+            meshSeqContents = emptyList(),
+            isPureMeshSeq = false,
+            proseText = text,
+            isPendingMedia = false,
+        )
+    }
+    val matchesPrebaked = prebaked != null &&
+        prebaked.sourceText == text &&
+        prebaked.hasInlineMedia == message.hasInlineMedia
     if (matchesPrebaked) {
         val mcoImage = prebaked.mcoImage
         val parsedMeshSeq = if (mcoImage != null) null else prebaked.parsedMeshSeq
@@ -940,7 +954,7 @@ private fun resolveRoomMessageMedia(text: String, prebaked: RoomMessagePrebaked?
         )
     }
     // Never decode MCOimg or MeshSeq payloads synchronously on Main; RoomConversationViewModel prebakes off-thread.
-    val pendingMedia = MCOImageCodec.isMCOImageText(text) || text.contains(MeshSeqCodec.TEXT_PREFIX)
+    val pendingMedia = MCOImageCodec.hasMCOImagePrefix(text) || text.contains(MeshSeqCodec.TEXT_PREFIX)
     return RoomMessageDecodedMedia(
         mcoImage = null,
         meshSeqContents = emptyList(),

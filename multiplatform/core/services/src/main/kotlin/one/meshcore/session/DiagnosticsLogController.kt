@@ -9,8 +9,8 @@ import one.meshcore.app.AppSessionCoordinator
 import one.meshcore.battery.BatteryOcv
 import one.meshcore.connection.AndroidRadioTransport
 import one.meshcore.connection.diagnosticName
-import one.meshcore.connection.lastConnectedDeviceId
 import one.meshcore.connection.lastConnectedDeviceName
+import one.meshcore.connection.lastConnectedRadioId
 import one.meshcore.di.AppClock
 import one.meshcore.di.AppLifecycleHooks
 import one.meshcore.di.IoDispatcher
@@ -156,21 +156,21 @@ class DiagnosticsLogController internal constructor(
 
     private suspend fun connectionDiagnostics(): ConnectionDiagnostics {
         val transport = radioTransport.value
-        val deviceId = preferences.lastConnectedDeviceId()
+        val radioId = preferences.lastConnectedRadioId()
         return ConnectionDiagnostics(
             state = transport.state.value.diagnosticName(),
             intent = transport.connectionIntentSummary(),
             lastDisconnectDiagnostic = transport.lastDisconnectDiagnostic(),
             deviceName = preferences.lastConnectedDeviceName(),
-            deviceId = deviceId?.value,
-            lastConnectedEpochSeconds = deviceId?.let { deviceStore.fetchDeviceById(it)?.lastConnected },
+            deviceId = radioId?.value,
+            lastConnectedEpochSeconds = radioId?.let { deviceStore.fetchDeviceByRadioId(it)?.lastConnected },
             bleSummary = transport.bleDiagnosticsSummary(),
         )
     }
 
     private suspend fun deviceDiagnostics(): DeviceDiagnostics? {
-        val deviceId = preferences.lastConnectedDeviceId() ?: return null
-        val row = deviceStore.fetchDeviceById(deviceId) ?: return null
+        val radioId = preferences.lastConnectedRadioId() ?: return null
+        val row = deviceStore.fetchDeviceByRadioId(radioId) ?: return null
         return DeviceDiagnostics(
             isConnected = radioTransport.value.state.value.isLinkUp,
             name = row.nodeName,
@@ -193,8 +193,8 @@ class DiagnosticsLogController internal constructor(
 
     private suspend fun batteryDiagnostics(): BatteryDiagnostics? {
         val info = appState.value.battery.value ?: return null
-        val deviceId = preferences.lastConnectedDeviceId()
-        val row = deviceId?.let { deviceStore.fetchDeviceById(it) }
+        val radioId = preferences.lastConnectedRadioId()
+        val row = radioId?.let { deviceStore.fetchDeviceByRadioId(it) }
         val ocv = if (row != null) {
             BatteryOcv.activeArray(row.ocvPreset, row.customOCVArrayString)
         } else {

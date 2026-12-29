@@ -28,20 +28,20 @@ fun leftoverCompanionAssociationsForPairing(
     associations: List<CompanionAssociation>,
     savedDevices: List<SavedRadioDevice>,
     connectionState: RadioConnectionState,
-    lastConnectedId: Uuid?,
+    lastConnectedRadioId: Uuid?,
 ): List<CompanionAssociation> = leftoverCompanionAssociations(
     associations = associations,
     savedBleHandles = savedDevices.mapNotNull { it.bleHandle },
-    protectedHandles = leftoverProtectedHandles(savedDevices, connectionState, lastConnectedId),
+    protectedHandles = leftoverProtectedHandles(savedDevices, connectionState, lastConnectedRadioId),
 )
 
 fun leftoverProtectedHandles(
     savedDevices: List<SavedRadioDevice>,
     connectionState: RadioConnectionState,
-    lastConnectedId: Uuid?,
+    lastConnectedRadioId: Uuid?,
 ): List<String> {
     if (!connectionState.isRadioLinked) return emptyList()
-    return savedDevices.filter { it.id == lastConnectedId }.mapNotNull { it.bleHandle }
+    return savedDevices.filter { it.radioId == lastConnectedRadioId }.mapNotNull { it.bleHandle }
 }
 
 fun clearStaleCompanionPairings(associations: List<CompanionAssociation>, disassociate: (String) -> Unit) {
@@ -82,5 +82,5 @@ sealed interface ConnectionAlert {
 
     data class Generic(val message: String?) : ConnectionAlert
 
-    data class Pairing(val deviceId: String, val kind: PairingFailureKind) : ConnectionAlert
+    data class Pairing(val target: PairingTarget, val kind: PairingFailureKind) : ConnectionAlert
 }

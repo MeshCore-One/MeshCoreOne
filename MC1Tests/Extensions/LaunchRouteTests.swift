@@ -74,10 +74,10 @@
         Self.makeChannel(radioID: radioID, name: "Ops", index: 2)
       ]
 
-      #expect(LaunchRoute.matchChannel(query: "1", in: channels)?.index == 1)
-      #expect(LaunchRoute.matchChannel(query: "mc1lab", in: channels)?.index == 1)
-      #expect(LaunchRoute.matchChannel(query: "#MC1Lab", in: channels)?.index == 1)
-      #expect(LaunchRoute.matchChannel(query: "pub", in: channels)?.index == 0)
+      #expect(LaunchRoute.matchChannel(query: "1", in: channels)?.slotIndex == 1)
+      #expect(LaunchRoute.matchChannel(query: "mc1lab", in: channels)?.slotIndex == 1)
+      #expect(LaunchRoute.matchChannel(query: "#MC1Lab", in: channels)?.slotIndex == 1)
+      #expect(LaunchRoute.matchChannel(query: "pub", in: channels)?.slotIndex == 0)
       #expect(LaunchRoute.matchChannel(query: "missing", in: channels) == nil)
     }
 
@@ -85,12 +85,22 @@
       let radioID = UUID()
       let oscar = Self.makeContact(radioID: radioID, name: "Óscar Pastoriza", type: .chat, keyByte: 0xAB)
       let repeater = Self.makeContact(radioID: radioID, name: "Hércules Tower", type: .repeater, keyByte: 0xCD)
-      let contacts = [oscar, repeater]
+      let vContact = Self.makeContact(
+        radioID: radioID,
+        name: "Local CLI",
+        type: .chat,
+        keyByte: 0xEF,
+        isVirtualLocalCli: true
+      )
+      let contacts = [oscar, repeater, vContact]
 
       #expect(LaunchRoute.matchContact(query: "Oscar", typeFilter: .chat, in: contacts)?.id == oscar.id)
       #expect(LaunchRoute.matchContact(query: "hercules", typeFilter: .repeater, in: contacts)?.id == repeater.id)
       #expect(LaunchRoute.matchContact(query: "cdcd", typeFilter: .repeater, in: contacts)?.id == repeater.id)
       #expect(LaunchRoute.matchContact(query: "hercules", typeFilter: .chat, in: contacts) == nil)
+      #expect(LaunchRoute.matchContact(query: "Local CLI", typeFilter: .chat, in: contacts) == nil)
+      #expect(LaunchRoute.matchContact(query: "Local CLI", typeFilter: nil, in: contacts) == nil)
+      #expect(LaunchRoute.matchContact(query: "efef", typeFilter: nil, in: contacts) == nil)
     }
 
     @Test @MainActor func `applies channel, repeater admin, room fallback, tool, and settings routes`() async throws {
@@ -104,8 +114,36 @@
       let joinedRoomKey = Data(repeating: 0x33, count: 32)
       let repeaterKey = Data(repeating: 0x11, count: 32)
       let roomContactKey = Data(repeating: 0x22, count: 32)
+      let aliceKey = Data(repeating: 0x55, count: 32)
       let radio = TestRadioTransport()
+      let vKey = try #require(VContactIdentity.publicKey(forSelfPublicKey: radio.publicKey))
       await radio.setChannel(index: 0, name: "Public", secret: Data(repeating: 0xAA, count: 16))
+      await radio.setContact(MeshContact(
+        id: UUID().uuidString,
+        publicKey: aliceKey,
+        type: .chat,
+        flags: [],
+        outPathLength: 0,
+        outPath: Data(),
+        advertisedName: "Alice",
+        lastAdvertisement: Date(timeIntervalSince1970: 0),
+        latitude: 0,
+        longitude: 0,
+        lastModified: Date(timeIntervalSince1970: 0)
+      ))
+      await radio.setContact(MeshContact(
+        id: UUID().uuidString,
+        publicKey: vKey,
+        type: .chat,
+        flags: [],
+        outPathLength: 0,
+        outPath: Data(),
+        advertisedName: "Local CLI",
+        lastAdvertisement: Date(timeIntervalSince1970: 0),
+        latitude: 0,
+        longitude: 0,
+        lastModified: Date(timeIntervalSince1970: 0)
+      ))
       await radio.setContact(MeshContact(
         id: UUID().uuidString,
         publicKey: joinedRoomKey,
@@ -212,13 +250,28 @@
       await coordinator.applyLaunchRoute(.setting(.backup), dataStore: dataStore, activeRadioID: nil)
       #expect(coordinator.selectedTab == AppTab.settings.rawValue)
       #expect(coordinator.selectedSetting == .backup)
+
+      let alice = try #require(await dataStore.fetchContact(radioID: radioID, publicKey: aliceKey))
+      let vContact = try #require(await dataStore.fetchContact(radioID: radioID, publicKey: vKey))
+      #expect(!alice.isVirtualLocalCli)
+      #expect(vContact.isVirtualLocalCli)
+
+      await coordinator.applyLaunchRoute(.directMessage("Alice"), dataStore: dataStore, activeRadioID: radioID)
+      #expect(coordinator.chatsSelectedRoute == .direct(alice))
+
+      coordinator.setChatsRoute(nil)
+      await coordinator.applyLaunchRoute(.directMessage("Local CLI"), dataStore: dataStore, activeRadioID: radioID)
+      #expect(coordinator.chatsSelectedRoute == nil)
+
+      coordinator.navigateToChat(with: vContact)
+      #expect(coordinator.chatsSelectedRoute == .direct(vContact))
     }
 
     private static func makeChannel(radioID: UUID, name: String, index: UInt8) -> ChannelDTO {
       ChannelDTO(
         id: UUID(),
         radioID: radioID,
-        index: index,
+        slotIndex: index,
         name: name,
         secret: Data(),
         isEnabled: true,
@@ -234,7 +287,8 @@
       radioID: UUID,
       name: String,
       type: ContactType,
-      keyByte: UInt8
+      keyByte: UInt8,
+      isVirtualLocalCli: Bool = false
     ) -> ContactDTO {
       ContactDTO(
         id: UUID(),
@@ -258,7 +312,8 @@
         unreadCount: 0,
         unreadMentionCount: 0,
         ocvPreset: nil,
-        customOCVArrayString: nil
+        customOCVArrayString: nil,
+        isVirtualLocalCli: isVirtualLocalCli
       )
     }
   }

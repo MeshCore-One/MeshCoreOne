@@ -45,23 +45,37 @@ extension AppState {
         stringProvider: NotificationStringProviderImpl()
       )
 
-    case let .channelReply(radioID, channelIndex, text):
+    case let .channelReply(radioID, channel, text):
       if let services {
         await services.notificationActionHandler.handleChannelQuickReply(
           radioID: radioID,
-          channelIndex: channelIndex,
+          channel: channel,
           text: text
         )
         return
       }
       guard let activeRadioID = currentRadioID, radioID == activeRadioID else { return }
       let strings = NotificationStringProviderImpl()
-      let channel = try? await connectionManager.persistenceStore.fetchChannel(radioID: radioID, index: channelIndex)
-      let channelName = channel?.name ?? strings.defaultChannelName(index: Int(channelIndex))
+      let resolvedChannel = await channel.resolveChannel(radioID: radioID, in: connectionManager.persistenceStore)
+      let channelID: UUID? = if let resolvedChannel {
+        resolvedChannel.id
+      } else if case let .channelID(id) = channel {
+        id
+      } else {
+        nil
+      }
+      guard let channelID else { return }
+      let channelName: String = if let name = resolvedChannel?.name, !name.isEmpty {
+        name
+      } else if let slotIndex = resolvedChannel?.slotIndex ?? channel.legacySlotIndex {
+        strings.defaultChannelName(index: Int(slotIndex))
+      } else {
+        L10n.Chats.Chats.Channel.unnamed
+      }
       await NotificationService.postChannelQuickReplyFailedNotification(
         channelName: channelName,
         radioID: radioID,
-        channelIndex: channelIndex,
+        channelID: channelID,
         stringProvider: strings
       )
 
@@ -76,15 +90,35 @@ extension AppState {
         )
       }
 
-    case let .channelMarkAsRead(radioID, channelIndex, messageID):
+    case let .channelMarkAsRead(radioID, channel, messageID):
       await markNotificationAsRead(systemOperations: systemOperations) { store in
         try? await store.markMessageAsRead(id: messageID)
-        try? await store.clearChannelUnreadCount(radioID: radioID, index: channelIndex)
-        return await NotificationService.deliveredNotificationIdentifiers(
-          forChannelIndex: channelIndex,
-          radioID: radioID,
-          systemOperations: systemOperations
-        )
+        let resolvedChannel = await channel.resolveChannel(radioID: radioID, in: store)
+        if let resolvedChannel {
+          try? await store.clearChannelUnreadCount(channelID: resolvedChannel.id)
+          return await NotificationService.deliveredNotificationIdentifiers(
+            forChannelID: resolvedChannel.id,
+            radioID: radioID,
+            legacyChannelIndex: resolvedChannel.slotIndex ?? channel.legacySlotIndex,
+            systemOperations: systemOperations
+          )
+        }
+        switch channel {
+        case let .channelID(channelID):
+          try? await store.clearChannelUnreadCount(channelID: channelID)
+          return await NotificationService.deliveredNotificationIdentifiers(
+            forChannelID: channelID,
+            radioID: radioID,
+            systemOperations: systemOperations
+          )
+        case let .legacySlotIndex(index):
+          return await NotificationService.deliveredNotificationIdentifiers(
+            forChannelIDs: [],
+            radioID: radioID,
+            legacyChannelIndices: [index],
+            systemOperations: systemOperations
+          )
+        }
       }
 
     case let .roomMarkAsRead(sessionID, _):

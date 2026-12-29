@@ -12,7 +12,8 @@ extension ChannelDTO {
   static func testChannel(
     id: UUID = UUID(),
     radioID: UUID,
-    index: UInt8 = 0,
+    slotIndex: UInt8? = 0,
+    kind: ChannelKind? = nil,
     name: String = "General",
     secret: Data = Data(repeating: 0, count: 16),
     isEnabled: Bool = true,
@@ -26,7 +27,8 @@ extension ChannelDTO {
     ChannelDTO(
       id: id,
       radioID: radioID,
-      index: index,
+      slotIndex: slotIndex,
+      kind: kind,
       name: name,
       secret: secret,
       isEnabled: isEnabled,

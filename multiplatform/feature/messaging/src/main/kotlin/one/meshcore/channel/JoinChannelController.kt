@@ -9,6 +9,7 @@ import one.meshcore.backup.ChannelDto
 import one.meshcore.chat.text.HashtagUtilities
 import one.meshcore.contact.MAX_USABLE_NAME_BYTES
 import one.meshcore.contact.utf8BytePrefix
+import one.meshcore.model.ChannelKind
 import one.meshcore.model.Uuid
 import one.meshcore.model.decodeHex
 import one.meshcore.navigation.MeshCoreDeepLink
@@ -111,10 +112,15 @@ class JoinChannelLinkController(
     }
 }
 
+internal suspend fun ChannelService.readUsedSlots(radioID: Uuid, channels: List<ChannelDto>): Set<Int> {
+    val slotBindings = runExceptionFallback({ emptyList() }) { getRadioChannelSlots(radioID) }
+    return (channels.mapNotNull { it.slotIndex } + slotBindings.map { it.slotIndex }).toSet()
+}
+
 internal suspend fun loadAvailableSlots(service: ChannelService?, radioId: Uuid?, maxChannels: Int?): List<Int> {
     if (service == null || radioId == null) return emptyList()
     val channels = service.readChannelsOrNull(radioId) ?: return emptyList()
-    val used = channels.map { it.index }.toSet()
+    val used = service.readUsedSlots(radioId, channels)
     return ChannelSlots.availableSlots(used, maxChannels ?: 0)
 }
 
@@ -180,10 +186,22 @@ class JoinHashtagChannelController(private val dependencies: Dependencies) {
             return
         }
         val fullName = current.fullChannelName
+        val service = dependencies.channelService()
+        val radioId = dependencies.radioId()
+        if (service != null && radioId != null) {
+            val derivedSecret = ChannelSecret.hashtagChannelSecret(current.name)
+            val existingSlotted = runExceptionFallback({ null }) {
+                service.getChannelBySecret(radioId, derivedSecret)
+            }?.takeIf { it.isSlotted && it.kind == ChannelKind.HASHTAG }
+            if (existingSlotted != null) {
+                onJoined(existingSlotted)
+                return
+            }
+        }
         when (
             val result = executeChannelJoin(
-                service = dependencies.channelService(),
-                radioId = dependencies.radioId(),
+                service = service,
+                radioId = radioId,
                 slot = dependencies.availableSlots().firstOrNull(),
                 onStart = { _state.update { it.copy(isJoining = true, error = null) } },
             ) { _, slot -> setChannel(slot, fullName, fullName) }
@@ -198,8 +216,10 @@ class JoinHashtagChannelController(private val dependencies: Dependencies) {
 
     private fun matchExisting(name: String, channels: List<ChannelDto>): ChannelDto? {
         if (name.isEmpty()) return null
-        val fullName = ChannelSecret.hashtagChannelString(name)
-        return channels.firstOrNull { it.name.equals(fullName, ignoreCase = true) }
+        val derivedSecret = ChannelSecret.hashtagChannelSecret(name)
+        return channels.firstOrNull {
+            it.isSlotted && it.kind == ChannelKind.HASHTAG && it.secret.contentEquals(derivedSecret)
+        }
     }
 }
 
@@ -235,6 +255,17 @@ class JoinHashtagFromMessageController(rawChannelName: String, private val depen
         if (ready && !HashtagUtilities.isValidHashtagName(normalizedName)) {
             _state.update { it.copy(error = ChannelActionError.InvalidName) }
             return
+        }
+        if (service != null && radioId != null && HashtagUtilities.isValidHashtagName(normalizedName)) {
+            val derivedSecret = ChannelSecret.hashtagChannelSecret(normalizedName)
+            val existingSlotted = runExceptionFallback({ null }) {
+                service.getChannelBySecret(radioId, derivedSecret)
+            }?.takeIf { it.isSlotted && it.kind == ChannelKind.HASHTAG }
+            if (existingSlotted != null) {
+                _state.update { it.copy(successTick = it.successTick + 1) }
+                onJoined(existingSlotted)
+                return
+            }
         }
         when (
             val result = executeChannelJoin(

@@ -14,9 +14,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.DeviceDto
 import one.meshcore.connection.ConnectionIntent
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.clearLastConnection
 import one.meshcore.model.Uuid
 import org.junit.After
@@ -129,7 +129,6 @@ internal object ConnectionServiceIntentRadio {
     private const val KEY_FILL = 0x31
 
     fun entity(): DeviceDto = DeviceDto(
-        id = DEVICE,
         radioID = RADIO,
         publicKey = ByteArray(KEY_LENGTH) { KEY_FILL.toByte() },
         nodeName = NAME,
@@ -160,7 +159,6 @@ internal object ConnectionServiceIntentRadio {
         advertLocationPolicy = 0,
         lastConnected = 0.0,
         lastContactSync = 0,
-        isActive = true,
-        connectionMethods = listOf(ConnectionMethod.Bluetooth(Uuid.normalized(HANDLE), NAME)),
+        endpoints = listOf(RadioEndpoint.CoreBluetooth(Uuid.normalized(HANDLE), NAME)),
     )
 }

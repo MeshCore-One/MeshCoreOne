@@ -161,7 +161,7 @@ private suspend fun continueOnboardingCompanionPairing(pairing: OnboardingCompan
         associations = pairing.associations,
         savedDevices = pairing.savedDevices,
         connectionState = pairing.connectionState,
-        lastConnectedId = pairing.lastConnectedId,
+        lastConnectedRadioId = pairing.lastConnectedId,
     )
     if (!prepareCompanionChooser(
             isRadioLinked = pairing.isRadioLinked,

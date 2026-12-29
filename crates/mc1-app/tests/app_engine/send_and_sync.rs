@@ -11,12 +11,9 @@ use mc1_app::{
     EngineInput, NodeConfig, NodeConfigChannel, OpCompletion, OpError, PushEvent, RemoteOpId,
     WriteOutcome,
 };
-use mc1_codecs::DeviceId;
+use mc1_store::backup::dto::{BroadcastDeliveryStatus, DmDeliveryStatus, MessageStatus};
 use mc1_store::db::StoragePaths;
 use mc1_store::db::pool::SqliteStore;
-use mc1_store::store::messages::{
-    MESSAGE_STATUS_DELIVERED, MESSAGE_STATUS_FAILED, MESSAGE_STATUS_SENT,
-};
 use meshcore::{CommandCode, ErrorCode, MeshContact, TextType};
 use std::sync::Arc;
 
@@ -40,16 +37,17 @@ fn frame_too_large_write_rejection_fails_dm_and_channel_terminally() {
     assert!(fx2.iter().any(|e| matches!(
         e,
         EngineEffect::Push(PushEvent::MessageStatusResolved { message_id, status, .. })
-            if *message_id == dm_id && *status == MESSAGE_STATUS_FAILED
+            if *message_id == dm_id && *status == MessageStatus::DmOutgoing(DmDeliveryStatus::Failed)
     )));
     assert!(store.fetch_pending_sends(rid.0).unwrap().is_empty());
 
     let ch_id = uuid(41);
+    let pub_ch_id = store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap().id;
     let fx3 = engine
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: ch_id,
-                channel_index: 0,
+                channel_id: pub_ch_id,
                 text: "ch".into(),
                 text_type: 0,
                 is_resend: false,
@@ -69,7 +67,7 @@ fn frame_too_large_write_rejection_fails_dm_and_channel_terminally() {
     assert!(fx4.iter().any(|e| matches!(
         e,
         EngineEffect::Push(PushEvent::MessageStatusResolved { message_id, status, .. })
-            if *message_id == ch_id && *status == MESSAGE_STATUS_FAILED
+            if *message_id == ch_id && *status == MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Failed)
     )));
 }
 
@@ -234,18 +232,7 @@ fn initial_connect_always_syncs_full_contacts_reconciling_reset_path_and_rtc_reg
     let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap());
     let mut engine = AppEngine::new(Arc::clone(&store));
     let connect = |e: &mut AppEngine, t0: u64, u0: u32| {
-        drive_to_get_contacts(
-            e,
-            DeviceId(uuid(2)),
-            14,
-            10,
-            1,
-            "v1.19.0",
-            pk(0x31),
-            "FullRadio",
-            t0,
-            u0,
-        )
+        drive_to_get_contacts(e, 14, 10, 1, "v1.19.0", pk(0x31), "FullRadio", t0, u0)
     };
 
     let (g1, gc1) = connect(&mut engine, 0, 0);
@@ -487,11 +474,11 @@ fn two_slot_dm_concurrency_flood_single_attempt_and_repush_table_full() {
             assert!(fx_sent.iter().any(|e| matches!(
                 e,
                 EngineEffect::Push(PushEvent::MessageStatusResolved { message_id, status, .. })
-                    if *message_id == uuid(0x40 + i) && *status == MESSAGE_STATUS_SENT
+                    if *message_id == uuid(0x40 + i) && *status == MessageStatus::DmOutgoing(DmDeliveryStatus::Sent)
             )));
             assert_eq!(
                 store.fetch_message(uuid(0x40 + i)).unwrap().unwrap().status,
-                MESSAGE_STATUS_SENT
+                MessageStatus::DmOutgoing(DmDeliveryStatus::Sent)
             );
         } else {
             assert!(frames.is_empty());
@@ -508,7 +495,7 @@ fn two_slot_dm_concurrency_flood_single_attempt_and_repush_table_full() {
     assert!(fx_deliv.iter().any(|e| matches!(
         e,
         EngineEffect::Push(PushEvent::MessageStatusResolved { message_id, status, .. })
-            if *message_id == uuid(0x40) && *status == MESSAGE_STATUS_DELIVERED
+            if *message_id == uuid(0x40) && *status == MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered)
     )));
     let frames_3 = send_frames(&fx_deliv);
     assert_eq!(frames_3.len(), 1);
@@ -544,7 +531,7 @@ fn two_slot_dm_concurrency_flood_single_attempt_and_repush_table_full() {
     );
     assert_eq!(
         store.fetch_message(flood_mid).unwrap().unwrap().status,
-        MESSAGE_STATUS_SENT
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Sent)
     );
     let dl = engine.next_deadline().unwrap();
     let fx_fl_exp = engine.step(EngineInput::Tick, clk(dl.0 + 1, 20)).unwrap();
@@ -556,7 +543,7 @@ fn two_slot_dm_concurrency_flood_single_attempt_and_repush_table_full() {
     );
     assert_eq!(
         store.fetch_message(flood_mid).unwrap().unwrap().status,
-        MESSAGE_STATUS_FAILED
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Failed)
     );
 
     let repush_mid = uuid(0x71);
@@ -589,19 +576,20 @@ fn two_slot_dm_concurrency_flood_single_attempt_and_repush_table_full() {
     assert!(send_frames(&fx_tf).is_empty());
     assert_eq!(
         store.fetch_message(repush_mid).unwrap().unwrap().status,
-        MESSAGE_STATUS_FAILED
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Failed)
     );
 }
 
 #[test]
 fn channel_text_not_found_retries_valid_slot_only_and_stops_after_3_retries() {
     let (_dir, store, mut engine, g, rid) = open_ready_engine(14, "v1.19.0", pk(0x11), "Me", &[]);
+    let pub_ch_id = store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap().id;
     let mid = uuid(0x88);
     let fx0 = engine
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: mid,
-                channel_index: 0,
+                channel_id: pub_ch_id,
                 text: "retry-cap".into(),
                 text_type: 0,
                 is_resend: false,
@@ -636,7 +624,7 @@ fn channel_text_not_found_retries_valid_slot_only_and_stops_after_3_retries() {
     );
     assert_eq!(
         store.fetch_message(mid).unwrap().unwrap().status,
-        MESSAGE_STATUS_FAILED
+        MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Failed)
     );
 
     store
@@ -654,12 +642,13 @@ fn channel_text_not_found_retries_valid_slot_only_and_stops_after_3_retries() {
             },
         )
         .unwrap();
+    let oob_ch_id = store.fetch_channel_by_index(rid.0, 1).unwrap().unwrap().id;
     let oob_mid = uuid(0x8A);
     let fx_oob = engine
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: oob_mid,
-                channel_index: 1,
+                channel_id: oob_ch_id,
                 text: "oob-slot".into(),
                 text_type: 0,
                 is_resend: false,
@@ -687,7 +676,7 @@ fn channel_text_not_found_retries_valid_slot_only_and_stops_after_3_retries() {
     );
     assert_eq!(
         store.fetch_message(oob_mid).unwrap().unwrap().status,
-        MESSAGE_STATUS_FAILED
+        MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Failed)
     );
 }
 
@@ -732,7 +721,7 @@ fn dm_attempt0_table_full_fails_after_max_retries_and_retry_sent_restores_sent_s
     );
     assert_eq!(
         store.fetch_message(mid_tf).unwrap().unwrap().status,
-        MESSAGE_STATUS_FAILED
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Failed)
     );
     assert!(store.fetch_pending_sends(rid.0).unwrap().is_empty());
 
@@ -747,7 +736,7 @@ fn dm_attempt0_table_full_fails_after_max_retries_and_retry_sent_restores_sent_s
     );
     assert_eq!(
         store.fetch_message(mid_retry).unwrap().unwrap().status,
-        MESSAGE_STATUS_SENT
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Sent)
     );
     let dl_ack = engine.next_deadline().unwrap();
     let fx_r1 = engine
@@ -767,11 +756,11 @@ fn dm_attempt0_table_full_fails_after_max_retries_and_retry_sent_restores_sent_s
     assert!(fx_r1_sent.iter().any(|e| matches!(
         e,
         EngineEffect::Push(PushEvent::MessageStatusResolved { message_id, status, .. })
-            if *message_id == mid_retry && *status == MESSAGE_STATUS_SENT
+            if *message_id == mid_retry && *status == MessageStatus::DmOutgoing(DmDeliveryStatus::Sent)
     )));
     assert_eq!(
         store.fetch_message(mid_retry).unwrap().unwrap().status,
-        MESSAGE_STATUS_SENT,
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Sent),
         "RESP_CODE_SENT on attempt >= 1 must transition status back from RETRYING to SENT"
     );
 }
@@ -785,6 +774,7 @@ fn explicit_transport_raw_value_preserved_and_invalid_mesh_seq_datagram_rejected
     use mc1_store::store::reactions::channel_reaction_target;
 
     let (_dir, store, mut engine, g, rid) = open_ready_engine(14, "v1.19.0", pk(0x11), "Me", &[]);
+    let pub_ch_id = store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap().id;
 
     let mid_forced = uuid(0x8D);
     let valid_im4 = format!("im4:{}", mc1_codecs::media::encode_base91(&[0u8; 4]));
@@ -792,7 +782,7 @@ fn explicit_transport_raw_value_preserved_and_invalid_mesh_seq_datagram_rejected
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: mid_forced,
-                channel_index: 0,
+                channel_id: pub_ch_id,
                 text: valid_im4,
                 text_type: 0,
                 is_resend: false,
@@ -836,7 +826,7 @@ fn explicit_transport_raw_value_preserved_and_invalid_mesh_seq_datagram_rejected
     );
     assert_eq!(
         store
-            .fetch_channel_message_window(rid.0, 0, None, 20)
+            .fetch_channel_message_window(rid.0, pub_ch_id, None, 20)
             .unwrap()
             .messages
             .len(),
@@ -855,7 +845,7 @@ fn explicit_transport_raw_value_preserved_and_invalid_mesh_seq_datagram_rejected
     )));
     assert_eq!(
         store
-            .fetch_channel_message_window(rid.0, 0, None, 20)
+            .fetch_channel_message_window(rid.0, pub_ch_id, None, 20)
             .unwrap()
             .messages
             .len(),
@@ -949,7 +939,7 @@ fn set_dm_send_budget_clamps_bounds_drives_reset_path_and_updates_max_dm_bytes()
     );
     assert_eq!(
         store.fetch_message(mid).unwrap().unwrap().status,
-        MESSAGE_STATUS_SENT
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Sent)
     );
 
     let dl1 = engine.next_deadline().unwrap();
@@ -978,7 +968,7 @@ fn set_dm_send_budget_clamps_bounds_drives_reset_path_and_updates_max_dm_bytes()
     assert!(send_frames(&fx_to2).is_empty());
     assert_eq!(
         store.fetch_message(mid).unwrap().unwrap().status,
-        MESSAGE_STATUS_FAILED
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Failed)
     );
 }
 
@@ -989,7 +979,8 @@ fn channel_datagram_resend_admits_against_stored_sender_node_name_after_rename()
         decode_base91, encode_base91, max_composed_channel_text_bytes_for_name,
     };
 
-    let (_dir, store, mut engine, g, _rid) = open_ready_engine(14, "v1.19.0", pk(0x11), "Al", &[]);
+    let (_dir, store, mut engine, g, rid) = open_ready_engine(14, "v1.19.0", pk(0x11), "Al", &[]);
+    let pub_ch_id = store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap().id;
 
     let mut im4_orig_body = vec![0x11u8, 0, 0, 0, 1, 0x8F, 0x01];
     im4_orig_body.extend(std::iter::repeat_n(b't', 143));
@@ -999,7 +990,7 @@ fn channel_datagram_resend_admits_against_stored_sender_node_name_after_rename()
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: im4_mid,
-                channel_index: 0,
+                channel_id: pub_ch_id,
                 text: im4_orig.clone(),
                 text_type: 0,
                 is_resend: false,
@@ -1027,7 +1018,7 @@ fn channel_datagram_resend_admits_against_stored_sender_node_name_after_rename()
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: sq_mid,
-                channel_index: 0,
+                channel_id: pub_ch_id,
                 text: sq_text.clone(),
                 text_type: 0,
                 is_resend: false,
@@ -1049,7 +1040,7 @@ fn channel_datagram_resend_admits_against_stored_sender_node_name_after_rename()
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: plain_mid,
-                channel_index: 0,
+                channel_id: pub_ch_id,
                 text: plain_text.clone(),
                 text_type: 0,
                 is_resend: false,
@@ -1087,7 +1078,7 @@ fn channel_datagram_resend_admits_against_stored_sender_node_name_after_rename()
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: uuid(0x94),
-                channel_index: 0,
+                channel_id: pub_ch_id,
                 text: im4_refreshed.clone(),
                 text_type: 0,
                 is_resend: false,
@@ -1105,7 +1096,7 @@ fn channel_datagram_resend_admits_against_stored_sender_node_name_after_rename()
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: im4_mid,
-                channel_index: 0,
+                channel_id: pub_ch_id,
                 text: im4_refreshed.clone(),
                 text_type: 0,
                 is_resend: true,
@@ -1129,7 +1120,7 @@ fn channel_datagram_resend_admits_against_stored_sender_node_name_after_rename()
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: uuid(0x95),
-                channel_index: 0,
+                channel_id: pub_ch_id,
                 text: sq_text.clone(),
                 text_type: 0,
                 is_resend: false,
@@ -1147,7 +1138,7 @@ fn channel_datagram_resend_admits_against_stored_sender_node_name_after_rename()
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: sq_mid,
-                channel_index: 0,
+                channel_id: pub_ch_id,
                 text: sq_text,
                 text_type: 0,
                 is_resend: true,
@@ -1167,7 +1158,7 @@ fn channel_datagram_resend_admits_against_stored_sender_node_name_after_rename()
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: plain_mid,
-                channel_index: 0,
+                channel_id: pub_ch_id,
                 text: plain_text,
                 text_type: 0,
                 is_resend: true,
@@ -1284,8 +1275,6 @@ fn full_snapshot_contact_sync_preserves_lastmod_zero_contacts_omitted_by_firmwar
 
 #[test]
 fn startup_hydration_fails_interrupted_in_flight_attempt_and_queues_unsubmitted_row() {
-    use mc1_store::store::messages::{MESSAGE_STATUS_FAILED, MESSAGE_STATUS_PENDING};
-
     let alice = chat_contact(0x56, "Alice", 0, vec![]);
     let (_dir, store, mut engine, g, rid) = open_ready_engine(
         14,
@@ -1360,7 +1349,7 @@ fn startup_hydration_fails_interrupted_in_flight_attempt_and_queues_unsubmitted_
             .unwrap()
             .unwrap()
             .status,
-        MESSAGE_STATUS_PENDING
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Pending)
     );
 
     let _ = engine
@@ -1372,7 +1361,6 @@ fn startup_hydration_fails_interrupted_in_flight_attempt_and_queues_unsubmitted_
 
     let (g2, gc) = drive_to_get_contacts(
         &mut engine,
-        DeviceId(uuid(1)),
         14,
         10,
         1,
@@ -1389,7 +1377,7 @@ fn startup_hydration_fails_interrupted_in_flight_attempt_and_queues_unsubmitted_
             .unwrap()
             .unwrap()
             .status,
-        MESSAGE_STATUS_FAILED,
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Failed),
         "attempt_count > 0 row interrupted before RESP_CODE_SENT must fail terminally on hydration"
     );
     assert_eq!(
@@ -1398,7 +1386,7 @@ fn startup_hydration_fails_interrupted_in_flight_attempt_and_queues_unsubmitted_
             .unwrap()
             .unwrap()
             .status,
-        MESSAGE_STATUS_FAILED
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Failed)
     );
     assert!(
         store
@@ -1408,7 +1396,7 @@ fn startup_hydration_fails_interrupted_in_flight_attempt_and_queues_unsubmitted_
     );
     assert_eq!(
         store.fetch_message(queued_mid).unwrap().unwrap().status,
-        MESSAGE_STATUS_PENDING
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Pending)
     );
 
     let _ = rx(&mut engine, g2, contacts_start_frame(1), clk(3_050, 10));
@@ -1435,4 +1423,206 @@ fn startup_hydration_fails_interrupted_in_flight_attempt_and_queues_unsubmitted_
         1,
         "only the unsubmitted attempt_count == 0 row must auto-send on reconnect"
     );
+}
+
+#[test]
+fn outgoing_mco_image_and_dequeue_retimed_mesh_seq_emit_heard_repeat_recorded() {
+    use crate::common::raw::{rx_log_frame, test_encrypt_group_data};
+    use mc1_codecs::channel_datagram_dedup_key;
+    use mc1_codecs::media::{
+        MCO_IMAGE_APP_DATA_TYPE, MESH_SEQ_APP_DATA_TYPE, decode_base91,
+        encode_channel_app_data_envelope,
+    };
+    use mc1_store::backup::dto::MessagePayloadKind;
+    use mc1_store::store::PendingSendTarget;
+    use meshcore::{PayloadType, RouteType};
+
+    let (_dir, store, mut engine, g, rid) = open_ready_engine(14, "v1.19.0", pk(0x51), "Me", &[]);
+    let pub_ch = store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap();
+    let pub_ch_id = pub_ch.id;
+    let secret: [u8; 16] = pub_ch.secret.as_slice().try_into().unwrap();
+
+    let make_flood_log = |data_type: u16, dg: &[u8], path: &[u8]| {
+        let pkt = test_encrypt_group_data(&secret, data_type, dg);
+        let hdr =
+            (RouteType::Flood.as_byte() & 0x03) | ((PayloadType::GroupData.as_byte() & 0x0F) << 2);
+        let mut raw = vec![hdr, path.len() as u8];
+        raw.extend_from_slice(path);
+        raw.extend_from_slice(&pkt);
+        rx_log_frame(20, -70, &raw)
+    };
+
+    // 1. Outgoing binary McoImage enqueue, send, repeat correlation, and nonce-refreshed resend.
+    let img_app = vec![0x14, 0x33, 0, 0, 0];
+    let img_blob = encode_channel_app_data_envelope(&img_app, "Me");
+    let img_mid = uuid(0xA1);
+    let fx_img = engine
+        .step(
+            EngineInput::EnqueueChannelDatagram {
+                message_id: img_mid,
+                channel_id: pub_ch_id,
+                payload_kind: MessagePayloadKind::McoImage,
+                media_blob: img_blob.clone(),
+                is_resend: false,
+            },
+            clk(1_000, 10),
+        )
+        .unwrap();
+    let img_frames = send_frames(&fx_img);
+    assert_eq!(img_frames.len(), 1);
+    assert_eq!(img_frames[0].2[0], CommandCode::SendChannelData.as_byte());
+    assert_eq!(
+        store.fetch_pending_sends_for_message(img_mid).unwrap()[0].target,
+        PendingSendTarget::DatagramSend {
+            message_id: img_mid,
+            channel_id: pub_ch_id,
+        }
+    );
+    let _ = ack_all_writes(&mut engine, &fx_img, clk(1_005, 10));
+    let _ = rx(&mut engine, g, ok_frame(), clk(1_010, 10));
+
+    let img_row = store.fetch_message(img_mid).unwrap().unwrap();
+    assert_eq!(img_row.payload_kind, MessagePayloadKind::McoImage);
+    assert!(img_row.text.is_empty());
+    assert_eq!(img_row.media_blob.as_deref(), Some(img_blob.as_slice()));
+    assert_eq!(
+        img_row.deduplication_key.as_deref(),
+        Some(channel_datagram_dedup_key(&secret, MCO_IMAGE_APP_DATA_TYPE, &img_blob).as_str())
+    );
+
+    let fx_img_echo = rx(
+        &mut engine,
+        g,
+        make_flood_log(MCO_IMAGE_APP_DATA_TYPE, &img_blob, &[0x21]),
+        clk(1_100, 11),
+    );
+    assert!(fx_img_echo.iter().any(|e| matches!(
+        e,
+        EngineEffect::Push(PushEvent::HeardRepeatRecorded { message_id, count })
+            if *message_id == img_mid && *count == 1
+    )));
+
+    // Resend McoImage with the same media_blob so dequeue refreshes the nonce + dedup key.
+    let fx_img_resend = engine
+        .step(
+            EngineInput::EnqueueChannelDatagram {
+                message_id: img_mid,
+                channel_id: pub_ch_id,
+                payload_kind: MessagePayloadKind::McoImage,
+                media_blob: img_blob.clone(),
+                is_resend: true,
+            },
+            clk(1_500, 15),
+        )
+        .unwrap();
+    let _ = ack_all_writes(&mut engine, &fx_img_resend, clk(1_505, 15));
+    let _ = rx(&mut engine, g, ok_frame(), clk(1_510, 15));
+    let img_resent_row = store.fetch_message(img_mid).unwrap().unwrap();
+    let refreshed_blob = img_resent_row.media_blob.clone().unwrap();
+    assert_ne!(
+        refreshed_blob, img_blob,
+        "McoImage resend must refresh the wire nonce"
+    );
+    assert_eq!(
+        img_resent_row.deduplication_key.as_deref(),
+        Some(
+            channel_datagram_dedup_key(&secret, MCO_IMAGE_APP_DATA_TYPE, &refreshed_blob).as_str()
+        )
+    );
+    let fx_old_echo = rx(
+        &mut engine,
+        g,
+        make_flood_log(MCO_IMAGE_APP_DATA_TYPE, &img_blob, &[0x22]),
+        clk(1_600, 16),
+    );
+    assert!(
+        !fx_old_echo
+            .iter()
+            .any(|e| matches!(e, EngineEffect::Push(PushEvent::HeardRepeatRecorded { .. })))
+    );
+    let fx_new_echo = rx(
+        &mut engine,
+        g,
+        make_flood_log(MCO_IMAGE_APP_DATA_TYPE, &refreshed_blob, &[0x23]),
+        clk(1_700, 17),
+    );
+    assert!(fx_new_echo.iter().any(|e| matches!(
+        e,
+        EngineEffect::Push(PushEvent::HeardRepeatRecorded { message_id, count })
+            if *message_id == img_mid && *count == 1
+    )));
+
+    // 2. Outgoing binary MeshSeq queued behind a busy channel send, re-timestamped at dequeue.
+    let blocker_mid = uuid(0xA2);
+    let fx_block = engine
+        .step(
+            EngineInput::EnqueueChannelMessage {
+                message_id: blocker_mid,
+                channel_id: pub_ch_id,
+                text: "blocking channel lane".into(),
+                text_type: 0,
+                is_resend: false,
+                force_group_text: true,
+            },
+            clk(2_000, 20),
+        )
+        .unwrap();
+    let _ = ack_all_writes(&mut engine, &fx_block, clk(2_005, 20));
+
+    let song_raw = decode_base91("#fKAyc7W0pXd1Em&+\"uJPY\"").unwrap();
+    let mut seq_app_t1 = vec![0x44];
+    seq_app_t1.extend_from_slice(&(BASE_UNIX + 20).to_le_bytes());
+    seq_app_t1.extend_from_slice(&song_raw);
+    let seq_blob_t1 = encode_channel_app_data_envelope(&seq_app_t1, "Me");
+    let seq_mid = uuid(0xA3);
+    let fx_seq_q = engine
+        .step(
+            EngineInput::EnqueueChannelDatagram {
+                message_id: seq_mid,
+                channel_id: pub_ch_id,
+                payload_kind: MessagePayloadKind::MeshSeq,
+                media_blob: seq_blob_t1.clone(),
+                is_resend: false,
+            },
+            clk(2_010, 20),
+        )
+        .unwrap();
+    assert!(
+        send_frames(&fx_seq_q).is_empty(),
+        "MeshSeq must wait queued while blocker channel send is in flight"
+    );
+
+    // Finish blocker at t = BASE_UNIX + 35 so MeshSeq dequeues and re-timestamps to BASE_UNIX + 35.
+    let fx_dequeue = rx(&mut engine, g, ok_frame(), clk(15_000, 35));
+    let seq_frames = send_frames(&fx_dequeue);
+    assert_eq!(seq_frames.len(), 1);
+    assert_eq!(seq_frames[0].2[0], CommandCode::SendChannelData.as_byte());
+    let _ = ack_all_writes(&mut engine, &fx_dequeue, clk(15_005, 35));
+    let _ = rx(&mut engine, g, ok_frame(), clk(15_010, 35));
+
+    let mut seq_app_t2 = vec![0x44];
+    seq_app_t2.extend_from_slice(&(BASE_UNIX + 35).to_le_bytes());
+    seq_app_t2.extend_from_slice(&song_raw);
+    let seq_blob_t2 = encode_channel_app_data_envelope(&seq_app_t2, "Me");
+
+    let seq_row = store.fetch_message(seq_mid).unwrap().unwrap();
+    assert_eq!(seq_row.payload_kind, MessagePayloadKind::MeshSeq);
+    assert_eq!(seq_row.timestamp, BASE_UNIX + 35);
+    assert_eq!(seq_row.media_blob.as_deref(), Some(seq_blob_t2.as_slice()));
+    assert_eq!(
+        seq_row.deduplication_key.as_deref(),
+        Some(channel_datagram_dedup_key(&secret, MESH_SEQ_APP_DATA_TYPE, &seq_blob_t2).as_str())
+    );
+
+    let fx_seq_echo = rx(
+        &mut engine,
+        g,
+        make_flood_log(MESH_SEQ_APP_DATA_TYPE, &seq_blob_t2, &[0x31]),
+        clk(15_500, 36),
+    );
+    assert!(fx_seq_echo.iter().any(|e| matches!(
+        e,
+        EngineEffect::Push(PushEvent::HeardRepeatRecorded { message_id, count })
+            if *message_id == seq_mid && *count == 1
+    )));
 }

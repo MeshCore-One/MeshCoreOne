@@ -1,6 +1,9 @@
 package one.meshcore.chat
 
+import one.meshcore.backup.MessageContent
 import one.meshcore.backup.MessageDto
+import one.meshcore.backup.MessagePayloadKind
+import one.meshcore.backup.ReactionSummary
 import one.meshcore.mcoimg.MCOImageContent
 import one.meshcore.meshseq.MeshSeqContent
 import one.meshcore.meshseq.MeshSeqTransport
@@ -563,11 +566,14 @@ class MessageFragmentBuilderTest {
             direction = MessageDirection.INCOMING,
             status = MessageStatus.DELIVERED,
         ).copy(
-            channelIndex = 1,
+            channelID = ChatFixtures.CHANNEL,
             senderNodeName = "Alice",
             reactionSummary = "👍:1",
+            reactionSummaries = listOf(ReactionSummary("👍", 1)),
             timestampCorrected = true,
             senderTimestamp = 0L,
+            payloadKind = MessagePayloadKind.MCO_IMAGE,
+            hasWireSendTime = false,
         )
         val inputs = richInputs(
             message.id,
@@ -591,10 +597,13 @@ class MessageFragmentBuilderTest {
             direction = MessageDirection.INCOMING,
             status = MessageStatus.DELIVERED,
         ).copy(
-            channelIndex = 1,
+            channelID = ChatFixtures.CHANNEL,
             senderNodeName = "Alice",
             reactionSummary = "🎶:1",
+            reactionSummaries = listOf(ReactionSummary("🎶", 1)),
             senderTimestamp = 0L,
+            payloadKind = MessagePayloadKind.MESH_SEQ,
+            hasWireSendTime = false,
             deduplicationKey = "${DeduplicationKey.CHANNEL_PREFIX}1-${DeduplicationKey.CHANNEL_MESH_SEQ_MARKER}-" +
                 MeshSeqTransport.dataField(ringtone, senderName = "Alice", sendTime = 0L).toLowercaseHex(),
         )
@@ -658,5 +667,25 @@ class MessageFragmentBuilderTest {
             .userFacing(MessageServiceException.ChannelDataUnsupported(), otherwise = "fallback")
         assertEquals("This image needs radio firmware 1.15 or later.", errorText)
         assertEquals(1, ChatMessageActionDetails.lines(pureMsg).count { it is ChatMessageActionDetails.Line.MeshSeq })
+    }
+
+    @Test
+    fun `hasInlineMedia false fast path skips media decoding while binary MessageContent decodes bytes`() {
+        val plainWithPrefixLookalike = message(text = "im3:g/5WjAL`NA").copy(
+            hasInlineMedia = false,
+            content = MessageContent.Text("im3:g/5WjAL`NA", hasInlineMedia = false),
+        )
+        val plainInputs = buildInputsForMessage(
+            message = plainWithPrefixLookalike,
+            flags = DisplayFlags(true, false, false, false),
+            dividerMessageID = null,
+            resolveSender = SenderNameResolver { NodeNameResolution("Me", NodeNameMatchKind.EXACT) },
+        )
+        val plainItem = MessageFragmentBuilder.makeItem(plainWithPrefixLookalike, plainInputs, env())
+        assertEquals(listOf(FragmentKind.TEXT), kinds(plainItem))
+        assertEquals(
+            "im3:g/5WjAL`NA",
+            renderConversationPreviewText(plainWithPrefixLookalike) { "Image" },
+        )
     }
 }

@@ -5,7 +5,7 @@ use crate::link_dispatch::CommandTag;
 use crate::link_types::SessionError;
 use crate::node_config_planner::{
     ConfigImportPreview, ConfigImportStep, ConfigSections, ImportAction, NodeConfig,
-    NodeConfigChannel, NodeConfigPositionSettings, build_contact_config, build_other_settings,
+    NodeConfigChannel, NodeConfigPositionSettings, build_contacts_for_export, build_other_settings,
     build_radio_settings, encode_hex_lower, plan_channel_writes, plan_config_import,
 };
 use crate::radio_link::{CommandHandle, CommandOutput, ContactFetchResult};
@@ -15,7 +15,6 @@ use crate::sync_channels::is_channel_configured;
 use crate::types::{EngineClock, EngineEffect, SecretString};
 use mc1_codecs::RadioId;
 use mc1_store::mc1_log;
-use mc1_store::store::watchlist::zc_vcontact_public_key;
 use meshcore::{ChannelInfo, Command, ErrorCode, InboundPacket, MeshContact};
 use std::collections::{BTreeMap, VecDeque};
 use tracing::Level;
@@ -113,14 +112,10 @@ impl ActiveNodeConfigExport {
                 if !res.is_complete_snapshot {
                     return Err(OpError::InvalidResponse);
                 }
-                let v_key = zc_vcontact_public_key(self.self_public_key.as_slice());
-                self.config.contacts = Some(
-                    res.contacts
-                        .iter()
-                        .filter(|c| v_key.is_none_or(|vk| c.public_key != vk))
-                        .map(build_contact_config)
-                        .collect(),
-                );
+                self.config.contacts = Some(build_contacts_for_export(
+                    &res.contacts,
+                    &self.self_public_key,
+                ));
                 Ok(())
             }
             None => Err(OpError::InvalidResponse),
@@ -337,14 +332,14 @@ impl AppEngine {
     fn sqlite_channel_slots(&self, radio_id: RadioId, max_ch: u8) -> AppRes<Vec<ChannelInfo>> {
         Ok(self
             .store
-            .fetch_channels(radio_id.0)?
+            .fetch_persisted_channel_slots(radio_id.0)?
             .into_iter()
-            .filter(|c| c.index < max_ch && !c.name.is_empty())
-            .filter_map(|c| {
-                let secret: [u8; 16] = c.secret.get(..16)?.try_into().ok()?;
+            .filter(|slot| slot.slot.0 < max_ch && !slot.name.is_empty())
+            .filter_map(|slot| {
+                let secret: [u8; 16] = slot.secret.as_slice().get(..16)?.try_into().ok()?;
                 Some(ChannelInfo {
-                    index: c.index,
-                    name: c.name,
+                    index: slot.slot.0,
+                    name: slot.name,
                     secret: meshcore::Secret::new(secret),
                 })
             })
@@ -418,6 +413,7 @@ impl AppEngine {
             self.store
                 .fetch_contacts_without_avatars(radio_id.0)?
                 .into_iter()
+                .filter(|c| !c.is_virtual_local_cli)
                 .filter_map(|c| {
                     let mc = contact_dto_to_mesh_contact(
                         &c,

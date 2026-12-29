@@ -64,7 +64,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import one.meshcore.avatar.ContactAvatarKey
-import one.meshcore.chat.ChatConversationID
+import one.meshcore.backup.OutgoingReactionRow
 import one.meshcore.chat.FragmentLayout
 import one.meshcore.chat.GroupingFlags
 import one.meshcore.chat.IncomingAvatarIdentity
@@ -119,6 +119,9 @@ internal fun ChatMessageBubble(
     onRetryMapSnapshot: (MapSnapshotRequest) -> Unit = {},
     onTapReaction: (String) -> Unit = {},
     onOpenReactionDetails: () -> Unit = {},
+    failedOutgoingReactions: List<OutgoingReactionRow> = emptyList(),
+    onRetryReaction: (Uuid) -> Unit = {},
+    onDeleteReaction: (Uuid) -> Unit = {},
     translationPhase: MessageTranslationPhase? = null,
     translationOffer: TranslationOfferConfig = TranslationOfferConfig(),
     onTranslate: () -> Unit = {},
@@ -302,6 +305,17 @@ internal fun ChatMessageBubble(
                     modifier = Modifier.padding(start = placement.siblingIndentDp.dp),
                 )
             }
+            if (failedOutgoingReactions.isNotEmpty()) {
+                FailedOutgoingReactionsRow(
+                    reactions = failedOutgoingReactions,
+                    onRetry = onRetryReaction,
+                    onDelete = onDeleteReaction,
+                    modifier = Modifier.padding(
+                        start = placement.siblingIndentDp.dp,
+                        top = SIBLING_CARD_GAP_DP.dp,
+                    ),
+                )
+            }
         }
     }
     MessageTrustAndRegionDialogs(
@@ -422,9 +436,6 @@ private fun BubbleContent(
                 vertical = BUBBLE_CONTENT_VERTICAL,
             ),
         ) {
-            val resolvedScope = playbackScope ?: MeshSeqPlaybackScope.Chat(
-                ChatConversationID(item.id, ChatConversationID.ConversationKey.Dm(item.id)),
-            )
             MessageBubblePrimaryContent(
                 messageId = item.id,
                 outgoing = outgoing,
@@ -434,7 +445,7 @@ private fun BubbleContent(
                 formattedText = layout.textPayload?.formattedText,
                 rawText = layout.textPayload?.raw,
                 meshSeqs = layout.meshSeqs,
-                playbackScope = resolvedScope,
+                playbackScope = playbackScope,
                 onTranslate = onTranslate,
                 onLinkTap = onLinkTap,
                 searchTokens = searchTokens,
@@ -487,7 +498,7 @@ private fun BubbleSiblingFragment(
     when (fragment) {
         is MessageFragment.ReactionSummary ->
             ReactionBadgesRow(
-                summary = fragment.summary,
+                entries = fragment.entries,
                 modifier = modifier
                     .offset(y = (-REACTION_OVERLAP_DP).dp),
                 onTapReaction = onTapReaction,
@@ -1438,7 +1449,7 @@ internal fun MessageBubblePrimaryContent(
     formattedText: FormattedText?,
     rawText: String?,
     meshSeqs: List<MeshSeqContent>,
-    playbackScope: MeshSeqPlaybackScope,
+    playbackScope: MeshSeqPlaybackScope?,
     onTranslate: () -> Unit,
     onLinkTap: (LinkTarget) -> Unit,
     searchTokens: List<String> = emptyList(),
@@ -1469,11 +1480,13 @@ internal fun MessageBubblePrimaryContent(
             }
             MeshSeqBubble(
                 content = seqContent,
-                target = MeshSeqPlaybackTarget.Message(
-                    id = messageId,
-                    index = index,
-                    scope = playbackScope,
-                ),
+                target = playbackScope?.let { scope ->
+                    MeshSeqPlaybackTarget.Message(
+                        id = messageId,
+                        index = index,
+                        scope = scope,
+                    )
+                },
                 isFromSelf = outgoing,
             )
         }

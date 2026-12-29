@@ -23,22 +23,29 @@ struct SendMessageIntentTests {
   private static func makeContact(
     radioID: UUID = radioID,
     type: ContactType = .chat,
-    name: String = "Alice"
+    name: String = "Alice",
+    publicKey: Data = Data(repeating: 0xC1, count: 32),
+    isVirtualLocalCli: Bool = false
   ) -> ContactDTO {
     ContactDTO(
-      id: UUID(), radioID: radioID, publicKey: Data(repeating: 0xC1, count: 32), name: name,
+      id: UUID(), radioID: radioID, publicKey: publicKey, name: name,
       typeRawValue: type.rawValue, flags: 0, outPathLength: 0, outPath: Data(),
       lastAdvertTimestamp: 0, latitude: 0, longitude: 0, lastModified: 0,
       lastHeardTimestamp: nil,
       nickname: nil, isBlocked: false, isMuted: false, isFavorite: false,
-      lastMessageDate: nil, unreadCount: 0
+      lastMessageDate: nil, unreadCount: 0, isVirtualLocalCli: isVirtualLocalCli
     )
   }
 
-  private static func makeChannel(radioID: UUID = radioID, name: String = "Ops") -> ChannelDTO {
+  private static func makeChannel(
+    radioID: UUID = radioID,
+    slotIndex: UInt8? = 0,
+    name: String = "Ops",
+    secret: Data = Data(repeating: 0x5A, count: 16)
+  ) -> ChannelDTO {
     ChannelDTO(
-      id: UUID(), radioID: radioID, index: 0, name: name,
-      secret: Data(repeating: 0x5A, count: 16), isEnabled: true,
+      id: UUID(), radioID: radioID, slotIndex: slotIndex, name: name,
+      secret: secret, isEnabled: true,
       lastMessageDate: nil, unreadCount: 0
     )
   }
@@ -49,7 +56,7 @@ struct SendMessageIntentTests {
     firmwareVersion: UInt8 = 8
   ) -> DeviceDTO {
     DeviceDTO(
-      id: UUID(), radioID: radioID, publicKey: Data(repeating: 0x01, count: 32),
+      radioID: radioID, publicKey: Data(repeating: 0x01, count: 32),
       nodeName: name, firmwareVersion: firmwareVersion,
       firmwareVersionString: firmwareVersion >= 11 ? "1.15.0" : "1.10",
       manufacturerName: "Test", buildDate: "", maxContacts: 100, maxChannels: 16,
@@ -57,7 +64,7 @@ struct SendMessageIntentTests {
       maxTxPower: 0, latitude: 0, longitude: 0, blePin: 0, clientRepeat: false,
       pathHashMode: 0, manualAddContacts: false, autoAddConfig: 0, autoAddMaxHops: 0,
       multiAcks: 0, telemetryModeBase: 0, telemetryModeLoc: 0, telemetryModeEnv: 0,
-      advertLocationPolicy: 0, lastConnected: Date(), lastContactSync: 0, isActive: true,
+      advertLocationPolicy: 0, lastConnected: Date(), lastContactSync: 0, pairingState: .paired,
       ocvPreset: nil, customOCVArrayString: nil, connectionMethods: []
     )
   }
@@ -82,7 +89,6 @@ struct SendMessageIntentTests {
     let publicKey = Data(repeating: 0x01, count: ProtocolLimits.publicKeySize)
     let deviceID = UUID()
     let seeded = Self.makeDevice(radioID: Self.radioID, name: nodeName, firmwareVersion: firmwareVersion).copy {
-      $0.id = deviceID
       $0.publicKey = publicKey
       $0.connectionMethods = [.bluetooth(peripheralUUID: deviceID, displayName: nodeName)]
     }
@@ -98,7 +104,9 @@ struct SendMessageIntentTests {
       nodeName: nodeName
     )
     for channel in channels {
-      await radio.setChannel(index: channel.index, name: channel.name, secret: channel.secret)
+      if let slotIndex = channel.slotIndex {
+        await radio.setChannel(index: slotIndex, name: channel.name, secret: channel.secret)
+      }
     }
     for contact in contacts {
       await radio.setContact(MeshContact(
@@ -203,6 +211,41 @@ struct SendMessageIntentTests {
 
   @Test func `chat DM accepted`() throws {
     try SendMessageIntent.validate(message: "hi", for: .contact(Self.makeContact()), nodeNameByteCount: 0)
+  }
+
+  @Test func `unslotted channel rejected by validation while slotted channel passes`() throws {
+    let slotted = Self.makeChannel(slotIndex: 1, name: "SlottedOps", secret: Data(repeating: 0x5A, count: 16))
+    let unslotted = Self.makeChannel(slotIndex: nil, name: "ArchivedOps", secret: Data(repeating: 0x5B, count: 16))
+
+    try SendMessageIntent.validate(message: "radio check", for: .channel(slotted), nodeNameByteCount: 0)
+
+    let thrown = #expect(throws: IntentError.self) {
+      try SendMessageIntent.validate(message: "radio check", for: .channel(unslotted), nodeNameByteCount: 0)
+    }
+    #expect(try isCase(#require(thrown), .invalidRecipient))
+  }
+
+  @Test func `ready performSend rejects unslotted channel without writing pending send`() async throws {
+    let slotted = Self.makeChannel(slotIndex: 1, name: "SlottedOps", secret: Data(repeating: 0x5A, count: 16))
+    let unslotted = Self.makeChannel(slotIndex: nil, name: "ArchivedOps", secret: Data(repeating: 0x5B, count: 16))
+    let run = try await makeConnectedHarness(channels: [slotted, unslotted])
+    defer {
+      run.appState.shutdown()
+      run.container.shutdown()
+    }
+
+    let slottedOutcome = try await SendMessageIntent.performSend(
+      message: "slotted ok", recipient: .channel(slotted), in: run.appState
+    )
+    #expect(slottedOutcome == .queued)
+
+    let thrown = await #expect(throws: IntentError.self) {
+      try await SendMessageIntent.performSend(
+        message: "unslotted blocked", recipient: .channel(unslotted), in: run.appState
+      )
+    }
+    #expect(try isCase(#require(thrown), .invalidRecipient))
+    #expect(try await run.services.dataStore.fetchMessages(radioID: Self.radioID, channelID: unslotted.id).isEmpty)
   }
 
   @Test func `overlong channel message rejected`() throws {
@@ -380,7 +423,7 @@ struct SendMessageIntentTests {
       message: song, recipient: .channel(v11Channel), in: v11.appState
     )
     #expect(v11Outcome == .queued)
-    let v11Saved = try #require(try await v11.services.dataStore.fetchMessages(radioID: Self.radioID, channelIndex: v11Channel.index).first)
+    let v11Saved = try #require(try await v11.services.dataStore.fetchMessages(radioID: Self.radioID, channelID: v11Channel.id).first)
     #expect(v11Saved.text == canonical)
     #expect(v11Saved.senderNodeName == v11.device.nodeName)
     #expect(try await Self.messageTransportRawValue(dataStore: v11.services.dataStore, messageID: v11Saved.id) == 2)
@@ -395,7 +438,7 @@ struct SendMessageIntentTests {
       message: song, recipient: .channel(legacyChannel), in: legacy.appState
     )
     #expect(legacyOutcome == .queued)
-    let legacySaved = try #require(try await legacy.services.dataStore.fetchMessages(radioID: Self.radioID, channelIndex: legacyChannel.index).first)
+    let legacySaved = try #require(try await legacy.services.dataStore.fetchMessages(radioID: Self.radioID, channelID: legacyChannel.id).first)
     #expect(legacySaved.text == canonical)
     #expect(legacySaved.senderNodeName == legacy.device.nodeName)
     #expect(try await Self.messageTransportRawValue(dataStore: legacy.services.dataStore, messageID: legacySaved.id) == 0)
@@ -435,6 +478,7 @@ struct SendMessageIntentTests {
     #expect(isCase(SendMessageIntent.mapToIntentError(MessageServiceError.notConnected), .notConnected))
     #expect(isCase(SendMessageIntent.mapToIntentError(MessageServiceError.messageTooLong), .messageTooLong))
     #expect(isCase(SendMessageIntent.mapToIntentError(MessageServiceError.invalidRecipient), .invalidRecipient))
+    #expect(isCase(SendMessageIntent.mapToIntentError(MessageServiceError.channelNotSlotted), .invalidRecipient))
     #expect(isCase(SendMessageIntent.mapToIntentError(MessageServiceError.channelDataUnsupported), .sendFailed))
     #expect(isCase(SendMessageIntent.mapToIntentError(MCOImageCodecError.damaged), .sendFailed))
     #expect(isCase(SendMessageIntent.mapToIntentError(MeshSeqCodecError.damaged), .sendFailed))
@@ -455,6 +499,7 @@ struct SendMessageIntentTests {
   @Test func `channel service errors bucket into intent errors`() {
     #expect(isCase(SendMessageIntent.mapToIntentError(ChannelServiceError.notConnected), .notConnected))
     #expect(isCase(SendMessageIntent.mapToIntentError(ChannelServiceError.invalidChannelIndex), .invalidRecipient))
+    #expect(isCase(SendMessageIntent.mapToIntentError(ChannelServiceError.channelNotSlotted), .invalidRecipient))
 
     #expect(isCase(SendMessageIntent.mapToIntentError(ChannelServiceError.secretHashingFailed), .sendFailed))
     #expect(isCase(SendMessageIntent.mapToIntentError(ChannelServiceError.sendFailed("io")), .sendFailed))
@@ -496,7 +541,7 @@ struct SendMessageIntentTests {
     )
     #expect(outcome == .queued)
 
-    let saved = try #require(try await run.services.dataStore.fetchMessages(contactID: contact.id).first)
+    let saved = try #require(try await run.services.dataStore.fetchMessages(radioID: Self.radioID, contactID: contact.id).first)
     #expect(try await run.services.dataStore.hasPendingSend(messageID: saved.id))
   }
 
@@ -546,7 +591,7 @@ struct SendMessageIntentTests {
     )
     #expect(outcome == .queued)
 
-    let saved = try #require(try await run.services.dataStore.fetchMessages(radioID: Self.radioID, channelIndex: channel.index).first)
+    let saved = try #require(try await run.services.dataStore.fetchMessages(radioID: Self.radioID, channelID: channel.id).first)
     #expect(try await run.services.dataStore.hasPendingSend(messageID: saved.id))
   }
 
@@ -566,7 +611,7 @@ struct SendMessageIntentTests {
     )
     #expect(outcome == .queued)
 
-    let messages = try await run.services.dataStore.fetchMessages(radioID: Self.radioID, channelIndex: channel.index)
+    let messages = try await run.services.dataStore.fetchMessages(radioID: Self.radioID, channelID: channel.id)
     #expect(messages.count == 1)
     let saved = try #require(messages.first)
     #expect(try await run.services.dataStore.hasPendingSend(messageID: saved.id))
@@ -588,7 +633,7 @@ struct SendMessageIntentTests {
       )
     }
     #expect(try isCase(#require(thrown), .sendFailed))
-    #expect(try await run.services.dataStore.fetchMessages(radioID: Self.radioID, channelIndex: channel.index).isEmpty)
+    #expect(try await run.services.dataStore.fetchMessages(radioID: Self.radioID, channelID: channel.id).isEmpty)
   }
 
   // MARK: - channel length re-validated against the live node name at send time
@@ -610,7 +655,7 @@ struct SendMessageIntentTests {
     }
     #expect(try isCase(#require(thrown), .messageTooLong))
 
-    #expect(try await run.services.dataStore.fetchMessages(radioID: Self.radioID, channelIndex: channel.index).isEmpty)
+    #expect(try await run.services.dataStore.fetchMessages(radioID: Self.radioID, channelID: channel.id).isEmpty)
   }
 
   // MARK: - .syncing takes the queue
@@ -629,7 +674,7 @@ struct SendMessageIntentTests {
     )
     #expect(outcome == .queued)
 
-    let saved = try #require(try await run.services.dataStore.fetchMessages(contactID: contact.id).first)
+    let saved = try #require(try await run.services.dataStore.fetchMessages(radioID: Self.radioID, contactID: contact.id).first)
     #expect(try await run.services.dataStore.hasPendingSend(messageID: saved.id))
   }
 
@@ -666,7 +711,7 @@ struct SendMessageIntentTests {
     )
     #expect(outcome == .mustForeground)
 
-    #expect(try await run.services.dataStore.fetchMessages(contactID: contact.id).isEmpty)
+    #expect(try await run.services.dataStore.fetchMessages(radioID: Self.radioID, contactID: contact.id).isEmpty)
   }
 
   // MARK: - bare .connected with no services never silently enqueues
@@ -681,6 +726,35 @@ struct SendMessageIntentTests {
       message: "nope", recipient: .contact(Self.makeContact()), in: appState
     )
     #expect(outcome == .mustForeground)
+  }
+
+  // MARK: - Virtual local CLI contact excluded from Shortcuts
+
+  @Test func `virtual local CLI contact is excluded from shortcut resolution and send validation`() throws {
+    let normal = Self.makeContact(name: "Alice", publicKey: Data(repeating: 0xC1, count: 32))
+    let vContact = Self.makeContact(
+      name: "Local CLI",
+      publicKey: Data(repeating: 0xD2, count: 32),
+      isVirtualLocalCli: true
+    )
+    let normalEntity = MessageTargetEntity(dto: normal)
+    let vEntity = MessageTargetEntity(dto: vContact)
+
+    #expect(chatContacts([normal, vContact]).map(\.id) == [normal.id])
+    #expect(offeredRecipientIDs(contacts: [normal, vContact], channels: []) == [normalEntity.id])
+    #expect(buildMessageTargets(contacts: [normal, vContact], channels: []).map(\.id) == [normalEntity.id])
+    #expect(
+      resolveMessageTargets(
+        matching: [normalEntity.id, vEntity.id],
+        contacts: [normal, vContact],
+        channels: []
+      ).map(\.id) == [normalEntity.id]
+    )
+
+    try SendMessageIntent.validate(message: "hello", for: .contact(normal), nodeNameByteCount: 0)
+    #expect(throws: IntentError.self) {
+      try SendMessageIntent.validate(message: "hello", for: .contact(vContact), nodeNameByteCount: 0)
+    }
   }
 
   // MARK: - Execution modes (iOS 26)

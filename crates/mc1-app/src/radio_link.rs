@@ -1212,10 +1212,12 @@ impl<T: Copy> RadioLink<T> {
                         Ok(O::Unit)
                     }
                     M::DeviceError { code } => {
-                        if sc.is_none() && code == ErrorCode::UnsupportedCommand.as_byte() {
+                        if sc.is_none() && code == Some(ErrorCode::UnsupportedCommand) {
                             self.active_flood_scope = ConfirmedRadioFloodScope::Confirmed(None);
                         }
-                        Err(SessionError::DeviceError { code })
+                        Err(SessionError::DeviceError {
+                            code: code.map_or(0, ErrorCode::as_byte),
+                        })
                     }
                     M::FeatureDisabled => {
                         if sc.is_none() {
@@ -1237,7 +1239,9 @@ impl<T: Copy> RadioLink<T> {
                 Some(M::Packet(p)) => Ok(O::Packet(p)),
                 Some(M::Contact(c)) => Ok(O::Contact(c)),
                 Some(M::CliReply(text)) => Ok(O::CliReply(text)),
-                Some(M::DeviceError { code }) => Err(SessionError::DeviceError { code }),
+                Some(M::DeviceError { code }) => Err(SessionError::DeviceError {
+                    code: code.map_or(0, ErrorCode::as_byte),
+                }),
                 Some(M::FeatureDisabled) => Err(SessionError::FeatureDisabled),
                 None => return false,
             },

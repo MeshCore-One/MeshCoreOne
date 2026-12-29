@@ -24,7 +24,7 @@ struct FragmentLayoutTests {
     ))
   }
 
-  private static let reactionFragment: MessageFragment = .reactionSummary("👍:1")
+  private static let reactionFragment: MessageFragment = .reactionSummary([ReactionSummaryItem(emoji: "👍", count: 1)])
 
   private static let malwareFragment: MessageFragment = .malwareWarning(URL(string: "https://bad.example")!)
 

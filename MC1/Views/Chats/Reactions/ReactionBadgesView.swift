@@ -3,26 +3,25 @@ import SwiftUI
 
 /// Horizontal row of reaction badges displayed below message bubbles
 struct ReactionBadgesView: View {
-  let summary: String? // Format: "👍:3,❤️:2,😂:1"
+  let items: [ReactionSummaryItem]
+  var failedReactions: [ReactionDTO] = []
   /// Emoji to pre-select in `ReactionDetailsSheet`, or `nil` for overflow (first tab).
   let onSelect: (String?) -> Void
+  var onRetryFailedReaction: ((ReactionDTO) -> Void)?
+  var onDeleteFailedReaction: ((ReactionDTO) -> Void)?
 
-  private var reactions: [(emoji: String, count: Int)] {
-    ReactionParser.parseSummary(summary)
-  }
-
-  private var visibleReactions: [(emoji: String, count: Int)] {
-    Array(reactions.prefix(3))
+  private var visibleReactions: [ReactionSummaryItem] {
+    Array(items.prefix(3))
   }
 
   private var overflowCount: Int {
-    max(0, reactions.count - 3)
+    max(0, items.count - 3)
   }
 
   var body: some View {
-    if !reactions.isEmpty {
+    if !items.isEmpty || !failedReactions.isEmpty {
       HStack(spacing: 0) {
-        ForEach(visibleReactions, id: \.emoji) { reaction in
+        ForEach(visibleReactions) { reaction in
           Button {
             onSelect(reaction.emoji)
           } label: {
@@ -43,8 +42,55 @@ struct ReactionBadgesView: View {
           .accessibilityLabel(L10n.Chats.Reactions.moreBadge(overflowCount))
           .accessibilityHint(L10n.Chats.Reactions.moreBadgeHint)
         }
+
+        ForEach(failedReactions) { reaction in
+          FailedReactionBadge(
+            reaction: reaction,
+            onRetry: { onRetryFailedReaction?(reaction) },
+            onDelete: { onDeleteFailedReaction?(reaction) }
+          )
+        }
       }
     }
+  }
+}
+
+private struct FailedReactionBadge: View {
+  @Environment(\.appTheme) private var theme
+  @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+  let reaction: ReactionDTO
+  let onRetry: () -> Void
+  let onDelete: () -> Void
+
+  var body: some View {
+    Menu {
+      Button {
+        onRetry()
+      } label: {
+        Label(L10n.Chats.Chats.Message.Action.retry, systemImage: "arrow.clockwise")
+      }
+      Button(role: .destructive) {
+        onDelete()
+      } label: {
+        Label(L10n.Chats.Chats.Message.Action.delete, systemImage: "trash")
+      }
+    } label: {
+      HStack(spacing: 4) {
+        Image(systemName: "exclamationmark.circle.fill")
+          .font(.caption)
+          .foregroundStyle(.white)
+        Text(reaction.emoji)
+          .font(.subheadline)
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 4)
+      .background(
+        AppColors.Message.outgoingBubbleFailed(highContrast: colorSchemeContrast == .increased),
+        in: .capsule
+      )
+      .overlay(Capsule().strokeBorder(theme.surfaces?.canvas ?? Color(.systemBackground), lineWidth: 2))
+    }
+    .accessibilityLabel("\(reaction.emoji.emojiAccessibilityName), \(L10n.Chats.Chats.Row.failedSend)")
   }
 }
 
@@ -88,17 +134,28 @@ private struct OverflowBadge: View {
 #Preview {
   VStack(spacing: 20) {
     ReactionBadgesView(
-      summary: "👍:3,❤️:2,😂:1",
+      items: [
+        ReactionSummaryItem(emoji: "👍", count: 3),
+        ReactionSummaryItem(emoji: "❤️", count: 2),
+        ReactionSummaryItem(emoji: "😂", count: 1)
+      ],
       onSelect: { _ in }
     )
 
     ReactionBadgesView(
-      summary: "👍:5,❤️:3,😂:2,😮:1,😢:1,🎉:1",
+      items: [
+        ReactionSummaryItem(emoji: "👍", count: 5),
+        ReactionSummaryItem(emoji: "❤️", count: 3),
+        ReactionSummaryItem(emoji: "😂", count: 2),
+        ReactionSummaryItem(emoji: "😮", count: 1),
+        ReactionSummaryItem(emoji: "😢", count: 1),
+        ReactionSummaryItem(emoji: "🎉", count: 1)
+      ],
       onSelect: { _ in }
     )
 
     ReactionBadgesView(
-      summary: nil,
+      items: [],
       onSelect: { _ in }
     )
   }

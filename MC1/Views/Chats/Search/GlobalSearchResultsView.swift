@@ -191,8 +191,8 @@ private struct GlobalSearchMessageRow: View {
     if let conversation {
       return conversation.displayName
     }
-    if hit.conversationKind == .channel, hit.conversationTitle.isEmpty, let index = hit.channelIndex {
-      return L10n.Chats.Chats.Channel.defaultName(Int(index))
+    if hit.conversationKind == .channel, hit.conversationTitle.isEmpty {
+      return L10n.Chats.Chats.Channel.unnamed
     }
     return hit.conversationTitle
   }
@@ -244,16 +244,7 @@ private struct GlobalSearchMessageRow: View {
         ChannelAvatar(channel: channel, size: GlobalSearchLayout.avatarSize)
       } else {
         ChannelAvatar(
-          channel: ChannelDTO(
-            id: hit.conversationID,
-            radioID: UUID(),
-            index: hit.channelIndex ?? 0,
-            name: hit.conversationTitle,
-            secret: Data(),
-            isEnabled: true,
-            lastMessageDate: nil,
-            unreadCount: 0
-          ),
+          kind: hit.conversationTitle.hasPrefix("#") ? .hashtag : .private,
           size: GlobalSearchLayout.avatarSize
         )
       }

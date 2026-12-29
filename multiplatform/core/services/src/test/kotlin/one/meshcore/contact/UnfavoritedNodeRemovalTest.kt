@@ -50,7 +50,7 @@ class UnfavoritedNodeRemovalTest {
     }
 
     @Test
-    fun countIncludesVContactWhileRemoveSkipsVContact() = runBlocking {
+    fun countAndRemoveBothExcludeVirtualLocalCliAndBlockRejectsIt() = runBlocking {
         val vKey = requireNotNull(VContactIdentity.publicKey(selfKey))
         val vNode = testContactDto(id = Uuid.random(), radioID = RADIO_ID, publicKey = vKey, name = "V")
         val alice = testContactDto(
@@ -73,7 +73,13 @@ class UnfavoritedNodeRemovalTest {
                 edges = ContactServiceEdges(selfPublicKey = { selfKey }),
             )
 
-            assertEquals(2, unfavoritedNodeCount(activeRadio, service))
+            val fetchedV = assertNotNull(runtime.contactStore.fetchContact(activeRadio, vKey))
+            assertTrue(fetchedV.isVirtualLocalCli)
+            assertFailsWith<ContactServiceError.VirtualLocalCliNotAllowed> {
+                service.updateContactPreferences(fetchedV.id, isBlocked = true)
+            }
+
+            assertEquals(1, unfavoritedNodeCount(activeRadio, service))
             val result = removeNonFavorites(activeRadio, service)
 
             assertEquals(StaleNodeRemovalResult(removed = 1, total = 1), result)

@@ -108,6 +108,7 @@ extension ContactDetailState {
   }
 
   func toggleBlocked() async {
+    guard !isVContact else { return }
     let service = contactService
     let store = dataStore
     guard service != nil || store != nil else {
@@ -142,6 +143,7 @@ extension ContactDetailState {
   }
 
   func deleteContact() async {
+    guard !isVContact else { return }
     let context = operationContext
     let contact = currentContact
     guard let appState, let service = contactService else { return }

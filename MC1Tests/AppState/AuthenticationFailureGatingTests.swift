@@ -15,8 +15,8 @@ struct AuthenticationFailureGatingTests {
 
     appState.handleAuthenticationFailure(deviceID: UUID(), isAppActive: true)
 
-    #expect(appState.connectionUI.showingConnectionFailedAlert == true)
-    #expect(appState.connectionUI.pairingFailureKind == .authentication)
+    #expect(appState.connectionUI.connectionAlert.isPresented == true)
+    #expect(appState.connectionUI.connectionAlert.pairingFailure?.kind == .authentication)
   }
 
   @Test
@@ -25,22 +25,17 @@ struct AuthenticationFailureGatingTests {
 
     appState.handleAuthenticationFailure(deviceID: UUID(), isAppActive: false)
 
-    #expect(appState.connectionUI.showingConnectionFailedAlert == false)
-    #expect(appState.connectionUI.pairingFailureKind == nil)
+    #expect(appState.connectionUI.connectionAlert == .none)
   }
 
   @Test
   func `clearing pairing failure resets every alert field`() {
     let sut = ConnectionUIState()
     sut.presentPairingFailure(.connectionFailed(deviceID: UUID(), underlying: BLEError.authenticationFailed))
-    #expect(sut.showingConnectionFailedAlert == true)
+    #expect(sut.connectionAlert.isPresented == true)
 
     sut.clearPairingFailure()
 
-    #expect(sut.showingConnectionFailedAlert == false)
-    #expect(sut.connectionFailedTitle == nil)
-    #expect(sut.connectionFailedMessage == nil)
-    #expect(sut.pairingFailureKind == nil)
-    #expect(sut.failedPairingDeviceID == nil)
+    #expect(sut.connectionAlert == .none)
   }
 }

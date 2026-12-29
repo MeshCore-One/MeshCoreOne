@@ -67,6 +67,8 @@ sealed class MessageServiceException(message: String, cause: Throwable? = null) 
 
     class ChannelDataUnsupported : MessageServiceException("Channel rich data requires newer radio firmware.")
 
+    class ChannelNotSlotted : MessageServiceException("Channel is not assigned to a radio slot.")
+
     class SessionError(cause: Throwable) : MessageServiceException(cause.message ?: "Session error.", cause)
 
     // Radio already accepted the send; callers must not mark failed or hide the queued packet.

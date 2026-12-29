@@ -21,7 +21,7 @@ public enum SyncDataEvent: Sendable {
   case conversationsChanged
   case directMessageReceived(message: MessageDTO, contact: ContactDTO, scope: ReceiveScope)
   case channelMessageReceived(
-    message: MessageDTO, channelIndex: UInt8, scope: ReceiveScope
+    message: MessageDTO, channelID: UUID, scope: ReceiveScope
   )
   case roomMessageReceived(RoomMessageDTO, roomID: UUID?, scope: ReceiveScope)
   case reactionReceived(
@@ -46,6 +46,7 @@ public struct ExportResult: Sendable {
 public enum ChannelServiceError: Error, Sendable {
   case notConnected
   case channelNotFound
+  case channelNotSlotted
   case invalidChannelIndex
   case secretHashingFailed
   case saveFailed(String)
@@ -58,6 +59,7 @@ extension ChannelServiceError: LocalizedError {
     switch self {
     case .notConnected: "Not connected to device."
     case .channelNotFound: "Channel not found."
+    case .channelNotSlotted: "Channel is not assigned to a radio slot."
     case .invalidChannelIndex: "Invalid channel index."
     case .secretHashingFailed: "Failed to hash channel secret."
     case let .saveFailed(msg): "Failed to save channel: \(msg)"
@@ -78,6 +80,7 @@ public enum ContactServiceError: Error, Sendable, LocalizedError {
   case contactTableFull
   case shareContactUnavailable
   case removeFromWatchlistBeforeUnfavorite
+  case virtualLocalCliNotAllowed
   case sessionError(MeshCoreError)
 
   public var errorDescription: String? {
@@ -98,6 +101,8 @@ public enum ContactServiceError: Error, Sendable, LocalizedError {
       "Unable to share node. The node's advertisement may be missing or too old."
     case .removeFromWatchlistBeforeUnfavorite:
       "Remove from your Watchlist before turning off Favorite."
+    case .virtualLocalCliNotAllowed:
+      "This action is not allowed on the radio's local CLI contact."
     case let .sessionError(error):
       error.localizedDescription
     }

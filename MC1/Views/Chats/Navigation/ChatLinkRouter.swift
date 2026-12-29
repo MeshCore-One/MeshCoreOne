@@ -161,11 +161,11 @@ enum ChatLinkRouter {
       }
 
       do {
-        if let channel = try await HashtagDeeplinkSupport.findChannelByName(
-          fullName,
+        if let channel = try await HashtagDeeplinkSupport.findChannel(
+          forHashtag: fullName,
           radioID: deviceID,
-          fetchChannels: { deviceID in
-            try await appState.offlineDataStore?.fetchChannels(radioID: deviceID) ?? []
+          fetchBySecret: { radioID, secret in
+            try await appState.offlineDataStore?.fetchChannel(radioID: radioID, secret: secret)
           }
         ) {
           appState.navigation.navigateToChannel(with: channel)

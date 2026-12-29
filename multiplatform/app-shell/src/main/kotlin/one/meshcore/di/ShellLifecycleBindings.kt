@@ -20,6 +20,7 @@ import one.meshcore.connection.RadioConnectionState
 import one.meshcore.contact.ContactStore
 import one.meshcore.contact.StaleNodeCleanupScheduler
 import one.meshcore.core.resources.R
+import one.meshcore.model.Uuid
 import one.meshcore.model.decodeHex
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.navigation.DeepLinkLookups
@@ -62,24 +63,32 @@ interface ShellLifecycleBindings {
                     .toSet()
             }
 
-            override suspend fun contactIdForPublicKeyHex(publicKeyHex: String): String? {
+            override suspend fun isVirtualLocalCliKeyHex(publicKeyHex: String): Boolean {
+                val radio = activePartition.currentRadioId() ?: return false
+                val keyBytes = decodeHex(publicKeyHex) ?: return false
+                return contactStore.fetchContact(radio, keyBytes)?.isVirtualLocalCli == true
+            }
+
+            override suspend fun contactIdForPublicKeyHex(publicKeyHex: String): Uuid? {
                 val radio = activePartition.currentRadioId() ?: return null
                 val keyBytes = decodeHex(publicKeyHex) ?: return null
-                return contactStore.fetchContact(radio, keyBytes)?.id?.value
+                return contactStore.fetchContact(radio, keyBytes)
+                    ?.takeUnless { it.isVirtualLocalCli }
+                    ?.id
             }
 
-            override suspend fun channelIdForSecretHex(secretHex: String): String? {
+            override suspend fun channelIdForSecretHex(secretHex: String): Uuid? {
                 val radio = activePartition.currentRadioId() ?: return null
                 return conversationListStore.fetchChannels(radio)
-                    .firstOrNull { it.secret.toUppercaseHex() == secretHex }
-                    ?.id?.value
+                    .firstOrNull { it.secret.toUppercaseHex().equals(secretHex, ignoreCase = true) }
+                    ?.id
             }
 
-            override suspend fun channelIdForName(fullChannelName: String): String? {
+            override suspend fun channelIdForName(fullChannelName: String): Uuid? {
                 val radio = activePartition.currentRadioId() ?: return null
                 return conversationListStore.fetchChannels(radio)
                     .firstOrNull { it.name.equals(fullChannelName, ignoreCase = true) }
-                    ?.id?.value
+                    ?.id
             }
         },
     )

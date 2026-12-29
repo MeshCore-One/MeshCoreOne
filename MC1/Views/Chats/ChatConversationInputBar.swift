@@ -64,6 +64,9 @@ struct ChatConversationInputBar: View {
         onSend: send
       )
 
+    case let .channel(channel) where !channel.isSlotted:
+      ChannelReadOnlyBanner()
+
     case let .channel(channel):
       let maxBytes = ProtocolLimits.maxChannelMessageLength(
         nodeNameByteCount: effectiveChannelNodeNameByteCount
@@ -143,7 +146,7 @@ struct ChatConversationInputBar: View {
   }
 
   private func openPainter() {
-    guard !drawing.isSubmitting else { return }
+    guard !conversationType.isReadOnlyChannel, !drawing.isSubmitting else { return }
     ChatKeyboardLift.resignFirstResponder()
     isShowingPainter = true
   }
@@ -182,6 +185,7 @@ struct ChatConversationInputBar: View {
   }
 
   private func send(_ text: String) {
+    guard !conversationType.isReadOnlyChannel else { return }
     appState.meshSeqPlaybackController.stop(ifTargetMatches: .draft(scope: .chat(conversationType.coordinatorID)))
     let draft = $composingText
     onWillSend()
@@ -245,5 +249,25 @@ struct ChatConversationInputBar: View {
       lastCanSend = evaluated
       return evaluated
     }
+  }
+}
+
+private struct ChannelReadOnlyBanner: View {
+  var body: some View {
+    VStack(spacing: 2) {
+      HStack(spacing: 6) {
+        Image(systemName: "eye")
+        Text(L10n.Chats.Chats.Channel.readOnlyBanner)
+      }
+      Text(L10n.Chats.Chats.Channel.readOnlyHint)
+        .font(.caption)
+    }
+    .font(.subheadline)
+    .foregroundStyle(.secondary)
+    .multilineTextAlignment(.center)
+    .frame(maxWidth: .infinity)
+    .padding()
+    .background(.bar)
+    .accessibilityElement(children: .combine)
   }
 }

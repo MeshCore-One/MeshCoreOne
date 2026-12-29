@@ -15,7 +15,7 @@ extension ChatViewModel {
     let capturedCoordinator = syncCoordinator
     // Track active channel for notification suppression
     notificationService?.setActiveConversation(
-      channelIndex: channel.index,
+      channelID: channel.id,
       channelRadioID: channel.radioID
     )
 
@@ -31,9 +31,9 @@ extension ChatViewModel {
     do {
       try await dataStore?.clearChannelUnreadCount(channelID: channel.id)
       guard !Task.isCancelled else { return }
-      _ = try await dataStore?.markMentionsSeen(radioID: channel.radioID, channelIndex: channel.index)
+      _ = try await dataStore?.markMentionsSeen(radioID: channel.radioID, channelID: channel.id)
       guard !Task.isCancelled else { return }
-      try await dataStore?.markFailedSendsSeen(radioID: channel.radioID, channelIndex: channel.index)
+      try await dataStore?.markFailedSendsSeen(radioID: channel.radioID, channelID: channel.id)
     } catch {
       logger.warning("loadChannelMessages: failed to clear unread counts - \(error.localizedDescription)")
     }
@@ -104,6 +104,7 @@ extension ChatViewModel {
   func sendChannelMessage(text: String) async -> Bool {
     guard !text.isEmpty else { return true }
     guard let channel = currentChannel,
+          channel.isSlotted,
           let messageService else {
       return false
     }
@@ -140,8 +141,9 @@ extension ChatViewModel {
   /// channel send later fails and the row returns to `.failed`.
   func retryChannelMessage(_ message: MessageDTO) async {
     guard messageService != nil,
-          currentChannel != nil,
-          let channelIndex = message.channelIndex,
+          let channel = currentChannel,
+          channel.isSlotted,
+          let channelID = message.channelID,
           !retryInFlight else { return }
 
     retryInFlight = true
@@ -156,7 +158,7 @@ extension ChatViewModel {
 
     let envelope = ChannelMessageEnvelope(
       messageID: message.id,
-      channelIndex: channelIndex,
+      channelID: channelID,
       isResend: true,
       messageText: message.text,
       messageTimestamp: message.timestamp,

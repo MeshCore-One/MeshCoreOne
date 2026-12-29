@@ -5,7 +5,7 @@ mod mig_local;
 
 pub use mig_local::*;
 
-use mc1_store::backup::dto::ConnectionMethodDto;
+use mc1_store::backup::wire_v1_v2::WireConnectionMethodV1V2;
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::migration::{
     ChannelMigrationRow, ContactMigrationRow, DeviceMigrationRow, MessageMigrationRow,
@@ -65,11 +65,11 @@ pub fn device_row(id: UuidBytes, rid: UuidBytes, pk: Vec<u8>) -> DeviceMigration
         applied_radio_preset_id: Some("preset-us".to_owned()),
         custom_ocv_array_string: Some("[3.3,4.2]".to_owned()),
         connection_methods: vec![
-            ConnectionMethodDto::Bluetooth {
+            WireConnectionMethodV1V2::Bluetooth {
                 display_name: Some("BLE".to_owned()),
                 peripheral_uuid: uid(1, 90),
             },
-            ConnectionMethodDto::Wifi {
+            WireConnectionMethodV1V2::Wifi {
                 display_name: Some("LAN".to_owned()),
                 host: "192.168.1.5".to_owned(),
                 port: 5000,
@@ -201,6 +201,8 @@ pub fn reaction_row(id: UuidBytes, msg_id: UuidBytes, rid: UuidBytes) -> Reactio
         channel_index: Some(0),
         contact_id: Some(uid(2, 1)),
         radio_id: rid,
+        status_raw_value: None,
+        failure_seen: false,
     }
 }
 

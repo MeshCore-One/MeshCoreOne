@@ -125,7 +125,14 @@ extension ConnectionManager {
 
   func shouldStandDownOpportunisticBluetoothReconnect(for deviceID: UUID) async -> Bool {
     if let request = desiredRequest { return request.target != .bluetooth(deviceID) }
-    guard let device = try? await persistenceStore.fetchDevice(id: deviceID) else { return false }
+    let device: DeviceDTO? = if let byBLE = try? await persistenceStore.fetchDevice(bluetoothPeripheralID: deviceID) {
+      byBLE
+    } else if let lastRadioID = lastConnectedRadioID {
+      try? await persistenceStore.fetchDevice(radioID: lastRadioID)
+    } else {
+      nil
+    }
+    guard let device else { return false }
     if case .wifi = device.lastUsedConnectionMethod { return true }
     return false
   }

@@ -193,3 +193,6 @@
 "android_connection_status_accessibility_label" = "무전기 연결 상태";
 "android_settings_danger_zone_alert_reset_message" = "연락처, 메시지, 설정을 포함한 모든 기기 데이터가 지워집니다.";
 "android_settings_danger_zone_alert_reset_message_ble_settings" = "연락처, 메시지, 설정을 포함한 모든 기기 데이터가 지워집니다. 이 무전기가 Android 블루투스 설정에 페어링되어 있다면 다시 페어링하기 전에 해당 설정에서 등록을 해제하세요.";
+"android_chats_channel_not_slotted_banner_title" = "읽기 전용 채널";
+"android_chats_channel_not_slotted_banner_subtitle" = "무전기 슬롯에 할당되지 않았습니다. 다시 참여하기 전까지 기록만 읽을 수 있습니다.";
+"android_localizable_error_channel_not_slotted" = "이 채널은 무전기 슬롯에 할당되어 있지 않습니다.";

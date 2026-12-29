@@ -85,7 +85,7 @@ private struct FailedSendIndicatorPreviewList: View {
     let channel = ChannelDTO(
       id: UUID(),
       radioID: radioID,
-      index: 0,
+      slotIndex: 0,
       name: "Mesh HQ",
       secret: Data(),
       isEnabled: true,
@@ -124,7 +124,7 @@ private struct FailedSendIndicatorPreviewList: View {
       ),
       channel.id: Self.previewMessage(
         radioID: radioID,
-        channelIndex: channel.index,
+        channelID: channel.id,
         text: "Net check — anyone copy?",
         status: .failed,
         now: now
@@ -155,7 +155,7 @@ private struct FailedSendIndicatorPreviewList: View {
   private static func previewMessage(
     radioID: UUID,
     contactID: UUID? = nil,
-    channelIndex: UInt8? = nil,
+    channelID: UUID? = nil,
     text: String,
     status: MessageStatus,
     now: Date
@@ -164,7 +164,7 @@ private struct FailedSendIndicatorPreviewList: View {
       id: UUID(),
       radioID: radioID,
       contactID: contactID,
-      channelIndex: channelIndex,
+      channelID: channelID,
       text: text,
       timestamp: UInt32(now.timeIntervalSince1970),
       createdAt: now,

@@ -11,7 +11,7 @@ struct MessageDetailsSummaryTests {
   @Test
   func `incoming multi arrival channel first selection uses SNR quality, hop count, and arrival count`() {
     let message = makeMessage(
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .incoming,
       status: .delivered,
       pathLength: encodePathLen(hashSize: 1, hopCount: 2),
@@ -48,7 +48,7 @@ struct MessageDetailsSummaryTests {
   @Test
   func `incoming multi arrival channel second selection updates SNR, singular hop, and arrival badge`() {
     let message = makeMessage(
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .incoming,
       status: .delivered,
       pathLength: encodePathLen(hashSize: 1, hopCount: 3),
@@ -85,7 +85,7 @@ struct MessageDetailsSummaryTests {
   func `incoming direct DM with adjusted clock shows Message Details and adjusted indicator`() {
     let message = makeMessage(
       contactID: UUID(),
-      channelIndex: nil,
+      channelID: nil,
       direction: .incoming,
       status: .delivered,
       pathLength: 0,
@@ -114,13 +114,13 @@ struct MessageDetailsSummaryTests {
   func `outgoing DM sent maps to Sending while channel sent maps to Sent`() {
     let dmSent = makeMessage(
       contactID: UUID(),
-      channelIndex: nil,
+      channelID: nil,
       direction: .outgoing,
       status: .sent,
       routeType: .direct
     )
     let channelSent = makeMessage(
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .outgoing,
       status: .sent,
       routeType: .flood
@@ -143,7 +143,7 @@ struct MessageDetailsSummaryTests {
   @Test
   func `outgoing delivered channel with RTT and repeats shows Repeat Details`() {
     let message = makeMessage(
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .outgoing,
       status: .delivered,
       roundTripTime: 420,
@@ -170,7 +170,7 @@ struct MessageDetailsSummaryTests {
   func `outgoing retrying and failed delivery status formatting`() {
     let retryingWithLimit = makeMessage(
       contactID: UUID(),
-      channelIndex: nil,
+      channelID: nil,
       direction: .outgoing,
       status: .retrying,
       retryAttempt: 1,
@@ -179,7 +179,7 @@ struct MessageDetailsSummaryTests {
     )
     let retryingUnlimited = makeMessage(
       contactID: UUID(),
-      channelIndex: nil,
+      channelID: nil,
       direction: .outgoing,
       status: .retrying,
       retryAttempt: 0,
@@ -188,7 +188,7 @@ struct MessageDetailsSummaryTests {
     )
     let failed = makeMessage(
       contactID: UUID(),
-      channelIndex: nil,
+      channelID: nil,
       direction: .outgoing,
       status: .failed,
       routeType: .direct
@@ -247,7 +247,7 @@ struct MessageDetailsSummaryTests {
 
   private func makeMessage(
     contactID: UUID? = nil,
-    channelIndex: UInt8? = nil,
+    channelID: UUID? = nil,
     direction: MessageDirection,
     status: MessageStatus,
     pathLength: UInt8 = 0,
@@ -266,7 +266,7 @@ struct MessageDetailsSummaryTests {
       id: UUID(),
       radioID: radioID,
       contactID: contactID,
-      channelIndex: channelIndex,
+      channelID: channelID,
       text: "Test message",
       timestamp: timestamp,
       createdAt: baseDate,

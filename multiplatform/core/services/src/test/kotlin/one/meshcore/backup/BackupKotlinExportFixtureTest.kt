@@ -19,7 +19,7 @@ class BackupKotlinExportFixtureTest {
     fun swiftSelfTelemetryV2FixtureDecodesAndRoundTripsViaRust() {
         val fixture = loadBackupFixture("swift-self-telemetry-v2.json")
         val preview = previewBackupJsonViaRust(fixture)
-        assertEquals(BACKUP_FORMAT_CURRENT_VERSION, preview.version)
+        assertEquals(2, preview.version)
         assertTrue(preview.manifestValid)
         assertEquals(2, preview.nodeStatusSnapshotCount)
 

@@ -2,9 +2,10 @@ use crate::common::persistence_seeds::{
     make_contact_frame, make_device, open_temp_store, seed_date, seed_pubkey, seed_uuid,
 };
 use mc1_codecs::room_message_dedup_key;
-use mc1_store::backup::dto::{NeighborSnapshotEntryDto, RoomMessageDto};
+use mc1_store::backup::dto::{
+    BroadcastDeliveryStatus, NeighborSnapshotEntryDto, RoomMessageDto, RoomMessageStatus,
+};
 use mc1_store::store::NodeStatusMetrics;
-use mc1_store::store::messages::MESSAGE_STATUS_DELIVERED;
 use mc1_store::store::rooms::{
     REMOTE_NODE_ROLE_REPEATER, REMOTE_NODE_ROLE_ROOM_SERVER, RoomSessionPresentation,
 };
@@ -16,20 +17,18 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
     let (_dir, store) = open_temp_store();
     let (r1, r2) = (seed_uuid(91_001), seed_uuid(91_002));
     let d1 = make_device(
-        seed_uuid(91_011),
         r1,
         seed_pubkey(0x11, 0).to_vec(),
         "R1",
-        true,
+        mc1_store::backup::dto::PairingState::Paired,
         Vec::new(),
         Vec::new(),
     );
     let d2 = make_device(
-        seed_uuid(91_012),
         r2,
         seed_pubkey(0x12, 0).to_vec(),
         "R2",
-        false,
+        mc1_store::backup::dto::PairingState::Paired,
         Vec::new(),
         Vec::new(),
     );
@@ -65,6 +64,7 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
     );
 
     let post = RoomMessageDto {
+        admitted_seq: 0,
         id: seed_uuid(91_090),
         session_id: room_r1.id,
         author_key_prefix: vec![0xAA, 0xBB, 0xCC, 0xDD],
@@ -78,12 +78,13 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
             &[0xAA, 0xBB, 0xCC, 0xDD],
             "ViewingNow",
         ),
-        status_raw_value: MESSAGE_STATUS_DELIVERED,
+        status: RoomMessageStatus::Received,
         ack_code: None,
         round_trip_time: None,
         retry_attempt: 0,
         max_retry_attempts: 0,
         failure_seen: false,
+        has_inline_media: false,
     };
     assert!(
         store
@@ -111,7 +112,7 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
     let _ = mk_sess(r1, &r1_only, "OnlyR1", REMOTE_NODE_ROLE_REPEATER);
     let _ = mk_sess(r1, &r1_shared, "Shared", REMOTE_NODE_ROLE_REPEATER);
     let _ = mk_sess(r2, &r1_shared, "Shared", REMOTE_NODE_ROLE_REPEATER);
-    let _ = store.begin_radio_erase(&d1, false).unwrap();
+    let _ = store.begin_radio_erase(r1, false).unwrap();
     let mut expected_orphaned = vec![rep_pk, r1_only];
     expected_orphaned.sort();
     assert_eq!(store.complete_radio_erase(r1).unwrap(), expected_orphaned);
@@ -230,22 +231,20 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
     let (r1, r2) = (seed_uuid(95_001), seed_uuid(95_002));
     store
         .save_device(&make_device(
-            seed_uuid(95_011),
             r1,
             seed_pubkey(0x41, 0).to_vec(),
             "R1",
-            true,
+            mc1_store::backup::dto::PairingState::Paired,
             Vec::new(),
             Vec::new(),
         ))
         .unwrap();
     store
         .save_device(&make_device(
-            seed_uuid(95_012),
             r2,
             seed_pubkey(0x42, 0).to_vec(),
             "R2",
-            false,
+            mc1_store::backup::dto::PairingState::Paired,
             Vec::new(),
             Vec::new(),
         ))
@@ -277,6 +276,7 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
     );
 
     let mk_post = |id: u32, session_id, dedup: &str, text: &str, ts: u32| RoomMessageDto {
+        admitted_seq: 0,
         id: seed_uuid(id),
         session_id,
         author_key_prefix: vec![0x10, 0x20, 0x30, 0x40],
@@ -284,14 +284,15 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
         text: text.into(),
         timestamp: ts,
         created_at: seed_date(ts as i64),
-        is_from_self: false,
+        is_from_self: true,
         deduplication_key: dedup.into(),
-        status_raw_value: MESSAGE_STATUS_DELIVERED,
+        status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
         ack_code: None,
         round_trip_time: None,
         retry_attempt: 0,
         max_retry_attempts: 0,
         failure_seen: false,
+        has_inline_media: false,
     };
 
     store
@@ -345,6 +346,7 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
     let saved_r1 = store
         .insert_received_room_post_with_rules(
             &RoomMessageDto {
+                admitted_seq: 0,
                 id: seed_uuid(95_201),
                 session_id: keep_sess.id,
                 author_key_prefix: pk_r1[..4].to_vec(),
@@ -354,12 +356,13 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
                 created_at: seed_date(100),
                 is_from_self: false,
                 deduplication_key: "room-r1-author".into(),
-                status_raw_value: MESSAGE_STATUS_DELIVERED,
+                status: RoomMessageStatus::Received,
                 ack_code: None,
                 round_trip_time: None,
                 retry_attempt: 0,
                 max_retry_attempts: 0,
                 failure_seen: false,
+                has_inline_media: false,
             },
             r1,
             false,
@@ -375,6 +378,7 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
     let saved_r2 = store
         .insert_received_room_post_with_rules(
             &RoomMessageDto {
+                admitted_seq: 0,
                 id: seed_uuid(95_202),
                 session_id: keep_sess.id,
                 author_key_prefix: pk_r2[..4].to_vec(),
@@ -384,12 +388,13 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
                 created_at: seed_date(101),
                 is_from_self: false,
                 deduplication_key: "room-r2-author".into(),
-                status_raw_value: MESSAGE_STATUS_DELIVERED,
+                status: RoomMessageStatus::Received,
                 ack_code: None,
                 round_trip_time: None,
                 retry_attempt: 0,
                 max_retry_attempts: 0,
                 failure_seen: false,
+                has_inline_media: false,
             },
             r1,
             false,
@@ -408,17 +413,15 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
 fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
     use mc1_store::backup::dto::TracePathRunDto;
     use mc1_store::store::diagnostics::MAX_TRACE_PATH_RUNS_PER_PATH;
-    use mc1_store::store::messages::{MESSAGE_STATUS_FAILED, MESSAGE_STATUS_SENT};
 
     let (_dir, store) = open_temp_store();
     let rid = seed_uuid(96_001);
     store
         .save_device(&make_device(
-            seed_uuid(96_002),
             rid,
             seed_pubkey(0x81, 0).to_vec(),
             "R",
-            true,
+            mc1_store::backup::dto::PairingState::Paired,
             Vec::new(),
             Vec::new(),
         ))
@@ -452,6 +455,7 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
     );
 
     let mk_post = |n: u32, text: &str, created_at: f64| RoomMessageDto {
+        admitted_seq: 0,
         id: seed_uuid(n),
         session_id: sess.id,
         author_key_prefix: vec![1, 2, 3, 4],
@@ -461,12 +465,13 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
         created_at,
         is_from_self: true,
         deduplication_key: "same-4b-hash".into(),
-        status_raw_value: MESSAGE_STATUS_DELIVERED,
-        ack_code: None,
-        round_trip_time: None,
+        status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
+        ack_code: Some(0x1122_3344),
+        round_trip_time: Some(250),
         retry_attempt: 0,
         max_retry_attempts: 3,
         failure_seen: false,
+        has_inline_media: false,
     };
     let p1 = mk_post(96_100, "first post", seed_date(500));
     let p2 = mk_post(96_101, "colliding post", seed_date(400));
@@ -481,18 +486,14 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
     );
 
     store
-        .update_room_message_status(p1.id, MESSAGE_STATUS_FAILED, None, None)
+        .update_room_message_status(p1.id, BroadcastDeliveryStatus::Failed, None, None)
         .unwrap();
     store
-        .update_room_message_retry_status(p1.id, MESSAGE_STATUS_SENT, 1, 3)
+        .update_room_message_retry_status(p1.id, BroadcastDeliveryStatus::Pending, 1, 3)
         .unwrap();
     assert_eq!(
-        store
-            .fetch_room_message(p1.id)
-            .unwrap()
-            .unwrap()
-            .status_raw_value,
-        MESSAGE_STATUS_DELIVERED
+        store.fetch_room_message(p1.id).unwrap().unwrap().status,
+        RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
     );
 
     store
@@ -511,6 +512,9 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
     );
     let mut inbound = mk_post(96_102, "inbound skewed clock", seed_date(950));
     inbound.is_from_self = false;
+    inbound.status = RoomMessageStatus::Received;
+    inbound.ack_code = None;
+    inbound.round_trip_time = None;
     inbound.timestamp = 1_700_000_999;
     inbound.author_key_prefix = vec![9, 8, 7, 6];
     inbound.deduplication_key = "inbound-skewed".into();

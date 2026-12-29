@@ -70,11 +70,11 @@ object BatteryOcv {
 
     fun encodeCustomArray(values: List<Int>): String = values.joinToString(",")
 
-    fun validationErrorKey(values: List<Int>): String? {
+    fun validationError(values: List<Int>): OcvCurveError? {
         val rangeError = values.mapIndexedNotNull { index, value ->
             if (value !in OCVPreset.VALID_MILLIVOLT_RANGE) {
                 val percent = (OCVPreset.POINT_COUNT - 1 - index) * SEGMENT_SPAN_PERCENT
-                "out_of_range:$percent"
+                OcvCurveError.OutOfRange(percent)
             } else {
                 null
             }
@@ -83,7 +83,7 @@ object BatteryOcv {
             values.size != OCVPreset.POINT_COUNT ||
             values.zipWithNext().any { (current, next) -> current <= next }
         ) {
-            "not_descending"
+            OcvCurveError.NotDescending
         } else {
             null
         }
@@ -95,6 +95,18 @@ object BatteryOcv {
         val percent = ((volts - LINEAR_MIN_VOLTS) / LINEAR_SPAN_VOLTS) * FULL_PERCENT
         return percent.roundToInt().coerceIn(EMPTY_PERCENT, FULL_PERCENT)
     }
+}
+
+sealed interface OcvCurveError {
+    data class OutOfRange(val percent: Int) : OcvCurveError
+
+    data object NotDescending : OcvCurveError
+
+    data object LoadFailed : OcvCurveError
+
+    data object SaveNoContact : OcvCurveError
+
+    data object SaveFailed : OcvCurveError
 }
 
 data class OcvEditorState(val preset: OCVPreset, val values: List<Int>)

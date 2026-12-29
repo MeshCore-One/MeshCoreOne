@@ -1,10 +1,14 @@
 package one.meshcore.transport
 
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.RadioEndpoint
-import one.meshcore.connection.deriveBleDeviceId
+import one.meshcore.model.Uuid
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -21,7 +25,7 @@ class BleTransportTest {
     }
 
     @Test
-    fun radioEndpointNormalizesCaseVariantBleMacAddressesToIdenticalDeviceId() {
+    fun radioEndpointBleParsesAndNormalizesNativeSixByteMac() {
         val lower = RadioEndpoint.Ble("aa:bb:cc:dd:ee:ff")
         val upper = RadioEndpoint.Ble("AA:BB:CC:DD:EE:FF")
         val padded = RadioEndpoint.Ble("  aA:bB:cC:dD:eE:fF  ")
@@ -30,9 +34,25 @@ class BleTransportTest {
         assertEquals("AA:BB:CC:DD:EE:FF", lower.macAddress)
         assertEquals(upper, lower)
         assertEquals(upper, padded)
-        assertEquals(upper.deriveDeviceId(), lower.deriveDeviceId())
-        assertEquals(upper.deriveDeviceId(), padded.deriveDeviceId())
-        assertEquals(upper.deriveDeviceId(), deriveBleDeviceId("aa:bb:cc:dd:ee:ff"))
-        assertNotEquals(upper.deriveDeviceId(), other.deriveDeviceId())
+        assertEquals(upper.mac, lower.mac)
+        assertContentEquals(
+            byteArrayOf(0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xDD.toByte(), 0xEE.toByte(), 0xFF.toByte()),
+            lower.mac.toBytes(),
+        )
+        assertEquals(upper.mac, BleMac.fromBytes(lower.mac.toBytes()))
+        assertNotEquals(upper, other)
+        assertNull(BleMac.parseOrNull("not-a-mac"))
+        assertNull(BleMac.parseOrNull("AA:BB:CC:DD:EE"))
+        assertFailsWith<IllegalArgumentException> { BleMac.parse("11111111-1111-1111-1111-111111111111") }
+    }
+
+    @Test
+    fun uuidValidatesCanonicalFormatStrictly() {
+        val valid = Uuid.normalized("a0000000-0000-0000-0000-000000000001")
+        assertEquals("A0000000-0000-0000-0000-000000000001", valid.value)
+        assertNull(Uuid.parseOrNull("AA:BB:CC:DD:EE:FF"))
+        assertNull(Uuid.parseOrNull("not-a-uuid"))
+        assertFailsWith<IllegalArgumentException> { Uuid.normalized("AA:BB:CC:DD:EE:FF") }
+        assertFailsWith<IllegalArgumentException> { Uuid("not-a-uuid") }
     }
 }

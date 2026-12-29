@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
+import one.meshcore.backup.MessageContent
 import one.meshcore.backup.MessageDto
 import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.chat.text.MessageTextLinkifier
@@ -39,6 +40,37 @@ fun renderConversationPreviewText(
     val shown = MECPCatalog.displayText(rawText, deviceMecpLanguage())
     return MessageTextLinkifier.linkify(shown, currentUserName = null).formatted.displayString
 }
+
+fun renderConversationPreviewText(
+    content: MessageContent,
+    meshSeqPreviewLabel: () -> String = { DEFAULT_MESH_SEQ_PREVIEW_LABEL },
+    mcoImagePreviewLabel: () -> String,
+): String = when (content) {
+    is MessageContent.McoImageBytes -> mcoImagePreviewLabel()
+    is MessageContent.MeshSeqBytes ->
+        MeshSeqCodec.fastDisplaySummaryBytes(content.bytes, fallbackTitle = meshSeqPreviewLabel())
+            ?: meshSeqPreviewLabel()
+    is MessageContent.Text -> if (content.hasInlineMedia) {
+        renderConversationPreviewText(
+            rawText = content.text,
+            meshSeqPreviewLabel = meshSeqPreviewLabel,
+            mcoImagePreviewLabel = mcoImagePreviewLabel,
+        )
+    } else {
+        val shown = MECPCatalog.displayText(content.text, deviceMecpLanguage())
+        MessageTextLinkifier.linkify(shown, currentUserName = null).formatted.displayString
+    }
+}
+
+fun renderConversationPreviewText(
+    message: MessageDto,
+    meshSeqPreviewLabel: () -> String = { DEFAULT_MESH_SEQ_PREVIEW_LABEL },
+    mcoImagePreviewLabel: () -> String,
+): String = renderConversationPreviewText(
+    content = message.resolvedContent,
+    meshSeqPreviewLabel = meshSeqPreviewLabel,
+    mcoImagePreviewLabel = mcoImagePreviewLabel,
+)
 
 data class DisplayFlags(
     val showTimestamp: Boolean,
@@ -335,4 +367,4 @@ interface ConversationListStore : ConversationListWrites {
     suspend fun setChannelFloodScope(channelID: Uuid, scope: ChannelFloodScope) {}
 }
 
-data class ChannelPreviewKey(val id: Uuid, val radioID: Uuid, val channelIndex: Int)
+data class ChannelPreviewKey(val id: Uuid, val radioID: Uuid)

@@ -51,6 +51,15 @@ pub struct RadioPresetSpec {
     pub recommendation_priority: u8,
 }
 
+impl RadioPresetSpec {
+    pub const fn path_hash_mode(&self) -> Option<u8> {
+        match self.path_hash_size {
+            Some(size @ 1..=3) => Some(size - 1),
+            _ => None,
+        }
+    }
+}
+
 pub const DEFAULT_RECOMMENDATION_PRIORITY: u8 = 100;
 pub const FAVORITE_RECOMMENDATION_PRIORITY: u8 = 110;
 
@@ -1026,6 +1035,39 @@ pub fn reconcile_catalog_preset_id(
                     spreading_factor,
                     coding_rate,
                 )
+        })
+        .then(|| current.to_owned())
+}
+
+pub fn reconcile_catalog_preset_id_with_path_hash_mode(
+    current_id: Option<&str>,
+    client_repeat: bool,
+    frequency_khz: u32,
+    bandwidth_hz: u32,
+    spreading_factor: u8,
+    coding_rate: u8,
+    path_hash_mode: u8,
+) -> Option<String> {
+    let current = current_id?;
+    let catalog = if client_repeat {
+        REPEAT_RADIO_PRESETS
+    } else {
+        RADIO_PRESETS
+    };
+    catalog
+        .iter()
+        .any(|preset| {
+            preset.id == current
+                && matches_rf(
+                    preset,
+                    frequency_khz,
+                    bandwidth_hz,
+                    spreading_factor,
+                    coding_rate,
+                )
+                && preset
+                    .path_hash_mode()
+                    .is_none_or(|required| required == path_hash_mode)
         })
         .then(|| current.to_owned())
 }

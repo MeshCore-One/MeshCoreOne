@@ -191,3 +191,6 @@
 "android_connection_status_accessibility_label" = "Статус подключения рации";
 "android_settings_danger_zone_alert_reset_message" = "Это удалит все данные на устройстве, включая контакты, сообщения и настройки.";
 "android_settings_danger_zone_alert_reset_message_ble_settings" = "Это удалит все данные на устройстве, включая контакты, сообщения и настройки. Если эта рация сопряжена в настройках Bluetooth Android, забудьте её там перед повторным сопряжением.";
+"android_chats_channel_not_slotted_banner_title" = "Канал только для чтения";
+"android_chats_channel_not_slotted_banner_subtitle" = "Не назначен слоту рации. История остаётся доступной для чтения до повторного входа.";
+"android_localizable_error_channel_not_slotted" = "Этот канал не назначен слоту рации.";

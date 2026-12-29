@@ -20,7 +20,6 @@ import dev.zacsweers.metrox.viewmodel.assistedMetroViewModel
 import one.meshcore.backup.ContactDto
 import one.meshcore.contact.contactType
 import one.meshcore.core.resources.R
-import one.meshcore.map.ui.rememberMapDisplayChrome
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.navigation.NavigationCoordinator
 import one.meshcore.navigation.ShellOverlayRoute
@@ -29,7 +28,6 @@ import one.meshcore.navigation.navigateToRoom
 import one.meshcore.navigation.presentOverlay
 import one.meshcore.remotenode.NodeAuthPurpose
 import one.meshcore.remotenode.PostLoginDestination
-import one.meshcore.remotenode.TelemetryHistoryDemo
 import one.meshcore.remotenode.fromContactType
 import one.meshcore.remotenode.isAdmin
 import one.meshcore.remotenode.postLoginDestination
@@ -40,11 +38,9 @@ import one.meshcore.remotenode.ui.NodeStatusScreen
 import one.meshcore.remotenode.ui.NodeStatusViewModel
 import one.meshcore.remotenode.ui.RepeaterSurfaceViewModel
 import one.meshcore.remotenode.ui.SensorSettingsScreen
-import one.meshcore.remotenode.ui.TelemetryOverviewScreen
 import one.meshcore.remotenode.ui.rememberLiveRoutePathContact
 import one.meshcore.remotenode.ui.rememberNodeCliMessages
 import one.meshcore.remotenode.ui.withDeviceHashSize
-import kotlin.time.ExperimentalTime
 
 internal fun contactAuthRoute(contact: ContactDto, purpose: NodeAuthPurpose): ShellOverlayRoute.NodeAuth? {
     val role = RemoteNodeRole.fromContactType(contact.contactType) ?: return null
@@ -213,7 +209,6 @@ internal fun NodeAuthOverlay(
     )
 }
 
-@OptIn(ExperimentalTime::class)
 @Composable
 internal fun NodeStatusSheetHost(
     contact: ContactDto,
@@ -222,39 +217,13 @@ internal fun NodeStatusSheetHost(
     onConnect: () -> Unit,
 ) {
     val session = rememberRepeaterSession(contact) { rootViewModel?.activeSession?.services?.repeaterAdminService }
-    val demoChrome = rememberMapDisplayChrome(rootViewModel?.mapDisplayPreferences)
     ConnectedSessionSheet(
         title = stringResource(R.string.remotenodes_remote_nodes_status_title),
         session = session,
         onDismiss = onDismiss,
         onConnect = onConnect,
-        missing = { innerPadding ->
-            val demoHistory = rootViewModel?.demoModeStore?.isEnabled?.collectAsStateWithLifecycle()?.value == true
-            if (demoHistory) {
-                TelemetryOverviewScreen(
-                    snapshots = TelemetryHistoryDemo.sampleSnapshots(
-                        nodePublicKey = contact.publicKey,
-                        nowEpochSeconds = kotlin.time.Clock.System.now().epochSeconds.toDouble(),
-                    ),
-                    nowEpochSeconds = kotlin.time.Clock.System.now().epochSeconds.toDouble(),
-                    modifier = Modifier.padding(innerPadding),
-                    mapColorSchemePreference = resolvedMapColorScheme(rootViewModel.mapDisplayPreferences),
-                    isOffline = rootViewModel.networkOfflineNow(),
-                    locationService = rootViewModel.locationService,
-                    userLocation = rootViewModel.bestAvailableUserLocation(),
-                    mapChrome = demoChrome,
-                    mapStyle = demoChrome.style,
-                )
-            } else {
-                NotConnectedPlaceholder(
-                    onConnect = onConnect,
-                    modifier = Modifier.padding(innerPadding),
-                )
-            }
-        },
     ) { ready, innerPadding ->
         val surfaceViewModel: RepeaterSurfaceViewModel = assistedMetroViewModel()
-        val demoHistory = surfaceViewModel.isDemoHistoryEnabled()
         val scope = rememberCoroutineScope()
         val publicKeyHash = ready.publicKey.contentHashCode()
         val currentSnapshotService = surfaceViewModel.nodeSnapshotService()
@@ -294,7 +263,6 @@ internal fun NodeStatusSheetHost(
             viewModel = statusViewModel,
             session = ready,
             telemetrySnapshots = liveSnapshots,
-            useDemoTelemetryHistory = demoHistory && liveSnapshots.isEmpty(),
             contactId = contact.id.value,
             modifier = Modifier.padding(innerPadding),
             routePathContact = rememberLiveRoutePathContact(

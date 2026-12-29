@@ -4,46 +4,37 @@ use crate::common::raw::{
     seed_pubkey, seed_uuid, seed_vcontact, self_info_frame, tick,
 };
 use mc1_app::{EngineConnectionState, EngineEffect, EngineInput};
-use mc1_codecs::{DeviceId, RadioId};
-use mc1_store::backup::dto::ConnectionMethodDto;
+use mc1_codecs::RadioId;
+use mc1_store::backup::dto::{BluetoothAddress, RadioEndpoint, WifiEndpoint};
 use std::sync::Arc;
 
 fn has_ble(dev: &mc1_store::backup::dto::DeviceDto, periph: [u8; 16]) -> bool {
-    dev.connection_methods.iter().any(|m| matches!(m, ConnectionMethodDto::Bluetooth { peripheral_uuid, .. } if *peripheral_uuid == periph))
+    dev.bluetooth_address() == Some(BluetoothAddress::CoreBluetoothUuid(periph))
 }
 
 #[test]
 fn handshake_flood_scope_gating_ble_update_and_startup_hydration_ordering() {
     let (_d, store, mut e) = open_engine();
-    let (dev, p1, p2, p3, pk) = (
-        DeviceId(seed_uuid(1)),
+    let (p1, p2, p3, pk) = (
         seed_uuid(101),
         seed_uuid(102),
         seed_uuid(103),
         seed_pubkey(0x11),
     );
     let ble = |n: &str, u| {
-        Some(ConnectionMethodDto::Bluetooth {
+        Some(RadioEndpoint::Bluetooth {
+            address: BluetoothAddress::CoreBluetoothUuid(u),
             display_name: Some(n.into()),
-            peripheral_uuid: u,
         })
     };
-    let (g1, eff1, op1) = complete_handshake(
-        &mut e,
-        dev,
-        pk,
-        "Radio-1",
-        11,
-        ble("Radio-1", p1),
-        clock(0, 0),
-    );
+    let (g1, eff1, op1) =
+        complete_handshake(&mut e, pk, "Radio-1", 11, ble("Radio-1", p1), clock(0, 0));
     assert!(op1.contains(&0x01) && op1.contains(&0x16) && op1.contains(&0x36));
     assert!(eff1.iter().any(|x| matches!(x, EngineEffect::Push(mc1_app::PushEvent::ConnectionStateChanged(EngineConnectionState::Ready { generation, .. })) if *generation == g1)));
     let a1 = e.active().unwrap();
     let rid = a1.radio_id().unwrap();
-    assert_eq!(a1.device_id(), Some(dev));
-    let st = store.fetch_device_by_id(dev.0).unwrap().unwrap();
-    assert!(st.is_active && st.radio_id == rid.0);
+    let st = store.fetch_device_by_radio_id(rid.0).unwrap().unwrap();
+    assert!(has_ble(&st, p1) && st.radio_id == rid.0);
 
     let disc = e
         .step(
@@ -59,7 +50,6 @@ fn handshake_flood_scope_gating_ble_update_and_startup_hydration_ordering() {
 
     let (_, _, op2) = complete_handshake(
         &mut e,
-        dev,
         pk,
         "Radio-1",
         7,
@@ -68,36 +58,32 @@ fn handshake_flood_scope_gating_ble_update_and_startup_hydration_ordering() {
     );
     assert!(!op2.contains(&0x36));
     let a2 = e.active().unwrap();
-    assert_eq!((a2.device_id(), a2.radio_id()), (Some(dev), Some(rid)));
+    assert_eq!(a2.radio_id(), Some(rid));
     assert!(has_ble(
-        &store.fetch_device_by_id(dev.0).unwrap().unwrap(),
+        &store.fetch_device_by_radio_id(rid.0).unwrap().unwrap(),
         p2
     ));
 
-    let wifi = Some(ConnectionMethodDto::Wifi {
+    let wifi = Some(RadioEndpoint::Wifi(WifiEndpoint {
         display_name: Some("WiFi".into()),
         host: "10.0.0.5".into(),
         port: 5000,
-    });
-    let _ = complete_handshake(
-        &mut e,
-        DeviceId(seed_uuid(999)),
-        pk,
-        "Radio-1",
-        7,
-        wifi,
-        clock(1_500, 11),
-    );
+    }));
+    let _ = complete_handshake(&mut e, pk, "Radio-1", 7, wifi, clock(1_500, 11));
+    let after_wifi = store.fetch_device_by_radio_id(rid.0).unwrap().unwrap();
     assert!(
-        store.fetch_device_by_id(seed_uuid(999)).unwrap().is_none()
-            && has_ble(&store.fetch_device_by_id(p2).unwrap().unwrap(), p2)
+        store.fetch_devices().unwrap().len() == 1
+            && has_ble(&after_wifi, p2)
+            && after_wifi.endpoints.iter().any(
+                |ep| matches!(ep, RadioEndpoint::Wifi(w) if w.host == "10.0.0.5" && w.port == 5000)
+            )
     );
 
     let mut fresh = mc1_app::AppEngine::new(Arc::clone(&store));
     let sid = seed_uuid(300);
     seed_connected_remote_session(&store, &mut fresh, sid, rid, seed_pubkey(0x88));
     let vk_src = seed_vcontact(&store, rid, pk);
-    let _ = complete_handshake(&mut fresh, dev, pk, "Radio-1", 7, None, clock(1_600, 11));
+    let _ = complete_handshake(&mut fresh, pk, "Radio-1", 7, None, clock(1_600, 11));
     assert!(
         is_remote_session_connected(&fresh, sid)
             && store
@@ -106,24 +92,18 @@ fn handshake_flood_scope_gating_ble_update_and_startup_hydration_ordering() {
                 .is_some()
     );
 
-    let (rot_pk, g_dev, g_rid, g_sid) = (
-        seed_pubkey(0x99),
-        seed_uuid(301),
-        RadioId(seed_uuid(302)),
-        seed_uuid(303),
-    );
+    let (rot_pk, g_rid, g_sid) = (seed_pubkey(0x99), RadioId(seed_uuid(302)), seed_uuid(303));
     store
-        .save_device(&seed_device(g_dev, g_rid.0, rot_pk, "Ghost-Rotated", false))
+        .save_device(&seed_device(g_rid.0, rot_pk, "Ghost-Rotated"))
         .unwrap();
     seed_connected_remote_session(&store, &mut fresh, g_sid, g_rid, seed_pubkey(0x89));
     let vk_ghost = seed_vcontact(&store, g_rid, pk);
     let _ = complete_handshake(
         &mut fresh,
-        dev,
         rot_pk,
         "Radio-1-Rotated",
         7,
-        None,
+        ble("Radio-1-Rotated", p2),
         clock(1_700, 11),
     );
     assert!(
@@ -140,18 +120,15 @@ fn handshake_flood_scope_gating_ble_update_and_startup_hydration_ordering() {
                 .is_none()
     );
 
-    let mut restored = store.fetch_device_by_id(dev.0).unwrap().unwrap();
-    (restored.radio_id, restored.public_key) = (rid.0, pk.to_vec());
-    store.save_device(&restored).unwrap();
     let _ = complete_handshake(
         &mut e,
-        dev,
         pk,
         "Radio-1",
         7,
         ble("Radio-1", p2),
         clock(1_800, 11),
     );
+    assert_eq!(e.active().unwrap().radio_id(), Some(rid));
     let _ = e
         .step(
             EngineInput::DisconnectRequested {
@@ -165,8 +142,7 @@ fn handshake_flood_scope_gating_ble_update_and_startup_hydration_ordering() {
     let eff_t = e
         .step(
             EngineInput::TransportConnected {
-                transport_id: dev,
-                connection_method: None,
+                endpoint: None,
                 utc_offset_secs: None,
             },
             clock(5_000, 20),
@@ -187,8 +163,7 @@ fn handshake_flood_scope_gating_ble_update_and_startup_hydration_ordering() {
     let eff_fs = e
         .step(
             EngineInput::TransportConnected {
-                transport_id: dev,
-                connection_method: None,
+                endpoint: None,
                 utc_offset_secs: None,
             },
             clock(20_000, 30),
@@ -226,26 +201,15 @@ fn handshake_flood_scope_gating_ble_update_and_startup_hydration_ordering() {
     assert!(e.active().is_none());
 
     let blocked_pk = seed_pubkey(0x98);
+    let blocked_rid = seed_uuid(191);
     store
-        .save_device(&seed_device(
-            seed_uuid(190),
-            seed_uuid(191),
-            blocked_pk,
-            "Ghost-Blocked",
-            false,
-        ))
+        .save_device(&seed_device(blocked_rid, blocked_pk, "Ghost-Blocked"))
         .unwrap();
-    let _ = store
-        .begin_radio_erase(
-            &store.fetch_device_by_id(seed_uuid(190)).unwrap().unwrap(),
-            false,
-        )
-        .unwrap();
+    let _ = store.begin_radio_erase(blocked_rid, false).unwrap();
     let eff_r = e
         .step(
             EngineInput::TransportConnected {
-                transport_id: dev,
-                connection_method: ble("Radio-1-Rotated", p3),
+                endpoint: ble("Radio-1-Rotated", p3),
                 utc_offset_secs: None,
             },
             clock(21_000, 31),
@@ -266,6 +230,7 @@ fn handshake_flood_scope_gating_ble_update_and_startup_hydration_ordering() {
         .is_err()
     );
     assert!(
-        e.active().is_none() && has_ble(&store.fetch_device_by_id(dev.0).unwrap().unwrap(), p2)
+        e.active().is_none()
+            && has_ble(&store.fetch_device_by_radio_id(rid.0).unwrap().unwrap(), p2)
     );
 }

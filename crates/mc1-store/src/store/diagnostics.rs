@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const RX_LOG_KEEP_COUNT: usize = 1_000;
 pub const RX_LOG_PRUNE_THRESHOLD: usize = 100;
 
-pub(crate) const RX_LOG_INSERT_SQL: &str = "INSERT OR REPLACE INTO rx_log_entries (id, radio_id, received_at, snr, rssi, route_type, payload_type, payload_version, transport_code, path_length, path_nodes, packet_payload, raw_payload, packet_hash, channel_index, channel_name, decrypt_status, from_contact_name, to_contact_name, sender_timestamp, region_scope, region_scope_matches_json, payload_type_bits, decoded_text, datagram_data_type, datagram_data) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26);";
+pub(crate) const RX_LOG_INSERT_SQL: &str = "INSERT OR REPLACE INTO rx_log_entries (id, radio_id, received_at, snr, rssi, route_type, payload_type, payload_version, transport_code, path_length, path_nodes, packet_payload, raw_payload, packet_hash, channel_id, channel_name, decrypt_status, from_contact_name, to_contact_name, sender_timestamp, region_scope, region_scope_matches_json, payload_type_bits, decoded_text, datagram_data_type, datagram_data) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26);";
 
 macro_rules! rx_log_params {
     ($row:expr, $matches_json:expr) => {
@@ -38,7 +38,7 @@ macro_rules! rx_log_params {
             &$row.packet_payload,
             &$row.raw_payload,
             &$row.packet_hash,
-            $row.channel_index,
+            $row.channel_id.as_ref().map(|b| &b[..]),
             $row.channel_name.as_deref(),
             $row.decrypt_status,
             $row.from_contact_name.as_deref(),
@@ -75,7 +75,7 @@ macro_rules! rx_log_sql {
         concat!(
             "SELECT id, radio_id, received_at, snr, rssi, route_type, payload_type, ",
             "payload_version, transport_code, path_length, path_nodes, packet_payload, raw_payload, ",
-            "packet_hash, channel_index, channel_name, decrypt_status, from_contact_name, to_contact_name, ",
+            "packet_hash, channel_id, channel_name, decrypt_status, from_contact_name, to_contact_name, ",
             "sender_timestamp, region_scope, region_scope_matches_json, payload_type_bits, ",
             "decoded_text, datagram_data_type, datagram_data ",
             "FROM rx_log_entries ",
@@ -89,16 +89,16 @@ pub(crate) const RX_LOG_FETCH_SQL: &str =
 pub(crate) const RX_LOG_FETCH_PAGE_SQL: &str =
     rx_log_sql!("WHERE radio_id = ?1 ORDER BY received_at DESC LIMIT ?2 OFFSET ?3;");
 pub(crate) const RX_LOG_FIND_CHANNEL_SQL: &str = rx_log_sql!(
-    "WHERE radio_id = ?1 AND channel_index = ?2 AND sender_timestamp = ?3 ORDER BY received_at DESC LIMIT 1;"
+    "WHERE channel_id = ?1 AND radio_id = ?2 AND sender_timestamp = ?3 ORDER BY received_at DESC LIMIT 1;"
 );
-pub(crate) const RX_LOG_FIND_DM_SQL: &str = rx_log_sql!(
-    "WHERE radio_id = ?1 AND channel_index IS NULL AND sender_timestamp = ?2 AND payload_type = ?3 ORDER BY received_at DESC LIMIT 1;"
+pub const RX_LOG_FIND_DM_SQL: &str = rx_log_sql!(
+    "WHERE channel_id IS NULL AND radio_id = ?1 AND sender_timestamp = ?2 AND payload_type = ?3 ORDER BY received_at DESC LIMIT 1;"
 );
 pub(crate) const RX_LOG_FETCH_CHANNEL_STS_SQL: &str = rx_log_sql!(
-    "WHERE radio_id = ?1 AND channel_index = ?2 AND sender_timestamp = ?3 ORDER BY received_at ASC;"
+    "WHERE channel_id = ?1 AND radio_id = ?2 AND sender_timestamp = ?3 ORDER BY received_at ASC;"
 );
 pub(crate) const RX_LOG_FETCH_WINDOW_SQL: &str = rx_log_sql!(
-    "WHERE radio_id = ?1 AND channel_index = ?2 AND payload_type = ?3 AND received_at >= ?4 AND received_at <= ?5 ORDER BY received_at ASC;"
+    "WHERE channel_id = ?1 AND radio_id = ?2 AND payload_type = ?3 AND received_at >= ?4 AND received_at <= ?5 ORDER BY received_at ASC;"
 );
 pub(crate) const RX_LOG_FETCH_DECRYPT_STATUS_SQL: &str =
     rx_log_sql!("WHERE radio_id = ?1 AND decrypt_status = ?2 ORDER BY received_at ASC;");
@@ -112,7 +112,7 @@ pub(crate) const RX_LOG_FETCH_TRANSPORT_CODE_SQL: &str = rx_log_sql!(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RxLogDecryptionUpdate {
     pub id: UuidBytes,
-    pub channel_index: Option<u8>,
+    pub channel_id: Option<UuidBytes>,
     pub channel_name: Option<String>,
     pub sender_timestamp: Option<u32>,
     pub decoded_text: Option<String>,
@@ -145,7 +145,7 @@ fn map_rx_log_row(row: &Row<'_>) -> Result<RxLogEntryDto, StorageError> {
         id: u 0, radio_id: u 1, received_at: g 2, snr: g 3, rssi: g 4, route_type: g 5,
         payload_type = payload_type, payload_version: g 7, transport_code: g 8,
         path_length = path_length, path_nodes: g 10, packet_payload = packet_payload,
-        raw_payload: g 12, packet_hash: g 13, channel_index: g 14, channel_name: g 15,
+        raw_payload: g 12, packet_hash: g 13, channel_id: ou 14, channel_name: g 15,
         decrypt_status: g 16, from_contact_name: g 17, to_contact_name: g 18,
         sender_timestamp: g 19, region_scope: g 20, region_scope_matches = region_scope_matches,
         payload_type_bits: g 22, decoded_text: g 23, datagram_data_type = datagram_data_type,
@@ -253,16 +253,16 @@ impl SqliteStore {
     pub fn find_rx_log_entry(
         &self,
         radio_id: UuidBytes,
-        channel_index: Option<u8>,
+        channel_id: Option<UuidBytes>,
         sender_timestamp: u32,
     ) -> Result<Option<RxLogEntryDto>, StorageError> {
         let ts_i64 = i64::from(sender_timestamp);
         self.with_read(|conn| {
-            if let Some(ch_idx) = channel_index {
+            if let Some(ch_id) = channel_id {
                 query_opt(
                     conn,
                     RX_LOG_FIND_CHANNEL_SQL,
-                    params![&radio_id[..], i64::from(ch_idx), ts_i64],
+                    params![&ch_id[..], &radio_id[..], ts_i64],
                     map_rx_log_row,
                 )
             } else {
@@ -280,18 +280,14 @@ impl SqliteStore {
     pub fn fetch_rx_log_entries_for_channel_sender_ts(
         &self,
         radio_id: UuidBytes,
-        channel_index: u8,
+        channel_id: UuidBytes,
         sender_timestamp: u32,
     ) -> Result<Vec<RxLogEntryDto>, StorageError> {
         self.with_read(|conn| {
             query_rx_rows(
                 conn,
                 RX_LOG_FETCH_CHANNEL_STS_SQL,
-                params![
-                    &radio_id[..],
-                    i64::from(channel_index),
-                    i64::from(sender_timestamp)
-                ],
+                params![&channel_id[..], &radio_id[..], i64::from(sender_timestamp)],
             )
         })
     }
@@ -299,7 +295,7 @@ impl SqliteStore {
     pub fn fetch_rx_log_entries_in_window(
         &self,
         radio_id: UuidBytes,
-        channel_index: u8,
+        channel_id: UuidBytes,
         payload_type: u8,
         earliest: f64,
         latest: f64,
@@ -311,8 +307,8 @@ impl SqliteStore {
                 conn,
                 RX_LOG_FETCH_WINDOW_SQL,
                 params![
+                    &channel_id[..],
                     &radio_id[..],
-                    i64::from(channel_index),
                     i64::from(payload_type),
                     earliest,
                     latest
@@ -359,7 +355,7 @@ impl SqliteStore {
         self.with_write_tx(|tx| {
             let mut stmt = tx.prepare(
                 "UPDATE rx_log_entries
-                 SET channel_index = ?2, channel_name = ?3,
+                 SET channel_id = ?2, channel_name = ?3,
                      decrypt_status = ?4, sender_timestamp = ?5,
                      decoded_text = ?6, datagram_data_type = ?7, datagram_data = ?8
                  WHERE id = ?1;",
@@ -367,7 +363,7 @@ impl SqliteStore {
             for u in updates {
                 stmt.execute(params![
                     &u.id[..],
-                    u.channel_index.map(i64::from),
+                    u.channel_id.as_ref().map(|b| &b[..]),
                     u.channel_name.as_deref(),
                     DECRYPT_STATUS_SUCCESS,
                     u.sender_timestamp.map(i64::from),
@@ -418,7 +414,7 @@ impl SqliteStore {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelMessageRegionUpdate {
-    pub channel_index: u8,
+    pub channel_id: UuidBytes,
     pub sender_timestamp: u32,
     pub region_scope: Option<String>,
     pub region_scope_matches: Vec<String>,
@@ -438,18 +434,20 @@ struct ChannelRegionCandidate {
     sender_timestamp: Option<u32>,
     sender_node_name: Option<String>,
     deduplication_key: Option<String>,
+    transport_raw_value: Option<u8>,
 }
 
 fn map_channel_candidate(row: &Row<'_>) -> Result<ChannelRegionCandidate, StorageError> {
     crate::db::row_dto!(row => ChannelRegionCandidate {
-        id: u 0, text: g 1, sender_timestamp: g 2, sender_node_name: g 3, deduplication_key: g 4,
+        id: u 0, text: g 1, sender_timestamp: g 2, sender_node_name: g 3,
+        deduplication_key: g 4, transport_raw_value: g 5,
     })
 }
 
-pub(crate) const CHANNEL_REGION_PROBE_SENDER_TS_SQL: &str = "SELECT id, text, sender_timestamp, sender_node_name, deduplication_key FROM messages WHERE radio_id = ?1 AND channel_index = ?2 AND sender_timestamp = ?3 AND direction_raw_value = ?4;";
-pub(crate) const CHANNEL_REGION_PROBE_WIRE_TS_SQL: &str = "SELECT id, text, sender_timestamp, sender_node_name, deduplication_key FROM messages WHERE radio_id = ?1 AND channel_index = ?2 AND timestamp = ?3 AND +sender_timestamp IS NULL AND direction_raw_value = ?4;";
-pub(crate) const DM_REGION_PROBE_SENDER_TS_SQL: &str = "SELECT id, sender_key_prefix FROM messages WHERE radio_id = ?1 AND channel_index IS NULL AND sender_timestamp = ?2 AND direction_raw_value = ?3;";
-pub(crate) const DM_REGION_PROBE_WIRE_TS_SQL: &str = "SELECT id, sender_key_prefix FROM messages WHERE radio_id = ?1 AND channel_index IS NULL AND timestamp = ?2 AND +sender_timestamp IS NULL AND direction_raw_value = ?3;";
+pub(crate) const CHANNEL_REGION_PROBE_SENDER_TS_SQL: &str = "SELECT id, text, sender_timestamp, sender_node_name, deduplication_key, transport_raw_value FROM messages WHERE channel_id = ?1 AND radio_id = ?2 AND sender_timestamp = ?3 AND direction_raw_value = ?4;";
+pub(crate) const CHANNEL_REGION_PROBE_WIRE_TS_SQL: &str = "SELECT id, text, sender_timestamp, sender_node_name, deduplication_key, transport_raw_value FROM messages WHERE channel_id = ?1 AND radio_id = ?2 AND timestamp = ?3 AND +sender_timestamp IS NULL AND direction_raw_value = ?4;";
+pub const DM_REGION_PROBE_SENDER_TS_SQL: &str = "SELECT id, sender_key_prefix FROM messages WHERE channel_id IS NULL AND radio_id = ?1 AND sender_timestamp = ?2 AND direction_raw_value = ?3;";
+pub(crate) const DM_REGION_PROBE_WIRE_TS_SQL: &str = "SELECT id, sender_key_prefix FROM messages WHERE channel_id IS NULL AND radio_id = ?1 AND timestamp = ?2 AND +sender_timestamp IS NULL AND direction_raw_value = ?3;";
 
 impl SqliteStore {
     pub fn batch_update_channel_message_region(
@@ -464,8 +462,8 @@ impl SqliteStore {
             |u| {
                 (
                     vec![
+                        rusqlite::types::Value::Blob(u.channel_id.to_vec()),
                         rusqlite::types::Value::Blob(radio_id.to_vec()),
-                        rusqlite::types::Value::Integer(i64::from(u.channel_index)),
                         rusqlite::types::Value::Integer(i64::from(u.sender_timestamp)),
                         rusqlite::types::Value::Integer(MESSAGE_DIRECTION_INCOMING),
                     ],
@@ -476,7 +474,8 @@ impl SqliteStore {
             map_channel_candidate,
             |u, c| {
                 (!is_incoming_channel_datagram(
-                    u.channel_index,
+                    u.channel_id,
+                    c.transport_raw_value,
                     &c.text,
                     c.sender_timestamp,
                     c.sender_node_name.as_deref(),
@@ -1337,10 +1336,8 @@ impl SqliteStore {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn record_self_telemetry_snapshot(
         &self,
-        device_id: UuidBytes,
         radio_id: UuidBytes,
         node_public_key: &[u8],
         telemetry: Option<&[TelemetrySnapshotEntryDto]>,
@@ -1349,17 +1346,17 @@ impl SqliteStore {
     ) -> Result<Option<UuidBytes>, StorageError> {
         check_finite(captured_at, "captured_at")?;
         self.with_write_tx(|tx| {
-            let device_match: Option<(UuidBytes, Vec<u8>)> = tx
+            let stored_pk: Option<Vec<u8>> = tx
                 .query_row(
-                    "SELECT radio_id, public_key FROM radios WHERE device_id = ?1;",
-                    [&device_id[..]],
-                    |r| Ok((blob_uuid(r, 0)?, r.get(1)?)),
+                    "SELECT public_key FROM radios WHERE radio_id = ?1;",
+                    [&radio_id[..]],
+                    |r| r.get(0),
                 )
                 .optional()?;
-            let Some((stored_radio_id, stored_pk)) = device_match else {
+            let Some(stored_pk) = stored_pk else {
                 return Ok(None);
             };
-            if stored_radio_id != radio_id || stored_pk.as_slice() != node_public_key {
+            if stored_pk.as_slice() != node_public_key {
                 return Ok(None);
             }
 
@@ -1422,7 +1419,7 @@ mod tests {
             packet_payload: vec![1, 2, 3],
             raw_payload: vec![1, 2, 3, 4],
             packet_hash: format!("hash-{id_byte}"),
-            channel_index: None,
+            channel_id: None,
             channel_name: None,
             decrypt_status: 0,
             from_contact_name: None,
@@ -1446,8 +1443,8 @@ mod tests {
         store
             .with_write_tx(|tx| {
                 tx.execute(
-                    "INSERT INTO radios (device_id, radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, is_active) VALUES (?1,?2,?3,'R',10,'1.0','M','2026',100,8,915000,250000,10,5,20,20,0.0,0.0,0,0,2,2,0,0,0,1.0,0,1);",
-                    params![&[0x21u8; 16][..], &rid[..], &[0x23u8; 32][..]],
+                    "INSERT INTO radios (radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, pairing_state) VALUES (?1,?2,'R',10,'1.0','M','2026',100,8,915000,250000,10,5,20,20,0.0,0.0,0,0,2,2,0,0,0,1.0,0,'paired');",
+                    params![&rid[..], &[0x23u8; 32][..]],
                 )?;
                 Ok(())
             })

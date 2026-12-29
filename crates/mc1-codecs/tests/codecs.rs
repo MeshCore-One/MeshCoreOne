@@ -408,8 +408,7 @@ fn base91_grapheme_emoji_and_reactions_invariants() {
 #[test]
 fn matches_derive_uuid_and_channel_dedup_vectors() {
     use mc1_codecs::{
-        ContactId, DeviceId, PublicKey, channel_mco_image_dedup_key, channel_mesh_seq_dedup_key,
-        content_based_dedup_key, derive_device_id, derive_device_uuid_bytes, format_uuid_upper,
+        DeviceId, PublicKey, derive_device_id, derive_device_uuid_bytes, format_uuid_upper,
         parse_uuid, room_message_dedup_key,
     };
     use meshcore::decode_hex;
@@ -457,32 +456,6 @@ fn matches_derive_uuid_and_channel_dedup_vectors() {
             "{label}"
         );
     }
-
-    assert_eq!(
-        channel_mco_image_dedup_key(2, &[0xDE, 0xAD, 0xBE, 0xEF]),
-        "ch-2-mcoimg-deadbeef"
-    );
-    assert_eq!(
-        channel_mesh_seq_dedup_key(4, &[0x01, 0xAB]),
-        "ch-4-sq1-01ab"
-    );
-    assert_eq!(
-        content_based_dedup_key(None, Some(1), Some("Alice"), 1_702_500_000, "Hello world"),
-        "ch-1-1702500000-Alice-64EC88CA"
-    );
-    assert_eq!(
-        content_based_dedup_key(None, Some(1), None, 1_702_500_000, "Hello world"),
-        "ch-1-1702500000--64EC88CA"
-    );
-    let contact = ContactId(parse_uuid("72CD6E84-22C4-07FB-6D09-8690F1130B7D").unwrap());
-    assert_eq!(
-        content_based_dedup_key(Some(&contact), None, None, 1_702_500_000, "Hello world"),
-        "dm-72CD6E84-22C4-07FB-6D09-8690F1130B7D-1702500000-64EC88CA"
-    );
-    assert_eq!(
-        content_based_dedup_key(None, None, None, 1_702_500_000, "Hello world"),
-        "dm-unknown-1702500000-64EC88CA"
-    );
 }
 
 #[test]
@@ -540,4 +513,156 @@ fn matches_log_redaction_vectors_and_idempotency() {
         let expected = entry["expected"].as_str().unwrap();
         assert_eq!(node_name(input), expected, "node_name:{label}");
     }
+}
+
+#[test]
+fn channel_secret_seed_and_zc_vcontact_public_key_invariants() {
+    use mc1_codecs::{ChannelSecret16, Seed32, zc_vcontact_public_key};
+    use meshcore::Secret;
+
+    let ch = ChannelSecret16::new([0xAB; 16]);
+    assert_eq!(ch.as_bytes(), &[0xAB; 16]);
+    assert_eq!(format!("{ch:?}"), "ChannelSecret16([REDACTED])");
+    let ch_secret: Secret<[u8; 16]> = ch.clone().into();
+    assert_eq!(&*ch_secret, &[0xAB; 16]);
+    assert_eq!(ChannelSecret16::from(ch_secret), ch);
+
+    let seed = Seed32::new([0xCD; 32]);
+    assert_eq!(seed.as_bytes(), &[0xCD; 32]);
+    assert_eq!(format!("{seed:?}"), "Seed32([REDACTED])");
+    let seed_secret: Secret<[u8; 32]> = seed.clone().into();
+    assert_eq!(&*seed_secret, &[0xCD; 32]);
+    assert_eq!(Seed32::from(seed_secret), seed);
+
+    assert_eq!(zc_vcontact_public_key(&[0x11; 31]), None);
+    assert_eq!(zc_vcontact_public_key(&[0x11; 33]), None);
+    let self_pk = [0x42u8; 32];
+    let vpk = zc_vcontact_public_key(&self_pk).expect("32-byte key derives vcontact");
+    assert_ne!(vpk, self_pk);
+    assert_eq!(zc_vcontact_public_key(&self_pk), Some(vpk));
+}
+
+#[test]
+fn sha256_wire_dedup_keys_are_domain_separated_and_framed() {
+    use mc1_codecs::media::{MCO_IMAGE_APP_DATA_TYPE, MESH_SEQ_APP_DATA_TYPE};
+    use mc1_codecs::{
+        channel_datagram_dedup_key, channel_text_dedup_key, direct_message_dedup_key,
+    };
+    use std::collections::HashSet;
+
+    let secret_a = [0x11u8; 16];
+    let secret_b = [0x22u8; 16];
+    let ts = 1_700_000_123u32;
+
+    let k_none = channel_text_dedup_key(&secret_a, ts, None, "a:b");
+    let k_empty = channel_text_dedup_key(&secret_a, ts, Some(""), "a:b");
+    let k_split_1 = channel_text_dedup_key(&secret_a, ts, Some("a"), ":b");
+    let k_split_2 = channel_text_dedup_key(&secret_a, ts, Some("a:b"), "");
+    let k_other_secret = channel_text_dedup_key(&secret_b, ts, Some("a:b"), "");
+    let k_other_ts = channel_text_dedup_key(&secret_a, ts + 1, Some("a:b"), "");
+
+    let keys = [
+        &k_none,
+        &k_empty,
+        &k_split_1,
+        &k_split_2,
+        &k_other_secret,
+        &k_other_ts,
+    ];
+    for key in keys {
+        assert_eq!(key.len(), 64);
+        assert!(
+            key.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        );
+    }
+    let unique: HashSet<&String> = keys.into_iter().collect();
+    assert_eq!(unique.len(), 6);
+    assert_eq!(k_none, channel_text_dedup_key(&secret_a, ts, None, "a:b"));
+
+    let dg_img =
+        channel_datagram_dedup_key(&secret_a, MCO_IMAGE_APP_DATA_TYPE, &[0x05, 0x41, 0x14]);
+    let dg_seq = channel_datagram_dedup_key(&secret_a, MESH_SEQ_APP_DATA_TYPE, &[0x05, 0x41, 0x14]);
+    let dg_img_b =
+        channel_datagram_dedup_key(&secret_b, MCO_IMAGE_APP_DATA_TYPE, &[0x05, 0x41, 0x14]);
+    let dg_img_other =
+        channel_datagram_dedup_key(&secret_a, MCO_IMAGE_APP_DATA_TYPE, &[0x05, 0x41, 0x15]);
+    assert_eq!(dg_img.len(), 64);
+    assert_ne!(dg_img, dg_seq);
+    assert_ne!(dg_img, dg_img_b);
+    assert_ne!(dg_img, dg_img_other);
+
+    let prefix_a = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
+    let prefix_b = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x00];
+    let dm_plain = direct_message_dedup_key(&prefix_a, ts, 0, "hello");
+    let dm_cli = direct_message_dedup_key(&prefix_a, ts, 1, "hello");
+    let dm_other_prefix = direct_message_dedup_key(&prefix_b, ts, 0, "hello");
+    let dm_other_ts = direct_message_dedup_key(&prefix_a, ts + 1, 0, "hello");
+    let dm_other_body = direct_message_dedup_key(&prefix_a, ts, 0, "hello!");
+    assert_eq!(dm_plain.len(), 64);
+    let dm_set: HashSet<&String> = [
+        &dm_plain,
+        &dm_cli,
+        &dm_other_prefix,
+        &dm_other_ts,
+        &dm_other_body,
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(dm_set.len(), 5);
+}
+
+#[test]
+fn inline_media_classifier_and_mecp_searchable_text_and_reaction_entries() {
+    use mc1_codecs::mecp::{code_description, searchable_text};
+    use mc1_codecs::media::has_inline_media_text;
+    use mc1_codecs::reactions::{
+        ReactionSummaryEntry, build_reaction_summary_entries, format_reaction_summary_entries,
+        parse_reaction_summary,
+    };
+
+    assert!(has_inline_media_text("im3:ABCD"));
+    assert!(has_inline_media_text("  im4:ABCD  "));
+    assert!(has_inline_media_text("sq1:ABCD"));
+    assert!(has_inline_media_text("Check this tune sq1:ABCD."));
+    assert!(has_inline_media_text("Tune \u{200B}sq1:AB\u{201C}CD!"));
+    assert!(!has_inline_media_text("hello plain world"));
+    assert!(!has_inline_media_text("sq1:"));
+    assert!(!has_inline_media_text("sq1:   "));
+    assert!(!has_inline_media_text("foosq1:ABCD"));
+    assert!(!has_inline_media_text("sq1:bad'quote"));
+    assert!(!has_inline_media_text("im99:ABCD"));
+    assert!(!has_inline_media_text(&format!("sq1:{}", "A".repeat(241))));
+
+    assert_eq!(code_description("M01"), Some("Injury"));
+    assert_eq!(code_description("Z99"), None);
+    let mecp_search = searchable_text("MECP/0/M01 T01 2pax ridge").unwrap();
+    assert!(mecp_search.contains("MECP/0/M01 T01 2pax ridge"));
+    assert!(mecp_search.contains("MAYDAY"));
+    assert!(mecp_search.contains("Injury"));
+    assert!(mecp_search.contains("Road blocked"));
+    let private_mecp = searchable_text("MECP/3/Z99 drill note").unwrap();
+    assert!(private_mecp.contains("ROUTINE"));
+    assert!(private_mecp.contains("drill note"));
+    assert_eq!(searchable_text("plain text"), None);
+    assert_eq!(searchable_text("MECP/invalid"), None);
+
+    let entries = build_reaction_summary_entries([("🔥", 20.0), ("👍", 10.0), ("🔥", 5.0)]);
+    assert_eq!(
+        entries,
+        vec![
+            ReactionSummaryEntry {
+                emoji: "🔥".to_owned(),
+                count: 2,
+            },
+            ReactionSummaryEntry {
+                emoji: "👍".to_owned(),
+                count: 1,
+            },
+        ]
+    );
+    let formatted = format_reaction_summary_entries(&entries).unwrap();
+    assert_eq!(formatted, "🔥:2,👍:1");
+    assert_eq!(parse_reaction_summary(&formatted), entries);
+    assert!(parse_reaction_summary("").is_empty());
 }

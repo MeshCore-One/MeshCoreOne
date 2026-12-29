@@ -13,34 +13,26 @@ struct ConnectionManagerPreferencesTests {
   private static let wireMaxDirectMessageBytes = 160
 
   @Test
-  func `mc1-rust TextRules json falls back to legacy file without mutating it writes exclusively to mc1-rust and pushes rules to runtime`() async throws {
-    let appSupportRoot = FileManager.default.temporaryDirectory
-      .appendingPathComponent("mc1-app-support-\(UUID().uuidString)", isDirectory: true)
-    defer { try? FileManager.default.removeItem(at: appSupportRoot) }
-    let rustRoot = appSupportRoot.appendingPathComponent(RustRuntimeHost.rootDirectoryName, isDirectory: true)
-    let legacyURL = appSupportRoot.appendingPathComponent("TextRules.json")
-    try FileManager.default.createDirectory(at: appSupportRoot, withIntermediateDirectories: true)
+  func `SQLite TextRules persist without json files and filter live inbound channel messages`() async throws {
+    let rustRoot = FileManager.default.temporaryDirectory
+      .appendingPathComponent("mc1-rust-text-rules-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: rustRoot) }
 
-    var legacyPreference = TextRulesPreference()
-    let legacyRule = TextRulesPreference.Rule(phrase: "SPAMBOT", lookIn: .messageOrSender, match: .contains)
-    legacyPreference.append(legacyRule)
-    let legacyOriginalBytes = try JSONEncoder().encode(legacyPreference)
-    try legacyOriginalBytes.write(to: legacyURL, options: .atomic)
+    let initialRule = TextRulesPreference.Rule(phrase: "SPAMBOT", lookIn: .messageOrSender, match: .contains)
+    let newRule = TextRulesPreference.Rule(phrase: "PHISHING", lookIn: .message, match: .contains)
 
     let runtime = try TestRustRuntime(rootDirectory: rustRoot)
     try await ConnectionManagerTestHarness.withHarness(runtime: runtime) { harness in
       let manager = harness.manager
       let store = manager.persistenceStore
-      let expectedRustTextRulesURL = rustRoot.appending(path: "TextRules.json")
-      #expect(store.textRulesURL.standardizedFileURL == expectedRustTextRulesURL.standardizedFileURL)
-      #expect(store.legacyTextRulesURL?.standardizedFileURL == legacyURL.standardizedFileURL)
-      #expect(!FileManager.default.fileExists(atPath: expectedRustTextRulesURL.path))
 
       await store.loadTextRules()
       #expect(!store.isTextRulesLoading)
-      #expect(store.textRulesPreference?.rules == [legacyRule])
-      #expect(!FileManager.default.fileExists(atPath: expectedRustTextRulesURL.path))
-      #expect(try Data(contentsOf: legacyURL) == legacyOriginalBytes)
+      #expect(store.textRulesPreference?.rules == [])
+
+      #expect(try await store.upsertTextRule(initialRule))
+      #expect(store.textRulesPreference?.rules == [initialRule])
+      #expect(!FileManager.default.fileExists(atPath: rustRoot.appending(path: "TextRules.json").path))
 
       let result = try await harness.connectBLE()
       guard case let .operational(snapshot) = result else {
@@ -48,6 +40,7 @@ struct ConnectionManagerPreferencesTests {
         return
       }
       let radioID = snapshot.device.radioID
+      let publicChannel = try #require(try await store.fetchChannel(radioID: radioID, index: 0))
 
       harness.bleResponder.enqueueInboundMessages([
         Self.channelMessageFrame(sender: "BotPeer", body: "SPAMBOT offer", timestamp: 1_700_000_200),
@@ -55,45 +48,27 @@ struct ConnectionManagerPreferencesTests {
       ])
       await harness.bleTransport.injectInboundFrame(Data([Self.pushMessagesWaiting]))
 
-      try await waitUntil("runtime should store clean message and block legacy rule match") {
-        let delivered = try await store.fetchMessages(radioID: radioID, channelIndex: 0)
+      try await waitUntil("runtime should store clean message and block SQLite rule match") {
+        let delivered = try await store.fetchMessages(radioID: radioID, channelID: publicChannel.id)
         let blocked = try await store.recentlyBlockedMessages()
         return delivered.map(\.text) == ["Trail clear"] && blocked.count == 1
       }
 
-      let newRule = TextRulesPreference.Rule(phrase: "PHISHING", lookIn: .message, match: .contains)
       try await store.updateTextRules { $0.append(newRule) }
-      await Task { @MainActor in }.value
-      try await harness.runtime.host.runWrite { _ in }
-
-      #expect(FileManager.default.fileExists(atPath: expectedRustTextRulesURL.path))
-      #expect(try Data(contentsOf: legacyURL) == legacyOriginalBytes)
-
-      let persistedRustPreference = try JSONDecoder().decode(
-        TextRulesPreference.self,
-        from: Data(contentsOf: expectedRustTextRulesURL)
-      )
-      #expect(persistedRustPreference.rules == [legacyRule, newRule])
-
-      let reopened = RustDataStore(
-        textRulesURL: expectedRustTextRulesURL,
-        legacyTextRulesURL: legacyURL
-      )
-      await reopened.loadTextRules()
-      #expect(reopened.textRulesPreference?.rules == [legacyRule, newRule])
+      #expect(!FileManager.default.fileExists(atPath: rustRoot.appending(path: "TextRules.json").path))
+      #expect(try await store.fetchTextRules() == [initialRule, newRule])
 
       harness.bleResponder.enqueueInboundMessages([
         Self.channelMessageFrame(sender: "BadActor", body: "PHISHING link", timestamp: 1_700_000_202)
       ])
       await harness.bleTransport.injectInboundFrame(Data([Self.pushMessagesWaiting]))
 
-      try await waitUntil("updated TextRules pushed to runtime should block newly added phrase") {
+      try await waitUntil("updated SQLite TextRules should block newly added phrase") {
         let blocked = try await store.recentlyBlockedMessages()
         return blocked.count == 2
       }
-      let finalDelivered = try await store.fetchMessages(radioID: radioID, channelIndex: 0)
+      let finalDelivered = try await store.fetchMessages(radioID: radioID, channelID: publicChannel.id)
       #expect(finalDelivered.map(\.text) == ["Trail clear"])
-      #expect(try Data(contentsOf: legacyURL) == legacyOriginalBytes)
     }
   }
 
@@ -183,8 +158,8 @@ struct ConnectionManagerPreferencesTests {
       _ = try await harness.connectBLE()
       #expect(manager.lastPushedRemoteFloodFallback == true)
 
-      let loginTarget = FfiRemoteLoginTarget.node(
-        publicKey: repeaterKey,
+      let loginTarget = try FfiRemoteLoginTarget.node(
+        publicKey: PublicKey(data: repeaterKey),
         role: RemoteNodeRole.repeater.rawValue,
         name: "RidgeRepeater",
         password: .explicit(Data("adminpw".utf8)),

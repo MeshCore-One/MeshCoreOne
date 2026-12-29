@@ -1,5 +1,6 @@
 package one.meshcore.channel
 
+import androidx.compose.runtime.Immutable
 import one.meshcore.crypto.sha256
 import one.meshcore.model.ChannelFloodScope
 import one.meshcore.model.Uuid
@@ -100,6 +101,9 @@ object ChannelSecret {
 
     private const val ZERO_BYTE: Byte = 0
 }
+
+@Immutable
+data class RadioChannelSlot(val slotIndex: Int, val channelID: Uuid)
 
 fun interface ChannelSlotOccupantChanged {
     suspend fun onOccupantChanged(radioID: Uuid, slots: Set<Int>)

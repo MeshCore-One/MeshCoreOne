@@ -129,7 +129,7 @@ class AdvancedRegionDiscoveryInstrumentedTest {
     fun missingDeviceCannotReportSavedRegions() = withFixture { fixture ->
         val deviceA =
             checkNotNull(fixture.container.deviceStore.fetchDeviceByRadioId(ChatRadioNotificationData.RADIO_A))
-        fixture.container.deviceStore.deleteDevice(deviceA.id)
+        fixture.container.deviceStore.deleteDevice(deviceA.radioID)
         val result = RegionDiscoverUiResult.Completed(listOf("Alps"), false)
         var rejected = false
         try {
@@ -386,7 +386,7 @@ internal class ChatRegionOwnerFixture {
         container.activeSessionProvider.mutableServices.value = graph
         container.activeSessionProvider.mutableActiveRadioId.value = radio
         container.activeSessionProvider.mutableConnectionState.value =
-            RadioConnectionState.Ready(data.device(radio).id.value)
+            RadioConnectionState.Ready(data.device(radio).radioID.value)
         container.runtimeChannels.connectedDefaultFloodScopeName.value = defaultName
         container.runtimeChannels.connectedKnownRegions.value = known
         container.runtimeChannels.connectedSupportsUnscopedFloodSend = true

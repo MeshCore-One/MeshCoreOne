@@ -10,8 +10,7 @@ extension DeviceDTO {
   /// let custom = DeviceDTO.testDevice(id: myID).copy { $0.firmwareVersion = 10 }
   /// ```
   static func testDevice(
-    id: UUID = UUID(),
-    radioID: UUID? = nil,
+    radioID: UUID = UUID(),
     publicKey: Data = Data(repeating: 0x01, count: 32),
     nodeName: String = "TestDevice",
     firmwareVersion: UInt8 = 9,
@@ -28,12 +27,11 @@ extension DeviceDTO {
     multiAcks: UInt8 = 2,
     lastConnected: Date = Date(),
     lastContactSync: UInt32 = 0,
-    isActive: Bool = true
+    pairingState: PairingState = .paired,
+    connectionMethods: [ConnectionMethod] = []
   ) -> DeviceDTO {
-    let resolvedRadioID = radioID ?? id
-    return DeviceDTO(
-      id: id,
-      radioID: resolvedRadioID,
+    DeviceDTO(
+      radioID: radioID,
       publicKey: publicKey,
       nodeName: nodeName,
       firmwareVersion: firmwareVersion,
@@ -59,9 +57,10 @@ extension DeviceDTO {
       advertLocationPolicy: 0,
       lastConnected: lastConnected,
       lastContactSync: lastContactSync,
-      isActive: isActive,
+      pairingState: pairingState,
       ocvPreset: nil,
-      customOCVArrayString: nil
+      customOCVArrayString: nil,
+      connectionMethods: connectionMethods
     )
   }
 }

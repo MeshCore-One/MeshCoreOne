@@ -39,8 +39,7 @@ struct ChatOpenAtDividerCompositionTests {
     reopenedViewModel.bindTestCoordinator(coordinator)
     reopenedViewModel.bake.computeDividerPosition(
       from: currentMessages,
-      unreadCount: newMessages.count,
-      isDM: false
+      unreadCount: newMessages.count
     )
     #expect(reopenedViewModel.bake.newMessagesDividerMessageID == newMessages[0].id)
 
@@ -66,7 +65,7 @@ struct ChatOpenAtDividerCompositionTests {
     reopenedViewModel.attachCoordinator(coordinator)
     reopenedViewModel.timeline.stageOpen(makeConversation(unreadCount: 8))
     reopenedViewModel.bindTestCoordinator(coordinator)
-    reopenedViewModel.bake.computeDividerPosition(from: staleMessages, unreadCount: 8, isDM: false)
+    reopenedViewModel.bake.computeDividerPosition(from: staleMessages, unreadCount: 8)
     #expect(reopenedViewModel.bake.newMessagesDividerMessageID == staleMessages[42].id)
 
     #expect(reopenedViewModel.timeline.firstSnapshot == .withhold)
@@ -75,7 +74,7 @@ struct ChatOpenAtDividerCompositionTests {
 
 private func makeConversation(unreadCount: Int) -> ChatConversationType {
   .channel(ChannelDTO(
-    id: UUID(), radioID: UUID(), index: 1, name: "Fixture", secret: Data(),
+    id: UUID(), radioID: UUID(), slotIndex: 1, name: "Fixture", secret: Data(),
     isEnabled: true, lastMessageDate: nil, unreadCount: unreadCount
   ))
 }
@@ -93,8 +92,7 @@ private func makeWarmCoordinator(
   coordinator.seedMessages(staleMessages)
   previousSession.bake.computeDividerPosition(
     from: staleMessages,
-    unreadCount: staleUnreadCount,
-    isDM: false
+    unreadCount: staleUnreadCount
   )
   previousSession.buildItems()
   await coordinator.buildItemsTask?.value
@@ -108,7 +106,7 @@ private func makeMessage(index: Int) -> MessageDTO {
     id: UUID(),
     radioID: UUID(),
     contactID: UUID(),
-    channelIndex: nil,
+    channelID: nil,
     text: "message \(index)",
     timestamp: timestamp,
     createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),

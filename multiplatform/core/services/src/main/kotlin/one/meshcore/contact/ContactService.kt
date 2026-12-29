@@ -10,8 +10,8 @@ import one.meshcore.model.Uuid
 import one.meshcore.model.decodeHex
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.rust.RustRuntimeHost
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.radioIdOrNull
-import one.meshcore.rustffi.toMc1Uuid
 import one.meshcore.settings.PersistentLogger
 import uniffi.mc1_app.ContactMutationAction
 import uniffi.mc1_ffi.FfiException
@@ -40,8 +40,7 @@ internal suspend inline fun <T> ContactRadioBackend.execContactOp(
 }
 
 internal class RustContactRadioBackend(private val host: RustRuntimeHost) : ContactRadioBackend {
-    override suspend fun activeRadioId(): Uuid? =
-        host.connectionState.value.radioIdOrNull?.toMc1Uuid() ?: host.fetchActiveRadioId()
+    override suspend fun activeRadioId(): Uuid? = host.connectionState.value.radioIdOrNull?.toMc1Uuid()
 
     override suspend fun applyRadioWrite(write: FfiRadioWrite) =
         host.runAsyncOp { rt, c -> rt.applyRadioWrite(write, c) }

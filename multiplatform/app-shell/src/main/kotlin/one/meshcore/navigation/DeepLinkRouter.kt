@@ -1,6 +1,9 @@
 package one.meshcore.navigation
 
+import one.meshcore.channel.ChannelSecret
 import one.meshcore.chat.text.HashtagDeeplink
+import one.meshcore.contact.VContactIdentity
+import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
 
 interface DeepLinkLookups {
@@ -8,13 +11,15 @@ interface DeepLinkLookups {
 
     suspend fun existingContactKeyHexes(): Set<String>
 
+    suspend fun isVirtualLocalCliKeyHex(publicKeyHex: String): Boolean = false
+
     suspend fun existingChannelSecretHexes(): Set<String>
 
-    suspend fun contactIdForPublicKeyHex(publicKeyHex: String): String? = null
+    suspend fun contactIdForPublicKeyHex(publicKeyHex: String): Uuid? = null
 
-    suspend fun channelIdForSecretHex(secretHex: String): String? = null
+    suspend fun channelIdForSecretHex(secretHex: String): Uuid? = null
 
-    suspend fun channelIdForName(fullChannelName: String): String? = null
+    suspend fun channelIdForName(fullChannelName: String): Uuid? = null
 }
 
 class DeepLinkRouter(private val coordinator: NavigationCoordinator, private val lookups: DeepLinkLookups) {
@@ -60,6 +65,7 @@ class DeepLinkRouter(private val coordinator: NavigationCoordinator, private val
     }
 
     private suspend fun handleContact(contact: MeshCoreDeepLink.Contact) {
+        if (lookups.isVirtualLocalCliKeyHex(contact.publicKey.toUppercaseHex())) return
         when (
             val action = ChatLinkRouter.routeContact(
                 contact = contact,
@@ -70,8 +76,9 @@ class DeepLinkRouter(private val coordinator: NavigationCoordinator, private val
             is ContactLinkRoute.Ignore -> Unit
             is ContactLinkRoute.OpenContactDetail -> {
                 val keyHex = action.contact.publicKey.toUppercaseHex()
-                val localId = lookups.contactIdForPublicKeyHex(keyHex) ?: keyHex
-                coordinator.navigateToContactDetail(localId)
+                val ref = lookups.contactIdForPublicKeyHex(keyHex)?.let(ContactRef::ById)
+                    ?: ContactRef.ByPublicKey(keyHex)
+                coordinator.navigateToContactDetail(ref)
             }
             is ContactLinkRoute.ConfirmAddContact -> coordinator.stageContactLink(action.contact)
         }
@@ -79,7 +86,8 @@ class DeepLinkRouter(private val coordinator: NavigationCoordinator, private val
 
     private suspend fun handleHashtag(rawChannelName: String) {
         val fullName = HashtagDeeplink.fullChannelName(rawChannelName) ?: return
-        val localId = lookups.channelIdForName(fullName)
+        val secretHex = ChannelSecret.hashSecret(fullName).toUppercaseHex()
+        val localId = lookups.channelIdForSecretHex(secretHex) ?: lookups.channelIdForName(fullName)
         if (localId != null) coordinator.navigateToChannel(localId) else coordinator.stageHashtagLink(rawChannelName)
     }
 
@@ -92,8 +100,9 @@ class DeepLinkRouter(private val coordinator: NavigationCoordinator, private val
     private suspend fun handleChannel(channel: MeshCoreDeepLink.Channel) {
         when (val action = ChatLinkRouter.routeChannel(channel, lookups.existingChannelSecretHexes())) {
             is ChannelLinkRoute.OpenChannel -> {
-                val localId = lookups.channelIdForSecretHex(action.channel.id) ?: action.channel.id
-                coordinator.navigateToChannel(localId)
+                val ref = lookups.channelIdForSecretHex(action.channel.id)?.let(ChannelRef::ById)
+                    ?: ChannelRef.BySecret(action.channel.id)
+                coordinator.navigateToChannel(ref)
             }
             is ChannelLinkRoute.ConfirmJoinChannel -> coordinator.stageChannelLink(action.channel)
         }
@@ -140,7 +149,14 @@ object ChatLinkRouter {
         existingContactKeyHexes: Set<String>,
     ): ContactLinkRoute {
         val keyHex = contact.publicKey.toUppercaseHex()
-        if (ownPublicKey != null && keyHex == ownPublicKey.toUppercaseHex()) return ContactLinkRoute.Ignore
+        if (ownPublicKey != null &&
+            (
+                keyHex == ownPublicKey.toUppercaseHex() ||
+                    VContactIdentity.isVContact(contact.publicKey, ownPublicKey)
+                )
+        ) {
+            return ContactLinkRoute.Ignore
+        }
         return if (keyHex in existingContactKeyHexes) {
             ContactLinkRoute.OpenContactDetail(contact)
         } else {

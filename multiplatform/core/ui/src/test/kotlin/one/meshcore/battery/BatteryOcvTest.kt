@@ -167,15 +167,25 @@ class BatteryOcvTest {
 
     @Test
     fun validationAndGridErrorsCoverAscendingOutOfRangeAndIndexPercents() {
-        assertNull(BatteryOcv.validationErrorKey(liIon))
+        assertNull(BatteryOcv.validationError(liIon))
 
         val ascending = listOf(4190, 4050, 4100, 3890, 3800, 3720, 3630, 3530, 3420, 3300, 3100)
-        assertEquals("not_descending", BatteryOcv.validationErrorKey(ascending))
+        assertEquals(OcvCurveError.NotDescending, BatteryOcv.validationError(ascending))
         assertTrue(BatteryOcvGrid.fieldHasError(1, ascending))
         assertTrue(BatteryOcvGrid.fieldHasError(2, ascending))
 
-        val outOfRange = liIon.toMutableList().also { it[10] = 50 }
-        assertEquals("out_of_range:0", BatteryOcv.validationErrorKey(outOfRange))
+        val equalAdjacent = liIon.toMutableList().also { it[3] = it[2] }
+        assertEquals(OcvCurveError.NotDescending, BatteryOcv.validationError(equalAdjacent))
+
+        val wrongSize = liIon.dropLast(1)
+        assertEquals(OcvCurveError.NotDescending, BatteryOcv.validationError(wrongSize))
+
+        val outOfRangeBottom = liIon.toMutableList().also { it[10] = 50 }
+        assertEquals(OcvCurveError.OutOfRange(0), BatteryOcv.validationError(outOfRangeBottom))
+        val outOfRangeMid = liIon.toMutableList().also { it[5] = 50 }
+        assertEquals(OcvCurveError.OutOfRange(50), BatteryOcv.validationError(outOfRangeMid))
+        val outOfRangeTop = liIon.toMutableList().also { it[0] = 100_000 }
+        assertEquals(OcvCurveError.OutOfRange(100), BatteryOcv.validationError(outOfRangeTop))
         assertTrue(BatteryOcvGrid.fieldHasError(0, liIon.toMutableList().also { it[0] = 50 }))
         liIon.indices.forEach { index ->
             assertFalse(BatteryOcvGrid.fieldHasError(index, liIon), "index $index should be valid")

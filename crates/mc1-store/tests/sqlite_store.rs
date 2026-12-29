@@ -27,9 +27,14 @@ const EXPECTED_TABLES: &[&str] = &[
     "debug_log_entries",
     "link_preview_data",
     "pending_radio_erases",
+    "admitted_seq_counter",
+    "pending_identity_import",
     "pending_sends",
+    "text_rules",
     "recently_blocked_messages",
     "watchlist_failures",
+    "radio_channel_slots",
+    "unassigned_channel_messages",
     "messages_fts",
     "room_messages_fts",
 ];
@@ -88,35 +93,26 @@ fn schema_constraints_cascades_and_partial_index() {
 
             let shared_radio = [0x11u8; 16];
             let radio_sql = "INSERT INTO radios (
-                device_id, radio_id, public_key, node_name, firmware_version, firmware_version_string,
+                radio_id, public_key, node_name, firmware_version, firmware_version_string,
                 manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth,
                 spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude,
                 ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc,
-                telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, is_active
-            ) VALUES (?1, ?2, ?3, 'Node', 10, '1.10', 'M', '2026', 100, 8, 915000, 250000,
-                      10, 5, 20, 20, 0.0, 0.0, 0, 0, 2, 2, 0, 0, 0, 1.0, 0, ?4);";
-            tx.execute(
-                radio_sql,
-                (&[0x01u8; 16][..], &shared_radio[..], &[0x21u8; 32][..], 1i64),
-            )?;
+                telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, pairing_state
+            ) VALUES (?1, ?2, 'Node', 10, '1.10', 'M', '2026', 100, 8, 915000, 250000,
+                      10, 5, 20, 20, 0.0, 0.0, 0, 0, 2, 2, 0, 0, 0, 1.0, 0, ?3);";
+            tx.execute(radio_sql, (&shared_radio[..], &[0x21u8; 32][..], "paired"))?;
             assert!(
-                tx.execute(
-                    radio_sql,
-                    (&[0x02u8; 16][..], &shared_radio[..], &[0x22u8; 32][..], 0i64),
-                )
-                .is_err()
+                tx.execute(radio_sql, (&shared_radio[..], &[0x22u8; 32][..], "paired"))
+                    .is_err()
+            );
+            assert!(
+                tx.execute(radio_sql, (&[0x12u8; 16][..], &[0x21u8; 32][..], "paired"))
+                    .is_err()
             );
             assert!(
                 tx.execute(
                     radio_sql,
-                    (&[0x02u8; 16][..], &[0x12u8; 16][..], &[0x21u8; 32][..], 0i64),
-                )
-                .is_err()
-            );
-            assert!(
-                tx.execute(
-                    radio_sql,
-                    (&[0x02u8; 16][..], &[0x12u8; 16][..], &[0x22u8; 32][..], 1i64),
+                    (&[0x12u8; 16][..], &[0x22u8; 32][..], "invalid_state"),
                 )
                 .is_err()
             );
@@ -130,8 +126,8 @@ fn schema_constraints_cascades_and_partial_index() {
                 (&[0x31u8; 16][..], &shared_radio[..], &[0x41u8; 32][..]),
             )?;
             tx.execute(
-                "INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled, unread_count)
-                 VALUES (?1, ?2, 0, 'Public', ?3, 1, 0);",
+                "INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled, unread_count)
+                 VALUES (?1, ?2, 'Public', ?3, ?3, 'public', 1, 0);",
                 (&[0x32u8; 16][..], &shared_radio[..], &[0u8; 16][..]),
             )?;
             tx.execute(
@@ -146,10 +142,9 @@ fn schema_constraints_cascades_and_partial_index() {
             let msg_id = [0x51u8; 16];
             tx.execute(
                 "INSERT INTO messages (
-                    id, radio_id, text, timestamp, created_at, sort_date,
-                    direction_raw_value, status_raw_value, text_type_raw_value,
-                    path_length, is_read
-                ) VALUES (?1, ?2, 'hi', 100, 1.0, 1.0, 0, 3, 0, 0, 1);",
+                    admitted_seq, id, radio_id, text, timestamp, created_at, sort_date,
+                    direction_raw_value, status, text_type_raw_value, path_length
+                ) VALUES (1, ?1, ?2, 'hi', 100, 1.0, 1.0, 0, 'received', 0, 0);",
                 (&msg_id[..], &shared_radio[..]),
             )?;
             tx.execute(
@@ -216,22 +211,21 @@ fn fts5_search_triggers_and_fk_cascades_stay_consistent() {
     let dir = tempdir().expect("tempdir");
     let paths = StoragePaths::with_single_dir(dir.path());
     let store = SqliteStore::open(paths).expect("open store");
-    let (dev_id, rid, c_id, ch_id, s_id) =
-        (u16_id(1), u16_id(2), u16_id(10), u16_id(20), u16_id(30));
+    let (rid, c_id, ch_id, s_id) = (u16_id(2), u16_id(10), u16_id(20), u16_id(30));
     let (m_dm, m_short, m_ch, rm_id) = (u16_id(40), u16_id(41), u16_id(42), u16_id(80));
 
     store
         .with_write_tx(|tx| {
             tx.execute(
-                "INSERT INTO radios (device_id, radio_id, public_key, node_name, firmware_version,
+                "INSERT INTO radios (radio_id, public_key, node_name, firmware_version,
                  firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels,
                  frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power,
                  latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base,
                  telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected,
-                 last_contact_sync, is_active)
-                 VALUES (?1,?2,?3,'Radio',12,'1.12','Heltec','2026',100,8,915000,250000,10,5,20,20,
-                         0.0,0.0,0,0,2,2,0,0,0,100.0,0,1);",
-                params![&dev_id[..], &rid[..], &[0x11u8; 32][..]],
+                 last_contact_sync, pairing_state)
+                 VALUES (?1,?2,'Radio',12,'1.12','Heltec','2026',100,8,915000,250000,10,5,20,20,
+                         0.0,0.0,0,0,2,2,0,0,0,100.0,0,'paired');",
+                params![&rid[..], &[0x11u8; 32][..]],
             )?;
             tx.execute(
                 "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags,
@@ -241,8 +235,8 @@ fn fts5_search_triggers_and_fk_cascades_stay_consistent() {
                 params![&c_id[..], &rid[..], &[0xAAu8; 32][..]],
             )?;
             tx.execute(
-                "INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled, unread_count)
-                 VALUES (?1,?2,0,'Public',?3,1,0);",
+                "INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled, unread_count)
+                 VALUES (?1,?2,'Public',?3,?3,'public',1,0);",
                 params![&ch_id[..], &rid[..], &[0x55u8; 16][..]],
             )?;
             tx.execute(
@@ -252,17 +246,20 @@ fn fts5_search_triggers_and_fk_cascades_stay_consistent() {
                  VALUES (?1,?2,?3,'OpsRoom',3,0.0,0.0,1,0,0,50);",
                 params![&s_id[..], &rid[..], &[0xBBu8; 32][..]],
             )?;
-            for (mid, cid, ch, txt, ts, sender) in [
+            for (seq, (mid, cid, ch, txt, ts, sender)) in [
                 (m_dm, Some(&c_id[..]), None, "Emergency beacon @[Alice]", 100u32, None),
                 (m_short, Some(&c_id[..]), None, "Route one flood ok", 101, None),
-                (m_ch, None, Some(0i64), "Channel weather beacon", 102, Some("WeatherBot")),
-            ] {
+                (m_ch, None, Some(&ch_id[..]), "Channel weather beacon", 102, Some("WeatherBot")),
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 tx.execute(
-                    "INSERT INTO messages (id, radio_id, contact_id, channel_index, text, timestamp,
-                     created_at, sort_date, direction_raw_value, status_raw_value, text_type_raw_value,
-                     path_length, is_read, sender_node_name)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?7,0,3,0,0,1,?8);",
-                    params![&mid[..], &rid[..], cid, ch, txt, ts, f64::from(ts), sender],
+                    "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp,
+                     created_at, sort_date, direction_raw_value, status, text_type_raw_value,
+                     path_length, sender_node_name)
+                     VALUES (?9,?1,?2,?3,?4,?5,?6,?7,?7,0,'received',0,0,?8);",
+                    params![&mid[..], &rid[..], cid, ch, txt, ts, f64::from(ts), sender, (seq + 1) as i64],
                 )?;
             }
             tx.execute(
@@ -276,13 +273,13 @@ fn fts5_search_triggers_and_fk_cascades_stay_consistent() {
                 params![&u16_id(511)[..], &m_dm[..]],
             )?;
             tx.execute(
-                "INSERT INTO pending_sends (id, radio_id, message_id, kind_raw_value, contact_id, is_resend, message_text, message_timestamp, sequence, enqueued_at, attempt_count)
-                 VALUES (?1,?2,?3,0,?4,0,'t',100,1,100.0,0);",
+                "INSERT INTO pending_sends (id, radio_id, kind, message_id, contact_id, is_resend, message_text, message_timestamp, sequence, enqueued_at, attempt_count)
+                 VALUES (?1,?2,'text_send',?3,?4,0,'t',100,1,100.0,0);",
                 params![&u16_id(60)[..], &rid[..], &m_dm[..], &c_id[..]],
             )?;
             tx.execute(
-                "INSERT INTO room_messages (id, session_id, author_key_prefix, author_name, text, timestamp, created_at, is_from_self, deduplication_key)
-                 VALUES (?1,?2,X'DEADBEEF',NULL,'Room beacon status',200,200.0,0,'k-keep');",
+                "INSERT INTO room_messages (admitted_seq, id, session_id, author_key_prefix, author_name, text, timestamp, created_at, is_from_self, deduplication_key, status)
+                 VALUES (4,?1,?2,X'DEADBEEF',NULL,'Room beacon status',200,200.0,0,'k-keep','received');",
                 params![&rm_id[..], &s_id[..]],
             )?;
             Ok(())
@@ -306,7 +303,7 @@ fn fts5_search_triggers_and_fk_cascades_stay_consistent() {
     );
     assert_eq!(
         store
-            .search_channel_messages(rid, 0, "weatherbot beacon", false, 50, &cancel)
+            .search_channel_messages(rid, ch_id, "weatherbot beacon", false, 50, &cancel)
             .unwrap()[0]
             .id,
         m_ch
@@ -403,20 +400,20 @@ fn seed_radio_and_message(store: &SqliteStore, rid: [u8; 16], mid: [u8; 16]) {
     store
         .with_write_tx(|tx| {
             tx.execute(
-                "INSERT INTO radios (device_id, radio_id, public_key, node_name, firmware_version,
+                "INSERT INTO radios (radio_id, public_key, node_name, firmware_version,
                  firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels,
                  frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power,
                  latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base,
                  telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected,
-                 last_contact_sync, is_active)
-                 VALUES (?1,?2,?3,'Radio',12,'1.12','Heltec','2026',100,8,915000,250000,10,5,20,20,
-                         0.0,0.0,0,0,2,2,0,0,0,100.0,0,1);",
-                params![&u16_id(901)[..], &rid[..], &[0x91u8; 32][..]],
+                 last_contact_sync, pairing_state)
+                 VALUES (?1,?2,'Radio',12,'1.12','Heltec','2026',100,8,915000,250000,10,5,20,20,
+                         0.0,0.0,0,0,2,2,0,0,0,100.0,0,'paired');",
+                params![&rid[..], &[0x91u8; 32][..]],
             )?;
             tx.execute(
-                "INSERT INTO messages (id, radio_id, text, timestamp, created_at, sort_date,
-                 direction_raw_value, status_raw_value, text_type_raw_value, path_length, is_read)
-                 VALUES (?1,?2,'cross-feature',100,100.0,100.0,0,3,0,0,1);",
+                "INSERT INTO messages (admitted_seq, id, radio_id, text, timestamp, created_at, sort_date,
+                 direction_raw_value, status, text_type_raw_value, path_length)
+                 VALUES (1,?1,?2,'cross-feature',100,100.0,100.0,0,'received',0,0);",
                 params![&mid[..], &rid[..]],
             )?;
             Ok(())
@@ -503,35 +500,36 @@ fn mecp_candidates_never_evict_older_fts5_text_hits_and_is_disk_full_classifies_
 
     let dir = tempdir().expect("tempdir");
     let store = SqliteStore::open(StoragePaths::with_single_dir(dir.path())).expect("open store");
-    let (dev_id, rid, ch_id) = (u16_id(910), u16_id(911), u16_id(912));
+    let (rid, ch_id) = (u16_id(911), u16_id(912));
     store
         .with_write_tx(|tx| {
             tx.execute(
-                "INSERT INTO radios (device_id, radio_id, public_key, node_name, firmware_version,
+                "INSERT INTO radios (radio_id, public_key, node_name, firmware_version,
                  firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels,
                  frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power,
                  latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base,
                  telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected,
-                 last_contact_sync, is_active)
-                 VALUES (?1,?2,?3,'Radio',14,'1.19','Heltec','2026',100,8,915000,250000,10,5,20,20,
-                         0.0,0.0,0,0,2,2,0,0,0,100.0,0,1);",
-                params![&dev_id[..], &rid[..], &[0x41u8; 32][..]],
+                 last_contact_sync, pairing_state)
+                 VALUES (?1,?2,'Radio',14,'1.19','Heltec','2026',100,8,915000,250000,10,5,20,20,
+                         0.0,0.0,0,0,2,2,0,0,0,100.0,0,'paired');",
+                params![&rid[..], &[0x41u8; 32][..]],
             )?;
             tx.execute(
-                "INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled, unread_count)
-                 VALUES (?1,?2,0,'Public',?3,1,0);",
+                "INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled, unread_count)
+                 VALUES (?1,?2,'Public',?3,?3,'public',1,0);",
                 params![&ch_id[..], &rid[..], &[0x55u8; 16][..]],
             )?;
             let mut ins = tx.prepare(
-                "INSERT INTO messages (id, radio_id, channel_index, text, timestamp, created_at, sort_date,
-                 direction_raw_value, status_raw_value, text_type_raw_value, path_length, is_read)
-                 VALUES (?1,?2,0,?3,?4,?5,?5,0,3,0,0,1);",
+                "INSERT INTO messages (admitted_seq, id, radio_id, channel_id, text, timestamp, created_at, sort_date,
+                 direction_raw_value, status, text_type_raw_value, path_length)
+                 VALUES (?5,?1,?2,?3,?4,?5,?6,?6,0,'received',0,0);",
             )?;
             for i in 0u32..5 {
                 let ts = 1_000 + i;
                 ins.execute(params![
                     &u16_id(1_000 + i)[..],
                     &rid[..],
+                    &ch_id[..],
                     format!("Emergency dispatch {i}"),
                     ts,
                     f64::from(ts),
@@ -542,6 +540,7 @@ fn mecp_candidates_never_evict_older_fts5_text_hits_and_is_disk_full_classifies_
                 ins.execute(params![
                     &u16_id(2_000 + i)[..],
                     &rid[..],
+                    &ch_id[..],
                     format!("MECP/1/HEARTBEAT/{i}"),
                     ts,
                     f64::from(ts),
@@ -553,7 +552,7 @@ fn mecp_candidates_never_evict_older_fts5_text_hits_and_is_disk_full_classifies_
 
     let cancel = AtomicBool::new(false);
     let hits = store
-        .search_channel_messages(rid, 0, "emergency", true, 200, &cancel)
+        .search_channel_messages(rid, ch_id, "emergency", true, 200, &cancel)
         .expect("search");
     assert_eq!(hits.len(), 205);
     assert_eq!(
@@ -665,4 +664,1818 @@ fn open_recovers_open_store_guard_after_corrupt_notadb_and_bad_wal() {
     let _ = fs::remove_file(paths_wal.shm_path());
     let recovered_wal = SqliteStore::open(paths_wal).expect("guard released after bad WAL");
     drop(recovered_wal);
+}
+
+#[test]
+fn channel_delete_fk_cascade_uses_seekge_without_child_table_rewinds() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let dir = tempdir().expect("tempdir");
+    let store = SqliteStore::open(StoragePaths::with_single_dir(dir.path())).expect("open store");
+    let ch_id = u16_id(777);
+
+    store
+        .with_write(|conn| {
+            let fk: i64 = conn.query_row("PRAGMA foreign_keys;", [], |r| r.get(0))?;
+            assert_eq!(fk, 1, "PRAGMA foreign_keys must be enabled for cascade check");
+
+            let mut root_meta: BTreeMap<i64, (String, String, String)> = BTreeMap::new();
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT rootpage, type, name, tbl_name FROM sqlite_master WHERE rootpage > 0;",
+                )?;
+                let mut rows = stmt.query([])?;
+                while let Some(r) = rows.next()? {
+                    root_meta.insert(r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?));
+                }
+            }
+
+            let mut cursor_meta: BTreeMap<i64, (String, String, String)> = BTreeMap::new();
+            let mut seekge_index_tables: BTreeSet<String> = BTreeSet::new();
+            let mut rewind_tables: Vec<(String, String)> = Vec::new();
+            let mut stmt = conn.prepare("EXPLAIN DELETE FROM channels WHERE id = ?1;")?;
+            let mut rows = stmt.query([&ch_id[..]])?;
+            while let Some(r) = rows.next()? {
+                let opcode: String = r.get(1)?;
+                let p1: i64 = r.get(2)?;
+                let p2: i64 = r.get(3)?;
+                match opcode.as_str() {
+                    "OpenRead" | "OpenWrite" => {
+                        if let Some(meta) = root_meta.get(&p2) {
+                            cursor_meta.insert(p1, meta.clone());
+                        }
+                    }
+                    "SeekGE" => {
+                        if let Some((kind, _name, tbl)) = cursor_meta.get(&p1)
+                            && kind == "index"
+                        {
+                            seekge_index_tables.insert(tbl.clone());
+                        }
+                    }
+                    "Rewind" => {
+                        if let Some((kind, name, tbl)) = cursor_meta.get(&p1)
+                            && kind == "table"
+                        {
+                            rewind_tables.push((tbl.clone(), name.clone()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            for child_table in [
+                "messages",
+                "rx_log_entries",
+                "pending_sends",
+                "radio_channel_slots",
+            ] {
+                assert!(
+                    seekge_index_tables.contains(child_table),
+                    "expected SeekGE index range seek on child table {child_table}, saw: {seekge_index_tables:?}"
+                );
+                assert!(
+                    !rewind_tables.iter().any(|(tbl, _)| tbl == child_table),
+                    "unexpected full-table Rewind scan on {child_table}: {rewind_tables:?}"
+                );
+            }
+            assert!(
+                rewind_tables.is_empty(),
+                "expected zero full-table Rewind scans during DELETE FROM channels, saw: {rewind_tables:?}"
+            );
+            Ok(())
+        })
+        .expect("explain channel delete");
+}
+
+#[test]
+fn dm_region_probe_and_rx_log_dm_find_use_leading_channel_id_indexes() {
+    use mc1_store::store::diagnostics::{DM_REGION_PROBE_SENDER_TS_SQL, RX_LOG_FIND_DM_SQL};
+    use rusqlite::params;
+
+    let dir = tempdir().expect("tempdir");
+    let store = SqliteStore::open(StoragePaths::with_single_dir(dir.path())).expect("open store");
+    let rid = u16_id(888);
+
+    store
+        .with_read(|conn| {
+            let eqp = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> Vec<String> {
+                let mut stmt = conn
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .expect("prepare EQP");
+                stmt.query_map(p, |r| r.get::<_, String>(3))
+                    .expect("query EQP")
+                    .map(|res| res.expect("detail"))
+                    .collect()
+            };
+
+            let dm_probe_plan = eqp(
+                DM_REGION_PROBE_SENDER_TS_SQL,
+                params![&rid[..], 1_700_000_000i64, 0i64],
+            );
+            assert!(
+                dm_probe_plan
+                    .iter()
+                    .any(|d| d.contains("idx_messages_ch_radio_sender_ts")),
+                "expected DM_REGION_PROBE_SENDER_TS_SQL to use idx_messages_ch_radio_sender_ts, got: {dm_probe_plan:?}"
+            );
+
+            let rx_dm_plan = eqp(
+                RX_LOG_FIND_DM_SQL,
+                params![&rid[..], 1_700_000_000i64, 2i64],
+            );
+            assert!(
+                rx_dm_plan
+                    .iter()
+                    .any(|d| d.contains("idx_rx_log_ch_radio_sts")),
+                "expected RX_LOG_FIND_DM_SQL to use idx_rx_log_ch_radio_sts, got: {rx_dm_plan:?}"
+            );
+            Ok(())
+        })
+        .expect("explain query plans");
+}
+
+#[test]
+fn syncing_two_identical_secret_slots_binds_both_to_one_channel_id() {
+    use mc1_codecs::ChannelSlotIndex;
+    use mc1_store::channel_slots::{ChannelBatchSyncPlan, ChannelSlotUpsert};
+    use rusqlite::params;
+    use std::collections::BTreeSet;
+
+    let dir = tempdir().expect("tempdir");
+    let store = SqliteStore::open(StoragePaths::with_single_dir(dir.path())).expect("open store");
+    let rid = u16_id(901);
+    store
+        .with_write_tx(|tx| {
+            tx.execute(
+                "INSERT INTO radios (radio_id, public_key, node_name, firmware_version,
+                 firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels,
+                 frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power,
+                 latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base,
+                 telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected,
+                 last_contact_sync, pairing_state)
+                 VALUES (?1,?2,'Radio',14,'1.19','Heltec','2026',100,8,915000,250000,10,5,20,20,
+                         0.0,0.0,0,0,2,2,0,0,0,100.0,0,'paired');",
+                params![&rid[..], &[0x61u8; 32][..]],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let shared_secret = [0x42u8; 16];
+    let slots = store
+        .apply_channel_batch_sync_plan(
+            rid,
+            &ChannelBatchSyncPlan {
+                upserts: vec![
+                    ChannelSlotUpsert::InsertNew {
+                        slot: ChannelSlotIndex(1),
+                        name: "Ops".to_owned(),
+                        secret: meshcore::Secret::new(shared_secret),
+                    },
+                    ChannelSlotUpsert::InsertNew {
+                        slot: ChannelSlotIndex(3),
+                        name: "Ops".to_owned(),
+                        secret: meshcore::Secret::new(shared_secret),
+                    },
+                ],
+                deletions: Vec::new(),
+                message_wipes: Vec::new(),
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap();
+
+    assert_eq!(slots.len(), 2);
+    assert_eq!(slots[0].id, slots[1].id);
+    let ch_id = slots[0].id.0;
+    assert_eq!(
+        store.fetch_channel_id_for_slot(rid, 1).unwrap(),
+        Some(ch_id)
+    );
+    assert_eq!(
+        store.fetch_channel_id_for_slot(rid, 3).unwrap(),
+        Some(ch_id)
+    );
+    assert_eq!(
+        store.fetch_slots_for_channel(rid, ch_id).unwrap(),
+        vec![1, 3]
+    );
+    let channels = store.fetch_channels(rid).unwrap();
+    assert_eq!(channels.len(), 1);
+    assert_eq!(channels[0].id, ch_id);
+    assert_eq!(channels[0].slot_index, Some(1));
+}
+
+#[test]
+fn delete_channel_cascades_children_scrubs_rx_log_and_redecrypts_on_rejoin() {
+    use mc1_codecs::ChannelSlotIndex;
+    use mc1_store::channel_slots::{ChannelBatchSyncPlan, ChannelSlotUpsert};
+    use mc1_store::store::RxLogEntryDto;
+    use mc1_store::store::diagnostics::{
+        DECRYPT_STATUS_NO_MATCHING_KEY, DECRYPT_STATUS_SUCCESS, RxLogDecryptionUpdate,
+    };
+    use meshcore::{ChannelSecret, PayloadType, RouteType, decode_hex, decrypt_channel};
+    use rusqlite::params;
+    use serde_json::Value;
+    use std::collections::BTreeSet;
+
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/protocol/protocol_vectors.json"
+    ))
+    .expect("parse protocol vectors");
+    let vec_entry = vectors["channelCrypto"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["status"].as_str() == Some("success"))
+        .expect("channelCrypto success vector");
+    let raw_secret = decode_hex(vec_entry["secretHex"].as_str().unwrap()).unwrap();
+    let secret_16: [u8; 16] = raw_secret[..16].try_into().unwrap();
+    let payload_bytes = decode_hex(vec_entry["payloadHex"].as_str().unwrap()).unwrap();
+    let expected_ts = vec_entry["timestamp"].as_u64().unwrap() as u32;
+    let expected_text = vec_entry["text"].as_str().unwrap().to_owned();
+
+    let dir = tempdir().expect("tempdir");
+    let store = SqliteStore::open(StoragePaths::with_single_dir(dir.path())).expect("open store");
+    let rid = u16_id(920);
+    store
+        .with_write_tx(|tx| {
+            tx.execute(
+                "INSERT INTO radios (radio_id, public_key, node_name, firmware_version,
+                 firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels,
+                 frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power,
+                 latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base,
+                 telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected,
+                 last_contact_sync, pairing_state)
+                 VALUES (?1,?2,'Radio',14,'1.19','Heltec','2026',100,8,915000,250000,10,5,20,20,
+                         0.0,0.0,0,0,2,2,0,0,0,100.0,0,'paired');",
+                params![&rid[..], &[0x71u8; 32][..]],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let initial_slots = store
+        .apply_channel_batch_sync_plan(
+            rid,
+            &ChannelBatchSyncPlan {
+                upserts: vec![ChannelSlotUpsert::InsertNew {
+                    slot: ChannelSlotIndex(2),
+                    name: "SecretOps".to_owned(),
+                    secret: meshcore::Secret::new(secret_16),
+                }],
+                deletions: Vec::new(),
+                message_wipes: Vec::new(),
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap();
+    let ch_id = initial_slots[0].id.0;
+
+    let msg_id = u16_id(921);
+    let ps_id = u16_id(922);
+    let rx_id = u16_id(923);
+    store
+        .with_write_tx(|tx| {
+            tx.execute(
+                "INSERT INTO messages (admitted_seq, id, radio_id, channel_id, text, timestamp, created_at, sort_date,
+                 direction_raw_value, status, text_type_raw_value, path_length)
+                 VALUES (1,?1,?2,?3,'classified',100,100.0,100.0,1,'pending',0,0);",
+                params![&msg_id[..], &rid[..], &ch_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO pending_sends (id, radio_id, kind, message_id, channel_id,
+                 is_resend, message_text, message_timestamp, sequence, enqueued_at, attempt_count)
+                 VALUES (?1,?2,'text_send',?3,?4,0,'classified',100,1,100.0,0);",
+                params![&ps_id[..], &rid[..], &msg_id[..], &ch_id[..]],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    store
+        .save_rx_log_entry(RxLogEntryDto {
+            id: rx_id,
+            radio_id: rid,
+            received_at: 200.0,
+            snr: Some(5.5),
+            rssi: Some(-82),
+            route_type: i64::from(RouteType::Flood as u8),
+            payload_type: i64::from(PayloadType::GroupText.as_byte()),
+            payload_version: 0,
+            transport_code: None,
+            path_length: 1,
+            path_nodes: vec![0xAA],
+            packet_payload: payload_bytes.clone(),
+            raw_payload: payload_bytes.clone(),
+            packet_hash: "deadbeef00112233".to_owned(),
+            channel_id: Some(ch_id),
+            channel_name: Some("SecretOps".to_owned()),
+            decrypt_status: DECRYPT_STATUS_SUCCESS,
+            from_contact_name: None,
+            to_contact_name: None,
+            sender_timestamp: Some(i64::from(expected_ts)),
+            region_scope: None,
+            region_scope_matches: Vec::new(),
+            payload_type_bits: i64::from(PayloadType::GroupText.as_byte()),
+            decoded_text: Some(expected_text.clone()),
+            datagram_data_type: Some(1),
+            datagram_data: Some(vec![0xDE, 0xAD]),
+            summary: Default::default(),
+        })
+        .unwrap();
+
+    assert!(store.fetch_message(msg_id).unwrap().is_some());
+    assert_eq!(store.fetch_pending_sends(rid).unwrap().len(), 1);
+    assert!(store.delete_channel(ch_id).unwrap());
+
+    assert!(store.fetch_channel_by_id(ch_id).unwrap().is_none());
+    assert!(store.fetch_message(msg_id).unwrap().is_none());
+    assert!(store.fetch_pending_sends(rid).unwrap().is_empty());
+    assert!(store.fetch_radio_channel_slots(rid).unwrap().is_empty());
+
+    let scrubbed = store.fetch_rx_log_entries(rid, 10).unwrap();
+    assert_eq!(scrubbed.len(), 1);
+    assert_eq!(scrubbed[0].id, rx_id);
+    assert_eq!(scrubbed[0].channel_id, None);
+    assert_eq!(scrubbed[0].channel_name, None);
+    assert_eq!(scrubbed[0].sender_timestamp, None);
+    assert_eq!(scrubbed[0].decoded_text, None);
+    assert_eq!(scrubbed[0].datagram_data_type, None);
+    assert_eq!(scrubbed[0].datagram_data, None);
+    assert_eq!(scrubbed[0].decrypt_status, DECRYPT_STATUS_NO_MATCHING_KEY);
+    assert_eq!(scrubbed[0].packet_payload, payload_bytes);
+    assert_eq!(scrubbed[0].raw_payload, payload_bytes);
+
+    let rejoined_slots = store
+        .apply_channel_batch_sync_plan(
+            rid,
+            &ChannelBatchSyncPlan {
+                upserts: vec![ChannelSlotUpsert::InsertNew {
+                    slot: ChannelSlotIndex(4),
+                    name: "SecretOpsRejoined".to_owned(),
+                    secret: meshcore::Secret::new(secret_16),
+                }],
+                deletions: Vec::new(),
+                message_wipes: Vec::new(),
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap();
+    let rejoined_ch_id = rejoined_slots[0].id.0;
+    assert_ne!(rejoined_ch_id, ch_id);
+
+    let pending_rx = store
+        .fetch_entries_by_decrypt_status(rid, DECRYPT_STATUS_NO_MATCHING_KEY)
+        .unwrap();
+    assert_eq!(pending_rx.len(), 1);
+    let ch_secret = ChannelSecret::from_16(secret_16);
+    let decrypted = decrypt_channel(&pending_rx[0].packet_payload, &ch_secret).unwrap();
+    assert_eq!(decrypted.timestamp_secs, expected_ts);
+    assert_eq!(decrypted.text, expected_text);
+
+    store
+        .batch_update_rx_log_decryption(&[RxLogDecryptionUpdate {
+            id: pending_rx[0].id,
+            channel_id: Some(rejoined_ch_id),
+            channel_name: Some("SecretOpsRejoined".to_owned()),
+            sender_timestamp: Some(decrypted.timestamp_secs),
+            decoded_text: Some(decrypted.text),
+            datagram_data_type: None,
+            datagram_data: None,
+        }])
+        .unwrap();
+
+    let restored = store
+        .find_rx_log_entry(rid, Some(rejoined_ch_id), expected_ts)
+        .unwrap()
+        .expect("redecrypted rx log entry");
+    assert_eq!(restored.id, rx_id);
+    assert_eq!(restored.channel_id, Some(rejoined_ch_id));
+    assert_eq!(restored.channel_name.as_deref(), Some("SecretOpsRejoined"));
+    assert_eq!(restored.decrypt_status, DECRYPT_STATUS_SUCCESS);
+    assert_eq!(
+        restored.decoded_text.as_deref(),
+        Some(expected_text.as_str())
+    );
+    assert_eq!(restored.sender_timestamp, Some(i64::from(expected_ts)));
+}
+
+fn seed_radio_and_contact(tx: &rusqlite::Transaction<'_>, rid: [u8; 16], cid: [u8; 16]) {
+    use rusqlite::params;
+    let pk_radio = [rid[15].wrapping_add(1); 32];
+    let pk_contact = [cid[15].wrapping_add(0x40); 32];
+    tx.execute(
+        "INSERT INTO radios (radio_id, public_key, node_name, firmware_version, firmware_version_string,
+         manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor,
+         coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, manual_add_contacts, multi_acks,
+         telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected,
+         last_contact_sync)
+         VALUES (?1,?2,'Radio',11,'1.11.0','M','2026',100,8,915000,250000,10,5,20,20,0.0,0.0,0,0,2,2,0,0,0,1.0,0);",
+        params![&rid[..], &pk_radio[..]],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path,
+         last_advert_timestamp, latitude, longitude, last_modified, is_blocked, unread_count)
+         VALUES (?1,?2,?3,'Alice',1,0,255,X'',0,0.0,0.0,0,0,0);",
+        params![&cid[..], &rid[..], &pk_contact[..]],
+    )
+    .unwrap();
+}
+
+fn seed_channel(
+    tx: &rusqlite::Transaction<'_>,
+    ch_id: [u8; 16],
+    rid: [u8; 16],
+    name: &str,
+    secret_byte: u8,
+) {
+    use rusqlite::params;
+    let secret = [secret_byte; 16];
+    tx.execute(
+        "INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled, unread_count)
+         VALUES (?1,?2,?3,?4,?4,'private',1,0);",
+        params![&ch_id[..], &rid[..], name, &secret[..]],
+    )
+    .unwrap();
+}
+
+#[test]
+fn polymorphic_pending_sends_check_constraints_and_cascades() {
+    use mc1_codecs::reactions::generate_message_hash;
+    use mc1_store::backup::dto::{
+        BroadcastDeliveryStatus, DmDeliveryStatus, MessageDto, MessagePayloadKind, MessageStatus,
+        ReactionStatus, RoomMessageDto, RoomMessageStatus,
+    };
+    use mc1_store::store::messages::{MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING};
+    use mc1_store::store::rooms::{REMOTE_NODE_ROLE_ROOM_SERVER, RoomSessionPresentation};
+    use mc1_store::store::{
+        OutgoingReactionInput, PendingSendDestination, PendingSendDto, PendingSendTarget,
+    };
+    use rusqlite::params;
+
+    let dir = tempdir().unwrap();
+    let store = SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap();
+    let rid = u16_id(1001);
+    let cid = u16_id(1002);
+    let ch_id = u16_id(1003);
+    store
+        .with_write_tx(|tx| {
+            seed_radio_and_contact(tx, rid, cid);
+            seed_channel(tx, ch_id, rid, "Ops", 0x55);
+            Ok(())
+        })
+        .unwrap();
+
+    let mk_msg = |id, contact_id, channel_id, text: &str, kind, dir_val, status| MessageDto {
+        ack_code: None,
+        admitted_seq: 0,
+        channel_id,
+        contact_id,
+        contains_self_mention: false,
+        created_at: 1_700_000_100.0,
+        deduplication_key: None,
+        direction: dir_val,
+        failure_seen: false,
+        has_inline_media: false,
+        has_wire_send_time: true,
+        heard_repeats: 0,
+        id,
+        link_preview_fetched: false,
+        link_preview_icon_data: None,
+        link_preview_image_data: None,
+        link_preview_title: None,
+        link_preview_url: None,
+        max_retry_attempts: 0,
+        media_blob: None,
+        mention_seen: false,
+        path_length: 0,
+        path_nodes: None,
+        payload_kind: kind,
+        radio_id: rid,
+        reaction_sender_name: None,
+        reaction_summary: None,
+        reaction_target_message_id: None,
+        region_scope: None,
+        region_scope_matches: Vec::new(),
+        reply_to_id: None,
+        retry_attempt: 0,
+        round_trip_time: None,
+        route_type: None,
+        rssi: None,
+        send_count: 1,
+        sender_key_prefix: None,
+        sender_node_name: Some("Alice".to_owned()),
+        sender_timestamp: Some(1_700_000_100),
+        snr: None,
+        sort_date: 1_700_000_100.0,
+        status,
+        text: text.to_owned(),
+        text_type: 0,
+        timestamp: 1_700_000_100,
+        timestamp_corrected: false,
+        transport_raw_value: None,
+    };
+
+    let dm_msg_id = u16_id(1010);
+    let dg_msg_id = u16_id(1011);
+    let target_msg_id = u16_id(1012);
+    store
+        .save_message(&mk_msg(
+            dm_msg_id,
+            Some(cid),
+            None,
+            "dm out",
+            MessagePayloadKind::Text,
+            MESSAGE_DIRECTION_OUTGOING,
+            MessageStatus::DmOutgoing(DmDeliveryStatus::Pending),
+        ))
+        .unwrap();
+    store
+        .save_message(&mk_msg(
+            dg_msg_id,
+            None,
+            Some(ch_id),
+            "im4:ABCD",
+            MessagePayloadKind::McoImage,
+            MESSAGE_DIRECTION_OUTGOING,
+            MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Pending),
+        ))
+        .unwrap();
+    store
+        .save_message(&mk_msg(
+            target_msg_id,
+            Some(cid),
+            None,
+            "react target",
+            MessagePayloadKind::Text,
+            MESSAGE_DIRECTION_INCOMING,
+            MessageStatus::Received,
+        ))
+        .unwrap();
+
+    let sess = store
+        .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+            radio_id: rid,
+            public_key: vec![0x77; 32],
+            name: "OpsRoom".to_owned(),
+            role: REMOTE_NODE_ROLE_ROOM_SERVER,
+            latitude: 0.0,
+            longitude: 0.0,
+        })
+        .unwrap();
+    let rm_id = u16_id(1013);
+    store
+        .insert_outgoing_room_message(&RoomMessageDto {
+            ack_code: None,
+            admitted_seq: 0,
+            author_key_prefix: vec![0x11, 0x22, 0x33, 0x44],
+            author_name: Some("Me".to_owned()),
+            created_at: 1_700_000_200.0,
+            deduplication_key: "rm-out-1".to_owned(),
+            failure_seen: false,
+            has_inline_media: false,
+            id: rm_id,
+            is_from_self: true,
+            max_retry_attempts: 3,
+            retry_attempt: 0,
+            round_trip_time: None,
+            session_id: sess.id,
+            status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Pending),
+            text: "room out".to_owned(),
+            timestamp: 1_700_000_200,
+        })
+        .unwrap();
+
+    let mk_pending = |id, target| PendingSendDto {
+        id,
+        radio_id: rid,
+        target,
+        is_resend: false,
+        is_single_attempt: false,
+        message_text: "payload".to_owned(),
+        message_timestamp: 1_700_000_100,
+        local_node_name: None,
+        sequence: 0,
+        enqueued_at: 1_700_000_100.0,
+        attempt_count: Some(0),
+        next_wire_attempt: 0,
+        ack_codes: None,
+        ack_sent_at: None,
+        ack_deadline: None,
+    };
+
+    let ps_text = mk_pending(
+        u16_id(1020),
+        PendingSendTarget::TextSend {
+            message_id: dm_msg_id,
+            destination: PendingSendDestination::Direct(cid),
+        },
+    );
+    let ps_dg = mk_pending(
+        u16_id(1021),
+        PendingSendTarget::DatagramSend {
+            message_id: dg_msg_id,
+            channel_id: ch_id,
+        },
+    );
+    let ps_room = mk_pending(
+        u16_id(1022),
+        PendingSendTarget::RoomPostSend {
+            room_message_id: rm_id,
+        },
+    );
+    assert_eq!(
+        store
+            .insert_pending_send_assigning_sequence(&ps_text)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .insert_pending_send_assigning_sequence(&ps_dg)
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        store
+            .insert_pending_send_assigning_sequence(&ps_room)
+            .unwrap(),
+        3
+    );
+
+    let dm_hash = generate_message_hash("react target", 1_700_000_100);
+    let rx_id = u16_id(1023);
+    let admitted = store
+        .admit_outgoing_reaction(&OutgoingReactionInput {
+            id: rx_id,
+            radio_id: rid,
+            target_message_id: target_msg_id,
+            contact_id: Some(cid),
+            channel_id: None,
+            sender_name: "Me".to_owned(),
+            raw_text: format!("🔥\n{dm_hash}"),
+            timestamp: 1_700_000_150,
+            created_at: 1_700_000_150.0,
+        })
+        .unwrap()
+        .expect("reaction admitted");
+    assert_eq!(admitted.reaction.status, ReactionStatus::OutgoingPending);
+    assert_eq!(admitted.pending_send.sequence, 4);
+
+    let all = store.fetch_pending_sends(rid).unwrap();
+    assert_eq!(all.len(), 4);
+    assert!(matches!(all[0].target, PendingSendTarget::TextSend { .. }));
+    assert!(matches!(
+        all[1].target,
+        PendingSendTarget::DatagramSend { .. }
+    ));
+    assert!(matches!(
+        all[2].target,
+        PendingSendTarget::RoomPostSend { .. }
+    ));
+    assert!(matches!(
+        all[3].target,
+        PendingSendTarget::ReactionSend { .. }
+    ));
+
+    store
+        .with_write_tx(|tx| {
+            assert!(tx.execute(
+                "INSERT INTO pending_sends (id, radio_id, kind, message_id, contact_id, is_resend, message_text, message_timestamp, sequence, enqueued_at)
+                 VALUES (?1, ?2, 'reaction_send', ?3, ?4, 0, 'x', 1, 99, 1.0);",
+                params![&u16_id(1090)[..], &rid[..], &dm_msg_id[..], &cid[..]],
+            ).is_err());
+            assert!(tx.execute(
+                "INSERT INTO pending_sends (id, radio_id, kind, message_id, contact_id, channel_id, is_resend, message_text, message_timestamp, sequence, enqueued_at)
+                 VALUES (?1, ?2, 'text_send', ?3, ?4, ?5, 0, 'x', 1, 100, 1.0);",
+                params![&u16_id(1091)[..], &rid[..], &dm_msg_id[..], &cid[..], &ch_id[..]],
+            ).is_err());
+            assert!(tx.execute(
+                "INSERT INTO pending_sends (id, radio_id, kind, room_message_id, channel_id, is_resend, message_text, message_timestamp, sequence, enqueued_at)
+                 VALUES (?1, ?2, 'room_post_send', ?3, ?4, 0, 'x', 1, 101, 1.0);",
+                params![&u16_id(1092)[..], &rid[..], &rm_id[..], &ch_id[..]],
+            ).is_err());
+            Ok(())
+        })
+        .unwrap();
+
+    let _ = store
+        .delete_message_with_parent_recompute(target_msg_id)
+        .unwrap();
+    assert!(store.fetch_reaction(rx_id).unwrap().is_none());
+    assert!(!store.has_pending_reaction_send(rx_id).unwrap());
+
+    let _ = store
+        .delete_message_with_parent_recompute(dm_msg_id)
+        .unwrap();
+    assert!(!store.has_pending_send(dm_msg_id).unwrap());
+
+    let _ = store
+        .delete_message_with_parent_recompute(dg_msg_id)
+        .unwrap();
+    assert!(!store.has_pending_send(dg_msg_id).unwrap());
+
+    let _ = store.delete_remote_node_session(sess.id).unwrap();
+    assert!(!store.has_pending_room_post_send(rm_id).unwrap());
+    assert!(store.fetch_pending_sends(rid).unwrap().is_empty());
+}
+
+#[test]
+fn reaction_partial_indexes_explain_query_plan_and_delivery_status_transitions() {
+    use mc1_codecs::reactions::{ReactionSummaryEntry, generate_message_hash};
+    use mc1_store::backup::dto::{
+        MessageDto, MessagePayloadKind, MessageStatus, ReactionDto, ReactionStatus,
+    };
+    use mc1_store::store::OutgoingReactionInput;
+    use mc1_store::store::messages::MESSAGE_DIRECTION_INCOMING;
+
+    let dir = tempdir().unwrap();
+    let store = SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap();
+    let rid = u16_id(1101);
+    let cid = u16_id(1102);
+    let ch_id = u16_id(1103);
+    store
+        .with_write_tx(|tx| {
+            seed_radio_and_contact(tx, rid, cid);
+            seed_channel(tx, ch_id, rid, "General", 0x66);
+            Ok(())
+        })
+        .unwrap();
+
+    let explain = |sql: &str| -> String {
+        store
+            .with_read(|conn| {
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, String>(3))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows.join(" | "))
+            })
+            .unwrap()
+    };
+
+    let plan_active = explain(
+        "SELECT id FROM reactions WHERE radio_id = X'00' AND (status_raw_value = 1 OR status_raw_value = 4) ORDER BY received_at ASC;",
+    );
+    assert!(
+        plan_active.contains("idx_reactions_radio_outgoing_active"),
+        "expected idx_reactions_radio_outgoing_active, got: {plan_active}"
+    );
+
+    let plan_dm_unseen = explain(
+        "SELECT contact_id, received_at FROM reactions WHERE contact_id IS NOT NULL AND +radio_id = X'00' AND status_raw_value = 4 AND failure_seen = 0;",
+    );
+    assert!(
+        plan_dm_unseen.contains("idx_reactions_failed_unseen"),
+        "expected idx_reactions_failed_unseen for DM unseen query, got: {plan_dm_unseen}"
+    );
+
+    let plan_ch_unseen = explain(
+        "SELECT DISTINCT m.channel_id FROM reactions r INNER JOIN messages m ON m.id = r.message_id WHERE r.contact_id IS NULL AND r.radio_id = X'00' AND r.status_raw_value = 4 AND r.failure_seen = 0 AND m.channel_id IS NOT NULL;",
+    );
+    assert!(
+        plan_ch_unseen.contains("idx_reactions_failed_unseen"),
+        "expected idx_reactions_failed_unseen for channel unseen query, got: {plan_ch_unseen}"
+    );
+
+    let plan_dm_seen = explain(
+        "UPDATE reactions SET failure_seen = 1 WHERE contact_id = X'00' AND status_raw_value = 4 AND failure_seen = 0;",
+    );
+    assert!(
+        plan_dm_seen.contains("idx_reactions_failed_unseen"),
+        "expected idx_reactions_failed_unseen for DM mark_failed_sends_seen, got: {plan_dm_seen}"
+    );
+
+    let plan_ch_seen = explain(
+        "UPDATE reactions SET failure_seen = 1 WHERE contact_id IS NULL AND radio_id = X'00' AND status_raw_value = 4 AND failure_seen = 0 AND EXISTS (SELECT 1 FROM messages m WHERE m.id = reactions.message_id AND m.channel_id = X'01' AND m.radio_id = X'00');",
+    );
+    assert!(
+        plan_ch_seen.contains("idx_reactions_failed_unseen"),
+        "expected idx_reactions_failed_unseen for channel mark_failed_sends_seen, got: {plan_ch_seen}"
+    );
+
+    let mk_in = |id, contact_id, channel_id, text: &str, ts| MessageDto {
+        ack_code: None,
+        admitted_seq: 0,
+        channel_id,
+        contact_id,
+        contains_self_mention: false,
+        created_at: f64::from(ts),
+        deduplication_key: None,
+        direction: MESSAGE_DIRECTION_INCOMING,
+        failure_seen: false,
+        has_inline_media: false,
+        has_wire_send_time: true,
+        heard_repeats: 0,
+        id,
+        link_preview_fetched: false,
+        link_preview_icon_data: None,
+        link_preview_image_data: None,
+        link_preview_title: None,
+        link_preview_url: None,
+        max_retry_attempts: 0,
+        media_blob: None,
+        mention_seen: false,
+        path_length: 0,
+        path_nodes: None,
+        payload_kind: MessagePayloadKind::Text,
+        radio_id: rid,
+        reaction_sender_name: None,
+        reaction_summary: None,
+        reaction_target_message_id: None,
+        region_scope: None,
+        region_scope_matches: Vec::new(),
+        reply_to_id: None,
+        retry_attempt: 0,
+        round_trip_time: None,
+        route_type: None,
+        rssi: None,
+        send_count: 1,
+        sender_key_prefix: None,
+        sender_node_name: Some("Alice".to_owned()),
+        sender_timestamp: Some(ts),
+        snr: None,
+        sort_date: f64::from(ts),
+        status: MessageStatus::Received,
+        text: text.to_owned(),
+        text_type: 0,
+        timestamp: ts,
+        timestamp_corrected: false,
+        transport_raw_value: None,
+    };
+
+    let dm_target = u16_id(1110);
+    let ch_target = u16_id(1111);
+    store
+        .save_message(&mk_in(dm_target, Some(cid), None, "dm hi", 1_700_001_000))
+        .unwrap();
+    store
+        .save_message(&mk_in(ch_target, None, Some(ch_id), "ch hi", 1_700_001_001))
+        .unwrap();
+
+    let dm_hash = generate_message_hash("dm hi", 1_700_001_000);
+    store
+        .admit_reaction(&ReactionDto {
+            id: u16_id(1120),
+            message_id: dm_target,
+            emoji: "👍".to_owned(),
+            sender_name: "Alice".to_owned(),
+            message_hash: dm_hash.clone(),
+            raw_text: format!("👍\n{dm_hash}"),
+            received_at: 100.0,
+            contact_id: Some(cid),
+            radio_id: rid,
+            status: ReactionStatus::Incoming,
+            failure_seen: false,
+        })
+        .unwrap();
+
+    let dm_rx_id = u16_id(1121);
+    store
+        .admit_outgoing_reaction(&OutgoingReactionInput {
+            id: dm_rx_id,
+            radio_id: rid,
+            target_message_id: dm_target,
+            contact_id: Some(cid),
+            channel_id: None,
+            sender_name: "Me".to_owned(),
+            raw_text: format!("👍\n{dm_hash}"),
+            timestamp: 1_700_001_010,
+            created_at: 110.0,
+        })
+        .unwrap()
+        .expect("dm outgoing reaction");
+    let ch_hash = generate_message_hash("ch hi", 1_700_001_001);
+    let ch_rx_id = u16_id(1122);
+    store
+        .admit_outgoing_reaction(&OutgoingReactionInput {
+            id: ch_rx_id,
+            radio_id: rid,
+            target_message_id: ch_target,
+            contact_id: None,
+            channel_id: Some(ch_id),
+            sender_name: "Me".to_owned(),
+            raw_text: format!("🔥@[Alice]\n{ch_hash}"),
+            timestamp: 1_700_001_011,
+            created_at: 111.0,
+        })
+        .unwrap()
+        .expect("channel outgoing reaction");
+
+    assert_eq!(
+        store
+            .fetch_message(dm_target)
+            .unwrap()
+            .unwrap()
+            .reaction_summary
+            .as_deref(),
+        Some("👍:1")
+    );
+    assert_eq!(
+        store
+            .fetch_message(ch_target)
+            .unwrap()
+            .unwrap()
+            .reaction_summary,
+        None
+    );
+    assert_eq!(store.fetch_active_outgoing_reactions(rid).unwrap().len(), 2);
+
+    let fail_dm = store
+        .update_reaction_status(dm_rx_id, ReactionStatus::OutgoingFailed)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fail_dm.summary.as_deref(), Some("👍:1"));
+    let fail_ch = store
+        .update_reaction_status(ch_rx_id, ReactionStatus::OutgoingFailed)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fail_ch.summary, None);
+
+    let failed_keys = store.fetch_failed_send_conversation_keys(rid).unwrap();
+    assert!(failed_keys.contact_ids.contains(&cid));
+    assert!(failed_keys.channel_ids.contains(&ch_id));
+    assert_eq!(failed_keys.unseen_failed_dm_count, 1);
+
+    store.mark_failed_sends_seen_for_contact(cid).unwrap();
+    store
+        .mark_failed_sends_seen_for_channel(rid, ch_id)
+        .unwrap();
+    let cleared = store.fetch_failed_send_conversation_keys(rid).unwrap();
+    assert!(cleared.contact_ids.is_empty());
+    assert!(cleared.channel_ids.is_empty());
+    assert!(
+        store
+            .fetch_reaction(dm_rx_id)
+            .unwrap()
+            .unwrap()
+            .failure_seen
+    );
+    assert!(
+        store
+            .fetch_reaction(ch_rx_id)
+            .unwrap()
+            .unwrap()
+            .failure_seen
+    );
+
+    let sent_dm = store
+        .update_reaction_status(dm_rx_id, ReactionStatus::OutgoingSent)
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent_dm.summary.as_deref(), Some("👍:2"));
+    assert_eq!(
+        sent_dm.summary_entries,
+        vec![ReactionSummaryEntry {
+            emoji: "👍".to_owned(),
+            count: 2,
+        }]
+    );
+    let sent_ch = store
+        .update_reaction_status(ch_rx_id, ReactionStatus::OutgoingSent)
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent_ch.summary.as_deref(), Some("🔥:1"));
+    assert!(
+        store
+            .fetch_active_outgoing_reactions(rid)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store.fetch_reaction_summary(ch_target).unwrap(),
+        vec![ReactionSummaryEntry {
+            emoji: "🔥".to_owned(),
+            count: 1,
+        }]
+    );
+
+    let deleted = store.delete_reaction(ch_rx_id).unwrap().unwrap();
+    assert_eq!(deleted.summary, None);
+    assert_eq!(
+        store
+            .fetch_message(ch_target)
+            .unwrap()
+            .unwrap()
+            .reaction_summary,
+        None
+    );
+}
+
+#[test]
+fn raw_media_blob_wire_sha256_dedup_text_rules_crud_and_virtual_searchable_text_fts5() {
+    use mc1_codecs::media::MCO_IMAGE_APP_DATA_TYPE;
+    use mc1_codecs::{
+        channel_datagram_dedup_key, channel_text_dedup_key, direct_message_dedup_key,
+    };
+    use mc1_store::backup::dto::{
+        BroadcastDeliveryStatus, DmDeliveryStatus, MessageDto, MessagePayloadKind, MessageStatus,
+        RoomMessageDto, RoomMessageStatus,
+    };
+    use mc1_store::store::messages::{
+        DirectMessageAdmission, MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING,
+    };
+    use mc1_store::store::rooms::{REMOTE_NODE_ROLE_ROOM_SERVER, RoomSessionPresentation};
+    use mc1_store::store::{
+        TextRule, TextRuleLookIn, TextRuleMatchKind, TextRulesKey, TextRulesKind,
+        TextRulesPreference, TextRulesSelection,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::atomic::AtomicBool;
+
+    let dir = tempdir().unwrap();
+    let store = SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap();
+    let rid = u16_id(1201);
+    let cid = u16_id(1202);
+    let ch_id = u16_id(1203);
+    store
+        .with_write_tx(|tx| {
+            seed_radio_and_contact(tx, rid, cid);
+            seed_channel(tx, ch_id, rid, "Rescue", 0x77);
+            Ok(())
+        })
+        .unwrap();
+    let secret_16 = [0x77u8; 16];
+
+    let mk_msg = |id, contact_id, channel_id, text: &str, dir_val, status| MessageDto {
+        ack_code: None,
+        admitted_seq: 0,
+        channel_id,
+        contact_id,
+        contains_self_mention: false,
+        created_at: 1_700_002_000.0,
+        deduplication_key: None,
+        direction: dir_val,
+        failure_seen: false,
+        has_inline_media: false,
+        has_wire_send_time: true,
+        heard_repeats: 0,
+        id,
+        link_preview_fetched: false,
+        link_preview_icon_data: None,
+        link_preview_image_data: None,
+        link_preview_title: None,
+        link_preview_url: None,
+        max_retry_attempts: 0,
+        media_blob: None,
+        mention_seen: false,
+        path_length: 0,
+        path_nodes: None,
+        payload_kind: MessagePayloadKind::Text,
+        radio_id: rid,
+        reaction_sender_name: None,
+        reaction_summary: None,
+        reaction_target_message_id: None,
+        region_scope: None,
+        region_scope_matches: Vec::new(),
+        reply_to_id: None,
+        retry_attempt: 0,
+        round_trip_time: None,
+        route_type: None,
+        rssi: None,
+        send_count: 1,
+        sender_key_prefix: None,
+        sender_node_name: Some("Scout".to_owned()),
+        sender_timestamp: Some(1_700_002_000),
+        snr: None,
+        sort_date: 1_700_002_000.0,
+        status,
+        text: text.to_owned(),
+        text_type: 0,
+        timestamp: 1_700_002_000,
+        timestamp_corrected: false,
+        transport_raw_value: None,
+    };
+
+    let mut out_dm = mk_msg(
+        u16_id(1210),
+        Some(cid),
+        None,
+        "plain outgoing",
+        MESSAGE_DIRECTION_OUTGOING,
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Pending),
+    );
+    out_dm.deduplication_key = Some("must-be-cleared".to_owned());
+    store.save_message(&out_dm).unwrap();
+    let loaded_out_dm = store.fetch_message(out_dm.id).unwrap().unwrap();
+    assert_eq!(loaded_out_dm.deduplication_key, None);
+    assert!(!loaded_out_dm.has_inline_media);
+
+    let raw_dg = vec![0x05, b'S', b'c', b'o', b'u', b't', 0x14, 0xAA, 0xBB];
+    let mut out_img = mk_msg(
+        u16_id(1211),
+        None,
+        Some(ch_id),
+        "im4:ABCD",
+        MESSAGE_DIRECTION_OUTGOING,
+        MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Pending),
+    );
+    out_img.payload_kind = MessagePayloadKind::McoImage;
+    out_img.media_blob = Some(raw_dg.clone());
+    out_img.has_wire_send_time = false;
+    out_img.sender_timestamp = Some(0);
+    store.save_message(&out_img).unwrap();
+    let loaded_img = store.fetch_message(out_img.id).unwrap().unwrap();
+    assert_eq!(loaded_img.payload_kind, MessagePayloadKind::McoImage);
+    assert_eq!(loaded_img.media_blob.as_deref(), Some(raw_dg.as_slice()));
+    assert!(!loaded_img.has_wire_send_time);
+    assert!(!loaded_img.has_inline_media);
+    let expected_dg_key = channel_datagram_dedup_key(&secret_16, MCO_IMAGE_APP_DATA_TYPE, &raw_dg);
+    assert_eq!(
+        loaded_img.deduplication_key.as_deref(),
+        Some(expected_dg_key.as_str())
+    );
+    let refreshed_dg_key =
+        channel_datagram_dedup_key(&secret_16, MCO_IMAGE_APP_DATA_TYPE, &[0x01, 0x02]);
+    store
+        .update_message_deduplication_key(out_img.id, &refreshed_dg_key)
+        .unwrap();
+    assert_eq!(
+        store
+            .fetch_message(out_img.id)
+            .unwrap()
+            .unwrap()
+            .deduplication_key
+            .as_deref(),
+        Some(refreshed_dg_key.as_str())
+    );
+
+    let in_mecp = mk_msg(
+        u16_id(1212),
+        None,
+        Some(ch_id),
+        "MECP/0/M01 T01 ridge",
+        MESSAGE_DIRECTION_INCOMING,
+        MessageStatus::Received,
+    );
+    store.save_message(&in_mecp).unwrap();
+    let loaded_mecp = store.fetch_message(in_mecp.id).unwrap().unwrap();
+    assert_eq!(
+        loaded_mecp.deduplication_key.as_deref(),
+        Some(
+            channel_text_dedup_key(
+                &secret_16,
+                1_700_002_000,
+                Some("Scout"),
+                "MECP/0/M01 T01 ridge"
+            )
+            .as_str()
+        )
+    );
+
+    let inline_msg = mk_msg(
+        u16_id(1213),
+        Some(cid),
+        None,
+        "im3:ABCD",
+        MESSAGE_DIRECTION_INCOMING,
+        MessageStatus::Received,
+    );
+    store.save_message(&inline_msg).unwrap();
+    assert!(
+        store
+            .fetch_message(inline_msg.id)
+            .unwrap()
+            .unwrap()
+            .has_inline_media
+    );
+
+    let contact_dto = store
+        .fetch_contact_without_avatar_by_id(cid)
+        .unwrap()
+        .unwrap();
+    let sender_prefix6: [u8; 6] = contact_dto.public_key[..6].try_into().unwrap();
+    let dm_key = direct_message_dedup_key(&sender_prefix6, 1_700_002_500, 0, "legacy dm");
+    let mut legacy_saved = mk_msg(
+        u16_id(1214),
+        Some(cid),
+        None,
+        "legacy dm",
+        MESSAGE_DIRECTION_INCOMING,
+        MessageStatus::Received,
+    );
+    legacy_saved.sender_key_prefix = None;
+    legacy_saved.sender_timestamp = Some(1_700_002_500);
+    legacy_saved.timestamp = 1_700_002_500;
+    legacy_saved.deduplication_key = Some(dm_key);
+    store.save_message(&legacy_saved).unwrap();
+
+    let mut replayed = mk_msg(
+        u16_id(1215),
+        Some(cid),
+        None,
+        "legacy dm",
+        MESSAGE_DIRECTION_INCOMING,
+        MessageStatus::Received,
+    );
+    replayed.sender_key_prefix = Some(sender_prefix6.to_vec());
+    replayed.sender_timestamp = Some(1_700_002_500);
+    replayed.timestamp = 1_700_002_500;
+    let (adm, _) = store
+        .admit_direct_message_with_rules(&replayed, 0, Some(&contact_dto), None, false)
+        .unwrap();
+    assert!(matches!(adm, DirectMessageAdmission::Replay(saved) if saved.id == legacy_saved.id));
+
+    let sess = store
+        .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+            radio_id: rid,
+            public_key: vec![0x88; 32],
+            name: "AlertRoom".to_owned(),
+            role: REMOTE_NODE_ROLE_ROOM_SERVER,
+            latitude: 0.0,
+            longitude: 0.0,
+        })
+        .unwrap();
+    let rm_mecp_id = u16_id(1220);
+    store
+        .insert_received_room_post_with_rules(
+            &RoomMessageDto {
+                ack_code: None,
+                admitted_seq: 0,
+                author_key_prefix: vec![0x01, 0x02, 0x03, 0x04],
+                author_name: Some("Ranger".to_owned()),
+                created_at: 1_700_002_100.0,
+                deduplication_key: "rm-mecp".to_owned(),
+                failure_seen: false,
+                has_inline_media: false,
+                id: rm_mecp_id,
+                is_from_self: false,
+                max_retry_attempts: 0,
+                retry_attempt: 0,
+                round_trip_time: None,
+                session_id: sess.id,
+                status: RoomMessageStatus::Received,
+                text: "MECP/1/W01 north pass".to_owned(),
+                timestamp: 1_700_002_100,
+            },
+            rid,
+            false,
+            None,
+        )
+        .unwrap();
+    let rm_inline_id = u16_id(1221);
+    store
+        .insert_received_room_post_with_rules(
+            &RoomMessageDto {
+                ack_code: None,
+                admitted_seq: 0,
+                author_key_prefix: vec![0x01, 0x02, 0x03, 0x04],
+                author_name: Some("Ranger".to_owned()),
+                created_at: 1_700_002_101.0,
+                deduplication_key: "rm-inline".to_owned(),
+                failure_seen: false,
+                has_inline_media: false,
+                id: rm_inline_id,
+                is_from_self: false,
+                max_retry_attempts: 0,
+                retry_attempt: 0,
+                round_trip_time: None,
+                session_id: sess.id,
+                status: RoomMessageStatus::Received,
+                text: "im3:ABCD".to_owned(),
+                timestamp: 1_700_002_101,
+            },
+            rid,
+            false,
+            None,
+        )
+        .unwrap();
+    assert!(
+        !store
+            .fetch_room_message(rm_mecp_id)
+            .unwrap()
+            .unwrap()
+            .has_inline_media
+    );
+    assert!(
+        store
+            .fetch_room_message(rm_inline_id)
+            .unwrap()
+            .unwrap()
+            .has_inline_media
+    );
+
+    let cancel = AtomicBool::new(false);
+    let ch_hits = store
+        .search_channel_messages(rid, ch_id, "injury", false, 50, &cancel)
+        .unwrap();
+    assert_eq!(ch_hits.len(), 1);
+    assert_eq!(ch_hits[0].id, in_mecp.id);
+    assert_eq!(ch_hits[0].text, "MECP/0/M01 T01 ridge");
+    assert!(
+        store
+            .search_channel_messages(rid, ch_id, "ABCD", false, 50, &cancel)
+            .unwrap()
+            .is_empty(),
+        "MCOimg base91 payload must not hit messages_fts"
+    );
+    let rm_hits = store
+        .search_room_messages(rid, sess.id, "storm approaching", false, 50, &cancel)
+        .unwrap();
+    assert_eq!(rm_hits.len(), 1);
+    assert_eq!(rm_hits[0].id, rm_mecp_id);
+    assert!(
+        store
+            .search_room_messages(rid, sess.id, "ABCD", false, 50, &cancel)
+            .unwrap()
+            .is_empty(),
+        "room inline MCOimg must not hit room_messages_fts"
+    );
+
+    let r1 = TextRule {
+        id: u16_id(1230),
+        phrase: "spam".to_owned(),
+        look_in: TextRuleLookIn::Message,
+        match_kind: TextRuleMatchKind::Contains,
+    };
+    let r2 = TextRule {
+        id: u16_id(1231),
+        phrase: "bot".to_owned(),
+        look_in: TextRuleLookIn::Sender,
+        match_kind: TextRuleMatchKind::WholeField,
+    };
+    let blank = TextRule {
+        id: u16_id(1232),
+        phrase: "   ".to_owned(),
+        look_in: TextRuleLookIn::MessageOrSender,
+        match_kind: TextRuleMatchKind::Contains,
+    };
+    assert!(store.upsert_text_rule(&r1).unwrap());
+    assert!(store.upsert_text_rule(&r2).unwrap());
+    assert!(!store.upsert_text_rule(&blank).unwrap());
+    assert_eq!(
+        store.fetch_text_rules().unwrap(),
+        vec![r1.clone(), r2.clone()]
+    );
+
+    let mut r1_updated = r1.clone();
+    r1_updated.phrase = "ad-spam".to_owned();
+    assert!(store.upsert_text_rule(&r1_updated).unwrap());
+    assert_eq!(
+        store.fetch_text_rules().unwrap(),
+        vec![r1_updated.clone(), r2.clone()]
+    );
+    assert!(store.delete_text_rule(r2.id).unwrap());
+    assert!(!store.delete_text_rule(r2.id).unwrap());
+    assert_eq!(store.fetch_text_rules().unwrap(), vec![r1_updated.clone()]);
+
+    let pref = TextRulesPreference::new(
+        BTreeMap::from([
+            (TextRulesKind::PublicChannel, TextRulesSelection::Off),
+            (
+                TextRulesKind::PrivateChannel,
+                TextRulesSelection::Fixed(BTreeSet::from([TextRulesKey {
+                    radio_id: rid,
+                    conversation_id: ch_id,
+                }])),
+            ),
+            (
+                TextRulesKind::DirectMessage,
+                TextRulesSelection::Fixed(BTreeSet::from([TextRulesKey {
+                    radio_id: rid,
+                    conversation_id: cid,
+                }])),
+            ),
+            (
+                TextRulesKind::Room,
+                TextRulesSelection::Fixed(BTreeSet::from([TextRulesKey {
+                    radio_id: rid,
+                    conversation_id: sess.id,
+                }])),
+            ),
+        ]),
+        vec![r2.clone(), r1_updated.clone()],
+    );
+    store.save_text_rules_preference(&pref).unwrap();
+    assert_eq!(store.fetch_text_rules_preference().unwrap(), pref);
+
+    assert!(
+        store
+            .set_conversation_text_rules_override(
+                TextRulesKind::DirectMessage,
+                TextRulesKey {
+                    radio_id: rid,
+                    conversation_id: cid,
+                },
+                Some(false),
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .fetch_text_rules_preference()
+            .unwrap()
+            .selection(TextRulesKind::DirectMessage),
+        &TextRulesSelection::Fixed(BTreeSet::new())
+    );
+}
+
+#[test]
+fn admitted_seq_covering_indexes_use_seekle_without_deferred_seek_and_enforce_split_delivery_status()
+ {
+    use mc1_store::backup::dto::{
+        BroadcastDeliveryStatus, DmDeliveryStatus, MessageDto, MessagePayloadKind, MessageStatus,
+        RoomMessageDto, RoomMessageStatus,
+    };
+    use mc1_store::store::messages::{MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING};
+    use mc1_store::store::rooms::{REMOTE_NODE_ROLE_ROOM_SERVER, RoomSessionPresentation};
+    use rusqlite::params;
+
+    let dir = tempdir().unwrap();
+    let store = SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap();
+    let rid = u16_id(1301);
+    let cid = u16_id(1302);
+    let ch_id = u16_id(1303);
+    store
+        .with_write_tx(|tx| {
+            seed_radio_and_contact(tx, rid, cid);
+            seed_channel(tx, ch_id, rid, "Ops", 0x88);
+            Ok(())
+        })
+        .unwrap();
+    let sess = store
+        .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+            radio_id: rid,
+            public_key: vec![0x99; 32],
+            name: "OpsRoom".to_owned(),
+            role: REMOTE_NODE_ROLE_ROOM_SERVER,
+            latitude: 0.0,
+            longitude: 0.0,
+        })
+        .unwrap();
+
+    for (sql, expected_idx) in [
+        (
+            "SELECT MAX(admitted_seq) FROM messages WHERE contact_id = X'00' AND contact_id IS NOT NULL;",
+            "idx_messages_contact_admitted_seq",
+        ),
+        (
+            "SELECT MAX(admitted_seq) FROM messages WHERE channel_id = X'00' AND channel_id IS NOT NULL;",
+            "idx_messages_channel_admitted_seq",
+        ),
+        (
+            "SELECT MAX(admitted_seq) FROM room_messages WHERE session_id = X'00';",
+            "idx_room_messages_session_admitted_seq",
+        ),
+    ] {
+        let (plan, opcodes) = store
+            .with_read(|conn| {
+                let mut plan_stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                let plan = plan_stmt
+                    .query_map([], |r| r.get::<_, String>(3))?
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join(" | ");
+                let mut op_stmt = conn.prepare(&format!("EXPLAIN {sql}"))?;
+                let opcodes = op_stmt
+                    .query_map([], |r| r.get::<_, String>(1))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((plan, opcodes))
+            })
+            .unwrap();
+        assert!(
+            plan.contains("COVERING INDEX") && plan.contains(expected_idx),
+            "expected COVERING INDEX {expected_idx}, got: {plan}"
+        );
+        assert!(
+            opcodes.iter().any(|op| op == "SeekLE"),
+            "expected SeekLE opcode for {expected_idx}, got: {opcodes:?}"
+        );
+        assert!(
+            opcodes.iter().all(|op| op != "DeferredSeek"),
+            "unexpected DeferredSeek opcode for {expected_idx}: {opcodes:?}"
+        );
+    }
+
+    let forbidden_rootpages: std::collections::BTreeSet<i64> = store
+        .with_read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT rootpage FROM sqlite_master WHERE tbl_name IN ('messages', 'room_messages') AND rootpage IS NOT NULL;",
+            )?;
+            let pages = stmt
+                .query_map([], |r| r.get::<_, i64>(0))?
+                .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+            Ok(pages)
+        })
+        .unwrap();
+    assert!(
+        !forbidden_rootpages.is_empty(),
+        "positive witness: messages/room_messages rootpages must exist"
+    );
+
+    for sql in [
+        "SELECT COALESCE(SUM(MAX(unread_count, has_unread_reminder)), 0)
+         FROM contacts
+         WHERE radio_id = X'00'
+           AND (unread_count > 0 OR has_unread_reminder != 0)
+           AND is_muted = 0
+           AND is_blocked = 0
+           AND type_raw_value != 2;",
+        "SELECT COALESCE(SUM(CASE WHEN notification_level = 1 THEN unread_mention_count ELSE MAX(unread_count, has_unread_reminder) END), 0)
+         FROM channels
+         WHERE radio_id = X'00'
+           AND notification_level != 0
+           AND (unread_count > 0 OR unread_mention_count > 0 OR has_unread_reminder != 0);",
+        "SELECT COALESCE(SUM(MAX(unread_count, has_unread_reminder)), 0)
+         FROM remote_node_sessions
+         WHERE radio_id = X'00'
+           AND notification_level != 0
+           AND (unread_count > 0 OR has_unread_reminder != 0)
+           AND role_raw_value = 3;",
+        "UPDATE contacts SET has_unread_reminder = 1 WHERE id = X'00';",
+        "UPDATE channels SET has_unread_reminder = 1 WHERE id = X'00';",
+        "UPDATE remote_node_sessions SET has_unread_reminder = 1 WHERE id = X'00';",
+    ] {
+        let (plan, opened_pages) = store
+            .with_read(|conn| {
+                let mut plan_stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                let plan = plan_stmt
+                    .query_map([], |r| r.get::<_, String>(3))?
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join(" | ");
+                let mut op_stmt = conn.prepare(&format!("EXPLAIN {sql}"))?;
+                let opened = op_stmt
+                    .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, i64>(3)?)))?
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .filter(|(op, _)| op == "OpenRead" || op == "OpenWrite")
+                    .map(|(_, p2)| p2)
+                    .collect::<Vec<_>>();
+                Ok((plan, opened))
+            })
+            .unwrap();
+        assert!(
+            !plan.contains("messages") && !plan.contains("room_messages"),
+            "query must not scan messages or room_messages, got plan: {plan}"
+        );
+        assert!(
+            !opened_pages.is_empty(),
+            "positive witness: query must open at least one table/index btree"
+        );
+        assert!(
+            opened_pages
+                .iter()
+                .all(|p| !forbidden_rootpages.contains(p)),
+            "VDBE must not open any messages/room_messages btree: opened={opened_pages:?}, forbidden={forbidden_rootpages:?}"
+        );
+    }
+
+    store
+        .with_write_tx(|tx| {
+            type BadMsgCase<'a> = (Option<&'a [u8]>, Option<&'a [u8]>, i64, &'a str);
+            let bad_msg_cases: &[BadMsgCase<'_>] = &[
+                (Some(&cid[..]), None, 0, "delivered"),
+                (Some(&cid[..]), None, 0, "sent"),
+                (Some(&cid[..]), None, 0, "pending"),
+                (Some(&cid[..]), None, 0, "failed"),
+                (None, Some(&ch_id[..]), 0, "delivered"),
+                (Some(&cid[..]), None, 1, "received"),
+                (None, Some(&ch_id[..]), 1, "delivered"),
+                (None, Some(&ch_id[..]), 1, "received"),
+            ];
+            for (idx, &(c, ch, dir_val, status)) in bad_msg_cases.iter().enumerate() {
+                let mid = u16_id(1310 + idx as u32);
+                let err = tx.execute(
+                    "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at, sort_date, direction_raw_value, status, text_type_raw_value, path_length)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'bad', 100, 100.0, 100.0, ?6, ?7, 0, 0);",
+                    params![(idx + 1) as i64, &mid[..], &rid[..], c, ch, dir_val, status],
+                );
+                assert!(
+                    err.is_err(),
+                    "SQLite CHECK must reject dir={dir_val} ch={} status={status}",
+                    ch.is_some()
+                );
+            }
+            for (idx, &(from_self, status)) in [
+                (0i64, "delivered"),
+                (0, "sent"),
+                (0, "pending"),
+                (1, "delivered"),
+                (1, "received"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let rmid = u16_id(1330 + idx as u32);
+                let err = tx.execute(
+                    "INSERT INTO room_messages (admitted_seq, id, session_id, author_key_prefix, text, timestamp, created_at, is_from_self, deduplication_key, status)
+                     VALUES (?1, ?2, ?3, X'01020304', 'bad', 100, 100.0, ?4, 'dk', ?5);",
+                    params![(idx + 10) as i64, &rmid[..], &sess.id[..], from_self, status],
+                );
+                assert!(
+                    err.is_err(),
+                    "SQLite CHECK must reject room is_from_self={from_self} status={status}"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let mk_msg = |id, contact_id, channel_id, direction, status| MessageDto {
+        ack_code: None,
+        admitted_seq: 0,
+        channel_id,
+        contact_id,
+        contains_self_mention: false,
+        created_at: 1_700_003_000.0,
+        deduplication_key: None,
+        direction,
+        failure_seen: false,
+        has_inline_media: false,
+        has_wire_send_time: true,
+        heard_repeats: 0,
+        id,
+        link_preview_fetched: false,
+        link_preview_icon_data: None,
+        link_preview_image_data: None,
+        link_preview_title: None,
+        link_preview_url: None,
+        max_retry_attempts: 0,
+        media_blob: None,
+        mention_seen: false,
+        path_length: 0,
+        path_nodes: None,
+        payload_kind: MessagePayloadKind::Text,
+        radio_id: rid,
+        reaction_sender_name: None,
+        reaction_summary: None,
+        reaction_target_message_id: None,
+        region_scope: None,
+        region_scope_matches: Vec::new(),
+        reply_to_id: None,
+        retry_attempt: 0,
+        round_trip_time: None,
+        route_type: None,
+        rssi: None,
+        send_count: 1,
+        sender_key_prefix: None,
+        sender_node_name: None,
+        sender_timestamp: None,
+        snr: None,
+        sort_date: 1_700_003_000.0,
+        status,
+        text: "body".to_owned(),
+        text_type: 0,
+        timestamp: 1_700_003_000,
+        timestamp_corrected: false,
+        transport_raw_value: None,
+    };
+
+    assert!(
+        store
+            .save_message(&mk_msg(
+                u16_id(1350),
+                Some(cid),
+                None,
+                MESSAGE_DIRECTION_INCOMING,
+                MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered),
+            ))
+            .is_err()
+    );
+    assert!(
+        store
+            .save_message(&mk_msg(
+                u16_id(1351),
+                None,
+                Some(ch_id),
+                MESSAGE_DIRECTION_OUTGOING,
+                MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered),
+            ))
+            .is_err()
+    );
+
+    let dm_id = u16_id(1352);
+    let ch_msg_id = u16_id(1353);
+    store
+        .save_message(&mk_msg(
+            dm_id,
+            Some(cid),
+            None,
+            MESSAGE_DIRECTION_OUTGOING,
+            MessageStatus::DmOutgoing(DmDeliveryStatus::Pending),
+        ))
+        .unwrap();
+    store
+        .save_message(&mk_msg(
+            ch_msg_id,
+            None,
+            Some(ch_id),
+            MESSAGE_DIRECTION_OUTGOING,
+            MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Pending),
+        ))
+        .unwrap();
+
+    assert!(
+        store
+            .update_message_status_unless_delivered_with_reaction(
+                ch_msg_id,
+                MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered),
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .update_message_ack(
+                ch_msg_id,
+                0xAABB_CCDD,
+                DmDeliveryStatus::Delivered,
+                Some(50)
+            )
+            .is_err()
+    );
+    store
+        .update_message_status_unless_delivered_with_reaction(
+            ch_msg_id,
+            MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Sent),
+        )
+        .unwrap();
+    assert_eq!(
+        store.fetch_message(ch_msg_id).unwrap().unwrap().status,
+        MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Sent)
+    );
+
+    store
+        .update_message_ack(dm_id, 0x1122_3344, DmDeliveryStatus::Delivered, Some(80))
+        .unwrap();
+    assert_eq!(
+        store.fetch_message(dm_id).unwrap().unwrap().status,
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered)
+    );
+    let no_downgrade = store
+        .update_message_status_unless_delivered_with_reaction(
+            dm_id,
+            MessageStatus::DmOutgoing(DmDeliveryStatus::Failed),
+        )
+        .unwrap();
+    assert!(!no_downgrade.updated);
+
+    let room_in_id = u16_id(1354);
+    let room_out_id = u16_id(1355);
+    store
+        .insert_received_room_post_with_rules(
+            &RoomMessageDto {
+                ack_code: None,
+                admitted_seq: 0,
+                author_key_prefix: vec![0xAA, 0xBB, 0xCC, 0xDD],
+                author_name: Some("Peer".to_owned()),
+                created_at: 1_700_003_100.0,
+                deduplication_key: "rm-in".to_owned(),
+                failure_seen: false,
+                has_inline_media: false,
+                id: room_in_id,
+                is_from_self: false,
+                max_retry_attempts: 0,
+                retry_attempt: 0,
+                round_trip_time: None,
+                session_id: sess.id,
+                status: RoomMessageStatus::Received,
+                text: "room in".to_owned(),
+                timestamp: 1_700_003_100,
+            },
+            rid,
+            true,
+            None,
+        )
+        .unwrap();
+    assert!(
+        store
+            .update_room_message_status(room_in_id, BroadcastDeliveryStatus::Failed, None, None)
+            .is_err()
+    );
+    store
+        .insert_outgoing_room_message(&RoomMessageDto {
+            ack_code: None,
+            admitted_seq: 0,
+            author_key_prefix: vec![0x01, 0x02, 0x03, 0x04],
+            author_name: Some("Me".to_owned()),
+            created_at: 1_700_003_200.0,
+            deduplication_key: "rm-out".to_owned(),
+            failure_seen: false,
+            has_inline_media: false,
+            id: room_out_id,
+            is_from_self: true,
+            max_retry_attempts: 3,
+            retry_attempt: 0,
+            round_trip_time: None,
+            session_id: sess.id,
+            status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Pending),
+            text: "room out".to_owned(),
+            timestamp: 1_700_003_200,
+        })
+        .unwrap();
+    store
+        .update_room_message_status(room_out_id, BroadcastDeliveryStatus::Sent, None, None)
+        .unwrap();
+    store
+        .update_room_message_status(room_out_id, BroadcastDeliveryStatus::Failed, None, None)
+        .unwrap();
+    assert_eq!(
+        store
+            .fetch_room_message(room_out_id)
+            .unwrap()
+            .unwrap()
+            .status,
+        RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Failed)
+    );
 }

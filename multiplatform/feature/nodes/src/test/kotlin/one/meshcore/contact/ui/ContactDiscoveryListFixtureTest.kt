@@ -107,7 +107,7 @@ class ContactDiscoveryListFixtureTest {
     private suspend fun seedNode(radio: Uuid, name: String, key: ByteArray) {
         val devicePk = ByteArray(PUBLIC_KEY_SIZE) { if (radio == RADIO_A) 0xA1.toByte() else 0xB2.toByte() }
         runtime.seedBackup(
-            devices = listOf(testDeviceDto(radioID = radio, publicKey = devicePk, isActive = radio == RADIO_A)),
+            devices = listOf(testDeviceDto(radioID = radio, publicKey = devicePk)),
             discoveredNodes = listOf(
                 testDiscoveredNodeDto(
                     radioID = radio,

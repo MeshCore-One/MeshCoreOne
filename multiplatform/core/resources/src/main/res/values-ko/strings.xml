@@ -59,6 +59,9 @@
     <string name="chats_contact_info_has_location">위치 있음</string>
     <string name="chats_input_placeholder_direct_message">다이렉트 메시지</string>
     <string name="chats_channel_default_name">채널 %1$d</string>
+    <string name="chats_channel_unnamed">Channel</string>
+    <string name="chats_channel_read_only_banner">Channel not on radio — read-only</string>
+    <string name="chats_channel_read_only_hint">Rejoin this channel to a radio slot to send messages.</string>
     <string name="chats_channel_type_public">공개 채널</string>
     <string name="chats_channel_type_private">비공개 채널</string>
     <string name="chats_channel_header_region">지역: %1$s</string>
@@ -1076,9 +1079,11 @@
     <string name="localizable_error_message_service_invalid_recipient">이 수신자에게는 메시지를 보낼 수 없습니다.</string>
     <string name="localizable_error_message_service_message_too_long">메시지가 허용된 최대 길이를 초과합니다.</string>
     <string name="localizable_error_message_service_channel_data_unsupported">이 이미지는 무선 기기가 펌웨어 1.15 이상을 실행해야 보낼 수 있습니다.</string>
+    <string name="localizable_error_message_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_not_connected">기기에 연결되어 있지 않습니다.</string>
     <string name="localizable_error_channel_service_channel_not_found">채널을 찾을 수 없습니다.</string>
     <string name="localizable_error_channel_service_invalid_channel_index">잘못된 채널 인덱스입니다.</string>
+    <string name="localizable_error_channel_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_secret_hashing_failed">채널 비밀 키를 해시하지 못했습니다.</string>
     <string name="localizable_error_channel_service_save_failed">채널을 저장하지 못했습니다: %1$s</string>
     <string name="localizable_error_channel_service_send_failed">전송 실패: %1$s</string>
@@ -3189,6 +3194,9 @@
     <string name="android_connection_status_accessibility_label">무전기 연결 상태</string>
     <string name="android_settings_danger_zone_alert_reset_message">연락처, 메시지, 설정을 포함한 모든 기기 데이터가 지워집니다.</string>
     <string name="android_settings_danger_zone_alert_reset_message_ble_settings">연락처, 메시지, 설정을 포함한 모든 기기 데이터가 지워집니다. 이 무전기가 Android 블루투스 설정에 페어링되어 있다면 다시 페어링하기 전에 해당 설정에서 등록을 해제하세요.</string>
+    <string name="android_chats_channel_not_slotted_banner_title">읽기 전용 채널</string>
+    <string name="android_chats_channel_not_slotted_banner_subtitle">무전기 슬롯에 할당되지 않았습니다. 다시 참여하기 전까지 기록만 읽을 수 있습니다.</string>
+    <string name="android_localizable_error_channel_not_slotted">이 채널은 무전기 슬롯에 할당되어 있지 않습니다.</string>
     <plurals name="android_remotenodes_status_uptime_days">
         <item quantity="other">%1$d일 %2$d시간 %3$d분</item>
     </plurals>

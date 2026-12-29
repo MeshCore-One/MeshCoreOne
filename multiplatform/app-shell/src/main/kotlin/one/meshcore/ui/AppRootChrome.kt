@@ -90,7 +90,7 @@ internal suspend fun openMentionLink(target: LinkTarget.Mention, viewModel: AppR
         )
     ) {
         is MentionTapResult.NavigateToContact -> {
-            viewModel.coordinator.navigateToContactDetail(result.contact.id.value)
+            viewModel.coordinator.navigateToContactDetail(result.contact.id)
             null
         }
         is MentionTapResult.Picker -> ShellSheetRoute.MentionPicker(
@@ -105,7 +105,7 @@ internal suspend fun openHashtagLink(target: LinkTarget.Hashtag, viewModel: AppR
     val radio = viewModel.activePartition?.currentRadioId()
     val result = resolveHashtagTap(rawName = target.name, hasRadio = radio != null) {
         val channels = radio?.let { viewModel.activeConversationListStore()?.fetchChannels(it) }.orEmpty()
-        channels.map { HashtagChannelRef(id = it.id.value, name = it.name) }
+        channels.map { HashtagChannelRef(id = it.id, name = it.name) }
     }
     return when (result) {
         is HashtagTapResult.OpenChannel -> {

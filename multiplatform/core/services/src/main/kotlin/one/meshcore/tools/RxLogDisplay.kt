@@ -74,7 +74,7 @@ val RxLogEntry.messageBody: String?
 val RxLogEntry.channelHashByte: Int?
     get() {
         if (decryptStatus != DecryptStatus.SUCCESS) return null
-        if (channelIndex == null) return null
+        if (channelID == null) return null
         if (packetPayload.isEmpty()) return null
         return packetPayload[0].toInt() and BYTE_MASK
     }

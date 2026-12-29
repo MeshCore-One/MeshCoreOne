@@ -256,7 +256,12 @@ struct NodesContactInvalidationTests {
     let publicKey = Data(repeating: 1, count: ProtocolLimits.publicKeySize)
     let deviceID = UUID()
     let devices: [DeviceDTO] = if let seededRadioID {
-      [DeviceDTO.testFixture(id: deviceID, radioID: seededRadioID, publicKey: publicKey, nodeName: "Fixture")]
+      [DeviceDTO.testFixture(
+        radioID: seededRadioID,
+        publicKey: publicKey,
+        nodeName: "Fixture",
+        connectionMethods: [.bluetooth(peripheralUUID: deviceID, displayName: "Fixture")]
+      )]
     } else {
       []
     }

@@ -23,7 +23,7 @@ struct GlobalChatSearchStateTests {
       id: id,
       radioID: radioID,
       contactID: contactID,
-      channelIndex: nil,
+      channelID: nil,
       text: text,
       timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
@@ -47,7 +47,7 @@ struct GlobalChatSearchStateTests {
   private func makeChannelMessage(
     id: UUID = UUID(),
     radioID: UUID,
-    channelIndex: UInt8,
+    channelID: UUID,
     text: String,
     timestamp: UInt32
   ) -> MessageDTO {
@@ -55,7 +55,7 @@ struct GlobalChatSearchStateTests {
       id: id,
       radioID: radioID,
       contactID: nil,
-      channelIndex: channelIndex,
+      channelID: channelID,
       text: text,
       timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
@@ -105,7 +105,7 @@ struct GlobalChatSearchStateTests {
     let channel = ChannelDTO(
       id: UUID(),
       radioID: radioID,
-      index: 1,
+      slotIndex: 1,
       name: "Ops",
       secret: Data(repeating: 0x22, count: 16),
       isEnabled: true,
@@ -139,7 +139,7 @@ struct GlobalChatSearchStateTests {
     try await store.saveMessage(makeChannelMessage(
       id: channelID,
       radioID: radioID,
-      channelIndex: channel.index,
+      channelID: channel.id,
       text: "Trailhead open",
       timestamp: 200
     ))

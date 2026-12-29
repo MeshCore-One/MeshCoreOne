@@ -1,6 +1,7 @@
 use crate::error::StorageError;
 
 pub type UuidBytes = [u8; 16];
+pub type BleMacBytes = [u8; 6];
 
 #[cfg(feature = "uniffi")]
 type StoreUuidBytes = [u8; 16];
@@ -13,6 +14,20 @@ uniffi::custom_type!(StoreUuidBytes, Vec<u8>, {
         let len = v.len();
         v.try_into()
             .map_err(|_| uniffi::deps::anyhow::anyhow!("UuidBytes must be 16 bytes, got {len}"))
+    },
+});
+
+#[cfg(feature = "uniffi")]
+type StoreBleMacBytes = [u8; 6];
+
+#[cfg(feature = "uniffi")]
+uniffi::custom_type!(StoreBleMacBytes, Vec<u8>, {
+    remote,
+    lower: |v| v.to_vec(),
+    try_lift: |v| {
+        let len = v.len();
+        v.try_into()
+            .map_err(|_| uniffi::deps::anyhow::anyhow!("BleMacBytes must be 6 bytes, got {len}"))
     },
 });
 

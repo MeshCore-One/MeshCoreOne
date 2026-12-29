@@ -474,6 +474,22 @@ extension RustRadioWiFiCredentials {
   }
 }
 
+extension ContactFrame {
+  var ffiMeshContact: MC1FFIBindings.MeshContact {
+    MC1FFIBindings.MeshContact(
+      publicKey: publicKey,
+      contactType: MC1FFIBindings.ContactType(wireRawValue: typeRawValue),
+      flags: flags,
+      outPath: MC1FFIBindings.MeshPath(wirePathLength: outPathLength, wireBytes: outPath),
+      advertisedName: name,
+      lastAdvertisementSecs: lastAdvertTimestamp,
+      latitudeE6: ContactDTO.degreesToMicrodegrees(latitude),
+      longitudeE6: ContactDTO.degreesToMicrodegrees(longitude),
+      lastModifiedSecs: lastModified
+    )
+  }
+}
+
 extension ContactDTO {
   var ffiMeshContact: MC1FFIBindings.MeshContact {
     MC1FFIBindings.MeshContact(
@@ -534,6 +550,8 @@ enum RustErrorBridge {
       "Unsupported database schema version \(found) (max supported \(maxSupported))."
     case .RadioErasePending:
       "A radio erase operation is pending."
+    case .VirtualLocalCliNotAllowed:
+      "Operation is not allowed on the virtual local CLI contact."
     case let .BackupFileTooLarge(actualBytes, maxBytes):
       "Backup file is too large (\(actualBytes) bytes, max \(maxBytes))."
     case let .BackupDecompressedTooLarge(maxBytes):
@@ -647,6 +665,8 @@ enum RustErrorBridge {
       "Session not found."
     case .contactNotFound:
       "Contact not found."
+    case .channelNotSlotted:
+      "Channel is not assigned to a radio slot."
     case .permissionDenied:
       "Permission denied."
     case .invalidPasswordLength:
@@ -667,6 +687,7 @@ enum RustErrorBridge {
          .sensorSettingRejected,
          .sensorOutcomeUnknown,
          .removeFromWatchlistBeforeUnfavorite,
+         .virtualLocalCliNotAllowed,
          .radioCliRejected,
          .powerOffUnsupported,
          .invalidChannelSecret,
@@ -693,6 +714,8 @@ enum RustErrorBridge {
       "Sensor operation outcome is unknown."
     case .removeFromWatchlistBeforeUnfavorite:
       "Remove contact from watchlist before unfavoriting."
+    case .virtualLocalCliNotAllowed:
+      "Operation is not allowed on the virtual local CLI contact."
     case let .radioCliRejected(text):
       text
     case .powerOffUnsupported:
@@ -742,6 +765,8 @@ enum RustErrorBridge {
     switch ffiError {
     case .NotFound:
       if let notFoundError { return notFoundError }
+    case .VirtualLocalCliNotAllowed, .Op(error: .virtualLocalCliNotAllowed):
+      return PersistenceStoreError.virtualLocalCliNotAllowed
     case .Op(error: .contactNotFound):
       return notFoundError ?? PersistenceStoreError.contactNotFound
     default:
@@ -823,6 +848,7 @@ enum RustErrorBridge {
          .writeRejected,
          .storageError,
          .sessionNotFound,
+         .channelNotSlotted,
          .permissionDenied,
          .passwordNotFound,
          .messageTooLong,
@@ -830,6 +856,7 @@ enum RustErrorBridge {
          .floodRouted,
          .sensorSettingRejected,
          .removeFromWatchlistBeforeUnfavorite,
+         .virtualLocalCliNotAllowed,
          .radioCliRejected,
          .noAvailableChannelSlot:
       .unknown(describeOpError(op))
@@ -876,6 +903,8 @@ enum RustErrorBridge {
       return ContactServiceError.contactTableFull
     case .Op(error: .removeFromWatchlistBeforeUnfavorite):
       return ContactServiceError.removeFromWatchlistBeforeUnfavorite
+    case .VirtualLocalCliNotAllowed, .Op(error: .virtualLocalCliNotAllowed):
+      return ContactServiceError.virtualLocalCliNotAllowed
     case .Op(error: .invalidResponse), .Op(error: .parseError):
       return ContactServiceError.invalidResponse
     case .Op(error: .writeFailed), .Op(error: .writeRejected):
@@ -897,6 +926,8 @@ enum RustErrorBridge {
       return ChannelServiceError.notConnected
     case .NotFound:
       return ChannelServiceError.channelNotFound
+    case .Op(error: .channelNotSlotted):
+      return ChannelServiceError.channelNotSlotted
     case .InvalidArgument, .Op(error: .invalidInput):
       return ChannelServiceError.invalidChannelIndex
     case let .Storage(detail), let .Op(error: .storageError(detail)):
@@ -957,6 +988,8 @@ enum RustErrorBridge {
       return MessageServiceError.messageTooLong
     case .ChannelDataUnsupported:
       return MessageServiceError.channelDataUnsupported
+    case .Op(error: .channelNotSlotted):
+      return MessageServiceError.channelNotSlotted
     case .NotFound, .Op(error: .contactNotFound):
       return MessageServiceError.contactNotFound
     case let .InvalidArgument(detail):

@@ -32,8 +32,8 @@ suspend fun NotificationCoordinator.consumeQuickReplyDraft(
     acceptsDraft: () -> Boolean = { true },
 ): String? = drafts.consumeDraft(key, acceptsDraft)
 
-suspend fun NotificationCoordinator.clearQuickReplyChannelDrafts(radioID: Uuid, indices: Set<Int>) =
-    drafts.clearChannelDrafts(radioID, indices)
+suspend fun NotificationCoordinator.clearQuickReplyChannelDrafts(radioID: Uuid, channelIDs: Set<Uuid>) =
+    drafts.clearChannelDrafts(radioID, channelIDs)
 
 suspend fun NotificationCoordinator.clearQuickReplyRadioDrafts(radioID: Uuid) = drafts.clearRadioDrafts(radioID)
 
@@ -67,8 +67,8 @@ internal suspend fun NotificationCoordinator.postReactionNotification(notice: Re
     val onOpenThread = isForeground &&
         when {
             notice.contactID != null -> activeConversation.activeContactID() == notice.contactID
-            notice.channelIndex != null ->
-                activeConversation.activeChannel() == ActiveChannel(notice.radioID, notice.channelIndex)
+            notice.channelID != null ->
+                activeConversation.activeChannel() == ActiveChannel(notice.radioID, notice.channelID)
             else -> false
         }
     if (!NotificationGate.shouldPostReaction(onOpenThread)) return
@@ -79,7 +79,7 @@ internal suspend fun NotificationCoordinator.postReactionNotification(notice: Re
             messagePreview = notice.messagePreview,
             messageID = notice.messageID,
             contactID = notice.contactID,
-            channelIndex = notice.channelIndex,
+            channelID = notice.channelID,
             radioID = notice.radioID,
             playSound = preferences.snapshot().soundEnabled,
         ),
@@ -105,23 +105,24 @@ internal suspend fun NotificationCoordinator.postNewContactNotification(
     )
 }
 
-fun channelRowIdForNotification(channelsOnNotificationRadio: List<ChannelDto>, channelIndex: Int): Uuid? =
-    channelsOnNotificationRadio.firstOrNull { it.index == channelIndex }?.id
+fun channelRowIdForNotification(channelsOnNotificationRadio: List<ChannelDto>, channelID: Uuid): Uuid? =
+    channelsOnNotificationRadio.firstOrNull { it.id == channelID }?.id
 
 fun markReadChatConversation(target: ConversationTarget, contactRadioId: Uuid?): ChatConversationID? = when (target) {
     is ConversationTarget.Direct ->
         contactRadioId?.let { ChatConversationID.dm(it, target.contactID) }
     is ConversationTarget.Channel ->
-        ChatConversationID.channel(target.radioID, target.channelIndex)
+        ChatConversationID.channel(target.radioID, target.channelID)
     is ConversationTarget.Room -> null
 }
 
 suspend fun sendQuickReplyOnRadio(
     target: ConversationTarget,
     fetchContact: suspend (Uuid) -> ContactDto?,
+    fetchChannel: suspend (Uuid) -> ChannelDto?,
     isConnectionReady: (Uuid) -> Boolean,
     sendDirect: suspend (ContactDto) -> Unit,
-    sendChannel: suspend (index: Int, radioID: Uuid) -> Unit,
+    sendChannel: suspend (ChannelDto) -> Unit,
 ): Boolean = when (target) {
     is ConversationTarget.Direct -> {
         val contact = fetchContact(target.contactID)
@@ -133,10 +134,12 @@ suspend fun sendQuickReplyOnRadio(
         }
     }
     is ConversationTarget.Channel -> {
-        if (!isConnectionReady(target.radioID)) {
+        val channel = fetchChannel(target.channelID)
+        val slottedOnRadio = channel != null && channel.radioID == target.radioID && channel.isSlotted
+        if (!slottedOnRadio || !isConnectionReady(target.radioID)) {
             false
         } else {
-            sendChannel(target.channelIndex, target.radioID)
+            sendChannel(channel)
             true
         }
     }
@@ -219,13 +222,13 @@ class QuickReplyDraftStore(
         removed.text
     }
 
-    suspend fun clearChannelDrafts(radioID: Uuid, indices: Set<Int>) {
-        if (indices.isEmpty()) return
+    suspend fun clearChannelDrafts(radioID: Uuid, channelIDs: Set<Uuid>) {
+        if (channelIDs.isEmpty()) return
         mutex.withLock {
             ensureHydratedLocked()
             var removedAny = false
-            for (index in indices) {
-                if (drafts.remove(ConversationKey.channel(radioID, index).value) != null) {
+            for (channelID in channelIDs) {
+                if (drafts.remove(ConversationKey.channel(radioID, channelID).value) != null) {
                     removedAny = true
                 }
             }
@@ -235,9 +238,12 @@ class QuickReplyDraftStore(
 
     suspend fun clearRadioDrafts(radioID: Uuid) = mutex.withLock {
         ensureHydratedLocked()
-        val channelPrefix = "$CHANNEL_PREFIX${radioID.value}-"
+        val channelPrefix = "$CHANNEL_PREFIX${radioID.value}:"
+        val legacyChannelPrefix = "$CHANNEL_PREFIX${radioID.value}-"
         val removedAny = drafts.entries.removeAll { (key, entry) ->
-            entry.radioID == radioID.value || key.startsWith(channelPrefix)
+            entry.radioID == radioID.value ||
+                key.startsWith(channelPrefix) ||
+                key.startsWith(legacyChannelPrefix)
         }
         if (removedAny) persistLocked()
     }
@@ -294,21 +300,25 @@ value class ConversationKey(val value: String) {
     }
 
     private fun parseChannelKey(rest: String): ConversationTarget.Channel? {
-        val index = rest.substringAfterLast('-').toIntOrNull() ?: return null
-        val radioHex = rest.substringBeforeLast('-', missingDelimiterValue = "").takeIf { it.isNotEmpty() }
-            ?: return null
-        return runCatching { ConversationTarget.Channel(Uuid.normalized(radioHex), index) }.getOrNull()
+        val separator = rest.indexOf(CHANNEL_SEPARATOR)
+        if (separator <= 0 || separator == rest.lastIndex) return null
+        val radioHex = rest.substring(0, separator)
+        val channelHex = rest.substring(separator + 1)
+        val radioID = Uuid.parseOrNull(radioHex) ?: return null
+        val channelID = Uuid.parseOrNull(channelHex) ?: return null
+        return ConversationTarget.Channel(radioID, channelID)
     }
 
     companion object {
         const val DM_PREFIX = "dm-"
         const val CHANNEL_PREFIX = "channel-"
         const val ROOM_PREFIX = "room-"
+        private const val CHANNEL_SEPARATOR = ':'
 
         fun direct(contactID: Uuid): ConversationKey = ConversationKey("$DM_PREFIX${contactID.value}")
 
-        fun channel(radioID: Uuid, channelIndex: Int): ConversationKey =
-            ConversationKey("$CHANNEL_PREFIX${radioID.value}-$channelIndex")
+        fun channel(radioID: Uuid, channelID: Uuid): ConversationKey =
+            ConversationKey("$CHANNEL_PREFIX${radioID.value}$CHANNEL_SEPARATOR${channelID.value}")
 
         fun room(sessionID: Uuid): ConversationKey = ConversationKey("$ROOM_PREFIX${sessionID.value}")
     }
@@ -318,13 +328,13 @@ fun ConversationKey.carriesDirectMessageActions(): Boolean = target() is Convers
 
 fun ChatConversationID.notificationKey(): ConversationKey = when (val key = conversation) {
     is ChatConversationID.ConversationKey.Dm -> ConversationKey.direct(key.contactID)
-    is ChatConversationID.ConversationKey.Channel -> ConversationKey.channel(radioID, key.channelIndex)
+    is ChatConversationID.ConversationKey.Channel -> ConversationKey.channel(radioID, key.channelID)
 }
 
 sealed interface ConversationTarget {
     data class Direct(val contactID: Uuid) : ConversationTarget
 
-    data class Channel(val radioID: Uuid, val channelIndex: Int) : ConversationTarget
+    data class Channel(val radioID: Uuid, val channelID: Uuid) : ConversationTarget
 
     data class Room(val sessionID: Uuid) : ConversationTarget
 }

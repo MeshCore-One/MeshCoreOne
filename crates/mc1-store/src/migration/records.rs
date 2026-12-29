@@ -1,4 +1,4 @@
-use crate::backup::dto::ConnectionMethodDto;
+use crate::backup::wire_v1_v2::WireConnectionMethodV1V2;
 use crate::codec::uuid_v4::UuidBytes;
 use crate::migration::serde_codecs::{
     base64_or_seq, opt_base64_or_seq, opt_uuid_str_or_bytes, uuid_str_or_bytes,
@@ -28,7 +28,7 @@ migration_row_structs! {
         telemetry_mode_env: u8, advert_location_policy: u8, last_connected: f64,
         last_contact_sync: u32, is_active: bool, ocv_preset: Option<String>,
         applied_radio_preset_id: Option<String>, custom_ocv_array_string: Option<String>,
-        connection_methods: Vec<ConnectionMethodDto>, known_regions: Vec<String>,
+        connection_methods: Vec<WireConnectionMethodV1V2>, known_regions: Vec<String>,
     }
     pub struct ContactMigrationRow {
         #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,
@@ -98,6 +98,8 @@ migration_row_structs! {
         message_hash: String, raw_text: String, received_at: f64, channel_index: Option<u8>,
         #[serde(default, with = "opt_uuid_str_or_bytes")] contact_id: Option<UuidBytes>,
         #[serde(with = "uuid_str_or_bytes")] radio_id: UuidBytes,
+        #[serde(default)] status_raw_value: Option<i64>,
+        #[serde(default)] failure_seen: bool,
     }
     pub struct RemoteNodeSessionMigrationRow {
         #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,

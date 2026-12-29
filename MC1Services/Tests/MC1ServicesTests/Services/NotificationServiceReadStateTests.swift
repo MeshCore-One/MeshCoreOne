@@ -163,26 +163,34 @@ struct NotificationServiceReadStateTests {
   }
 
   @Test
-  func `channel matching preserves another radio and unrelated requests`() async throws {
+  func `channel matching preserves another radio and unrelated requests and optionally clears legacy slot notifications`() async throws {
     let fixture = try Fixture()
     defer { fixture.cleanup() }
     let radioID = UUID()
+    let channelID = UUID()
     let content = UNMutableNotificationContent()
-    content.userInfo = ["channelIndex": 1, "radioID": radioID.uuidString, "type": "reaction"]
+    content.userInfo = ["channelID": channelID.uuidString, "radioID": radioID.uuidString, "type": "reaction"]
+    let legacy = UNMutableNotificationContent()
+    legacy.userInfo = ["channelIndex": 1, "radioID": radioID.uuidString]
     let other = UNMutableNotificationContent()
-    other.userInfo = ["channelIndex": 1, "radioID": UUID().uuidString]
+    other.userInfo = ["channelID": channelID.uuidString, "radioID": UUID().uuidString]
     let otherChannel = UNMutableNotificationContent()
-    otherChannel.userInfo = ["channelIndex": 2, "radioID": radioID.uuidString]
+    otherChannel.userInfo = ["channelID": UUID().uuidString, "radioID": radioID.uuidString]
     fixture.recorder.requests = [
       UNNotificationRequest(identifier: "matching", content: content, trigger: nil),
+      UNNotificationRequest(identifier: "legacy", content: legacy, trigger: nil),
       UNNotificationRequest(identifier: "other-radio", content: other, trigger: nil),
       UNNotificationRequest(identifier: "other-channel", content: otherChannel, trigger: nil),
       UNNotificationRequest(identifier: "unrelated", content: UNMutableNotificationContent(), trigger: nil)
     ]
 
-    await fixture.service.removeDeliveredNotifications(forChannelIndex: 1, radioID: radioID)
+    await fixture.service.removeDeliveredNotifications(
+      forChannelID: channelID,
+      radioID: radioID,
+      legacyChannelIndex: 1
+    )
 
-    #expect(fixture.recorder.removed == ["matching"])
+    #expect(fixture.recorder.removed == ["matching", "legacy"])
     #expect(fixture.recorder.loads == 1)
   }
 

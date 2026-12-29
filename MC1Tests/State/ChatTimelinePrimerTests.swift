@@ -68,7 +68,7 @@ struct ChatTimelinePrimerTests {
     ChannelDTO(
       id: UUID(),
       radioID: radioID,
-      index: index,
+      slotIndex: index,
       name: "TestChannel",
       secret: Data(),
       isEnabled: true,
@@ -90,7 +90,7 @@ struct ChatTimelinePrimerTests {
       id: UUID(),
       radioID: radioID,
       contactID: contactID,
-      channelIndex: nil,
+      channelID: nil,
       text: text,
       timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
@@ -113,7 +113,7 @@ struct ChatTimelinePrimerTests {
 
   private func makeChannelMessage(
     radioID: UUID,
-    channelIndex: UInt8 = 0,
+    channelID: UUID,
     timestamp: UInt32,
     text: String,
     senderNodeName: String
@@ -122,7 +122,7 @@ struct ChatTimelinePrimerTests {
       id: UUID(),
       radioID: radioID,
       contactID: nil,
-      channelIndex: channelIndex,
+      channelID: channelID,
       text: text,
       timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
@@ -228,7 +228,7 @@ struct ChatTimelinePrimerTests {
 
     let message = makeChannelMessage(
       radioID: radioID,
-      channelIndex: channel.index,
+      channelID: channel.id,
       timestamp: 1000,
       text: "hello channel",
       senderNodeName: wireName
@@ -246,7 +246,7 @@ struct ChatTimelinePrimerTests {
     await primer.prebakeFirstFrame(.channel(channel), envInputs: .default, preloadedSenderTables: senderTables)
 
     let coordinator = try #require(
-      registry.existingCoordinator(for: .channel(radioID: radioID, channelIndex: channel.index))
+      registry.existingCoordinator(for: .channel(radioID: radioID, channelID: channel.id))
     )
     await coordinator.buildItemsTask?.value
 

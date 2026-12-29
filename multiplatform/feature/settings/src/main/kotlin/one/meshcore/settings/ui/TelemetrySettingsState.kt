@@ -99,7 +99,7 @@ class TelemetrySettingsState(
 
     val filteredContacts: List<ContactDto>
         get() {
-            var result = contacts
+            var result = contacts.filter { !it.isVirtualLocalCli }
             if (showFavoritesOnly) {
                 result = result.filter { it.isFavorite }
             }
@@ -187,7 +187,7 @@ class TelemetrySettingsState(
             return
         }
         val loaded = suspendRunCatchingException {
-            host.fetchContacts(radioId).filter { it.type == ContactType.CHAT }
+            host.fetchContacts(radioId).filter { it.type == ContactType.CHAT && !it.isVirtualLocalCli }
         }.getOrNull() ?: return
         if (isActive && activeGeneration == generation && host.currentRadioId() == radioId) {
             contacts = loaded
@@ -258,7 +258,8 @@ class TelemetrySettingsState(
         }
 
         suspendRunCatchingException {
-            val chatContacts = host.fetchContacts(capturedRadioId).filter { it.type == ContactType.CHAT }
+            val chatContacts = host.fetchContacts(capturedRadioId)
+                .filter { it.type == ContactType.CHAT && !it.isVirtualLocalCli }
             val candidates = chatContacts
                 .filter { TelemetryShareEdit.needsBaseGrant(it.flags, targetModes) }
                 .sortedBy { it.id.value }
@@ -298,7 +299,7 @@ class TelemetrySettingsState(
     private suspend fun refreshContactsAfterRepair(capturedRadioId: Uuid, generation: Int) {
         if (!isCurrentGeneration(generation)) return
         val refreshed = suspendRunCatchingException {
-            host.fetchContacts(capturedRadioId).filter { it.type == ContactType.CHAT }
+            host.fetchContacts(capturedRadioId).filter { it.type == ContactType.CHAT && !it.isVirtualLocalCli }
         }.getOrNull() ?: return
         if (isCurrentGeneration(generation)) {
             contacts = refreshed

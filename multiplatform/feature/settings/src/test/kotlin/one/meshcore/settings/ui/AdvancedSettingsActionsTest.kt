@@ -17,6 +17,7 @@ import one.meshcore.backup.MAX_BACKUP_COMPRESSED_BYTES
 import one.meshcore.backup.MAX_BACKUP_UNCOMPRESSED_BYTES
 import one.meshcore.backup.StagedBackup
 import one.meshcore.battery.OCVPreset
+import one.meshcore.battery.OcvCurveError
 import one.meshcore.connection.TransportType
 import one.meshcore.contact.AutoAddMode
 import one.meshcore.core.resources.R
@@ -76,17 +77,17 @@ class AdvancedSettingsActionsTest {
 
         assertEquals(OCVPreset.LI_ION, harness.preset)
         assertEquals(CURVE, harness.values)
-        assertEquals(listOf<String?>(null), harness.keys)
+        assertEquals(listOf<OcvCurveError?>(null), harness.errors)
         assertEquals(listOf(true, false), harness.saving)
     }
 
     @Test
-    fun aBatteryCurveExceptionUsesTheSaveFailedKey() = runTest {
+    fun aBatteryCurveExceptionUsesTheSaveFailedError() = runTest {
         val harness = BatteryHarness(body = { throw IllegalStateException("disk") })
         launchBatteryCurveSave(actionScope(), harness.request())
         advanceUntilIdle()
 
-        assertEquals(listOf(null, BATTERY_CURVE_SAVE_FAILED_KEY), harness.keys)
+        assertEquals(listOf<OcvCurveError?>(null, OcvCurveError.SaveFailed), harness.errors)
         assertEquals(null, harness.preset)
         assertEquals(listOf(true, false), harness.saving)
     }
@@ -102,7 +103,7 @@ class AdvancedSettingsActionsTest {
         advanceUntilIdle()
 
         assertSame(cancelled, harness.cause)
-        assertEquals(listOf<String?>(null), harness.keys)
+        assertEquals(listOf<OcvCurveError?>(null), harness.errors)
         assertEquals(null, harness.preset)
         assertEquals(listOf(true, false), harness.saving)
     }
@@ -224,7 +225,7 @@ private class RebootHarness(private val body: suspend () -> Unit = {}) {
 }
 
 private class BatteryHarness(private val body: suspend () -> Unit = {}) {
-    val keys = mutableListOf<String?>()
+    val errors = mutableListOf<OcvCurveError?>()
     val saving = mutableListOf<Boolean>()
     var preset: OCVPreset? = null
     var values: List<Int>? = null
@@ -239,7 +240,7 @@ private class BatteryHarness(private val body: suspend () -> Unit = {}) {
             values = savedValues
         },
         onSaving = { saving += it },
-        onErrorKey = { keys += it },
+        onError = { errors += it },
     )
 }
 

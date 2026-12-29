@@ -4,6 +4,7 @@ import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.MessageDto
 import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.model.ChannelKind
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.NotificationLevel
@@ -25,6 +26,7 @@ fun putU32be(bytes: ByteArray, offset: Int, value: Int) {
 object ChatFixtures {
     val RADIO: Uuid = Uuid.normalized("AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")
     val CONTACT: Uuid = Uuid.normalized("BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")
+    val CHANNEL: Uuid = Uuid.normalized("CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC")
 
     const val BASE_EPOCH_SECONDS: Double = 1_700_000_000.0
 
@@ -45,7 +47,7 @@ object ChatFixtures {
         direction: MessageDirection = MessageDirection.OUTGOING,
         status: MessageStatus = MessageStatus.SENT,
         contactID: Uuid? = CONTACT,
-        channelIndex: Int? = null,
+        channelID: Uuid? = null,
         senderNodeName: String? = null,
         senderTimestamp: Long? = null,
         timestampCorrected: Boolean = false,
@@ -69,7 +71,7 @@ object ChatFixtures {
         mentionSeen = false,
         timestampCorrected = timestampCorrected,
         contactID = contactID,
-        channelIndex = channelIndex,
+        channelID = channelID,
         sortDateRaw = sortDate,
         senderNodeName = senderNodeName,
         senderTimestamp = senderTimestamp,
@@ -91,7 +93,7 @@ object ChatFixtures {
         direction = direction,
         status = MessageStatus.DELIVERED,
         contactID = CONTACT,
-        channelIndex = null,
+        channelID = null,
     )
 
     @Suppress("LongParameterList")
@@ -101,6 +103,7 @@ object ChatFixtures {
         senderName: String? = null,
         direction: MessageDirection = MessageDirection.INCOMING,
         id: Uuid = freshUuid(),
+        channelID: Uuid = CHANNEL,
     ): MessageDto = message(
         id = id,
         text = "msg-$timestamp",
@@ -109,7 +112,7 @@ object ChatFixtures {
         direction = direction,
         status = MessageStatus.DELIVERED,
         contactID = null,
-        channelIndex = 0,
+        channelID = channelID,
         senderNodeName = senderName,
     )
 
@@ -149,12 +152,12 @@ object ChatFixtures {
         notificationLevel: NotificationLevel = NotificationLevel.ALL,
         isPinned: Boolean = false,
         lastMessageDate: Double? = null,
-        index: Int = 0,
+        slotIndex: Int? = 0,
+        kind: ChannelKind = ChannelKind.PRIVATE,
         id: Uuid = freshUuid(),
     ): ChannelDto = testChannelDto(
         id = id,
         radioID = RADIO,
-        index = index,
         name = name,
         secret = ByteArray(0),
         unreadCount = unreadCount,
@@ -162,6 +165,8 @@ object ChatFixtures {
         notificationLevel = notificationLevel,
         isPinned = isPinned,
         lastMessageDate = lastMessageDate,
+        slotIndex = slotIndex,
+        kind = kind,
     )
 
     @Suppress("LongParameterList")

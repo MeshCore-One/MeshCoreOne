@@ -428,7 +428,7 @@ dependencies {
     implementation(project(":core:meshseq"))
     implementation(project(":core:resources"))
     implementation(project(":core:services"))
-    implementation(project(":core:demo"))
+    debugImplementation(project(":core:demo"))
     implementation(project(":core:rust-ffi"))
     implementation(project(":core:ui"))
     implementation(project(":feature:node-admin"))
@@ -495,6 +495,8 @@ detekt {
     parallel = true
     source.setFrom(
         "src/main/kotlin",
+        "src/debug/kotlin",
+        "src/release/kotlin",
         "src/play/kotlin",
         "src/sideload/kotlin",
         "src/test/kotlin",

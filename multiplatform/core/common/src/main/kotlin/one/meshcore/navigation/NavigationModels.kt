@@ -32,6 +32,98 @@ enum class AppTab(val index: Int) {
 
 @Immutable
 @Serializable
+sealed interface ContactRef {
+    val routeKey: String
+
+    val idOrNull: Uuid?
+        get() = (this as? ById)?.id
+
+    @Immutable
+    @Serializable
+    @SerialName("id")
+    data class ById(val id: Uuid) : ContactRef {
+        override val routeKey: String get() = "id:${id.value}"
+    }
+
+    @Immutable
+    @Serializable
+    @SerialName("public-key")
+    data class ByPublicKey(val publicKeyHex: String) : ContactRef {
+        init {
+            require(publicKeyHex.isNotEmpty()) { "ContactRef.ByPublicKey must not be empty" }
+        }
+
+        override val routeKey: String get() = "pk:${publicKeyHex.uppercase()}"
+
+        companion object {
+            fun fromBytes(publicKey: ByteArray): ByPublicKey = ByPublicKey(publicKey.toUppercaseHex())
+        }
+    }
+
+    companion object {
+        fun byId(id: Uuid): ContactRef = ById(id)
+
+        fun byPublicKey(publicKey: ByteArray): ContactRef = ByPublicKey.fromBytes(publicKey)
+
+        fun byPublicKeyHex(publicKeyHex: String): ContactRef = ByPublicKey(publicKeyHex.uppercase())
+    }
+}
+
+@Immutable
+@Serializable
+sealed interface ChannelRef {
+    val routeKey: String
+
+    val idOrNull: Uuid?
+        get() = (this as? ById)?.id
+
+    val isPersistable: Boolean
+        get() = this !is BySecret
+
+    @Immutable
+    @Serializable
+    @SerialName("id")
+    data class ById(val id: Uuid) : ChannelRef {
+        override val routeKey: String get() = "id:${id.value}"
+    }
+
+    @Immutable
+    @Serializable
+    @SerialName("secret")
+    data class BySecret(val secretHex: String) : ChannelRef {
+        init {
+            require(secretHex.isNotEmpty()) { "ChannelRef.BySecret must not be empty" }
+        }
+
+        override val routeKey: String get() = "secret:${secretHex.uppercase()}"
+
+        override fun toString(): String = "ChannelRef.BySecret([REDACTED])"
+
+        companion object {
+            fun fromBytes(secret: ByteArray): BySecret = BySecret(secret.toUppercaseHex())
+        }
+    }
+
+    @Immutable
+    @Serializable
+    @SerialName("slot")
+    data class BySlot(val slotIndex: Int) : ChannelRef {
+        override val routeKey: String get() = "slot:$slotIndex"
+    }
+
+    companion object {
+        fun byId(id: Uuid): ChannelRef = ById(id)
+
+        fun bySecret(secret: ByteArray): ChannelRef = BySecret.fromBytes(secret)
+
+        fun bySecretHex(secretHex: String): ChannelRef = BySecret(secretHex.uppercase())
+
+        fun bySlot(slotIndex: Int): ChannelRef = BySlot(slotIndex)
+    }
+}
+
+@Immutable
+@Serializable
 sealed interface ChatRoute {
     val conversationId: String
 
@@ -39,14 +131,14 @@ sealed interface ChatRoute {
 
     @Serializable
     @SerialName("direct")
-    data class Direct(val contactId: String, override val displayTitle: String? = null) : ChatRoute {
-        override val conversationId: String get() = "direct:$contactId"
+    data class Direct(val contact: ContactRef, override val displayTitle: String? = null) : ChatRoute {
+        override val conversationId: String get() = "direct:${contact.routeKey}"
     }
 
     @Serializable
     @SerialName("channel")
-    data class Channel(val channelId: String, override val displayTitle: String? = null) : ChatRoute {
-        override val conversationId: String get() = "channel:$channelId"
+    data class Channel(val channel: ChannelRef, override val displayTitle: String? = null) : ChatRoute {
+        override val conversationId: String get() = "channel:${channel.routeKey}"
     }
 
     @Serializable
@@ -136,7 +228,7 @@ sealed interface NavKey {
 
     @Serializable
     @SerialName("contact-detail")
-    data class ContactDetail(val contactId: String, val fromDirectChat: Boolean = false) : NavKey
+    data class ContactDetail(val contact: ContactRef, val fromDirectChat: Boolean = false) : NavKey
 
     @Serializable
     @SerialName("discovery")
@@ -152,7 +244,7 @@ sealed interface NavKey {
 
     @Serializable
     @SerialName("saved-history")
-    data class SavedHistory(val contactId: String, val fromDirectChat: Boolean = false) : NavKey
+    data class SavedHistory(val contact: ContactRef, val fromDirectChat: Boolean = false) : NavKey
 
     @Serializable
     @SerialName("tool-detail")
@@ -564,7 +656,7 @@ fun NavKey.displayContentKey(tab: AppTab): String = when (this) {
     is NavKey.ContactDetail -> displayContent(
         DISPLAY_CONTENT_CONTACT,
         tab.name,
-        contactId,
+        contact.routeKey,
         fromDirectChat.toString(),
     )
     NavKey.Discovery -> displayContent(DISPLAY_CONTENT_MARKER, tab.name, DISPLAY_MARKER_DISCOVERY)
@@ -574,7 +666,7 @@ fun NavKey.displayContentKey(tab: AppTab): String = when (this) {
         DISPLAY_CONTENT_MARKER,
         tab.name,
         DISPLAY_MARKER_SAVED_HISTORY,
-        contactId,
+        contact.routeKey,
         fromDirectChat.toString(),
     )
     NavKey.MapFocus -> displayContent(DISPLAY_CONTENT_MARKER, tab.name, DISPLAY_MARKER_MAP_FOCUS)
@@ -837,8 +929,9 @@ sealed interface ShellOverlayRoute : ShellModalRoute {
 
     @Serializable
     @SerialName("channel-info")
-    data class ChannelInfo(val channelId: String) : ShellOverlayRoute {
-        override val overlayKeySuffix: String get() = "channel-info:$channelId"
+    data class ChannelInfo(val channel: ChannelRef) : ShellOverlayRoute {
+        override val isPersisted: Boolean get() = channel.isPersistable
+        override val overlayKeySuffix: String get() = "channel-info:${channel.routeKey}"
     }
 
     @Serializable

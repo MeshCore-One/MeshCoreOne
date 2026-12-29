@@ -579,13 +579,13 @@ final class TestRustRuntime: Sendable {
   }
 
   private final class RemovedPairingsRecorder: Sendable {
-    private let entries = Mutex<[(radioID: UUID, pairingID: UUID)]>([])
+    private let entries = Mutex<[(radioID: UUID, bluetoothPeripheralID: UUID?)]>([])
 
-    func append(radioID: UUID, pairingID: UUID) {
-      entries.withLock { $0.append((radioID, pairingID)) }
+    func append(radioID: UUID, bluetoothPeripheralID: UUID?) {
+      entries.withLock { $0.append((radioID, bluetoothPeripheralID)) }
     }
 
-    func snapshot() -> [(radioID: UUID, pairingID: UUID)] {
+    func snapshot() -> [(radioID: UUID, bluetoothPeripheralID: UUID?)] {
       entries.withLock { $0 }
     }
   }
@@ -620,8 +620,8 @@ final class TestRustRuntime: Sendable {
     bridge = AppleRustEngineBridge(
       host: host,
       clock: clock,
-      onRemovePairing: { radioID, pairingID in
-        recorder.append(radioID: radioID, pairingID: pairingID)
+      onRemovePairing: { radioID, bluetoothPeripheralID in
+        recorder.append(radioID: radioID, bluetoothPeripheralID: bluetoothPeripheralID)
         return onRemovePairingDisposition
       }
     )
@@ -631,7 +631,7 @@ final class TestRustRuntime: Sendable {
     shutdown()
   }
 
-  var removedPairings: [(radioID: UUID, pairingID: UUID)] {
+  var removedPairings: [(radioID: UUID, bluetoothPeripheralID: UUID?)] {
     removedPairingsRecorder.snapshot()
   }
 
@@ -694,14 +694,12 @@ final class TestRustRuntime: Sendable {
     let states = host.connectionStates()
     let generation = try await bridge.attachLink(
       link,
-      transportID: transportID,
       endpoint: resolvedEndpoint
     )
     for await state in states {
-      if case let .ready(readyGen, _, radioId, _) = state,
-         readyGen == generation,
-         let radioUUID = UUID(ffiBytes: radioId) {
-        return (generation, radioUUID)
+      if case let .ready(readyGen, radioId, _) = state,
+         readyGen == generation {
+        return (generation, radioId.uuid)
       }
     }
     throw CancellationError()
@@ -818,7 +816,7 @@ public final class TestRustContainer: Sendable {
     let phaseStream = host.connectionPhaseUpdates()
     let generation = try await bridge.attachBLE(transport: transport, deviceID: deviceID)
     for await phase in phaseStream {
-      if case let .ready(readyGen, _, radioID, _) = phase, readyGen == generation {
+      if case let .ready(readyGen, radioID, _) = phase, readyGen == generation {
         return (bridge, radioID)
       }
     }
@@ -939,7 +937,6 @@ public extension ChatCoordinator {
 
 public extension DeviceDTO {
   static func testFixture(
-    id: UUID = UUID(),
     radioID: UUID = UUID(),
     publicKey: Data = Data(repeating: 0x01, count: ProtocolLimits.publicKeySize),
     nodeName: String = "Test Radio",
@@ -948,11 +945,10 @@ public extension DeviceDTO {
     latitude: Double = 0,
     longitude: Double = 0,
     advertLocationPolicy: UInt8 = 0,
-    isActive: Bool = true,
+    pairingState: MC1Services.PairingState = .paired,
     connectionMethods: [ConnectionMethod] = []
   ) -> DeviceDTO {
     DeviceDTO(
-      id: id,
       radioID: radioID,
       publicKey: publicKey,
       nodeName: nodeName,
@@ -979,7 +975,7 @@ public extension DeviceDTO {
       advertLocationPolicy: advertLocationPolicy,
       lastConnected: Date(),
       lastContactSync: 0,
-      isActive: isActive,
+      pairingState: pairingState,
       ocvPreset: nil,
       customOCVArrayString: nil,
       connectionMethods: connectionMethods
@@ -1014,6 +1010,7 @@ public extension ContactDTO {
     customOCVArrayString: String? = nil,
     avatarImageData: Data? = nil,
     isMyNode: Bool = false,
+    isVirtualLocalCli: Bool = false,
     myNodeFirmwareVersion: String? = nil
   ) -> ContactDTO {
     let resolvedFlags = isFavorite ? (flags | 0x01) : flags
@@ -1043,6 +1040,7 @@ public extension ContactDTO {
       customOCVArrayString: customOCVArrayString,
       avatarImageData: avatarImageData,
       isMyNode: isMyNode,
+      isVirtualLocalCli: isVirtualLocalCli,
       myNodeFirmwareVersion: myNodeFirmwareVersion
     )
   }
@@ -1074,6 +1072,7 @@ public extension ContactDTO {
       customOCVArrayString: customOCVArrayString,
       avatarImageData: avatarImageData,
       isMyNode: isMyNode,
+      isVirtualLocalCli: isVirtualLocalCli,
       myNodeFirmwareVersion: myNodeFirmwareVersion,
       hasAvatar: hasAvatar,
       avatarUpdatedAt: avatarUpdatedAt
@@ -1107,6 +1106,7 @@ public extension ContactDTO {
       customOCVArrayString: customOCVArrayString,
       avatarImageData: avatarImageData,
       isMyNode: isMyNode,
+      isVirtualLocalCli: isVirtualLocalCli,
       myNodeFirmwareVersion: myNodeFirmwareVersion,
       hasAvatar: hasAvatar,
       avatarUpdatedAt: avatarUpdatedAt
@@ -1119,7 +1119,8 @@ public extension ChannelDTO {
     ChannelDTO(
       id: id,
       radioID: radioID,
-      index: index,
+      slotIndex: slotIndex,
+      kind: kind,
       name: name,
       secret: secret,
       isEnabled: isEnabled,
@@ -1138,7 +1139,7 @@ public extension MessageDTO {
     id: UUID = UUID(),
     radioID: UUID = UUID(),
     contactID: UUID? = nil,
-    channelIndex: UInt8? = nil,
+    channelID: UUID? = nil,
     text: String = "",
     timestamp: UInt32 = 0,
     createdAt: Date = Date(),
@@ -1159,13 +1160,17 @@ public extension MessageDTO {
     maxRetryAttempts: Int = 0,
     reactionSummary: String? = nil,
     reactionTargetMessageID: UUID? = nil,
-    reactionSenderName: String? = nil
+    reactionSenderName: String? = nil,
+    payloadKind: MC1Services.MessagePayloadKind? = nil,
+    mediaBlob: Data? = nil,
+    hasInlineMedia: Bool? = nil,
+    content: MC1Services.MessageContent? = nil
   ) -> MessageDTO {
     MessageDTO(
       id: id,
       radioID: radioID,
       contactID: contactID,
-      channelIndex: channelIndex,
+      channelID: channelID,
       text: text,
       timestamp: timestamp,
       createdAt: createdAt,
@@ -1186,7 +1191,11 @@ public extension MessageDTO {
       maxRetryAttempts: maxRetryAttempts,
       reactionSummary: reactionSummary,
       reactionTargetMessageID: reactionTargetMessageID,
-      reactionSenderName: reactionSenderName
+      reactionSenderName: reactionSenderName,
+      payloadKind: payloadKind,
+      mediaBlob: mediaBlob,
+      hasInlineMedia: hasInlineMedia,
+      content: content
     )
   }
 }

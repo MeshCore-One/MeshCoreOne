@@ -49,6 +49,7 @@ import one.meshcore.map.LocationAuthorizationStatus
 import one.meshcore.map.bestAvailableLocation
 import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
+import one.meshcore.navigation.ContactRef
 import one.meshcore.navigation.NavigationCoordinator
 import one.meshcore.navigation.clearSelectedContactIfMatching
 import one.meshcore.prefs.PreferencesStore
@@ -73,7 +74,7 @@ class ContactListScreenViewModel(
         MutableStateFlow(RadioConnectionState.Disconnected.Idle),
     val selfPublicKeyFlow: StateFlow<ByteArray?> = MutableStateFlow(null),
     val maxContactsFlow: StateFlow<Int?> = MutableStateFlow(null),
-    val selectedContactIdFlow: StateFlow<String?> = MutableStateFlow(null),
+    val selectedContactFlow: StateFlow<ContactRef?> = MutableStateFlow(null),
     val listInvalidations: Flow<Unit> = emptyFlow(),
     val locationStatusFlow: StateFlow<LocationAuthorizationStatus?> = MutableStateFlow(null),
     internal val userLocationProvider: () -> UserLocation? = { null },
@@ -110,7 +111,7 @@ class ContactListScreenViewModel(
         connectionState = appState.connectionState,
         selfPublicKeyFlow = runtimeChannels.selfPublicKeyBytes,
         maxContactsFlow = runtimeChannels.maxContactsCap,
-        selectedContactIdFlow = navigationCoordinator.selectedContactId,
+        selectedContactFlow = navigationCoordinator.selectedContact,
         listInvalidations = listInvalidationBus.contactInvalidations,
         locationStatusFlow = platformPorts.locationService?.authorizationStatus
             ?: MutableStateFlow<LocationAuthorizationStatus?>(null),
@@ -131,7 +132,7 @@ class ContactListScreenViewModel(
         requestLocationHandler = { platformPorts.locationService?.requestLocation() },
         requestLocationPermissionHandler = { platformPorts.locationService?.requestPermissionIfNeeded() },
         onContactRemoved = { contact ->
-            navigationCoordinator.clearSelectedContactIfMatching(contact.id.value)
+            navigationCoordinator.clearSelectedContactIfMatching(contact.id)
         },
         contactStoreProvider = { contactStore },
         servicesFlow = activeSession.servicesFlow,

@@ -130,7 +130,6 @@ struct SendAdvertIntentTests {
 
   private static func makeDevice(id: UUID, radioID: UUID = UUID(), advertLocationPolicy: UInt8) -> DeviceDTO {
     DeviceDTO(
-      id: id,
       radioID: radioID,
       publicKey: Data(repeating: 0x01, count: 32),
       nodeName: "Test",
@@ -161,7 +160,7 @@ struct SendAdvertIntentTests {
       advertLocationPolicy: advertLocationPolicy,
       lastConnected: Date(),
       lastContactSync: 0,
-      isActive: true,
+      pairingState: .paired,
       ocvPreset: nil,
       customOCVArrayString: nil,
       connectionMethods: []

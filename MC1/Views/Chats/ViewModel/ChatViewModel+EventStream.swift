@@ -19,9 +19,9 @@ extension ChatViewModel {
       admitIncomingMessage(message, isChannelMessage: false)
       recordIncomingMentionIfNeeded(message)
 
-    case let .channelMessageReceived(message, channelIndex, scope):
+    case let .channelMessageReceived(message, channelID, scope):
       guard let channel = currentChannel,
-            channel.index == channelIndex,
+            channel.id == channelID,
             message.radioID == channel.radioID,
             scope.isCurrent else { return }
       admitIncomingMessage(message, isChannelMessage: true)
@@ -55,6 +55,39 @@ extension ChatViewModel {
          let .reactionReceived(messageID, _):
       timeline.enqueueReload(messageID: messageID)
 
+    case let .reactionStatusResolved(reactionID, messageID, status, summary, contactID, channelID):
+      if let coordinator, timeline.isOwner {
+        coordinator.applyReactionStatusResolved(
+          reactionID: reactionID,
+          messageID: messageID,
+          status: status,
+          summary: summary,
+          contactID: contactID,
+          channelID: channelID,
+          owner: timeline
+        )
+      }
+      if status == .outgoingFailed {
+        await handleReactionFailure(
+          reactionID: reactionID,
+          messageID: messageID,
+          contactID: contactID,
+          channelID: channelID
+        )
+      }
+
+    case let .reactionDeleted(reactionID, messageID, summary, contactID, channelID):
+      if let coordinator, timeline.isOwner {
+        coordinator.applyReactionDeleted(
+          reactionID: reactionID,
+          messageID: messageID,
+          summary: summary,
+          contactID: contactID,
+          channelID: channelID,
+          owner: timeline
+        )
+      }
+
     case let .messagesRegionUpdated(messageIDs):
       // Region reprocess rewrote dual fields; re-fetch to re-bake region chips.
       timeline.enqueueReload(updatedMessageIDs: Set(messageIDs))
@@ -77,42 +110,57 @@ extension ChatViewModel {
   }
 
   private func handleMessageFailure(messageID: UUID) async {
-    let coordinator = self.coordinator
     guard let dataStore, let message = try? await dataStore.fetchMessage(id: messageID) else {
       return
     }
+    await markFailedSendSeenIfCurrent(message: message)
+  }
 
-    let isReaction = message.isOutgoing && ReactionParser.isReactionText(
-      message.text,
-      isDM: message.contactID != nil
-    )
-    if isReaction {
-      let isCurrentConversation = currentContact.map {
-        message.radioID == $0.radioID && message.contactID == $0.id
-      } == true || currentChannel.map {
-        message.radioID == $0.radioID && message.channelIndex == $0.index
-      } == true
-      guard !Task.isCancelled, let coordinator, self.coordinator === coordinator,
-            timeline.isOwner,
-            message.status == .failed, isCurrentConversation else { return }
-      if messagesByID[messageID] == nil {
-        guard let conversation = timeline.conversation else { return }
-        let outcome = await timeline.open(
-          conversation, populateMode: .refreshWindow, includingSortDate: message.sortDate
-        )
-        guard !Task.isCancelled, self.coordinator === coordinator, timeline.isOwner else { return }
-        guard case .loaded = outcome else {
-          sendErrorMessage = L10n.Chats.Chats.Alert.UnableToSend.message
-          return
-        }
-        await coordinator.buildItemsTask?.value
-        guard !Task.isCancelled, self.coordinator === coordinator, timeline.isOwner else { return }
-      }
-      guard messagesByID[messageID]?.status == .failed else { return }
-      sendErrorMessage = L10n.Chats.Chats.Alert.UnableToSend.message
+  private func handleReactionFailure(
+    reactionID: UUID,
+    messageID: UUID,
+    contactID: UUID?,
+    channelID: UUID?
+  ) async {
+    guard !Task.isCancelled, let coordinator, timeline.isOwner else { return }
+    let matchesCurrent: Bool = if let contact = currentContact {
+      contactID == contact.id
+    } else if let channel = currentChannel {
+      channelID == channel.id
+    } else {
+      false
+    }
+    guard matchesCurrent else { return }
+
+    if !coordinator.activeOutgoingReactions.contains(where: { $0.id == reactionID }) {
+      await coordinator.refreshActiveOutgoingReactions()
+      guard !Task.isCancelled, self.coordinator === coordinator, timeline.isOwner else { return }
+    }
+    guard coordinator.activeOutgoingReactions.contains(where: { $0.id == reactionID && $0.status == .outgoingFailed })
+      || messagesByID[messageID] != nil else {
+      return
     }
 
-    await markFailedSendSeenIfCurrent(message: message)
+    sendErrorMessage = L10n.Chats.Chats.Alert.UnableToSend.message
+    await markFailedSendsSeenForCurrentConversation()
+  }
+
+  private func markFailedSendsSeenForCurrentConversation() async {
+    guard let dataStore else { return }
+    do {
+      if let contact = currentContact {
+        try await dataStore.markFailedSendsSeen(contactID: contact.id)
+        syncCoordinator?.notifyConversationsChanged()
+      } else if let channel = currentChannel {
+        try await dataStore.markFailedSendsSeen(
+          radioID: channel.radioID,
+          channelID: channel.id
+        )
+        syncCoordinator?.notifyConversationsChanged()
+      }
+    } catch {
+      logger.warning("Failed to mark in-thread failed send seen: \(error.localizedDescription)")
+    }
   }
 
   func recordLocalEnqueueFailure(
@@ -144,11 +192,11 @@ extension ChatViewModel {
         try await dataStore.markFailedSendsSeen(contactID: contact.id)
         syncCoordinator?.notifyConversationsChanged()
       } else if let channel = currentChannel,
-                message.channelIndex == channel.index,
+                message.channelID == channel.id,
                 message.radioID == channel.radioID {
         try await dataStore.markFailedSendsSeen(
           radioID: channel.radioID,
-          channelIndex: channel.index
+          channelID: channel.id
         )
         syncCoordinator?.notifyConversationsChanged()
       }

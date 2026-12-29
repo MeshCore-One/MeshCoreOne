@@ -11,8 +11,7 @@ use mc1_app::{
     PrivateKeyBytes, PushEvent, RemoteOpId, SecretString, SettingsCommand, SettingsOutput,
     SimpleRadioOp, WriteOutcome,
 };
-use mc1_codecs::DeviceId;
-use mc1_store::backup::dto::ConnectionMethodDto;
+use mc1_store::backup::dto::{BluetoothAddress, PairingState, RadioEndpoint, WifiEndpoint};
 use mc1_store::db::StoragePaths;
 use mc1_store::db::pool::SqliteStore;
 use meshcore::{CommandCode, ErrorCode, ResponseCode};
@@ -133,9 +132,14 @@ fn identity_switchover_flushes_pre_import_queue_to_source_radio_and_isolates_tar
             .map(|m| m.text)
             .collect();
         assert_eq!(dm_texts.len(), 8);
+        let old_ch_id = store
+            .fetch_channel_by_index(old_rid.0, 0)
+            .unwrap()
+            .unwrap()
+            .id;
         assert_eq!(
             store
-                .fetch_channel_message_window(old_rid.0, 0, None, 20)
+                .fetch_channel_message_window(old_rid.0, old_ch_id, None, 20)
                 .unwrap()
                 .messages
                 .len(),
@@ -147,10 +151,8 @@ fn identity_switchover_flushes_pre_import_queue_to_source_radio_and_isolates_tar
         let old_peer = chat_contact(0x55, "OldPeer", 0, vec![]);
         let (_dir, store, mut engine, g, old_rid) =
             open_ready_engine(14, "v1.19.0", pk(0x11), "Source", &[old_peer]);
-        let ghost_dev_id = uuid(0xE1);
         let ghost_rid = uuid(0xE2);
         let ghost_dev = mc1_store::backup::dto::DeviceDto {
-            id: ghost_dev_id,
             radio_id: ghost_rid,
             public_key: TEST_CLIENT_PUB.to_vec(),
             node_name: "TargetGhost".into(),
@@ -186,11 +188,11 @@ fn identity_switchover_flushes_pre_import_queue_to_source_radio_and_isolates_tar
             advert_location_policy: 0,
             last_connected: 0.0,
             last_contact_sync: 0,
-            is_active: false,
             ocv_preset: None,
             applied_radio_preset_id: None,
             custom_ocv_array_string: None,
-            connection_methods: Vec::new(),
+            endpoints: Vec::new(),
+            pairing_state: PairingState::Ghost,
             known_regions: Vec::new(),
         };
         store.save_device(&ghost_dev).unwrap();
@@ -421,8 +423,7 @@ fn poweroff_completes_ok_on_disconnect_and_superseding_connect_preserves_factory
     let fx_sup = engine3
         .step(
             EngineInput::TransportConnected {
-                transport_id: DeviceId(uuid(2)),
-                connection_method: None,
+                endpoint: None,
                 utc_offset_secs: None,
             },
             clk(1_020, 1),
@@ -467,12 +468,10 @@ fn cancelled_radio_erase_restarts_sync_and_drains_queued_channel_send() {
     );
     assert_eq!(engine.active().unwrap().phase(), ConnectionPhase::Syncing);
     let rid = engine.active().unwrap().radio_id().unwrap();
-    let dev_id = engine.active().unwrap().device_id().unwrap();
 
     let fx_begin = engine
         .step(
             EngineInput::BeginRadioErase {
-                device_id: dev_id,
                 radio_id: rid,
                 is_factory_reset: false,
             },
@@ -510,7 +509,6 @@ fn cancelled_radio_erase_restarts_sync_and_drains_queued_channel_send() {
     let fx_begin_ready = engine
         .step(
             EngineInput::BeginRadioErase {
-                device_id: dev_id,
                 radio_id: rid,
                 is_factory_reset: false,
             },
@@ -519,11 +517,12 @@ fn cancelled_radio_erase_restarts_sync_and_drains_queued_channel_send() {
         .unwrap();
     assert!(has_remove_pairing(&fx_begin_ready, Some(rid)));
 
+    let pub_ch_id = store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap().id;
     let fx_enq = engine
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: uuid(0xE9),
-                channel_index: 0,
+                channel_id: pub_ch_id,
                 text: "queued during erase".into(),
                 text_type: 0,
                 is_resend: false,
@@ -558,70 +557,64 @@ fn wifi_identity_import_recovers_same_radio_after_link_drop_and_clears_on_reject
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap());
     let mut engine = AppEngine::new(Arc::clone(&store));
-    let ble_id = uuid(0xA1);
-    let wifi_ep = ConnectionMethodDto::Wifi {
+    let ble_addr = BluetoothAddress::CoreBluetoothUuid(uuid(0xA1));
+    let wifi_ep = RadioEndpoint::Wifi(WifiEndpoint {
         display_name: Some("DualWiFi".into()),
         host: "192.168.10.5".into(),
         port: 5000,
-    };
+    });
     let peer = chat_contact(0x77, "Peer", 0xFF, vec![]);
 
-    let connect_and_ready = |engine: &mut AppEngine,
-                             transport_id: [u8; 16],
-                             method: ConnectionMethodDto,
-                             self_pk: [u8; 32],
-                             t0: u64,
-                             u0: u32| {
-        let fx_c = engine
-            .step(
-                EngineInput::TransportConnected {
-                    transport_id: DeviceId(transport_id),
-                    connection_method: Some(method),
-                    utc_offset_secs: None,
-                },
-                clk(t0, u0),
-            )
-            .unwrap();
-        let g = send_frames(&fx_c)[0].0;
-        let _ = ack_all_writes(engine, &fx_c, clk(t0 + 1, u0));
-        let _ = rx(
-            engine,
-            g,
-            device_info_frame(14, 100, 4, "v1.19.0"),
-            clk(t0 + 5, u0),
-        );
-        let fx_si = rx(
-            engine,
-            g,
-            self_info_frame(self_pk, "Dual"),
-            clk(t0 + 10, u0),
-        );
-        let fx_hs = if send_frames(&fx_si)
-            .iter()
-            .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
-        {
-            rx(engine, g, ok_frame(), clk(t0 + 12, u0))
-        } else {
-            fx_si
+    let connect_and_ready =
+        |engine: &mut AppEngine, endpoint: RadioEndpoint, self_pk: [u8; 32], t0: u64, u0: u32| {
+            let fx_c = engine
+                .step(
+                    EngineInput::TransportConnected {
+                        endpoint: Some(endpoint),
+                        utc_offset_secs: None,
+                    },
+                    clk(t0, u0),
+                )
+                .unwrap();
+            let g = send_frames(&fx_c)[0].0;
+            let _ = ack_all_writes(engine, &fx_c, clk(t0 + 1, u0));
+            let _ = rx(
+                engine,
+                g,
+                device_info_frame(14, 100, 4, "v1.19.0"),
+                clk(t0 + 5, u0),
+            );
+            let fx_si = rx(
+                engine,
+                g,
+                self_info_frame(self_pk, "Dual"),
+                clk(t0 + 10, u0),
+            );
+            let fx_hs = if send_frames(&fx_si)
+                .iter()
+                .any(|(_, _, b)| b.first() == Some(&CommandCode::SetFloodScope.as_byte()))
+            {
+                rx(engine, g, ok_frame(), clk(t0 + 12, u0))
+            } else {
+                fx_si
+            };
+            let _ = drive_sync_to_ready(
+                engine,
+                g,
+                fx_hs,
+                std::slice::from_ref(&peer),
+                &[(0, "Public", [0x11; 16])],
+                t0 + 15,
+                u0,
+            );
+            g
         };
-        let _ = drive_sync_to_ready(
-            engine,
-            g,
-            fx_hs,
-            std::slice::from_ref(&peer),
-            &[(0, "Public", [0x11; 16])],
-            t0 + 15,
-            u0,
-        );
-        g
-    };
 
     let g_ble = connect_and_ready(
         &mut engine,
-        ble_id,
-        ConnectionMethodDto::Bluetooth {
+        RadioEndpoint::Bluetooth {
+            address: ble_addr,
             display_name: Some("DualBLE".into()),
-            peripheral_uuid: ble_id,
         },
         pk(0x11),
         1_000,
@@ -652,7 +645,7 @@ fn wifi_identity_import_recovers_same_radio_after_link_drop_and_clears_on_reject
         )
         .unwrap();
 
-    let g_w1 = connect_and_ready(&mut engine, uuid(0xA2), wifi_ep.clone(), pk(0x11), 2_000, 3);
+    let g_w1 = connect_and_ready(&mut engine, wifi_ep.clone(), pk(0x11), 2_000, 3);
     let fx_flush1 = engine
         .step(
             EngineInput::ImportIdentityKey {
@@ -686,7 +679,7 @@ fn wifi_identity_import_recovers_same_radio_after_link_drop_and_clears_on_reject
     );
     assert_eq!(store.pending_identity_import().unwrap(), None);
 
-    let g_w2 = connect_and_ready(&mut engine, uuid(0xA4), wifi_ep.clone(), pk(0x11), 4_000, 7);
+    let g_w2 = connect_and_ready(&mut engine, wifi_ep.clone(), pk(0x11), 4_000, 7);
     let fx_flush2 = engine
         .step(
             EngineInput::ImportIdentityKey {
@@ -709,13 +702,12 @@ fn wifi_identity_import_recovers_same_radio_after_link_drop_and_clears_on_reject
         Some((rid.0, TEST_CLIENT_PUB))
     );
 
-    let _ = connect_and_ready(&mut engine, uuid(0xA5), wifi_ep, TEST_CLIENT_PUB, 5_000, 9);
+    let _ = connect_and_ready(&mut engine, wifi_ep, TEST_CLIENT_PUB, 5_000, 9);
     assert_eq!(store.pending_identity_import().unwrap(), None);
     let active = engine.active().unwrap();
     assert_eq!(active.radio_id(), Some(rid));
-    assert_eq!(active.device_id(), Some(DeviceId(ble_id)));
     let dev = store.fetch_device_by_radio_id(rid.0).unwrap().unwrap();
-    assert_eq!(dev.id, ble_id);
+    assert_eq!(dev.bluetooth_address(), Some(ble_addr));
     assert_eq!(dev.public_key, TEST_CLIENT_PUB);
     assert_eq!(
         store.fetch_message(uuid(0xB1)).unwrap().unwrap().text,
@@ -734,10 +726,9 @@ fn identity_switchover_preflight_rejects_paired_collision_and_allows_ghost_adopt
             let fx_c = engine
                 .step(
                     EngineInput::TransportConnected {
-                        transport_id: DeviceId(id),
-                        connection_method: Some(ConnectionMethodDto::Bluetooth {
+                        endpoint: Some(RadioEndpoint::Bluetooth {
+                            address: BluetoothAddress::CoreBluetoothUuid(id),
                             display_name: Some(name.into()),
-                            peripheral_uuid: id,
                         }),
                         utc_offset_secs: None,
                     },
@@ -775,6 +766,7 @@ fn identity_switchover_preflight_rejects_paired_collision_and_allows_ghost_adopt
 
     let ble_a = uuid(0x61);
     let g_a = connect_ble(&mut engine, ble_a, TEST_CLIENT_PUB, "RadioA", 1_000, 1);
+    let rid_a = engine.active().unwrap().radio_id().unwrap();
     let _ = engine
         .step(
             EngineInput::TransportDisconnected { generation: g_a },
@@ -806,7 +798,7 @@ fn identity_switchover_preflight_rejects_paired_collision_and_allows_ghost_adopt
     assert_eq!(store.pending_identity_import().unwrap(), None);
     assert_eq!(engine.active().unwrap().phase(), ConnectionPhase::Ready);
 
-    assert!(store.demote_device_to_ghost(ble_a).unwrap().is_some());
+    assert!(store.demote_device_to_ghost(rid_a.0).unwrap());
     let fx_flush = engine
         .step(
             EngineInput::ImportIdentityKey {

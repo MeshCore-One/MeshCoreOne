@@ -547,7 +547,6 @@ struct CLIToolViewModelTests {
     let seededRadioID = UUID()
     let snapshot = await radio.selfInfoSnapshot()
     let seededDevice = DeviceDTO.testFixture(
-      id: deviceID,
       radioID: seededRadioID,
       publicKey: snapshot.publicKey,
       nodeName: snapshot.nodeName,

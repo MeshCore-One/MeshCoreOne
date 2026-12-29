@@ -37,6 +37,19 @@ public enum MeshSeqCodec: Sendable {
     return .sequence(parsed.matches[0].summary)
   }
 
+  public static func parse(bytes: Data) -> MeshSeqSummary? {
+    guard let record = parseMeshSeqBytes(bytes: bytes) else { return nil }
+    return makeSummary(from: record, payloadBytes: bytes)
+  }
+
+  public static func content(fromBytes bytes: Data) -> MeshSeqContent? {
+    parse(bytes: bytes).map(MeshSeqContent.sequence)
+  }
+
+  public static func fastSummary(bytes: Data, fallbackTitle: String) -> String? {
+    fastMeshSeqSummaryBytes(bytes: bytes, fallbackTitle: fallbackTitle)
+  }
+
   public static func text(fromPayload payload: Data) -> String {
     textPrefix + encodeBase91(data: payload)
   }
@@ -71,7 +84,7 @@ public enum MeshSeqCodec: Sendable {
     )
   }
 
-  static func makeSummary(from record: MeshSeqSummaryRecord) -> MeshSeqSummary {
+  static func makeSummary(from record: MeshSeqSummaryRecord, payloadBytes: Data? = nil) -> MeshSeqSummary {
     MeshSeqSummary(
       canonicalText: record.canonicalText,
       payloadByteCount: Int(record.payloadByteCount),
@@ -83,7 +96,8 @@ public enum MeshSeqCodec: Sendable {
       hasDrums: record.hasDrums,
       loopByDefault: record.loopByDefault,
       message: record.message,
-      waveformBars: decodeWaveformBars(from: record.waveformBarsF32Le)
+      waveformBars: decodeWaveformBars(from: record.waveformBarsF32Le),
+      payloadBytes: payloadBytes
     )
   }
 

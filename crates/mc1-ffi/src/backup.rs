@@ -1,4 +1,3 @@
-use crate::custom_types::UuidBytes;
 use crate::error::{FfiError, lock_unpoisoned};
 use crate::runtime::{FfiCancelToken, Mc1Runtime};
 use mc1_store::BackupError;
@@ -27,12 +26,6 @@ pub struct FfiBackupManifest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiAffectedChannelSlots {
-    pub radio_id: UuidBytes,
-    pub slots: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiImportResult {
     pub total_inserted: u64,
     pub total_merged: u64,
@@ -42,7 +35,6 @@ pub struct FfiImportResult {
     pub has_restored_changes: bool,
     pub user_defaults: Option<BackupUserDefaultsDto>,
     pub counts_by_model: HashMap<BackupModelKind, PerTypeCounts>,
-    pub channel_slots_affected: Vec<FfiAffectedChannelSlots>,
     pub restored_devices: Vec<ImportedDeviceSummary>,
 }
 
@@ -51,14 +43,6 @@ impl FfiImportResult {
         let counts_by_model = BackupModelKind::ALL
             .into_iter()
             .map(|k| (k, r.counts.get(&k).copied().unwrap_or_default()))
-            .collect();
-        let channel_slots_affected = r
-            .channel_slots_affected_by_import
-            .iter()
-            .map(|(rid, s)| FfiAffectedChannelSlots {
-                radio_id: *rid,
-                slots: s.iter().copied().collect(),
-            })
             .collect();
         Self {
             total_inserted: r.total_inserted(),
@@ -69,7 +53,6 @@ impl FfiImportResult {
             has_restored_changes: r.has_restored_changes(),
             user_defaults,
             counts_by_model,
-            channel_slots_affected,
             restored_devices: r.restored_devices.clone(),
         }
     }

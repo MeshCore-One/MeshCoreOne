@@ -97,7 +97,11 @@ actor SimulatorMockTransport: MeshTransport, RustMeshLink {
     self.respondsToCommands = respondsToCommands
     self.device = device
     self.contacts = contacts
-    channelsByIndex = Dictionary(uniqueKeysWithValues: channels.map { ($0.index, $0) })
+    channelsByIndex = Dictionary(
+      uniqueKeysWithValues: channels.compactMap { channel in
+        channel.slotIndex.map { ($0, channel) }
+      }
+    )
     self.currentUnixTime = currentUnixTime
     var cont: AsyncStream<Data>.Continuation!
     receivedData = AsyncStream { continuation in

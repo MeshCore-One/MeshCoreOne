@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import one.meshcore.backup.ContactDto
+import one.meshcore.backup.MessageContent
 import one.meshcore.backup.MessageDto
 import one.meshcore.chat.reactions.ReactionParser
 import one.meshcore.contact.ContactShareToken
@@ -426,7 +427,9 @@ private fun ChatCoordinator.hardReset() {
 private fun ChatCoordinator.hidingOutgoingReactions(messages: List<MessageDto>): List<MessageDto> {
     val isDM = conversationID.conversation is ChatConversationID.ConversationKey.Dm
     return messages.filterNot { message ->
-        isHiddenOutgoingReaction(message) { ReactionParser.isSentReactionText(it.text, isDM) }
+        isHiddenOutgoingReaction(message) {
+            it.resolvedContent is MessageContent.Text && ReactionParser.isSentReactionText(it.text, isDM)
+        }
     }
 }
 

@@ -18,7 +18,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import one.meshcore.app.AppSessionCoordinator
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.RegionSelection
 import one.meshcore.backup.RegionSource
@@ -26,14 +25,16 @@ import one.meshcore.channel.RegionDiscoverUiResult
 import one.meshcore.chat.ChatDraftEditors
 import one.meshcore.chat.DraftStore
 import one.meshcore.connection.AndroidRadioTransport
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.CompanionAssociateResult
 import one.meshcore.connection.CompanionAssociation
 import one.meshcore.connection.CompanionDeviceRegistry
 import one.meshcore.connection.ConnectionIntentStore
 import one.meshcore.connection.ConnectionUiState
 import one.meshcore.connection.MutableActiveSessionProvider
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.adoptOfflineScope
-import one.meshcore.connection.lastConnectedDeviceId
+import one.meshcore.connection.lastConnectedReconnectRadioId
 import one.meshcore.connection.meshLinkFactory
 import one.meshcore.connection.persistLastConnection
 import one.meshcore.contact.CONTACT_FLOOD_PATH_SENTINEL
@@ -113,12 +114,11 @@ class RadioCoordinatorsTest {
     fun observerLoadsInitialOfflineDataOnce() = runTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val deviceId = Uuid.normalized("D0000000-0000-0000-0000-000000000010")
             val radioId = Uuid.normalized("A0000000-0000-0000-0000-000000000010")
             val handle = "AA:BB:CC:DD:EE:01"
-            seedDevices(listOf(deviceEntity(deviceId, radioId, manufacturerName = "RAK 4631")))
-            val savedDevice = checkNotNull(runtime.deviceStore.fetchDeviceByRadioId(radioId))
-            prefs.persistLastConnection(savedDevice.id, radioId, "FieldNode", handle = handle)
+            seedDevices(listOf(deviceEntity(radioId, manufacturerName = "RAK 4631")))
+            checkNotNull(runtime.deviceStore.fetchDeviceByRadioId(radioId))
+            prefs.persistLastConnection(radioId, "FieldNode", handle = handle)
 
             val h = createHarness(scope)
             h.appState.awaitInitialOfflineData()
@@ -134,12 +134,11 @@ class RadioCoordinatorsTest {
     fun refreshUnreadFallsBackToRadioIdForOfflineAdoptedBackupDevice() = runTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val deviceId = Uuid.normalized("D0000000-0000-0000-0000-000000000020")
             val radioId = Uuid.normalized("A0000000-0000-0000-0000-000000000020")
             val pubKey = ByteArray(32) { 0x2A }
             seedDevices(
                 listOf(
-                    deviceEntity(deviceId, radioId, manufacturerName = "Heltec V3").copy(
+                    deviceEntity(radioId, manufacturerName = "Heltec V3").copy(
                         publicKey = pubKey,
                         maxContacts = 42,
                         maxChannels = 12,
@@ -147,7 +146,7 @@ class RadioCoordinatorsTest {
                 ),
             )
             prefs.adoptOfflineScope(radioId, "BackupNode")
-            assertEquals(null, prefs.lastConnectedDeviceId())
+            assertEquals(null, prefs.lastConnectedReconnectRadioId())
 
             val h = createHarness(scope)
             h.appState.awaitInitialOfflineData()
@@ -214,34 +213,36 @@ class RadioCoordinatorsTest {
         val ioDispatcher = ioExecutor.asCoroutineDispatcher()
         val mainDispatcher = mainExecutor.asCoroutineDispatcher()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        try {
-            val deviceId = Uuid.normalized("D0000000-0000-0000-0000-000000000030")
-            val radioId = Uuid.normalized("A0000000-0000-0000-0000-000000000030")
-            val handle = "AA:BB:CC:DD:EE:30"
-            seedDevices(
-                listOf(
-                    deviceEntity(deviceId, radioId, manufacturerName = "RAK 4631").copy(
-                        connectionMethods = listOf(ConnectionMethod.Bluetooth(deviceId, handle)),
-                    ),
+        val radioId = Uuid.normalized("A0000000-0000-0000-0000-000000000030")
+        val handle = "AA:BB:CC:DD:EE:30"
+        val pairedRuntime = TestRustRuntime(
+            prefix = "radio-coords-remove-",
+            initialDevices = listOf(
+                deviceEntity(radioId, manufacturerName = "RAK 4631").copy(
+                    endpoints = listOf(RadioEndpoint.Ble(BleMac.parse(handle))),
                 ),
-            )
-            val saved = checkNotNull(runtime.deviceStore.fetchDeviceByRadioId(radioId))
-            prefs.persistLastConnection(saved.id, radioId, "FieldNode", handle = handle)
+            ),
+        )
+        try {
+            checkNotNull(pairedRuntime.deviceStore.fetchDeviceByRadioId(radioId))
+            prefs.persistLastConnection(radioId, "FieldNode", handle = handle)
 
             val disassociatedThreads = mutableListOf<Pair<String, String>>()
             val h = createHarness(
                 scope = scope,
+                testRuntime = pairedRuntime,
                 ioDispatcher = ioDispatcher,
                 mainDispatcher = mainDispatcher,
                 onDisassociate = { disassociatedHandle ->
                     disassociatedThreads += disassociatedHandle to Thread.currentThread().name
                 },
             )
-            h.lifecycle.removeDevice(targetDeviceId = saved.id, deleteData = false)
+            h.lifecycle.removeDevice(targetRadioId = radioId, deleteData = false)
 
             assertEquals(listOf(handle to "test-cdm-io"), disassociatedThreads)
         } finally {
             scope.cancel()
+            pairedRuntime.close()
             ioExecutor.shutdownNow()
             mainExecutor.shutdownNow()
         }
@@ -265,11 +266,10 @@ class RadioCoordinatorsTest {
             repeaterRegionsPayload = "*,Existing,Cascades,Alps",
         )
         try {
-            val deviceId = Uuid.normalized("D0000000-0000-0000-0000-000000000020")
             val radioId = Uuid.normalized("A0000000-0000-0000-0000-000000000020")
             rustRuntime.seedBackup(
                 devices = listOf(
-                    deviceEntity(deviceId, radioId, manufacturerName = "RAK 4631")
+                    deviceEntity(radioId, manufacturerName = "RAK 4631")
                         .copy(publicKey = selfKey, knownRegions = listOf("Existing")),
                 ),
                 contacts = listOf(
@@ -287,7 +287,7 @@ class RadioCoordinatorsTest {
             val h = createHarness(scope, testRuntime = rustRuntime, linkFactory = { link })
             h.appState.startRadioSessionObservers()
             withTimeout(10_000L) {
-                h.manager.connectBle("AA:BB:CC:DD:EE:20")
+                h.manager.connectBle(BleMac.parse("AA:BB:CC:DD:EE:20"))
                 h.channels.connectedKnownRegions.first { it == listOf("Existing") }
             }
             assertEquals(radioId, h.manager.radioId)
@@ -366,11 +366,10 @@ class RadioCoordinatorsTest {
             onDiscoverProbeSent = { firstProbeSent.complete(Unit) },
         )
         try {
-            val deviceId = Uuid.normalized("D0000000-0000-0000-0000-000000000021")
             val radioId = Uuid.normalized("A0000000-0000-0000-0000-000000000021")
             rustRuntime.seedBackup(
                 devices = listOf(
-                    deviceEntity(deviceId, radioId, manufacturerName = "RAK 4631").copy(publicKey = selfKey),
+                    deviceEntity(radioId, manufacturerName = "RAK 4631").copy(publicKey = selfKey),
                 ),
                 contacts = listOf(
                     testContactDto(
@@ -386,7 +385,7 @@ class RadioCoordinatorsTest {
             )
             val h = createHarness(scope, testRuntime = rustRuntime, linkFactory = { link })
             withTimeout(10_000L) {
-                h.manager.connectBle("AA:BB:CC:DD:EE:21")
+                h.manager.connectBle(BleMac.parse("AA:BB:CC:DD:EE:21"))
             }
 
             val firstRun = scope.launch { h.settings.runRegionDiscoveryForChannelInfo() }
@@ -434,7 +433,6 @@ class RadioCoordinatorsTest {
             repeaterRegionsPayload = "Cascades",
         )
         try {
-            val deviceId = Uuid.normalized("D0000000-0000-0000-0000-000000000022")
             val radioId = Uuid.normalized("A0000000-0000-0000-0000-000000000022")
             val repeaterContact = testContactDto(
                 id = Uuid.normalized("B0000000-0000-0000-0000-000000000022"),
@@ -447,17 +445,17 @@ class RadioCoordinatorsTest {
             )
             rustRuntime.seedBackup(
                 devices = listOf(
-                    deviceEntity(deviceId, radioId, manufacturerName = "RAK 4631").copy(publicKey = selfKey),
+                    deviceEntity(radioId, manufacturerName = "RAK 4631").copy(publicKey = selfKey),
                 ),
                 contacts = listOf(repeaterContact),
             )
             val h = createHarness(scope, testRuntime = rustRuntime, linkFactory = { link })
             withTimeout(10_000L) {
-                h.manager.connectBle("AA:BB:CC:DD:EE:22")
+                h.manager.connectBle(BleMac.parse("AA:BB:CC:DD:EE:22"))
             }
             val services = checkNotNull(h.manager.services)
             val bridge = ServiceToolsCliRemoteBridge(
-                radioIdProvider = { services.radioId },
+                radioIdProvider = { checkNotNull(services.activeRadioId) },
                 remoteNodeService = services.remoteNodeService,
                 nodeCliCoordinator = services.nodeCliCoordinator,
                 passwordStore = InMemoryNodePasswordStore(),
@@ -507,7 +505,6 @@ class RadioCoordinatorsTest {
             neighborPrefix = neighborPrefix,
         )
         try {
-            val deviceId = Uuid.normalized("D0000000-0000-0000-0000-000000000023")
             val radioId = Uuid.normalized("A0000000-0000-0000-0000-000000000023")
             val repeaterContact = testContactDto(
                 id = Uuid.normalized("B0000000-0000-0000-0000-000000000023"),
@@ -521,13 +518,13 @@ class RadioCoordinatorsTest {
             passwords.storePassword(repeaterKey, "keep-secret")
             rustRuntime.seedBackup(
                 devices = listOf(
-                    deviceEntity(deviceId, radioId, manufacturerName = "RAK 4631").copy(publicKey = selfKey),
+                    deviceEntity(radioId, manufacturerName = "RAK 4631").copy(publicKey = selfKey),
                 ),
                 contacts = listOf(repeaterContact),
             )
             val h = createHarness(scope, testRuntime = rustRuntime, linkFactory = { link })
             withTimeout(10_000L) {
-                h.manager.connectBle("AA:BB:CC:DD:EE:23")
+                h.manager.connectBle(BleMac.parse("AA:BB:CC:DD:EE:23"))
             }
             val services = checkNotNull(h.manager.services)
 
@@ -758,8 +755,7 @@ class RadioCoordinatorsTest {
         runtime.seedBackup(devices = devices)
     }
 
-    private fun deviceEntity(id: Uuid, radio: Uuid, manufacturerName: String) = testDeviceDto(
-        id = id,
+    private fun deviceEntity(radio: Uuid, manufacturerName: String) = testDeviceDto(
         radioID = radio,
         publicKey = ByteArray(32) { 0x11 },
         nodeName = "FieldNode",

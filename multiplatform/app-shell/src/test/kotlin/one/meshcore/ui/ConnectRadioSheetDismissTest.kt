@@ -6,12 +6,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
-import one.meshcore.backup.ConnectionMethod
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.CompanionAssociateResult
 import one.meshcore.connection.CompanionAssociation
 import one.meshcore.connection.CompanionDeviceRegistry
 import one.meshcore.connection.ConnectionActions
+import one.meshcore.connection.PairingTarget
 import one.meshcore.connection.RadioConnectionState
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.SavedRadioDevice
 import one.meshcore.model.Uuid
 import one.meshcore.navigation.NavigationCoordinator
@@ -153,8 +155,8 @@ class ConnectRadioSheetDismissTest {
             preferences = InMemoryPreferencesStore(),
             bleScan = scanController,
             actions = object : ConnectionActions {
-                override suspend fun connect(deviceId: String) {
-                    startedConnects += deviceId
+                override suspend fun connect(target: PairingTarget) {
+                    startedConnects += (target as PairingTarget.Ble).mac.formatted
                 }
 
                 override suspend fun connectViaWiFi(host: String, port: Int) = Unit
@@ -208,7 +210,7 @@ class ConnectRadioSheetDismissTest {
             preferences = InMemoryPreferencesStore(),
             bleScan = scanController,
             actions = object : ConnectionActions {
-                override suspend fun connect(deviceId: String) = Unit
+                override suspend fun connect(target: PairingTarget) = Unit
 
                 override suspend fun connectViaWiFi(host: String, port: Int) = Unit
 
@@ -275,7 +277,7 @@ class ConnectRadioSheetDismissTest {
             preferences = InMemoryPreferencesStore(),
             bleScan = scanController,
             actions = object : ConnectionActions {
-                override suspend fun connect(deviceId: String) = Unit
+                override suspend fun connect(target: PairingTarget) = Unit
 
                 override suspend fun connectViaWiFi(host: String, port: Int) = Unit
 
@@ -308,10 +310,10 @@ class ConnectRadioSheetDismissTest {
     @Test
     fun wifiSavedDeviceExposesEditDraft() {
         val wifi = SavedRadioDevice(
-            id = Uuid.normalized("AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"),
+            radioId = Uuid.normalized("AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"),
             name = "Kitchen",
-            wifi = ConnectionMethod.WiFi("192.168.1.20", 5000, null),
-            bleHandle = null,
+            wifi = RadioEndpoint.Wifi("192.168.1.20", 5000, null),
+            bleMac = null,
             lastConnected = 0.0,
         )
         assertEquals("192.168.1.20" to 5000, savedWifiEditDraft(wifi))
@@ -320,10 +322,10 @@ class ConnectRadioSheetDismissTest {
     @Test
     fun bleSavedDeviceHasNoWifiEditDraft() {
         val ble = SavedRadioDevice(
-            id = Uuid.normalized("AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"),
+            radioId = Uuid.normalized("AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"),
             name = "Pocket",
             wifi = null,
-            bleHandle = "AA:BB",
+            bleMac = BleMac.parse("AA:BB:CC:DD:EE:FF"),
             lastConnected = 0.0,
         )
         assertNull(savedWifiEditDraft(ble))
@@ -490,10 +492,10 @@ private fun wifiEditorState(connecting: Boolean) = ConnectRadioSheetState(initia
     this.connecting = connecting
     error = "Connection attempt failed"
     editingWifi = SavedRadioDevice(
-        id = Uuid.normalized("AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"),
+        radioId = Uuid.normalized("AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"),
         name = "Kitchen",
-        wifi = ConnectionMethod.WiFi("192.168.1.20", 5000, null),
-        bleHandle = null,
+        wifi = RadioEndpoint.Wifi("192.168.1.20", 5000, null),
+        bleMac = null,
         lastConnected = 0.0,
     )
 }

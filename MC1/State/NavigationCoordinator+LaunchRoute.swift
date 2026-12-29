@@ -55,7 +55,8 @@ import os
           launchRouteLogger.warning("Launch route DM '\(query, privacy: .public)' skipped: no active radioID")
           return
         }
-        let contacts = await (try? dataStore.fetchContacts(radioID: activeRadioID)) ?? []
+        let contacts = await ((try? dataStore.fetchContacts(radioID: activeRadioID)) ?? [])
+          .filter { !$0.isVirtualLocalCli }
         let match = LaunchRoute.matchContact(query: query, typeFilter: .chat, in: contacts)
           ?? LaunchRoute.matchContact(query: query, typeFilter: nil, in: contacts)
         guard let contact = match else {
@@ -76,7 +77,8 @@ import os
           navigateToRoom(with: session)
           return
         }
-        let contacts = await (try? dataStore.fetchContacts(radioID: activeRadioID)) ?? []
+        let contacts = await ((try? dataStore.fetchContacts(radioID: activeRadioID)) ?? [])
+          .filter { !$0.isVirtualLocalCli }
         guard let roomContact = LaunchRoute.matchContact(query: query, typeFilter: .room, in: contacts) else {
           selectedTab = AppTab.chats.rawValue
           launchRouteLogger.warning("Launch route room '\(query, privacy: .public)' not found")
@@ -91,7 +93,8 @@ import os
           launchRouteLogger.warning("Launch route contact '\(query, privacy: .public)' skipped: no active radioID")
           return
         }
-        let contacts = await (try? dataStore.fetchContacts(radioID: activeRadioID)) ?? []
+        let contacts = await ((try? dataStore.fetchContacts(radioID: activeRadioID)) ?? [])
+          .filter { !$0.isVirtualLocalCli }
         guard let contact = LaunchRoute.matchContact(query: query, typeFilter: typeFilter, in: contacts) else {
           navigateToContacts()
           launchRouteLogger.warning("Launch route contact '\(query, privacy: .public)' not found among \(contacts.count) contacts")

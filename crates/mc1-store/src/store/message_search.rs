@@ -2,7 +2,6 @@ use crate::codec::uuid_v4::UuidBytes;
 use crate::db::{SqliteStore, blob_uuid, opt_blob_uuid, query_all, query_exists};
 use crate::error::StorageError;
 use crate::store::messages::MESSAGE_DIRECTION_OUTGOING;
-use crate::store::reactions::is_hidden_reaction_row;
 use crate::store::rooms::REMOTE_NODE_ROLE_ROOM_SERVER;
 use crate::store::{CHUNK_BIND_LIMIT, clamp_sql_limit};
 use mc1_codecs::media::{is_mco_image_text, prose_excluding_sequences};
@@ -16,8 +15,8 @@ pub const DEFAULT_SEARCH_LIMIT: usize = 200;
 const MECP_LIM: usize = 200;
 const SEARCH_SQL_SCAN_MULTIPLIER: usize = 8;
 const MAX_SEARCH_SQL_SCAN_LIMIT: usize = 2_000;
-const MCOLS: &str = "m.id, m.contact_id, m.channel_index, m.text, m.sort_date, m.timestamp, m.created_at, m.direction_raw_value, m.status_raw_value, m.sender_node_name, m.reaction_target_message_id";
-const RCOLS: &str = "rm.id, rm.session_id, rm.text, rm.author_name, rm.author_key_prefix, rm.timestamp, rm.created_at, rm.is_from_self";
+const MCOLS: &str = "m.id, m.contact_id, m.channel_id, m.text, m.sort_date, m.timestamp, m.created_at, m.direction_raw_value, m.status, m.sender_node_name, m.reaction_target_message_id, m.searchable_text";
+const RCOLS: &str = "rm.id, rm.session_id, rm.text, rm.author_name, rm.author_key_prefix, rm.timestamp, rm.created_at, rm.is_from_self, rm.searchable_text";
 const M_ORD: &str = "ORDER BY m.sort_date DESC, m.timestamp DESC, m.created_at DESC, m.id DESC";
 const R_ORD: &str = "ORDER BY rm.timestamp DESC, rm.created_at DESC, rm.id DESC";
 
@@ -47,7 +46,6 @@ pub struct GlobalMessageSearchHit {
     pub id: UuidBytes,
     pub conversation_id: UuidBytes,
     pub conversation_kind: SearchConversationKind,
-    pub channel_index: Option<u8>,
     pub conversation_title: String,
     pub sender_name: Option<String>,
     pub author_key_prefix: Option<Vec<u8>>,
@@ -62,8 +60,9 @@ type SortKey = (f64, u32, f64);
 struct RawRow {
     id: UuidBytes,
     conv_id: Option<UuidBytes>,
-    ch: Option<u8>,
+    ch_id: Option<UuidBytes>,
     text: String,
+    searchable_text: String,
     key: SortKey,
     is_out: bool,
     sender: Option<String>,
@@ -74,15 +73,17 @@ struct RawRow {
 
 impl RawRow {
     fn from_msg(r: &Row<'_>) -> Result<Self, StorageError> {
-        let (ch, text, dir, status): (Option<u8>, String, i64, i64) =
-            (r.get(2)?, r.get(3)?, r.get(7)?, r.get(8)?);
+        let ch_id = opt_blob_uuid(r, 2)?;
+        let (text, dir): (String, i64) = (r.get(3)?, r.get(7)?);
         let target = opt_blob_uuid(r, 10)?;
+        let searchable_text: String = r.get(11)?;
         Ok(Self {
             id: blob_uuid(r, 0)?,
             conv_id: opt_blob_uuid(r, 1)?,
-            ch,
-            hidden: is_hidden_reaction_row(target.is_some(), &text, dir, status, ch.is_none()),
+            ch_id,
+            hidden: target.is_some(),
             text,
+            searchable_text,
             key: (r.get(4)?, r.get(5)?, r.get(6)?),
             is_out: dir == MESSAGE_DIRECTION_OUTGOING,
             sender: r.get(9)?,
@@ -96,8 +97,9 @@ impl RawRow {
         Ok(Self {
             id: blob_uuid(r, 0)?,
             conv_id: Some(blob_uuid(r, 1)?),
-            ch: None,
+            ch_id: None,
             text: r.get(2)?,
+            searchable_text: r.get(8)?,
             key: (f64::from(ts), ts, r.get(6)?),
             is_out: r.get(7)?,
             sender: r.get(3)?,
@@ -162,7 +164,6 @@ impl RawRow {
                 id: self.id,
                 conversation_id,
                 conversation_kind,
-                channel_index: self.ch,
                 conversation_title,
                 sender_name,
                 author_key_prefix: self.prefix,
@@ -253,17 +254,17 @@ impl<'a> Ctx<'a> {
         for needle in &self.short_needles {
             if spec.table == "room_messages" {
                 pred.push_str(
-                    " AND (instr(unicode_lower(rm.text), ?) > 0 OR instr(unicode_lower(rm.author_name), ?) > 0 OR instr(unicode_lower(rm.author_hex), ?) > 0)",
+                    " AND (instr(unicode_lower(rm.searchable_text), ?) > 0 OR instr(unicode_lower(rm.author_name), ?) > 0 OR instr(unicode_lower(rm.author_hex), ?) > 0)",
                 );
                 params.push(Value::Text(needle.clone()));
                 params.push(Value::Text(needle.clone()));
                 params.push(Value::Text(needle.clone()));
-            } else if fts_col == Some("text") {
-                pred.push_str(" AND instr(unicode_lower(m.text), ?) > 0");
+            } else if fts_col == Some("searchable_text") {
+                pred.push_str(" AND instr(unicode_lower(m.searchable_text), ?) > 0");
                 params.push(Value::Text(needle.clone()));
             } else {
                 pred.push_str(
-                    " AND (instr(unicode_lower(m.text), ?) > 0 OR instr(unicode_lower(m.sender_node_name), ?) > 0)",
+                    " AND (instr(unicode_lower(m.searchable_text), ?) > 0 OR instr(unicode_lower(m.sender_node_name), ?) > 0)",
                 );
                 params.push(Value::Text(needle.clone()));
                 params.push(Value::Text(needle.clone()));
@@ -272,12 +273,26 @@ impl<'a> Ctx<'a> {
         pred
     }
 
-    fn matches(&self, raw_text: &str, sender: Option<&str>, hex: Option<&str>) -> bool {
-        if is_mco_image_text(raw_text) {
+    fn matches(
+        &self,
+        raw_text: &str,
+        searchable_text: &str,
+        sender: Option<&str>,
+        hex: Option<&str>,
+    ) -> bool {
+        if searchable_text.is_empty() {
             return false;
         }
-        let Some(prose) = prose_excluding_sequences(raw_text) else {
-            return false;
+        let prose: Cow<'_, str> = if searchable_text != raw_text {
+            Cow::Borrowed(searchable_text)
+        } else {
+            if is_mco_image_text(raw_text) {
+                return false;
+            }
+            let Some(p) = prose_excluding_sequences(raw_text) else {
+                return false;
+            };
+            p
         };
         let s = prose.as_ref();
         let (tl, norm) = (s.to_lowercase(), normalize_inline_tokens(s));
@@ -492,7 +507,7 @@ fn eval_conv(
     } else {
         (!is_dm).then_some(c.sender.as_deref()).flatten()
     };
-    let matched = ctx.matches(&c.text, sm, c.fallback_hex().as_deref());
+    let matched = ctx.matches(&c.text, &c.searchable_text, sm, c.fallback_hex().as_deref());
     let (key, hit) = c.into_conv_hit(keep);
     Some((matched, key, hit))
 }
@@ -517,9 +532,9 @@ impl SqliteStore {
                 tx,
                 TableQuery {
                     spec: &MESSAGES_SPEC,
-                    filter: "m.contact_id = ?1 AND +m.radio_id = ?2 AND +m.channel_index IS NULL AND m.reaction_target_message_id IS NULL",
+                    filter: "m.contact_id = ?1 AND +m.radio_id = ?2 AND +m.channel_id IS NULL AND m.reaction_target_message_id IS NULL",
                     vals: vec![Value::Blob(contact_id.to_vec()), Value::Blob(radio_id.to_vec())],
-                    fts_col: Some("text"),
+                    fts_col: Some("searchable_text"),
                 },
                 &mut hits,
                 |r| eval_conv(&ctx, r, true, &empty),
@@ -532,7 +547,7 @@ impl SqliteStore {
     pub fn search_channel_messages(
         &self,
         radio_id: UuidBytes,
-        channel_index: u8,
+        channel_id: UuidBytes,
         raw_query: &str,
         include_mecp_candidates: bool,
         limit: usize,
@@ -544,8 +559,11 @@ impl SqliteStore {
         let hits = self.with_read_tx(|tx| {
             let row: Option<(String, Vec<u8>)> = tx
                 .query_row(
-                    "SELECT name, secret FROM channels WHERE radio_id = ?1 AND channel_index = ?2 LIMIT 1;",
-                    params![&radio_id[..], channel_index],
+                    "SELECT name, secret
+                     FROM channels
+                     WHERE id = ?1 AND radio_id = ?2
+                     LIMIT 1;",
+                    params![&channel_id[..], &radio_id[..]],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
@@ -558,8 +576,8 @@ impl SqliteStore {
                 tx,
                 TableQuery {
                     spec: &MESSAGES_SPEC,
-                    filter: "m.radio_id = ?1 AND m.channel_index = ?2 AND m.reaction_target_message_id IS NULL",
-                    vals: vec![Value::Blob(radio_id.to_vec()), Value::Integer(i64::from(channel_index))],
+                    filter: "m.channel_id = ?1 AND +m.radio_id = ?2 AND m.reaction_target_message_id IS NULL",
+                    vals: vec![Value::Blob(channel_id.to_vec()), Value::Blob(radio_id.to_vec())],
                     fts_col: None,
                 },
                 &mut hits,
@@ -645,9 +663,9 @@ impl SqliteStore {
                     tx,
                     TableQuery {
                         spec: &MESSAGES_SPEC,
-                        filter: "m.radio_id = ?1 AND m.channel_index IS NULL AND m.reaction_target_message_id IS NULL",
+                        filter: "m.radio_id = ?1 AND m.channel_id IS NULL AND m.reaction_target_message_id IS NULL",
                         vals: vec![Value::Blob(radio_id.to_vec())],
-                        fts_col: Some("text"),
+                        fts_col: Some("searchable_text"),
                     },
                     &mut hits,
                     |c| {
@@ -656,7 +674,7 @@ impl SqliteStore {
                         }
                         let cid = c.conv_id?;
                         let title = contacts.get(&cid)?.clone();
-                        let matched = ctx.matches(&c.text, None, None);
+                        let matched = ctx.matches(&c.text, &c.searchable_text, None, None);
                         let (key, hit) =
                             c.into_global_hit(cid, SearchConversationKind::Direct, title, false);
                         Some((matched, key, hit))
@@ -668,7 +686,7 @@ impl SqliteStore {
                     tx,
                     TableQuery {
                         spec: &MESSAGES_SPEC,
-                        filter: "m.radio_id = ?1 AND m.channel_index IS NOT NULL AND m.reaction_target_message_id IS NULL",
+                        filter: "m.radio_id = ?1 AND m.channel_id IS NOT NULL AND m.reaction_target_message_id IS NULL",
                         vals: vec![Value::Blob(radio_id.to_vec())],
                         fts_col: None,
                     },
@@ -677,12 +695,13 @@ impl SqliteStore {
                         if c.hidden || c.blocked(&blocked) {
                             return None;
                         }
-                        let (ch_id, title) = channels.get(&c.ch?)?;
+                        let ch_id = c.ch_id?;
+                        let title = channels.get(&ch_id)?;
                         let keep = !c.is_out;
                         let sm = keep.then_some(c.sender.as_deref()).flatten();
-                        let matched = ctx.matches(&c.text, sm, None);
+                        let matched = ctx.matches(&c.text, &c.searchable_text, sm, None);
                         let (key, hit) = c.into_global_hit(
-                            *ch_id,
+                            ch_id,
                             SearchConversationKind::Channel,
                             title.clone(),
                             keep,
@@ -696,8 +715,12 @@ impl SqliteStore {
                 ctx.query_rooms(tx, &room_ids, &mut hits, |c| {
                     let sid = c.conv_id?;
                     let title = rooms.get(&sid)?.clone();
-                    let matched =
-                        ctx.matches(&c.text, c.sender.as_deref(), c.fallback_hex().as_deref());
+                    let matched = ctx.matches(
+                        &c.text,
+                        &c.searchable_text,
+                        c.sender.as_deref(),
+                        c.fallback_hex().as_deref(),
+                    );
                     let (key, hit) =
                         c.into_global_hit(sid, SearchConversationKind::Room, title, true);
                     Some((matched, key, hit))
@@ -739,24 +762,25 @@ fn fetch_contacts(
 fn fetch_channels(
     conn: &Connection,
     rid: UuidBytes,
-) -> Result<HashMap<u8, (UuidBytes, String)>, StorageError> {
-    Ok(query_all(
+) -> Result<HashMap<UuidBytes, String>, StorageError> {
+    let mut map = HashMap::new();
+    for (id, n, s) in query_all(
         conn,
-        "SELECT id, channel_index, name, secret FROM channels WHERE radio_id = ?1;",
+        "SELECT id, name, secret FROM channels WHERE radio_id = ?1;",
         [&rid[..]],
         |r| {
             Ok((
                 blob_uuid(r, 0)?,
-                r.get::<_, u8>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Vec<u8>>(3)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
             ))
         },
-    )?
-    .into_iter()
-    .filter(|(_, _, n, s)| !n.is_empty() || s.iter().any(|&b| b != 0))
-    .map(|(id, idx, n, _)| (idx, (id, n)))
-    .collect())
+    )? {
+        if !n.is_empty() || s.iter().any(|&b| b != 0) {
+            map.insert(id, n);
+        }
+    }
+    Ok(map)
 }
 
 fn fetch_rooms(

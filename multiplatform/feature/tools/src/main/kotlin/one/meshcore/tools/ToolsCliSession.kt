@@ -574,11 +574,14 @@ class ToolsCliSession(
                 output(messages.noChannels)
                 return
             }
-            val sorted = channels.sortedBy { it.index }
+            val sorted = channels.sortedWith(
+                compareBy<ChannelDto> { it.slotIndex ?: Int.MAX_VALUE }.thenBy { it.name.lowercase() },
+            )
             output(messages.channelsHeader(sorted.size))
             for (channel in sorted) {
                 val name = channel.name.ifEmpty { "(${messages.channelEmpty})" }
-                output("  [${channel.index}] $name")
+                val slotLabel = channel.slotIndex?.toString() ?: "-"
+                output("  [$slotLabel] $name")
             }
         } finally {
             if (owner != null) clearWaitingIfCurrent(owner)

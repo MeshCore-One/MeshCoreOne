@@ -5,7 +5,7 @@ use crate::common::raw::{
     seed_uuid, self_info_frame, tick,
 };
 use mc1_app::{AppEngine, EngineClock, EngineEffect, EngineInput, SyncPhaseStatus};
-use mc1_codecs::{DeviceId, LinkGeneration, RadioId};
+use mc1_codecs::{LinkGeneration, RadioId};
 use mc1_store::db::SqliteStore;
 use meshcore::{ContactType, MeshContact};
 use std::sync::Arc;
@@ -43,20 +43,15 @@ fn setup(
     tempfile::TempDir,
     Arc<SqliteStore>,
     AppEngine,
-    DeviceId,
     RadioId,
     [u8; 32],
 ) {
     let (dir, store, e) = open_engine();
-    let (dev, rid, pk) = (
-        DeviceId(seed_uuid(id)),
-        RadioId(seed_uuid(id + 1)),
-        seed_pubkey(pk_b),
-    );
-    let mut d = seed_device(dev.0, rid.0, pk, name, false);
+    let (rid, pk) = (RadioId(seed_uuid(id + 1)), seed_pubkey(pk_b));
+    let mut d = seed_device(rid.0, pk, name);
     (d.last_contact_sync, d.max_contacts) = (wm, max_c);
     store.save_device(&d).unwrap();
-    (dir, store, e, dev, rid, pk)
+    (dir, store, e, rid, pk)
 }
 
 fn drive_sync_since(
@@ -113,7 +108,6 @@ fn drive_sync_since(
 
 fn connect_sync_start(
     e: &mut AppEngine,
-    dev: DeviceId,
     pk: [u8; 32],
     max_c: u16,
     clk: EngineClock,
@@ -121,8 +115,7 @@ fn connect_sync_start(
     let e1 = e
         .step(
             EngineInput::TransportConnected {
-                transport_id: dev,
-                connection_method: None,
+                endpoint: None,
                 utc_offset_secs: None,
             },
             clk,
@@ -140,8 +133,8 @@ fn connect_sync_start(
 
 #[test]
 fn contact_sync_watermark_incremental_fetch_and_orphan_pruning() {
-    let (_d, _s, mut e, dev, _, pk) = setup(4001, 0x41, "AdvRadio", 0, 10);
-    let (g, e3) = connect_sync_start(&mut e, dev, pk, 10, clock(0, 0));
+    let (_d, _s, mut e, _, pk) = setup(4001, 0x41, "AdvRadio", 0, 10);
+    let (g, e3) = connect_sync_start(&mut e, pk, 10, clock(0, 0));
     let mut ign = Vec::new();
     let _ = ack_writes_collect(&mut e, &e3, clock(0, 0), &mut ign);
     let a = rx(&mut e, g, err_frame(0x01), clock(10, 0));
@@ -149,8 +142,8 @@ fn contact_sync_watermark_incremental_fetch_and_orphan_pruning() {
     let fail = rx(&mut e, g, err_frame(0x04), clock(20, 0));
     assert!(fail.iter().any(|x| matches!(x, EngineEffect::Push(mc1_app::PushEvent::SyncCompleted { result, .. }) if result.contacts == SyncPhaseStatus::Failed && !result.is_connection_usable())));
 
-    let (_d, store, mut e, dev, rid, pk) = setup(4011, 0x42, "NoWmRadio", 0, 10);
-    let (g, e3) = connect_sync_start(&mut e, dev, pk, 10, clock(0, 0));
+    let (_d, store, mut e, rid, pk) = setup(4011, 0x42, "NoWmRadio", 0, 10);
+    let (g, e3) = connect_sync_start(&mut e, pk, 10, clock(0, 0));
     let (s, _) = drive_sync_since(
         &mut e,
         g,
@@ -169,8 +162,8 @@ fn contact_sync_watermark_incremental_fetch_and_orphan_pruning() {
         FIXED_EPOCH - 10
     );
 
-    let (_d, _s, mut e, dev, rid, pk) = setup(4021, 0x43, "IncRadio", FIXED_EPOCH - 120, 10);
-    let (g, e3) = connect_sync_start(&mut e, dev, pk, 10, clock(0, 0));
+    let (_d, _s, mut e, rid, pk) = setup(4021, 0x43, "IncRadio", FIXED_EPOCH - 120, 10);
+    let (g, e3) = connect_sync_start(&mut e, pk, 10, clock(0, 0));
     let (s, init_fx) = drive_sync_since(
         &mut e,
         g,
@@ -194,8 +187,8 @@ fn contact_sync_watermark_incremental_fetch_and_orphan_pruning() {
     let (s_inc, _) = drive_sync_since(&mut e, g, &ef_inc, clock(adv_dl, 3), &[], None);
     assert_eq!(s_inc, vec![Some(FIXED_EPOCH - 121)]);
 
-    let (_d, store, mut e, dev, rid, pk) = setup(4051, 0x46, "PruneRadio", 0, 10);
-    let (g, _, _) = complete_handshake(&mut e, dev, pk, "PruneRadio", 7, None, clock(0, 0));
+    let (_d, store, mut e, rid, pk) = setup(4051, 0x46, "PruneRadio", 0, 10);
+    let (g, _, _) = complete_handshake(&mut e, pk, "PruneRadio", 7, None, clock(0, 0));
     let p1 = chat_at(0xC1, "Peer1", FIXED_EPOCH - 60);
     let orphan = chat_at(0xC3, "OrphanAdvert", FIXED_EPOCH - 40);
     let _ = store.save_contact_from_frame(rid.0, &p1).unwrap();
@@ -245,8 +238,8 @@ fn contact_sync_watermark_incremental_fetch_and_orphan_pruning() {
 fn auto_resync_budget_retries_3_times_at_2s_and_emits_sync_exhausted() {
     use mc1_app::{RESYNC_MAX_RETRY_ATTEMPTS, RESYNC_RETRY_INTERVAL_MS};
 
-    let (_d, _s, mut e, dev, rid, pk) = setup(4201, 0x51, "ResyncFail", 0, 10);
-    let (g, e3) = connect_sync_start(&mut e, dev, pk, 10, clock(0, 0));
+    let (_d, _s, mut e, rid, pk) = setup(4201, 0x51, "ResyncFail", 0, 10);
+    let (g, e3) = connect_sync_start(&mut e, pk, 10, clock(0, 0));
     let mut ign = Vec::new();
     let _ = ack_writes_collect(&mut e, &e3, clock(0, 0), &mut ign);
     let a = rx(&mut e, g, err_frame(0x01), clock(10, 0));
@@ -305,8 +298,8 @@ fn auto_resync_budget_retries_3_times_at_2s_and_emits_sync_exhausted() {
         "no 4th resync retry after SyncExhausted"
     );
 
-    let (_d2, _s2, mut e2, dev2, rid2, pk2) = setup(4211, 0x52, "ResyncRecover", 0, 10);
-    let (g2, e3_2) = connect_sync_start(&mut e2, dev2, pk2, 10, clock(0, 0));
+    let (_d2, _s2, mut e2, rid2, pk2) = setup(4211, 0x52, "ResyncRecover", 0, 10);
+    let (g2, e3_2) = connect_sync_start(&mut e2, pk2, 10, clock(0, 0));
     let _ = ack_writes_collect(&mut e2, &e3_2, clock(0, 0), &mut ign);
     let a2 = rx(&mut e2, g2, err_frame(0x01), clock(10, 0));
     let _ = ack_writes_collect(&mut e2, &a2, clock(10, 0), &mut ign);
@@ -355,16 +348,11 @@ fn live_discovery_1s_last_modified_tie_avoids_full_contact_dump() {
     use meshcore::{CommandCode, ResponseCode};
 
     let (_d, store, mut e) = open_engine();
-    let (dev, self_pk, alice_pk) = (
-        DeviceId(seed_uuid(715_201)),
-        seed_pubkey(0x71),
-        seed_pubkey(0x72),
-    );
+    let (self_pk, alice_pk) = (seed_pubkey(0x71), seed_pubkey(0x72));
     let mut alice = mesh_contact_for(alice_pk, "Alice", ContactType::Chat, 1, vec![0xAA], 1);
     alice.last_modified_secs = FIXED_EPOCH;
     let (g, _, _) = complete_handshake_with_contacts(
         &mut e,
-        dev,
         self_pk,
         "TestRadio",
         14,

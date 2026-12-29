@@ -17,7 +17,7 @@ struct PairingRecoveryOwnershipTests {
       #expect(env.picker.showPickerCallCount == 1)
       #expect(!env.app.connectionUI.isBusy)
       #expect(!env.manager.isPairingFlowActive)
-      #expect(!env.app.connectionUI.showingConnectionFailedAlert)
+      #expect(!env.app.connectionUI.connectionAlert.isPresented)
       let saved = try #require(await env.manager.persistenceStore.fetchDevice(publicKey: env.device.publicKey))
       #expect(saved.radioID == env.device.radioID)
       #expect(saved.connectionMethods == env.device.connectionMethods.filter(\.isWiFi))
@@ -27,15 +27,16 @@ struct PairingRecoveryOwnershipTests {
   @Test
   func `a system removal error preserves the failure episode and shows the error`() async throws {
     try await withHarness { env in
-      let episode = env.app.connectionUI.pairingFailureEpisodeID
+      let episode = try #require(env.app.connectionUI.connectionAlert.pairingFailure?.episodeID)
       let previous = try #require(env.manager.currentConnection)
       env.picker.removeAccessoryError = NSError(domain: "RemovalFailure", code: 1)
       let operation = try #require(env.app.removeFailedPairingAndRetry())
       await operation.value
 
-      #expect(env.app.connectionUI.showingConnectionFailedAlert)
-      #expect(env.app.connectionUI.failedPairingDeviceID == env.device.id)
-      #expect(env.app.connectionUI.pairingFailureEpisodeID == episode)
+      #expect(env.app.connectionUI.connectionAlert.isPresented)
+      let failure = try #require(env.app.connectionUI.connectionAlert.pairingFailure)
+      #expect(failure.deviceID == env.device.id)
+      #expect(failure.episodeID == episode)
       #expect(env.picker.showPickerCallCount == 0)
       #expect(env.manager.isCurrent(previous))
       #expect(!env.app.isRecoveringPairing)
@@ -79,13 +80,14 @@ struct PairingRecoveryOwnershipTests {
           break
         }
       }
-      let episode = env.app.connectionUI.pairingFailureEpisodeID
+      let episode = try #require(env.app.connectionUI.connectionAlert.pairingFailure?.episodeID)
       let operation = try #require(env.app.removeFailedPairingAndRetry())
       try await waitUntil("system removal must own its confirmation") { env.picker.removeAccessoryCallCount == 1 }
 
       env.app.startDeviceScan()
-      #expect(env.app.connectionUI.failedPairingDeviceID == env.device.id)
-      #expect(env.app.connectionUI.pairingFailureEpisodeID == episode)
+      let failure = try #require(env.app.connectionUI.connectionAlert.pairingFailure)
+      #expect(failure.deviceID == env.device.id)
+      #expect(failure.episodeID == episode)
       #expect(env.picker.showPickerCallCount == 0)
       gate.continuation.finish()
       await operation.value
@@ -116,7 +118,7 @@ struct PairingRecoveryOwnershipTests {
       #expect(env.picker.showPickerCallCount == 1)
       #expect(env.manager.isCurrent(successor))
       #expect(!env.manager.isPairingFlowActive)
-      #expect(!env.app.connectionUI.showingConnectionFailedAlert)
+      #expect(!env.app.connectionUI.connectionAlert.isPresented)
       #expect(try await env.manager.services?.settingsService.getTime() != nil)
     }
   }
@@ -141,7 +143,7 @@ struct PairingRecoveryOwnershipTests {
         env.picker.showPickerCallCount == 2 && !env.app.connectionUI.isBusy
       }
       #expect(!env.manager.isPairingFlowActive)
-      #expect(!env.app.connectionUI.showingConnectionFailedAlert)
+      #expect(!env.app.connectionUI.connectionAlert.isPresented)
     }
   }
 
@@ -156,7 +158,7 @@ struct PairingRecoveryOwnershipTests {
       #expect(env.manager.isCurrent(previous))
       #expect(env.manager.connectedDevice?.radioID == env.device.radioID)
       #expect(!env.manager.isPairingFlowActive)
-      #expect(!env.app.connectionUI.showingConnectionFailedAlert)
+      #expect(!env.app.connectionUI.connectionAlert.isPresented)
       #expect(try await env.manager.services?.settingsService.getTime() != nil)
     }
   }
@@ -202,14 +204,14 @@ struct PairingRecoveryOwnershipTests {
       try await waitUntil("the cancelled pairing must leave the in-progress latch") {
         !env.manager.isPairingInProgress && !env.app.connectionUI.isBusy
           && env.manager.connectionState == .disconnected
-          && !env.app.connectionUI.showingConnectionFailedAlert
+          && !env.app.connectionUI.connectionAlert.isPresented
       }
 
       env.picker.setPickerResult(.failure(AccessorySetupKitError.pickerDismissed))
       env.app.startDeviceScan()
       try await waitUntil("the next scan must present instead of reporting pairing in progress") {
         env.picker.showPickerCallCount == 2 && !env.app.connectionUI.isBusy
-          && !env.manager.isPairingInProgress && !env.app.connectionUI.showingConnectionFailedAlert
+          && !env.manager.isPairingInProgress && !env.app.connectionUI.connectionAlert.isPresented
       }
     }
   }
@@ -246,7 +248,7 @@ struct PairingRecoveryOwnershipTests {
       var methods: [ConnectionMethod] = [.bluetooth(peripheralUUID: deviceID, displayName: "Radio")]
       if hasWiFi { methods.append(.wifi(host: "radio.local", port: 4242, displayName: nil)) }
       device = DeviceDTO.testFixture(
-        id: deviceID, radioID: UUID(), publicKey: ble.publicKey, nodeName: "Radio", connectionMethods: methods
+        radioID: UUID(), publicKey: ble.publicKey, nodeName: "Radio", connectionMethods: methods
       )
       let container = if connected {
         try TestRustSeed.openContainer(devices: [device])
@@ -268,7 +270,9 @@ struct PairingRecoveryOwnershipTests {
       if connected {
         let result = try await manager.connect(to: deviceID)
         #expect(manager.isCurrent(result))
-        app.connectionUI.failedPairingDeviceID = deviceID
+        app.connectionUI.presentPairingFailure(
+          .connectionFailed(deviceID: deviceID, underlying: BLEError.authenticationFailed)
+        )
       }
     }
 

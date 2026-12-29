@@ -43,14 +43,14 @@ class ChatPrewarmRefresherTest {
 
     private suspend inline fun TestScope.withStore(
         messages: List<MessageDto> = emptyList(),
-        channelIndex: Int? = null,
+        channelID: Uuid? = null,
         block: suspend (ObservingStore, ChatCoordinatorRegistry) -> Unit,
     ) {
         TestRustRuntime("mc1-prewarm-", ioDispatcher = UnconfinedTestDispatcher(testScheduler)).use { runtime ->
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = ChatFixtures.RADIO, publicKey = ByteArray(32) { 0x01 })),
                 contacts = listOf(ChatFixtures.contact(name = "Pat", id = ChatFixtures.CONTACT)),
-                channels = channelIndex?.let { listOf(ChatFixtures.channel(name = "ops", index = it)) } ?: emptyList(),
+                channels = channelID?.let { listOf(ChatFixtures.channel(name = "ops", id = it)) } ?: emptyList(),
                 messages = messages,
             )
             val store = ObservingStore(RustChatThreadStore({ ChatFixtures.RADIO }, runtime.hostProvider))
@@ -150,19 +150,19 @@ class ChatPrewarmRefresherTest {
     fun aChannelArrivalReplacesWarmTailAndWarmsSenderTables() = runTest {
         ChannelSenderTableStore.withIsolatedStorageSuspending {
             val old = ChatFixtures.message(
-                channelIndex = CHANNEL_INDEX,
+                channelID = CHANNEL_ID,
                 contactID = null,
                 timestamp = 1_000,
                 createdAt = 1_000.0,
             )
             val fresh = ChatFixtures.message(
-                channelIndex = CHANNEL_INDEX,
+                channelID = CHANNEL_ID,
                 contactID = null,
                 timestamp = 2_000,
                 createdAt = 2_000.0,
             )
-            withStore(messages = listOf(old, fresh), channelIndex = CHANNEL_INDEX) { store, registry ->
-                val id = ChatConversationID.channel(ChatFixtures.RADIO, CHANNEL_INDEX)
+            withStore(messages = listOf(old, fresh), channelID = CHANNEL_ID) { store, registry ->
+                val id = ChatConversationID.channel(ChatFixtures.RADIO, CHANNEL_ID)
                 val coordinator = registry.coordinator(id)
                 coordinator.replaceAll(listOf(old))
                 val bytes = byteArrayOf(1, 2, 3, 4)
@@ -174,7 +174,7 @@ class ChatPrewarmRefresherTest {
                     scope = backgroundScope,
                     debounceMs = 0L,
                 )
-                refresher.noteChannelMessage(ChatFixtures.RADIO, CHANNEL_INDEX)
+                refresher.noteChannelMessage(ChatFixtures.RADIO, CHANNEL_ID)
                 runCurrent()
 
                 assertEquals(listOf(old.id, fresh.id), coordinator.messages.map { it.id })
@@ -249,12 +249,12 @@ class ChatPrewarmRefresherTest {
                 )
             is ChatConversationID.ConversationKey.Channel ->
                 Conversation.Channel(
-                    ChatFixtures.channel(name = "ops", index = key.channelIndex, unreadCount = unreadCount),
+                    ChatFixtures.channel(name = "ops", id = key.channelID, unreadCount = unreadCount),
                 )
         }
 
     private companion object {
-        const val OPEN_CHANNEL = 3
-        const val CHANNEL_INDEX = 1
+        val OPEN_CHANNEL = Uuid.normalized("C0000000-0000-0000-0000-000000000003")
+        val CHANNEL_ID = Uuid.normalized("C0000000-0000-0000-0000-000000000001")
     }
 }

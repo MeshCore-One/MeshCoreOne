@@ -22,6 +22,8 @@ import one.meshcore.rust.TestRustRuntime
 import one.meshcore.testing.DEFAULT_TEST_RADIO_ID
 import one.meshcore.testing.testContactDto
 import one.meshcore.testing.testDeviceDto
+import uniffi.mc1_app.ContactMutationAction
+import uniffi.mc1_ffi.FfiRadioWrite
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -31,6 +33,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import uniffi.meshcore.PathInfo as RustPathInfo
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ContactListAdmissionTest {
@@ -207,17 +210,21 @@ class ContactListBlockFaultTest {
         val selfKey = ByteArray(32) { 0x55 }
         TestRustRuntime("mc1-block-cancel-").use { runtime ->
             runtime.seedBackup(
-                devices = listOf(testDeviceDto(radioID = admissionRadio, publicKey = selfKey, isActive = true)),
+                devices = listOf(testDeviceDto(radioID = admissionRadio, publicKey = selfKey)),
                 contacts = listOf(contact),
             )
             runtime.connectLink(TestMeshLink(publicKey = selfKey, initialContacts = listOf(contact)))
-            val failing = object : ContactStore by runtime.contactStore {
-                override suspend fun updateContactLocalFields(id: Uuid, patch: ContactLocalFieldsPatch): Boolean {
-                    if (patch.isBlocked == true) throw cancelled
-                    return runtime.contactStore.updateContactLocalFields(id, patch)
+            val failingBackend = object : ContactRadioBackend {
+                override suspend fun activeRadioId(): Uuid? = admissionRadio
+                override suspend fun applyRadioWrite(write: FfiRadioWrite) = error("unexpected")
+                override suspend fun mutateContact(contactId: ByteArray, action: ContactMutationAction) {
+                    if (action is ContactMutationAction.SetBlocked && action.isBlocked) throw cancelled
                 }
+                override suspend fun discoverContactPath(contactId: ByteArray, isBackground: Boolean): RustPathInfo =
+                    error("unexpected")
+                override suspend fun triggerFullSync(forceFullSync: Boolean) = Unit
             }
-            val vm = listViewModel(ContactService(failing, now = { 0L }, engine = runtime.host))
+            val vm = listViewModel(ContactService(runtime.contactStore, now = { 0L }, backend = failingBackend))
             vm.load()
 
             val thrown = assertFailsWith<CancellationException> {
@@ -236,17 +243,21 @@ class ContactListBlockFaultTest {
         val selfKey = ByteArray(32) { 0x55 }
         TestRustRuntime("mc1-block-err-").use { runtime ->
             runtime.seedBackup(
-                devices = listOf(testDeviceDto(radioID = admissionRadio, publicKey = selfKey, isActive = true)),
+                devices = listOf(testDeviceDto(radioID = admissionRadio, publicKey = selfKey)),
                 contacts = listOf(contact),
             )
             runtime.connectLink(TestMeshLink(publicKey = selfKey, initialContacts = listOf(contact)))
-            val failing = object : ContactStore by runtime.contactStore {
-                override suspend fun updateContactLocalFields(id: Uuid, patch: ContactLocalFieldsPatch): Boolean {
-                    if (patch.isBlocked == true) error("room down")
-                    return runtime.contactStore.updateContactLocalFields(id, patch)
+            val failingBackend = object : ContactRadioBackend {
+                override suspend fun activeRadioId(): Uuid? = admissionRadio
+                override suspend fun applyRadioWrite(write: FfiRadioWrite) = error("unexpected")
+                override suspend fun mutateContact(contactId: ByteArray, action: ContactMutationAction) {
+                    if (action is ContactMutationAction.SetBlocked && action.isBlocked) error("room down")
                 }
+                override suspend fun discoverContactPath(contactId: ByteArray, isBackground: Boolean): RustPathInfo =
+                    error("unexpected")
+                override suspend fun triggerFullSync(forceFullSync: Boolean) = Unit
             }
-            val vm = listViewModel(ContactService(failing, now = { 0L }, engine = runtime.host))
+            val vm = listViewModel(ContactService(runtime.contactStore, now = { 0L }, backend = failingBackend))
             vm.load()
 
             vm.toggleBlocked(vm.listState.value.contacts.first())
@@ -307,7 +318,7 @@ private fun admissionContact(keyByte: Int, name: String, radioID: Uuid = admissi
 
 private suspend fun TestRustRuntime.seedContacts(vararg contacts: ContactDto) {
     seedBackup(
-        devices = listOf(testDeviceDto(radioID = admissionRadio, isActive = true)),
+        devices = listOf(testDeviceDto(radioID = admissionRadio)),
         contacts = contacts.toList(),
     )
 }

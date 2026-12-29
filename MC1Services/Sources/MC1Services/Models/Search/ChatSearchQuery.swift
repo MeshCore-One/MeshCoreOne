@@ -138,8 +138,4 @@ public struct ChatSearchQuery: Sendable, Equatable, Hashable {
     }
     return merged
   }
-
-  static func matchesAnyMECPPhrase(tokens: [String]) -> Bool {
-    MECPCatalog.containsMatchingPhrase(tokens: tokens)
-  }
 }

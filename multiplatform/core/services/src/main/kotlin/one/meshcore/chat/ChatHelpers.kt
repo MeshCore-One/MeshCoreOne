@@ -95,22 +95,22 @@ interface ChatCoordinatorStore {
             boundaryCursor = null,
         )
 
-    suspend fun fetchChannelMessages(radioID: Uuid, channelIndex: Int, limit: Int, offset: Int): List<MessageDto>
+    suspend fun fetchChannelMessages(radioID: Uuid, channelID: Uuid, limit: Int, offset: Int): List<MessageDto>
 
     suspend fun fetchChannelMessagesBefore(
         radioID: Uuid,
-        channelIndex: Int,
+        channelID: Uuid,
         cursor: MessagePageCursor,
         limit: Int,
     ): List<MessageDto> = emptyList()
 
     suspend fun fetchChannelMessagesBeforePage(
         radioID: Uuid,
-        channelIndex: Int,
+        channelID: Uuid,
         cursor: MessagePageCursor,
         limit: Int,
     ): MessageCursorPage {
-        val rows = fetchChannelMessagesBefore(radioID, channelIndex, cursor, limit)
+        val rows = fetchChannelMessagesBefore(radioID, channelID, cursor, limit)
         return MessageCursorPage(
             messages = rows,
             hasMore = rows.size == limit,
@@ -120,7 +120,7 @@ interface ChatCoordinatorStore {
 
     suspend fun fetchChannelMessagesAfter(
         radioID: Uuid,
-        channelIndex: Int,
+        channelID: Uuid,
         cursor: MessagePageCursor,
         limit: Int,
     ): MessageCursorPage = MessageCursorPage(
@@ -145,7 +145,7 @@ interface ChatCoordinatorStore {
             is ChatConversationID.ConversationKey.Dm ->
                 fetchDirectMessages(key.contactID, floorLimit, 0)
             is ChatConversationID.ConversationKey.Channel ->
-                fetchChannelMessages(conversation.radioID, key.channelIndex, floorLimit, 0)
+                fetchChannelMessages(conversation.radioID, key.channelID, floorLimit, 0)
         }
         return MessageWindow(messages = messages, hasMore = messages.size == floorLimit)
     }
@@ -170,6 +170,7 @@ data class ChatErrorMessages(
     val deleteTimedOut: String,
     val sessionError: (Throwable) -> String?,
     val channelDataUnsupported: String = "",
+    val channelNotSlotted: String = "",
 ) {
     fun userFacing(error: Throwable, otherwise: String): String = when (error) {
         is MessageServiceException.NotConnected -> notConnected
@@ -177,6 +178,7 @@ data class ChatErrorMessages(
         is MessageServiceException.InvalidRecipient -> invalidRecipient
         is MessageServiceException.MessageTooLong -> messageTooLong
         is MessageServiceException.ChannelDataUnsupported -> channelDataUnsupported.ifEmpty { otherwise }
+        is MessageServiceException.ChannelNotSlotted -> channelNotSlotted.ifEmpty { otherwise }
         is MessageServiceException.SessionError -> sessionError(error.cause ?: error) ?: otherwise
         else -> otherwise
     }
@@ -201,6 +203,7 @@ data class ChatErrorMessages(
             deleteTimedOut = "The radio did not respond. Please try again.",
             sessionError = { null },
             channelDataUnsupported = "This image needs radio firmware 1.15 or later.",
+            channelNotSlotted = "This channel is not assigned to a radio slot.",
         )
     }
 }

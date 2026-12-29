@@ -50,7 +50,7 @@ struct NavigationCoordinatorNotificationTests {
     ChannelDTO(
       id: id,
       radioID: radioID,
-      index: index,
+      slotIndex: index,
       name: name,
       secret: Data(),
       isEnabled: true,
@@ -64,7 +64,6 @@ struct NavigationCoordinatorNotificationTests {
 
   private static func makeDeviceDTO(manualAddContacts: Bool = false) -> DeviceDTO {
     DeviceDTO(
-      id: UUID(),
       radioID: UUID(),
       publicKey: Data(repeating: 0xBB, count: 32),
       nodeName: "TestNode",
@@ -91,7 +90,7 @@ struct NavigationCoordinatorNotificationTests {
       advertLocationPolicy: 0,
       lastConnected: Date(),
       lastContactSync: 0,
-      isActive: true,
+      pairingState: .paired,
       ocvPreset: nil,
       customOCVArrayString: nil
     )
@@ -183,16 +182,16 @@ struct NavigationCoordinatorNotificationTests {
   @Test
   func `Channel notification tap navigates to channel`() async throws {
     let radioID = UUID()
-    let channelIndex: UInt8 = 3
+    let seeded = Self.makeChannel(radioID: radioID, index: 3)
     let dataStore = try await Self.makeSeededDataStore(
       contact: Self.makeContact(radioID: radioID),
-      channel: Self.makeChannel(radioID: radioID, index: channelIndex)
+      channel: seeded
     )
-    let channel = try #require(try await dataStore.fetchChannel(radioID: radioID, index: channelIndex))
+    let channel = try #require(try await dataStore.fetchChannel(id: seeded.id))
     let coordinator = NavigationCoordinator()
 
     await coordinator.handleNotificationTap(
-      .channelTap(radioID: radioID, channelIndex: channelIndex),
+      .channelTap(radioID: radioID, channel: .channelID(channel.id)),
       dataStore: dataStore,
       activeRadioID: radioID,
       manualAddContacts: false
@@ -216,7 +215,7 @@ struct NavigationCoordinatorNotificationTests {
     let coordinator = NavigationCoordinator()
 
     await coordinator.handleNotificationTap(
-      .reactionTap(contactID: contact.id, channelIndex: nil, radioID: nil, messageID: messageID),
+      .reactionTap(contactID: contact.id, channel: nil, radioID: nil, messageID: messageID),
       dataStore: dataStore,
       activeRadioID: radioID,
       manualAddContacts: false
@@ -230,17 +229,17 @@ struct NavigationCoordinatorNotificationTests {
   @Test
   func `Reaction notification on channel navigates to channel with scrollToMessageID`() async throws {
     let radioID = UUID()
-    let channelIndex: UInt8 = 1
+    let seeded = Self.makeChannel(radioID: radioID, index: 1)
     let messageID = UUID()
     let dataStore = try await Self.makeSeededDataStore(
       contact: Self.makeContact(radioID: radioID),
-      channel: Self.makeChannel(radioID: radioID, index: channelIndex)
+      channel: seeded
     )
-    let channel = try #require(try await dataStore.fetchChannel(radioID: radioID, index: channelIndex))
+    let channel = try #require(try await dataStore.fetchChannel(id: seeded.id))
     let coordinator = NavigationCoordinator()
 
     await coordinator.handleNotificationTap(
-      .reactionTap(contactID: nil, channelIndex: channelIndex, radioID: radioID, messageID: messageID),
+      .reactionTap(contactID: nil, channel: .channelID(channel.id), radioID: radioID, messageID: messageID),
       dataStore: dataStore,
       activeRadioID: radioID,
       manualAddContacts: false
@@ -350,7 +349,7 @@ struct NavigationCoordinatorNotificationTests {
     let coordinator = NavigationCoordinator()
 
     await coordinator.handleNotificationTap(
-      .reactionTap(contactID: contact.id, channelIndex: nil, radioID: nil, messageID: UUID()),
+      .reactionTap(contactID: contact.id, channel: nil, radioID: nil, messageID: UUID()),
       dataStore: dataStore,
       activeRadioID: radioID,
       manualAddContacts: false

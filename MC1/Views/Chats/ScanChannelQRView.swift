@@ -85,7 +85,7 @@ struct ScanChannelQRView: View {
       // Fetch the joined channel to return it
       guard let dataStore = appState.services?.dataStore,
             let channels = try? await dataStore.fetchChannels(radioID: radioID),
-            let joined = channels.first(where: { $0.index == selectedSlot }) else {
+            let joined = channels.first(where: { $0.slotIndex == selectedSlot }) else {
         onComplete(nil)
         return
       }

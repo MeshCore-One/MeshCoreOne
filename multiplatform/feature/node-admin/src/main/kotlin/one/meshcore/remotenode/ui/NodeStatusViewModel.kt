@@ -19,6 +19,7 @@ import one.meshcore.backup.NeighborSnapshotEntry
 import one.meshcore.backup.NodeStatusSnapshotDto
 import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.battery.OCVPreset
+import one.meshcore.battery.OcvCurveError
 import one.meshcore.contact.ContactService
 import one.meshcore.meshcore.MeshRequestPriority
 import one.meshcore.meshcore.Neighbour
@@ -86,7 +87,7 @@ data class NodeStatusState(
     override val ocvLoaded: Boolean = false,
     override val ocvPreset: OCVPreset = OCVPreset.LI_ION,
     override val ocvValues: List<Int> = OCVPreset.LI_ION.ocvArray,
-    override val ocvError: NodeSectionError? = null,
+    override val ocvError: OcvCurveError? = null,
     override val isSavingOcv: Boolean = false,
 ) : StatusReadingState,
     OcvCurveState
@@ -178,9 +179,6 @@ class NodeStatusViewModel(
         const val DISCOVERY_DURATION_SECONDS = 60
         const val DISCOVERY_POLL_INTERVAL_SECONDS = 5
         const val DISCOVERY_TICK_MS = 1_000L
-        const val OCV_LOAD_FAILED_KEY = OcvCurveKeys.LOAD_FAILED
-        const val OCV_SAVE_NO_CONTACT_KEY = OcvCurveKeys.SAVE_NO_CONTACT
-        const val OCV_SAVE_FAILED_KEY = OcvCurveKeys.SAVE_FAILED
     }
 }
 

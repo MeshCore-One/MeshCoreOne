@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.ContactDto
 import one.meshcore.contact.ContactDeviceException
 import one.meshcore.contact.ContactPingResult
@@ -247,7 +246,7 @@ enum class DisconnectReason {
 }
 
 sealed interface PairingFailure {
-    data class ConnectionFailed(val deviceId: String, val isAuthenticationFailure: Boolean) : PairingFailure
+    data class ConnectionFailed(val target: PairingTarget, val isAuthenticationFailure: Boolean) : PairingFailure
 }
 
 sealed interface SavedDeviceConnectError {
@@ -271,21 +270,18 @@ fun shouldRunForegroundWifiOrBleArm(canArmBle: Boolean, bleReconnectInProgress: 
     canArmBle && !bleReconnectInProgress
 
 object DeviceSelectionFilter {
-    fun bleHandle(methods: List<ConnectionMethod>, lastHandleIfThisDevice: String?): String? {
-        methods.filterIsInstance<ConnectionMethod.Bluetooth>()
-            .firstNotNullOfOrNull { it.displayName?.let(::normalizeBleHandle)?.takeIf(String::isNotEmpty) }
-            ?.let { return it }
-        val last = lastHandleIfThisDevice?.trim()?.takeIf(String::isNotEmpty) ?: return null
-        val isWifi = methods.filterIsInstance<ConnectionMethod.WiFi>()
-            .any { wifiTransportHandle(it.host, it.port) == last }
-        return if (isWifi) null else normalizeBleHandle(last)
-    }
+    fun bleMac(endpoints: List<RadioEndpoint>): BleMac? =
+        endpoints.filterIsInstance<RadioEndpoint.Ble>().firstOrNull()?.mac
+
+    fun bleHandle(endpoints: List<RadioEndpoint>): String? = bleMac(endpoints)?.formatted
 
     fun wifiTransportHandle(host: String, port: Int): String = "$host:$port"
-    fun isConnectable(methods: List<ConnectionMethod>, bleHandle: String?): Boolean =
-        methods.any { it is ConnectionMethod.WiFi } || !bleHandle.isNullOrBlank()
-    fun primaryWifi(methods: List<ConnectionMethod>): ConnectionMethod.WiFi? =
-        methods.filterIsInstance<ConnectionMethod.WiFi>().firstOrNull()
+
+    fun isConnectable(endpoints: List<RadioEndpoint>): Boolean =
+        endpoints.any { it is RadioEndpoint.Wifi || it is RadioEndpoint.Ble }
+
+    fun primaryWifi(endpoints: List<RadioEndpoint>): RadioEndpoint.Wifi? =
+        endpoints.filterIsInstance<RadioEndpoint.Wifi>().firstOrNull()
 }
 
 enum class WifiSettingsSupport { UNKNOWN, SUPPORTED, UNAVAILABLE }
@@ -302,9 +298,9 @@ data class ActiveLinkSwitch(
     val hasBluetoothPeripheral: Boolean,
     val wifi: ConnectionLinkWifiDial? = null,
     val radioId: Uuid? = null,
-    val deviceId: Uuid? = null,
-    val bluetoothHandle: String? = null,
+    val bluetoothMac: BleMac? = null,
 ) {
+    val bluetoothHandle: String? get() = bluetoothMac?.formatted
     val displayHost: String? get() = if (previousTransport == TransportType.WIFI) wifi?.displayHost else null
 }
 
@@ -333,12 +329,9 @@ data class ConnectionLinkInputs(
     val bluetoothDialReady: Boolean? = null,
 )
 
-data class ConnectionLinkDialFacts(
-    val radioId: Uuid?,
-    val deviceId: Uuid?,
-    val bluetoothHandle: String?,
-    val wifi: ConnectionLinkWifiDial?,
-)
+data class ConnectionLinkDialFacts(val radioId: Uuid?, val bluetoothMac: BleMac?, val wifi: ConnectionLinkWifiDial?) {
+    val bluetoothHandle: String? get() = bluetoothMac?.formatted
+}
 
 val AbsentLinkSwitch: StateFlow<ActiveLinkSwitch?> = MutableStateFlow(null)
 
@@ -490,17 +483,17 @@ suspend fun applyLastConnectionPersist(persist: suspend () -> Unit, logger: Pers
     suspendRunCatchingException { persist() }.onFailure { logger.warning("$failLine: ${it.message ?: it}") }
 }
 
-suspend fun readLastConnectionForgotten(readDeviceId: suspend () -> Uuid?, warning: (String) -> Unit): Boolean =
-    suspendRunCatchingException { readDeviceId() == null }.getOrElse {
+suspend fun readLastConnectionForgotten(readRadioId: suspend () -> Uuid?, warning: (String) -> Unit): Boolean =
+    suspendRunCatchingException { readRadioId() == null }.getOrElse {
         warning("$FAILED_READ_LAST_CONNECTION: ${it.message ?: it}")
         false
     }
 
-suspend fun readLastConnectedDeviceId(
-    readDeviceId: suspend () -> Uuid?,
+suspend fun readLastConnectedRadioId(
+    readRadioId: suspend () -> Uuid?,
     warning: (String) -> Unit,
     fallback: Uuid,
-): Uuid? = suspendRunCatchingException { readDeviceId() }.getOrElse {
+): Uuid? = suspendRunCatchingException { readRadioId() }.getOrElse {
     warning("$FAILED_READ_LAST_CONNECTION: ${it.message ?: it}")
     fallback
 }

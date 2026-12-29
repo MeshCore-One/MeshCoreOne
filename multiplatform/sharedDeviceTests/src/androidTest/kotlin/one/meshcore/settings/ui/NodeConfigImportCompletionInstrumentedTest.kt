@@ -296,11 +296,9 @@ internal class NodeConfigImportLifetimeFixture {
         prefix = "mc1-node-config-import-",
         initialDevices = listOf(
             testDeviceDto(
-                id = DEVICE_ID,
                 radioID = RADIO,
                 publicKey = PUBLIC_KEY,
                 nodeName = NodeConfigImportLifetimeSession.CURRENT_NAME,
-                isActive = true,
             ),
         ),
     )
@@ -321,11 +319,9 @@ internal class NodeConfigImportLifetimeFixture {
         prefix = "mc1-node-config-import-replacement-",
         initialDevices = listOf(
             testDeviceDto(
-                id = REPLACEMENT_DEVICE_ID,
                 radioID = REPLACEMENT_RADIO,
                 publicKey = REPLACEMENT_PUBLIC_KEY,
                 nodeName = NodeConfigImportLifetimeSession.CURRENT_NAME,
-                isActive = true,
             ),
         ),
     )

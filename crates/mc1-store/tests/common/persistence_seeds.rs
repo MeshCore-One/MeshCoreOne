@@ -1,7 +1,9 @@
 #![allow(dead_code)]
 
 use mc1_codecs::format_uuid_upper;
-use mc1_store::backup::dto::{ConnectionMethodDto, DeviceDto, MessageDto};
+use mc1_store::backup::dto::{
+    DeviceDto, MessageDto, MessagePayloadKind, MessageStatus, PairingState, RadioEndpoint,
+};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::db::{SqliteStore, StoragePaths};
 use meshcore::{ContactFlags, ContactType, MeshContact};
@@ -12,34 +14,38 @@ pub fn make_msg(
     id: UuidBytes,
     radio_id: UuidBytes,
     contact_id: Option<UuidBytes>,
-    channel_index: Option<u8>,
+    channel_id: Option<UuidBytes>,
     text: &str,
     timestamp: u32,
     created_at: f64,
     direction: i64,
-    status: i64,
+    status: MessageStatus,
 ) -> MessageDto {
     MessageDto {
         ack_code: None,
-        channel_index,
+        admitted_seq: 0,
+        channel_id,
         contact_id,
         contains_self_mention: false,
         created_at,
         deduplication_key: None,
         direction,
         failure_seen: false,
+        has_inline_media: false,
+        has_wire_send_time: false,
         heard_repeats: 0,
         id,
-        is_read: true,
         link_preview_fetched: false,
         link_preview_icon_data: None,
         link_preview_image_data: None,
         link_preview_title: None,
         link_preview_url: None,
         max_retry_attempts: 0,
+        media_blob: None,
         mention_seen: false,
         path_length: 0,
         path_nodes: None,
+        payload_kind: MessagePayloadKind::Text,
         radio_id,
         reaction_sender_name: None,
         reaction_summary: None,
@@ -53,7 +59,7 @@ pub fn make_msg(
         rssi: None,
         send_count: 1,
         sender_key_prefix: None,
-        sender_node_name: channel_index.map(|_| "Alice".to_owned()),
+        sender_node_name: channel_id.map(|_| "Alice".to_owned()),
         sender_timestamp: None,
         snr: None,
         sort_date: created_at,
@@ -95,16 +101,14 @@ pub fn seed_date(offset_secs: i64) -> f64 {
 }
 
 pub fn make_device(
-    id: UuidBytes,
     radio_id: UuidBytes,
     public_key: Vec<u8>,
     name: &str,
-    is_active: bool,
-    connection_methods: Vec<ConnectionMethodDto>,
+    pairing_state: PairingState,
+    endpoints: Vec<RadioEndpoint>,
     known_regions: Vec<String>,
 ) -> DeviceDto {
     DeviceDto {
-        id,
         radio_id,
         public_key,
         node_name: name.to_owned(),
@@ -140,11 +144,11 @@ pub fn make_device(
         advert_location_policy: 0,
         last_connected: seed_date(0),
         last_contact_sync: 0,
-        is_active,
+        pairing_state,
         ocv_preset: Some("liIon".to_owned()),
         applied_radio_preset_id: None,
         custom_ocv_array_string: None,
-        connection_methods,
+        endpoints,
         known_regions,
     }
 }

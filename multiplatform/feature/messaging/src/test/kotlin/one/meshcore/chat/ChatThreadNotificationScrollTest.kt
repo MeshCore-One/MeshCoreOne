@@ -28,8 +28,9 @@ class ChatThreadNotificationScrollTest {
         for (isChannel in listOf(false, true)) {
             for (hiddenMiddlePage in listOf(false, true)) {
                 val page = ChatCoordinator.PAGE_SIZE
+                val channelId = ChatFixtures.CHANNEL
                 val rows = incomingThreadRows(page * 2 + 5).mapIndexed { index, row ->
-                    val message = if (isChannel) row.copy(contactID = null, channelIndex = 0) else row
+                    val message = if (isChannel) row.copy(contactID = null, channelID = channelId) else row
                     if (hiddenMiddlePage && index in 5 until page + 5) {
                         message.copy(
                             direction = MessageDirection.OUTGOING,
@@ -47,7 +48,7 @@ class ChatThreadNotificationScrollTest {
                 val pending = PendingIntent(rows.first().id)
                 val store = FakeChatThreadStore(rows)
                 val conversation = if (isChannel) {
-                    ChatConversationID.channel(ChatFixtures.RADIO, 0)
+                    ChatConversationID.channel(ChatFixtures.RADIO, channelId)
                 } else {
                     ChatConversationID.dm(ChatFixtures.RADIO, ChatFixtures.CONTACT)
                 }

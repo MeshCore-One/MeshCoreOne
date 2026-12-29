@@ -35,6 +35,8 @@ pub enum FfiError {
     UnsupportedSchemaVersion { found: i32, max_supported: i32 },
     #[error("radio erase pending")]
     RadioErasePending,
+    #[error("operation not allowed on virtual local CLI contact")]
+    VirtualLocalCliNotAllowed,
     #[error("crypto error: {detail}")]
     Crypto { detail: String },
     #[error("backup file exceeds limit ({actual_bytes} > {max_bytes})")]
@@ -65,6 +67,7 @@ impl From<OpError> for FfiError {
             OpError::DeviceLocked => Self::DeviceLocked,
             OpError::NotConnected => Self::NotConnected,
             OpError::Cancelled => Self::Cancelled,
+            OpError::VirtualLocalCliNotAllowed => Self::VirtualLocalCliNotAllowed,
             OpError::StorageError(detail) => Self::Storage { detail },
             error => Self::Op { error },
         }
@@ -90,6 +93,7 @@ impl From<StorageError> for FfiError {
                 max_supported,
             },
             S::RadioErasePending => Self::RadioErasePending,
+            S::VirtualLocalCliNotAllowed => Self::VirtualLocalCliNotAllowed,
             S::StoreAlreadyOpen | S::ActiveWriteTransaction => Self::InvalidState {
                 detail: err.to_string(),
             },
@@ -165,6 +169,7 @@ impl From<AppEngineError> for FfiError {
             AppEngineError::InvalidState(_) => Self::InvalidState {
                 detail: err.to_string(),
             },
+            AppEngineError::Op(op) => Self::from(op),
         }
     }
 }

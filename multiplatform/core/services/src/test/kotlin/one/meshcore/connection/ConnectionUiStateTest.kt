@@ -211,13 +211,15 @@ class ConnectionUiStateTest {
         assertFalse(ui.isNodeStorageFull)
     }
 
+    private val testTarget = PairingTarget.Ble(BleMac.parse("AA:BB:CC:DD:EE:FF"))
+
     @Test
     fun presentPairingFailureAuthenticationSetsTheAuthenticationKind() = runTest {
         val ui = ConnectionUiState(this)
-        ui.presentPairingFailure(PairingFailure.ConnectionFailed("device", isAuthenticationFailure = true))
+        ui.presentPairingFailure(PairingFailure.ConnectionFailed(testTarget, isAuthenticationFailure = true))
 
         val alert = assertIs<ConnectionAlert.Pairing>(ui.connectionAlert.value)
-        assertEquals("device", alert.deviceId)
+        assertEquals(testTarget, alert.target)
         assertEquals(PairingFailureKind.AUTHENTICATION, alert.kind)
         assertTrue(alert.kind.requiresBondRemoval)
     }
@@ -225,7 +227,7 @@ class ConnectionUiStateTest {
     @Test
     fun presentPairingFailureTransientSetsTheTransientKind() = runTest {
         val ui = ConnectionUiState(this)
-        ui.presentPairingFailure(PairingFailure.ConnectionFailed("device", isAuthenticationFailure = false))
+        ui.presentPairingFailure(PairingFailure.ConnectionFailed(testTarget, isAuthenticationFailure = false))
 
         val alert = assertIs<ConnectionAlert.Pairing>(ui.connectionAlert.value)
         assertEquals(PairingFailureKind.TRANSIENT, alert.kind)
@@ -235,7 +237,7 @@ class ConnectionUiStateTest {
     @Test
     fun freshPairingAuthenticationFailureIsPinRejected() = runTest {
         val ui = ConnectionUiState(this)
-        ui.presentFreshPairingFailure(PairingFailure.ConnectionFailed("device", isAuthenticationFailure = true))
+        ui.presentFreshPairingFailure(PairingFailure.ConnectionFailed(testTarget, isAuthenticationFailure = true))
 
         val alert = assertIs<ConnectionAlert.Pairing>(ui.connectionAlert.value)
         assertEquals(PairingFailureKind.PIN_REJECTED, alert.kind)
@@ -245,7 +247,7 @@ class ConnectionUiStateTest {
     @Test
     fun presentConnectionFailureClearsPairingStateSetByAPriorPairingFailure() = runTest {
         val ui = ConnectionUiState(this)
-        ui.presentPairingFailure(PairingFailure.ConnectionFailed("device", isAuthenticationFailure = true))
+        ui.presentPairingFailure(PairingFailure.ConnectionFailed(testTarget, isAuthenticationFailure = true))
         assertIs<ConnectionAlert.Pairing>(ui.connectionAlert.value)
 
         ui.presentConnectionFailure("generic")
@@ -257,7 +259,7 @@ class ConnectionUiStateTest {
     @Test
     fun savedDeviceAuthenticationFailureRoutesToGuidedRePair() = runTest {
         val ui = ConnectionUiState(this)
-        ui.presentSavedDeviceConnectFailure("device", SavedDeviceConnectError.AuthenticationFailed)
+        ui.presentSavedDeviceConnectFailure(testTarget, SavedDeviceConnectError.AuthenticationFailed)
 
         val alert = assertIs<ConnectionAlert.Pairing>(ui.connectionAlert.value)
         assertEquals(PairingFailureKind.AUTHENTICATION, alert.kind)
@@ -286,7 +288,7 @@ class ConnectionUiStateTest {
     @Test
     fun clearPairingFailureDropsOnlyAPairingAlert() = runTest {
         val ui = ConnectionUiState(this)
-        ui.presentPairingFailure(PairingFailure.ConnectionFailed("device", isAuthenticationFailure = true))
+        ui.presentPairingFailure(PairingFailure.ConnectionFailed(testTarget, isAuthenticationFailure = true))
         ui.clearPairingFailure()
         assertNull(ui.connectionAlert.value)
 

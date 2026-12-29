@@ -7,6 +7,8 @@ import androidx.core.graphics.drawable.IconCompat
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
+import one.meshcore.backup.ChannelDto
+import one.meshcore.model.ChannelKind
 import one.meshcore.model.Uuid
 import one.meshcore.navigation.MessageTargetKind
 import one.meshcore.navigation.SEND_ADVERT_SHORTCUT_ID_PREFIX
@@ -217,7 +219,10 @@ class DynamicShortcutCoordinatorTest {
         val app = RuntimeEnvironment.getApplication()
         val radioId = Uuid.normalized("B1000000-0000-0000-0000-000000000001")
         val dmKey = ConversationKey.direct(Uuid.normalized("B1000000-0000-0000-0000-000000000010")).value
-        val channelKey = ConversationKey.channel(radioId, 2).value
+        val channelKey = ConversationKey.channel(
+            radioId,
+            Uuid.normalized("B1000000-0000-0000-0000-000000000015"),
+        ).value
         val roomKey = ConversationKey.room(Uuid.normalized("B1000000-0000-0000-0000-000000000020")).value
         val coordinator = DynamicShortcutCoordinator(
             context = app,
@@ -290,7 +295,10 @@ class DynamicShortcutCoordinatorTest {
     fun conversationAvatarProducesHighContrastBitmapAndHandlesEdgeCaseNames() {
         val radioId = Uuid.normalized("D1000000-0000-0000-0000-000000000001")
         val dmKey = ConversationKey.direct(Uuid.normalized("D1000000-0000-0000-0000-000000000010")).value
-        val channelKey = ConversationKey.channel(radioId, 1).value
+        val channelKey = ConversationKey.channel(
+            radioId,
+            Uuid.normalized("D1000000-0000-0000-0000-000000000015"),
+        ).value
         val roomKey = ConversationKey.room(Uuid.normalized("D1000000-0000-0000-0000-000000000020")).value
 
         assertEquals("M", extractAvatarMonogram("Maya"))
@@ -319,5 +327,47 @@ class DynamicShortcutCoordinatorTest {
         val cornerAlpha = android.graphics.Color.alpha(bitmap.getPixel(0, 0))
         assertEquals(255, centerAlpha)
         assertEquals(0, cornerAlpha)
+    }
+
+    @Test
+    fun publishSendMessageExcludesUnslottedChannelsAndPublishesSlottedChannels() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val radioId = Uuid.normalized("E1000000-0000-0000-0000-000000000001")
+        val slottedId = Uuid.normalized("E1000000-0000-0000-0000-000000000010")
+        val unslottedId = Uuid.normalized("E1000000-0000-0000-0000-000000000011")
+        val coordinator = DynamicShortcutCoordinator(
+            context = app,
+            maxPerActivity = { 15 },
+            manifestShortcutCount = { 3 },
+        )
+        val slotted = ChannelDto(
+            id = slottedId,
+            radioID = radioId,
+            name = "#mesh",
+            secret = ByteArray(16) { 0x11 },
+            isEnabled = true,
+            unreadCount = 0,
+            slotIndex = 1,
+            kind = ChannelKind.HASHTAG,
+        )
+        val unslotted = ChannelDto(
+            id = unslottedId,
+            radioID = radioId,
+            name = "#archived",
+            secret = ByteArray(16) { 0x22 },
+            isEnabled = true,
+            unreadCount = 0,
+            slotIndex = null,
+            kind = ChannelKind.HASHTAG,
+        )
+
+        coordinator.publishSendMessage(contacts = emptyList(), channels = listOf(slotted, unslotted))
+
+        val published = ShortcutManagerCompat.getDynamicShortcuts(app)
+        assertEquals(
+            listOf(SEND_MESSAGE_SHORTCUT_ID_PREFIX + slottedId.value),
+            published.map { it.id },
+        )
+        assertTrue(published.none { it.id == SEND_MESSAGE_SHORTCUT_ID_PREFIX + unslottedId.value })
     }
 }

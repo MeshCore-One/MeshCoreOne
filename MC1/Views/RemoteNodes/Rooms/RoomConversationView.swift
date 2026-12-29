@@ -584,21 +584,13 @@ private struct MessagesView: View {
       } : nil,
       onLongPress: onLongPress,
       onTranslationAction: { onTranslationAction(row.message.id) },
-      onToggleMeshSeqPlayback: { index, canonicalText, defaultLoop in
+      onToggleMeshSeqPlayback: { index, summary in
         let target = MeshSeqPlaybackTarget.message(id: row.message.id, index: index, scope: .room(session.id))
-        playbackController.togglePlay(
-          target: target,
-          canonicalText: canonicalText,
-          defaultLoop: defaultLoop
-        )
+        playbackController.togglePlay(target: target, summary: summary)
       },
-      onToggleMeshSeqLoop: { index, canonicalText, defaultLoop in
+      onToggleMeshSeqLoop: { index, summary in
         let target = MeshSeqPlaybackTarget.message(id: row.message.id, index: index, scope: .room(session.id))
-        playbackController.toggleLoop(
-          target: target,
-          canonicalText: canonicalText,
-          defaultLoop: defaultLoop
-        )
+        playbackController.toggleLoop(target: target, summary: summary)
       }
     )
   }

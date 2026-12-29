@@ -16,7 +16,6 @@ dependencies {
     implementation(project(":core:resources"))
     implementation(project(":core:services"))
     implementation(project(":core:rust-ffi"))
-    implementation(project(":core:demo"))
     implementation(project(":core:ui"))
     implementation(project(":feature:node-admin"))
     val composeBom = platform(libs.androidx.compose.bom)

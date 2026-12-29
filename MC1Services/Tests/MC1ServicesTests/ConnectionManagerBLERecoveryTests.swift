@@ -42,7 +42,8 @@ struct ConnectionManagerBLERecoveryTests {
       []
     }
 
-    func removeDevice(_ id: UUID) async throws {}
+    @discardableResult
+    func removeDevice(_ id: UUID) async throws -> DevicePairingRemovalOutcome { .notFound }
     func renameDevice(_ id: UUID) async throws {}
     func clearStaleRegistrations() async {}
   }

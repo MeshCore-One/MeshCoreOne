@@ -1,14 +1,18 @@
 package one.meshcore.room.ui
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import one.meshcore.chat.ChatConstants
+import one.meshcore.meshseq.MeshSeqContent
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
 import one.meshcore.room.RoomNotificationSink
+import one.meshcore.room.roomMessage
 import one.meshcore.testing.testRoomSessionDto
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -365,6 +369,60 @@ class RoomConversationViewModelTest {
         vm.setComposingText("a".repeat(151))
         assertTrue(vm.state.value.composer.isOverLimit)
         assertFalse(vm.state.value.composer.canSend(isReady = true))
+    }
+
+    @Test
+    fun prebakeSkipsMediaDecoderWhenHasInlineMediaIsFalseAndDecodesOffMainWhenTrue() = runTest {
+        val ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
+        var decodeCalls = 0
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val session = fakeSession()
+        val vm = RoomConversationViewModel(
+            scope = backgroundScope,
+            session = session,
+            dependencies = RoomConversationViewModel.Dependencies(
+                roomServerService = { null },
+                loadFailedMessage = { ROOM_TEST_LOAD_ERROR },
+                sendFailedMessage = { ROOM_TEST_SEND_ERROR },
+                computeDispatcher = dispatcher,
+                decodeInlineMedia = { text ->
+                    decodeCalls += 1
+                    decodeRoomInlineMedia(text)
+                },
+            ),
+            autoStartPresence = false,
+        )
+
+        val plainMessage = roomMessage(
+            id = Uuid.normalized("E1000000-0000-0000-0000-000000000001"),
+            sessionID = session.id,
+            text = ringtone,
+        ).copy(hasInlineMedia = false)
+        vm.updateMessages(listOf(plainMessage))
+        advanceUntilIdle()
+
+        assertEquals(0, decodeCalls)
+        val plainPrebaked = vm.state.value.prebakedMessages[plainMessage.id]
+        assertEquals(ringtone, plainPrebaked?.sourceText)
+        assertNull(plainPrebaked?.mcoImage)
+        assertNull(plainPrebaked?.parsedMeshSeq)
+
+        val mediaMessage = roomMessage(
+            id = Uuid.normalized("E1000000-0000-0000-0000-000000000002"),
+            sessionID = session.id,
+            text = ringtone,
+        ).copy(hasInlineMedia = true)
+        vm.updateMessages(listOf(plainMessage, mediaMessage))
+        assertTrue(vm.prebakeJob != null)
+        assertEquals(0, decodeCalls)
+        runCurrent()
+        advanceUntilIdle()
+        vm.prebakeJob?.join()
+
+        assertEquals(1, decodeCalls)
+        val mediaPrebaked = vm.state.value.prebakedMessages[mediaMessage.id]
+        assertTrue(mediaPrebaked?.parsedMeshSeq?.contents?.firstOrNull() is MeshSeqContent.Sequence)
+        vm.dispose()
     }
 
     private fun fakeSession() = testRoomSessionDto(

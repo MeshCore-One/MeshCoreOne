@@ -129,11 +129,15 @@ class MapScreenViewModel(
                 services = services,
                 pathHashMode = activeDeviceSettings.traceHashMode(),
                 nowMs = clock::nowEpochMillis,
-                onHeard = { services.contactService.markHeard(services.radioId, contact.publicKey) },
+                onHeard = {
+                    services.activeRadioId?.let { radioId ->
+                        services.contactService.markHeard(radioId, contact.publicKey)
+                    }
+                },
             )
         },
         offlineMapPackRegistry = offlineMapPackRegistry,
-        messageContactHandler = { contact -> navigationCoordinator.navigateToChat(contact.id.value) },
+        messageContactHandler = { contact -> navigationCoordinator.navigateToChat(contact.id) },
         contactStore = { contactStore },
     )
 

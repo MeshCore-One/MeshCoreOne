@@ -35,33 +35,62 @@ public enum MessageFragmentBuilder {
   ) -> [MessageFragment] {
     var fragments: [MessageFragment] = []
 
-    if let image = MCOImageCodec.content(from: message.text) {
+    switch message.content {
+    case let .mcoImageBytes(bytes):
+      let image = inputs.mcoImage ?? MCOImageCodec.decode(bytes: bytes)
       fragments.append(.mcoImage(image))
-      if let summary = message.reactionSummary, !summary.isEmpty {
-        fragments.append(.reactionSummary(summary))
-      }
+      appendReactionSummaryIfPresent(&fragments, for: message)
       return fragments
-    }
 
-    let parsedSequence = inputs.parsedMeshSeq ?? MeshSeqCodec.parsedSequenceMessage(from: message.text)
-    if parsedSequence?.isPureSequenceMessage != true {
+    case let .meshSeqBytes(bytes):
+      if let parsedSequence = inputs.parsedMeshSeq ?? MeshSeqCodec.parsedSequenceMessage(fromBytes: bytes) {
+        for content in parsedSequence.contents {
+          fragments.append(.meshSeq(content))
+        }
+        appendReactionSummaryIfPresent(&fragments, for: message)
+        return fragments
+      }
       fragments.append(.text(makeText(
-        raw: parsedSequence?.proseText ?? message.text,
+        raw: message.text,
         message: message,
         inputs: inputs,
         envInputs: envInputs
       )))
-    }
-    if let parsedSequence {
-      for content in parsedSequence.contents {
-        fragments.append(.meshSeq(content))
-      }
-    }
-    if let summary = message.reactionSummary, !summary.isEmpty {
-      fragments.append(.reactionSummary(summary))
-    }
-    if parsedSequence?.isPureSequenceMessage == true {
+      appendReactionSummaryIfPresent(&fragments, for: message)
       return fragments
+
+    case let .text(text, hasInlineMedia):
+      if let image = inputs.mcoImage ?? (hasInlineMedia ? MCOImageCodec.content(from: text) : nil) {
+        fragments.append(.mcoImage(image))
+        appendReactionSummaryIfPresent(&fragments, for: message)
+        return fragments
+      }
+
+      let parsedSequence: ParsedMeshSeqMessage? = if let prebaked = inputs.parsedMeshSeq {
+        prebaked
+      } else if hasInlineMedia {
+        MeshSeqCodec.parsedSequenceMessage(from: text)
+      } else {
+        nil
+      }
+
+      if parsedSequence?.isPureSequenceMessage != true {
+        fragments.append(.text(makeText(
+          raw: parsedSequence?.proseText ?? text,
+          message: message,
+          inputs: inputs,
+          envInputs: envInputs
+        )))
+      }
+      if let parsedSequence {
+        for content in parsedSequence.contents {
+          fragments.append(.meshSeq(content))
+        }
+      }
+      appendReactionSummaryIfPresent(&fragments, for: message)
+      if parsedSequence?.isPureSequenceMessage == true {
+        return fragments
+      }
     }
 
     let url = inputs.cachedURL
@@ -87,6 +116,15 @@ public enum MessageFragmentBuilder {
 
     appendMapPreviewIfPresent(&fragments, inputs: inputs, envInputs: envInputs)
     return fragments
+  }
+
+  private static func appendReactionSummaryIfPresent(
+    _ fragments: inout [MessageFragment],
+    for message: MessageDTO
+  ) {
+    if !message.reactionSummaryItems.isEmpty {
+      fragments.append(.reactionSummary(message.reactionSummaryItems))
+    }
   }
 
   /// Appends a `.mapPreview` for the first linkified coordinate, if any. Sibling
@@ -314,10 +352,23 @@ public enum MessageFragmentBuilder {
     guard inputs.cachedURL != nil,
           inputs.previewState == .idle,
           message.linkPreviewURL == nil,
-          message.mcoImage == nil else {
+          inputs.mcoImage == nil,
+          inputs.parsedMeshSeq?.isPureSequenceMessage != true else {
       return false
     }
-    let parsed = inputs.parsedMeshSeq ?? MeshSeqCodec.parsedSequenceMessage(from: message.text)
-    return !(parsed?.isPureSequenceMessage ?? false)
+    switch message.content {
+    case .mcoImageBytes, .meshSeqBytes:
+      return false
+    case let .text(text, hasInlineMedia):
+      guard hasInlineMedia else { return true }
+      if inputs.parsedMeshSeq != nil {
+        return true
+      }
+      if MCOImageCodec.content(from: text) != nil {
+        return false
+      }
+      let parsed = MeshSeqCodec.parsedSequenceMessage(from: text)
+      return !(parsed?.isPureSequenceMessage ?? false)
+    }
   }
 }

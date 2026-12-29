@@ -192,7 +192,7 @@ struct NotificationCenterRouterTests {
 
   private func makeDevice(id: UUID, radioID: UUID) -> DeviceDTO {
     DeviceDTO(
-      id: id, radioID: radioID, publicKey: Data(repeating: 0x01, count: 32),
+      radioID: radioID, publicKey: Data(repeating: 0x01, count: 32),
       nodeName: "TestNode", firmwareVersion: 14, firmwareVersionString: "1.18.0",
       manufacturerName: "Test", buildDate: "", maxContacts: 100, maxChannels: 16,
       frequency: 915_000, bandwidth: 250_000, spreadingFactor: 10, codingRate: 5,
@@ -200,7 +200,7 @@ struct NotificationCenterRouterTests {
       clientRepeat: false, pathHashMode: 0, manualAddContacts: false, autoAddConfig: 0,
       autoAddMaxHops: 0, multiAcks: 0, telemetryModeBase: 0, telemetryModeLoc: 0,
       telemetryModeEnv: 0, advertLocationPolicy: 0, lastConnected: Date(),
-      lastContactSync: 0, isActive: true, ocvPreset: nil,
+      lastContactSync: 0, pairingState: .paired, ocvPreset: nil,
       customOCVArrayString: nil, connectionMethods: []
     )
   }
@@ -228,7 +228,7 @@ struct NotificationCenterRouterTests {
     unreadMentionCount: Int
   ) -> ChannelDTO {
     ChannelDTO(
-      id: UUID(), radioID: radioID, index: index, name: "Ops",
+      id: UUID(), radioID: radioID, slotIndex: index, name: "Ops",
       secret: Data(repeating: 0x5A, count: 16), isEnabled: true,
       lastMessageDate: nil, unreadCount: unreadCount,
       unreadMentionCount: unreadMentionCount, notificationLevel: .all, isPinned: false

@@ -1,13 +1,12 @@
 use crate::common::raw::{
     ack_writes, clock, complete_handshake, decode_hex, err_frame, fixture_path, hex_lower,
-    mesh_contact_for, message_sent_frame, ok_frame, open_engine, rx, seed_pubkey, seed_uuid, tick,
+    mesh_contact_for, message_sent_frame, ok_frame, open_engine, rx, seed_pubkey, tick,
 };
 use mc1_app::{
     ConfigSections, EngineEffect, EngineInput, ImportAction, NodeConfig, NodeConfigContact,
     OpError, REGION_DISCOVERY_LISTEN_MS, RegionDiscoveryOutcome, RemoteOpId, extract_trace_snr,
     plan_channel_writes, plan_config_import, supports_ad_hoc_repeater_request,
 };
-use mc1_codecs::DeviceId;
 use mc1_store::store::watchlist::zc_vcontact_public_key;
 use meshcore::{
     ChannelInfo, CommandCode, ContactType, ErrorCode, FLOOD_PATH_LEN_SENTINEL, ResponseCode,
@@ -296,7 +295,6 @@ fn v13_uncached_region_discovery_queries_without_sqlite_rows() {
     let (_d, store, mut e) = open_engine();
     let (g, _, _) = complete_handshake(
         &mut e,
-        DeviceId(seed_uuid(1)),
         seed_pubkey(0x11),
         "Radio-v13",
         13,
@@ -392,4 +390,60 @@ fn v13_uncached_region_discovery_queries_without_sqlite_rows() {
             },
         }) if new_regions == &vec!["EU".to_owned(), "US".to_owned()]
     )));
+}
+
+#[test]
+fn export_node_config_excludes_virtual_local_cli_and_includes_peer_contact() {
+    use crate::common::raw::{contact_frame, contacts_end_frame, contacts_start_frame};
+
+    let (_d, _store, mut e) = open_engine();
+    let self_pk = seed_pubkey(0x55);
+    let v_pk = zc_vcontact_public_key(&self_pk).unwrap();
+    let peer_pk = seed_pubkey(0x77);
+    let (g, _, _) = complete_handshake(&mut e, self_pk, "ExportRadio", 14, None, clock(1_000, 10));
+
+    let fx_start = e
+        .step(
+            EngineInput::ExportNodeConfig {
+                op_id: RemoteOpId(601),
+                sections: ConfigSections {
+                    contacts: true,
+                    ..ConfigSections::default()
+                },
+            },
+            clock(2_000, 20),
+        )
+        .unwrap();
+    let writes = ack_writes(&mut e, &fx_start, clock(2_010, 20));
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].2[0], CommandCode::GetContacts.as_byte());
+
+    let v_contact = mesh_contact_for(
+        v_pk,
+        "LocalCli",
+        ContactType::Chat,
+        FLOOD_PATH_LEN_SENTINEL,
+        Vec::new(),
+        0,
+    );
+    let peer = mesh_contact_for(peer_pk, "PeerAlpha", ContactType::Chat, 1, vec![0xAA], 1);
+    let _ = rx(&mut e, g, contacts_start_frame(2), clock(2_020, 20));
+    let _ = rx(&mut e, g, contact_frame(&v_contact), clock(2_030, 20));
+    let _ = rx(&mut e, g, contact_frame(&peer), clock(2_040, 20));
+    let fx_done = rx(&mut e, g, contacts_end_frame(Some(20)), clock(2_050, 20));
+
+    let exported = fx_done
+        .iter()
+        .find_map(|x| match x {
+            EngineEffect::Op(mc1_app::OpCompletion::NodeConfigExported {
+                op_id: RemoteOpId(601),
+                result: Ok(cfg),
+            }) => Some(cfg.clone()),
+            _ => None,
+        })
+        .expect("NodeConfigExported");
+    let contacts = exported.contacts.expect("contacts section");
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(contacts[0].name, "PeerAlpha");
+    assert_eq!(contacts[0].public_key, hex_lower(&peer_pk));
 }

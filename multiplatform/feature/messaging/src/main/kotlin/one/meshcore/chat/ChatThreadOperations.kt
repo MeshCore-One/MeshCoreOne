@@ -7,6 +7,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import one.meshcore.backup.MessageDto
+import one.meshcore.backup.ReactionStatus
 import one.meshcore.chat.linkpreview.LinkPreviewData
 import one.meshcore.chat.linkpreview.cleanup
 import one.meshcore.chat.linkpreview.inlineImageBytes
@@ -18,6 +19,7 @@ import one.meshcore.chat.linkpreview.requestPreviewFetch
 import one.meshcore.chat.linkpreview.retryFetch
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.Uuid
+import one.meshcore.runExceptionFallback
 import one.meshcore.runReportingException
 import one.meshcore.suspendRunCatchingException
 
@@ -115,6 +117,7 @@ internal suspend fun ChatThreadViewModel.applyInitialPage(
     }
     writer?.replaceAll(filterOutgoingReactions(fetched))
     rebuildChannelSenderIndex()
+    refreshFailedOutgoingReactions(publishIfChanged = false)
     buildItems()
     markConversationRead(store)
 }
@@ -427,7 +430,7 @@ internal suspend fun ChatThreadViewModel.fetchPageBefore(
         store.fetchDirectMessagesBeforePage(key.contactID, cursor, limit)
 
     is ChatConversationID.ConversationKey.Channel ->
-        store.fetchChannelMessagesBeforePage(conversationID.radioID, key.channelIndex, cursor, limit)
+        store.fetchChannelMessagesBeforePage(conversationID.radioID, key.channelID, cursor, limit)
 }
 
 internal suspend fun ChatThreadViewModel.fetchPageAfter(
@@ -439,7 +442,7 @@ internal suspend fun ChatThreadViewModel.fetchPageAfter(
         store.fetchDirectMessagesAfter(key.contactID, cursor, limit)
 
     is ChatConversationID.ConversationKey.Channel ->
-        store.fetchChannelMessagesAfter(conversationID.radioID, key.channelIndex, cursor, limit)
+        store.fetchChannelMessagesAfter(conversationID.radioID, key.channelID, cursor, limit)
 }
 
 internal suspend fun ChatThreadViewModel.fetchPage(
@@ -451,7 +454,7 @@ internal suspend fun ChatThreadViewModel.fetchPage(
         store.fetchDirectMessages(key.contactID, limit, offset)
 
     is ChatConversationID.ConversationKey.Channel ->
-        store.fetchChannelMessages(conversationID.radioID, key.channelIndex, limit, offset)
+        store.fetchChannelMessages(conversationID.radioID, key.channelID, limit, offset)
 }
 
 internal suspend fun ChatThreadViewModel.markConversationRead(store: ChatThreadStore) {
@@ -472,7 +475,7 @@ internal suspend fun ChatThreadViewModel.markFailedSendSeenIfCurrent(messageID: 
     val belongs = when (val key = conversationID.conversation) {
         is ChatConversationID.ConversationKey.Dm -> message.contactID == key.contactID
         is ChatConversationID.ConversationKey.Channel ->
-            message.channelIndex == key.channelIndex && message.radioID == conversationID.radioID
+            message.channelID == key.channelID && message.radioID == conversationID.radioID
     }
     if (!belongs) return
     try {
@@ -481,6 +484,51 @@ internal suspend fun ChatThreadViewModel.markFailedSendSeenIfCurrent(messageID: 
         throw cancelled
     } catch (_: Exception) {
     }
+}
+
+internal suspend fun ChatThreadViewModel.markFailedReactionSeenIfCurrent(
+    contactID: Uuid?,
+    channelID: Uuid?,
+    messageID: Uuid,
+) {
+    val store = dependencies.store() ?: return
+    val belongs = when (val key = conversationID.conversation) {
+        is ChatConversationID.ConversationKey.Dm ->
+            contactID == key.contactID || coordinator.messagesByID[messageID]?.contactID == key.contactID
+        is ChatConversationID.ConversationKey.Channel ->
+            channelID == key.channelID ||
+                coordinator.messagesByID[messageID]?.let {
+                    it.channelID == key.channelID && it.radioID == conversationID.radioID
+                } == true
+    }
+    if (!belongs) return
+    try {
+        store.markFailedSendsSeen(conversationID)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+    }
+}
+
+internal suspend fun ChatThreadViewModel.refreshFailedOutgoingReactions(publishIfChanged: Boolean = true) {
+    val reactionStore = dependencies.reactionStore() ?: return
+    val active = runExceptionFallback({ null }) {
+        reactionStore.fetchActiveOutgoingReactions(conversationID.radioID)
+    } ?: return
+    val failedByMessage = active
+        .filter { it.status == ReactionStatus.OUTGOING_FAILED }
+        .groupBy { it.targetMessageID }
+    if (failedByMessage != failedOutgoingReactionsByMessageID) {
+        failedOutgoingReactionsByMessageID = failedByMessage
+        if (publishIfChanged) publish()
+    }
+}
+
+internal fun ChatThreadViewModel.removeFailedOutgoingReaction(reactionID: Uuid) {
+    val updated = failedOutgoingReactionsByMessageID.mapValues { (_, rows) ->
+        rows.filterNot { it.id == reactionID }
+    }.filterValues { it.isNotEmpty() }
+    failedOutgoingReactionsByMessageID = updated
 }
 
 internal fun ChatThreadViewModel.filterOutgoingReactions(messages: List<MessageDto>): List<MessageDto> =
@@ -754,10 +802,15 @@ internal class ChatThreadSend(private val host: ChatThreadViewModel, private val
         }
 
         private suspend fun sendChannel(ready: ReadySend, key: ChatConversationID.ConversationKey.Channel): Boolean {
+            if (host.dependencies.currentChannel()?.isSlotted == false) {
+                host.sendErrorMessage = host.messages.channelNotSlotted.ifEmpty { host.messages.unableToSend }
+                host.publish()
+                return false
+            }
             val pending = createPending {
                 ready.messages.createPendingChannelMessage(
                     ready.trimmed,
-                    key.channelIndex,
+                    key.channelID,
                     host.conversationID.radioID,
                 )
             } ?: return false
@@ -771,7 +824,7 @@ internal class ChatThreadSend(private val host: ChatThreadViewModel, private val
                 ready.messages.enqueueChannel(
                     ChannelMessageEnvelope(
                         messageID = message.id,
-                        channelIndex = key.channelIndex,
+                        channelID = key.channelID,
                         messageText = message.text,
                         messageTimestamp = message.timestamp,
                         localNodeName = host.dependencies.envInputs().currentUserName.ifEmpty { null },
@@ -850,11 +903,16 @@ internal class ChatThreadSend(private val host: ChatThreadViewModel, private val
         messageService: MessageService,
         key: ChatConversationID.ConversationKey.Channel,
     ) {
+        if (host.dependencies.currentChannel()?.isSlotted == false) {
+            host.sendErrorMessage = host.messages.channelNotSlotted.ifEmpty { host.messages.unableToSend }
+            host.publish()
+            return
+        }
         val stored = host.coordinator.messagesByID[messageID] ?: return
         val message = refreshMcoImageForResendAndReturn(stored) ?: return
         val envelope = ChannelMessageEnvelope(
             messageID = messageID,
-            channelIndex = key.channelIndex,
+            channelID = key.channelID,
             isResend = true,
             messageText = message.text,
             messageTimestamp = message.timestamp,
@@ -900,6 +958,49 @@ internal class ChatThreadSend(private val host: ChatThreadViewModel, private val
             store.deleteMessage(messageID)
             removeMessage(messageID)
             host.linkPreviewController?.cleanup(messageID)
+            host.dependencies.onConversationsChanged()
+            host.publish()
+        }.onFailure { error ->
+            host.errorMessage = host.messages.userFacing(error, host.messages.deleteMessageFailed)
+            host.publish()
+        }
+    }
+
+    suspend fun retryReaction(reactionID: Uuid) {
+        host.sendErrorMessage = null
+        val messageService = host.dependencies.messageService()
+        if (messageService == null || !host.ownsMessageService(messageService)) {
+            host.reportUnavailable()
+            return
+        }
+        if (host.dependencies.currentChannel()?.isSlotted == false) {
+            host.sendErrorMessage = host.messages.channelNotSlotted.ifEmpty { host.messages.unableToSend }
+            host.publish()
+            return
+        }
+        suspendRunCatchingException {
+            messageService.retryReaction(reactionID)
+            host.removeFailedOutgoingReaction(reactionID)
+            host.dependencies.onConversationsChanged()
+            host.publish()
+        }.onFailure { error ->
+            host.sendErrorMessage = when (error) {
+                is MessageServiceException.NotConnected -> host.messages.unableToSend
+                else -> host.messages.userFacing(error, host.messages.sendFailed)
+            }
+            host.publish()
+        }
+    }
+
+    suspend fun deleteReaction(reactionID: Uuid) {
+        val messageService = host.dependencies.messageService()
+        if (messageService == null) {
+            host.reportUnavailable()
+            return
+        }
+        suspendRunCatchingException {
+            messageService.deleteReaction(reactionID)
+            host.removeFailedOutgoingReaction(reactionID)
             host.dependencies.onConversationsChanged()
             host.publish()
         }.onFailure { error ->

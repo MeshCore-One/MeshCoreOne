@@ -700,10 +700,288 @@ pub fn build_contact_config(contact: &MeshContact) -> NodeConfigContact {
     }
 }
 
+pub fn build_contacts_for_export(
+    contacts: &[MeshContact],
+    self_public_key: &[u8; 32],
+) -> Vec<NodeConfigContact> {
+    let v_key = zc_vcontact_public_key(self_public_key.as_slice());
+    contacts
+        .iter()
+        .filter(|c| v_key.is_none_or(|vk| c.public_key != vk))
+        .map(build_contact_config)
+        .collect()
+}
+
 pub(crate) fn decode_hex_vec(hex: &str) -> Option<Vec<u8>> {
     decode_hex(hex).ok()
 }
 
 pub(crate) fn decode_hex_array<const N: usize>(hex: &str) -> Option<[u8; N]> {
     decode_hex_vec(hex)?.try_into().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meshcore::{MeshPath, Secret};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn official_node_config_json_wire_format_roundtrip_parity() {
+        let priv_hex = "42".repeat(64);
+        let pub_hex = "11".repeat(32);
+        let peer_direct_pk = "aa".repeat(32);
+        let peer_flood_pk = "bb".repeat(32);
+        let peer_multihash_pk = "cc".repeat(32);
+
+        let official_json = json!({
+            "name": "OpsCompanion",
+            "public_key": pub_hex,
+            "private_key": priv_hex,
+            "radio_settings": {
+                "frequency": 910525,
+                "bandwidth": 62500,
+                "spreading_factor": 7,
+                "coding_rate": 5,
+                "tx_power": 22
+            },
+            "position_settings": {
+                "latitude": "37.7749",
+                "longitude": "-122.4194"
+            },
+            "other_settings": {
+                "manual_add_contacts": 1,
+                "advert_location_policy": 2,
+                "telemetry_mode_base": 2,
+                "telemetry_mode_location": 1,
+                "telemetry_mode_environment": 0,
+                "multi_acks": 1,
+                "advertisement_type": 1
+            },
+            "channels": [
+                {
+                    "name": "Public",
+                    "secret": "8b3387e9c5cdea6ac9e5edbaa115cd72"
+                },
+                {
+                    "name": "#ops",
+                    "secret": "101112131415161718191a1b1c1d1e1f"
+                }
+            ],
+            "contacts": [
+                {
+                    "type": 1,
+                    "name": "DirectPeer",
+                    "custom_name": "OpsLead",
+                    "public_key": peer_direct_pk,
+                    "flags": 1,
+                    "latitude": "37.77",
+                    "longitude": "-122.42",
+                    "last_advert": 1_700_000_100u32,
+                    "last_modified": 1_700_000_200u32,
+                    "out_path": "0a1b",
+                    "path_hash_mode": 0
+                },
+                {
+                    "type": 2,
+                    "name": "FloodRepeater",
+                    "custom_name": null,
+                    "public_key": peer_flood_pk,
+                    "flags": 0,
+                    "latitude": "0",
+                    "longitude": "0",
+                    "last_advert": 1_700_000_110u32,
+                    "last_modified": 1_700_000_120u32,
+                    "out_path": null
+                },
+                {
+                    "type": 3,
+                    "name": "MultiHashRoom",
+                    "custom_name": null,
+                    "public_key": peer_multihash_pk,
+                    "flags": 0,
+                    "latitude": "40.7128",
+                    "longitude": "-74.006",
+                    "last_advert": 1_700_000_130u32,
+                    "last_modified": 1_700_000_140u32,
+                    "out_path": "a1b2c3d4",
+                    "path_hash_mode": 1
+                }
+            ]
+        });
+
+        let parsed: NodeConfig = serde_json::from_value(official_json.clone()).unwrap();
+        let dbg = format!("{parsed:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains(&priv_hex));
+
+        let reserialized: Value = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(reserialized, official_json);
+
+        let reparsed: NodeConfig =
+            serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
+        assert_eq!(reparsed, parsed);
+
+        let actions = plan_config_import(
+            &parsed,
+            ConfigSections::all(),
+            8,
+            100,
+            22,
+            &[],
+            &BTreeMap::new(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+        let planned_contacts: Vec<&MeshContact> = actions
+            .iter()
+            .filter_map(|a| match a {
+                ImportAction::Contact(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(planned_contacts.len(), 3);
+        assert_eq!(
+            planned_contacts[0].out_path,
+            MeshPath::direct(1, vec![0x0a, 0x1b]).unwrap()
+        );
+        assert!(planned_contacts[1].out_path.is_flood());
+        assert_eq!(
+            planned_contacts[2].out_path,
+            MeshPath::direct(2, vec![0xa1, 0xb2, 0xc3, 0xd4]).unwrap()
+        );
+
+        let exported_contacts: Vec<NodeConfigContact> = planned_contacts
+            .iter()
+            .map(|c| build_contact_config(c))
+            .collect();
+        assert_eq!(exported_contacts[0].out_path.as_deref(), Some("0a1b"));
+        assert_eq!(exported_contacts[0].path_hash_mode, Some(0));
+        assert_eq!(exported_contacts[1].out_path, None);
+        assert_eq!(exported_contacts[1].path_hash_mode, None);
+        assert_eq!(exported_contacts[2].out_path.as_deref(), Some("a1b2c3d4"));
+        assert_eq!(exported_contacts[2].path_hash_mode, Some(1));
+
+        let exported_flood_json = serde_json::to_value(&exported_contacts[1]).unwrap();
+        assert!(exported_flood_json.get("path_hash_mode").is_none());
+        assert_eq!(exported_flood_json.get("out_path"), Some(&Value::Null));
+        assert_eq!(exported_flood_json.get("type"), Some(&json!(2)));
+    }
+
+    #[test]
+    fn official_node_config_sparse_and_builders_roundtrip() {
+        let minimal: NodeConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(serde_json::to_value(&minimal).unwrap(), json!({}));
+
+        let info = SelfInfo {
+            advertisement_type: ContactType::Chat,
+            tx_power: 20,
+            max_tx_power: 22,
+            public_key: [0x22; 32],
+            latitude_e6: 37_774_900,
+            longitude_e6: -122_419_400,
+            other_params: OtherParamsConfig {
+                manual_add_contacts: true,
+                telemetry_mode_base: 2,
+                telemetry_mode_location: 1,
+                telemetry_mode_environment: 0,
+                advertisement_location_policy: 1,
+                multi_acks: 2,
+            },
+            radio_frequency_khz: 906_875,
+            radio_bandwidth_hz: 250_000,
+            radio_spreading_factor: 11,
+            radio_coding_rate: 5,
+            name: "BuilderNode".to_owned(),
+        };
+
+        let built = NodeConfig {
+            name: Some(info.name.clone()),
+            public_key: Some(encode_hex_lower(&info.public_key)),
+            private_key: None,
+            radio_settings: Some(build_radio_settings(&info)),
+            position_settings: Some(NodeConfigPositionSettings {
+                latitude: format!("{}", info.latitude()),
+                longitude: format!("{}", info.longitude()),
+            }),
+            other_settings: Some(build_other_settings(&info)),
+            channels: Some(vec![NodeConfigChannel {
+                name: "Public".to_owned(),
+                secret: encode_hex_lower(&[0x8b; 16]),
+            }]),
+            contacts: Some(vec![build_contact_config(&MeshContact {
+                public_key: [0x33; 32],
+                contact_type: ContactType::Chat,
+                flags: ContactFlags(0),
+                out_path: MeshPath::direct(1, Vec::new()).unwrap(),
+                advertised_name: "ZeroHop".to_owned(),
+                last_advertisement_secs: 100,
+                latitude_e6: 0,
+                longitude_e6: 0,
+                last_modified_secs: 200,
+            })]),
+        };
+
+        let encoded = serde_json::to_string(&built).unwrap();
+        let raw_val: Value = serde_json::from_str(&encoded).unwrap();
+        assert!(raw_val.get("private_key").is_none());
+        assert_eq!(raw_val["contacts"][0]["out_path"], json!(""));
+        assert_eq!(raw_val["contacts"][0]["path_hash_mode"], json!(0));
+
+        let decoded: NodeConfig = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, built);
+
+        let existing_public = [ChannelInfo {
+            index: 0,
+            name: "Public".to_owned(),
+            secret: Secret::new([0x8b; 16]),
+        }];
+        let (writes, overwrite) =
+            plan_channel_writes(decoded.channels.as_deref().unwrap(), 8, &existing_public).unwrap();
+        assert!(writes.is_empty());
+        assert!(!overwrite);
+    }
+
+    #[test]
+    fn build_contacts_for_export_excludes_virtual_local_cli_and_preserves_peer() {
+        let self_pk = [0x44u8; 32];
+        let v_pk = zc_vcontact_public_key(&self_pk).expect("valid 32-byte key");
+        let peer_pk = [0x99u8; 32];
+        let v_contact = MeshContact {
+            public_key: v_pk,
+            contact_type: ContactType::Chat,
+            flags: ContactFlags(0),
+            out_path: MeshPath::flood(),
+            advertised_name: "Radio CLI".to_owned(),
+            last_advertisement_secs: 100,
+            latitude_e6: 0,
+            longitude_e6: 0,
+            last_modified_secs: 100,
+        };
+        let peer = MeshContact {
+            public_key: peer_pk,
+            contact_type: ContactType::Chat,
+            flags: ContactFlags(1),
+            out_path: MeshPath::direct(1, vec![0x0A, 0x0B]).unwrap(),
+            advertised_name: "NormalPeer".to_owned(),
+            last_advertisement_secs: 200,
+            latitude_e6: 37_770_000,
+            longitude_e6: -122_420_000,
+            last_modified_secs: 250,
+        };
+
+        let exported = build_contacts_for_export(&[v_contact, peer], &self_pk);
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].name, "NormalPeer");
+        assert_eq!(exported[0].public_key, encode_hex_lower(&peer_pk));
+        assert_eq!(exported[0].out_path.as_deref(), Some("0a0b"));
+        assert_eq!(exported[0].path_hash_mode, Some(0));
+
+        let json_val = serde_json::to_value(&exported[0]).unwrap();
+        assert!(json_val.get("is_virtual_local_cli").is_none());
+    }
 }

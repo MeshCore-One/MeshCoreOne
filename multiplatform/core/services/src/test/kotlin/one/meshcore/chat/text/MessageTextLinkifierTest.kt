@@ -166,9 +166,10 @@ class ChatLinkTapTest {
     }
 
     @Test fun `a hashtag matching an existing channel opens it`() {
-        val channels = listOf(HashtagChannelRef(id = "chan-1", name = "#general"))
+        val channelId = Uuid.normalized("C0000000-0000-0000-0000-000000000001")
+        val channels = listOf(HashtagChannelRef(id = channelId, name = "#general"))
         assertEquals(
-            HashtagTapResult.OpenChannel("chan-1"),
+            HashtagTapResult.OpenChannel(channelId),
             HashtagTapResolver.resolve("general", hasRadio = true, existingChannels = channels),
         )
     }
@@ -186,29 +187,30 @@ class ChatLinkTapTest {
     }
 
     private fun contact(name: String): ContactDto = testContactDto(
-        id = Uuid("id-$name-${counter++}"),
-        radioID = Uuid("radio"),
+        id = Uuid.random(),
+        radioID = RADIO_ID,
         publicKey = ByteArray(KEY_BYTES),
         name = name,
         typeRawValue = ContactType.CHAT.raw,
     )
 
-    private var counter = 0
-
     private companion object {
         const val KEY_BYTES = 32
+        val RADIO_ID = Uuid.normalized("A0000000-0000-0000-0000-000000000001")
     }
 }
 
 class HashtagTapDispatchTest {
+    private val wardrivingChannelId = Uuid.normalized("C0000000-0000-0000-0000-000000000003")
+
     @Test
     fun aTapOnAChannelAlreadyJoinedOpensIt() = runTest {
         val result = resolveHashtagTap(
             rawName = "wardriving",
             hasRadio = true,
-            fetchChannels = { listOf(HashtagChannelRef(id = "chan-3", name = "#wardriving")) },
+            fetchChannels = { listOf(HashtagChannelRef(id = wardrivingChannelId, name = "#wardriving")) },
         )
-        assertEquals(HashtagTapResult.OpenChannel("chan-3"), result)
+        assertEquals(HashtagTapResult.OpenChannel(wardrivingChannelId), result)
     }
 
     @Test
@@ -216,9 +218,9 @@ class HashtagTapDispatchTest {
         val result = resolveHashtagTap(
             rawName = "#WarDriving",
             hasRadio = true,
-            fetchChannels = { listOf(HashtagChannelRef(id = "chan-3", name = "#wardriving")) },
+            fetchChannels = { listOf(HashtagChannelRef(id = wardrivingChannelId, name = "#wardriving")) },
         )
-        assertEquals(HashtagTapResult.OpenChannel("chan-3"), result)
+        assertEquals(HashtagTapResult.OpenChannel(wardrivingChannelId), result)
     }
 
     @Test
@@ -226,7 +228,7 @@ class HashtagTapDispatchTest {
         val result = resolveHashtagTap(
             rawName = "weather",
             hasRadio = true,
-            fetchChannels = { listOf(HashtagChannelRef(id = "chan-3", name = "#wardriving")) },
+            fetchChannels = { listOf(HashtagChannelRef(id = wardrivingChannelId, name = "#wardriving")) },
         )
         assertEquals(HashtagTapResult.StageJoin("#weather"), result)
     }

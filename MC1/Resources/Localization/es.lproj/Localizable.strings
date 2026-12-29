@@ -432,6 +432,9 @@
 /* Channel datagram image sent on firmware without group data support */
 "error.messageService.channelDataUnsupported" = "Esta imagen necesita una radio con firmware 1.15 o posterior.";
 
+// TODO(translate)
+"error.messageService.channelNotSlotted" = "Channel is not assigned to a radio slot.";
+
 /* Location: ChannelServiceError+UserFacingMessage.swift - No active connection to the radio */
 "error.channelService.notConnected" = "No conectado al dispositivo.";
 
@@ -440,6 +443,9 @@
 
 /* Location: ChannelServiceError+UserFacingMessage.swift - Channel slot index out of range */
 "error.channelService.invalidChannelIndex" = "Índice de canal no válido.";
+
+// TODO(translate)
+"error.channelService.channelNotSlotted" = "Channel is not assigned to a radio slot.";
 
 /* Location: ChannelServiceError+UserFacingMessage.swift - Hashing the channel secret key failed */
 "error.channelService.secretHashingFailed" = "Error al generar el hash de la clave secreta del canal.";

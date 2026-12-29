@@ -1,9 +1,35 @@
 package one.meshcore.model
 
 import kotlinx.serialization.Serializable
+import one.meshcore.channel.ChannelSecret
 
 // Raw values are the on-disk backup format, so a reorder must not change the stored number.
 // Never use ordinal. NotificationLevel raw 1 is mentionsOnly, and a missing value is all.
+
+@Serializable
+enum class ChannelKind(val wireName: String) {
+    PUBLIC("public"),
+    HASHTAG("hashtag"),
+    PRIVATE("private"),
+    ;
+
+    companion object {
+        fun fromWireName(raw: String): ChannelKind? = entries.firstOrNull { it.wireName == raw }
+
+        fun classify(name: String, secret: ByteArray): ChannelKind {
+            if (secret.contentEquals(ChannelSecret.publicChannelSecret())) return PUBLIC
+            if (name.startsWith("#") && name.length > 1) {
+                val body = name.removePrefix("#")
+                if (secret.contentEquals(ChannelSecret.hashtagChannelSecret(body))) return HASHTAG
+                val lowerBody = body.lowercase()
+                if (lowerBody != body && secret.contentEquals(ChannelSecret.hashtagChannelSecret(lowerBody))) {
+                    return HASHTAG
+                }
+            }
+            return PRIVATE
+        }
+    }
+}
 
 @Serializable(with = NotificationLevelSerializer::class)
 enum class NotificationLevel(val raw: Int) {

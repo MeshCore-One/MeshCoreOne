@@ -2,6 +2,9 @@ package one.meshcore.chat
 
 import androidx.compose.runtime.Immutable
 import one.meshcore.backup.MessageDto
+import one.meshcore.backup.ReactionStatus
+import one.meshcore.backup.ReactionSummary
+import one.meshcore.chat.reactions.ReactionParser
 import one.meshcore.chat.reactions.channelReactionTarget
 import one.meshcore.chat.text.FormattedText
 import one.meshcore.model.MessageStatus
@@ -19,10 +22,10 @@ data class ResolvedContact(
 
 data class ResolvedChannel(
     val id: Uuid,
-    val index: Int,
     val radioID: Uuid,
     val name: String,
     val notificationLevel: NotificationLevel,
+    val slotIndex: Int? = null,
     val textRulesId: Uuid? = null,
 )
 
@@ -119,7 +122,30 @@ sealed interface MessageStatusEvent {
 
     data class HeardRepeatRecorded(val messageID: Uuid, val count: Int) : MessageStatusEvent
 
-    data class ReactionCommitted(val messageID: Uuid, val summary: String) : MessageStatusEvent
+    data class ReactionCommitted(
+        val messageID: Uuid,
+        val summary: String,
+        val entries: List<ReactionSummary> = ReactionParser.parseSummaryEntries(summary),
+    ) : MessageStatusEvent
+
+    data class ReactionStatusResolved(
+        val reactionID: Uuid,
+        val messageID: Uuid,
+        val status: ReactionStatus,
+        val summary: String?,
+        val entries: List<ReactionSummary> = ReactionParser.parseSummaryEntries(summary),
+        val contactID: Uuid? = null,
+        val channelID: Uuid? = null,
+    ) : MessageStatusEvent
+
+    data class ReactionDeleted(
+        val reactionID: Uuid,
+        val messageID: Uuid,
+        val summary: String?,
+        val entries: List<ReactionSummary> = ReactionParser.parseSummaryEntries(summary),
+        val contactID: Uuid? = null,
+        val channelID: Uuid? = null,
+    ) : MessageStatusEvent
 
     data class MessagesRegionUpdated(val messageIDs: List<Uuid>) : MessageStatusEvent
 }
@@ -127,7 +153,9 @@ sealed interface MessageStatusEvent {
 fun MessageStatusEvent.shouldRefreshFailedSendIndicators(hasFailedSendBadges: Boolean = false): Boolean =
     this is MessageStatusEvent.Failed ||
         this is MessageStatusEvent.Resent ||
-        (this is MessageStatusEvent.StatusResolved && hasFailedSendBadges)
+        (this is MessageStatusEvent.StatusResolved && hasFailedSendBadges) ||
+        (this is MessageStatusEvent.ReactionStatusResolved && (status.isFailed || hasFailedSendBadges)) ||
+        this is MessageStatusEvent.ReactionDeleted
 
 @Immutable
 data class MessageTextPayload(
@@ -143,5 +171,5 @@ data class MessageWindow(val messages: List<MessageDto>, val hasMore: Boolean)
 sealed interface IncomingMessageEvent {
     data class DirectMessageReceived(val message: MessageDto, val contactID: Uuid) : IncomingMessageEvent
 
-    data class ChannelMessageReceived(val message: MessageDto, val channelIndex: Int) : IncomingMessageEvent
+    data class ChannelMessageReceived(val message: MessageDto, val channelID: Uuid) : IncomingMessageEvent
 }

@@ -51,9 +51,7 @@ import one.meshcore.model.toUppercaseHex
 import one.meshcore.navigation.ShellOverlayRoute
 import one.meshcore.remotenode.NodeSnapshotService
 import one.meshcore.remotenode.RepeaterAdminService
-import one.meshcore.remotenode.TelemetryHistoryDemo
 import one.meshcore.remotenode.isAdmin
-import one.meshcore.remotenode.statusHistorySnapshots
 import one.meshcore.ui.AcknowledgedAlertDialog
 import one.meshcore.ui.AppOutlinedTextField
 import one.meshcore.ui.ConfirmAlertDialog
@@ -73,7 +71,6 @@ fun NodeManagementSurface(
     repeaterAdminService: (() -> RepeaterAdminService?)? = null,
     nodeSnapshotService: (() -> NodeSnapshotService?)? = null,
     contactListInvalidations: Flow<Unit>? = null,
-    useDemoTelemetryHistory: Boolean? = null,
     isRadioConnected: (() -> Boolean)? = null,
     workspaces: RemoteAdminWorkspaces? = null,
     surfaceViewModel: RepeaterSurfaceViewModel = assistedMetroViewModel(),
@@ -81,7 +78,6 @@ fun NodeManagementSurface(
     val resolvedRepeaterAdminService = repeaterAdminService ?: surfaceViewModel.repeaterAdminService
     val resolvedNodeSnapshotService = nodeSnapshotService ?: surfaceViewModel.nodeSnapshotService
     val resolvedContactListInvalidations = contactListInvalidations ?: surfaceViewModel.contactListInvalidations
-    val resolvedUseDemoTelemetryHistory = useDemoTelemetryHistory ?: surfaceViewModel.isDemoHistoryEnabled()
     val resolvedIsRadioConnected = isRadioConnected ?: surfaceViewModel::isRadioConnected
     val resolvedWorkspaces = workspaces ?: surfaceViewModel.workspaces
     val contactService = surfaceViewModel.contactService
@@ -262,7 +258,6 @@ fun NodeManagementSurface(
                     viewModel = statusViewModel,
                     session = session,
                     telemetrySnapshots = liveSnapshots,
-                    useDemoTelemetryHistory = resolvedUseDemoTelemetryHistory && liveSnapshots.isEmpty(),
                     routePathContact = routePathContact,
                     surfaceViewModel = surfaceViewModel,
                 )
@@ -290,7 +285,6 @@ fun NodeStatusScreen(
     session: RemoteNodeSessionDto,
     telemetrySnapshots: List<NodeStatusSnapshotDto> = emptyList(),
     nowEpochSeconds: Double = 0.0,
-    useDemoTelemetryHistory: Boolean = false,
     modifier: Modifier = Modifier,
     routePathContact: ContactDto? = null,
     surfaceViewModel: RepeaterSurfaceViewModel = assistedMetroViewModel(),
@@ -342,18 +336,7 @@ fun NodeStatusScreen(
     } else {
         Clock.System.now().epochSeconds.toDouble()
     }
-    val historySnapshots = remember(telemetrySnapshots, useDemoTelemetryHistory, session.publicKey, resolvedNow) {
-        statusHistorySnapshots(
-            saved = telemetrySnapshots,
-            useDemo = useDemoTelemetryHistory,
-            demo = {
-                TelemetryHistoryDemo.sampleSnapshots(
-                    nodePublicKey = session.publicKey,
-                    nowEpochSeconds = resolvedNow,
-                )
-            },
-        )
-    }
+    val historySnapshots = telemetrySnapshots
 
     val needsNames = state.neighborsExpanded ||
         state.routePathExpanded ||

@@ -30,8 +30,8 @@ import one.meshcore.notification.ConversationKey
 import one.meshcore.notification.QuickReplyFailedNotification
 import one.meshcore.notification.ReactionNotification
 import one.meshcore.rust.RustRuntimeHostProvider
+import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.rust.stores.RustRoomReadStore
-import one.meshcore.rustffi.toFfiBytes
 import one.meshcore.testing.backup.writeCompressedBackupFixture
 import one.meshcore.testing.testDeviceDto
 import one.meshcore.testing.testMessageDto
@@ -143,7 +143,7 @@ class AndroidPlatformPolishTest {
                     messagePreview = "Secret mesh payload",
                     messageID = messageId,
                     contactID = contactId,
-                    channelIndex = null,
+                    channelID = null,
                     radioID = radioId,
                     playSound = true,
                 ),
@@ -239,6 +239,26 @@ class AndroidPlatformPolishTest {
             val firstMarkRead = host.markReadAction(key, firstMsg).actionIntent
             val secondMarkRead = host.markReadAction(key, secondMsg).actionIntent
             assertEquals(firstMarkRead, secondMarkRead)
+
+            val radioId = Uuid.random()
+            val channelA = ConversationKey.channel(radioId, Uuid.random())
+            val channelB = ConversationKey.channel(radioId, Uuid.random())
+            val tapA1 = host.tapIntent(channelA)
+            val tapA2 = host.tapIntent(channelA)
+            val tapB = host.tapIntent(channelB)
+            assertEquals(tapA1, tapA2)
+            assertFalse(tapA1 == tapB)
+            assertEquals(
+                channelA.value,
+                shadowOf(tapA1).savedIntent.getStringExtra(NotificationActionReceiver.EXTRA_CONVERSATION_KEY),
+            )
+            assertEquals(
+                channelB.value,
+                shadowOf(tapB).savedIntent.getStringExtra(NotificationActionReceiver.EXTRA_CONVERSATION_KEY),
+            )
+            assertFalse(
+                host.replyAction(channelA).actionIntent == host.replyAction(channelB).actionIntent,
+            )
         } finally {
             scope.cancel()
         }
@@ -253,7 +273,7 @@ class AndroidPlatformPolishTest {
             val posts = AndroidNotificationPosts(host)
             val radioId = Uuid.random()
             val directKey = ConversationKey.direct(Uuid.random())
-            val channelKey = ConversationKey.channel(radioId, channelIndex = 3)
+            val channelKey = ConversationKey.channel(radioId, channelID = Uuid.random())
             val roomKey = ConversationKey.room(Uuid.random())
 
             posts.postQuickReplyFailed(QuickReplyFailedNotification(directKey, "Alice"))
@@ -322,7 +342,7 @@ class AndroidPlatformPolishTest {
                     )
                     try {
                         archive.writeCompressedBackupFixture(
-                            devices = listOf(testDeviceDto(id = deviceId, radioID = radioId, nodeName = "Radio")),
+                            devices = listOf(testDeviceDto(radioID = radioId, nodeName = "Radio")),
                             messages = listOf(testMessageDto(id = messageId, radioID = radioId, isRead = false)),
                             remoteNodeSessions = listOf(
                                 testRoomSessionDto(id = sessionId, radioID = radioId, unreadCount = 3),
@@ -341,7 +361,7 @@ class AndroidPlatformPolishTest {
                     assertEquals(
                         false,
                         graph.rustRuntimeController.awaitHost().runBlockingIo {
-                            it.fetchMessageById(messageId.toFfiBytes())?.isRead
+                            it.fetchMessageById(messageId.toFfiBytes())?.message?.isRead
                         },
                     )
 
@@ -353,7 +373,7 @@ class AndroidPlatformPolishTest {
                     assertEquals(
                         false,
                         graph.rustRuntimeController.awaitHost().runBlockingIo {
-                            it.fetchMessageById(messageId.toFfiBytes())?.isRead
+                            it.fetchMessageById(messageId.toFfiBytes())?.message?.isRead
                         },
                     )
                 } finally {

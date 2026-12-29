@@ -4,13 +4,16 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import one.meshcore.chat.reactions.ReactionParser
 import one.meshcore.model.MessageDirection
+import one.meshcore.model.MessageStatus
 import one.meshcore.model.Uuid
 import one.meshcore.rust.TestRustRuntime
 import one.meshcore.rust.roundTripBackupJsonObjectViaRust
 import one.meshcore.testing.backup.buildBackupFixtureJson
 import one.meshcore.testing.backup.loadBackupFixture
 import one.meshcore.testing.chat.ChatFixtures
+import one.meshcore.testing.testContactDto
 import one.meshcore.testing.testDeviceDto
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -21,24 +24,49 @@ import kotlin.test.assertNull
 class MessageReactionBackupTest {
     @Test
     fun reactionFieldsRoundTripAndALegacyRowOmitsThem() {
-        val target = Uuid.normalized("D0000000-0000-0000-0000-000000000001")
+        val targetId = Uuid.normalized("D0000000-0000-0000-0000-000000000001")
         val radioId = Uuid.normalized("A0000000-0000-0000-0000-000000000001")
+        val contactId = Uuid.normalized("B0000000-0000-0000-0000-000000000001")
         val device = testDeviceDto(radioID = radioId)
-        val message = ChatFixtures.message(direction = MessageDirection.OUTGOING).copy(
+        val contact = testContactDto(id = contactId, radioID = radioId, name = "Bob")
+        val targetMessage = ChatFixtures.message(
+            id = targetId,
+            text = "Hello",
+            direction = MessageDirection.INCOMING,
+            status = MessageStatus.DELIVERED,
+            contactID = contactId,
+        ).copy(radioID = radioId)
+        val legacyCarrier = ChatFixtures.message(
+            text = ReactionParser.buildDmReactionText("👍", targetMessage.text, targetMessage.timestamp),
+            direction = MessageDirection.OUTGOING,
+            status = MessageStatus.SENT,
+            contactID = contactId,
+        ).copy(
             radioID = radioId,
-            reactionTargetMessageID = target,
+            reactionTargetMessageID = targetId,
             reactionSenderName = "Ada",
         )
         val exported = roundTripBackupJsonObjectViaRust(
-            buildBackupFixtureJson(devices = listOf(device), messages = listOf(message)),
+            buildBackupFixtureJson(
+                devices = listOf(device),
+                contacts = listOf(contact),
+                messages = listOf(targetMessage, legacyCarrier),
+            ),
         )
-        val roundTripped = exported.getValue("messages").jsonArray.single().jsonObject
-        assertEquals(target.value, roundTripped["reactionTargetMessageID"]?.jsonPrimitive?.content)
-        assertEquals("Ada", roundTripped["reactionSenderName"]?.jsonPrimitive?.content)
+        val survivingMessage = exported.getValue("messages").jsonArray.single().jsonObject
+        assertEquals(targetId.value, survivingMessage["id"]?.jsonPrimitive?.content)
+        val liftedReaction = exported.getValue("reactions").jsonArray.single().jsonObject
+        assertEquals(targetId.value, liftedReaction["messageID"]?.jsonPrimitive?.content)
+        assertEquals("👍", liftedReaction["emoji"]?.jsonPrimitive?.content)
+        assertEquals("Ada", liftedReaction["senderName"]?.jsonPrimitive?.content)
 
-        val legacyMessage = message.copy(reactionTargetMessageID = null, reactionSenderName = null)
+        val legacyMessage = targetMessage.copy(reactionTargetMessageID = null, reactionSenderName = null)
         val legacyExported = roundTripBackupJsonObjectViaRust(
-            buildBackupFixtureJson(devices = listOf(device), messages = listOf(legacyMessage)),
+            buildBackupFixtureJson(
+                devices = listOf(device),
+                contacts = listOf(contact),
+                messages = listOf(legacyMessage),
+            ),
         )
         val legacyRow = legacyExported.getValue("messages").jsonArray.single().jsonObject
         assertNull(legacyRow["reactionTargetMessageID"])

@@ -24,9 +24,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import one.meshcore.android.di.AndroidAppGraph
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.ContactDto
 import one.meshcore.connection.RadioConnectionState
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.notification.ConversationKey
@@ -134,7 +134,7 @@ class NotificationQuickReplyReceiverFixtureTest {
 
     @Test
     fun aChannelReplyThatCannotSendParksADraft() {
-        val key = ConversationKey.channel(RADIO, CHANNEL_INDEX)
+        val key = ConversationKey.channel(RADIO, Uuid.normalized("C0000000-0000-0000-0000-000000000002"))
         whileFixtureInstalled { deliver(key, REPLY_TEXT) }
         assertTrue("channel failure parks a draft", await { draft(key) == REPLY_TEXT })
         val posted = awaitNotification(key)
@@ -146,7 +146,6 @@ class NotificationQuickReplyReceiverFixtureTest {
         val contactId = Uuid.random()
         val contact = contactRow(contactId, RADIO)
         val device = testDeviceDto(
-            id = DEVICE,
             radioID = RADIO,
             publicKey = SELF_PUBLIC_KEY,
             nodeName = FIXTURE_NODE_NAME,
@@ -222,7 +221,7 @@ class NotificationQuickReplyReceiverFixtureTest {
                 it is PushEvent.ConnectionStateChanged && it.v1 is EngineConnectionState.Ready
             }
         }
-        bridge.attachLink(link, DEVICE, ConnectionMethod.WiFi("127.0.0.1", WIFI_PORT, displayName = null))
+        bridge.attachLink(link, RadioEndpoint.Wifi("127.0.0.1", WIFI_PORT, displayName = null))
         withTimeout(WAIT_MS) { ready.await() }
     }
 

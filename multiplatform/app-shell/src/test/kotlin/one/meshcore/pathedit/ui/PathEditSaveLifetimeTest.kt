@@ -13,8 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.ContactDto
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.contact.ContactService
 import one.meshcore.contact.ContactStore
 import one.meshcore.model.Uuid
@@ -49,10 +49,9 @@ class PathEditSaveLifetimeTest {
         val modelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val device = testDeviceDto(
-                id = deviceId,
                 radioID = radio,
                 publicKey = radioKey,
-                connectionMethods = listOf(ConnectionMethod.Bluetooth(deviceId, "TestRadio")),
+                endpoints = listOf(RadioEndpoint.CoreBluetooth(deviceId, "TestRadio")),
             )
             val link = TestMeshLink(
                 publicKey = radioKey,
@@ -70,7 +69,7 @@ class PathEditSaveLifetimeTest {
             }
             runBlocking {
                 runtime.seedBackup(devices = listOf(device), contacts = listOf(contact))
-                runtime.connectLink(link, transportId = deviceId, connectionMethod = device.connectionMethods.first())
+                runtime.connectLink(link, endpoint = device.endpoints.first())
             }
             val service = ContactService(store = runtime.contactStore, now = { 0L }, engine = runtime.host)
             val viewModel = PathManagementViewModel(

@@ -8,9 +8,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.ConnectionActions
 import one.meshcore.connection.ConnectionAlert
 import one.meshcore.connection.PairingFailureKind
+import one.meshcore.connection.PairingTarget
 import one.meshcore.core.resources.R
 import one.meshcore.navigation.SendAdvertShortcutOutcome
 import org.junit.runner.RunWith
@@ -28,7 +30,7 @@ class PairingAlertActionTest {
         val gate = CompletableDeferred<Unit>()
         val events = mutableListOf<String>()
         val actions = object : ConnectionActions {
-            override suspend fun connect(deviceId: String) = Unit
+            override suspend fun connect(target: PairingTarget) = Unit
 
             override suspend fun connectViaWiFi(host: String, port: Int) = Unit
 
@@ -40,8 +42,8 @@ class PairingAlertActionTest {
 
             override fun dismissAlert() = Unit
 
-            override suspend fun removePairingForRetry(deviceId: String) {
-                events += "remove:$deviceId"
+            override suspend fun removePairingForRetry(target: PairingTarget) {
+                events += "remove:$target"
                 gate.await()
             }
 
@@ -52,10 +54,11 @@ class PairingAlertActionTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val removeLabel = context.getString(R.string.localizable_alert_connection_failed_remove_and_retry)
 
+        val target = PairingTarget.Ble(BleMac.parse("aa:bb:cc:dd:ee:ff"))
         setContent {
             MaterialTheme {
                 ConnectionAlertContent(
-                    alert = ConnectionAlert.Pairing("aa:bb:cc:dd:ee:ff", PairingFailureKind.AUTHENTICATION),
+                    alert = ConnectionAlert.Pairing(target, PairingFailureKind.AUTHENTICATION),
                     actions = actions,
                     onDismiss = { events += "dismiss" },
                 )
@@ -65,19 +68,19 @@ class PairingAlertActionTest {
         onNodeWithText(removeLabel).performClick()
         waitForIdle()
         onNodeWithText(removeLabel).performClick()
-        assertEquals(listOf("remove:aa:bb:cc:dd:ee:ff"), events)
+        assertEquals(listOf("remove:$target"), events)
 
         gate.complete(Unit)
         waitForIdle()
-        assertEquals(listOf("remove:aa:bb:cc:dd:ee:ff", "picker", "dismiss"), events)
+        assertEquals(listOf("remove:$target", "picker", "dismiss"), events)
     }
 
     @Test
     fun tryAgainDismissesBeforeLaunchingConnection() = runComposeUiTest {
         val events = mutableListOf<String>()
         val actions = object : ConnectionActions {
-            override suspend fun connect(deviceId: String) {
-                events += "connect:$deviceId"
+            override suspend fun connect(target: PairingTarget) {
+                events += "connect:$target"
             }
 
             override suspend fun connectViaWiFi(host: String, port: Int) = Unit
@@ -100,7 +103,10 @@ class PairingAlertActionTest {
         setContent {
             MaterialTheme {
                 ConnectionAlertContent(
-                    alert = ConnectionAlert.Pairing("AA:BB:CC:DD:EE:FF", PairingFailureKind.TRANSIENT),
+                    alert = ConnectionAlert.Pairing(
+                        PairingTarget.Ble(BleMac.parse("AA:BB:CC:DD:EE:FF")),
+                        PairingFailureKind.TRANSIENT,
+                    ),
                     actions = actions,
                     onDismiss = { events += "dismiss" },
                 )

@@ -46,7 +46,7 @@ struct RxLogEntryPacketSection: View {
   }
 
   private var channelHash: String? {
-    guard entry.decryptStatus == .success, entry.channelIndex != nil,
+    guard entry.decryptStatus == .success, entry.channelID != nil,
           let channelHashByte = entry.packetPayload.first else { return nil }
     return String(format: "%02x", channelHashByte)
   }

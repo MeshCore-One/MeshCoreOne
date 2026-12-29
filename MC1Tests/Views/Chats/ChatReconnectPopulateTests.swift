@@ -171,11 +171,6 @@ struct ChatReconnectPopulateTests {
       timestamp: 9000
     )
     try await env.dataStore.saveMessage(incoming)
-    try await env.dataStore.saveDevice(DeviceDTO.testFixture(
-      radioID: env.contact.radioID,
-      publicKey: Data(repeating: 0x17, count: 32),
-      nodeName: "TestRadio"
-    ))
     let scope = ReceiveScope(radioID: env.contact.radioID, link: .init(), partition: .init())
     let contact = try #require(await env.dataStore.fetchContact(id: env.contact.id))
 
@@ -382,9 +377,6 @@ struct ChatReconnectPopulateTests {
     #expect(loaded)
     #expect(env.viewModel.messages.count == visibleCountBefore)
     #expect(env.viewModel.messages.contains { $0.id == oldestID })
-    #expect(env.viewModel.messages.allSatisfy { message in
-      !env.viewModel.bake.isHiddenOutgoingReaction(message, isDM: true)
-    })
   }
 
   @Test
@@ -515,10 +507,7 @@ struct ChatReconnectPopulateTests {
 
     #expect(env.viewModel.messages.contains { $0.id == oldestID })
     #expect(env.viewModel.messages.count == visibleCountBefore)
-    #expect(env.viewModel.totalFetchedCount == visibleCountBefore + 1)
-    #expect(env.viewModel.messages.allSatisfy { message in
-      !env.viewModel.bake.isHiddenOutgoingReaction(message, isDM: true)
-    })
+    #expect(env.viewModel.totalFetchedCount == visibleCountBefore)
   }
 
   // MARK: - Fixtures
@@ -538,6 +527,11 @@ struct ChatReconnectPopulateTests {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let dataStore = PersistenceStore(modelContainer: container)
     let radioID = UUID()
+    try await dataStore.saveDevice(DeviceDTO.testFixture(
+      radioID: radioID,
+      publicKey: Data(repeating: 0x17, count: 32),
+      nodeName: "TestRadio"
+    ))
     let contact = makeContact(radioID: radioID, unreadCount: unreadCount)
     try await dataStore.saveContact(contact)
 
@@ -587,7 +581,7 @@ struct ChatReconnectPopulateTests {
       try await dataStore.saveMessage(
         makeChannelMessage(
           radioID: radioID,
-          channelIndex: channel.index,
+          channelID: channel.id,
           timestamp: UInt32(1000 + index),
           senderName: senderName
         )
@@ -597,7 +591,7 @@ struct ChatReconnectPopulateTests {
     let viewModel = ChatViewModel()
     viewModel.configureForTesting(dependencies: .testDefaults(dataStore: { dataStore }))
     let coordinator = ChatCoordinator(
-      conversationID: .channel(radioID: radioID, channelIndex: channel.index),
+      conversationID: .channel(radioID: radioID, channelID: channel.id),
       dataStore: dataStore
     )
     viewModel.bindTestCoordinator(coordinator)
@@ -638,7 +632,7 @@ private func makeChannel(radioID: UUID) -> ChannelDTO {
   ChannelDTO(
     id: UUID(),
     radioID: radioID,
-    index: 3,
+    slotIndex: 3,
     name: "General",
     secret: Data(),
     isEnabled: true,
@@ -652,7 +646,7 @@ private func makeChannel(radioID: UUID) -> ChannelDTO {
 
 private func makeChannelMessage(
   radioID: UUID,
-  channelIndex: UInt8,
+  channelID: UUID,
   timestamp: UInt32,
   senderName: String
 ) -> MessageDTO {
@@ -660,7 +654,7 @@ private func makeChannelMessage(
     id: UUID(),
     radioID: radioID,
     contactID: nil,
-    channelIndex: channelIndex,
+    channelID: channelID,
     text: "channel \(timestamp)",
     timestamp: timestamp,
     createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
@@ -690,7 +684,7 @@ private func makeOutgoingReactionMessage(
     id: UUID(),
     radioID: radioID,
     contactID: contactID,
-    channelIndex: nil,
+    channelID: nil,
     text: "👍\nABCDEFGH",
     timestamp: timestamp,
     createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
@@ -716,7 +710,7 @@ private func makeMessage(radioID: UUID, contactID: UUID, timestamp: UInt32) -> M
     id: UUID(),
     radioID: radioID,
     contactID: contactID,
-    channelIndex: nil,
+    channelID: nil,
     text: "message \(timestamp)",
     timestamp: timestamp,
     createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),

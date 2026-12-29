@@ -19,6 +19,8 @@ extension MessageServiceError {
       L10n.Localizable.Error.MessageService.messageTooLong
     case .channelDataUnsupported:
       L10n.Localizable.Error.MessageService.channelDataUnsupported
+    case .channelNotSlotted:
+      L10n.Localizable.Error.MessageService.channelNotSlotted
     case let .sessionError(error):
       error.userFacingMessage
     }

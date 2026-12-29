@@ -171,24 +171,25 @@ fn multi_workload_ro_pool_saturation_stress() {
     store
         .with_write_tx(|tx| {
             tx.execute(
-                "INSERT INTO radios (device_id, radio_id, public_key, node_name, firmware_version,
+                "INSERT INTO radios (radio_id, public_key, node_name, firmware_version,
                  firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels,
                  frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power,
                  latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base,
                  telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected,
-                 last_contact_sync, is_active)
-                 VALUES (?1,?2,?3,'StressRadio',14,'1.19','MC','2026',300,8,915000,250000,10,5,20,20,
-                         0.0,0.0,0,0,2,2,0,0,0,100.0,0,1);",
-                params![&id(0, 1)[..], &rid[..], &[0x11u8; 32][..]],
+                 last_contact_sync, pairing_state)
+                 VALUES (?1,?2,'StressRadio',14,'1.19','MC','2026',300,8,915000,250000,10,5,20,20,
+                         0.0,0.0,0,0,2,2,0,0,0,100.0,0,'paired');",
+                params![&rid[..], &[0x11u8; 32][..]],
             )?;
             tx.execute(
-                "INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled, unread_count)
-                 VALUES (?1,?2,0,'Ops',?3,1,0);",
+                "INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled, unread_count)
+                 VALUES (?1,?2,'Ops',?3,?3,'private',1,0);",
                 params![&id(3, 0)[..], &rid[..], &[0x55u8; 16][..]],
             )?;
             Ok(())
         })
         .expect("seed radio and channel");
+    let ch_id = id(3, 0);
 
     let stop = Arc::new(AtomicBool::new(false));
     let reader_ops = Arc::new(AtomicUsize::new(0));
@@ -214,17 +215,17 @@ fn multi_workload_ro_pool_saturation_stress() {
                     ins_c.execute(params![&id(2, i)[..], &rid[..], &pk[..], format!("Peer-{i}")])?;
                 }
                 let mut ins_m = tx.prepare(
-                    "INSERT INTO messages (id, radio_id, contact_id, channel_index, text, timestamp,
-                     created_at, sort_date, direction_raw_value, status_raw_value, text_type_raw_value,
-                     path_length, is_read)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?7,0,3,0,0,1);",
+                    "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp,
+                     created_at, sort_date, direction_raw_value, status, text_type_raw_value,
+                     path_length)
+                     VALUES (?6,?1,?2,?3,?4,?5,?6,?7,?7,0,'received',0,0);",
                 )?;
                 for i in 0u32..400 {
                     let ts = 1_000 + i;
                     let (cid, ch) = if i % 2 == 0 {
                         (Some(&dm_cid[..]), None)
                     } else {
-                        (None, Some(0i64))
+                        (None, Some(&ch_id[..]))
                     };
                     ins_m.execute(params![
                         &id(4, i)[..],
@@ -247,16 +248,17 @@ fn multi_workload_ro_pool_saturation_stress() {
                         let seq = 10_000 + round * 100 + j;
                         let ts = 2_000 + seq;
                         tx.execute(
-                            "INSERT INTO messages (id, radio_id, contact_id, channel_index, text, timestamp,
-                             created_at, sort_date, direction_raw_value, status_raw_value, text_type_raw_value,
-                             path_length, is_read)
-                             VALUES (?1,?2,NULL,0,?3,?4,?5,?5,0,3,0,0,1);",
+                            "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp,
+                             created_at, sort_date, direction_raw_value, status, text_type_raw_value,
+                             path_length)
+                             VALUES (?4,?1,?2,NULL,?6,?3,?4,?5,?5,0,'received',0,0);",
                             params![
                                 &id(5, seq)[..],
                                 &rid[..],
                                 format!("incremental beacon round {round} msg {j}"),
                                 ts,
                                 f64::from(ts),
+                                &ch_id[..],
                             ],
                         )?;
                     }
@@ -279,7 +281,7 @@ fn multi_workload_ro_pool_saturation_stress() {
                 match (t + local) % 4 {
                     0 => {
                         let _ = r_store
-                            .search_channel_messages(rid, 0, "beacon", false, 50, &cancel)
+                            .search_channel_messages(rid, ch_id, "beacon", false, 50, &cancel)
                             .expect("channel fts5 search");
                     }
                     1 => {

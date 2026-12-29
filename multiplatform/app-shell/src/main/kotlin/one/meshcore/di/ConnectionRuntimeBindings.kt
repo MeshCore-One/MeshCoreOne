@@ -33,10 +33,8 @@ import one.meshcore.rust.stores.RustNodeSnapshotStore
 import one.meshcore.rust.stores.RustUnreadCountsStore
 import one.meshcore.settings.ActivePartitionTracker
 import one.meshcore.settings.DebugLogStore
-import one.meshcore.settings.DemoModeStore
 import one.meshcore.settings.PersistentLogger
 import one.meshcore.settings.RadioWifiStateStore
-import one.meshcore.settings.ScreenshotChatFixtures
 import one.meshcore.textrules.TextRulesStore
 
 @ContributesTo(AppScope::class)
@@ -83,16 +81,11 @@ interface ConnectionRuntimeBindings {
         @AppCoroutineScope scope: CoroutineScope,
         preferences: PreferencesStore,
         activeSession: ActiveSessionProvider,
-        demoModeStore: DemoModeStore,
     ): ActivePartitionTracker = ActivePartitionTracker(
         rustHostProvider = rustHostProvider,
         scope = scope,
         preferences = preferences,
         liveRadioId = { activeSession.radioId },
-        fixtureRadioId = {
-            val active = demoModeStore.isEnabled.value || demoModeStore.isScreenshotModeEnabled.value
-            ScreenshotChatFixtures.RADIO_ID.takeIf { active }
-        },
         activeRadioIdFlow = activeSession.activeRadioId,
     )
 

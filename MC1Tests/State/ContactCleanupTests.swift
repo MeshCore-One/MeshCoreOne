@@ -31,7 +31,7 @@ struct ContactCleanupTests {
       env.contactsChangedCount > 0 && env.conversationsChangedCount > 0
     }
     for id in env.contactIDs {
-      #expect(try await env.services.dataStore.fetchMessages(contactID: id, limit: 10).isEmpty)
+      #expect(try await env.services.dataStore.fetchMessages(radioID: env.radioID, contactID: id, limit: 10).isEmpty)
     }
   }
 

@@ -4,28 +4,16 @@ use crate::db::{SqliteStore, query_all, query_exists, query_opt};
 use crate::error::StorageError;
 use crate::store::{
     WatchlistFailureEntry, WatchlistFailureKind, blob_uuid,
-    contacts::query_contact_opt,
+    contacts::{is_virtual_local_cli_pk, query_contact_by_id_opt},
     diagnostics::{
         SNAPSHOT_BY_ID_SQL, SNAPSHOT_LATEST_BATTERY_SQL, SNAPSHOT_LATEST_TELEMETRY_CANDIDATES_SQL,
         TELEMETRY_BATTERY_SCAN_LIMIT, map_snapshot_row, telemetry_battery_millivolts,
     },
 };
+pub use mc1_codecs::zc_vcontact_public_key;
 use meshcore::ContactType;
-use rusqlite::{Connection, OptionalExtension, params};
-use sha2::{Digest, Sha256};
+use rusqlite::{Connection, params};
 use std::collections::HashMap;
-
-const VCONTACT_DOMAIN_TAG: &[u8] = b"zc-vcontact";
-
-pub fn zc_vcontact_public_key(self_public_key: &[u8]) -> Option<[u8; 32]> {
-    if self_public_key.len() != 32 {
-        return None;
-    }
-    let mut h = Sha256::new();
-    h.update(VCONTACT_DOMAIN_TAG);
-    h.update(self_public_key);
-    Some(h.finalize().into())
-}
 
 impl SqliteStore {
     pub fn update_watchlist_membership(
@@ -35,10 +23,13 @@ impl SqliteStore {
         is_member: bool,
     ) -> Result<ContactDto, StorageError> {
         self.with_write_tx(|tx| {
-            let contact = query_contact_opt(tx, "id = ?1", &&contact_id[..])?
-                .ok_or(StorageError::ContactNotFound)?;
+            let contact =
+                query_contact_by_id_opt(tx, &contact_id)?.ok_or(StorageError::ContactNotFound)?;
             if contact.radio_id != radio_id {
                 return Err(StorageError::ContactNotFound);
+            }
+            if is_member && contact.is_virtual_local_cli {
+                return Err(StorageError::VirtualLocalCliNotAllowed);
             }
             if is_member
                 && !matches!(
@@ -50,29 +41,11 @@ impl SqliteStore {
                     "contact type does not support watchlist",
                 ));
             }
-            if is_member && contact.type_raw_value == ContactType::Chat.as_byte() {
-                let self_pk: Option<Vec<u8>> = tx
-                    .query_row(
-                        "SELECT public_key FROM radios WHERE radio_id = ?1;",
-                        [&radio_id[..]],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(pk) = self_pk else {
-                    return Err(StorageError::InvalidData("missing device public key"));
-                };
-                let Some(vcontact_pk) = zc_vcontact_public_key(&pk) else {
-                    return Err(StorageError::InvalidData("invalid device public key"));
-                };
-                if contact.public_key == vcontact_pk {
-                    return Err(StorageError::InvalidData("vcontact cannot join watchlist"));
-                }
-            }
             tx.execute(
                 "UPDATE contacts SET is_my_node = ?2 WHERE id = ?1;",
                 params![&contact_id[..], is_member],
             )?;
-            query_contact_opt(tx, "id = ?1", &&contact_id[..])?.ok_or(StorageError::ContactNotFound)
+            query_contact_by_id_opt(tx, &contact_id)?.ok_or(StorageError::ContactNotFound)
         })
     }
 
@@ -83,8 +56,8 @@ impl SqliteStore {
         version: &str,
     ) -> Result<ContactDto, StorageError> {
         self.with_write_tx(|tx| {
-            let contact = query_contact_opt(tx, "id = ?1", &&contact_id[..])?
-                .ok_or(StorageError::ContactNotFound)?;
+            let contact =
+                query_contact_by_id_opt(tx, &contact_id)?.ok_or(StorageError::ContactNotFound)?;
             if contact.radio_id != radio_id {
                 return Err(StorageError::ContactNotFound);
             }
@@ -97,7 +70,7 @@ impl SqliteStore {
                 "UPDATE contacts SET my_node_firmware_version = ?2 WHERE id = ?1;",
                 params![&contact_id[..], version],
             )?;
-            query_contact_opt(tx, "id = ?1", &&contact_id[..])?.ok_or(StorageError::ContactNotFound)
+            query_contact_by_id_opt(tx, &contact_id)?.ok_or(StorageError::ContactNotFound)
         })
     }
 
@@ -263,22 +236,26 @@ fn is_watchlist_failure_reconciled_conn(
     radio_id: &UuidBytes,
     entry: WatchlistFailureEntry,
 ) -> Result<bool, StorageError> {
-    let Some((pk, type_raw, is_my_node)) = query_opt(
+    let Some((pk, type_raw, is_my_node, radio_pk)) = query_opt(
         conn,
-        "SELECT public_key, type_raw_value, is_my_node FROM contacts WHERE id = ?1 AND radio_id = ?2 LIMIT 1;",
+        "SELECT c.public_key, c.type_raw_value, c.is_my_node, r.public_key
+         FROM contacts c
+         LEFT JOIN radios r ON r.radio_id = c.radio_id
+         WHERE c.id = ?1 AND c.radio_id = ?2 LIMIT 1;",
         params![&entry.contact_id[..], &radio_id[..]],
         |r| {
             Ok((
                 r.get::<_, Vec<u8>>(0)?,
                 r.get::<_, u8>(1)?,
                 r.get::<_, bool>(2)?,
+                r.get::<_, Option<Vec<u8>>>(3)?,
             ))
         },
     )?
     else {
         return Ok(true);
     };
-    if !is_my_node {
+    if !is_my_node || is_virtual_local_cli_pk(&pk, radio_pk.as_deref()) {
         return Ok(true);
     }
     let failed_at = f64::from(entry.failed_at_unix);

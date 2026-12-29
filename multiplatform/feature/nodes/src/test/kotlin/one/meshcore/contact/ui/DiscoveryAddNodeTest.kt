@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
 import androidx.compose.ui.test.junit4.accessibility.enableAccessibilityChecks
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.tryPerformAccessibilityChecks
 import androidx.compose.ui.test.v2.runComposeUiTest
@@ -54,6 +56,7 @@ import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.navigation.AppTab
+import one.meshcore.navigation.ContactRef
 import one.meshcore.navigation.NavKey
 import one.meshcore.navigation.NavigationCoordinator
 import one.meshcore.navigation.navigateToContactDetail
@@ -84,6 +87,76 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalTestApi::class)
 class ContactDetailReloadFavoriteTest {
     @Test
+    fun contactRowOmitsBlockAndDeleteForVirtualLocalCliAndKeepsThemForNormalContact() = runComposeUiTest {
+        val virtualCli = testContactDto(
+            id = Uuid.normalized("C0000000-0000-0000-0000-0000000000B1"),
+            radioID = DEFAULT_TEST_RADIO_ID,
+            publicKey = ByteArray(32) { 0xB1.toByte() },
+            name = "Local CLI",
+            isVirtualLocalCli = true,
+        )
+        val normal = testContactDto(
+            id = Uuid.normalized("C0000000-0000-0000-0000-0000000000B2"),
+            radioID = DEFAULT_TEST_RADIO_ID,
+            publicKey = ByteArray(32) { 0xB2.toByte() },
+            name = "Alice",
+        )
+        lateinit var sendLabel: String
+        lateinit var blockLabel: String
+        lateinit var deleteLabel: String
+        setContent {
+            MaterialTheme {
+                sendLabel = stringResource(R.string.contacts_detail_send_message)
+                blockLabel = stringResource(R.string.contacts_action_block)
+                deleteLabel = stringResource(R.string.contacts_common_delete)
+                androidx.compose.foundation.layout.Column {
+                    ContactRow(
+                        contact = virtualCli,
+                        showTypeLabel = false,
+                        hashSize = 1,
+                        isReady = true,
+                        isTogglingFavorite = false,
+                        isDeletePending = false,
+                        inboundHopCount = null,
+                        nowSeconds = 1_000L,
+                        onTap = {},
+                        onToggleFavorite = {},
+                        onToggleBlocked = {},
+                        onDelete = {},
+                        onSendMessage = {},
+                    )
+                    ContactRow(
+                        contact = normal,
+                        showTypeLabel = false,
+                        hashSize = 1,
+                        isReady = true,
+                        isTogglingFavorite = false,
+                        isDeletePending = false,
+                        inboundHopCount = null,
+                        nowSeconds = 1_000L,
+                        onTap = {},
+                        onToggleFavorite = {},
+                        onToggleBlocked = {},
+                        onDelete = {},
+                        onSendMessage = {},
+                    )
+                }
+            }
+        }
+        val virtualLabels = onNodeWithText("Local CLI", useUnmergedTree = false)
+            .fetchSemanticsNode().config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }
+        val normalLabels = onNodeWithText("Alice", useUnmergedTree = false)
+            .fetchSemanticsNode().config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }
+
+        assertTrue(sendLabel in normalLabels)
+        assertTrue(blockLabel in normalLabels)
+        assertTrue(deleteLabel in normalLabels)
+        assertTrue(sendLabel in virtualLabels)
+        assertTrue(blockLabel !in virtualLabels)
+        assertTrue(deleteLabel !in virtualLabels)
+    }
+
+    @Test
     fun openDetailAdoptsAReloadedFavourite() = runComposeUiTest {
         val open = OpenContactDetail()
         try {
@@ -93,15 +166,15 @@ class ContactDetailReloadFavoriteTest {
                 OpenContactDetailHost(open)
             }
             waitUntil(timeoutMillis = WAIT_MILLIS) { favoriteIs(favoriteLabel, on = false) }
-            val selectedId = open.navigation.selectedContactId.value
+            val selectedContact = open.navigation.selectedContact.value
             val stack = open.navigation.backStacks.value[AppTab.NODES]
             open.reload(favorite = true)
             waitUntil(timeoutMillis = WAIT_MILLIS) { favoriteIs(favoriteLabel, on = true) }
             open.reload(favorite = false)
             waitUntil(timeoutMillis = WAIT_MILLIS) { favoriteIs(favoriteLabel, on = false) }
-            assertEquals(selectedId, open.navigation.selectedContactId.value)
+            assertEquals(selectedContact, open.navigation.selectedContact.value)
             assertEquals(stack, open.navigation.backStacks.value[AppTab.NODES])
-            assertEquals(listOf(NavKey.ContactDetail(open.contactId)), stack)
+            assertEquals(listOf(NavKey.ContactDetail(ContactRef.ById(open.contactUuid))), stack)
         } finally {
             open.close()
         }
@@ -156,13 +229,13 @@ private class OpenContactDetail {
         collaborators = ContactServiceCollaborators(syncCoordinator = sync),
     )
     val navigation = NavigationCoordinator(scope)
-    private val contactUuid = Uuid.random()
+    val contactUuid = Uuid.random()
     val contactId: String = contactUuid.value
 
     init {
         runBlocking {
             runtime.seedBackup(
-                devices = listOf(testDeviceDto(radioID = DEFAULT_TEST_RADIO_ID, isActive = true)),
+                devices = listOf(testDeviceDto(radioID = DEFAULT_TEST_RADIO_ID)),
                 contacts = listOf(
                     testContactDto(
                         id = contactUuid,
@@ -173,7 +246,7 @@ private class OpenContactDetail {
                 ),
             )
         }
-        navigation.navigateToContactDetail(contactId)
+        navigation.navigateToContactDetail(contactUuid)
     }
 
     fun reload(favorite: Boolean) {
@@ -193,8 +266,8 @@ private class OpenContactDetail {
 
     @Composable
     fun Screen() {
-        val selectedId by navigation.selectedContactId.collectAsStateWithLifecycle()
-        val contactId = selectedId ?: return
+        val selectedContact by navigation.selectedContact.collectAsStateWithLifecycle()
+        val contactId = selectedContact?.idOrNull?.value ?: return
         val factory = remember {
             object : ContactDetailScreenViewModel.Factory {
                 override fun create(
@@ -318,7 +391,7 @@ class ContactDetailScreenViewModelTest {
                 )
                 TestRustRuntime("mc1-offline-watchlist-").use { runtime ->
                     runtime.seedBackup(
-                        devices = listOf(testDeviceDto(radioID = radioA, isActive = true)),
+                        devices = listOf(testDeviceDto(radioID = radioA)),
                         contacts = listOf(seeded),
                     )
                     val store = runtime.contactStore
@@ -387,7 +460,7 @@ class DiscoveryAddNodeTest {
         )
         TestRustRuntime(
             prefix = "mc1-disc-full-",
-            initialDevices = listOf(testDeviceDto(radioID = radio, publicKey = radioPk, isActive = true)),
+            initialDevices = listOf(testDeviceDto(radioID = radio, publicKey = radioPk)),
         ).use { runtime ->
             val link = TestMeshLink(publicKey = radioPk).apply {
                 commandInterceptor = { cmd, _ ->
@@ -431,7 +504,7 @@ class DiscoveryAddNodeTest {
         )
         TestRustRuntime(
             prefix = "mc1-disc-offline-",
-            initialDevices = listOf(testDeviceDto(radioID = radio, publicKey = radioPk, isActive = true)),
+            initialDevices = listOf(testDeviceDto(radioID = radio, publicKey = radioPk)),
         ).use { runtime ->
             val link = TestMeshLink(publicKey = radioPk)
             val radioId = runtime.connectLink(link)
@@ -462,7 +535,7 @@ class DiscoveryAddNodeTest {
         )
         TestRustRuntime("mc1-disc-events-").use { runtime ->
             runtime.seedBackup(
-                devices = listOf(testDeviceDto(radioID = radio, isActive = true)),
+                devices = listOf(testDeviceDto(radioID = radio)),
                 contacts = listOf(removed),
             )
             val service = ContactService(runtime.contactStore, now = { 0L }, engine = runtime.host)
@@ -478,7 +551,7 @@ class DiscoveryAddNodeTest {
 
                 viewModel.bindServiceEvents()
                 runtime.seedBackup(
-                    devices = listOf(testDeviceDto(radioID = radio, isActive = true)),
+                    devices = listOf(testDeviceDto(radioID = radio)),
                     contacts = listOf(
                         testContactDto(radioID = radio, publicKey = autoKey, name = "AutoAdded"),
                     ),
@@ -585,7 +658,7 @@ class DiscoveryOfflineStateTest {
     fun loadingWithoutARadioClearsPreviouslyLoadedRows() = runBlocking {
         TestRustRuntime("mc1-disc-offline-clear-").use { runtime ->
             runtime.seedBackup(
-                devices = listOf(testDeviceDto(radioID = radio, isActive = true)),
+                devices = listOf(testDeviceDto(radioID = radio)),
                 discoveredNodes = listOf(
                     testDiscoveredNodeDto(
                         radioID = radio,

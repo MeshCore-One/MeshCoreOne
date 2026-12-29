@@ -49,7 +49,7 @@ struct ConnectionManagerPairingAndEraseTests {
         return
       }
       #expect(manager.connectionState == .ready)
-      #expect(pairedSnapshot.device.id == harness.peripheralID)
+      #expect(pairedSnapshot.device.bluetoothPeripheralID == harness.peripheralID)
 
       let orphanID = UUID()
       ask.setPairedAccessories([
@@ -86,7 +86,7 @@ struct ConnectionManagerPairingAndEraseTests {
         Issue.record("Expected fresh pairing after orphan cleanup to reach operational state")
         return
       }
-      #expect(freshSnapshot.device.id == freshID)
+      #expect(freshSnapshot.device.bluetoothPeripheralID == freshID)
     }
   }
 
@@ -138,7 +138,7 @@ struct ConnectionManagerPairingAndEraseTests {
       #expect(ask.accessory(for: harness.peripheralID) != nil)
 
       ask.removeAccessoryError = nil
-      try await manager.deleteDevice(id: otherDeviceID)
+      try await manager.deleteDevice(radioID: otherRadioID)
       #expect(manager.lastConnectedDeviceID == harness.peripheralID)
       #expect(clearedLastConnectedCount == 0)
 
@@ -155,10 +155,10 @@ struct ConnectionManagerPairingAndEraseTests {
       #expect(ask.accessory(for: harness.peripheralID) == nil)
 
       let ghostDevice = try #require(try await manager.persistenceStore.fetchDevice(radioID: radioID))
-      #expect(!ghostDevice.isActive)
+      #expect(ghostDevice.pairingState == .ghost)
       #expect(ghostDevice.connectionMethods.isEmpty)
-      #expect(ghostDevice.id != harness.peripheralID)
-      let survivingMessages = try await manager.persistenceStore.fetchMessages(radioID: radioID, channelIndex: 0)
+      #expect(ghostDevice.bluetoothPeripheralID == nil)
+      let survivingMessages = try await manager.persistenceStore.fetchMessages(radioID: radioID, channelID: publicChannel.id)
       #expect(survivingMessages.map(\.text) == ["PreservedAcrossGhostForget"])
     }
 
@@ -235,7 +235,7 @@ struct ConnectionManagerPairingAndEraseTests {
       #expect(manager.radioCleanup[radioID] == nil)
       #expect(try await manager.persistenceStore.fetchPendingRadioErases().isEmpty)
       #expect(try await manager.persistenceStore.fetchDevice(radioID: radioID) != nil)
-      #expect(try await manager.persistenceStore.fetchMessages(radioID: radioID, channelIndex: 0).count == 1)
+      #expect(try await manager.persistenceStore.fetchMessages(radioID: radioID, channelID: publicChannel.id).count == 1)
       #expect(try harness.runtime.host.secretStore.hasPassword(forNodeKey: remoteSessionKey))
 
       ask.removeAccessoryError = nil
@@ -252,7 +252,7 @@ struct ConnectionManagerPairingAndEraseTests {
       #expect(manager.radioCleanup[radioID]?.state == .completed)
       #expect(try await manager.persistenceStore.fetchPendingRadioErases().isEmpty)
       #expect(try await manager.persistenceStore.fetchDevice(radioID: radioID) == nil)
-      #expect(try await manager.persistenceStore.fetchMessages(radioID: radioID, channelIndex: 0).isEmpty)
+      #expect(try await manager.persistenceStore.fetchMessages(radioID: radioID, channelID: publicChannel.id).isEmpty)
       #expect(try !harness.runtime.host.secretStore.hasPassword(forNodeKey: remoteSessionKey))
     }
   }
@@ -302,15 +302,19 @@ struct ConnectionManagerPairingAndEraseTests {
   }
 
   @Test
-  func `contact pruning preserves favorites and powerOffCurrentLink handles CLI rejection silence completion and cleanup token revocation`() async throws {
+  func `contact pruning preserves favorites and virtual local CLI while powerOffCurrentLink handles CLI rejection silence completion and cleanup token revocation`() async throws {
+    let radioKey = Data(repeating: 0x33, count: TestMeshLink.publicKeyLength)
+    let vContactKey = try #require(VContactIdentity.publicKey(forSelfPublicKey: radioKey))
     let favKey = Data(repeating: 0x61, count: TestMeshLink.publicKeyLength)
     let staleKey = Data(repeating: 0x62, count: TestMeshLink.publicKeyLength)
     let contacts = [
+      ConnectionManagerTestHarness.ContactWireEntry(publicKey: vContactKey, name: "LocalCLI"),
       ConnectionManagerTestHarness.ContactWireEntry(publicKey: favKey, name: "FavPeer"),
       ConnectionManagerTestHarness.ContactWireEntry(publicKey: staleKey, name: "TransientPeer")
     ]
-    try await ConnectionManagerTestHarness.withHarness(contacts: contacts) { harness in
+    try await ConnectionManagerTestHarness.withHarness(publicKey: radioKey, contacts: contacts) { harness in
       let manager = harness.manager
+      #expect(try await harness.accessorySetupKit.removeDevice(UUID()) == .notFound)
 
       do {
         _ = try await manager.unfavoritedNodeCount()
@@ -331,8 +335,25 @@ struct ConnectionManagerPairingAndEraseTests {
         return
       }
       let radioID = snapshot.device.radioID
+      let byBLE = try #require(try await manager.persistenceStore.fetchDevice(bluetoothPeripheralID: harness.peripheralID))
+      #expect(byBLE.radioID == radioID)
+      #expect(byBLE.pairingState == .paired)
+      #expect(try await manager.persistenceStore.fetchDevice(bluetoothPeripheralID: UUID()) == nil)
+
+      let vContact = try #require(try await manager.persistenceStore.fetchContact(radioID: radioID, publicKey: vContactKey))
+      #expect(vContact.isVirtualLocalCli)
       let favContact = try #require(try await manager.persistenceStore.fetchContact(radioID: radioID, publicKey: favKey))
+      #expect(!favContact.isVirtualLocalCli)
       _ = try await snapshot.services.contactService.setContactFavorite(favContact.id, isFavorite: true)
+
+      do {
+        try await snapshot.services.contactService.updateContactPreferences(contactID: vContact.id, isBlocked: true)
+        Issue.record("Expected blocking virtual local CLI contact to throw virtualLocalCliNotAllowed")
+      } catch ContactServiceError.virtualLocalCliNotAllowed {}
+      try await snapshot.services.contactService.updateContactPreferences(contactID: favContact.id, isBlocked: true)
+      let blockedFav = try #require(try await manager.persistenceStore.fetchContact(id: favContact.id))
+      #expect(blockedFav.isBlocked)
+      try await snapshot.services.contactService.updateContactPreferences(contactID: favContact.id, isBlocked: false)
 
       #expect(try await manager.unfavoritedNodeCount() == 1)
       let pruneResult = try await manager.removeUnfavoritedNodes()
@@ -340,7 +361,7 @@ struct ConnectionManagerPairingAndEraseTests {
       #expect(pruneResult.total == 1)
       #expect(pruneResult.deferredCount == 0)
       let remainingContacts = try await manager.persistenceStore.fetchContacts(radioID: radioID)
-      #expect(remainingContacts.map(\.name) == ["FavPeer"])
+      #expect(Set(remainingContacts.map(\.name)) == Set(["FavPeer", "LocalCLI"]))
 
       harness.bleResponder.setPowerOffOutcome(.cliReply("Unknown command"))
       do {

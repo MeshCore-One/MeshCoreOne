@@ -15,7 +15,7 @@ import one.meshcore.backup.RegionSelection
 import one.meshcore.battery.OcvEditorState
 import one.meshcore.connection.ConnectionSettingsSnapshot
 import one.meshcore.connection.RadioConnectionState
-import one.meshcore.connection.lastConnectedDeviceId
+import one.meshcore.connection.lastConnectedRadioId
 import one.meshcore.connection.rebootWithExpectedDisconnect
 import one.meshcore.di.AppCoroutineScope
 import one.meshcore.meshcore.BridgeErrorCode
@@ -206,13 +206,8 @@ class SettingsService(
 
     internal suspend fun deviceRow(): DeviceDto? {
         val store = rustDeviceStore ?: return null
-        radioIdProvider()?.let { radioId ->
-            store.fetchDeviceByRadioId(radioId)?.let { return it }
-        }
-        preferences?.lastConnectedDeviceId()?.let { deviceId ->
-            store.fetchDeviceById(deviceId)?.let { return it }
-        }
-        return null
+        val rid = radioIdProvider() ?: preferences?.lastConnectedRadioId() ?: return null
+        return store.fetchDeviceByRadioId(rid)
     }
 
     suspend fun radioSnapshot(): RadioDeviceSnapshot? = deviceRow()?.toRadioDeviceSnapshot()

@@ -13,9 +13,10 @@ enum DeviceConnectionChoice: Equatable {
   static func make(
     device: DeviceDTO,
     bluetoothAdvertising: Bool,
-    selected: SavedDeviceConnectTarget
+    selected: SavedDeviceConnectTarget?
   ) -> DeviceConnectionChoice {
-    guard let peripheralID = device.bluetoothPeripheralID,
+    guard let selected,
+          let peripheralID = device.bluetoothPeripheralID,
           case let .wifi(host, port, _) = device.wifiConnectionMethod else {
       return .unavailable
     }

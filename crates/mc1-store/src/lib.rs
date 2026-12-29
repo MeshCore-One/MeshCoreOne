@@ -23,8 +23,9 @@ pub use backup_mapping::{
     build_radio_id_mapping_with_minter, remap_radio_id,
 };
 pub use channel_slots::{
-    ChannelBatchSyncPlan, ChannelFloodScope, ChannelSlotDeletion, ChannelSlotUpsert,
-    PersistedChannelSlot, diff_channel_slots,
+    ChannelBatchSyncPlan, ChannelFloodScope, ChannelKind, ChannelSlotDeletion, ChannelSlotUpsert,
+    PUBLIC_CHANNEL_SECRET, PersistedChannelSlot, RadioChannelSlotBinding, canonical_channel_secret,
+    canonical_channel_secret_key, diff_channel_slots,
 };
 pub use error::{
     BackupError, MAX_BACKUP_COMPRESSED_BYTES, MAX_BACKUP_UNCOMPRESSED_BYTES,

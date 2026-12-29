@@ -367,7 +367,7 @@ private fun PreferenceHubSegmentedScope.savedDeviceRows(
     onEdit: (SavedRadioDevice) -> Unit,
 ) {
     devices.forEach { device ->
-        row(key = device.id) {
+        row(key = device.radioId) {
             SavedDeviceRow(
                 device = device,
                 connecting = connecting,
@@ -451,7 +451,7 @@ private fun SavedDeviceRow(
                         bluetoothAdvertising = rssi != null,
                         enabled = !connecting,
                         onBluetooth = { onSelect(device.copy(wifi = null)) },
-                        onWifi = { onSelect(device.copy(bleHandle = null)) },
+                        onWifi = { onSelect(device.copy(bleMac = null)) },
                     )
                 }
             }

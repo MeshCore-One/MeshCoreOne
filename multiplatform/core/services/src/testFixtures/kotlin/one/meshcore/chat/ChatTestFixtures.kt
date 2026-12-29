@@ -10,7 +10,8 @@ import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.channel.ChannelService
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.Uuid
-import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.rust.ffi.toMc1Uuid
+import one.meshcore.rustffi.RadioId
 import one.meshcore.testing.chat.ChatFixtures
 import one.meshcore.testing.sequentialTestUuid
 import uniffi.mc1_codecs.PreparedChannelMessage
@@ -29,7 +30,7 @@ data class ConversationListTestHooks(
     val isReady: Boolean = true,
     val isReaction: (MessageDto) -> Boolean = { false },
     val channelService: () -> ChannelService? = { null },
-    val clearChannelNotifications: suspend (Int, Uuid) -> Unit = { _, _ -> },
+    val clearChannelNotifications: suspend (Uuid, Uuid) -> Unit = { _, _ -> },
     val updateBadge: suspend () -> Unit = {},
     val clearDeliveredNotifications: suspend (Conversation) -> Unit = {},
 )
@@ -212,7 +213,7 @@ sealed interface RecordedRustSend {
 
     data class Channel(
         val messageId: Uuid,
-        val channelIndex: Int,
+        val channelId: Uuid,
         val text: String,
         val isResend: Boolean,
         val forceGroupText: Boolean = false,
@@ -221,13 +222,17 @@ sealed interface RecordedRustSend {
     data class Reaction(val messageId: Uuid?, val targetMessageId: Uuid, val emoji: String, val senderName: String) :
         RecordedRustSend
 
+    data class RetryReaction(val reactionId: Uuid) : RecordedRustSend
+
+    data class DeleteReaction(val reactionId: Uuid) : RecordedRustSend
+
     data object Other : RecordedRustSend
 }
 
 class RecordingRustEngineStepper(
     var beforeSend: (suspend () -> Unit)? = null,
     var sendError: (() -> Throwable?)? = null,
-    var prepareChannelMessage: (suspend (ByteArray, String, Boolean, String?) -> PreparedChannelMessage)? = null,
+    var prepareChannelMessage: (suspend (RadioId, String, Boolean, String?) -> PreparedChannelMessage)? = null,
 ) {
     val sends = mutableListOf<RecordedRustSend>()
 
@@ -251,23 +256,29 @@ class RecordingRustEngineStepper(
             )
             is uniffi.mc1_ffi.FfiSessionAction.EnqueueChannelMessage -> RecordedRustSend.Channel(
                 messageId = action.messageId.toMc1Uuid(),
-                channelIndex = action.channelIndex.toInt(),
+                channelId = action.channelId.toMc1Uuid(),
                 text = action.text,
                 isResend = action.isResend,
                 forceGroupText = action.forceGroupText,
             )
             is uniffi.mc1_ffi.FfiSessionAction.EnqueueReaction -> RecordedRustSend.Reaction(
-                messageId = action.messageId?.toMc1Uuid(),
+                messageId = action.reactionId?.toMc1Uuid(),
                 targetMessageId = action.targetMessageId.toMc1Uuid(),
                 emoji = action.emoji,
                 senderName = action.senderName,
+            )
+            is uniffi.mc1_ffi.FfiSessionAction.RetryReaction -> RecordedRustSend.RetryReaction(
+                reactionId = action.reactionId.toMc1Uuid(),
+            )
+            is uniffi.mc1_ffi.FfiSessionAction.DeleteReaction -> RecordedRustSend.DeleteReaction(
+                reactionId = action.reactionId.toMc1Uuid(),
             )
             else -> RecordedRustSend.Other
         }
     }
 
     internal suspend fun prepareChannel(
-        radioId: ByteArray,
+        radioId: RadioId,
         text: String,
         forceGroupText: Boolean,
         senderNameOverride: String?,

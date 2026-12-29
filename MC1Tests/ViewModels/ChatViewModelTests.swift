@@ -47,7 +47,7 @@ private func createTestMessage(
     id: UUID(),
     radioID: UUID(),
     contactID: UUID(),
-    channelIndex: nil,
+    channelID: nil,
     text: text,
     timestamp: timestamp,
     createdAt: resolvedCreatedAt,
@@ -80,7 +80,7 @@ private func createChannelMessage(
     id: UUID(),
     radioID: UUID(),
     contactID: nil, // nil = channel message
-    channelIndex: 0,
+    channelID: UUID(),
     text: text,
     timestamp: timestamp,
     createdAt: createdAt ?? Date(timeIntervalSince1970: TimeInterval(timestamp)),
@@ -225,38 +225,9 @@ struct ChatViewModelTests {
     }
     let firstUnread = messages[readCount]
 
-    vm.bake.computeDividerPosition(from: messages, unreadCount: unreadCount, isDM: true)
+    vm.bake.computeDividerPosition(from: messages, unreadCount: unreadCount)
 
     #expect(vm.bake.newMessagesDividerMessageID == firstUnread.id)
-  }
-
-  @Test
-  @MainActor
-  func `Divider id advances past a filtered-out outgoing reaction at the boundary`() {
-    // The positional boundary can land on a sent outgoing reaction, which
-    // filterOutgoingReactionMessages drops before buildItems. Keying the divider on that
-    // id yields a visible-but-dead button (scrollToItem early-returns on the missing id), so
-    // the divider must advance to the next visible row.
-    let vm = ChatViewModel()
-    let unreadCount = 11
-    var messages: [MessageDTO] = []
-    for i in 0..<2 {
-      messages.append(createTestMessage(timestamp: UInt32(1000 + i), text: "older \(i)"))
-    }
-    // boundaryIndex = count(13) - unreadCount(11) = 2 → this hidden reaction row.
-    let reaction = createTestMessage(timestamp: 1002, text: "👍\nABCDEFGH")
-    messages.append(reaction)
-    let firstVisibleUnread = createTestMessage(timestamp: 1003, text: "unread visible")
-    messages.append(firstVisibleUnread)
-    for i in 0..<9 {
-      messages.append(createTestMessage(timestamp: UInt32(1004 + i), text: "unread \(i)"))
-    }
-    // Guard the fixture: the boundary row must actually be a hidden outgoing reaction.
-    #expect(vm.bake.isHiddenOutgoingReaction(reaction, isDM: true))
-
-    vm.bake.computeDividerPosition(from: messages, unreadCount: unreadCount, isDM: true)
-
-    #expect(vm.bake.newMessagesDividerMessageID == firstVisibleUnread.id)
   }
 
   @Test(arguments: [
@@ -273,7 +244,7 @@ struct ChatViewModelTests {
     let vm = ChatViewModel()
     let messages = (0..<messageCount).map { createTestMessage(timestamp: UInt32(1000 + $0), text: "m\($0)") }
 
-    vm.bake.computeDividerPosition(from: messages, unreadCount: unreadCount, isDM: true)
+    vm.bake.computeDividerPosition(from: messages, unreadCount: unreadCount)
 
     #expect(vm.bake.newMessagesDividerMessageID == expectedIndex.map { messages[$0].id })
   }
@@ -466,7 +437,7 @@ struct ChatViewModelTests {
     let channel = ChannelDTO(
       id: UUID(),
       radioID: UUID(),
-      index: 1,
+      slotIndex: 1,
       name: "Test",
       secret: Data(),
       isEnabled: true,
@@ -481,7 +452,7 @@ struct ChatViewModelTests {
   // MARK: - Sender Resolution Tests
 
   @Test
-  func `senderResolutionFor uses message.channelIndex, not currentChannel`() {
+  func `senderResolutionFor uses message.channelID, not currentChannel`() {
     let viewModel = ChatViewModel()
     // Resolution must dispatch on intrinsic message data, not on
     // transient view-model state that may not be set during a rebuild.
@@ -508,7 +479,7 @@ struct ChatViewModelTests {
       id: UUID(),
       radioID: UUID(),
       contactID: nil,
-      channelIndex: 0,
+      channelID: UUID(),
       text: "hi",
       timestamp: 1_700_000_000,
       createdAt: Date(timeIntervalSince1970: 1_700_000_000),

@@ -34,6 +34,7 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
   public let retryAttempt: Int
   public let maxRetryAttempts: Int
   public let failureSeen: Bool
+  public let hasInlineMedia: Bool
 
   public init(
     id: UUID = UUID(),
@@ -49,7 +50,8 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
     roundTripTime: UInt32? = nil,
     retryAttempt: Int = 0,
     maxRetryAttempts: Int = 0,
-    failureSeen: Bool = false
+    failureSeen: Bool = false,
+    hasInlineMedia: Bool? = nil
   ) {
     self.id = id
     self.sessionID = sessionID
@@ -65,6 +67,9 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
     self.retryAttempt = retryAttempt
     self.maxRetryAttempts = maxRetryAttempts
     self.failureSeen = failureSeen
+    self.hasInlineMedia = hasInlineMedia ?? (
+      MCOImageCodec.hasMCOImagePrefix(text) || MeshSeqCodec.containsTextPrefix(text)
+    )
     deduplicationKey = RoomMessageDTO.generateDeduplicationKey(
       timestamp: timestamp,
       authorKeyPrefix: authorKeyPrefix,
@@ -87,7 +92,8 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
     roundTripTime: UInt32?,
     retryAttempt: Int,
     maxRetryAttempts: Int,
-    failureSeen: Bool
+    failureSeen: Bool,
+    hasInlineMedia: Bool
   ) {
     self.id = id
     self.sessionID = sessionID
@@ -104,6 +110,7 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
     self.retryAttempt = retryAttempt
     self.maxRetryAttempts = maxRetryAttempts
     self.failureSeen = failureSeen
+    self.hasInlineMedia = hasInlineMedia
   }
 
   public var authorDisplayName: String {

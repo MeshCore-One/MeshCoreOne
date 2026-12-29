@@ -1,16 +1,24 @@
 package one.meshcore.chat.reactions
 
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import one.meshcore.backup.MessageDto
 import one.meshcore.backup.ReactionDto
+import one.meshcore.backup.ReactionStatus
+import one.meshcore.backup.ReactionSummary
 import one.meshcore.chat.MessageService
 import one.meshcore.chat.MessageServiceIdentity
 import one.meshcore.chat.MessageStatusEvent
+import one.meshcore.chat.deleteReaction
+import one.meshcore.chat.enqueueReaction
 import one.meshcore.chat.statusEvents
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
@@ -18,11 +26,13 @@ import one.meshcore.model.Uuid
 import one.meshcore.rust.ConnectedRadioIdentity
 import one.meshcore.rust.HostServicesRuntime
 import one.meshcore.rust.RustHostServices
+import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
+import one.meshcore.rust.ffi.toFfiBytes
+import one.meshcore.rust.ffi.toFfiRadioId
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.stores.RustMessageStore
 import one.meshcore.rust.stores.RustReactionStore
-import one.meshcore.rustffi.toFfiBytes
-import one.meshcore.rustffi.toMc1Uuid
 import one.meshcore.testing.chat.ChatFixtures
 import one.meshcore.testing.testDeviceDto
 import uniffi.mc1_app.PushEvent
@@ -31,6 +41,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import uniffi.mc1_store.ReactionStatus as RustReactionStatus
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReactionMessageServiceSendTest {
@@ -38,11 +49,18 @@ class ReactionMessageServiceSendTest {
 
     private class ObservingReactionRecorder(private val sendError: (() -> Throwable)? = null) {
         val reactions = mutableListOf<RecordedReaction>()
+        val retried = mutableListOf<Uuid>()
+        val deleted = mutableListOf<Uuid>()
 
         fun dispatch(action: FfiSessionAction) {
-            if (action is FfiSessionAction.EnqueueReaction) {
-                sendError?.invoke()?.let { throw it }
-                reactions += RecordedReaction(action.targetMessageId.toMc1Uuid(), action.emoji, action.senderName)
+            when (action) {
+                is FfiSessionAction.EnqueueReaction -> {
+                    sendError?.invoke()?.let { throw it }
+                    reactions += RecordedReaction(action.targetMessageId.toMc1Uuid(), action.emoji, action.senderName)
+                }
+                is FfiSessionAction.RetryReaction -> retried += action.reactionId.toMc1Uuid()
+                is FfiSessionAction.DeleteReaction -> deleted += action.reactionId.toMc1Uuid()
+                else -> Unit
             }
         }
     }
@@ -113,6 +131,14 @@ class ReactionMessageServiceSendTest {
             )
             assertIs<ReactionSendResult.Failed>(failResult)
             assertTrue(failRecorder.reactions.isEmpty())
+
+            val retryDeleteRecorder = ObservingReactionRecorder()
+            val reactionSender = sender(retryDeleteRecorder)
+            val rxnId = ChatFixtures.freshUuid()
+            reactionSender.retryReaction(rxnId)
+            reactionSender.deleteReaction(rxnId)
+            assertEquals(listOf(rxnId), retryDeleteRecorder.retried)
+            assertEquals(listOf(rxnId), retryDeleteRecorder.deleted)
         }
     }
 
@@ -122,13 +148,13 @@ class ReactionMessageServiceSendTest {
         direction = MessageDirection.INCOMING,
         status = MessageStatus.DELIVERED,
         contactID = null,
-        channelIndex = CHANNEL_INDEX,
+        channelID = CHANNEL_ID,
         senderNodeName = "Alice",
     )
 
     private companion object {
         const val TARGET_TIMESTAMP = 1_704_067_200L
-        const val CHANNEL_INDEX = 3
+        val CHANNEL_ID = Uuid.normalized("C0000000-0000-0000-0000-000000000003")
         const val LOCAL_NODE = "Me"
         const val CHANNEL_EMOJI = "👍"
         const val DIRECT_EMOJI = "❤️"
@@ -160,7 +186,7 @@ class ReactionSendTest {
             direction = direction,
             status = MessageStatus.DELIVERED,
             contactID = null,
-            channelIndex = 3,
+            channelID = ChatFixtures.CHANNEL,
             senderNodeName = sender,
         )
 
@@ -170,6 +196,7 @@ class ReactionSendTest {
         TestRustRuntime("mc1-rxn-dup-", ioDispatcher = UnconfinedTestDispatcher(testScheduler)).use { runtime ->
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = message.radioID, publicKey = ByteArray(32) { 0x01 })),
+                channels = listOf(ChatFixtures.channel(name = "Ops", id = ChatFixtures.CHANNEL)),
                 messages = listOf(message),
                 reactions = listOf(
                     ReactionDto(
@@ -181,7 +208,6 @@ class ReactionSendTest {
                         rawText = "",
                         receivedAt = NOW,
                         radioID = message.radioID,
-                        channelIndex = 3,
                     ),
                 ),
             )
@@ -258,20 +284,20 @@ class ReactionSendTest {
 
                 services.dispatchRustEvent(
                     PushEvent.ReactionCommitted(
-                        radioId = ChatFixtures.freshUuid().toFfiBytes(),
+                        radioId = ChatFixtures.freshUuid().toFfiRadioId(),
                         messageId = foreignMessageId.toFfiBytes(),
                         summary = "🔥:1",
                         contactId = null,
-                        channelIndex = 0u,
+                        channelId = ChatFixtures.CHANNEL.toFfiBytes(),
                     ),
                 )
                 services.dispatchRustEvent(
                     PushEvent.ReactionCommitted(
-                        radioId = ChatFixtures.RADIO.toFfiBytes(),
+                        radioId = ChatFixtures.RADIO.toFfiRadioId(),
                         messageId = activeMessageId.toFfiBytes(),
                         summary = "👍:1",
                         contactId = null,
-                        channelIndex = 0u,
+                        channelId = ChatFixtures.CHANNEL.toFfiBytes(),
                     ),
                 )
                 runCurrent()
@@ -280,10 +306,90 @@ class ReactionSendTest {
                     listOf<MessageStatusEvent>(MessageStatusEvent.ReactionCommitted(activeMessageId, "👍:1")),
                     observed,
                 )
+
+                val rxnId = ChatFixtures.freshUuid()
+                services.dispatchRustEvent(
+                    PushEvent.ReactionStatusResolved(
+                        radioId = ChatFixtures.RADIO.toFfiRadioId(),
+                        reactionId = rxnId.toFfiBytes(),
+                        messageId = activeMessageId.toFfiBytes(),
+                        status = RustReactionStatus.OUTGOING_FAILED,
+                        summary = null,
+                        contactId = null,
+                        channelId = ChatFixtures.CHANNEL.toFfiBytes(),
+                    ),
+                )
+                services.dispatchRustEvent(
+                    PushEvent.ReactionDeleted(
+                        radioId = ChatFixtures.RADIO.toFfiRadioId(),
+                        reactionId = rxnId.toFfiBytes(),
+                        messageId = activeMessageId.toFfiBytes(),
+                        summary = "🔥:1",
+                        contactId = null,
+                        channelId = ChatFixtures.CHANNEL.toFfiBytes(),
+                    ),
+                )
+                runCurrent()
+
+                val resolved = assertIs<MessageStatusEvent.ReactionStatusResolved>(observed[1])
+                assertEquals(rxnId, resolved.reactionID)
+                assertEquals(ReactionStatus.OUTGOING_FAILED, resolved.status)
+                val deleted = assertIs<MessageStatusEvent.ReactionDeleted>(observed[2])
+                assertEquals(rxnId, deleted.reactionID)
+                assertEquals(listOf(ReactionSummary("🔥", 1)), deleted.entries)
                 collectJob.cancel()
             } finally {
                 services.close()
             }
+        }
+    }
+
+    @Test
+    fun structuredReactionsTrackActiveOutgoingRetryDeleteAndSummaryViaRust() = runTest {
+        val device = testDeviceDto(radioID = ChatFixtures.RADIO, publicKey = ByteArray(32) { 0x41 }, nodeName = "Me")
+        val secret = ByteArray(16) { 0x33 }
+        val channel = ChatFixtures.channel(name = "Ops", id = ChatFixtures.CHANNEL, slotIndex = 1).copy(secret = secret)
+        val target = channelMessage(sender = "Alice")
+        val link = TestMeshLink(
+            publicKey = device.publicKey,
+            nodeName = "Me",
+            firmwareVersion = 11,
+            initialChannels = mapOf(1 to ("Ops" to secret)),
+        )
+        TestRustRuntime(
+            "mc1-rxn-wave3a-",
+            initialDevices = listOf(device),
+        ).use { runtime ->
+            runtime.seedBackup(channels = listOf(channel), messages = listOf(target))
+            assertEquals(ChatFixtures.RADIO, runtime.connectLink(link))
+
+            val reactionStore = RustReactionStore(runtime.hostProvider)
+            val messageStore = RustMessageStore(runtime.hostProvider)
+            val messageService = MessageService(
+                store = messageStore,
+                host = runtime.host,
+                activeRadioId = { ChatFixtures.RADIO },
+                identity = MessageServiceIdentity(now = { NOW }, newMessageId = Uuid::random),
+            )
+            val reactionId = ChatFixtures.freshUuid()
+            assertTrue(messageService.enqueueReaction(target, "🔥", "Me", reactionID = reactionId))
+
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000L) {
+                    while (reactionStore.fetchReactionSummary(target.id).isEmpty()) {
+                        delay(10)
+                    }
+                }
+            }
+            val summary = reactionStore.fetchReactionSummary(target.id)
+            assertEquals(listOf(ReactionSummary("🔥", 1)), summary)
+            assertEquals(listOf(ReactionSummary("🔥", 1)), messageStore.fetchMessage(target.id)?.reactionSummaries)
+
+            val active = reactionStore.fetchActiveOutgoingReactions(ChatFixtures.RADIO)
+            assertTrue(active.all { it.radioID == ChatFixtures.RADIO })
+
+            messageService.deleteReaction(reactionId)
+            assertTrue(reactionStore.fetchReactionSummary(target.id).isEmpty())
         }
     }
 

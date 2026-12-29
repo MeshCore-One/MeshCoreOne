@@ -1,4 +1,4 @@
-use crate::codec::uuid_v4::UuidBytes;
+use crate::codec::uuid_v4::{BleMacBytes, UuidBytes};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use mc1_codecs::{format_uuid_upper, parse_uuid};
@@ -46,6 +46,38 @@ pub mod opt_uuid_str {
             .as_deref()
             .map(decode_uuid)
             .transpose()
+    }
+}
+
+pub mod mac_str {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(bytes: &BleMacBytes, s: S) -> Result<S::Ok, S::Error> {
+        let formatted = format!(
+            "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]
+        );
+        s.serialize_str(&formatted)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BleMacBytes, D::Error> {
+        let raw = String::deserialize(d)?;
+        let mut out = [0u8; 6];
+        let mut parts = raw.split(':');
+        for slot in &mut out {
+            let Some(part) = parts.next() else {
+                return Err(de::Error::custom("invalid BLE MAC address"));
+            };
+            if part.len() != 2 {
+                return Err(de::Error::custom("invalid BLE MAC address"));
+            }
+            *slot = u8::from_str_radix(part, 16)
+                .map_err(|_| de::Error::custom("invalid BLE MAC address"))?;
+        }
+        if parts.next().is_some() {
+            return Err(de::Error::custom("invalid BLE MAC address"));
+        }
+        Ok(out)
     }
 }
 

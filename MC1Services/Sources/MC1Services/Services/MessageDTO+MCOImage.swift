@@ -1,30 +1,33 @@
 import Foundation
-internal import MC1FFIBindings
 
 public extension MessageDTO {
   var mcoImage: MCOImageContent? {
-    MCOImageCodec.content(from: text)
+    switch content {
+    case let .mcoImageBytes(bytes):
+      return MCOImageCodec.decode(bytes: bytes)
+    case .meshSeqBytes:
+      return nil
+    case let .text(text, hasInlineMedia):
+      guard hasInlineMedia else { return nil }
+      return MCOImageCodec.content(from: text)
+    }
   }
 
   var isChannelMCOImage: Bool {
-    channelIndex != nil && MCOImageCodec.isMCOImageText(text)
+    guard channelID != nil else { return false }
+    switch content {
+    case .mcoImageBytes:
+      return true
+    case .meshSeqBytes:
+      return false
+    case let .text(text, hasInlineMedia):
+      return hasInlineMedia && MCOImageCodec.isMCOImageText(text)
+    }
   }
 
-  /// A channel MCOimg sent as group data, which has no sender clock. An outgoing row stores `im4:`.
-  /// An incoming row stores sender time 0 and a key that is not the group-text key at wire time 0.
   var isDatagramMCOImage: Bool {
-    guard isChannelMCOImage, let channelIndex else { return false }
-    if let resolvedTransport {
-      return resolvedTransport == .channelDataMCOImage
-    }
-    return inferMessageTransport(
-      channelIndex: channelIndex,
-      isOutgoing: isOutgoing,
-      text: text,
-      senderTimestamp: senderTimestamp,
-      senderNodeName: senderNodeName,
-      deduplicationKey: deduplicationKey
-    ) == .channelDataMcoImage
+    guard channelID != nil else { return false }
+    return resolvedTransport == .channelDataMCOImage || payloadKind == .mcoImage
   }
 
   var isChannelDatagram: Bool {
@@ -37,22 +40,18 @@ public extension MessageDTO {
     return nil
   }
 
-  /// False when the row has no send time to show. A meshseq time of 0 stays hidden.
-  var hasWireSendTime: Bool {
-    if isDatagramMeshSeq { return reactionTimestamp != 0 }
-    if isDatagramMCOImage { return isOutgoing }
-    return true
-  }
-
   /// The group-datagram data field this row went out or arrived as. Nil for any other row.
   var channelDatagramDataField: Data? {
-    if isDatagramMCOImage {
-      guard let name = senderNodeName, !name.isEmpty else { return nil }
+    guard isChannelDatagram else { return nil }
+    if let mediaBlob, !mediaBlob.isEmpty {
+      return mediaBlob
+    }
+    if isDatagramMCOImage, !text.isEmpty, let name = senderNodeName, !name.isEmpty {
       return try? MCOImageCodec.dataField(text: text, senderName: name)
     }
-    if isDatagramMeshSeq {
-      guard let name = senderNodeName else { return nil }
-      return try? MeshSeqTransport.dataField(text: text, senderName: name, sendTime: reactionTimestamp)
+    if isDatagramMeshSeq, !text.isEmpty, let name = senderNodeName {
+      let sendTime: UInt32 = hasWireSendTime ? (senderTimestamp ?? timestamp) : 0
+      return try? MeshSeqTransport.dataField(text: text, senderName: name, sendTime: sendTime)
     }
     return nil
   }

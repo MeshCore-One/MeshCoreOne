@@ -163,10 +163,10 @@ struct WatchlistRefreshCoordinatorTests {
     )
     _ = await fixture.manager?.disconnect(reason: .userInitiated)
     try await fixture.store.saveDevice(DeviceDTO.testFixture(
-      id: otherDeviceID,
       radioID: otherRadioID,
       publicKey: otherPublicKey,
-      nodeName: "OtherRadio"
+      nodeName: "OtherRadio",
+      connectionMethods: [.bluetooth(peripheralUUID: otherDeviceID, displayName: "OtherRadio")]
     ))
     try await fixture.store.saveContact(otherRepeater)
     let otherRadio = TestRadioTransport(publicKey: otherPublicKey)
@@ -277,7 +277,6 @@ struct WatchlistRefreshCoordinatorTests {
       radioID = id
       deviceID = devID
       let seeded = DeviceDTO.testFixture(
-        id: devID,
         radioID: id,
         publicKey: selfKey,
         nodeName: "Test Radio",

@@ -57,6 +57,7 @@ import one.meshcore.chat.clearErrorBanner
 import one.meshcore.chat.clearSendError
 import one.meshcore.chat.consumeAnchor
 import one.meshcore.chat.deleteMessage
+import one.meshcore.chat.deleteReaction
 import one.meshcore.chat.deliverPendingScrollRequest
 import one.meshcore.chat.handleChannelSenderBlocked
 import one.meshcore.chat.handleMessagesCleared
@@ -82,6 +83,7 @@ import one.meshcore.chat.requestPreviewFetch
 import one.meshcore.chat.requestScrollToBottom
 import one.meshcore.chat.retryMessage
 import one.meshcore.chat.retryPreviewFetch
+import one.meshcore.chat.retryReaction
 import one.meshcore.chat.scrollToMessage
 import one.meshcore.chat.sendMessage
 import one.meshcore.chat.sendMessageAdmitting
@@ -107,7 +109,9 @@ import one.meshcore.map.MapSnapshotStore
 import one.meshcore.meshcore.BatteryInfo
 import one.meshcore.meshseq.ChannelRichDraft
 import one.meshcore.model.Uuid
+import one.meshcore.navigation.ChannelRef
 import one.meshcore.navigation.ChatRoute
+import one.meshcore.navigation.ContactRef
 import one.meshcore.quickreplies.QuickRepliesStore
 import one.meshcore.settings.ChatDisplayPreferences
 import one.meshcore.settings.TranslationTargetPreferences
@@ -116,11 +120,15 @@ import one.meshcore.ui.ChatDestination
 private const val MILLIS_PER_SECOND = 1_000.0
 private const val KEY_CHAT_ROUTE_KIND = "chatThreadRouteKind"
 private const val KEY_CHAT_ROUTE_ID = "chatThreadRouteId"
+private const val KEY_CHAT_ROUTE_REF_KIND = "chatThreadRouteRefKind"
 private const val KEY_CHAT_ROUTE_TITLE = "chatThreadRouteTitle"
 private const val KEY_CHAT_ROUTE_CONNECTED = "chatThreadRouteConnected"
 private const val ROUTE_KIND_DIRECT = "direct"
 private const val ROUTE_KIND_CHANNEL = "channel"
 private const val ROUTE_KIND_ROOM = "room"
+private const val REF_KIND_ID = "id"
+private const val REF_KIND_PUBLIC_KEY = "pk"
+private const val REF_KIND_SLOT = "slot"
 
 @Suppress("TooManyFunctions")
 class ChatThreadScreenViewModel(
@@ -177,7 +185,6 @@ class ChatThreadScreenViewModel(
         val composerVm: ComposerViewModel,
         val scope: CoroutineScope,
         private val refs: ActiveThreadSessionRefs,
-        var slotGenerationOnAppear: Int,
     ) {
         var destination: ChatDestination
             get() = refs.destination
@@ -236,8 +243,8 @@ class ChatThreadScreenViewModel(
     private val _ownsLiveRadio = MutableStateFlow(false)
     val ownsLiveRadio: StateFlow<Boolean> = _ownsLiveRadio.asStateFlow()
 
-    private val _slotWasReassigned = MutableStateFlow(false)
-    val slotWasReassigned: StateFlow<Boolean> = _slotWasReassigned.asStateFlow()
+    private val _isChannelUnslotted = MutableStateFlow(false)
+    val isChannelUnslotted: StateFlow<Boolean> = _isChannelUnslotted.asStateFlow()
 
     val displayPreferences: StateFlow<ChatDisplayPreferences> get() = radioPorts.displayPreferences
     val translationTargetPreferences: StateFlow<TranslationTargetPreferences>
@@ -320,12 +327,9 @@ class ChatThreadScreenViewModel(
         activeSession?.composerVm?.setText(text)
     }
 
-    fun clearComposerIfReassigned() {
-        if (_slotWasReassigned.value) activeSession?.composerVm?.setText("")
-    }
-
     fun sendComposerMessage() {
         val session = activeSession ?: return
+        if (_liveChannel.value?.isSlotted == false) return
         session.composerVm.send(isReadyNow(session.radioID))
     }
 
@@ -390,11 +394,21 @@ class ChatThreadScreenViewModel(
     }
 
     fun retryMessage(id: Uuid, isResend: Boolean = false) {
+        if (_liveChannel.value?.isSlotted == false) return
         activeSession?.threadVm?.launchAction { retryMessage(id, isResend = isResend) }
     }
 
     fun deleteMessage(id: Uuid) {
         activeSession?.threadVm?.launchAction { deleteMessage(id) }
+    }
+
+    fun retryReaction(reactionID: Uuid) {
+        if (_liveChannel.value?.isSlotted == false) return
+        activeSession?.threadVm?.launchAction { retryReaction(reactionID) }
+    }
+
+    fun deleteReaction(reactionID: Uuid) {
+        activeSession?.threadVm?.launchAction { deleteReaction(reactionID) }
     }
 
     fun clearError() {
@@ -427,7 +441,36 @@ class ChatThreadScreenViewModel(
 
     suspend fun sendMessageAdmitting(text: String): Boolean {
         val session = activeSession ?: return false
+        if (_liveChannel.value?.isSlotted == false) return false
         return session.threadVm.sendMessageAdmitting(text)
+    }
+
+    suspend fun deleteChannel(onDeleted: () -> Unit = {}): Boolean {
+        val session = activeSession ?: return false
+        val channel = _liveChannel.value ?: return false
+        val infoDeps = radioPorts.channelInfoDependencies(session.radioID)
+        val service = radioPorts.servicesForRadio(session.radioID)?.channelService
+            ?: infoDeps?.channelService?.invoke()
+            ?: if (!channel.isSlotted) {
+                radioPorts.offlineChannelService?.invoke() ?: infoDeps?.offlineChannelService?.invoke()
+            } else {
+                null
+            }
+            ?: return false
+        return try {
+            service.deleteChannel(channel.radioID, channel.id)
+            session.composerVm.setText("")
+            infoDeps?.clearChannelNotifications?.invoke(channel.id, channel.radioID)
+            infoDeps?.removeChannelShortcut?.invoke(channel.id, channel.radioID)
+            radioPorts.onConversationsChanged()
+            onDeleted()
+            true
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (@Suppress("TooGenericExceptionCaught") error: Exception) {
+            session.threadVm.surfaceReactionFailure(error)
+            false
+        }
     }
 
     fun replyToMessage(id: Uuid) {
@@ -536,10 +579,15 @@ class ChatThreadScreenViewModel(
                 current = current,
                 radioId = session.radioID,
                 hasService = service != null,
-                load = { radio, index -> service?.getChannel(radio, index) },
-                assign = { _liveChannel.value = it },
+                load = { channelId -> service?.getChannel(channelId) },
+                assign = ::assignLiveChannel,
             )
         }
+    }
+
+    private fun assignLiveChannel(channel: ChannelDto?) {
+        _liveChannel.value = channel
+        _isChannelUnslotted.value = channel != null && !channel.isSlotted
     }
     fun selfPublicKey(): ByteArray? = radioPorts.selfPublicKey()
     fun deviceHashSize(): Int = radioPorts.deviceHashSize()?.takeIf { it > 0 } ?: 1
@@ -568,7 +616,7 @@ class ChatThreadScreenViewModel(
         if (current != null && current.key == key && !current.threadVm.isDisposed) {
             current.destination = resolved
             resolved.contact?.let { _liveContact.value = it }
-            resolved.channel?.let { _liveChannel.value = it }
+            resolved.channel?.let(::assignLiveChannel)
             current.threadVm.applyEnvInputs()
             return
         }
@@ -576,9 +624,7 @@ class ChatThreadScreenViewModel(
         val sessionJob = SupervisorJob(viewModelScope.coroutineContext[Job])
         val sessionScope = CoroutineScope(viewModelScope.coroutineContext + sessionJob)
         _liveContact.value = resolved.contact
-        _liveChannel.value = resolved.channel
-        val slotGenOnAppear = slotGenerationFor(radioPorts.channelSlotGenerations.value, conversationID)
-        _slotWasReassigned.value = false
+        assignLiveChannel(resolved.channel)
 
         val sessionRefs = ActiveThreadSessionRefs(
             destination = resolved,
@@ -593,6 +639,7 @@ class ChatThreadScreenViewModel(
                 store = { liveStores.store(radioID) },
                 messageService = { radioPorts.servicesForRadio(radioID)?.messageService },
                 currentContact = { _liveContact.value },
+                currentChannel = { _liveChannel.value },
                 unreadCount = { sessionRefs.destination.contact?.unreadCount ?: 0 },
                 isReady = { isReadyNow(radioID) },
                 envInputs = { buildCurrentEnvInputs(radioID) },
@@ -607,6 +654,9 @@ class ChatThreadScreenViewModel(
                 linkPreviewCache = liveStores.linkPreviewCache,
                 malwareFilter = liveStores.malwareFilter,
                 reactionService = { radioPorts.servicesForRadio(radioID)?.reactionService },
+                reactionStore = {
+                    liveStores.reactionDetailsStore() ?: radioPorts.servicesForRadio(radioID)?.reactionStore
+                },
                 pendingScrollRequest = { pendingScrollSource?.peek() },
                 consumePendingScrollRequest = { requestID -> pendingScrollSource?.consume(requestID) == true },
                 onTransientSearchHighlight = { messageID, tokens ->
@@ -633,7 +683,6 @@ class ChatThreadScreenViewModel(
             composerVm = composerVm,
             scope = sessionScope,
             refs = sessionRefs,
-            slotGenerationOnAppear = slotGenOnAppear,
         )
         activeSession = session
         configureSearchForSession(session)
@@ -652,7 +701,7 @@ class ChatThreadScreenViewModel(
             )
             is ChatConversationID.ConversationKey.Channel -> ChatSearchController.SearchScope.Channel(
                 radioID = conversationID.radioID,
-                channelIndex = key.channelIndex,
+                channelID = key.channelID,
                 title = title,
             )
         }
@@ -664,7 +713,7 @@ class ChatThreadScreenViewModel(
                     is ChatSearchController.SearchScope.Dm ->
                         store.searchDirectMessages(searchScope.radioID, searchScope.contactID, query, limit)
                     is ChatSearchController.SearchScope.Channel ->
-                        store.searchChannelMessages(searchScope.radioID, searchScope.channelIndex, query, limit)
+                        store.searchChannelMessages(searchScope.radioID, searchScope.channelID, query, limit)
                     is ChatSearchController.SearchScope.Room -> emptyList()
                 }
             },
@@ -747,13 +796,6 @@ class ChatThreadScreenViewModel(
             }
         }
         scope.launch {
-            radioPorts.channelSlotGenerations.collect { generations ->
-                val reassigned = slotGenerationFor(generations, conversationID) > session.slotGenerationOnAppear
-                _slotWasReassigned.value = reassigned
-                if (reassigned) composerVm.setText("")
-            }
-        }
-        scope.launch {
             radioPorts.appBackground.collect { composerVm.flushDraft() }
         }
         scope.launch {
@@ -796,7 +838,9 @@ class ChatThreadScreenViewModel(
                     }
                     _liveChannel.value?.let { current ->
                         val chService = radioPorts.channelInfoDependencies(radioID)?.channelService?.invoke()
-                        chService?.getChannel(current.radioID, current.index)?.let { _liveChannel.value = it }
+                        val updated = chService?.getChannel(current.id)
+                            ?: radioPorts.channelInfoDependencies(radioID)?.savedChannel?.invoke(current)
+                        updated?.let(::assignLiveChannel)
                     }
                 }
                 reloadContactsAndSenders()
@@ -874,10 +918,9 @@ class ChatThreadScreenViewModel(
             _threadRenderState.value = ChatThreadRenderState.EMPTY
             _composerState.value = ComposerState(maxBytes = ChatConstants.MAX_DIRECT_MESSAGE_LENGTH_BYTES)
             _channelRichDraft.value = null
-            _liveChannel.value = null
+            assignLiveChannel(null)
             _liveContact.value = null
             _savedContacts.value = emptyList()
-            _slotWasReassigned.value = false
         }
     }
 
@@ -971,16 +1014,37 @@ private fun saveChatRoute(savedStateHandle: SavedStateHandle, route: ChatRoute) 
     when (route) {
         is ChatRoute.Direct -> {
             savedStateHandle[KEY_CHAT_ROUTE_KIND] = ROUTE_KIND_DIRECT
-            savedStateHandle[KEY_CHAT_ROUTE_ID] = route.contactId
+            when (val contact = route.contact) {
+                is ContactRef.ById -> {
+                    savedStateHandle[KEY_CHAT_ROUTE_REF_KIND] = REF_KIND_ID
+                    savedStateHandle[KEY_CHAT_ROUTE_ID] = contact.id.value
+                }
+                is ContactRef.ByPublicKey -> {
+                    savedStateHandle[KEY_CHAT_ROUTE_REF_KIND] = REF_KIND_PUBLIC_KEY
+                    savedStateHandle[KEY_CHAT_ROUTE_ID] = contact.publicKeyHex
+                }
+            }
             savedStateHandle[KEY_CHAT_ROUTE_TITLE] = route.displayTitle
         }
         is ChatRoute.Channel -> {
+            if (!route.channel.isPersistable) return
             savedStateHandle[KEY_CHAT_ROUTE_KIND] = ROUTE_KIND_CHANNEL
-            savedStateHandle[KEY_CHAT_ROUTE_ID] = route.channelId
+            when (val channel = route.channel) {
+                is ChannelRef.ById -> {
+                    savedStateHandle[KEY_CHAT_ROUTE_REF_KIND] = REF_KIND_ID
+                    savedStateHandle[KEY_CHAT_ROUTE_ID] = channel.id.value
+                }
+                is ChannelRef.BySlot -> {
+                    savedStateHandle[KEY_CHAT_ROUTE_REF_KIND] = REF_KIND_SLOT
+                    savedStateHandle[KEY_CHAT_ROUTE_ID] = channel.slotIndex.toString()
+                }
+                is ChannelRef.BySecret -> return
+            }
             savedStateHandle[KEY_CHAT_ROUTE_TITLE] = route.displayTitle
         }
         is ChatRoute.Room -> {
             savedStateHandle[KEY_CHAT_ROUTE_KIND] = ROUTE_KIND_ROOM
+            savedStateHandle[KEY_CHAT_ROUTE_REF_KIND] = REF_KIND_ID
             savedStateHandle[KEY_CHAT_ROUTE_ID] = route.sessionId
             savedStateHandle[KEY_CHAT_ROUTE_TITLE] = route.displayTitle
             savedStateHandle[KEY_CHAT_ROUTE_CONNECTED] = route.isConnected
@@ -990,10 +1054,23 @@ private fun saveChatRoute(savedStateHandle: SavedStateHandle, route: ChatRoute) 
 
 private fun restoreChatRoute(savedStateHandle: SavedStateHandle): ChatRoute? {
     val id = savedStateHandle.get<String>(KEY_CHAT_ROUTE_ID) ?: return null
+    val refKind = savedStateHandle.get<String>(KEY_CHAT_ROUTE_REF_KIND)
     val title = savedStateHandle.get<String>(KEY_CHAT_ROUTE_TITLE)
     return when (savedStateHandle.get<String>(KEY_CHAT_ROUTE_KIND)) {
-        ROUTE_KIND_DIRECT -> ChatRoute.Direct(contactId = id, displayTitle = title)
-        ROUTE_KIND_CHANNEL -> ChatRoute.Channel(channelId = id, displayTitle = title)
+        ROUTE_KIND_DIRECT -> {
+            val ref = when (refKind) {
+                REF_KIND_PUBLIC_KEY -> ContactRef.ByPublicKey(id)
+                else -> Uuid.parseOrNull(id)?.let(ContactRef::ById) ?: ContactRef.ByPublicKey(id)
+            }
+            ChatRoute.Direct(contact = ref, displayTitle = title)
+        }
+        ROUTE_KIND_CHANNEL -> {
+            val ref = when (refKind) {
+                REF_KIND_SLOT -> id.toIntOrNull()?.let(ChannelRef::BySlot) ?: return null
+                else -> Uuid.parseOrNull(id)?.let(ChannelRef::ById) ?: return null
+            }
+            ChatRoute.Channel(channel = ref, displayTitle = title)
+        }
         ROUTE_KIND_ROOM -> ChatRoute.Room(
             sessionId = id,
             displayTitle = title,

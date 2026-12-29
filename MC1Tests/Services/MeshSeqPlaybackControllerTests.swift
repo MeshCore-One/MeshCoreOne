@@ -94,7 +94,7 @@ struct MeshSeqPlaybackControllerTests {
   func `play switches targets cleanly and stop deactivates backend`() async {
     let backend = MockAudioBackend()
     let controller = MeshSeqPlaybackController(backend: backend, notificationCenter: NotificationCenter())
-    let scope = MeshSeqPlaybackScope.chat(.channel(radioID: UUID(), channelIndex: 0))
+    let scope = MeshSeqPlaybackScope.chat(.channel(radioID: UUID(), channelID: UUID()))
     let targetA = MeshSeqPlaybackTarget.message(id: UUID(), scope: scope)
     let targetB = MeshSeqPlaybackTarget.message(id: UUID(), scope: scope)
 
@@ -266,7 +266,7 @@ struct MeshSeqPlaybackControllerTests {
   func `multi-sequence message targets isolate index state while stop(ifMessageMatches:) stops all`() async {
     let backend = MockAudioBackend()
     let controller = MeshSeqPlaybackController(backend: backend, notificationCenter: NotificationCenter())
-    let scope = MeshSeqPlaybackScope.chat(.channel(radioID: UUID(), channelIndex: 0))
+    let scope = MeshSeqPlaybackScope.chat(.channel(radioID: UUID(), channelID: UUID()))
     let sharedMessageID = UUID()
     let target0 = MeshSeqPlaybackTarget.message(id: sharedMessageID, index: 0, scope: scope)
     let target1 = MeshSeqPlaybackTarget.message(id: sharedMessageID, index: 1, scope: scope)
@@ -298,5 +298,49 @@ struct MeshSeqPlaybackControllerTests {
     controller.stop(ifMessageMatches: sharedMessageID)
     #expect(controller.isPlaying == false)
     #expect(controller.activeTarget == nil)
+  }
+
+  @Test
+  func `binary MeshSeq summary plays via MeshSeqSynth.prepare(payload:) without canonical text`() async throws {
+    let rawPayload = try MeshSeqCodec.rawPayload(fromText: Self.ringtone)
+    let parsedSummary = try #require(MeshSeqCodec.parse(bytes: rawPayload))
+    #expect(parsedSummary.payloadBytes == rawPayload)
+
+    let binaryOnlySummary = MeshSeqSummary(
+      canonicalText: "",
+      payloadByteCount: parsedSummary.payloadByteCount,
+      durationSeconds: parsedSummary.durationSeconds,
+      isPlayable: parsedSummary.isPlayable,
+      bpm: parsedSummary.bpm,
+      meterLabel: parsedSummary.meterLabel,
+      voiceCount: parsedSummary.voiceCount,
+      hasDrums: parsedSummary.hasDrums,
+      loopByDefault: parsedSummary.loopByDefault,
+      message: parsedSummary.message,
+      waveformBars: parsedSummary.waveformBars,
+      payloadBytes: rawPayload
+    )
+
+    let backend = MockAudioBackend()
+    let controller = MeshSeqPlaybackController(backend: backend, notificationCenter: NotificationCenter())
+    let scope = MeshSeqPlaybackScope.chat(.channel(radioID: UUID(), channelID: UUID()))
+    let target = MeshSeqPlaybackTarget.message(id: UUID(), scope: scope)
+
+    controller.togglePlay(target: target, summary: binaryOnlySummary)
+    #expect(await waitUntil { await !backend.scheduledChunks.isEmpty })
+    #expect(controller.activeTarget == target)
+    #expect(controller.isPlaying == true)
+    #expect(controller.durationSeconds > 0)
+    #expect(controller.errorMessage == nil)
+
+    controller.toggleLoop(target: target, summary: binaryOnlySummary)
+    #expect(controller.isLooping == !binaryOnlySummary.loopByDefault)
+
+    controller.seek(to: 0.5, for: target)
+    #expect(controller.currentPlaybackTime() >= controller.durationSeconds * 0.4)
+
+    controller.stop()
+    #expect(controller.isPlaying == false)
+    #expect(await waitUntil { await backend.stopCount >= 1 })
   }
 }

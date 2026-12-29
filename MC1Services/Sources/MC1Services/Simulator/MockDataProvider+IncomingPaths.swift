@@ -31,7 +31,7 @@ extension MockDataProvider {
       createdAt: now.addingTimeInterval(publicMultiPathAge),
       text: "Net check from the ridge. Hearing a few routes into the city.",
       direction: .incoming,
-      channelIndex: publicChannelIndex,
+      channelID: publicChannelID,
       pathLength: encodePathLen(hashSize: 1, hopCount: 2),
       snr: 8.4,
       pathNodes: incomingFirstPath,

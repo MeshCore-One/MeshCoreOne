@@ -6,6 +6,19 @@ import OSLog
 @Observable
 @MainActor
 final class MeshSeqPlaybackController {
+  enum PlaybackSource: Hashable, Sendable {
+    case payload(Data)
+    case canonicalText(String)
+
+    init(summary: MeshSeqSummary) {
+      if let payload = summary.payloadBytes, !payload.isEmpty {
+        self = .payload(payload)
+      } else {
+        self = .canonicalText(summary.canonicalText)
+      }
+    }
+  }
+
   private static let lookaheadSeconds: Double = 1.5
   private static let chunkSeconds: Double = 1.0
   private static let pollInterval: Duration = .milliseconds(100)
@@ -27,8 +40,8 @@ final class MeshSeqPlaybackController {
   @ObservationIgnored private var playbackTask: Task<Void, Never>?
   @ObservationIgnored private var playbackStartOffsetSeconds: Double = 0
   @ObservationIgnored private var playbackWallStart: ContinuousClock.Instant?
-  @ObservationIgnored private var activeCanonicalText: String?
-  @ObservationIgnored private var cachedPlan: (canonicalText: String, plan: MeshSeqSynth.Plan)?
+  @ObservationIgnored private var activeSource: PlaybackSource?
+  @ObservationIgnored private var cachedPlan: (source: PlaybackSource, plan: MeshSeqSynth.Plan)?
   @ObservationIgnored var observerTokens: [NSObjectProtocol] = []
 
   init(
@@ -56,33 +69,82 @@ final class MeshSeqPlaybackController {
     return loopOverrides[target] ?? defaultLoop
   }
 
+  func togglePlay(target: MeshSeqPlaybackTarget, summary: MeshSeqSummary) {
+    togglePlay(
+      target: target,
+      source: PlaybackSource(summary: summary),
+      defaultLoop: summary.loopByDefault
+    )
+  }
+
+  func togglePlay(target: MeshSeqPlaybackTarget, payload: Data, defaultLoop: Bool) {
+    togglePlay(target: target, source: .payload(payload), defaultLoop: defaultLoop)
+  }
+
   func togglePlay(target: MeshSeqPlaybackTarget, canonicalText: String, defaultLoop: Bool) {
+    togglePlay(target: target, source: .canonicalText(canonicalText), defaultLoop: defaultLoop)
+  }
+
+  private func togglePlay(target: MeshSeqPlaybackTarget, source: PlaybackSource, defaultLoop: Bool) {
     if activeTarget == target, isPlaying {
       stop()
     } else {
-      play(target: target, canonicalText: canonicalText, loop: resolvedLoop(for: target, defaultLoop: defaultLoop))
+      play(target: target, source: source, loop: resolvedLoop(for: target, defaultLoop: defaultLoop))
     }
   }
 
+  func play(target: MeshSeqPlaybackTarget, summary: MeshSeqSummary, loop: Bool, initialFraction: Double = 0) {
+    play(
+      target: target,
+      source: PlaybackSource(summary: summary),
+      loop: loop,
+      initialFraction: initialFraction
+    )
+  }
+
+  func play(target: MeshSeqPlaybackTarget, payload: Data, loop: Bool, initialFraction: Double = 0) {
+    play(target: target, source: .payload(payload), loop: loop, initialFraction: initialFraction)
+  }
+
   func play(target: MeshSeqPlaybackTarget, canonicalText: String, loop: Bool, initialFraction: Double = 0) {
+    play(target: target, source: .canonicalText(canonicalText), loop: loop, initialFraction: initialFraction)
+  }
+
+  private func play(target: MeshSeqPlaybackTarget, source: PlaybackSource, loop: Bool, initialFraction: Double = 0) {
     let clamped = min(max(initialFraction, 0), 1)
     startPlayback(
       target: target,
-      canonicalText: canonicalText,
+      source: source,
       loop: loop,
       startOffsetSeconds: nil,
       initialFraction: clamped
     )
   }
 
+  func toggleLoop(target: MeshSeqPlaybackTarget, summary: MeshSeqSummary) {
+    toggleLoop(
+      target: target,
+      source: PlaybackSource(summary: summary),
+      defaultLoop: summary.loopByDefault
+    )
+  }
+
+  func toggleLoop(target: MeshSeqPlaybackTarget, payload: Data, defaultLoop: Bool) {
+    toggleLoop(target: target, source: .payload(payload), defaultLoop: defaultLoop)
+  }
+
   func toggleLoop(target: MeshSeqPlaybackTarget, canonicalText: String, defaultLoop: Bool) {
+    toggleLoop(target: target, source: .canonicalText(canonicalText), defaultLoop: defaultLoop)
+  }
+
+  private func toggleLoop(target: MeshSeqPlaybackTarget, source: PlaybackSource, defaultLoop: Bool) {
     if target == activeTarget, isPlaying {
       let updatedLoop = !isLooping
       loopOverrides[target] = updatedLoop
       let offset = currentPlaybackTime()
       startPlayback(
         target: target,
-        canonicalText: canonicalText,
+        source: source,
         loop: updatedLoop,
         startOffsetSeconds: offset,
         initialFraction: 0
@@ -94,12 +156,12 @@ final class MeshSeqPlaybackController {
   }
 
   func seek(to fraction: Double, for target: MeshSeqPlaybackTarget) {
-    guard target == activeTarget, let canonicalText = activeCanonicalText else { return }
+    guard target == activeTarget, let source = activeSource else { return }
     let clamped = min(max(fraction, 0), 1)
     let targetOffset: Double? = durationSeconds > 0 ? clamped * durationSeconds : nil
     startPlayback(
       target: target,
-      canonicalText: canonicalText,
+      source: source,
       loop: isLooping,
       startOffsetSeconds: targetOffset,
       initialFraction: clamped
@@ -158,7 +220,7 @@ final class MeshSeqPlaybackController {
 
   private func startPlayback(
     target: MeshSeqPlaybackTarget,
-    canonicalText: String,
+    source: PlaybackSource,
     loop: Bool,
     startOffsetSeconds: Double?,
     initialFraction: Double
@@ -168,9 +230,9 @@ final class MeshSeqPlaybackController {
     let previousTask = playbackTask
     previousTask?.cancel()
 
-    let isSameSequence = activeCanonicalText == canonicalText
+    let isSameSequence = activeSource == source
     activeTarget = target
-    activeCanonicalText = canonicalText
+    activeSource = source
     isLooping = loop
     isPlaying = true
     if !isSameSequence {
@@ -185,7 +247,7 @@ final class MeshSeqPlaybackController {
       guard let self, !Task.isCancelled, playbackGeneration == generation else { return }
       await runPlayback(
         generation: generation,
-        canonicalText: canonicalText,
+        source: source,
         loop: loop,
         startOffsetSeconds: startOffsetSeconds,
         initialFraction: initialFraction,
@@ -196,22 +258,27 @@ final class MeshSeqPlaybackController {
 
   private func runPlayback(
     generation: UInt64,
-    canonicalText: String,
+    source: PlaybackSource,
     loop: Bool,
     startOffsetSeconds: Double?,
     initialFraction: Double,
     maxOutputSeconds: Double?
   ) async {
     let prepared: MeshSeqSynth.Plan?
-    if let cached = cachedPlan, cached.canonicalText == canonicalText {
+    if let cached = cachedPlan, cached.source == source {
       prepared = cached.plan
     } else {
       await backend.stopPlayback()
       guard !Task.isCancelled, playbackGeneration == generation else { return }
-      let decoded = await MeshSeqSynth.prepare(canonicalText: canonicalText)
+      let decoded: MeshSeqSynth.Plan? = switch source {
+      case let .payload(payload):
+        await MeshSeqSynth.prepare(payload: payload)
+      case let .canonicalText(canonicalText):
+        await MeshSeqSynth.prepare(canonicalText: canonicalText)
+      }
       guard !Task.isCancelled, playbackGeneration == generation else { return }
       if let decoded {
-        cachedPlan = (canonicalText, decoded)
+        cachedPlan = (source, decoded)
       }
       prepared = decoded
     }
@@ -333,7 +400,7 @@ final class MeshSeqPlaybackController {
 
   private func resetIdleState() {
     activeTarget = nil
-    activeCanonicalText = nil
+    activeSource = nil
     isPlaying = false
     isLooping = false
     durationSeconds = 0

@@ -5,7 +5,7 @@ public enum VContactIdentity {
   public static let salt = Data("zc-vcontact".utf8)
 
   public static func publicKey(forSelfPublicKey selfPublicKey: Data) -> Data? {
-    zcVcontactPublicKey(selfPublicKey: selfPublicKey)
+    zcVcontactPublicKey(selfPublicKey: selfPublicKey)?.data
   }
 
   public static func isVContact(publicKey: Data, selfPublicKey: Data) -> Bool {

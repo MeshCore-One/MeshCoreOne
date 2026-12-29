@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::channel_slots::ChannelKind;
 use crate::codec::uuid_v4::UuidBytes;
 use mc1_codecs::grapheme::graphemes;
 use mc1_codecs::media::{is_mco_image_text, prose_excluding_sequences};
@@ -16,14 +17,45 @@ pub enum TextRulesKind {
 }
 
 impl TextRulesKind {
-    pub fn for_channel(index: u8, name: &str) -> Self {
-        if index == 0 {
-            Self::PublicChannel
-        } else if name.starts_with('#') {
-            Self::HashtagChannel
-        } else {
-            Self::PrivateChannel
+    pub const ALL: [Self; 5] = [
+        Self::PublicChannel,
+        Self::HashtagChannel,
+        Self::PrivateChannel,
+        Self::DirectMessage,
+        Self::Room,
+    ];
+
+    pub const fn as_sql_str(self) -> &'static str {
+        match self {
+            Self::PublicChannel => "public_channel",
+            Self::HashtagChannel => "hashtag_channel",
+            Self::PrivateChannel => "private_channel",
+            Self::DirectMessage => "direct_message",
+            Self::Room => "room",
         }
+    }
+
+    pub fn from_wire_str(raw: &str) -> Option<Self> {
+        match raw {
+            "public_channel" | "publicChannel" => Some(Self::PublicChannel),
+            "hashtag_channel" | "hashtagChannel" => Some(Self::HashtagChannel),
+            "private_channel" | "privateChannel" => Some(Self::PrivateChannel),
+            "direct_message" | "directMessage" => Some(Self::DirectMessage),
+            "room" => Some(Self::Room),
+            _ => None,
+        }
+    }
+
+    pub const fn from_channel_kind(kind: ChannelKind) -> Self {
+        match kind {
+            ChannelKind::Public => Self::PublicChannel,
+            ChannelKind::Hashtag => Self::HashtagChannel,
+            ChannelKind::Private => Self::PrivateChannel,
+        }
+    }
+
+    pub fn for_channel_secret(name: &str, secret: &[u8]) -> Self {
+        Self::from_channel_kind(ChannelKind::classify(name, secret))
     }
 }
 
@@ -53,6 +85,34 @@ pub enum TextRuleLookIn {
     MessageOrSender,
 }
 
+impl TextRuleLookIn {
+    pub const fn as_sql_str(self) -> &'static str {
+        match self {
+            Self::Message => "message",
+            Self::Sender => "sender",
+            Self::MessageOrSender => "message_or_sender",
+        }
+    }
+
+    pub fn from_sql_str(raw: &str) -> Option<Self> {
+        match raw {
+            "message" => Some(Self::Message),
+            "sender" => Some(Self::Sender),
+            "message_or_sender" => Some(Self::MessageOrSender),
+            _ => None,
+        }
+    }
+
+    pub fn from_wire_str(raw: &str) -> Option<Self> {
+        match raw {
+            "message" => Some(Self::Message),
+            "sender" => Some(Self::Sender),
+            "message_or_sender" | "messageOrSender" => Some(Self::MessageOrSender),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TextRuleMatchKind {
@@ -60,6 +120,31 @@ pub enum TextRuleMatchKind {
     Contains,
     #[serde(alias = "wholeField")]
     WholeField,
+}
+
+impl TextRuleMatchKind {
+    pub const fn as_sql_str(self) -> &'static str {
+        match self {
+            Self::Contains => "contains",
+            Self::WholeField => "whole_field",
+        }
+    }
+
+    pub fn from_sql_str(raw: &str) -> Option<Self> {
+        match raw {
+            "contains" => Some(Self::Contains),
+            "whole_field" => Some(Self::WholeField),
+            _ => None,
+        }
+    }
+
+    pub fn from_wire_str(raw: &str) -> Option<Self> {
+        match raw {
+            "contains" => Some(Self::Contains),
+            "whole_field" | "wholeField" => Some(Self::WholeField),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

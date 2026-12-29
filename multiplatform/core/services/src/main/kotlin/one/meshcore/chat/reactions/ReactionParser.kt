@@ -1,8 +1,10 @@
 package one.meshcore.chat.reactions
 
+import one.meshcore.backup.ReactionSummary
 import uniffi.mc1_ffi.generateReactionMessageHash
 import uniffi.mc1_ffi.parseChannelReaction
 import uniffi.mc1_ffi.parseDmReaction
+import uniffi.mc1_ffi.parseReactionSummary
 
 data class ParsedReaction(val emoji: String, val targetSender: String, val messageHash: String)
 
@@ -44,16 +46,13 @@ object ReactionParser {
     fun buildSummary(counts: List<Pair<String, Int>>): String =
         counts.sortedByDescending { it.second }.joinToString(",") { "${it.first}:${it.second}" }
 
-    fun parseSummary(summary: String?): List<Pair<String, Int>> {
+    fun parseSummaryEntries(summary: String?): List<ReactionSummary> {
         if (summary.isNullOrEmpty()) return emptyList()
-        return summary.split(",").mapNotNull { part ->
-            val components = part.split(":")
-            if (components.size != SUMMARY_PAIR_PARTS) return@mapNotNull null
-            val count = components[1].toIntOrNull() ?: return@mapNotNull null
-            components[0] to count
-        }
+        return parseReactionSummary(summary).map { ReactionSummary(emoji = it.emoji, count = it.count.toInt()) }
     }
 
+    fun parseSummary(summary: String?): List<Pair<String, Int>> =
+        parseSummaryEntries(summary).map { it.emoji to it.count }
+
     private const val UINT32_MASK = 0xFFFFFFFFL
-    private const val SUMMARY_PAIR_PARTS = 2
 }

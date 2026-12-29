@@ -101,7 +101,7 @@ struct DeviceScanView: View {
       guard didInitiatePairing, connected else { return }
       pairingSuccessTrigger.toggle()
     }
-    .onChange(of: appState.connectionUI.showingConnectionFailedAlert) { _, showing in
+    .onChange(of: appState.connectionUI.connectionAlert.isPresented) { _, showing in
       guard didInitiatePairing, showing else { return }
       failureHapticTrigger.toggle()
     }

@@ -30,7 +30,6 @@ struct StatusQueryIntentTests {
 
   private static func makeDevice(name: String) -> DeviceDTO {
     DeviceDTO(
-      id: UUID(),
       radioID: radioID,
       publicKey: Data(repeating: 0x01, count: 32),
       nodeName: name,
@@ -61,7 +60,7 @@ struct StatusQueryIntentTests {
       advertLocationPolicy: 0,
       lastConnected: Date(),
       lastContactSync: 0,
-      isActive: true,
+      pairingState: .paired,
       ocvPreset: nil,
       customOCVArrayString: nil,
       connectionMethods: []

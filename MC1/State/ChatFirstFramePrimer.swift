@@ -163,7 +163,7 @@ final class ChatFirstFramePrimer {
     let allowImageProbes = linkPreviewPreferences.shouldAutoResolve(isChannelMessage: isChannel)
     for message in messages.suffix(Self.previewWarmTailLimit) {
       guard !Task.isCancelled else { return }
-      let urls = LinkPreviewService.extractAllURLs(in: message.text)
+      let urls = LinkPreviewService.extractAllURLs(in: message.content)
       guard !urls.isEmpty else { continue }
       await prefetcher.prefetch(
         urls: urls,

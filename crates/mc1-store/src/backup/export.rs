@@ -7,7 +7,7 @@ use crate::backup::{
 use crate::db::{SqliteStore, blob_uuid};
 use crate::error::{BackupError, StorageError};
 use crate::store::{
-    channels::{CHANNEL_SELECT_COLS, map_channel_row},
+    channels::{CHANNEL_EXPORT_SELECT_COLS, map_channel_row},
     contacts::map_contact_row as store_map_contact_row,
     devices::{RADIO_SELECT_COLS, map_endpoint_row, map_radio_row},
     diagnostics::{SNAPSHOT_SELECT_COLS, map_snapshot_row, map_trace_run_row},
@@ -20,7 +20,6 @@ use crate::store::{
     text_rules::{BLOCKED_SENDER_SELECT_COLS, map_blocked_sender_row},
 };
 use flate2::{Compression, write::DeflateEncoder};
-use mc1_codecs::{ContactId, content_based_dedup_key};
 use rusqlite::{Row, Statement, Transaction};
 use serde::{Serialize, Serializer};
 use std::fs::{self, File, OpenOptions};
@@ -31,9 +30,9 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-pub(crate) const SELECT_CONTACTS: &str = "SELECT c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.last_modified, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, ca.image_data FROM contacts c LEFT JOIN contact_avatars ca ON ca.public_key = c.public_key;";
+pub(crate) const SELECT_CONTACTS: &str = "SELECT c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.last_modified, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, c.last_read_watermark, c.has_unread_reminder, ca.image_data FROM contacts c LEFT JOIN contact_avatars ca ON ca.public_key = c.public_key;";
 pub(crate) const SELECT_MESSAGE_REPEATS: &str = "SELECT mr.id, mr.message_id, mr.received_at, mr.path_nodes, mr.path_length, mr.snr, mr.rssi, mr.rx_log_entry_id FROM message_repeats mr WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id = mr.message_id);";
-pub(crate) const SELECT_ROOM_MESSAGES: &str = "SELECT rm.id, rm.session_id, rm.author_key_prefix, rm.author_name, rm.text, rm.timestamp, rm.created_at, rm.is_from_self, rm.deduplication_key, rm.status_raw_value, rm.ack_code, rm.round_trip_time, rm.retry_attempt, rm.max_retry_attempts, rm.failure_seen FROM room_messages rm WHERE EXISTS (SELECT 1 FROM remote_node_sessions s WHERE s.id = rm.session_id);";
+pub(crate) const SELECT_ROOM_MESSAGES: &str = "SELECT rm.admitted_seq, rm.id, rm.session_id, rm.author_key_prefix, rm.author_name, rm.text, rm.timestamp, rm.created_at, rm.is_from_self, rm.deduplication_key, rm.status, rm.ack_code, rm.round_trip_time, rm.retry_attempt, rm.max_retry_attempts, rm.failure_seen, rm.has_inline_media FROM room_messages rm WHERE EXISTS (SELECT 1 FROM remote_node_sessions s WHERE s.id = rm.session_id);";
 pub(crate) const SELECT_SAVED_TRACE_PATHS: &str =
     "SELECT id, radio_id, name, path_bytes, hash_size, created_date FROM saved_trace_paths;";
 pub(crate) const SELECT_TRACE_PATH_RUNS: &str = "SELECT id, date, success, round_trip_ms, hops_data, end_snr FROM trace_path_runs WHERE saved_path_id = ?1 ORDER BY date ASC, id ASC;";
@@ -49,34 +48,26 @@ pub(crate) fn map_export_device_row(
     let mut dto = map_radio_row(row)?;
     let mut ep_rows = ep_stmt.query([&dto.radio_id[..]])?;
     while let Some(r) = ep_rows.next()? {
-        dto.connection_methods.push(map_endpoint_row(r)?);
+        dto.endpoints.push(map_endpoint_row(r)?);
     }
     let mut reg_rows = reg_stmt.query([&dto.radio_id[..]])?;
     while let Some(r) = reg_rows.next()? {
         dto.known_regions.push(r.get(0)?);
     }
-    Ok(dto.redacted_for_backup()?)
+    Ok(dto.redacted_for_backup())
 }
 
 pub(crate) fn map_export_contact_row(
     row: &Row<'_>,
 ) -> Result<crate::backup::dto::ContactDto, BackupError> {
     let mut dto = store_map_contact_row(row)?;
-    dto.avatar_image_data = row.get(24)?;
+    dto.avatar_image_data = row.get(26)?;
     Ok(dto)
 }
 
 pub(crate) fn map_export_message_row(row: &Row<'_>) -> Result<MessageDto, BackupError> {
     let mut dto = store_map_message_row(row)?;
-    if dto.direction != 1 && dto.deduplication_key.is_none() {
-        dto.deduplication_key = Some(content_based_dedup_key(
-            dto.contact_id.map(ContactId).as_ref(),
-            dto.channel_index,
-            dto.sender_node_name.as_deref(),
-            dto.timestamp,
-            &dto.text,
-        ));
-    }
+    dto.deduplication_key = None;
     Ok(dto)
 }
 
@@ -104,11 +95,6 @@ pub(crate) fn map_trace_path_row(
 pub(crate) fn query_version_and_manifest(
     tx: &Transaction<'_>,
 ) -> Result<(i64, BackupManifest), BackupError> {
-    let has_self_radio: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM node_status_snapshots WHERE self_radio_id IS NOT NULL);",
-        [],
-        |r| r.get(0),
-    )?;
     let count_sql = |sql: &str| -> Result<u64, BackupError> {
         let n: i64 = tx.query_row(sql, [], |r| r.get(0))?;
         u64::try_from(n).map_err(|_| BackupError::CorruptedManifest)
@@ -117,7 +103,7 @@ pub(crate) fn query_version_and_manifest(
         count_sql(&format!("SELECT COUNT(*) FROM {table};"))
     };
     Ok((
-        if has_self_radio { 2 } else { 1 },
+        3,
         BackupManifest {
             blocked_channel_sender_count: count("blocked_channel_senders")?,
             channel_count: count("channels")?,
@@ -305,7 +291,7 @@ fn write_envelope<W: Write>(
 ) -> Result<ExportResult, BackupError> {
     check_export_cancel(cancel, bg_cancel)?;
     let (version, manifest) = query_version_and_manifest(tx)?;
-    let channels_sql = format!("SELECT {CHANNEL_SELECT_COLS} FROM channels;");
+    let channels_sql = format!("SELECT {CHANNEL_EXPORT_SELECT_COLS} FROM channels;");
     let devices_sql = format!("SELECT {RADIO_SELECT_COLS} FROM radios;");
     let discovered_sql = format!("SELECT {DISCOVERED_NODE_SELECT_COLS} FROM discovered_nodes;");
     let snapshots_sql = format!("SELECT {SNAPSHOT_SELECT_COLS} FROM node_status_snapshots;");
@@ -353,7 +339,7 @@ fn write_envelope<W: Write>(
     emit_table!("contacts", SELECT_CONTACTS, map_export_contact_row);
     write_key(w, "devices")?;
     let mut ep_stmt = tx.prepare(
-        "SELECT transport_kind, peripheral_uuid, host, port, display_name FROM radio_endpoints WHERE radio_id = ?1 ORDER BY rowid ASC;",
+        "SELECT transport_kind, ble_address, host, port, display_name FROM radio_endpoints WHERE radio_id = ?1 ORDER BY rowid ASC;",
     )?;
     let mut reg_stmt =
         tx.prepare("SELECT name FROM radio_regions WHERE radio_id = ?1 ORDER BY rowid ASC;")?;

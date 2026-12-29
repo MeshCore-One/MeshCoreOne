@@ -522,7 +522,6 @@ struct CLIToolViewModelLocalCommandsTests {
     let deviceID = UUID()
     let snapshot = await mock.selfInfoSnapshot()
     let seeded = DeviceDTO.testFixture(
-      id: deviceID,
       radioID: radioID,
       publicKey: snapshot.publicKey,
       nodeName: snapshot.nodeName,
@@ -615,7 +614,6 @@ struct CLIToolViewModelLocalCommandsTests {
     multiAcks: UInt8 = 0
   ) -> DeviceDTO {
     DeviceDTO(
-      id: UUID(),
       radioID: UUID(),
       publicKey: Data(repeating: 0x01, count: 32),
       nodeName: "TestDevice",
@@ -646,7 +644,7 @@ struct CLIToolViewModelLocalCommandsTests {
       advertLocationPolicy: 0,
       lastConnected: Date(),
       lastContactSync: 0,
-      isActive: true,
+      pairingState: .paired,
       ocvPreset: nil,
       customOCVArrayString: nil,
       connectionMethods: []

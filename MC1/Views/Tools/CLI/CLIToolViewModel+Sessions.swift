@@ -338,12 +338,24 @@ extension CLIToolViewModel {
       return
     }
 
-    let sorted = channels.sorted { $0.index < $1.index }
+    let sorted = channels.sorted { lhs, rhs in
+      switch (lhs.slotIndex, rhs.slotIndex) {
+      case let (left?, right?):
+        left < right
+      case (_?, nil):
+        true
+      case (nil, _?):
+        false
+      case (nil, nil):
+        lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+      }
+    }
 
     appendOutput(L10n.Tools.Tools.Cli.channelsHeader(sorted.count), type: .response)
     for channel in sorted {
       let name = channel.name.isEmpty ? "(\(L10n.Tools.Tools.Cli.channelEmpty))" : channel.name
-      appendOutput("  [\(channel.index)] \(name)", type: .response)
+      let slotLabel = channel.slotIndex.map(String.init) ?? "-"
+      appendOutput("  [\(slotLabel)] \(name)", type: .response)
     }
   }
 

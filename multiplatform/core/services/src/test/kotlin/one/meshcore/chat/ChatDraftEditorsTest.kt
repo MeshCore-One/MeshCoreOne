@@ -408,8 +408,8 @@ class ChatDraftEditorsTest {
     }
 
     private companion object {
-        const val CHANNEL = 3
-        const val OTHER_CHANNEL = 4
+        val CHANNEL = Uuid.normalized("C0000000-0000-0000-0000-000000000003")
+        val OTHER_CHANNEL = Uuid.normalized("C0000000-0000-0000-0000-000000000004")
         val OTHER_RADIO = Uuid.normalized("A0000000-0000-0000-0000-000000000002")
         val ID = ChatConversationID.channel(ChatFixtures.RADIO, CHANNEL)
         val OTHER = ChatConversationID.dm(ChatFixtures.RADIO, ChatFixtures.CONTACT)

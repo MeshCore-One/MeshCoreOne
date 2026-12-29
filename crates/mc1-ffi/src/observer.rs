@@ -388,6 +388,7 @@ impl EventDispatcher {
 mod tests {
     use super::*;
     use mc1_codecs::RadioId;
+    use mc1_store::backup::dto::{DmDeliveryStatus, MessageStatus};
     use mc1_store::store::RxLogEntryDto;
 
     fn sample_rx_entry(idx: u32) -> RxLogEntryDto {
@@ -406,7 +407,7 @@ mod tests {
             packet_payload: vec![idx as u8],
             raw_payload: vec![idx as u8],
             packet_hash: format!("{idx:08x}"),
-            channel_index: None,
+            channel_id: None,
             channel_name: None,
             decrypt_status: 0,
             from_contact_name: None,
@@ -456,7 +457,7 @@ mod tests {
         });
         q.enqueue_push(PushEvent::MessageStatusResolved {
             message_id: msg_resolved,
-            status: 2,
+            status: MessageStatus::DmOutgoing(DmDeliveryStatus::Sent),
             round_trip_time: Some(420),
             timestamp_updated: false,
         });
@@ -498,7 +499,7 @@ mod tests {
             e,
             PushEvent::MessageStatusResolved {
                 message_id,
-                status: 2,
+                status: MessageStatus::DmOutgoing(DmDeliveryStatus::Sent),
                 round_trip_time: Some(420),
                 timestamp_updated: false,
             } if *message_id == msg_resolved

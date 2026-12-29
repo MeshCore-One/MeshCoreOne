@@ -85,16 +85,18 @@ import Foundation
       }
     }
 
-    func removeDevice(_ id: UUID) async throws {
+    @discardableResult
+    func removeDevice(_ id: UUID) async throws -> DevicePairingRemovalOutcome {
       if requiresActiveSession, !isSessionActive {
         try await activateSession()
         guard isSessionActive else {
           throw AccessorySetupKitError.sessionNotActive
         }
       }
-      guard let accessory = accessory(for: id) else { return }
+      guard let accessory = accessory(for: id) else { return .notFound }
       do {
         try await removeAccessory(accessory)
+        return .removed
       } catch {
         if (error as? ASError)?.code == .userCancelled {
           throw DevicePairingError.cancelled

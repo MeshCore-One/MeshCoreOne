@@ -2,7 +2,7 @@ use crate::engine::{AppEngine, ConnectionLifecycle};
 use crate::error::{AppEngineError, AppRes, CmdOut, Fx, OpError};
 use crate::link_dispatch::CommandTag;
 use crate::types::{DirtyScopes, EngineClock, EngineEffect, PairingOutcome};
-use mc1_codecs::{DeviceId, PublicKey, RadioId};
+use mc1_codecs::{PublicKey, RadioId};
 use mc1_store::mc1_log;
 use meshcore::Command;
 use std::collections::VecDeque;
@@ -11,19 +11,17 @@ use tracing::Level;
 impl AppEngine {
     pub(crate) fn handle_begin_radio_erase(
         &mut self,
-        device_id: DeviceId,
         radio_id: RadioId,
         is_factory_reset: bool,
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let device = self
-            .store
-            .fetch_device_by_id(device_id.0)?
-            .filter(|d| d.radio_id == radio_id.0)
-            .ok_or(AppEngineError::Storage(
-                mc1_store::StorageError::DeviceNotFound,
-            ))?;
+        let _device =
+            self.store
+                .fetch_device_by_radio_id(radio_id.0)?
+                .ok_or(AppEngineError::Storage(
+                    mc1_store::StorageError::DeviceNotFound,
+                ))?;
         let is_active = self
             .active
             .as_ref()
@@ -47,7 +45,7 @@ impl AppEngine {
                 Ok(())
             })?;
         }
-        let target = self.store.begin_radio_erase(&device, is_factory_reset)?;
+        let target = self.store.begin_radio_erase(radio_id.0, is_factory_reset)?;
         if is_active && let Some(a) = self.active.as_mut() {
             a.erase_in_progress = true;
         }
@@ -61,7 +59,7 @@ impl AppEngine {
             ) {
                 Ok(handle) => {
                     if let Some(a) = self.active.as_mut() {
-                        a.awaiting_factory_reset = Some((target.pairing_id, handle));
+                        a.awaiting_factory_reset = Some((target.bluetooth_address, handle));
                     }
                     self.drain_link_queue(sq, clock, fx)?;
                 }
@@ -79,7 +77,7 @@ impl AppEngine {
         fx.push(EngineEffect::Transport(
             crate::types::TransportDirective::RemovePairing {
                 radio_id,
-                pairing_id: target.pairing_id,
+                bluetooth_address: target.bluetooth_address,
             },
         ));
         Ok(())
@@ -92,7 +90,7 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let Some((pairing_id, _)) = self
+        let Some((bluetooth_address, _)) = self
             .active
             .as_mut()
             .filter(|a| a.radio_id == Some(radio_id))
@@ -104,7 +102,7 @@ impl AppEngine {
             fx.push(EngineEffect::Transport(
                 crate::types::TransportDirective::RemovePairing {
                     radio_id,
-                    pairing_id,
+                    bluetooth_address,
                 },
             ));
         } else {
@@ -198,7 +196,6 @@ impl AppEngine {
                     .is_some_and(|a| a.radio_id == Some(radio_id))
                 {
                     self.teardown_active_connection(true, false, fx)?;
-                    self.store.clear_active_connection()?;
                 }
                 self.disconnect_all_sessions_for_radio(radio_id)?;
                 for pk in self.store.complete_radio_erase(radio_id.0)? {
@@ -236,7 +233,7 @@ impl AppEngine {
             } else {
                 EngineEffect::Transport(crate::types::TransportDirective::RemovePairing {
                     radio_id,
-                    pairing_id: row.pairing_id,
+                    bluetooth_address: row.bluetooth_address,
                 })
             });
         }

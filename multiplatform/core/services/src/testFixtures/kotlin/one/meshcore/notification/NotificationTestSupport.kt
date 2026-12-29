@@ -19,15 +19,16 @@ object NotificationFixtures {
     ): ResolvedContact = ResolvedContact(id = id, displayName = displayName, isBlocked = isBlocked, isMuted = isMuted)
 
     fun channel(
-        index: Int,
+        id: Uuid = CHANNEL,
         name: String = "General",
         level: NotificationLevel = NotificationLevel.ALL,
+        slotIndex: Int? = 0,
     ): ResolvedChannel = ResolvedChannel(
-        id = CHANNEL,
-        index = index,
+        id = id,
         radioID = RADIO,
         name = name,
         notificationLevel = level,
+        slotIndex = slotIndex,
     )
 }
 
@@ -42,7 +43,7 @@ class RecordingPoster : PlatformNotificationPoster {
     var lowBatteryPostResult: Boolean = true
     val badges = mutableListOf<Int>()
     val clearedContacts = mutableListOf<Uuid>()
-    val clearedChannels = mutableListOf<Pair<Uuid, Int>>()
+    val clearedChannels = mutableListOf<Pair<Uuid, Uuid>>()
     val clearedRooms = mutableListOf<Uuid>()
     val removedShortcuts = mutableListOf<List<ConversationKey>>()
 
@@ -84,8 +85,8 @@ class RecordingPoster : PlatformNotificationPoster {
         clearedContacts += contactID
     }
 
-    override suspend fun removeDeliveredForChannel(radioID: Uuid, channelIndex: Int) {
-        clearedChannels += radioID to channelIndex
+    override suspend fun removeDeliveredForChannel(radioID: Uuid, channelID: Uuid) {
+        clearedChannels += radioID to channelID
     }
 
     override suspend fun removeDeliveredForRoom(sessionID: Uuid) {

@@ -15,13 +15,14 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.connection.AndroidRadioTransport
 import one.meshcore.connection.BLE_DEFAULT_RETRY_DELAYS
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.ConnectionIntentStore
 import one.meshcore.connection.ConnectionUiState
 import one.meshcore.connection.DeviceSelectionFilter
 import one.meshcore.connection.RadioConnectionState
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.meshLinkFactory
 import one.meshcore.connection.persistLastConnection
 import one.meshcore.connection.wifiForegroundReconnectFailedLine
@@ -286,7 +287,7 @@ class AppStateStagedNavigationTest {
         val manager = manager()
         viewModel(manager, nav)
 
-        manager.connectBle(DEVICE_A)
+        manager.connectBle(DEVICE_A_MAC)
         nav.stageContactLink(contactLink())
         nav.navigateToChat(CONTACT_ID)
         assertNotNull(nav.chatsSelectedRoute.value)
@@ -302,12 +303,12 @@ class AppStateStagedNavigationTest {
         val manager = manager()
         viewModel(manager, nav)
 
-        manager.connectBle(DEVICE_A)
+        manager.connectBle(DEVICE_A_MAC)
         nav.navigateToChat(CONTACT_ID)
         assertNotNull(nav.chatsSelectedRoute.value)
 
         selfKeyByte = RADIO_B_KEY_BYTE
-        manager.connectBle(DEVICE_B)
+        manager.connectBle(DEVICE_B_MAC)
 
         awaitCondition { nav.chatsSelectedRoute.value == null }
     }
@@ -324,11 +325,11 @@ class AppStateStagedNavigationTest {
         )
         viewModel(manager, nav)
 
-        manager.connectBle(DEVICE_A)
+        manager.connectBle(DEVICE_A_MAC)
         nav.navigateToChat(CONTACT_ID)
 
         links.first().drop(LinkDropReason.CONNECTION_LOST)
-        awaitCondition { manager.state.value == RadioConnectionState.Ready(DEVICE_A) && links.size >= 2 }
+        awaitCondition { manager.state.value == RadioConnectionState.Ready(DEVICE_A_MAC.formatted) && links.size >= 2 }
 
         assertTrue(nav.chatsSelectedRoute.value != null, "an auto-reconnect must not eject an open chat")
     }
@@ -370,9 +371,9 @@ class AppStateStagedNavigationTest {
     }
 
     private companion object {
-        const val DEVICE_A = "AA:BB:CC:DD:EE:01"
-        const val DEVICE_B = "AA:BB:CC:DD:EE:02"
-        const val CONTACT_ID = "contact-1"
+        val DEVICE_A_MAC = BleMac.parse("AA:BB:CC:DD:EE:01")
+        val DEVICE_B_MAC = BleMac.parse("AA:BB:CC:DD:EE:02")
+        val CONTACT_ID = Uuid.normalized("C0000000-0000-0000-0000-000000000001")
         const val TIMEOUT_MS = 10_000L
         const val POLL_MS = 10L
         const val FIXED_CLOCK_SECONDS = 1_000.0
@@ -387,14 +388,13 @@ class WifiForegroundReconnectTest {
     private lateinit var prefs: InMemoryPreferencesStore
 
     private val publicKey = ByteArray(PUBLIC_KEY_LENGTH) { 0x01 }
-    private val lastId = Uuid.normalized("A0000000-0000-0000-0000-000000000001")
     private val radioId = Uuid.normalized("B0000000-0000-0000-0000-000000000002")
 
     @BeforeTest
     fun setUp() {
         runtime = TestRustRuntime(
             prefix = "mesh-wifi-foreground-",
-            initialDevices = listOf(deviceEntity(lastId, listOf(ConnectionMethod.WiFi(HOST, PORT, null)))),
+            initialDevices = listOf(deviceEntity(listOf(RadioEndpoint.Wifi(HOST, PORT)))),
         )
         prefs = InMemoryPreferencesStore()
     }
@@ -490,7 +490,7 @@ class WifiForegroundReconnectTest {
         connect: (String, Int, suspend () -> TcpProbeResult) -> MeshLink,
     ): Harness {
         val handle = DeviceSelectionFilter.wifiTransportHandle(HOST, PORT)
-        prefs.persistLastConnection(lastId, radioId, "Radio", handle = handle)
+        prefs.persistLastConnection(radioId, "Radio", handle = handle)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val logScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val warnings = mutableListOf<String>()
@@ -530,7 +530,7 @@ class WifiForegroundReconnectTest {
         if (entry.level == DebugLogLevel.WARNING) warnings += entry.message
     }
 
-    private fun deviceEntity(id: Uuid, methods: List<ConnectionMethod>) = seedDevice(id, radioId, publicKey, methods)
+    private fun deviceEntity(endpoints: List<RadioEndpoint>) = seedDevice(radioId, publicKey, endpoints)
 
     private class Harness(
         private val scope: CoroutineScope,

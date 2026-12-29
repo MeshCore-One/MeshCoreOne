@@ -27,11 +27,11 @@ struct ConversationUnreadRefreshTests {
     await harness.radio.setContact(meshContact(from: contact))
     try await store.saveContact(makeContact(radioID: UUID(), byte: 0x32, unreadCount: 7))
     let channel = ChannelDTO(
-      id: UUID(), radioID: radioID, index: 1, name: "Channel", secret: Data(repeating: 0x41, count: 16), isEnabled: true,
+      id: UUID(), radioID: radioID, slotIndex: 1, name: "Channel", secret: Data(repeating: 0x41, count: 16), isEnabled: true,
       lastMessageDate: Date(), unreadCount: 3, notificationLevel: .all
     )
     try await store.saveChannel(channel)
-    await harness.radio.setChannel(index: channel.index, name: channel.name, secret: channel.secret)
+    await harness.radio.setChannel(index: 1, name: channel.name, secret: channel.secret)
     try await store.saveRemoteNodeSessionDTO(RemoteNodeSessionDTO(
       radioID: radioID, publicKey: Data(repeating: 0xCD, count: 32), name: "Room",
       role: .roomServer, unreadCount: 5, notificationLevel: .all
@@ -101,10 +101,10 @@ struct ConversationUnreadRefreshTests {
         let nextKey = Data(repeating: 0x99, count: 32)
         let nextDeviceID = UUID()
         try await store.saveDevice(DeviceDTO.testFixture(
-          id: nextDeviceID,
           radioID: nextRadioID,
           publicKey: nextKey,
-          nodeName: "Next"
+          nodeName: "Next",
+          connectionMethods: [.bluetooth(peripheralUUID: nextDeviceID, displayName: "Next")]
         ))
         let nextContact = makeContact(radioID: nextRadioID, byte: 0x42, unreadCount: 2)
         try await store.saveContact(nextContact)

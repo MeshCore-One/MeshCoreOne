@@ -428,9 +428,11 @@ internal fun RemoteCLIContactsPickerScreen(
 
 private const val REMOTE_CLI_FLAG = 0x10
 
-private suspend fun loadRemoteCLIContacts(service: ContactService?, radio: Uuid?): List<ContactDto> {
+internal suspend fun loadRemoteCLIContacts(service: ContactService?, radio: Uuid?): List<ContactDto> {
     if (service == null || radio == null) return emptyList()
-    return service.getContacts(radio).filter { it.contactType == ContactType.CHAT && !it.isBlocked }
+    return service.getContacts(radio).filter {
+        it.contactType == ContactType.CHAT && !it.isBlocked && !it.isVirtualLocalCli
+    }
 }
 
 private fun List<ContactDto>.matchingRemoteCLIContacts(searchText: String, favoritesOnly: Boolean): List<ContactDto> =

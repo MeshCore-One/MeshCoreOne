@@ -25,10 +25,11 @@ import one.meshcore.prefs.PersistenceKeys
 import one.meshcore.prefs.PreferencesStore
 import one.meshcore.runExceptionFallback
 import one.meshcore.rust.RustRuntimeHost
+import one.meshcore.rust.ffi.toFfiBytes
+import one.meshcore.rust.ffi.toFfiPublicKey
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.toMeshBridgeException
 import one.meshcore.rust.withFloodRetryObserver
-import one.meshcore.rustffi.toFfiBytes
-import one.meshcore.rustffi.toMc1Uuid
 import one.meshcore.settings.CommandAuditLogger
 import one.meshcore.settings.PersistentLogger
 import uniffi.mc1_app.EngineClock
@@ -58,6 +59,7 @@ internal fun FfiException.toRemoteNodeError(): RemoteNodeError = when (this) {
     is FfiException.DeviceLocked -> RemoteNodeError.DeviceLocked
     is FfiException.Cancelled -> RemoteNodeError.Cancelled
     is FfiException.InvalidState -> RemoteNodeError.InvalidResponse
+    is FfiException.VirtualLocalCliNotAllowed -> RemoteNodeError.InvalidResponse
     is FfiException.MessageTooLong -> RemoteNodeError.SendFailed("Message too long")
     is FfiException.Storage -> RemoteNodeError.LoginFailed(detail)
     else -> RemoteNodeError.SessionError(toMeshBridgeException().toMeshError())
@@ -81,6 +83,7 @@ internal fun OpError.toRemoteNodeError(): RemoteNodeError = when (this) {
     OpError.FloodRouted -> RemoteNodeError.FloodRouted
     is OpError.Preempted -> RemoteNodeError.SessionError(MeshError.Preempted(afterHandOff))
     OpError.InvalidResponse -> RemoteNodeError.InvalidResponse
+    OpError.VirtualLocalCliNotAllowed -> RemoteNodeError.InvalidResponse
     OpError.RemoveFromWatchlistBeforeUnfavorite -> RemoteNodeError.RemoveFromWatchlistBeforeUnfavorite
     OpError.InvalidSensorSetting -> RemoteNodeError.InvalidSensorSetting
     OpError.SensorSettingRejected -> RemoteNodeError.SensorSettingRejected
@@ -149,7 +152,11 @@ internal suspend fun RustRuntimeHost.requestRemoteStatus(
 ): StatusResponse {
     val s = execRemoteOp { rt, c ->
         rt.requestRemoteStatus(
-            FfiRemoteTarget(publicKey, priority == MeshRequestPriority.BACKGROUND, allowFloodFallback = true),
+            FfiRemoteTarget(
+                publicKey.toFfiPublicKey(),
+                priority == MeshRequestPriority.BACKGROUND,
+                allowFloodFallback = true,
+            ),
             type.raw.toUByte(),
             c,
         )
@@ -175,7 +182,11 @@ internal suspend fun RustRuntimeHost.requestRemoteTelemetry(
 ): TelemetryResponse {
     val t = execRemoteOp { rt, c ->
         rt.requestRemoteTelemetry(
-            FfiRemoteTarget(publicKey, priority == MeshRequestPriority.BACKGROUND, allowFloodFallback = true),
+            FfiRemoteTarget(
+                publicKey.toFfiPublicKey(),
+                priority == MeshRequestPriority.BACKGROUND,
+                allowFloodFallback = true,
+            ),
             c,
         )
     }
@@ -188,7 +199,11 @@ internal suspend fun RustRuntimeHost.requestRemoteOwnerInfo(
 ): OwnerInfoResponse {
     val o = execRemoteOp { rt, c ->
         rt.requestRemoteOwnerInfo(
-            FfiRemoteTarget(publicKey, priority == MeshRequestPriority.BACKGROUND, allowFloodFallback = true),
+            FfiRemoteTarget(
+                publicKey.toFfiPublicKey(),
+                priority == MeshRequestPriority.BACKGROUND,
+                allowFloodFallback = true,
+            ),
             c,
         )
     }
@@ -257,7 +272,7 @@ suspend fun RemoteNodeService.loginContact(
     }
     val completed = host.executeLogin(
         target = FfiRemoteLoginTarget.Node(
-            publicKey = contact.publicKey,
+            publicKey = contact.publicKey.toFfiPublicKey(),
             role = role.raw.toUByte(),
             name = contact.displayName,
             password = pwdSource,
@@ -288,7 +303,7 @@ suspend fun RemoteNodeService.login(
     }
     val completed = host.executeLogin(
         target = FfiRemoteLoginTarget.Node(
-            publicKey = session.publicKey,
+            publicKey = session.publicKey.toFfiPublicKey(),
             role = session.role.raw.toUByte(),
             name = session.name,
             password = pwdSource,
@@ -427,12 +442,11 @@ interface RemoteNodeStore : RemoteNodeContactStore {
 
 class NodeSnapshotService(private val store: NodeSnapshotStore) {
     suspend fun recordSelfTelemetry(
-        deviceID: Uuid,
         radioID: Uuid,
         nodePublicKey: ByteArray,
         telemetry: List<TelemetrySnapshotEntry>?,
         location: NodeLocationFix?,
-    ) = store.recordSelfTelemetry(deviceID, radioID, nodePublicKey, telemetry, location)
+    ) = store.recordSelfTelemetry(radioID, nodePublicKey, telemetry, location)
 
     suspend fun fetchSelfTelemetry(radioID: Uuid, nodePublicKey: ByteArray): List<NodeStatusSnapshotDto> =
         store.fetchSelfTelemetry(radioID, nodePublicKey)

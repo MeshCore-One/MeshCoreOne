@@ -191,3 +191,6 @@
 "android_connection_status_accessibility_label" = "Radio-verbindingsstatus";
 "android_settings_danger_zone_alert_reset_message" = "Dit wist alle gegevens op het apparaat inclusief contacten, berichten en instellingen.";
 "android_settings_danger_zone_alert_reset_message_ble_settings" = "Dit wist alle gegevens op het apparaat inclusief contacten, berichten en instellingen. Als deze radio is gekoppeld in de Android Bluetooth-instellingen, vergeet hem daar dan voordat je opnieuw koppelt.";
+"android_chats_channel_not_slotted_banner_title" = "Alleen-lezen kanaal";
+"android_chats_channel_not_slotted_banner_subtitle" = "Niet toegewezen aan een radioslot. De geschiedenis blijft leesbaar totdat je opnieuw deelneemt.";
+"android_localizable_error_channel_not_slotted" = "Dit kanaal is niet toegewezen aan een radioslot.";

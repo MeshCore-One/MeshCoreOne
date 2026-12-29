@@ -46,8 +46,11 @@ extension ConnectionManager {
     context: ConnectionRemovalContext? = nil,
     isFactoryReset: Bool = false
   ) async throws -> ConnectionRemovalResult {
+    let matchingLink = installedLink?.device.radioID == device.radioID ? installedLink : nil
+    let bluetoothPeripheralID = device.bluetoothPeripheralID ?? matchingLink?.target.deviceID
     let context = context ?? ConnectionRemovalContext(
-      deviceID: device.id,
+      radioID: device.radioID,
+      bluetoothPeripheralID: bluetoothPeripheralID,
       device: device,
       requestID: desiredRequest?.id,
       generation: installedLink?.generation
@@ -60,11 +63,9 @@ extension ConnectionManager {
       return try await running.value
     }
 
-    let matchingLink = installedLink?.device.radioID == device.radioID ? installedLink : nil
     let eraseTarget = ActiveRadioEraseTarget(
       radioID: device.radioID,
-      deviceID: device.id,
-      pairingID: device.bluetoothPeripheralID ?? device.id,
+      bluetoothPeripheralID: bluetoothPeripheralID,
       wifiMethod: device.wifiConnectionMethod ?? matchingLink?.target.method,
       generation: context.generation ?? matchingLink?.generation
     )
@@ -80,8 +81,7 @@ extension ConnectionManager {
       do {
         try await host.dispatch(
           .beginRadioErase(
-            deviceId: device.id.ffiBytes,
-            radioId: device.radioID.ffiBytes,
+            radioId: RadioId(device.radioID),
             isFactoryReset: isFactoryReset
           )
         )
@@ -105,8 +105,8 @@ extension ConnectionManager {
         }
         group.addTask {
           for await event in pushUpdates {
-            if case let .radioEraseDeferred(rawRadioID) = event,
-               UUID(ffiBytes: rawRadioID) == targetRadioID {
+            if case let .radioEraseDeferred(eventRadioID) = event,
+               eventRadioID.uuid == targetRadioID {
               return .deferred
             }
           }
@@ -119,15 +119,13 @@ extension ConnectionManager {
       }
 
       let disposition = pairingRemovalOutcomes[device.radioID] ?? .failed
-      let pairingID = radioCleanup[device.radioID]?.target.pairingID
-        ?? device.bluetoothPeripheralID
-        ?? device.id
+      let resolvedPeripheralID = radioCleanup[device.radioID]?.target.bluetoothPeripheralID
+        ?? bluetoothPeripheralID
 
       return try await finalizeRadioEraseDisposition(
         disposition: disposition,
         radioID: device.radioID,
-        deviceID: device.id,
-        pairingID: pairingID,
+        bluetoothPeripheralID: resolvedPeripheralID,
         isFactoryReset: isFactoryReset,
         context: context
       )
@@ -155,14 +153,18 @@ extension ConnectionManager {
       }
       let eraseTarget = ActiveRadioEraseTarget(
         radioID: target.radioID,
-        deviceID: target.deviceID,
-        pairingID: target.pairingID,
+        bluetoothPeripheralID: target.bluetoothPeripheralID,
         wifiMethod: resolvedWiFiMethod,
         generation: currentLink?.generation
       )
       let context = ConnectionRemovalContext(
-        deviceID: target.deviceID,
-        identity: .init(deviceID: target.deviceID, radioID: target.radioID, wifiMethod: resolvedWiFiMethod),
+        radioID: target.radioID,
+        bluetoothPeripheralID: target.bluetoothPeripheralID,
+        identity: .init(
+          bluetoothPeripheralID: target.bluetoothPeripheralID,
+          radioID: target.radioID,
+          wifiMethod: resolvedWiFiMethod
+        ),
         requestID: desiredRequest?.id,
         generation: eraseTarget.generation
       )
@@ -210,8 +212,7 @@ extension ConnectionManager {
         let result = try? await finalizeRadioEraseDisposition(
           disposition: disposition,
           radioID: entry.target.radioID,
-          deviceID: entry.target.deviceID,
-          pairingID: entry.target.pairingID,
+          bluetoothPeripheralID: entry.target.bluetoothPeripheralID,
           isFactoryReset: entry.target.isFactoryReset == true,
           context: entry.context
         )
@@ -229,8 +230,13 @@ extension ConnectionManager {
 
   func performEnginePairingRemoval(
     radioID: UUID,
-    pairingID: UUID
+    bluetoothPeripheralID: UUID?
   ) async -> AppleRustEngineBridge.PairingRemovalDisposition {
+    guard let pairingID = bluetoothPeripheralID else {
+      pairingRemovalOutcomes[radioID] = .notFound
+      pairingRemovalErrors[radioID] = nil
+      return .notFound
+    }
     let operationID = UUID()
     let activeTarget = radioEraseTargets[radioID]
     let ownsCurrentTarget = installedLink?.device.radioID == radioID
@@ -260,10 +266,14 @@ extension ConnectionManager {
           guard pairing.isSessionActive else { throw AccessorySetupKitError.sessionNotActive }
         }
       #endif
-      try await pairing.removeDevice(pairingID)
-      pairingRemovalOutcomes[radioID] = .removed
+      let outcome = try await pairing.removeDevice(pairingID)
+      let disposition: AppleRustEngineBridge.PairingRemovalDisposition = switch outcome {
+      case .removed: .removed
+      case .notFound: .notFound
+      }
+      pairingRemovalOutcomes[radioID] = disposition
       pairingRemovalErrors[radioID] = nil
-      return .removed
+      return disposition
     } catch DevicePairingError.cancelled {
       pairingRemovalOutcomes[radioID] = .cancelled
       pairingRemovalErrors[radioID] = DevicePairingError.cancelled
@@ -278,8 +288,7 @@ extension ConnectionManager {
   private func finalizeRadioEraseDisposition(
     disposition: AppleRustEngineBridge.PairingRemovalDisposition,
     radioID: UUID,
-    deviceID: UUID,
-    pairingID: UUID,
+    bluetoothPeripheralID: UUID?,
     isFactoryReset: Bool,
     context: ConnectionRemovalContext
   ) async throws -> ConnectionRemovalResult {
@@ -289,7 +298,7 @@ extension ConnectionManager {
     }
 
     switch disposition {
-    case .removed:
+    case .removed, .notFound:
       let sourceIsCurrent = ownsRemovalSource(context)
       if sourceIsCurrent,
          let request = desiredRequest,
@@ -299,7 +308,7 @@ extension ConnectionManager {
       let activeTarget = radioEraseTargets[radioID]
       let shouldDisconnect = sourceIsCurrent && (
         removalMatchesCurrent(context, policy: .wholeDevice(deleteData: true))
-          || desiredRequest?.target.deviceID == pairingID
+          || (bluetoothPeripheralID != nil && desiredRequest?.target.deviceID == bluetoothPeripheralID)
           || (activeTarget.map { target in
             (installedLink.map { target.matches(link: $0) } ?? false)
               || (desiredRequest.map { target.matches(request: $0) } ?? false)
@@ -310,9 +319,9 @@ extension ConnectionManager {
         : nil
       let notifyingRequestID = terminal?.receipt.requestID ?? context.requestID
       await terminal?.barrier.value
-      await clearPersistedConnection(for: deviceID, notifyingRequestID: notifyingRequestID)
-      if pairingID != deviceID {
-        await clearPersistedConnection(for: pairingID, notifyingRequestID: notifyingRequestID)
+      await clearPersistedConnection(forRadioID: radioID, notifyingRequestID: notifyingRequestID)
+      if let bluetoothPeripheralID {
+        await clearPersistedConnection(for: bluetoothPeripheralID, notifyingRequestID: notifyingRequestID)
       }
       radioCleanup[radioID]?.state = .completed
       guard let terminal, isCurrent(terminal.receipt) else {

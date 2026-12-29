@@ -10,9 +10,10 @@ extension MockDataProvider {
       ChannelDTO(
         id: publicChannelID,
         radioID: simulatorDeviceID,
-        index: publicChannelIndex,
+        slotIndex: publicChannelIndex,
+        kind: .public,
         name: "Public",
-        secret: channelSecret(seed: 0xA0),
+        secret: ChannelService.publicChannelSecret,
         isEnabled: true,
         lastMessageDate: now.addingTimeInterval(-20),
         unreadCount: 2,
@@ -22,7 +23,8 @@ extension MockDataProvider {
       ChannelDTO(
         id: bayAreaChannelID,
         radioID: simulatorDeviceID,
-        index: bayAreaChannelIndex,
+        slotIndex: bayAreaChannelIndex,
+        kind: .private,
         name: "Bay Area",
         secret: channelSecret(seed: 0xB0),
         isEnabled: true,
@@ -35,7 +37,8 @@ extension MockDataProvider {
       ChannelDTO(
         id: trailCrewChannelID,
         radioID: simulatorDeviceID,
-        index: trailCrewChannelIndex,
+        slotIndex: trailCrewChannelIndex,
+        kind: .private,
         name: "Trail Crew",
         secret: channelSecret(seed: 0xC0),
         isEnabled: true,
@@ -51,7 +54,8 @@ extension MockDataProvider {
       ChannelDTO(
         id: meshHQChannelID,
         radioID: simulatorDeviceID,
-        index: meshHQChannelIndex,
+        slotIndex: meshHQChannelIndex,
+        kind: .private,
         name: "Mesh HQ",
         secret: channelSecret(seed: 0xD0),
         isEnabled: true,
@@ -64,7 +68,8 @@ extension MockDataProvider {
       ChannelDTO(
         id: emergencyChannelID,
         radioID: simulatorDeviceID,
-        index: emergencyChannelIndex,
+        slotIndex: emergencyChannelIndex,
+        kind: .hashtag,
         name: "#emergency",
         secret: ChannelService.hashSecret("#emergency"),
         isEnabled: true,

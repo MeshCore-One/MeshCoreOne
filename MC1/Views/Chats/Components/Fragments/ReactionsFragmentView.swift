@@ -5,16 +5,12 @@ import SwiftUI
 /// Wraps `ReactionBadgesView` with the offset and bottom padding the bubble
 /// applies inline so the call site stays a single typed input.
 struct ReactionsFragmentView: View {
-  /// Raw summary string (`"👍:3,❤️:2"`). Non-optional because the
-  /// fragment is only emitted for non-nil non-empty values.
-  /// `ReactionBadgesView` takes `summary: String?`; Swift auto-wraps the
-  /// non-optional into `Optional` at the call site.
-  let summary: String
+  let items: [ReactionSummaryItem]
   let onSelect: (String?) -> Void
 
   var body: some View {
     ReactionBadgesView(
-      summary: summary,
+      items: items,
       onSelect: onSelect
     )
     .offset(y: -6)

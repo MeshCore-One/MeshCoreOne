@@ -71,13 +71,16 @@ class MessagePathAccessorsTest {
 
     @Test
     fun channelMessageIsAlwaysFloodRouted() {
-        val message = ChatFixtures.message(channelIndex = 0).copy(pathLength = 3, routeType = RouteType.DIRECT)
+        val message = ChatFixtures.message(channelID = ChatFixtures.CHANNEL).copy(
+            pathLength = 3,
+            routeType = RouteType.DIRECT,
+        )
         assertTrue(message.isFloodRouted)
     }
 
     @Test
     fun routeTypeDecidesFloodForDirectMessages() {
-        val dm = ChatFixtures.message(channelIndex = null)
+        val dm = ChatFixtures.message(channelID = null)
         assertTrue(dm.copy(routeType = RouteType.FLOOD).isFloodRouted)
         assertTrue(dm.copy(routeType = RouteType.TC_FLOOD).isFloodRouted)
         assertFalse(dm.copy(routeType = RouteType.DIRECT).isFloodRouted)
@@ -86,7 +89,7 @@ class MessagePathAccessorsTest {
 
     @Test
     fun pathLengthSentinelDecidesFloodWhenRouteTypeAbsent() {
-        val dm = ChatFixtures.message(channelIndex = null).copy(routeType = null)
+        val dm = ChatFixtures.message(channelID = null).copy(routeType = null)
         assertTrue(dm.copy(pathLength = 3).isFloodRouted)
         assertFalse(dm.copy(pathLength = floodSentinel).isFloodRouted)
     }
@@ -99,7 +102,7 @@ class MessagePathAccessorsTest {
 
     @Test
     fun directRoutedMessageStillCarriesHops() {
-        val message = ChatFixtures.message(channelIndex = null)
+        val message = ChatFixtures.message(channelID = null)
             .copy(routeType = RouteType.DIRECT, pathLength = 0x02, pathNodes = byteArrayOf(0xA3.toByte(), 0x7F))
         assertTrue(message.isDirectRouted)
         assertEquals<Int?>(2, message.hopCount)

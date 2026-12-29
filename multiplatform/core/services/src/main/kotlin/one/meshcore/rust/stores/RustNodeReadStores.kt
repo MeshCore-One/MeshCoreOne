@@ -29,11 +29,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import one.meshcore.backup.BlockedChannelSenderDto
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.NeighborSnapshotEntry
 import one.meshcore.backup.NodeStatusSnapshotDto
+import one.meshcore.backup.PairingState
 import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.backup.RoomMessageDto
 import one.meshcore.backup.SavedTracePathDto
@@ -43,6 +43,8 @@ import one.meshcore.chat.ChatSearchQuery
 import one.meshcore.chat.ConversationSearchHit
 import one.meshcore.chat.linkpreview.LinkPreviewData
 import one.meshcore.chat.linkpreview.LinkPreviewStore
+import one.meshcore.connection.BleMac
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.contact.BlockedChannelSenderStore
 import one.meshcore.contact.DiscoveredNodeRecord
 import one.meshcore.contact.DiscoveredNodeStore
@@ -58,17 +60,27 @@ import one.meshcore.remotenode.RemoteNodeStore
 import one.meshcore.room.RoomReadStore
 import one.meshcore.room.RoomStore
 import one.meshcore.rust.RustRuntimeHostProvider
+import one.meshcore.rust.ffi.toDomainBleMac
+import one.meshcore.rust.ffi.toFfiBleMacBytes
+import one.meshcore.rust.ffi.toFfiBytes
+import one.meshcore.rust.ffi.toFfiPublicKey
+import one.meshcore.rust.ffi.toFfiRadioId
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.observeDistinct
-import one.meshcore.rustffi.toFfiBytes
-import one.meshcore.rustffi.toMc1Uuid
 import one.meshcore.settings.DebugLogEntryDto
 import one.meshcore.settings.DebugLogLevel
 import one.meshcore.settings.DebugLogStore
 import one.meshcore.textrules.RecentlyBlockedMessageDto
 import one.meshcore.textrules.TextRulesPreference
+import one.meshcore.textrules.toDomainKind
+import one.meshcore.textrules.toDomainPreference
+import one.meshcore.textrules.toDomainRule
 import one.meshcore.textrules.toDomainRuleMatch
+import one.meshcore.textrules.toFfiKey
 import one.meshcore.textrules.toFfiKind
 import one.meshcore.textrules.toFfiPreference
+import one.meshcore.textrules.toFfiRule
+import one.meshcore.textrules.toFfiSelection
 import one.meshcore.tools.DecryptStatus
 import one.meshcore.tools.MAX_RX_LOG_ENTRIES
 import one.meshcore.tools.PacketRate
@@ -87,39 +99,57 @@ import uniffi.mc1_ffi.FfiSavedTracePathQuery
 import uniffi.mc1_ffi.FfiSessionAction
 import uniffi.mc1_ffi.Mc1Runtime
 import uniffi.mc1_ffi.PureStoreMutation
+import uniffi.mc1_ffi.RemoteSessionView
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
-import uniffi.mc1_store.ConnectionMethodDto as RustConnectionMethod
+import uniffi.mc1_store.BluetoothAddress as RustBluetoothAddress
 import uniffi.mc1_store.DebugLogEntryDto as RustDebugLogRow
 import uniffi.mc1_store.DeviceDto as RustDeviceRow
 import uniffi.mc1_store.LinkPreviewDataDto as RustLinkPreviewRow
 import uniffi.mc1_store.MessagePageCursor as RustMessagePageCursor
 import uniffi.mc1_store.NodeStatusSnapshotDto as RustNodeSnapshotRow
+import uniffi.mc1_store.PairingState as RustPairingState
+import uniffi.mc1_store.RadioEndpoint as RustRadioEndpoint
 import uniffi.mc1_store.RemoteNodeSessionDto as RustRemoteSessionRow
 import uniffi.mc1_store.RoomMessageDto as RustRoomMessageRow
 import uniffi.mc1_store.RxLogEntryDto as RustRxLogRow
 import uniffi.mc1_store.SearchConversationKind as RustSearchConversationKind
 import uniffi.mc1_store.TelemetrySnapshotEntryDto as RustTelemetrySnapshotEntry
-import uniffi.mc1_store.TextRulesKind as RustTextRulesKind
 import uniffi.mc1_store.TracePathRunDto as RustTracePathRunRow
+import uniffi.mc1_store.WifiEndpoint as RustWifiEndpoint
 
 private const val MILLIS_PER_SECOND = 1_000.0
 private const val FLOOD_PATH_LENGTH = 0xFF
 
-fun RustConnectionMethod.toDomain(): ConnectionMethod = when (this) {
-    is RustConnectionMethod.Bluetooth -> ConnectionMethod.Bluetooth(peripheralUuid.toMc1Uuid(), displayName)
-    is RustConnectionMethod.Wifi -> ConnectionMethod.WiFi(host, port.toInt(), displayName)
+fun RustPairingState.toDomain(): PairingState = when (this) {
+    RustPairingState.PAIRED -> PairingState.PAIRED
+    RustPairingState.GHOST -> PairingState.GHOST
+    RustPairingState.IMPORTED_UNPAIRED -> PairingState.IMPORTED_UNPAIRED
 }
 
-fun ConnectionMethod.toFfiConnectionMethod(): RustConnectionMethod = when (this) {
-    is ConnectionMethod.WiFi -> RustConnectionMethod.Wifi(displayName, host, port.toUShort())
-    is ConnectionMethod.Bluetooth -> RustConnectionMethod.Bluetooth(displayName, peripheralUuid.toFfiBytes())
+fun RustRadioEndpoint.toDomain(): RadioEndpoint = when (this) {
+    is RustRadioEndpoint.Bluetooth -> when (val addr = address) {
+        is RustBluetoothAddress.BleMac -> RadioEndpoint.Ble(addr.v1.toDomainBleMac(), displayName)
+        is RustBluetoothAddress.CoreBluetoothUuid -> RadioEndpoint.CoreBluetooth(addr.v1.toMc1Uuid(), displayName)
+    }
+    is RustRadioEndpoint.Wifi -> RadioEndpoint.Wifi(v1.host, v1.port.toInt(), v1.displayName)
+}
+
+fun RadioEndpoint.toFfiEndpoint(): RustRadioEndpoint = when (this) {
+    is RadioEndpoint.Ble -> RustRadioEndpoint.Bluetooth(
+        RustBluetoothAddress.BleMac(mac.toFfiBleMacBytes()),
+        displayName,
+    )
+    is RadioEndpoint.CoreBluetooth -> RustRadioEndpoint.Bluetooth(
+        RustBluetoothAddress.CoreBluetoothUuid(peripheralUuid.toFfiBytes()),
+        displayName,
+    )
+    is RadioEndpoint.Wifi -> RustRadioEndpoint.Wifi(RustWifiEndpoint(displayName, host, port.toUShort()))
 }
 
 fun RustDeviceRow.toDomainDto(): DeviceDto = DeviceDto(
-    id = id.toMc1Uuid(),
     radioID = radioId.toMc1Uuid(),
     publicKey = publicKey,
     nodeName = nodeName,
@@ -150,8 +180,8 @@ fun RustDeviceRow.toDomainDto(): DeviceDto = DeviceDto(
     advertLocationPolicy = advertLocationPolicy.toInt(),
     lastConnected = lastConnected,
     lastContactSync = lastContactSync.toLong(),
-    isActive = isActive,
-    connectionMethods = connectionMethods.map(RustConnectionMethod::toDomain),
+    pairingState = pairingState.toDomain(),
+    endpoints = endpoints.map(RustRadioEndpoint::toDomain),
     knownRegions = knownRegions,
     defaultFloodScopeName = defaultFloodScopeName,
     preRepeatFrequency = preRepeatFrequency?.toLong(),
@@ -163,7 +193,9 @@ fun RustDeviceRow.toDomainDto(): DeviceDto = DeviceDto(
     appliedRadioPresetID = appliedRadioPresetId,
 )
 
-fun RustRemoteSessionRow.toDomainDto(): RemoteNodeSessionDto = RemoteNodeSessionDto(
+fun RemoteSessionView.toDomainDto(): RemoteNodeSessionDto = session.toDomainDto(isConnected = isConnected)
+
+fun RustRemoteSessionRow.toDomainDto(isConnected: Boolean = false): RemoteNodeSessionDto = RemoteNodeSessionDto(
     id = id.toMc1Uuid(),
     radioID = radioId.toMc1Uuid(),
     publicKey = publicKey,
@@ -203,6 +235,7 @@ fun RustRoomMessageRow.toDomainDto(): RoomMessageDto = RoomMessageDto(
     authorName = authorName,
     ackCode = ackCode?.toLong(),
     roundTripTime = roundTripTime?.toLong(),
+    hasInlineMedia = hasInlineMedia,
 )
 
 fun RustRxLogRow.toDomainEntry(): RxLogEntry = RxLogEntry(
@@ -219,7 +252,7 @@ fun RustRxLogRow.toDomainEntry(): RxLogEntry = RxLogEntry(
     decryptStatus = DecryptStatus.fromRaw(decryptStatus.toInt()),
     regionScope = regionScope,
     regionScopeMatches = regionScopeMatches,
-    channelIndex = channelIndex?.toInt(),
+    channelID = channelId?.toMc1Uuid(),
     channelName = channelName,
     decodedText = decodedText,
     senderTimestamp = senderTimestamp,
@@ -284,18 +317,18 @@ class RustDiscoveredNodeStore(private val hostProvider: RustRuntimeHostProvider)
         inboundHopCount?.toInt(), inboundHopAdvertTimestamp?.toLong(),
     )
 
-    override fun observeByRadio(radioID: Uuid): Flow<List<DiscoveredNodeRecord>> = radioID.toFfiBytes().let { rb ->
-        hostProvider.observeDistinct({ it.contacts }) { rt -> rt.fetchDiscoveredNodes(rb).map { it.toRecord() } }
+    override fun observeByRadio(radioID: Uuid): Flow<List<DiscoveredNodeRecord>> = radioID.toFfiRadioId().let { rid ->
+        hostProvider.observeDistinct({ it.contacts }) { rt -> rt.fetchDiscoveredNodes(rid).map { it.toRecord() } }
     }
 
     override suspend fun list(radioID: Uuid): List<DiscoveredNodeRecord> = hostProvider.io { rt ->
-        rt.fetchDiscoveredNodes(radioID.toFfiBytes()).map { it.toRecord() }
+        rt.fetchDiscoveredNodes(radioID.toFfiRadioId()).map { it.toRecord() }
     }
 
     override suspend fun clear(radioID: Uuid) =
-        hostProvider.pureMutate(PureStoreMutation.ClearDiscoveredNodes(radioID.toFfiBytes()))
+        hostProvider.pureMutate(PureStoreMutation.ClearDiscoveredNodes(radioID.toFfiRadioId()))
     override suspend fun remove(radioID: Uuid, publicKey: ByteArray) =
-        hostProvider.pureMutate(PureStoreMutation.DeleteDiscoveredNode(radioID.toFfiBytes(), publicKey))
+        hostProvider.pureMutate(PureStoreMutation.DeleteDiscoveredNode(radioID.toFfiRadioId(), publicKey))
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -338,7 +371,7 @@ class RustRxLogStore(
 
     private fun observeRadioStream(radioID: Uuid, limit: Int): Flow<RxLogStreamBatch> = flow {
         val host = hostProvider.awaitHost()
-        val radioBytes = radioID.toFfiBytes()
+        val rid = radioID.toFfiRadioId()
         emitAll(
             host.dirtyEpochs
                 .map { it.rxLog }
@@ -356,7 +389,7 @@ class RustRxLogStore(
                             }
                             try {
                                 val snapshot = host.runBlockingIo { rt ->
-                                    rt.fetchRxLogEntries(radioBytes, limit.toUInt(), 0u).map { it.toDomainEntry() }
+                                    rt.fetchRxLogEntries(rid, limit.toUInt(), 0u).map { it.toDomainEntry() }
                                 }
                                 val buffered = ArrayList<RxLogEntry>()
                                 while (true) {
@@ -465,7 +498,7 @@ class RustRxLogStore(
         }
         if (offset != 0) {
             val host = hostProvider.awaitHost()
-            val radioBytes = radioID.toFfiBytes()
+            val rid = radioID.toFfiRadioId()
             val offsetUInt = offset.coerceAtLeast(0).toUInt()
             emitAll(
                 host.dirtyEpochs
@@ -473,7 +506,7 @@ class RustRxLogStore(
                     .distinctUntilChanged()
                     .mapLatest {
                         host.runBlockingIo { rt ->
-                            rt.fetchRxLogEntries(radioBytes, cappedLimit.toUInt(), offsetUInt)
+                            rt.fetchRxLogEntries(rid, cappedLimit.toUInt(), offsetUInt)
                                 .map { it.toDomainEntry() }
                         }
                     },
@@ -519,7 +552,7 @@ class RustRxLogStore(
     suspend fun list(radioID: Uuid, limit: Int, offset: Int = 0): List<RxLogEntry> {
         val entries = hostProvider.io { rt ->
             rt.fetchRxLogEntries(
-                radioID.toFfiBytes(),
+                radioID.toFfiRadioId(),
                 limit.coerceAtLeast(0).toUInt(),
                 offset.coerceAtLeast(0).toUInt(),
             ).map { it.toDomainEntry() }
@@ -529,7 +562,7 @@ class RustRxLogStore(
     }
 
     override suspend fun clear(radioID: Uuid) =
-        hostProvider.pureMutate(PureStoreMutation.ClearRxLogEntries(radioID.toFfiBytes()))
+        hostProvider.pureMutate(PureStoreMutation.ClearRxLogEntries(radioID.toFfiRadioId()))
 
     private companion object {
         const val SNAPSHOT_STOP_TIMEOUT_MS = 5_000L
@@ -541,7 +574,7 @@ class RustRxLogStore(
 
 class RustNodeSnapshotStore(private val hostProvider: RustRuntimeHostProvider) : NodeSnapshotStore {
     override suspend fun fetchSelfTelemetry(radioID: Uuid, nodePublicKey: ByteArray) = hostProvider.io { rt ->
-        rt.fetchNodeStatusSnapshots(FfiNodeSnapshotQuery.SelfTelemetry(radioID.toFfiBytes(), nodePublicKey))
+        rt.fetchNodeStatusSnapshots(FfiNodeSnapshotQuery.SelfTelemetry(radioID.toFfiRadioId(), nodePublicKey))
             .map { it.toDomainDto() }
     }
 
@@ -581,7 +614,6 @@ class RustNodeSnapshotStore(private val hostProvider: RustRuntimeHostProvider) :
     }
 
     override suspend fun recordSelfTelemetry(
-        deviceID: Uuid,
         radioID: Uuid,
         nodePublicKey: ByteArray,
         telemetry: List<TelemetrySnapshotEntry>?,
@@ -590,9 +622,8 @@ class RustNodeSnapshotStore(private val hostProvider: RustRuntimeHostProvider) :
         val host = hostProvider.awaitHost()
         host.applyPureStoreMutation(
             PureStoreMutation.RecordSelfTelemetrySnapshot(
-                deviceID.toFfiBytes(),
-                radioID.toFfiBytes(),
-                nodePublicKey,
+                radioID.toFfiRadioId(),
+                nodePublicKey.toFfiPublicKey(),
                 telemetry?.map { RustTelemetrySnapshotEntry(it.channel.toLong(), it.type, it.value) },
                 location?.latitude,
                 location?.longitude,
@@ -609,11 +640,11 @@ class RustNodeSnapshotStore(private val hostProvider: RustRuntimeHostProvider) :
 @Suppress("TooManyFunctions")
 class RustRoomReadStore(
     private val hostProvider: RustRuntimeHostProvider,
-    private val radioIdProvider: (() -> Uuid)? = null,
+    private val radioIdProvider: (() -> Uuid?)? = null,
 ) : RoomReadStore,
     RoomStore,
     RemoteNodeStore {
-    private fun requireRadioId(): Uuid =
+    private fun currentRadioId(): Uuid? =
         requireNotNull(radioIdProvider) { "RustRoomReadStore requires radioIdProvider for session-scoped queries" }()
 
     override suspend fun fetchSession(id: Uuid): RemoteNodeSessionDto? = fetchSessionById(id)
@@ -623,42 +654,51 @@ class RustRoomReadStore(
     }
 
     override suspend fun fetchSessions(radioID: Uuid): List<RemoteNodeSessionDto> = hostProvider.io { rt ->
-        rt.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByRadio(radioID.toFfiBytes(), connectedOnly = false))
+        rt.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByRadio(radioID.toFfiRadioId(), connectedOnly = false))
             .map { it.toDomainDto() }
     }
 
     override suspend fun fetchSessionsByRadioId(radioID: Uuid): List<RemoteNodeSessionDto> = fetchSessions(radioID)
 
-    override suspend fun fetchSessionByPublicKey(publicKey: ByteArray): RemoteNodeSessionDto? =
-        fetchSessionByPublicKey(requireRadioId(), publicKey)
+    override suspend fun fetchSessionByPublicKey(publicKey: ByteArray): RemoteNodeSessionDto? {
+        val rid = currentRadioId() ?: return null
+        return fetchSessionByPublicKey(rid, publicKey)
+    }
 
     override suspend fun fetchSessionByPublicKey(radioID: Uuid, publicKey: ByteArray): RemoteNodeSessionDto? =
         hostProvider.io {
-            it.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByPublicKey(radioID.toFfiBytes(), publicKey))
+            it.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByPublicKey(radioID.toFfiRadioId(), publicKey))
                 .firstOrNull()?.toDomainDto()
         }
 
-    override suspend fun fetchSessionByPrefix(prefix: ByteArray): RemoteNodeSessionDto? =
-        fetchSessionByPrefix(requireRadioId(), prefix)
+    override suspend fun fetchSessionByPrefix(prefix: ByteArray): RemoteNodeSessionDto? {
+        val rid = currentRadioId() ?: return null
+        return fetchSessionByPrefix(rid, prefix)
+    }
 
     override suspend fun fetchSessionByPrefix(radioID: Uuid, prefix: ByteArray): RemoteNodeSessionDto? =
         hostProvider.io {
-            it.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByPublicKeyPrefix(radioID.toFfiBytes(), prefix))
+            it.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByPublicKeyPrefix(radioID.toFfiRadioId(), prefix))
                 .firstOrNull()?.toDomainDto()
         }
 
-    override suspend fun fetchConnectedSessions(): List<RemoteNodeSessionDto> = fetchConnectedSessions(requireRadioId())
+    override suspend fun fetchConnectedSessions(): List<RemoteNodeSessionDto> {
+        val rid = currentRadioId() ?: return emptyList()
+        return fetchConnectedSessions(rid)
+    }
 
     override suspend fun fetchConnectedSessions(radioID: Uuid): List<RemoteNodeSessionDto> = hostProvider.io { rt ->
-        rt.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByRadio(radioID.toFfiBytes(), connectedOnly = true))
+        rt.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByRadio(radioID.toFfiRadioId(), connectedOnly = true))
             .map { it.toDomainDto() }
     }
 
     override suspend fun fetchRoomMessage(id: Uuid): RoomMessageDto? =
         hostProvider.io { it.fetchRoomMessageById(id.toFfiBytes())?.toDomainDto() }
 
-    override suspend fun fetchRoomMessages(sessionID: Uuid): List<RoomMessageDto> =
-        fetchRoomMessages(requireRadioId(), sessionID)
+    override suspend fun fetchRoomMessages(sessionID: Uuid): List<RoomMessageDto> {
+        val rid = currentRadioId() ?: return emptyList()
+        return fetchRoomMessages(rid, sessionID)
+    }
 
     override suspend fun fetchRoomMessages(
         radioID: Uuid,
@@ -667,15 +707,17 @@ class RustRoomReadStore(
         offset: Int?,
     ): List<RoomMessageDto> = hostProvider.io { rt ->
         rt.fetchRoomMessages(
-            radioID.toFfiBytes(),
+            radioID.toFfiRadioId(),
             sessionID.toFfiBytes(),
             limit?.coerceAtLeast(0)?.toUInt(),
             offset?.coerceAtLeast(0)?.toUInt(),
         ).map { it.toDomainDto() }
     }
 
-    override suspend fun fetchLatestRoomMessages(sessionID: Uuid, limit: Int): List<RoomMessageDto> =
-        fetchLatestRoomMessages(requireRadioId(), sessionID, limit)
+    override suspend fun fetchLatestRoomMessages(sessionID: Uuid, limit: Int): List<RoomMessageDto> {
+        val rid = currentRadioId() ?: return emptyList()
+        return fetchLatestRoomMessages(rid, sessionID, limit)
+    }
 
     override suspend fun fetchLatestRoomMessages(radioID: Uuid, sessionID: Uuid, limit: Int): List<RoomMessageDto> =
         if (limit <= 0) {
@@ -683,7 +725,7 @@ class RustRoomReadStore(
         } else {
             hostProvider.io { rt ->
                 rt.fetchRoomMessagesNewest(
-                    radioID.toFfiBytes(),
+                    radioID.toFfiRadioId(),
                     sessionID.toFfiBytes(),
                     limit.toUInt(),
                 ).map { it.toDomainDto() }.asReversed()
@@ -704,7 +746,10 @@ class RustRoomReadStore(
         createdAt: Double,
         id: Uuid,
         limit: Int,
-    ): List<RoomMessageDto> = fetchRoomMessagesOlderThan(requireRadioId(), sessionID, timestamp, createdAt, id, limit)
+    ): List<RoomMessageDto> {
+        val rid = currentRadioId() ?: return emptyList()
+        return fetchRoomMessagesOlderThan(rid, sessionID, timestamp, createdAt, id, limit)
+    }
 
     override suspend fun markOfflineRoomViewed(sessionID: Uuid) {
         resetRoomUnreadCount(sessionID)
@@ -717,7 +762,7 @@ class RustRoomReadStore(
         query: ChatSearchQuery,
         limit: Int,
     ): List<ConversationSearchHit> =
-        hostProvider.searchConversation(roomConversationKey(radioID.toFfiBytes(), sessionID), query, limit)
+        hostProvider.searchConversation(roomConversationKey(radioID, sessionID), query, limit)
 
     override suspend fun fetchRoomMessagesOlderThan(
         radioID: Uuid,
@@ -737,7 +782,7 @@ class RustRoomReadStore(
                 beforeId.toFfiBytes(),
             )
             rt.fetchRoomMessagesBefore(
-                radioID.toFfiBytes(),
+                radioID.toFfiRadioId(),
                 sessionID.toFfiBytes(),
                 cursor,
                 limit.toUInt(),
@@ -753,17 +798,20 @@ class RustRoomReadStore(
         PureStoreMutation.MarkFailedSendsSeen(FfiConversationMutationKey.Room(sessionID.toFfiBytes())),
     )
 
-    override suspend fun findContactNameByKeyPrefix(keyPrefix: ByteArray): String? = hostProvider.io {
-        val c = it.fetchContact(FfiContactQuery.ByPublicKeyPrefix(requireRadioId().toFfiBytes(), keyPrefix))
-            ?: return@io null
-        c.nickname?.takeIf { n -> n.isNotBlank() } ?: c.name
+    override suspend fun findContactNameByKeyPrefix(keyPrefix: ByteArray): String? {
+        val rid = currentRadioId() ?: return null
+        return hostProvider.io {
+            val c = it.fetchContact(FfiContactQuery.ByPublicKeyPrefix(rid.toFfiRadioId(), keyPrefix))
+                ?: return@io null
+            c.nickname?.takeIf { n -> n.isNotBlank() } ?: c.name
+        }
     }
 
     override suspend fun contactFloodRouted(radioID: Uuid, publicKey: ByteArray): Boolean? =
         fetchContact(radioID, publicKey)?.let { it.outPathLength == FLOOD_PATH_LENGTH }
 
     override suspend fun fetchContact(radioID: Uuid, publicKey: ByteArray): ContactDto? = hostProvider.io {
-        it.fetchContact(FfiContactQuery.ByPublicKey(radioID.toFfiBytes(), publicKey))?.toDomainDto()
+        it.fetchContact(FfiContactQuery.ByPublicKey(radioID.toFfiRadioId(), publicKey))?.toDomainDto()
     }
 }
 
@@ -772,40 +820,53 @@ class RustDeviceStore(private val hostProvider: RustRuntimeHostProvider) {
         hostProvider.observeDistinct({ it.devices }) { rt -> rt.fetchDevices().map { it.toDomainDto() } }
 
     suspend fun fetchDevices(): List<DeviceDto> = hostProvider.io { rt -> rt.fetchDevices().map { it.toDomainDto() } }
-    suspend fun fetchDeviceById(id: Uuid): DeviceDto? =
-        hostProvider.io { it.fetchDevice(FfiDeviceQuery.ById(id.toFfiBytes()))?.toDomainDto() }
+
     suspend fun fetchDeviceByRadioId(radioID: Uuid): DeviceDto? =
-        hostProvider.io { it.fetchDevice(FfiDeviceQuery.ByRadioId(radioID.toFfiBytes()))?.toDomainDto() }
-    suspend fun fetchActiveDevice(): DeviceDto? =
-        hostProvider.io { it.fetchDevice(FfiDeviceQuery.Active)?.toDomainDto() }
-    suspend fun updateOcvSettings(deviceID: Uuid, preset: String, customArray: String?) =
-        hostProvider.pureMutate(PureStoreMutation.UpdateDeviceOcv(deviceID.toFfiBytes(), preset, customArray))
-    suspend fun updateWifiEndpoint(deviceID: Uuid, hostAddress: String, port: Int, displayName: String? = null) =
+        hostProvider.io { it.fetchDevice(FfiDeviceQuery.ByRadioId(radioID.toFfiRadioId()))?.toDomainDto() }
+
+    suspend fun fetchDeviceByBluetoothAddress(mac: BleMac): DeviceDto? = hostProvider.io {
+        it.fetchDevice(FfiDeviceQuery.ByBluetoothAddress(RustBluetoothAddress.BleMac(mac.toFfiBleMacBytes())))
+            ?.toDomainDto()
+    }
+
+    suspend fun removeBluetoothMethod(mac: BleMac): DeviceDto? = hostProvider.awaitHost().runBlockingWrite {
+        it.removeBluetoothMethod(RustBluetoothAddress.BleMac(mac.toFfiBleMacBytes()))?.toDomainDto()
+    }
+
+    suspend fun updateOcvSettings(radioID: Uuid, preset: String, customArray: String?) =
+        hostProvider.pureMutate(PureStoreMutation.UpdateDeviceOcv(radioID.toFfiRadioId(), preset, customArray))
+
+    suspend fun updateWifiEndpoint(radioID: Uuid, hostAddress: String, port: Int, displayName: String? = null) =
         hostProvider.pureMutate(
             PureStoreMutation.UpdateDeviceWifiEndpoint(
-                deviceID.toFfiBytes(),
+                radioID.toFfiRadioId(),
                 hostAddress,
                 port.coerceIn(0, UShort.MAX_VALUE.toInt()).toUShort(),
                 displayName,
             ),
         )
+
     suspend fun addKnownRegion(radioID: Uuid, region: String) =
-        hostProvider.engineMutate(EngineStoreMutation.AddKnownRegion(radioID.toFfiBytes(), region))
+        hostProvider.engineMutate(EngineStoreMutation.AddKnownRegion(radioID.toFfiRadioId(), region))
+
     suspend fun removeKnownRegion(radioID: Uuid, region: String) =
-        hostProvider.engineMutate(EngineStoreMutation.RemoveKnownRegion(radioID.toFfiBytes(), region))
-    suspend fun demoteToGhost(deviceID: Uuid) =
-        hostProvider.engineMutate(EngineStoreMutation.DemoteDeviceToGhost(deviceID.toFfiBytes()))
-    suspend fun deleteDevice(deviceID: Uuid) =
-        hostProvider.engineMutate(EngineStoreMutation.DeleteDevice(deviceID.toFfiBytes()))
+        hostProvider.engineMutate(EngineStoreMutation.RemoveKnownRegion(radioID.toFfiRadioId(), region))
+
+    suspend fun demoteToGhost(radioID: Uuid) =
+        hostProvider.engineMutate(EngineStoreMutation.DemoteDeviceToGhost(radioID.toFfiRadioId()))
+
+    suspend fun deleteDevice(radioID: Uuid) =
+        hostProvider.engineMutate(EngineStoreMutation.DeleteDevice(radioID.toFfiRadioId()))
+
     suspend fun updatePreRepeatSettings(
-        deviceID: Uuid,
+        radioID: Uuid,
         frequency: Long?,
         bandwidth: Long?,
         spreadingFactor: Int?,
         codingRate: Int?,
     ) = hostProvider.pureMutate(
         PureStoreMutation.UpdateDevicePreRepeatParams(
-            deviceID.toFfiBytes(),
+            radioID.toFfiRadioId(),
             frequency?.coerceIn(0L, UInt.MAX_VALUE.toLong())?.toUInt(),
             bandwidth?.coerceIn(0L, UInt.MAX_VALUE.toLong())?.toUInt(),
             spreadingFactor?.coerceIn(0, UByte.MAX_VALUE.toInt())?.toUByte(),
@@ -843,6 +904,37 @@ class RustTextRulesRepository(private val hostProvider: RustRuntimeHostProvider)
             }
         }
 
+    suspend fun fetchRules(): List<TextRulesPreference.Rule> =
+        hostProvider.io { rt -> rt.fetchTextRules().map { it.toDomainRule() } }
+
+    suspend fun fetchPreference(): TextRulesPreference =
+        hostProvider.io { it.fetchTextRulesPreference().toDomainPreference() }
+
+    suspend fun upsertRule(rule: TextRulesPreference.Rule): Boolean =
+        hostProvider.awaitHost().runBlockingWrite { it.upsertTextRule(rule.toFfiRule()) }
+
+    suspend fun deleteRule(id: Uuid): Boolean =
+        hostProvider.awaitHost().runBlockingWrite { it.deleteTextRule(id.toFfiBytes()) }
+
+    suspend fun replaceRules(rules: List<TextRulesPreference.Rule>) =
+        hostProvider.awaitHost().runBlockingWrite { it.replaceTextRules(rules.map { r -> r.toFfiRule() }) }
+
+    suspend fun setSelection(kind: TextRulesPreference.Kind, selection: TextRulesPreference.Selection) =
+        hostProvider.awaitHost().runBlockingWrite {
+            it.setTextRulesSelection(kind.toFfiKind(), selection.toFfiSelection())
+        }
+
+    suspend fun setConversationOverride(
+        kind: TextRulesPreference.Kind,
+        key: TextRulesPreference.Key,
+        enabled: Boolean?,
+    ): Boolean = hostProvider.awaitHost().runBlockingWrite {
+        it.setConversationTextRulesOverride(kind.toFfiKind(), key.toFfiKey(), enabled)
+    }
+
+    suspend fun savePreference(preference: TextRulesPreference) =
+        hostProvider.awaitHost().runBlockingWrite { it.saveTextRulesPreference(preference.toFfiPreference()) }
+
     suspend fun setPreference(preference: TextRulesPreference?) = hostProvider.awaitHost().dispatch(
         FfiSessionAction.SetTextRulesPreference(preference?.toFfiPreference()),
     )
@@ -850,16 +942,9 @@ class RustTextRulesRepository(private val hostProvider: RustRuntimeHostProvider)
     suspend fun conversations(kind: TextRulesPreference.Kind? = null): List<TextRulesPreference.Conversation> =
         hostProvider.io { rt ->
             rt.fetchTextRulesConversations(kind?.toFfiKind()).map { c ->
-                val domainKind = when (c.kind) {
-                    RustTextRulesKind.PUBLIC_CHANNEL -> TextRulesPreference.Kind.PUBLIC_CHANNEL
-                    RustTextRulesKind.HASHTAG_CHANNEL -> TextRulesPreference.Kind.HASHTAG_CHANNEL
-                    RustTextRulesKind.PRIVATE_CHANNEL -> TextRulesPreference.Kind.PRIVATE_CHANNEL
-                    RustTextRulesKind.DIRECT_MESSAGE -> TextRulesPreference.Kind.DIRECT_MESSAGE
-                    RustTextRulesKind.ROOM -> TextRulesPreference.Kind.ROOM
-                }
                 TextRulesPreference.Conversation(
                     TextRulesPreference.Key(c.key.radioId.toMc1Uuid(), c.key.conversationId.toMc1Uuid()),
-                    domainKind,
+                    c.kind.toDomainKind(),
                     c.name,
                     c.radioName,
                 )
@@ -989,7 +1074,7 @@ class RustSavedTracePathStore(
     )
 
     override suspend fun fetchSavedTracePaths(radioID: Uuid): List<SavedTracePathDto> = hostProvider.io { rt ->
-        rt.fetchSavedTracePaths(FfiSavedTracePathQuery.ByRadio(radioID.toFfiBytes())).map { it.toDomain() }
+        rt.fetchSavedTracePaths(FfiSavedTracePathQuery.ByRadio(radioID.toFfiRadioId())).map { it.toDomain() }
     }
 
     override suspend fun fetchSavedTracePath(id: Uuid): SavedTracePathDto? = hostProvider.io { rt ->
@@ -1008,7 +1093,7 @@ class RustSavedTracePathStore(
         hostProvider.pureMutate(
             PureStoreMutation.CreateSavedTracePath(
                 pathId.toFfiBytes(),
-                radioID.toFfiBytes(),
+                radioID.toFfiRadioId(),
                 name,
                 pathBytes,
                 hashSize.toLong(),
@@ -1033,28 +1118,29 @@ class RustBlockedChannelSenderStore(private val hostProvider: RustRuntimeHostPro
     override suspend fun save(sender: BlockedChannelSenderDto) = hostProvider.engineMutate(
         EngineStoreMutation.SaveBlockedChannelSender(
             sender.id.toFfiBytes(),
-            sender.radioID.toFfiBytes(),
+            sender.radioID.toFfiRadioId(),
             sender.name,
             sender.dateBlocked,
         ),
     )
 
     override suspend fun delete(radioID: Uuid, name: String) =
-        hostProvider.engineMutate(EngineStoreMutation.DeleteBlockedChannelSender(radioID.toFfiBytes(), name))
+        hostProvider.engineMutate(EngineStoreMutation.DeleteBlockedChannelSender(radioID.toFfiRadioId(), name))
 
     override suspend fun list(radioID: Uuid): List<BlockedChannelSenderDto> = hostProvider.io { rt ->
-        rt.fetchBlockedChannelSenders(radioID.toFfiBytes()).map {
+        rt.fetchBlockedChannelSenders(radioID.toFfiRadioId()).map {
             BlockedChannelSenderDto(it.id.toMc1Uuid(), it.name, it.radioId.toMc1Uuid(), it.dateBlocked)
         }
     }
 
-    suspend fun deleteChannelMessagesFromSender(radioID: Uuid, senderName: String) =
-        hostProvider.pureMutate(PureStoreMutation.DeleteChannelMessagesFromSender(radioID.toFfiBytes(), senderName))
+    suspend fun deleteChannelMessagesFromSender(radioID: Uuid, senderName: String) = hostProvider.pureMutate(
+        PureStoreMutation.DeleteChannelMessagesFromSender(radioID.toFfiRadioId(), senderName),
+    )
 }
 
 class RustUnreadCountsStore(private val hostProvider: RustRuntimeHostProvider) {
     suspend fun totals(radioID: Uuid): UnreadCounts = hostProvider.io {
-        it.getTotalUnreadCounts(radioID.toFfiBytes()).let { u ->
+        it.getTotalUnreadCounts(radioID.toFfiRadioId()).let { u ->
             UnreadCounts(u.contacts.toInt(), u.channels.toInt(), u.rooms.toInt())
         }
     }

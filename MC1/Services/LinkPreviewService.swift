@@ -57,6 +57,19 @@ final class LinkPreviewService: LinkMetadataFetching, Sendable {
     extractAllURLs(in: text).first
   }
 
+  static func extractAllURLs(in content: MessageContent) -> [URL] {
+    switch content {
+    case .mcoImageBytes, .meshSeqBytes:
+      []
+    case let .text(text, hasInlineMedia):
+      if hasInlineMedia {
+        extractAllURLs(in: text)
+      } else {
+        extractAllURLsFromProse(text)
+      }
+    }
+  }
+
   /// Extracts every HTTP/HTTPS URL from text, in document order. Used by the
   /// receive-time prefetcher and the per-message URL-detection writer so
   /// both paths see the same set of URLs:
@@ -66,6 +79,10 @@ final class LinkPreviewService: LinkMetadataFetching, Sendable {
   static func extractAllURLs(in text: String) -> [URL] {
     guard !text.isEmpty, !MCOImageCodec.isMCOImageText(text) else { return [] }
     let scannableText = MeshSeqCodec.proseExcludingSequences(from: text)
+    return extractAllURLsFromProse(scannableText)
+  }
+
+  private static func extractAllURLsFromProse(_ scannableText: String) -> [URL] {
     guard !scannableText.isEmpty else { return [] }
 
     // Check for meshcore-open g:{giphy_id} format first; when present it

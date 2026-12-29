@@ -192,18 +192,18 @@ struct AdvancedSettingsView: View {
 
   private func saveOCVToDevice(preset: OCVPreset, values: [Int]) async {
     guard let deviceService = appState.services?.deviceService,
-          let deviceID = appState.connectedDevice?.id else { return }
+          let radioID = appState.connectedDevice?.radioID else { return }
 
     if preset == .custom {
       let customString = values.map(String.init).joined(separator: ",")
       try? await deviceService.updateOCVSettings(
-        deviceID: deviceID,
+        radioID: radioID,
         preset: OCVPreset.custom.rawValue,
         customArray: customString
       )
     } else {
       try? await deviceService.updateOCVSettings(
-        deviceID: deviceID,
+        radioID: radioID,
         preset: preset.rawValue,
         customArray: nil
       )

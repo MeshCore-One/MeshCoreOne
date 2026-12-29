@@ -33,4 +33,19 @@ public enum MessageStatusEvent: Sendable {
   /// A message failed after exhausting retries or a terminal send error.
   case failed(messageID: UUID)
   case reactionAccepted(messageID: UUID, summary: String)
+  case reactionStatusResolved(
+    reactionID: UUID,
+    messageID: UUID,
+    status: ReactionStatus,
+    summary: [ReactionSummaryItem],
+    contactID: UUID?,
+    channelID: UUID?
+  )
+  case reactionDeleted(
+    reactionID: UUID,
+    messageID: UUID,
+    summary: [ReactionSummaryItem],
+    contactID: UUID?,
+    channelID: UUID?
+  )
 }

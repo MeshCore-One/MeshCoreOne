@@ -68,14 +68,14 @@ final class MessageEventDispatcher {
           // Keep a closed conversation's warm coordinator current so a reopen
           // renders the new tail on the first frame (no-op when open or cold).
           appState.ensureClosedChatTailSync().noteDirectMessage(contact: contact)
-        case let .channelMessageReceived(message, channelIndex, scope):
+        case let .channelMessageReceived(message, channelID, scope):
           guard scope.isCurrent else { continue }
           stream.send(.channelMessageReceived(
-            message: message, channelIndex: channelIndex, scope: scope
+            message: message, channelID: channelID, scope: scope
           ))
           appState.ensureClosedChatTailSync().noteChannelMessage(
             radioID: message.radioID,
-            channelIndex: channelIndex
+            channelID: channelID
           )
         case let .roomMessageReceived(message, roomID, scope):
           guard scope.isCurrent else { continue }
@@ -165,8 +165,13 @@ final class MessageEventDispatcher {
       for await event in events {
         guard let appState, !Task.isCancelled, context.isCurrent(appState.connectionManager) else { return }
         stream.send(Self.mapMessageStatusEvent(event))
-        if case .failed = event {
+        switch event {
+        case .failed, .reactionDeleted:
           appState.refreshConversations()
+        case let .reactionStatusResolved(_, _, status, _, _, _) where status.hasFailed:
+          appState.refreshConversations()
+        default:
+          break
         }
       }
     }
@@ -192,6 +197,23 @@ final class MessageEventDispatcher {
       .messageFailed(messageID: messageID)
     case let .reactionAccepted(messageID, summary):
       .reactionReceived(messageID: messageID, summary: summary)
+    case let .reactionStatusResolved(reactionID, messageID, status, summary, contactID, channelID):
+      .reactionStatusResolved(
+        reactionID: reactionID,
+        messageID: messageID,
+        status: status,
+        summary: summary,
+        contactID: contactID,
+        channelID: channelID
+      )
+    case let .reactionDeleted(reactionID, messageID, summary, contactID, channelID):
+      .reactionDeleted(
+        reactionID: reactionID,
+        messageID: messageID,
+        summary: summary,
+        contactID: contactID,
+        channelID: channelID
+      )
     }
   }
 }

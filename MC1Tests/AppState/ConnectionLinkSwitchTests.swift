@@ -125,7 +125,7 @@ struct ConnectionLinkSwitchTests {
       #expect(record.displayHost == "radio.local")
       #expect(await harness.bluetooth.connectCount == 1)
       #expect(await harness.wifi.connectCount == harness.initialWiFiAttempts)
-      #expect(harness.appState.connectionUI.showingConnectionFailedAlert)
+      #expect(harness.appState.connectionUI.connectionAlert.isPresented)
       #expect(harness.manager.currentTransportType == nil)
     }
   }
@@ -178,7 +178,7 @@ struct ConnectionLinkSwitchTests {
       #expect(harness.appState.connectionLinkSwitch == nil)
       #expect(harness.manager.connectionState == .disconnected)
       #expect(harness.manager.currentTransportType == nil)
-      #expect(!harness.appState.connectionUI.showingConnectionFailedAlert)
+      #expect(!harness.appState.connectionUI.connectionAlert.isPresented)
     }
   }
 
@@ -253,7 +253,7 @@ struct ConnectionLinkSwitchTests {
       #expect(await harness.wifi.connectCount == harness.initialWiFiAttempts + 1)
       #expect(await harness.wifi.connectionInfo?.host == "radio.local")
       #expect(await harness.wifi.connectionInfo?.port == 4242)
-      #expect(harness.appState.connectionUI.showingConnectionFailedAlert)
+      #expect(harness.appState.connectionUI.connectionAlert.isPresented)
     }
   }
 
@@ -266,7 +266,7 @@ struct ConnectionLinkSwitchTests {
       #expect(await harness.wifi.connectionInfo?.host == "radio.example")
       #expect(await harness.wifi.connectionInfo?.port == 4242)
       #expect(await harness.bluetooth.connectCount == harness.initialBluetoothAttempts)
-      #expect(harness.appState.connectionUI.showingConnectionFailedAlert)
+      #expect(harness.appState.connectionUI.connectionAlert.isPresented)
       #expect(harness.appState.connectionLinkSwitch?.wifi == ConnectionLinkWiFiDial(host: "radio.example", port: 4242))
     }
   }
@@ -289,7 +289,7 @@ struct ConnectionLinkSwitchTests {
 
       #expect(harness.appState.connectionLinkSwitch == nil)
       #expect(await harness.wifi.connectCount == 0)
-      #expect(!harness.appState.connectionUI.showingConnectionFailedAlert)
+      #expect(!harness.appState.connectionUI.connectionAlert.isPresented)
     }
   }
 
@@ -308,7 +308,7 @@ struct ConnectionLinkSwitchTests {
       try await host.runWrite { runtime in
         try runtime.applyPureStoreMutation(
           mutation: .updateDeviceWifiEndpoint(
-            deviceId: harness.device.id.ffiBytes,
+            radioId: .init(harness.device.radioID),
             host: "other.example",
             port: 9,
             displayName: nil
@@ -343,7 +343,7 @@ struct ConnectionLinkSwitchTests {
       try await host.runWrite { runtime in
         try runtime.applyPureStoreMutation(
           mutation: .updateDeviceWifiEndpoint(
-            deviceId: harness.device.id.ffiBytes,
+            radioId: .init(harness.device.radioID),
             host: "other.example",
             port: 9,
             displayName: nil

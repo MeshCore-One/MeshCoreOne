@@ -127,6 +127,18 @@ final class ChatViewModel {
     coordinator?.messagesByID ?? [:]
   }
 
+  var activeOutgoingReactions: [ReactionDTO] {
+    coordinator?.activeOutgoingReactions ?? []
+  }
+
+  var failedOutgoingReactions: [ReactionDTO] {
+    coordinator?.failedOutgoingReactions ?? []
+  }
+
+  func activeOutgoingReactions(forMessageID messageID: UUID) -> [ReactionDTO] {
+    coordinator?.activeOutgoingReactions(forMessageID: messageID) ?? []
+  }
+
   /// Current contact being chatted with. `timeline.conversation` is not
   /// mirrored from here: the load paths assign it via `stageOpen`/`open`,
   /// and DTO refreshes assign it directly alongside this property.
@@ -465,6 +477,9 @@ final class ChatViewModel {
   static func copyForEnqueueFailure(_ error: Error) -> String {
     if case MessageServiceError.notConnected = error {
       return L10n.Chats.Chats.Alert.UnableToSend.message
+    }
+    if case MessageServiceError.channelNotSlotted = error {
+      return MessageServiceError.channelNotSlotted.userFacingMessage
     }
     return L10n.Chats.Chats.Error.sendQueuePersistFailed
   }

@@ -137,14 +137,15 @@ public final class MockAccessorySetupKitService: DevicePairingService {
     pairedAccessories.map { (id: $0.bluetoothIdentifier, name: $0.displayName) }
   }
 
-  public func removeDevice(_ id: UUID) async throws {
+  @discardableResult
+  public func removeDevice(_ id: UUID) async throws -> DevicePairingRemovalOutcome {
     if requiresActiveSession, !isSessionActive {
       try await activateSession()
       guard isSessionActive else {
         throw AccessorySetupKitError.sessionNotActive
       }
     }
-    guard let accessory = accessory(for: id) else { return }
+    guard let accessory = accessory(for: id) else { return .notFound }
     removeAccessoryCallCount += 1
     lastRemovedDeviceID = accessory.bluetoothIdentifier
     if let gate = removeAccessoryGate {
@@ -170,6 +171,7 @@ public final class MockAccessorySetupKitService: DevicePairingService {
     if emitAccessoryRemovedDuringRemoveDevice {
       delegate?.devicePairing(self, didRemoveDeviceWithID: id)
     }
+    return .removed
   }
 
   public func renameDevice(_ id: UUID) async throws {

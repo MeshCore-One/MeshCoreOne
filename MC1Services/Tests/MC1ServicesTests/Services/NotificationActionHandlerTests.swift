@@ -83,8 +83,9 @@ struct NotificationActionHandlerTests {
     services.notificationService.setStringProvider(MockStringProvider())
     let handler = services.notificationActionHandler
 
-    #expect(handler.channelDisplayName(name: "Rescue Net", index: 2) == "Rescue Net")
-    #expect(handler.channelDisplayName(name: nil, index: 3) == "Localized Channel 3")
+    #expect(handler.channelDisplayName(name: "Rescue Net", slotIndex: 2) == "Rescue Net")
+    #expect(handler.channelDisplayName(name: nil, slotIndex: 3) == "Localized Channel 3")
+    #expect(handler.channelDisplayName(name: nil, slotIndex: nil) == "Channel")
   }
 
   @Test
@@ -140,8 +141,9 @@ struct NotificationActionHandlerTests {
 
   @Test
   @MainActor
-  func `handleChannelMarkAsRead clears channel unreads, mentions, and conversation notifications`() async throws {
+  func `handleChannelMarkAsRead clears channel unreads, mentions, and conversation notifications by channelID`() async throws {
     let radioID = UUID()
+    let channelID = UUID()
     let recorder = ActionSystemRecorder()
     let notificationService = NotificationService(
       notificationDefaults: .standard,
@@ -151,6 +153,7 @@ struct NotificationActionHandlerTests {
       devices: [.init(radioID: radioID)],
       channels: [
         .init(
+          id: channelID,
           radioID: radioID,
           index: 2,
           unreadCount: 4,
@@ -168,7 +171,7 @@ struct NotificationActionHandlerTests {
     )
 
     let matchContent = UNMutableNotificationContent()
-    matchContent.userInfo = ["channelIndex": 2, "radioID": radioID.uuidString]
+    matchContent.userInfo = ["channelID": channelID.uuidString, "radioID": radioID.uuidString]
     recorder.requests = [
       UNNotificationRequest(identifier: "ch1", content: matchContent, trigger: nil),
       UNNotificationRequest(identifier: "ch2", content: matchContent, trigger: nil)
@@ -176,14 +179,132 @@ struct NotificationActionHandlerTests {
 
     await services.notificationActionHandler.handleChannelMarkAsRead(
       radioID: radioID,
-      channelIndex: 2,
+      channel: .channelID(channelID),
       messageID: UUID()
     )
 
-    let updated = try #require(try await store.fetchChannel(radioID: radioID, index: 2))
+    let updated = try #require(try await store.fetchChannel(id: channelID))
     #expect(updated.unreadCount == 0)
     #expect(updated.unreadMentionCount == 0)
     #expect(recorder.removed == ["ch1", "ch2"])
+  }
+
+  @Test
+  @MainActor
+  func `handleChannelMarkAsRead resolves pre-upgrade legacySlotIndex fallback via fetchChannel(radioID:index:)`() async throws {
+    let radioID = UUID()
+    let channelID = UUID()
+    let recorder = ActionSystemRecorder()
+    let notificationService = NotificationService(
+      notificationDefaults: .standard,
+      systemOperations: recorder.operations
+    )
+    let (runtime, store) = try TestRustSeed.open(
+      devices: [.init(radioID: radioID)],
+      channels: [
+        .init(
+          id: channelID,
+          radioID: radioID,
+          index: 2,
+          unreadCount: 3,
+          unreadMentionCount: 1
+        )
+      ]
+    )
+    defer { runtime.shutdown() }
+    let services = ServiceContainer(
+      host: runtime.host,
+      dataStore: store,
+      radioID: radioID,
+      notificationService: notificationService,
+      assignSharedDebugLogBuffer: false
+    )
+
+    let legacyContent = UNMutableNotificationContent()
+    legacyContent.userInfo = ["channelIndex": 2, "radioID": radioID.uuidString]
+    recorder.requests = [
+      UNNotificationRequest(identifier: "legacy-ch", content: legacyContent, trigger: nil)
+    ]
+
+    await services.notificationActionHandler.handleChannelMarkAsRead(
+      radioID: radioID,
+      channel: .legacySlotIndex(2),
+      messageID: UUID()
+    )
+
+    let updated = try #require(try await store.fetchChannel(id: channelID))
+    #expect(updated.unreadCount == 0)
+    #expect(updated.unreadMentionCount == 0)
+    #expect(recorder.removed == ["legacy-ch"])
+  }
+
+  @Test
+  @MainActor
+  func `handleChannelQuickReply rejects unslotted channels even when connected and posts failure notification`() async throws {
+    let runtime = try TestRustRuntime()
+    defer { runtime.shutdown() }
+    let store = RustDataStore(host: runtime.host)
+    let link = TestMeshLink(nodeName: "QuickReplyRadio")
+    let seededRadioID = UUID()
+    let unslottedID = UUID()
+
+    try await store.saveDevice(
+      DeviceDTO.testFixture(
+        radioID: seededRadioID,
+        publicKey: link.publicKey,
+        nodeName: "QuickReplyRadio"
+      )
+    )
+    try await store.saveChannel(
+      ChannelDTO(
+        id: unslottedID,
+        radioID: seededRadioID,
+        slotIndex: nil,
+        kind: .private,
+        name: "Archived",
+        secret: Data(repeating: 0x5A, count: 16),
+        isEnabled: true,
+        lastMessageDate: nil,
+        unreadCount: 1
+      )
+    )
+
+    let (_, radioID) = try await runtime.connectLink(link)
+    #expect(radioID == seededRadioID)
+    let persisted = try #require(try await store.fetchChannel(id: unslottedID))
+    #expect(persisted.slotIndex == nil)
+
+    let recorder = ActionSystemRecorder()
+    let notificationService = NotificationService(
+      notificationDefaults: .standard,
+      systemOperations: recorder.operations
+    )
+    await notificationService.checkAuthorizationStatus()
+
+    let services = ServiceContainer(
+      host: runtime.host,
+      dataStore: store,
+      radioID: radioID,
+      notificationService: notificationService,
+      assignSharedDebugLogBuffer: false
+    )
+    services.notificationActionHandler.configure(
+      isConnectionReady: { $0 == radioID },
+      localNodeName: { "QuickReplyRadio" }
+    )
+    let sentBefore = link.sentFrames.count
+
+    await services.notificationActionHandler.handleChannelQuickReply(
+      radioID: radioID,
+      channel: .channelID(unslottedID),
+      text: "Should not send"
+    )
+
+    #expect(link.sentFrames.count == sentBefore)
+    #expect(try await store.fetchMessages(radioID: radioID, channelID: unslottedID).isEmpty)
+    let failureRequest = try #require(recorder.posted.first)
+    #expect(failureRequest.content.userInfo["channelID"] as? String == unslottedID.uuidString)
+    #expect(failureRequest.content.userInfo["type"] as? String == "channelQuickReplyFailed")
   }
 
   @Test
@@ -236,13 +357,16 @@ struct NotificationActionHandlerTests {
 @MainActor
 private final class ActionSystemRecorder {
   var requests: [UNNotificationRequest] = []
+  var posted: [UNNotificationRequest] = []
   var removed: [String] = []
 
   var operations: NotificationService.SystemOperations {
     .init(
       setBadgeCount: { _ in },
       deliveredRequests: { self.requests },
-      removeDeliveredNotifications: { self.removed.append(contentsOf: $0) }
+      removeDeliveredNotifications: { self.removed.append(contentsOf: $0) },
+      addNotificationRequest: { self.posted.append($0) },
+      authorizationStatus: { .authorized }
     )
   }
 }

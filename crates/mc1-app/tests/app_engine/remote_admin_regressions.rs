@@ -10,9 +10,9 @@ use mc1_app::{
     TransportDirective, WriteOutcome,
 };
 use mc1_codecs::{LinkGeneration, PublicKey};
+use mc1_store::backup::dto::{BroadcastDeliveryStatus, RoomMessageStatus};
 use mc1_store::db::StoragePaths;
 use mc1_store::db::pool::SqliteStore;
-use mc1_store::store::messages::MESSAGE_STATUS_DELIVERED;
 use mc1_store::store::rooms::{REMOTE_NODE_ROLE_REPEATER, REMOTE_NODE_ROLE_SENSOR};
 use meshcore::{CommandCode, ContactType, ErrorCode, ResponseCode, TextType};
 use std::sync::Arc;
@@ -138,14 +138,12 @@ fn retry_room_message_advances_wire_ts_after_reconnect_relogin_and_room_cli() {
         send_confirmed_frame([2; 4], 50),
         clk(3_020, 20),
     );
+    let saved_post_b = store.fetch_room_message(post_b).unwrap().unwrap();
     assert_eq!(
-        store
-            .fetch_room_message(post_b)
-            .unwrap()
-            .unwrap()
-            .status_raw_value,
-        MESSAGE_STATUS_DELIVERED
+        saved_post_b.status,
+        RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
     );
+    assert_eq!(saved_post_b.ack_code, Some(u32::from_le_bytes([2; 4])));
 
     let _ = engine
         .step(
@@ -873,7 +871,11 @@ fn room_post_wire_timestamp_exceeds_companion_rtc_same_second_login_cli_and_posi
             clk(post_mono + 20, op_unix),
         );
         let persisted = store.fetch_room_message(post_id).unwrap().unwrap();
-        assert_eq!(persisted.status_raw_value, MESSAGE_STATUS_DELIVERED);
+        assert_eq!(
+            persisted.status,
+            RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
+        );
+        assert_eq!(persisted.ack_code, Some(u32::from_le_bytes([0xD1; 4])));
         assert_eq!(persisted.timestamp, wire_ts);
     }
 }
@@ -1299,7 +1301,11 @@ fn same_second_status_request_advances_room_login_and_post_wire_timestamp() {
         clk(t0 + 70, elapsed_secs),
     );
     let persisted = store.fetch_room_message(post_id).unwrap().unwrap();
-    assert_eq!(persisted.status_raw_value, MESSAGE_STATUS_DELIVERED);
+    assert_eq!(
+        persisted.status,
+        RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
+    );
+    assert_eq!(persisted.ack_code, Some(u32::from_le_bytes([0xC4; 4])));
     assert_eq!(persisted.timestamp, wire_ts);
 }
 

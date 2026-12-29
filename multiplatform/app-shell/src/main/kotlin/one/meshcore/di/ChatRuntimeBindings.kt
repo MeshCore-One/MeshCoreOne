@@ -72,7 +72,7 @@ interface ChatRuntimeBindings {
                         activeConversation.activeContactID() == key.contactID
                     is ChatConversationID.ConversationKey.Channel -> {
                         val open = activeConversation.activeChannel()
-                        open != null && open.radioID == id.radioID && open.index == key.channelIndex
+                        open != null && open.radioID == id.radioID && open.channelID == key.channelID
                     }
                 }
             },

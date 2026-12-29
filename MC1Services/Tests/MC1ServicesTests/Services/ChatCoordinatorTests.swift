@@ -559,6 +559,133 @@ struct ChatCoordinatorTests {
     #expect(rebuiltIDs.value == [first.id, second.id, third.id])
     #expect(coordinator.renderStateID == renderIDBefore &+ 1)
   }
+
+  @Test
+  func `active outgoing reaction tracking filters by conversation and reconciles status and delete events`() async throws {
+    let radioID = UUID()
+    let contactID = UUID()
+    let otherContactID = UUID()
+    let targetMessage = MessageDTO.testDirectMessage(
+      radioID: radioID,
+      contactID: contactID,
+      text: "Target message",
+      timestamp: 1000,
+      status: .delivered
+    )
+    let otherMessage = MessageDTO.testDirectMessage(
+      radioID: radioID,
+      contactID: otherContactID,
+      text: "Other conversation",
+      timestamp: 1001,
+      status: .delivered
+    )
+
+    let (runtime, dataStore) = try TestRustSeed.open(
+      devices: [.init(radioID: radioID)],
+      contacts: [
+        .init(id: contactID, radioID: radioID, publicKey: Data(repeating: 0x21, count: 32), name: "Alice"),
+        .init(id: otherContactID, radioID: radioID, publicKey: Data(repeating: 0x22, count: 32), name: "Bob")
+      ],
+      messages: [
+        .init(
+          id: targetMessage.id,
+          radioID: radioID,
+          contactID: contactID,
+          text: targetMessage.text,
+          timestamp: targetMessage.timestamp,
+          status: .delivered
+        ),
+        .init(
+          id: otherMessage.id,
+          radioID: radioID,
+          contactID: otherContactID,
+          text: otherMessage.text,
+          timestamp: otherMessage.timestamp,
+          status: .delivered
+        )
+      ]
+    )
+    defer { runtime.shutdown() }
+
+    let myReaction = ReactionDTO(
+      messageID: targetMessage.id,
+      emoji: "🔥",
+      senderName: "Me",
+      messageHash: "deadbeef",
+      rawText: "🔥\ndeadbeef",
+      receivedAt: Date(timeIntervalSince1970: 1_700_000_110),
+      contactID: contactID,
+      radioID: radioID,
+      status: .outgoingFailed
+    )
+    let otherReaction = ReactionDTO(
+      messageID: otherMessage.id,
+      emoji: "👍",
+      senderName: "Me",
+      messageHash: "cafebabe",
+      rawText: "👍\ncafebabe",
+      receivedAt: Date(timeIntervalSince1970: 1_700_000_111),
+      contactID: otherContactID,
+      radioID: radioID,
+      status: .outgoingFailed
+    )
+    try await dataStore.saveReaction(myReaction)
+    try await dataStore.saveReaction(otherReaction)
+
+    let registry = ChatCoordinatorRegistry(dataStore: dataStore)
+    let coordinator = registry.coordinator(for: .dm(radioID: radioID, contactID: contactID))
+    let owner = TestOwner()
+    let rebuiltIDs = MainActorBox<[UUID]>(value: [])
+    coordinator.bindOwner(
+      owner,
+      role: .interactive,
+      renderItemRebuilder: { id in rebuiltIDs.value.append(id) }
+    )
+    coordinator.replaceAll([targetMessage], owner: owner)
+
+    await coordinator.refreshActiveOutgoingReactions()
+    #expect(coordinator.activeOutgoingReactions.map(\.id) == [myReaction.id])
+    #expect(coordinator.failedOutgoingReactions.map(\.id) == [myReaction.id])
+    #expect(coordinator.activeOutgoingReactions(forMessageID: targetMessage.id).map(\.id) == [myReaction.id])
+
+    coordinator.applyReactionStatusResolved(
+      reactionID: myReaction.id,
+      messageID: targetMessage.id,
+      status: .outgoingPending,
+      summary: [],
+      contactID: contactID,
+      channelID: nil,
+      owner: owner
+    )
+    #expect(coordinator.activeOutgoingReactions.map(\.id) == [myReaction.id])
+    #expect(coordinator.failedOutgoingReactions.isEmpty)
+
+    let sentSummary = [ReactionSummaryItem(emoji: "🔥", count: 1)]
+    coordinator.applyReactionStatusResolved(
+      reactionID: myReaction.id,
+      messageID: targetMessage.id,
+      status: .outgoingSent,
+      summary: sentSummary,
+      contactID: contactID,
+      channelID: nil,
+      owner: owner
+    )
+    #expect(coordinator.activeOutgoingReactions.isEmpty)
+    #expect(coordinator.messagesByID[targetMessage.id]?.reactionSummaryItems == sentSummary)
+    #expect(coordinator.messagesByID[targetMessage.id]?.reactionSummary == "🔥:1")
+
+    coordinator.applyReactionDeleted(
+      reactionID: myReaction.id,
+      messageID: targetMessage.id,
+      summary: [],
+      contactID: contactID,
+      channelID: nil,
+      owner: owner
+    )
+    #expect(coordinator.messagesByID[targetMessage.id]?.reactionSummaryItems.isEmpty == true)
+    #expect(coordinator.messagesByID[targetMessage.id]?.reactionSummary == nil)
+    #expect(rebuiltIDs.value.count == 3)
+  }
 }
 
 @MainActor

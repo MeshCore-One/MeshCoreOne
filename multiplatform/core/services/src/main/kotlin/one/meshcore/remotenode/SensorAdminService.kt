@@ -5,8 +5,8 @@ import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.rust.RustRuntimeHost
-import one.meshcore.rustffi.toFfiBytes
-import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.rust.ffi.toFfiBytes
+import one.meshcore.rust.ffi.toMc1Uuid
 import uniffi.mc1_app.LoginPasswordPersistence
 import uniffi.mc1_app.LoginPasswordSource
 import uniffi.mc1_ffi.FfiRemoteLoginTarget

@@ -56,17 +56,15 @@ extension ChatTimeline {
     return outcome
   }
 
-  /// Merges buffered tail arrivals into `existing` in canonical order, filtering hidden outgoing reactions and duplicates.
+  /// Merges buffered tail arrivals into `existing` in canonical order, filtering duplicates.
   static func mergeBufferedTailArrivals(
     into existing: [MessageDTO],
     buffered: [MessageDTO],
-    isDM: Bool,
-    bake: ChatMessageBakeState,
     oldestCursor: MessagePageCursor?,
     newestCursor: MessagePageCursor?
   ) -> TailMergeResult {
     let existingIDs = Set(existing.map(\.id))
-    let visible = bake.filterOutgoingReactionMessages(buffered, isDM: isDM)
+    let visible = buffered
       .filter { !existingIDs.contains($0.id) }
       .sorted { MessagePageCursor(from: $0).isOlder(than: MessagePageCursor(from: $1)) }
 
@@ -109,8 +107,7 @@ extension ChatTimeline {
 
   /// Awaits rendered items while draining any tail arrivals buffered during bake before clearing `hasNewerMessages`.
   func reattachLiveTailWhenBaked(
-    coordinator: ChatCoordinator,
-    isDM: Bool
+    coordinator: ChatCoordinator
   ) async -> [MessageDTO] {
     var drainedMessages: [MessageDTO] = []
     while true {
@@ -129,8 +126,6 @@ extension ChatTimeline {
       let merged = Self.mergeBufferedTailArrivals(
         into: coordinator.messages,
         buffered: batch,
-        isDM: isDM,
-        bake: bake,
         oldestCursor: coordinator.renderState.oldestCursor,
         newestCursor: coordinator.renderState.newestCursor
       )

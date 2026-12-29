@@ -18,7 +18,7 @@ struct DeviceSelectionConnectionTests {
 
     #expect(harness.appState.connectionUI.queuedSavedDeviceConnection == nil)
     #expect(harness.appState.connectionState == .disconnected)
-    #expect(!harness.appState.connectionUI.showingConnectionFailedAlert)
+    #expect(!harness.appState.connectionUI.connectionAlert.isPresented)
   }
 
   @Test
@@ -35,7 +35,7 @@ struct DeviceSelectionConnectionTests {
 
     harness.appState.handleDeviceSelectionSheetDismissed()
     try await waitUntil("wifi should be attempted after dismissal") {
-      harness.appState.connectionUI.showingConnectionFailedAlert
+      harness.appState.connectionUI.connectionAlert.isPresented
     }
 
     #expect(await wifi.connectCount == 1)
@@ -52,11 +52,11 @@ struct DeviceSelectionConnectionTests {
       let peripheralID = try #require(device.bluetoothPeripheralID)
       harness.appState.connectionUI.queueSavedDeviceConnection(device, target: .bluetooth(peripheralID: peripheralID))
       #expect(await harness.bluetooth.connectCount == harness.initialBluetoothAttempts)
-      #expect(!harness.appState.connectionUI.showingConnectionFailedAlert)
+      #expect(!harness.appState.connectionUI.connectionAlert.isPresented)
 
       harness.appState.handleDeviceSelectionSheetDismissed()
       try await waitUntil("the selected Bluetooth transport should be dialed") {
-        harness.appState.connectionUI.showingConnectionFailedAlert
+        harness.appState.connectionUI.connectionAlert.isPresented
       }
       harness.appState.handleDeviceSelectionSheetDismissed()
 
@@ -66,8 +66,9 @@ struct DeviceSelectionConnectionTests {
       #expect(harness.manager.wifiTransport == nil)
       #expect(harness.appState.connectedDevice == nil)
       #expect(harness.manager.connectionIntent == .wantsConnection)
-      #expect(harness.appState.connectionUI.failedPairingDeviceID == device.id)
-      #expect(harness.appState.connectionUI.pairingFailureKind == .authentication)
+      let failure = try #require(harness.appState.connectionUI.connectionAlert.pairingFailure)
+      #expect(failure.deviceID == device.id)
+      #expect(failure.kind == .authentication)
     }
   }
 
@@ -104,7 +105,7 @@ struct DeviceSelectionConnectionTests {
 
   private func makeDevice() -> DeviceDTO {
     DeviceDTO.testFixture(
-      id: UUID(),
+      radioID: UUID(),
       publicKey: Data(repeating: 0x01, count: ProtocolLimits.publicKeySize),
       nodeName: "Radio",
       connectionMethods: [

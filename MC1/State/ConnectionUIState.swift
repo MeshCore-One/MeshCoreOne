@@ -55,30 +55,7 @@ final class ConnectionUIState {
 
   // MARK: - Connection Alerts & Pairing
 
-  /// Whether to show connection failure alert
-  var showingConnectionFailedAlert = false
-
-  /// Message for connection failure alert
-  var connectionFailedMessage: String?
-
-  /// Optional override for the connection-failed alert title. nil falls back
-  /// to L10n.Localizable.Alert.ConnectionFailed.title ("Connection Failed").
-  var connectionFailedTitle: String?
-
-  /// Variant of the pairing-failure alert when `failedPairingDeviceID` is set.
-  /// Drives action-button selection in `ContentView` so the discriminant is an
-  /// explicit semantic signal rather than a "title text happens to be non-nil"
-  /// heuristic. A future caller that sets a title for non-auth reasons can't
-  /// silently flip the user from a non-destructive Try Again into a destructive
-  /// Remove and Try Again — that mistake destroys a working bond.
-  var pairingFailureKind: PairingFailureKind?
-
-  /// Device ID that failed pairing (wrong PIN) - for recovery UI
-  var failedPairingDeviceID: UUID? {
-    didSet { pairingFailureEpisodeID = UUID() }
-  }
-
-  private(set) var pairingFailureEpisodeID = UUID()
+  private(set) var connectionAlert: ConnectionAlertState = .none
 
   /// Device ID that triggered "connected to other app" warning - alert shown when non-nil
   var otherAppWarningDeviceID: UUID?
@@ -379,22 +356,10 @@ final class ConnectionUIState {
 
   // MARK: - Connection Failure Routing
 
-  /// Routes a generic (non-pairing) connection failure. Clears
-  /// `connectionFailedTitle`, `pairingFailureKind`, and `failedPairingDeviceID`
-  /// so a prior `presentPairingFailure` can't leak stale state onto an unrelated
-  /// failure and flip the OK-only alert into the destructive re-pair variant.
   func presentConnectionFailure(message: String?) {
-    connectionFailedTitle = nil
-    pairingFailureKind = nil
-    failedPairingDeviceID = nil
-    connectionFailedMessage = message
-    showingConnectionFailedAlert = true
+    connectionAlert = .connectionFailed(message: message)
   }
 
-  /// Routes a failure from a user-initiated connect to an already-paired radio.
-  /// An authentication failure means the saved bond is dead, so surface the
-  /// guided re-pair recovery immediately rather than an OK-only alert that
-  /// leaves the responder with no way forward.
   func presentSavedDeviceConnectFailure(deviceID: UUID, error: Error) {
     switch error {
     case BLEError.deviceConnectedToOtherApp:
@@ -406,44 +371,72 @@ final class ConnectionUIState {
     }
   }
 
-  /// Fresh-pair failure. A rejected PIN uses distinct copy from a dead saved
-  /// bond; every other failure shares `presentPairingFailure`.
   func presentFreshPairingFailure(_ error: PairingError) {
     guard case let .connectionFailed(deviceID, _) = error, error.isAuthenticationFailure else {
       presentPairingFailure(error)
       return
     }
-    failedPairingDeviceID = deviceID
-    connectionFailedTitle = L10n.Localizable.Alert.PairingFailed.title
-    connectionFailedMessage = pinRejectedMessage
-    pairingFailureKind = .pinRejected
-    showingConnectionFailedAlert = true
+    connectionAlert = .pairingFailed(
+      PairingFailureAlert(
+        deviceID: deviceID,
+        kind: .pinRejected,
+        message: pinRejectedMessage,
+        episodeID: UUID()
+      )
+    )
   }
 
-  /// Clears every field of the pairing-failure alert so a stale "Couldn't Pair"
-  /// cannot present once a connection has succeeded.
   func clearPairingFailure() {
-    showingConnectionFailedAlert = false
-    connectionFailedTitle = nil
-    connectionFailedMessage = nil
-    pairingFailureKind = nil
-    failedPairingDeviceID = nil
+    connectionAlert = .none
+  }
+
+  func clearPairingFailure(matching episodeID: UUID) {
+    guard connectionAlert.pairingFailure?.episodeID == episodeID else { return }
+    connectionAlert = .none
+  }
+
+  func dismissConnectionAlert() {
+    switch connectionAlert {
+    case .none, .connectionFailed:
+      connectionAlert = .none
+    case let .pairingFailed(failure, _):
+      // Keep the episode across SwiftUI button-triggered dismissal until cancel or completion.
+      connectionAlert = .pairingFailed(failure, isPresented: false)
+    }
+  }
+
+  func presentPairingRemovalFailure(episodeID: UUID, message: String) {
+    guard let failure = connectionAlert.pairingFailure, failure.episodeID == episodeID else { return }
+    connectionAlert = .pairingFailed(
+      PairingFailureAlert(
+        deviceID: failure.deviceID,
+        kind: failure.kind,
+        message: message,
+        episodeID: failure.episodeID
+      )
+    )
   }
 
   func presentPairingFailure(_ error: PairingError) {
     switch error {
     case let .connectionFailed(deviceID, _):
-      failedPairingDeviceID = deviceID
+      let kind: PairingFailureKind
+      let message: String
       if error.isAuthenticationFailure {
-        connectionFailedTitle = L10n.Localizable.Alert.PairingFailed.title
-        connectionFailedMessage = authenticationFailedMessage
-        pairingFailureKind = .authentication
+        kind = .authentication
+        message = authenticationFailedMessage
       } else {
-        connectionFailedTitle = nil
-        connectionFailedMessage = L10n.Onboarding.DeviceScan.Error.connectionFailed
-        pairingFailureKind = .transient
+        kind = .transient
+        message = L10n.Onboarding.DeviceScan.Error.connectionFailed
       }
-      showingConnectionFailedAlert = true
+      connectionAlert = .pairingFailed(
+        PairingFailureAlert(
+          deviceID: deviceID,
+          kind: kind,
+          message: message,
+          episodeID: UUID()
+        )
+      )
     }
   }
 
@@ -460,19 +453,66 @@ final class ConnectionUIState {
   }
 }
 
-/// Variant of the pairing-failure alert. Determines whether the recovery action
-/// is destructive (auth: must remove the bond) or non-destructive (transient:
-/// keep the bond, just retry).
-enum PairingFailureKind {
-  /// Authentication failed — bond is bad. Recovery requires removing the bond
-  /// and re-pairing.
+enum ConnectionAlertState: Equatable {
+  case none
+  case connectionFailed(message: String?)
+  case pairingFailed(PairingFailureAlert, isPresented: Bool = true)
+
+  var isPresented: Bool {
+    switch self {
+    case .none:
+      false
+    case .connectionFailed:
+      true
+    case let .pairingFailed(_, isPresented):
+      isPresented
+    }
+  }
+
+  var title: String {
+    switch self {
+    case .none, .connectionFailed:
+      L10n.Localizable.Alert.ConnectionFailed.title
+    case let .pairingFailed(failure, _):
+      failure.title
+    }
+  }
+
+  var message: String {
+    switch self {
+    case .none:
+      L10n.Localizable.Alert.ConnectionFailed.defaultMessage
+    case let .connectionFailed(message):
+      message ?? L10n.Localizable.Alert.ConnectionFailed.defaultMessage
+    case let .pairingFailed(failure, _):
+      failure.message
+    }
+  }
+
+  var pairingFailure: PairingFailureAlert? {
+    guard case let .pairingFailed(failure, _) = self else { return nil }
+    return failure
+  }
+}
+
+struct PairingFailureAlert: Equatable {
+  let deviceID: UUID
+  let kind: PairingFailureKind
+  let message: String
+  let episodeID: UUID
+
+  var title: String {
+    switch kind {
+    case .authentication, .pinRejected:
+      L10n.Localizable.Alert.PairingFailed.title
+    case .transient:
+      L10n.Localizable.Alert.ConnectionFailed.title
+    }
+  }
+}
+
+enum PairingFailureKind: Equatable {
   case authentication
-
-  /// A fresh pairing attempt was rejected, typically a wrong PIN. Recovery
-  /// requires removing the half-formed pairing before another attempt.
   case pinRejected
-
-  /// Transient connection failure — bond is good. Recovery prefers a plain
-  /// retry, with destructive remove available as a fallback.
   case transient
 }

@@ -18,8 +18,8 @@ use crate::types::{
     ConnectionPhase, EngineClock, EngineConnectionState, EngineEffect, EngineInput,
 };
 use crate::watchlist::WatchlistRunState;
-use mc1_codecs::{DeviceId, LinkGeneration, MonotonicMillis, PublicKey, RadioId};
-use mc1_store::backup::dto::ConnectionMethodDto;
+use mc1_codecs::{LinkGeneration, MonotonicMillis, PublicKey, RadioId};
+use mc1_store::backup::dto::{BluetoothAddress, RadioEndpoint};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::db::SqliteStore;
 use meshcore::{DeviceCapabilities, ExpandedPrivateKey, SelfInfo};
@@ -105,10 +105,8 @@ impl CompanionRtcMirror {
 pub struct ActiveConnection {
     pub(crate) generation: LinkGeneration,
     pub(crate) lifecycle: ConnectionLifecycle,
-    pub(crate) transport_id: DeviceId,
-    pub(crate) connection_method: Option<ConnectionMethodDto>,
+    pub(crate) endpoint: Option<RadioEndpoint>,
     pub(crate) utc_offset_secs: Option<i32>,
-    pub(crate) device_id: Option<DeviceId>,
     pub(crate) radio_id: Option<RadioId>,
     pub(crate) public_key: Option<PublicKey>,
     pub(crate) firmware_version: u8,
@@ -117,7 +115,7 @@ pub struct ActiveConnection {
     pub(crate) max_channels: u8,
     pub(crate) client_repeat: bool,
     pub(crate) erase_in_progress: bool,
-    pub(crate) awaiting_factory_reset: Option<(UuidBytes, CommandHandle)>,
+    pub(crate) awaiting_factory_reset: Option<(Option<BluetoothAddress>, CommandHandle)>,
     pub(crate) wifi_reboot_pending: bool,
     pub(crate) manufacturer_name: String,
     pub(crate) companion_rtc: CompanionRtcMirror,
@@ -125,6 +123,7 @@ pub struct ActiveConnection {
     pub(crate) radio_private_key: Option<ExpandedPrivateKey>,
     pub(crate) private_key_export_unsupported: bool,
     pub(crate) active_trace_tags: VecDeque<u32>,
+    pub(crate) verified_slots: BTreeSet<u8>,
     pub(crate) sync: SyncState,
     pub(crate) live_discovery: LiveDiscoveryState,
     pub(crate) rx_log: RxLogState,
@@ -138,18 +137,15 @@ pub struct ActiveConnection {
 impl ActiveConnection {
     pub(crate) fn new(
         generation: LinkGeneration,
-        transport_id: DeviceId,
-        connection_method: Option<ConnectionMethodDto>,
+        endpoint: Option<RadioEndpoint>,
         utc_offset_secs: Option<i32>,
         link: RadioLink<CommandTag>,
     ) -> Self {
         Self {
             generation,
             lifecycle: ConnectionLifecycle::Handshaking(HandshakeState::DeviceInfo),
-            transport_id,
-            connection_method,
+            endpoint,
             utc_offset_secs,
-            device_id: None,
             radio_id: None,
             public_key: None,
             firmware_version: 0,
@@ -166,6 +162,7 @@ impl ActiveConnection {
             radio_private_key: None,
             private_key_export_unsupported: false,
             active_trace_tags: VecDeque::new(),
+            verified_slots: BTreeSet::new(),
             sync: SyncState::default(),
             live_discovery: LiveDiscoveryState::default(),
             rx_log: RxLogState::default(),
@@ -192,16 +189,8 @@ impl ActiveConnection {
         }
     }
 
-    pub fn device_id(&self) -> Option<DeviceId> {
-        self.device_id
-    }
-
-    pub fn transport_id(&self) -> DeviceId {
-        self.transport_id
-    }
-
-    pub fn connection_method(&self) -> Option<&ConnectionMethodDto> {
-        self.connection_method.as_ref()
+    pub fn endpoint(&self) -> Option<&RadioEndpoint> {
+        self.endpoint.as_ref()
     }
 
     pub fn radio_id(&self) -> Option<RadioId> {
@@ -214,6 +203,10 @@ impl ActiveConnection {
 
     pub fn self_info(&self) -> Option<&meshcore::SelfInfo> {
         self.link.self_info()
+    }
+
+    pub fn verified_slots(&self) -> &BTreeSet<u8> {
+        &self.verified_slots
     }
 
     pub(crate) fn node_name(&self) -> &str {
@@ -471,6 +464,26 @@ impl AppEngine {
             .map_or(clock.unix.0, |a| a.effective_room_wire_now(clock))
     }
 
+    pub(crate) fn channel_canonical_secret(
+        &self,
+        channel_id: UuidBytes,
+    ) -> AppRes<Option<[u8; 16]>> {
+        if let Some(secret) = self
+            .active
+            .as_ref()
+            .and_then(|a| a.rx_log.channel_secrets.get(&channel_id))
+            .and_then(|s| <[u8; 16]>::try_from(s.as_slice()).ok())
+        {
+            return Ok(Some(secret));
+        }
+        Ok(self.store.fetch_channel_by_id(channel_id)?.and_then(|ch| {
+            <[u8; 16]>::try_from(mc1_store::channel_slots::canonical_channel_secret(
+                &ch.secret,
+            ))
+            .ok()
+        }))
+    }
+
     pub fn next_deadline(&self) -> Option<MonotonicMillis> {
         self.active.as_ref().and_then(|a| {
             let synced_or_ready = matches!(
@@ -521,16 +534,9 @@ impl AppEngine {
                 op_id, radio_id, tag, auth_code, flags, path, mode, clock, fx,
             )?,
             I::TransportConnected {
-                transport_id,
-                connection_method,
+                endpoint,
                 utc_offset_secs,
-            } => self.handle_transport_connected(
-                transport_id,
-                connection_method,
-                utc_offset_secs,
-                clock,
-                fx,
-            )?,
+            } => self.handle_transport_connected(endpoint, utc_offset_secs, clock, fx)?,
             I::TransportDisconnected { generation } => {
                 self.handle_transport_disconnected(generation, fx)?
             }
@@ -604,11 +610,11 @@ impl AppEngine {
             }
             I::SetActiveConversation {
                 contact_id,
-                channel_index,
+                channel_id,
             } => {
                 if let Some(a) = self.active.as_mut() {
                     a.sync.active_conversation_contact = contact_id;
-                    a.sync.active_conversation_channel = channel_index;
+                    a.sync.active_conversation_channel = channel_id;
                 }
             }
             I::SetTextRulesPreference(pref) => {
@@ -663,7 +669,7 @@ impl AppEngine {
             }
             I::EnqueueChannelMessage {
                 message_id,
-                channel_index,
+                channel_id,
                 text,
                 text_type,
                 is_resend,
@@ -672,7 +678,7 @@ impl AppEngine {
                 self.handle_enqueue_channel_message(
                     crate::send_queue::EnqueueChannelMessageRequest {
                         message_id,
-                        channel_index,
+                        channel_id,
                         text,
                         text_type,
                         is_resend,
@@ -682,30 +688,54 @@ impl AppEngine {
                     fx,
                 )?;
             }
-            I::EnqueueReaction {
+            I::EnqueueChannelDatagram {
                 message_id,
+                channel_id,
+                payload_kind,
+                media_blob,
+                is_resend,
+            } => {
+                self.handle_enqueue_channel_datagram(
+                    crate::send_queue::EnqueueChannelDatagramRequest {
+                        message_id,
+                        channel_id,
+                        payload_kind,
+                        media_blob,
+                        is_resend,
+                    },
+                    clock,
+                    fx,
+                )?;
+            }
+            I::EnqueueReaction {
+                reaction_id,
                 target_message_id,
                 emoji,
                 contact_id,
-                channel_index,
+                channel_id,
                 sender_name,
             } => {
                 self.handle_enqueue_reaction(
-                    message_id,
+                    reaction_id,
                     target_message_id,
                     emoji,
                     contact_id,
-                    channel_index,
+                    channel_id,
                     sender_name,
                     clock,
                     fx,
                 )?;
             }
+            I::RetryReaction { reaction_id } => {
+                self.handle_retry_reaction(reaction_id, clock, fx)?;
+            }
+            I::DeleteReaction { reaction_id } => {
+                self.handle_delete_reaction(reaction_id, clock, fx)?;
+            }
             I::BeginRadioErase {
-                device_id,
                 radio_id,
                 is_factory_reset,
-            } => self.handle_begin_radio_erase(device_id, radio_id, is_factory_reset, clock, fx)?,
+            } => self.handle_begin_radio_erase(radio_id, is_factory_reset, clock, fx)?,
             I::PairingRemoved { radio_id, outcome } => {
                 self.handle_pairing_removed(radio_id, outcome, clock, fx)?
             }
@@ -951,6 +981,11 @@ impl AppEngine {
                 op_id,
                 channel_index,
             } => self.handle_channel_write(op_id, channel_index, None, clock, fx)?,
+            I::DeleteChannel {
+                op_id,
+                radio_id,
+                channel_id,
+            } => self.handle_delete_channel(op_id, radio_id, channel_id, clock, fx)?,
             I::AddContact { op_id, contact } => {
                 self.handle_add_contact(op_id, *contact, clock, fx)?
             }
@@ -1064,13 +1099,13 @@ impl AppEngine {
 
         let mut cancel_unsubmitted_factory_reset = None;
         if let Some(rid) = active.radio_id
-            && let Some((pairing_id, _)) = active.awaiting_factory_reset
+            && let Some((bluetooth_address, _)) = active.awaiting_factory_reset
         {
             if factory_reset_dispatched {
                 fx.push(EngineEffect::Transport(
                     crate::types::TransportDirective::RemovePairing {
                         radio_id: rid,
-                        pairing_id,
+                        bluetooth_address,
                     },
                 ));
             } else {
@@ -1082,6 +1117,11 @@ impl AppEngine {
         }
         let tracked_acks = if fail_pending_acks {
             active.send_queue.tracked_acks()
+        } else {
+            Vec::new()
+        };
+        let in_flight_reactions = if fail_pending_acks {
+            active.send_queue.in_flight_reactions()
         } else {
             Vec::new()
         };
@@ -1101,7 +1141,7 @@ impl AppEngine {
         for message_id in failed_retry_room_messages {
             let _ = self.store.update_room_message_status(
                 message_id,
-                mc1_store::store::messages::MESSAGE_STATUS_FAILED,
+                mc1_store::backup::dto::BroadcastDeliveryStatus::Failed,
                 None,
                 None,
             );
@@ -1112,10 +1152,12 @@ impl AppEngine {
         if !tracked_acks.is_empty() {
             self.fail_all_tracked_acks(tracked_acks, fx)?;
         }
+        if !in_flight_reactions.is_empty() {
+            self.fail_all_in_flight_reactions(in_flight_reactions, fx)?;
+        }
         if let Some(rid) = cancel_unsubmitted_factory_reset {
             self.store.cancel_radio_erase(rid.0)?;
         }
-        let _ = self.store.clear_active_connection();
         Ok(())
     }
 }

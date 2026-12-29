@@ -1,10 +1,12 @@
 use crate::engine::AppEngine;
 use crate::error::{AppEngineError, AppRes, Fx};
 use crate::sync_inbound::parse_channel_sender_and_body;
-use crate::sync_inbound_extras::channel_datagram_dedup_key;
 use crate::types::{EngineClock, EngineEffect};
-use mc1_codecs::{PublicKey, RadioId, content_based_dedup_key};
-use mc1_store::channel_slots::PersistedChannelSlot;
+use mc1_codecs::{
+    PublicKey, RadioId, channel_datagram_dedup_key, channel_sender_display_names_match,
+    channel_text_dedup_key,
+};
+use mc1_store::channel_slots::{PersistedChannelSlot, canonical_channel_secret};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::store::RxLogEntryDto;
 use mc1_store::store::diagnostics::{
@@ -143,9 +145,9 @@ fn resolve_flood_region(
 
 #[derive(Default)]
 pub(crate) struct RxLogState {
-    pub(crate) channel_secrets: BTreeMap<u8, ChannelSecret>,
-    pub(crate) channel_indices_by_hash: BTreeMap<u8, Vec<u8>>,
-    pub(crate) channel_names: BTreeMap<u8, String>,
+    pub(crate) channel_secrets: BTreeMap<UuidBytes, ChannelSecret>,
+    pub(crate) channel_ids_by_hash: BTreeMap<u8, Vec<UuidBytes>>,
+    pub(crate) channel_names: BTreeMap<UuidBytes, String>,
     pub(crate) contact_x25519_by_key: BTreeMap<[u8; 32], X25519PublicKey>,
     pub(crate) contact_dm_secrets_by_key: BTreeMap<[u8; 32], Secret<[u8; 32]>>,
     pub(crate) scope_key_cache: Vec<(String, [u8; 16])>,
@@ -154,7 +156,7 @@ pub(crate) struct RxLogState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RxLogDecryptOutcome {
     Channel {
-        channel_index: u8,
+        channel_id: UuidBytes,
         channel_name: String,
         decoded: DecodedChannelPayload,
     },
@@ -183,11 +185,11 @@ impl RxLogState {
             PayloadType::GroupText | PayloadType::GroupData => {
                 if packet_payload.len() < MIN_CHANNEL_RX_PAYLOAD_LEN {
                     RxLogDecryptOutcome::NotApplicable
-                } else if let Some((channel_index, channel_name, decoded)) =
+                } else if let Some((channel_id, channel_name, decoded)) =
                     self.decrypt_channel_payload(payload_type, packet_payload)
                 {
                     RxLogDecryptOutcome::Channel {
-                        channel_index,
+                        channel_id,
                         channel_name,
                         decoded,
                     }
@@ -228,19 +230,20 @@ impl RxLogState {
 
     pub(crate) fn set_channels_from_slots(&mut self, slots: &[PersistedChannelSlot]) {
         self.channel_secrets.clear();
-        self.channel_indices_by_hash.clear();
+        self.channel_ids_by_hash.clear();
         self.channel_names.clear();
         let mut sorted: Vec<_> = slots.iter().collect();
         sorted.sort_by_key(|s| s.slot.0);
         for slot in sorted {
+            let cid = slot.id.0;
+            if self.channel_secrets.contains_key(&cid) {
+                continue;
+            }
             let secret = slot.secret.clone();
-            let (idx, hash) = (slot.slot.0, channel_hash_bytes(secret.as_slice()));
-            self.channel_secrets.insert(idx, secret);
-            self.channel_names.insert(idx, slot.name.clone());
-            self.channel_indices_by_hash
-                .entry(hash)
-                .or_default()
-                .push(idx);
+            let hash = channel_hash_bytes(secret.as_slice());
+            self.channel_secrets.insert(cid, secret);
+            self.channel_names.insert(cid, slot.name.clone());
+            self.channel_ids_by_hash.entry(hash).or_default().push(cid);
         }
     }
 
@@ -335,27 +338,27 @@ impl RxLogState {
         &self,
         payload_type: PayloadType,
         packet_payload: &[u8],
-    ) -> Option<(u8, String, DecodedChannelPayload)> {
+    ) -> Option<(UuidBytes, String, DecodedChannelPayload)> {
         if packet_payload.len() < MIN_CHANNEL_RX_PAYLOAD_LEN {
             return None;
         }
         let (wire_hash, encrypted) = (packet_payload[0], &packet_payload[1..]);
-        self.channel_indices_by_hash
+        self.channel_ids_by_hash
             .get(&wire_hash)?
             .iter()
             .copied()
-            .find_map(|idx| {
+            .find_map(|cid| {
                 let decoded = try_decrypt_channel_with_secret(
                     payload_type,
                     encrypted,
-                    self.channel_secrets.get(&idx)?,
+                    self.channel_secrets.get(&cid)?,
                 )?;
                 Some((
-                    idx,
+                    cid,
                     self.channel_names
-                        .get(&idx)
+                        .get(&cid)
                         .cloned()
-                        .unwrap_or_else(|| format!("Channel {idx}")),
+                        .unwrap_or_else(|| String::from("Channel")),
                     decoded,
                 ))
             })
@@ -406,6 +409,7 @@ fn recompute_entry_region_update(
     entry: &RxLogEntryDto,
     added: &[(String, [u8; 16])],
     removed: &BTreeSet<String>,
+    channel_secrets: &BTreeMap<UuidBytes, [u8; 16]>,
 ) -> Option<(RxLogRegionUpdate, Option<MessageRegionTarget>)> {
     let route_type = u8::try_from(entry.route_type)
         .ok()
@@ -448,10 +452,11 @@ fn recompute_entry_region_update(
     }
     let target = if entry.sender_timestamp.is_none()
         && entry.payload_type == i64::from(PayloadType::GroupData.as_byte())
-        && let Some(Ok(channel_index)) = entry.channel_index.map(u8::try_from)
+        && let Some(channel_id) = entry.channel_id
         && let (Some(dt), Some(data)) = (entry.datagram_data_type, entry.datagram_data.as_deref())
-        && let Some(dedup_key) = channel_datagram_dedup_key(channel_index, dt, data)
+        && let Some(secret) = channel_secrets.get(&channel_id)
     {
+        let dedup_key = channel_datagram_dedup_key(secret, dt, data);
         Some(MessageRegionTarget::Datagram {
             dedup_key,
             received_at: entry.received_at,
@@ -462,9 +467,9 @@ fn recompute_entry_region_update(
         .sender_timestamp
         .and_then(|raw| u32::try_from(raw).ok())
     {
-        if let Some(channel_index) = entry.channel_index.and_then(|raw| u8::try_from(raw).ok()) {
+        if let Some(channel_id) = entry.channel_id {
             Some(MessageRegionTarget::Channel(ChannelMessageRegionUpdate {
-                channel_index,
+                channel_id,
                 sender_timestamp: sender_ts,
                 region_scope,
                 region_scope_matches,
@@ -537,7 +542,7 @@ impl AppEngine {
                     continue;
                 };
                 if let RxLogDecryptOutcome::Channel {
-                    channel_index,
+                    channel_id,
                     channel_name,
                     decoded,
                 } = active
@@ -551,7 +556,7 @@ impl AppEngine {
                     let meta = was_unmatched.then(|| RxRepeatMeta::from_entry(&entry));
                     updates.push(RxLogDecryptionUpdate {
                         id: entry.id,
-                        channel_index: Some(channel_index),
+                        channel_id: Some(channel_id),
                         channel_name: Some(channel_name),
                         sender_timestamp,
                         decoded_text,
@@ -559,7 +564,7 @@ impl AppEngine {
                         datagram_data,
                     });
                     if let Some(meta) = meta {
-                        reprocessed.push((meta, channel_index, decoded));
+                        reprocessed.push((meta, channel_id, decoded));
                     }
                 }
             }
@@ -567,8 +572,8 @@ impl AppEngine {
         if !updates.is_empty() {
             self.store.batch_update_rx_log_decryption(&updates)?;
             fx.push(EngineEffect::Dirty(crate::types::DirtyScopes::RX_LOG));
-            for (meta, ch_idx, decoded) in reprocessed {
-                self.process_rx_entry_for_repeats(radio_id, &meta, ch_idx, &decoded, fx)?;
+            for (meta, ch_id, decoded) in reprocessed {
+                self.process_rx_entry_for_repeats(radio_id, &meta, ch_id, &decoded, fx)?;
             }
         }
         Ok(())
@@ -625,7 +630,7 @@ impl AppEngine {
                                 text,
                             } => Some(RxLogDecryptionUpdate {
                                 id: e.id,
-                                channel_index: None,
+                                channel_id: None,
                                 channel_name: None,
                                 sender_timestamp: Some(sender_timestamp),
                                 decoded_text: text,
@@ -666,6 +671,22 @@ impl AppEngine {
         let entries = self
             .store
             .fetch_entries_with_transport_code(radio_id.0, RX_LOG_KEEP_COUNT)?;
+        let mut channel_secrets: BTreeMap<UuidBytes, [u8; 16]> = self
+            .store
+            .fetch_channels(radio_id.0)?
+            .into_iter()
+            .filter_map(|ch| {
+                let secret = <[u8; 16]>::try_from(canonical_channel_secret(&ch.secret)).ok()?;
+                Some((ch.id, secret))
+            })
+            .collect();
+        if let Some(active) = self.active.as_ref() {
+            for (&cid, secret) in &active.rx_log.channel_secrets {
+                if let Ok(bytes) = <[u8; 16]>::try_from(secret.as_slice()) {
+                    channel_secrets.insert(cid, bytes);
+                }
+            }
+        }
         let (mut rx_updates, mut datagram_updates, mut channel_updates, mut dm_updates) = (
             Vec::new(),
             BTreeMap::<String, (f64, Option<String>, Vec<String>)>::new(),
@@ -674,7 +695,8 @@ impl AppEngine {
         );
 
         for entry in &entries {
-            let Some((rx_update, target)) = recompute_entry_region_update(entry, &added, &removed)
+            let Some((rx_update, target)) =
+                recompute_entry_region_update(entry, &added, &removed, &channel_secrets)
             else {
                 continue;
             };
@@ -756,7 +778,7 @@ impl AppEngine {
         };
         let packet_hash = encode_hex_lower(&parsed.packet_hash());
         let (
-            channel_index,
+            channel_id,
             channel_name,
             sender_timestamp,
             decrypt_status,
@@ -769,15 +791,15 @@ impl AppEngine {
             active.radio_private_key.as_ref(),
         ) {
             RxLogDecryptOutcome::Channel {
-                channel_index,
+                channel_id,
                 channel_name,
                 decoded,
             } => (
-                Some(channel_index),
+                Some(channel_id),
                 Some(channel_name),
                 decoded.sender_timestamp(),
                 DECRYPT_STATUS_SUCCESS,
-                Some((channel_index, decoded)),
+                Some((channel_id, decoded)),
                 None,
             ),
             RxLogDecryptOutcome::ChannelNoKey => {
@@ -849,7 +871,7 @@ impl AppEngine {
             packet_payload: parsed.packet_payload.clone(),
             raw_payload: parsed.raw_payload.clone(),
             packet_hash,
-            channel_index: channel_index.map(i64::from),
+            channel_id,
             channel_name,
             decrypt_status,
             from_contact_name: None,
@@ -879,8 +901,8 @@ impl AppEngine {
                 entry: Box::new(entry),
             },
         ));
-        if let (Some((ch_idx, decoded)), Some(meta)) = (decoded_channel, repeat_meta.as_ref()) {
-            self.process_rx_entry_for_repeats(radio_id, meta, ch_idx, &decoded, fx)?;
+        if let (Some((ch_id, decoded)), Some(meta)) = (decoded_channel, repeat_meta.as_ref()) {
+            self.process_rx_entry_for_repeats(radio_id, meta, ch_id, &decoded, fx)?;
         } else if let (Some(recipient_hash), Some(mut meta)) =
             (outgoing_dm_recipient_hash, repeat_meta)
             && let Some((msg_id, msg_ts)) = self
@@ -906,7 +928,7 @@ impl AppEngine {
         &mut self,
         radio_id: RadioId,
         meta: &RxRepeatMeta,
-        channel_index: u8,
+        channel_id: UuidBytes,
         decoded: &DecodedChannelPayload,
         fx: &mut Fx,
     ) -> AppRes {
@@ -918,17 +940,16 @@ impl AppEngine {
                 sender_timestamp,
                 text,
             } => {
-                let (Some(sender_name), body) = parse_channel_sender_and_body(text) else {
-                    return Ok(());
-                };
-                let is_self_sender = self.active.as_ref().is_some_and(|a| {
-                    let self_name = a.node_name();
-                    !self_name.is_empty() && self_name == sender_name
+                let (sender_opt, body) = parse_channel_sender_and_body(text);
+                let is_self_sender = sender_opt.is_some_and(|sender_name| {
+                    self.active.as_ref().is_some_and(|a| {
+                        channel_sender_display_names_match(a.node_name(), sender_name)
+                    })
                 });
                 if is_self_sender
                     && let Some(sent_msg) = self.store.find_sent_channel_message(
                         radio_id.0,
-                        channel_index,
+                        channel_id,
                         *sender_timestamp,
                         body,
                     )?
@@ -943,13 +964,11 @@ impl AppEngine {
                         fx,
                     );
                 }
-                let key = content_based_dedup_key(
-                    None,
-                    Some(channel_index),
-                    Some(sender_name),
-                    *sender_timestamp,
-                    body,
-                );
+                let Some(canonical_secret) = self.channel_canonical_secret(channel_id)? else {
+                    return Ok(());
+                };
+                let key =
+                    channel_text_dedup_key(&canonical_secret, *sender_timestamp, sender_opt, body);
                 if let Some(inc_msg) = self.store.fetch_message_by_dedup_key(&key, radio_id.0)?
                     && inc_msg.direction == MESSAGE_DIRECTION_INCOMING
                 {
@@ -965,10 +984,10 @@ impl AppEngine {
                 }
             }
             DecodedChannelPayload::GroupData { data_type, data } => {
-                let Some(dedup_key) = channel_datagram_dedup_key(channel_index, *data_type, data)
-                else {
+                let Some(canonical_secret) = self.channel_canonical_secret(channel_id)? else {
                     return Ok(());
                 };
+                let dedup_key = channel_datagram_dedup_key(&canonical_secret, *data_type, data);
                 if let Some(msg) = self
                     .store
                     .fetch_message_by_dedup_key(&dedup_key, radio_id.0)?
@@ -1092,10 +1111,9 @@ mod tests {
     #[test]
     fn status4_migrated_rx_log_redecode_backfills_text_skips_populated_group_data_and_avoids_repeat_double_count()
      {
-        use mc1_codecs::{ChannelId, ChannelSlotIndex};
-        use mc1_store::backup::dto::{DeviceDto, MessageDto};
+        use mc1_codecs::ChannelSlotIndex;
+        use mc1_store::backup::dto::{DeviceDto, MessageDto, MessageStatus};
         use mc1_store::db::{SqliteStore, StoragePaths};
-        use mc1_store::store::messages::MESSAGE_STATUS_DELIVERED;
         use std::sync::Arc;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1135,12 +1153,10 @@ mod tests {
         let gd_payload = decode_hex("1183bc2fa517a006166e41f978120f58353aff").unwrap();
 
         let rid = RadioId([0x41; 16]);
-        let dev_id = [0x42; 16];
         let mut self_pk = [0u8; 32];
         self_pk[0] = dm_payload[0];
         store
             .save_device(&DeviceDto {
-                id: dev_id,
                 radio_id: rid.0,
                 public_key: self_pk.to_vec(),
                 node_name: "RxNode".to_owned(),
@@ -1176,11 +1192,11 @@ mod tests {
                 advert_location_policy: 0,
                 last_connected: 1_000.0,
                 last_contact_sync: 0,
-                is_active: true,
                 ocv_preset: None,
                 applied_radio_preset_id: None,
                 custom_ocv_array_string: None,
-                connection_methods: Vec::new(),
+                endpoints: Vec::new(),
+                pairing_state: mc1_store::backup::dto::PairingState::Paired,
                 known_regions: Vec::new(),
             })
             .unwrap();
@@ -1201,33 +1217,67 @@ mod tests {
             )
             .unwrap();
 
+        let slots = store
+            .apply_channel_batch_sync_plan(
+                rid.0,
+                &mc1_store::channel_slots::ChannelBatchSyncPlan {
+                    upserts: vec![
+                        mc1_store::channel_slots::ChannelSlotUpsert::InsertNew {
+                            slot: ChannelSlotIndex(1),
+                            name: "Ops".to_owned(),
+                            secret: Secret::new(ch_secret_bytes),
+                        },
+                        mc1_store::channel_slots::ChannelSlotUpsert::InsertNew {
+                            slot: ChannelSlotIndex(2),
+                            name: "Data".to_owned(),
+                            secret: Secret::new(gd_secret_bytes),
+                        },
+                    ],
+                    deletions: Vec::new(),
+                    message_wipes: Vec::new(),
+                    occupant_changed_slots: BTreeSet::new(),
+                },
+            )
+            .unwrap();
+        let ops_ch_id = slots
+            .iter()
+            .find(|s| s.slot == ChannelSlotIndex(1))
+            .unwrap()
+            .id
+            .0;
+
         let ch_pt = decrypt_channel(&ch_payload[1..], &ChannelSecret::from_16(ch_secret_bytes))
             .expect("fixture channel payload must decrypt");
         let (sender_name, body) = parse_channel_sender_and_body(&ch_pt.text);
-        let dedup = content_based_dedup_key(None, Some(1), sender_name, ch_pt.timestamp_secs, body);
+        let dedup =
+            channel_text_dedup_key(&ch_secret_bytes, ch_pt.timestamp_secs, sender_name, body);
         let msg_id = [0x50; 16];
         store
             .save_message(&MessageDto {
                 ack_code: None,
-                channel_index: Some(1),
+                admitted_seq: 0,
+                channel_id: Some(ops_ch_id),
                 contact_id: None,
                 contains_self_mention: false,
                 created_at: 1_000.0,
                 deduplication_key: Some(dedup),
                 direction: MESSAGE_DIRECTION_INCOMING,
                 failure_seen: false,
+                has_inline_media: false,
+                has_wire_send_time: true,
                 heard_repeats: 0,
                 id: msg_id,
-                is_read: true,
                 link_preview_fetched: false,
                 link_preview_icon_data: None,
                 link_preview_image_data: None,
                 link_preview_title: None,
                 link_preview_url: None,
                 max_retry_attempts: 0,
+                media_blob: None,
                 mention_seen: false,
                 path_length: 1,
                 path_nodes: Some(vec![0x99]),
+                payload_kind: mc1_store::backup::dto::MessagePayloadKind::Text,
                 radio_id: rid.0,
                 reaction_sender_name: None,
                 reaction_summary: None,
@@ -1245,7 +1295,7 @@ mod tests {
                 sender_timestamp: Some(ch_pt.timestamp_secs),
                 snr: None,
                 sort_date: 1_000.0,
-                status: MESSAGE_STATUS_DELIVERED,
+                status: MessageStatus::Received,
                 text: body.to_owned(),
                 text_type: 0,
                 timestamp: ch_pt.timestamp_secs,
@@ -1275,7 +1325,7 @@ mod tests {
             packet_hash: format!("hash-{id_byte}"),
             raw_payload: payload.clone(),
             packet_payload: payload,
-            channel_index: None,
+            channel_id: None,
             channel_name: None,
             decrypt_status: status,
             from_contact_name: None,
@@ -1349,8 +1399,7 @@ mod tests {
         let _ = engine
             .step(
                 crate::types::EngineInput::TransportConnected {
-                    transport_id: mc1_codecs::DeviceId(dev_id),
-                    connection_method: None,
+                    endpoint: None,
                     utc_offset_secs: None,
                 },
                 EngineClock {
@@ -1364,20 +1413,6 @@ mod tests {
         active.public_key = Some(PublicKey(self_pk));
         active.radio_private_key = Some(ExpandedPrivateKey::from_slice(&rec_key).unwrap());
 
-        let slots = vec![
-            PersistedChannelSlot {
-                id: ChannelId([0x71; 16]),
-                slot: ChannelSlotIndex(1),
-                name: "Ops".to_owned(),
-                secret: ChannelSecret::from_16(ch_secret_bytes),
-            },
-            PersistedChannelSlot {
-                id: ChannelId([0x72; 16]),
-                slot: ChannelSlotIndex(2),
-                name: "Data".to_owned(),
-                secret: ChannelSecret::from_16(gd_secret_bytes),
-            },
-        ];
         let mut fx = Vec::new();
         engine
             .refresh_rx_log_channels_and_reprocess(rid, &slots, &mut fx)

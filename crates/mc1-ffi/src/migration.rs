@@ -7,7 +7,7 @@ use mc1_store::migration::{
     LinkPreviewDataMigrationRow, LocalMigrationWriter, MessageMigrationRow,
     MessageRepeatMigrationRow, NodeStatusSnapshotMigrationRow, PendingSendMigrationRow,
     ReactionMigrationRow, RemoteNodeSessionMigrationRow, RoomMessageMigrationRow,
-    SavedTracePathMigrationRow, TracePathRunMigrationRow,
+    SavedTracePathMigrationRow, TextRulesMigrationRow, TracePathRunMigrationRow,
 };
 use std::sync::{Arc, Mutex};
 
@@ -29,6 +29,7 @@ pub enum FfiMigrationTable {
     DiscoveredNodes,
     LinkPreviewData,
     PendingSends,
+    TextRules,
 }
 
 #[derive(uniffi::Object)]
@@ -122,6 +123,9 @@ impl FfiLocalMigrationWriter {
             }
             FfiMigrationTable::PendingSends => {
                 ingest!(PendingSendMigrationRow, ingest_pending_sends_batch)
+            }
+            FfiMigrationTable::TextRules => {
+                ingest!(TextRulesMigrationRow, ingest_text_rules_batch)
             }
         };
         Ok(u32::try_from(count).unwrap_or(u32::MAX))

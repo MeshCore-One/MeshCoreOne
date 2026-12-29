@@ -7,7 +7,7 @@ use crate::radio_link::CommandOutput;
 use crate::sync_inbound::DeliveryContext;
 use crate::types::{EngineClock, EngineEffect, IdentityReceiptFailure, PrivateKeyBytes};
 use curve25519_dalek::edwards::EdwardsPoint;
-use mc1_codecs::{DeviceId, PublicKey, RadioId};
+use mc1_codecs::{PublicKey, RadioId};
 use mc1_store::mc1_log;
 use mc1_store::store::watchlist::zc_vcontact_public_key;
 use meshcore::{Command, InboundPacket, SelfInfo};
@@ -37,7 +37,6 @@ pub(crate) enum IdentitySwitchoverStage {
 }
 
 pub(crate) struct IdentitySwitchoverState {
-    pub(crate) source_device_id: DeviceId,
     pub(crate) source_radio_id: RadioId,
     pub(crate) source_public_key: PublicKey,
     pub(crate) target_public_key: PublicKey,
@@ -72,12 +71,11 @@ impl AppEngine {
         let ready = self.active.as_ref().map(|a| {
             (
                 matches!(a.lifecycle, ConnectionLifecycle::Ready),
-                a.device_id,
                 a.radio_id,
                 a.public_key,
             )
         });
-        let (dev_id, rid, pk) = match ready {
+        let (rid, pk) = match ready {
             None => {
                 if preserve_node_config_import {
                     self.abort_node_config_ops(OpError::NotConnected, cx.fx);
@@ -92,7 +90,7 @@ impl AppEngine {
                     "connection is not ready for identity import",
                 ));
             }
-            Some((true, Some(d), Some(r), Some(p))) => (d, r, p),
+            Some((true, Some(r), Some(p))) => (r, p),
             Some(_) => {
                 if preserve_node_config_import {
                     self.abort_node_config_ops(id_err, cx.fx);
@@ -104,13 +102,12 @@ impl AppEngine {
         };
         let target_public_key = derive_public_key_from_private_key(&private_key.0);
         self.store
-            .validate_identity_import_target(dev_id.0, rid.0, pk.0, target_public_key.0)?;
+            .validate_identity_import_target(rid.0, pk.0, target_public_key.0)?;
         self.teardown_session_for_identity_import(preserve_node_config_import, cx)?;
         if target_public_key != pk {
             if let Some(active) = self.active.as_mut() {
                 active.lifecycle =
                     ConnectionLifecycle::Switchover(Box::new(IdentitySwitchoverState {
-                        source_device_id: dev_id,
                         source_radio_id: rid,
                         source_public_key: pk,
                         target_public_key,
@@ -125,7 +122,6 @@ impl AppEngine {
         }
         if let Some(active) = self.active.as_mut() {
             active.lifecycle = ConnectionLifecycle::Switchover(Box::new(IdentitySwitchoverState {
-                source_device_id: dev_id,
                 source_radio_id: rid,
                 source_public_key: pk,
                 target_public_key,
@@ -382,15 +378,14 @@ impl AppEngine {
     }
 
     fn commit_identity_switchover(&mut self, cx: &mut Cx) -> AppRes {
-        let Some((source_device_id, source_radio_id, source_public_key, method, new_info)) = self
+        let Some((source_radio_id, source_public_key, endpoint, new_info)) = self
             .active
             .as_ref()
             .and_then(|active| match &active.lifecycle {
                 ConnectionLifecycle::Switchover(sw) => Some((
-                    sw.source_device_id,
                     sw.source_radio_id,
                     sw.source_public_key,
-                    active.connection_method.clone(),
+                    active.endpoint.clone(),
                     sw.new_info.clone()?,
                 )),
                 _ => None,
@@ -399,11 +394,10 @@ impl AppEngine {
             return Ok(());
         };
         let updated = self.store.import_connection_identity(
-            source_device_id.0,
             source_radio_id.0,
             source_public_key.0,
             &new_info,
-            method,
+            endpoint,
             Some(f64::from(cx.clock.unix.0)),
         )?;
         let Some(selected) = updated else {
@@ -415,11 +409,7 @@ impl AppEngine {
             source_public_key,
             PublicKey(new_info.public_key),
         )?;
-        let (device_id, radio_id, public_key) = (
-            DeviceId(selected.id),
-            RadioId(selected.radio_id),
-            PublicKey(new_info.public_key),
-        );
+        let (radio_id, public_key) = (RadioId(selected.radio_id), PublicKey(new_info.public_key));
         let erase_in_progress = self.store.is_radio_erase_pending(radio_id.0)?;
         let has_preserved_import = self.active.as_mut().is_some_and(|active| {
             let preserved_node_config = std::mem::take(&mut active.settings.node_config);
@@ -430,11 +420,11 @@ impl AppEngine {
             active.radio_private_key = None;
             active.private_key_export_unsupported = false;
             active.active_trace_tags.clear();
+            active.verified_slots.clear();
             let retained_ram_flood_scope = active.link.confirmed_flood_scope();
             active
                 .link
                 .reset_for_switchover(new_info, retained_ram_flood_scope);
-            active.device_id = Some(device_id);
             active.radio_id = Some(radio_id);
             active.public_key = Some(public_key);
             active.erase_in_progress = erase_in_progress;
@@ -457,7 +447,6 @@ impl AppEngine {
         });
         cx.fx.push(EngineEffect::Push(
             crate::types::PushEvent::IdentityImportSucceeded {
-                device_id,
                 radio_id,
                 public_key,
             },

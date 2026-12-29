@@ -96,7 +96,7 @@ struct RustRuntimeHostTests {
     #expect(importResult.restoredDevices.first?.nodeName == "SeededAlpha")
 
     let storedContacts = try await fixture.host.runRead { runtime in
-      try runtime.fetchContacts(radioId: seededRadioID.ffiBytes, filter: .all)
+      try runtime.fetchContacts(radioId: RadioId(seededRadioID), filter: .all)
     }
     #expect(storedContacts.count == 1)
     #expect(storedContacts.first?.name == "RangerBob")
@@ -105,7 +105,7 @@ struct RustRuntimeHostTests {
     let link = TestMeshLink(publicKey: liveKey, nodeName: "LiveCompanion", batteryMillivolts: 4120)
     let (generation, liveRadioID) = try await fixture.connectLink(link)
     #expect(generation >= 1)
-    if case let .ready(phaseGen, _, phaseRadioID, phaseKey) = fixture.host.connectionPhase {
+    if case let .ready(phaseGen, phaseRadioID, phaseKey) = fixture.host.connectionPhase {
       #expect(phaseGen == generation)
       #expect(phaseRadioID == liveRadioID)
       #expect(phaseKey == liveKey)
@@ -186,11 +186,10 @@ struct RustRuntimeHostTests {
     let states = fixture.host.connectionStates()
     let tcpGen = try await fixture.bridge.attachLink(
       framedLink,
-      transportID: UUID(),
       endpoint: .wifi(host: "127.0.0.1", port: 5000, displayName: "FramedTCPNode")
     )
     for await state in states {
-      if case let .ready(readyGen, _, _, _) = state, readyGen == tcpGen {
+      if case let .ready(readyGen, _, _) = state, readyGen == tcpGen {
         break
       }
     }
@@ -245,7 +244,7 @@ struct RustRuntimeHostTests {
 
     let earlyEvents = earlyEventsBox.withLock { $0 }
     let earlySawReadyTransition = earlyEvents.contains { event in
-      if case let .connectionStateChanged(.ready(readyGen, _, _, _)) = event {
+      if case let .connectionStateChanged(.ready(readyGen, _, _)) = event {
         return readyGen == generation
       }
       return false
@@ -379,7 +378,7 @@ struct RustRuntimeHostTests {
     }
     #expect(!preCancelledEnteredBody.withLock { $0 })
 
-    let repeaterKey = Data(repeating: 0xA4, count: TestMeshLink.publicKeyLength)
+    let repeaterKey = try PublicKey(data: Data(repeating: 0xA4, count: TestMeshLink.publicKeyLength))
     let loginTarget = FfiRemoteLoginTarget.node(
       publicKey: repeaterKey,
       role: 2,
@@ -431,21 +430,23 @@ struct RustRuntimeHostTests {
     let client = store.makeClient()
     let ffiSecrets = KeychainFfiSecretStore(client: client)
 
-    let nodeKeyA = Data((0..<32).map(UInt8.init))
-    let nodeKeyB = Data((32..<64).map(UInt8.init))
+    let nodeKeyAData = Data((0..<32).map(UInt8.init))
+    let nodeKeyBData = Data((32..<64).map(UInt8.init))
+    let nodeKeyA = try PublicKey(data: nodeKeyAData)
+    let nodeKeyB = try PublicKey(data: nodeKeyBData)
 
     #expect(ffiSecrets.loadSecret(publicKey: nodeKeyA) == .notFound)
     #expect(ffiSecrets.deleteSecret(publicKey: nodeKeyA) == .ok)
-    #expect(try ffiSecrets.hasPassword(forNodeKey: nodeKeyA) == false)
+    #expect(try ffiSecrets.hasPassword(forNodeKey: nodeKeyAData) == false)
 
     #expect(ffiSecrets.saveSecret(publicKey: nodeKeyA, secretUtf8: Data("alpha-1.x-password".utf8)) == .ok)
     let expectedKeyA = TestKeychainStore.EntryKey(
       service: "com.pocketmesh.nodepasswords",
-      account: nodeKeyA.base64EncodedString()
+      account: nodeKeyAData.base64EncodedString()
     )
     #expect(store.recordedKeys().contains(expectedKeyA))
     #expect(ffiSecrets.loadSecret(publicKey: nodeKeyA) == .found(secretUtf8: Data("alpha-1.x-password".utf8)))
-    #expect(try ffiSecrets.hasPassword(forNodeKey: nodeKeyA) == true)
+    #expect(try ffiSecrets.hasPassword(forNodeKey: nodeKeyAData) == true)
 
     #expect(ffiSecrets.saveSecret(publicKey: nodeKeyB, secretUtf8: Data("bravo-2.0-secret".utf8)) == .ok)
     #expect(ffiSecrets.loadSecret(publicKey: nodeKeyB) == .found(secretUtf8: Data("bravo-2.0-secret".utf8)))
@@ -458,7 +459,7 @@ struct RustRuntimeHostTests {
       #expect(ffiSecrets.saveSecret(publicKey: nodeKeyA, secretUtf8: Data("x".utf8)) == .deviceLocked)
       #expect(ffiSecrets.deleteSecret(publicKey: nodeKeyA) == .deviceLocked)
       #expect(throws: KeychainError.deviceLocked(.retrieve)) {
-        _ = try ffiSecrets.hasPassword(forNodeKey: nodeKeyA)
+        _ = try ffiSecrets.hasPassword(forNodeKey: nodeKeyAData)
       }
     }
 
@@ -581,8 +582,8 @@ struct RustRuntimeHostTests {
     }
     #expect(recoveredBattery.levelMv == 4010)
 
-    let target = FfiRemoteLoginTarget.node(
-      publicKey: Data(repeating: 0xE9, count: TestMeshLink.publicKeyLength),
+    let target = try FfiRemoteLoginTarget.node(
+      publicKey: PublicKey(data: Data(repeating: 0xE9, count: TestMeshLink.publicKeyLength)),
       role: 2,
       name: "TimedOutRepeater",
       password: .explicit(Data("pw".utf8)),
@@ -909,9 +910,9 @@ struct RustRuntimeHostTests {
     )
     var readyRadioID: UUID?
     for await state in states {
-      if case let .ready(readyGen, _, rawRadioID, key) = state, readyGen == generation1 {
-        #expect(key == radioKey)
-        readyRadioID = UUID(ffiBytes: rawRadioID)
+      if case let .ready(readyGen, radioId, key) = state, readyGen == generation1 {
+        #expect(key.data == radioKey)
+        readyRadioID = radioId.uuid
         break
       }
     }
@@ -925,10 +926,10 @@ struct RustRuntimeHostTests {
 
     let storedDevices = try await host.runRead { try $0.fetchDevices() }
     #expect(storedDevices.contains { UUID(ffiBytes: $0.radioId) == radioID && $0.nodeName == "BLEIntegratedRadio" })
-    let storedContacts = try await host.runRead { try $0.fetchContacts(radioId: radioID.ffiBytes, filter: .all) }
+    let storedContacts = try await host.runRead { try $0.fetchContacts(radioId: RadioId(radioID), filter: .all) }
     #expect(storedContacts.contains { $0.name == "TrailScout" })
-    let storedChannels = try await host.runRead { try $0.fetchChannels(radioId: radioID.ffiBytes) }
-    #expect(storedChannels.contains { $0.index == 0 && $0.name == "Public" })
+    let storedChannels = try await host.runRead { try $0.fetchChannels(radioId: RadioId(radioID)) }
+    #expect(storedChannels.contains { $0.slotIndex == 0 && $0.name == "Public" })
 
     let initialBattery = try await host.runAsyncOp { runtime, opClock in
       try await runtime.getBattery(clock: opClock)
@@ -971,8 +972,8 @@ struct RustRuntimeHostTests {
     )
     #expect(generation2 > generation1)
     for await state in reconnectStates {
-      if case let .ready(readyGen, _, rawRadioID, _) = state, readyGen == generation2 {
-        #expect(UUID(ffiBytes: rawRadioID) == radioID)
+      if case let .ready(readyGen, readyRadio, _) = state, readyGen == generation2 {
+        #expect(readyRadio.uuid == radioID)
         break
       }
     }
@@ -1134,13 +1135,12 @@ struct RustRuntimeHostTests {
     let transportID = UUID()
     let generation = try await bridge.attachLink(
       link,
-      transportID: transportID,
       endpoint: .bluetooth(peripheralUUID: transportID, displayName: link.nodeName)
     )
     var readyRadioID: UUID?
     for await state in connectionStates {
-      if case let .ready(readyGen, _, rawRadioID, _) = state, readyGen == generation {
-        readyRadioID = UUID(ffiBytes: rawRadioID)
+      if case let .ready(readyGen, readyRadio, _) = state, readyGen == generation {
+        readyRadioID = readyRadio.uuid
         break
       }
     }
@@ -1212,14 +1212,12 @@ struct RustRuntimeHostTests {
       let transportID = UUID()
       let generation = try await fixture.bridge.attachLink(
         link,
-        transportID: transportID,
         endpoint: .bluetooth(peripheralUUID: transportID, displayName: link.inner.nodeName)
       )
       for await state in states {
-        if case let .ready(readyGen, _, radioId, _) = state,
-           readyGen == generation,
-           let radioUUID = UUID(ffiBytes: radioId) {
-          return (generation, radioUUID)
+        if case let .ready(readyGen, radioId, _) = state,
+           readyGen == generation {
+          return (generation, radioId.uuid)
         }
       }
       throw CancellationError()
@@ -1266,7 +1264,7 @@ struct RustRuntimeHostTests {
     #expect(activeLink.startReceivingCount == 1)
 
     let rxBefore = try await fixture.host.runRead { runtime in
-      try runtime.fetchRxLogEntries(radioId: activeRadioID.ffiBytes, limit: 50, offset: 0).count
+      try runtime.fetchRxLogEntries(radioId: RadioId(activeRadioID), limit: 50, offset: 0).count
     }
 
     let staleRxPacket = Data([
@@ -1290,7 +1288,7 @@ struct RustRuntimeHostTests {
 
     try await waitUntil("live generation RX log entry should be persisted") {
       let count = try? await fixture.host.runRead { runtime in
-        try runtime.fetchRxLogEntries(radioId: activeRadioID.ffiBytes, limit: 50, offset: 0).count
+        try runtime.fetchRxLogEntries(radioId: RadioId(activeRadioID), limit: 50, offset: 0).count
       }
       return (count ?? 0) >= rxBefore + 1
     }
@@ -1301,11 +1299,11 @@ struct RustRuntimeHostTests {
     #expect(genActiveBattery.levelMv == 4222)
 
     let rxAfter = try await fixture.host.runRead { runtime in
-      try runtime.fetchRxLogEntries(radioId: activeRadioID.ffiBytes, limit: 50, offset: 0).count
+      try runtime.fetchRxLogEntries(radioId: RadioId(activeRadioID), limit: 50, offset: 0).count
     }
     #expect(rxAfter == rxBefore + 1)
     #expect(observedDrops.withLock { $0.isEmpty })
-    if case let .ready(phaseGen, _, phaseRadioID, _) = fixture.host.connectionPhase {
+    if case let .ready(phaseGen, phaseRadioID, _) = fixture.host.connectionPhase {
       #expect(phaseGen == genActive)
       #expect(phaseRadioID == activeRadioID)
     } else {
@@ -1320,9 +1318,9 @@ struct RustRuntimeHostTests {
 
     func attachReady(_ link: GatedLifecycleLink) async throws -> UInt64 {
       let states = fixture.host.connectionStates()
-      let gen = try await fixture.bridge.attachLink(link, transportID: UUID(), endpoint: .bluetooth(peripheralUUID: UUID(), displayName: link.inner.nodeName))
+      let gen = try await fixture.bridge.attachLink(link, endpoint: .bluetooth(peripheralUUID: UUID(), displayName: link.inner.nodeName))
       for await state in states {
-        if case let .ready(readyGen, _, _, _) = state, readyGen == gen { return gen }
+        if case let .ready(readyGen, _, _) = state, readyGen == gen { return gen }
       }
       throw CancellationError()
     }
@@ -1333,7 +1331,7 @@ struct RustRuntimeHostTests {
     try await waitUntil("dropped link should enter teardown disconnect") { link1.isDisconnectBlocked }
 
     let link2 = GatedLifecycleLink(TestMeshLink(nodeName: "Link2", batteryMillivolts: 4002))
-    let attach2Task = Task { try await fixture.bridge.attachLink(link2, transportID: UUID(), endpoint: .bluetooth(peripheralUUID: UUID(), displayName: "Link2")) }
+    let attach2Task = Task { try await fixture.bridge.attachLink(link2, endpoint: .bluetooth(peripheralUUID: UUID(), displayName: "Link2")) }
     for _ in 0..<25 { await Task.yield() }
     #expect(link2.connectCount == 0)
 
@@ -1342,7 +1340,7 @@ struct RustRuntimeHostTests {
     #expect(link1.disconnectCount == 1 && link2.connectCount == 1 && link2.disconnectCount == 0)
 
     let linkA = GatedLifecycleLink(TestMeshLink(nodeName: "LinkA"), gateConnect: true)
-    let attachATask = Task { try await fixture.bridge.attachLink(linkA, transportID: UUID(), endpoint: .bluetooth(peripheralUUID: UUID(), displayName: "LinkA")) }
+    let attachATask = Task { try await fixture.bridge.attachLink(linkA, endpoint: .bluetooth(peripheralUUID: UUID(), displayName: "LinkA")) }
     try await waitUntil("linkA should enter connect") { linkA.connectCount == 1 }
 
     let linkB = GatedLifecycleLink(TestMeshLink(nodeName: "LinkB", batteryMillivolts: 4003))

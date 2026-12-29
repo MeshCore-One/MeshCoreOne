@@ -29,7 +29,6 @@ import one.meshcore.session.DeviceLifecycleAndDiagnosticsController
 import one.meshcore.session.PlatformShortcutsBridge
 import one.meshcore.session.RadioSettingsCommandController
 import one.meshcore.settings.DebugLogEntryDto
-import one.meshcore.simulator.DemoInlineImageSeeder
 import one.meshcore.tools.ServiceToolsCliLocalBridge
 import kotlin.time.Duration
 
@@ -79,7 +78,7 @@ interface AndroidSessionBindings {
             withPartialWakeLock(appContext, COMPANION_WAKE_LOCK_TAG, COMPANION_WAKE_LOCK_TIMEOUT_MS, block)
 
         override suspend fun seedDemoInlineImages() =
-            DemoInlineImageSeeder.seed(linkPreviewCache.value, inlineImageDimensions)
+            DemoRuntimeBindings.seedDemoInlineImages(linkPreviewCache, inlineImageDimensions)
 
         override fun scrubSensitiveExportCaches() = AndroidSystemBridges.scrubSensitiveExportCaches(appContext)
     }

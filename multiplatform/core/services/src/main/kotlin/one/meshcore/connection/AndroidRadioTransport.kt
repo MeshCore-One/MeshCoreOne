@@ -22,7 +22,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.chat.ActiveConversation
 import one.meshcore.di.ListInvalidationBus
 import one.meshcore.meshcore.BridgeErrorCode
@@ -39,12 +38,13 @@ import one.meshcore.rust.RustRuntimeHost
 import one.meshcore.rust.RustRuntimeHostProvider
 import one.meshcore.rust.bridge.RustEngineBridge
 import one.meshcore.rust.bridge.RustEngineBridgeProvider
+import one.meshcore.rust.ffi.toFfiBytes
+import one.meshcore.rust.ffi.toFfiChannelId
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.generationOrNull
 import one.meshcore.rust.stores.RustDeviceStore
 import one.meshcore.rust.stores.RustNodeSnapshotStore
 import one.meshcore.rust.toMeshBridgeException
-import one.meshcore.rustffi.toFfiBytes
-import one.meshcore.rustffi.toMc1Uuid
 import one.meshcore.settings.PersistentLogger
 import one.meshcore.settings.RadioWifiStateStore
 import one.meshcore.suspendRunCatching
@@ -204,10 +204,14 @@ class AndroidRadioTransport(
     internal var currentEndpoint: RadioEndpoint? = null
         internal set
 
-    val currentHandle: String? get() = currentEndpoint?.handle
+    @Volatile
+    private var simulatorHandle: String? = null
+
+    val currentHandle: String? get() = currentEndpoint?.handle ?: simulatorHandle
 
     val shouldMaintainConnectionService: Boolean
-        get() = wantsConnection && (currentEndpoint != null || state.value !is RadioConnectionState.Disconnected)
+        get() = wantsConnection &&
+            (currentEndpoint != null || simulatorHandle != null || state.value !is RadioConnectionState.Disconnected)
 
     @Volatile private var link: MeshLink? = null
     private var pendingForceFullSync = false
@@ -305,7 +309,9 @@ class AndroidRadioTransport(
     }
 
     private fun disconnectedState(): RadioConnectionState.Disconnected = RadioConnectionState.Disconnected(
-        waitingToReconnect = wantsConnection && currentEndpoint != null && !pairingInProgress,
+        waitingToReconnect = wantsConnection &&
+            (currentEndpoint != null || simulatorHandle != null) &&
+            !pairingInProgress,
     )
 
     private fun setDisconnectedIfIdle() {
@@ -319,8 +325,8 @@ class AndroidRadioTransport(
         ensureRustObservers(rustHostProvider.awaitHost(), rustBridgeProvider.awaitBridge())
     }
 
-    suspend fun connectBle(rawDeviceId: String, forceFullSync: Boolean = false, forceReconnect: Boolean = false) {
-        val endpoint = RadioEndpoint.Ble(rawDeviceId)
+    suspend fun connectBle(mac: BleMac, forceFullSync: Boolean = false, forceReconnect: Boolean = false) {
+        val endpoint = RadioEndpoint.Ble(mac)
         requireBleConnectAuthorization(endpoint)
         val joined = transitionMutex.withLock {
             val currentState = state.value
@@ -355,10 +361,10 @@ class AndroidRadioTransport(
         op.awaitCancellable()
     }
 
-    suspend fun activateLastBle(rawHandle: String) {
-        val endpoint = RadioEndpoint.Ble(rawHandle)
+    suspend fun activateLastBle(mac: BleMac) {
+        val endpoint = RadioEndpoint.Ble(mac)
         requireBleConnectAuthorization(endpoint)
-        connectBle(endpoint.macAddress)
+        connectBle(mac)
     }
 
     suspend fun connectWifi(
@@ -399,11 +405,12 @@ class AndroidRadioTransport(
 
     suspend fun disconnect(reason: DisconnectReason = DisconnectReason.USER_INITIATED) {
         transitionMutex.withLock {
-            val previousHandle = currentEndpoint?.handle
+            val previousHandle = currentHandle
             val previousTransport = currentTransportType
             if (reason.clearsUserIntent) {
                 wantsConnection = false
                 currentEndpoint = null
+                simulatorHandle = null
                 currentTransportType = null
             }
             cancelActiveAndReconnectLocked()
@@ -495,6 +502,7 @@ class AndroidRadioTransport(
     private suspend fun runBleConnect(endpoint: RadioEndpoint.Ble, forceFullSync: Boolean, autoReconnect: Boolean) {
         wantsConnection = true
         pendingForceFullSync = forceFullSync
+        simulatorHandle = null
         currentEndpoint = endpoint
         currentTransportType = TransportType.BLUETOOTH
         persistConnectionIntent(ConnectionIntent.WantsConnection(forceFullSync))
@@ -526,7 +534,7 @@ class AndroidRadioTransport(
                 tearDownLocked(stopSession = false, notifyRustDisconnect = true)
                 if (currentEndpoint == endpoint) {
                     activeSession.mutableConnectionState.value = if (definitiveBond) {
-                        RadioConnectionState.BondLost(endpoint.macAddress)
+                        RadioConnectionState.BondLost(endpoint.mac)
                     } else {
                         disconnectedState()
                     }
@@ -538,6 +546,7 @@ class AndroidRadioTransport(
     private suspend fun runWifiConnect(endpoint: RadioEndpoint.Wifi, forceFullSync: Boolean) {
         wantsConnection = true
         pendingForceFullSync = forceFullSync
+        simulatorHandle = null
         currentEndpoint = endpoint
         currentTransportType = TransportType.WIFI
         persistConnectionIntent(ConnectionIntent.WantsConnection(forceFullSync))
@@ -575,10 +584,10 @@ class AndroidRadioTransport(
 
     private suspend fun runSimulatorConnect() {
         val spec = links.createSimulatorSession(nowEpochSeconds()) ?: return
-        val endpoint = RadioEndpoint.Ble(spec.handle)
         wantsConnection = true
         pendingForceFullSync = false
-        currentEndpoint = endpoint
+        currentEndpoint = null
+        simulatorHandle = spec.handle
         currentTransportType = TransportType.BLUETOOTH
         persistConnectionIntent(ConnectionIntent.WantsConnection(false))
         activeSession.mutableConnectionState.value = RadioConnectionState.Connecting(spec.handle)
@@ -596,7 +605,6 @@ class AndroidRadioTransport(
                 applyLastConnectionPersist(
                     {
                         preferences?.persistLastConnection(
-                            device.id,
                             device.radioID,
                             spec.deviceName,
                             spec.handle,
@@ -642,11 +650,8 @@ class AndroidRadioTransport(
     private suspend fun bleConnectCeremony(endpoint: RadioEndpoint.Ble, gen: Long, autoReconnect: Boolean) {
         if (!links.bluetoothConnectAuthorized()) throw BluetoothUnauthorizedException()
         val newLink = links.createBleLink(endpoint.macAddress, reconnect = autoReconnect)
-        val transportId = endpoint.deriveDeviceId()
         rustAttachAndAwaitReady(
             endpoint = endpoint,
-            transportId = transportId,
-            method = ConnectionMethod.Bluetooth(transportId, endpoint.macAddress),
             newLink = newLink,
             sessionGen = gen,
         )
@@ -654,23 +659,14 @@ class AndroidRadioTransport(
 
     private suspend fun wifiConnectCeremony(endpoint: RadioEndpoint.Wifi, gen: Long) {
         val newLink = links.createWifiLink(endpoint.host, endpoint.port) { wifiHeartbeatProbe() }
-        val transportId = endpoint.deriveDeviceId()
         rustAttachAndAwaitReady(
             endpoint = endpoint,
-            transportId = transportId,
-            method = ConnectionMethod.WiFi(endpoint.host, endpoint.port, null),
             newLink = newLink,
             sessionGen = gen,
         )
     }
 
-    private suspend fun rustAttachAndAwaitReady(
-        endpoint: RadioEndpoint,
-        transportId: Uuid,
-        method: ConnectionMethod,
-        newLink: MeshLink,
-        sessionGen: Long,
-    ) {
+    private suspend fun rustAttachAndAwaitReady(endpoint: RadioEndpoint, newLink: MeshLink, sessionGen: Long) {
         val host = rustHostProvider.awaitHost()
         val bridge = rustBridgeProvider.awaitBridge()
         ensureRustObservers(host, bridge)
@@ -684,7 +680,7 @@ class AndroidRadioTransport(
         val attempt = ActiveRustAttempt(endpoint = endpoint, sessionGen = sessionGen)
         synchronized(eventLock) { activeAttempt = attempt }
         val engineGen = try {
-            bridge.attachLink(newLink, transportId, method, utcOffsetSeconds()).also { gen ->
+            bridge.attachLink(newLink, endpoint, utcOffsetSeconds()).also { gen ->
                 attempt.engineGen = gen
                 attempt.engineGenDeferred.complete(gen)
             }
@@ -750,10 +746,10 @@ class AndroidRadioTransport(
             rustActiveConversationJob = scope.launch {
                 activeConversationState.changes.collect { snapshot ->
                     val currentRadio = radioId
-                    val chIdx = snapshot.channel?.takeIf { currentRadio == null || it.radioID == currentRadio }
-                        ?.index?.toUByte()
+                    val chId = snapshot.channel?.takeIf { currentRadio == null || it.radioID == currentRadio }
+                        ?.channelID?.toFfiChannelId()
                     suspendRunCatching {
-                        host.dispatch(FfiSessionAction.SetActiveConversation(snapshot.contactID?.toFfiBytes(), chIdx))
+                        host.dispatch(FfiSessionAction.SetActiveConversation(snapshot.contactID?.toFfiBytes(), chId))
                     }
                 }
             }
@@ -887,8 +883,7 @@ class AndroidRadioTransport(
                     endpoint = attempt.endpoint,
                     radioId = rid,
                     sessionGen = attempt.sessionGen,
-                    deviceIdOverride = event.deviceId.toMc1Uuid(),
-                    publicKeyOverride = event.publicKey,
+                    publicKeyOverride = event.publicKey.toBytes(),
                 )
                 if (isCurrentAttempt(attempt)) {
                     markReady(attempt.endpoint.handle)
@@ -920,7 +915,6 @@ class AndroidRadioTransport(
         endpoint: RadioEndpoint,
         radioId: Uuid,
         sessionGen: Long,
-        deviceIdOverride: Uuid? = null,
         publicKeyOverride: ByteArray? = null,
     ) = publishSessionMutex.withLock {
         val existing = activeSession.services
@@ -931,13 +925,11 @@ class AndroidRadioTransport(
         val sameKey = publicKeyOverride == null || existing?.selfPublicKey?.contentEquals(publicKeyOverride) == true
         if (sameSession && sameKey) return@withLock
         val device = rustDeviceStore.fetchDeviceByRadioId(radioId)
-            ?: deviceIdOverride?.let { rustDeviceStore.fetchDeviceById(it) }
-        val resolvedDeviceId = deviceIdOverride ?: device?.id ?: endpoint.deriveDeviceId()
         val resolvedName = device?.nodeName.orEmpty()
         val resolvedPublicKey = publicKeyOverride ?: device?.publicKey ?: ByteArray(0)
         if (sessionGenerationCounter.get() == sessionGen) {
             applyLastConnectionPersist(
-                { preferences?.persistLastConnection(resolvedDeviceId, radioId, resolvedName, endpoint.handle) },
+                { preferences?.persistLastConnection(radioId, resolvedName, endpoint.handle) },
                 logger,
                 FAILED_PERSIST_LAST_CONNECTION,
             )
@@ -979,8 +971,8 @@ class AndroidRadioTransport(
             if (sessionGenerationCounter.get() != expectedSessionGen || currentEndpoint != endpoint) return
             sessionGenerationCounter.incrementAndGet()
             tearDownLocked(stopSession = false, notifyRustDisconnect = notifyRustDisconnect)
-            if (reason == LinkDropReason.BOND_LOST) {
-                activeSession.mutableConnectionState.value = RadioConnectionState.BondLost(endpoint.handle)
+            if (reason == LinkDropReason.BOND_LOST && endpoint is RadioEndpoint.Ble) {
+                activeSession.mutableConnectionState.value = RadioConnectionState.BondLost(endpoint.mac)
             }
             val forgotten = wantsConnection && lastConnectionForgotten()
             applyLinkDropReconnectLocked(endpoint, reason, forgotten)
@@ -1075,7 +1067,7 @@ class AndroidRadioTransport(
             tearDownLocked(stopSession = false, notifyRustDisconnect = true)
         }
         if (error is BondLostException) {
-            activeSession.mutableConnectionState.value = RadioConnectionState.BondLost(endpoint.macAddress)
+            activeSession.mutableConnectionState.value = RadioConnectionState.BondLost(endpoint.mac)
             return false
         }
         wakefulScheduler.awaitDelay(bleRetryDelays.backoffAt(iteration))
@@ -1275,18 +1267,18 @@ class AndroidRadioTransport(
         }
     }
 
-    suspend fun bleHandleEligibleForAdapterPowerOn(): String? = transitionMutex.withLock {
+    suspend fun bleMacEligibleForAdapterPowerOn(): BleMac? = transitionMutex.withLock {
         if (!links.bluetoothConnectAuthorized() || pairingInProgress) return@withLock null
         if (!wantsConnection || currentTransportType == TransportType.WIFI) return@withLock null
         val endpoint = currentEndpoint as? RadioEndpoint.Ble ?: return@withLock null
         val isReconnecting = state.value.let { it is RadioConnectionState.Connecting && it.isReconnecting }
         val replaceWedged = reconnectJob?.isActive == true || isReconnecting
         if (!canArmBleReconnect(state.value) && !replaceWedged) return@withLock null
-        endpoint.macAddress
+        endpoint.mac
     }
 
-    suspend fun reconnectBleOnAdapterPowerOn(rawBleHandle: String) {
-        val endpoint = RadioEndpoint.Ble(rawBleHandle)
+    suspend fun reconnectBleOnAdapterPowerOn(mac: BleMac) {
+        val endpoint = RadioEndpoint.Ble(mac)
         val outcome = suspendRunCatching {
             val op = startSerializedOperation {
                 runBleConnect(endpoint, forceFullSync = false, autoReconnect = true)
@@ -1387,11 +1379,14 @@ class AndroidRadioTransport(
         setDisconnectedIfIdle()
         val canResume = !pairingInProgress && wantsConnection && canArmBleReconnect(state.value)
         if (!canResume || reconnectJob?.isActive == true) return@withLock
-        val endpoint = currentEndpoint ?: return@withLock
-        when {
-            links.isSimulatorHandle(endpoint.handle) -> scope.launch { suspendRunCatching { connectSimulator() } }
-            endpoint is RadioEndpoint.Wifi -> startWifiReconnectLocked(endpoint)
-            endpoint is RadioEndpoint.Ble -> armBleReconnectIfWantedLocked()
+        if (simulatorHandle?.let(links::isSimulatorHandle) == true) {
+            scope.launch { suspendRunCatching { connectSimulator() } }
+            return@withLock
+        }
+        when (val endpoint = currentEndpoint) {
+            is RadioEndpoint.Wifi -> startWifiReconnectLocked(endpoint)
+            is RadioEndpoint.Ble -> armBleReconnectIfWantedLocked()
+            is RadioEndpoint.CoreBluetooth, null -> Unit
         }
     }
 
@@ -1405,7 +1400,7 @@ class AndroidRadioTransport(
         wantsConnection ||
             (
                 intentStore?.restore()?.isUserDisconnected != true &&
-                    preferences?.lastConnectedDeviceId() != null
+                    preferences?.lastConnectedReconnectRadioId() != null
                 )
     }
 
@@ -1444,8 +1439,7 @@ class AndroidRadioTransport(
             endpoint = endpoint,
             radioId = newRadioId,
             sessionGen = sessionGenerationCounter.get(),
-            deviceIdOverride = event.deviceId.toMc1Uuid(),
-            publicKeyOverride = event.publicKey,
+            publicKeyOverride = event.publicKey.toBytes(),
         )
         notifyDataChanged()
         onDeviceSynced()
@@ -1473,12 +1467,12 @@ class AndroidRadioTransport(
     )
 
     private suspend fun lastConnectionForgotten(): Boolean =
-        preferences?.let { readLastConnectionForgotten(it::lastConnectedDeviceId, logger::warning) } ?: false
+        preferences?.let { readLastConnectionForgotten(it::lastConnectedReconnectRadioId, logger::warning) } ?: false
 
     private suspend fun syncRustActiveConversation(host: RustRuntimeHost, radioId: Uuid) {
         val contactId = activeConversation.activeContactID()?.toFfiBytes()
-        val chIdx = activeConversation.activeChannel()?.takeIf { it.radioID == radioId }?.index?.toUByte()
-        suspendRunCatching { host.dispatch(FfiSessionAction.SetActiveConversation(contactId, chIdx)) }
+        val chId = activeConversation.activeChannel()?.takeIf { it.radioID == radioId }?.channelID?.toFfiChannelId()
+        suspendRunCatching { host.dispatch(FfiSessionAction.SetActiveConversation(contactId, chId)) }
     }
 }
 

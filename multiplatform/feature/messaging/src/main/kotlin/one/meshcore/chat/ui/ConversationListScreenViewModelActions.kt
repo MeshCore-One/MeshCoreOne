@@ -156,7 +156,7 @@ private suspend fun ConversationListScreenViewModel.collectContactPreviews(
         val last = messages?.lastOrNull { !isSkippedReaction(it) }
         when {
             last != null -> updates[contact.id] = renderConversationPreviewText(
-                rawText = last.text,
+                message = last,
                 mcoImagePreviewLabel = mcoImagePreviewLabel,
                 meshSeqPreviewLabel = meshSeqPreviewLabel,
             )
@@ -171,15 +171,15 @@ private suspend fun ConversationListScreenViewModel.collectChannelPreviews(
     updates: MutableMap<Uuid, String?>,
 ) {
     if (channels.isEmpty()) return
-    val keys = channels.map { ChannelPreviewKey(it.id, it.radioID, it.index) }
+    val keys = channels.map { ChannelPreviewKey(it.id, it.radioID) }
     val batched = runReportingException(onFailure = { _ -> null }) {
         store.fetchLastChannelMessages(keys, ConversationListScreenViewModel.CHANNEL_PREVIEW_LIMIT)
     } ?: return
     for (channel in channels) {
         val messages = batched[channel.id].orEmpty()
-        updates[channel.id] = messages.lastOrNull { !isSkippedReaction(it) }?.text?.let {
+        updates[channel.id] = messages.lastOrNull { !isSkippedReaction(it) }?.let { last ->
             renderConversationPreviewText(
-                rawText = it,
+                message = last,
                 mcoImagePreviewLabel = mcoImagePreviewLabel,
                 meshSeqPreviewLabel = meshSeqPreviewLabel,
             )
@@ -285,25 +285,6 @@ suspend fun ConversationListScreenViewModel.reload() = reloadMutex.withLock {
     }
 }
 
-internal data class ObservedPreviewFingerprint(
-    val radioID: Uuid,
-    val directStamps: List<Pair<Uuid, Double?>>,
-    val channelStamps: List<Pair<Int, Double?>>,
-    val roomIds: List<Uuid>,
-)
-
-private fun buildObservedPreviewFingerprint(
-    radioID: Uuid,
-    contacts: List<ContactDto>,
-    channels: List<ChannelDto>,
-    rooms: List<RemoteNodeSessionDto>,
-): ObservedPreviewFingerprint = ObservedPreviewFingerprint(
-    radioID = radioID,
-    directStamps = contacts.map { it.id to it.lastMessageDate },
-    channelStamps = channels.map { it.index to it.lastMessageDate },
-    roomIds = rooms.map { it.id },
-)
-
 internal suspend fun ConversationListScreenViewModel.applyObservedConversations(
     currentStore: ConversationListStore,
     radioID: Uuid,
@@ -314,16 +295,10 @@ internal suspend fun ConversationListScreenViewModel.applyObservedConversations(
     val conversationsToPrewarm: List<Conversation>? = reloadMutex.withLock {
         if (!ownsReload(currentStore, radioID)) return@withLock null
         val keepPreviousRows = loadedRadioID == radioID
-        val fingerprint = buildObservedPreviewFingerprint(radioID, fetchedContacts, fetchedChannels, fetchedRooms)
-        val previewsOrMembershipChanged = !keepPreviousRows || lastObservedPreviewFingerprint != fingerprint
         val contactIDs: Set<Uuid>? = runReportingException(onFailure = { _ -> null }) {
             currentStore.fetchContactIDs(radioID)
         }
-        val failedSendIds = if (previewsOrMembershipChanged) {
-            fetchFailedSendIds(currentStore, radioID, fetchedChannels).orEmpty()
-        } else {
-            listState.value.failedSendConversationIDs
-        }
+        val failedSendIds = fetchFailedSendIds(currentStore, radioID, fetchedChannels).orEmpty()
         currentCoroutineContext().ensureActive()
         if (!ownsReload(currentStore, radioID)) return@withLock null
         loadedRadioID = radioID
@@ -340,9 +315,8 @@ internal suspend fun ConversationListScreenViewModel.applyObservedConversations(
                 error = null,
             ).reconciledPendingRemovals().recomputed()
         }
-        if (previewsOrMembershipChanged && ownsReload(currentStore, radioID)) {
+        if (ownsReload(currentStore, radioID)) {
             loadLastMessagePreviews(currentStore, radioID)
-            lastObservedPreviewFingerprint = fingerprint
             listState.value.snapshot.all
         } else {
             null
@@ -530,7 +504,15 @@ private suspend fun ConversationListScreenViewModel.deleteDirect(conversation: C
 
 @Suppress("TooGenericExceptionCaught")
 private suspend fun ConversationListScreenViewModel.deleteViaRadio(conversation: Conversation): Boolean {
-    val currentStore = storeOrReportDisconnected() ?: return false
+    val requiresRadio = conversation !is Conversation.Channel || conversation.channel.isSlotted
+    val currentStore = if (requiresRadio) {
+        storeOrReportDisconnected() ?: return false
+    } else {
+        store() ?: run {
+            listState.update { setConversationError(it, ConversationListError.ServicesUnavailable) }
+            return false
+        }
+    }
     if (listState.value.isDeletePending(conversation.id)) return false
     val radioAction = radioDeleteAction(conversation, currentStore) ?: return false
     listState.update { it.copy(deletingIds = it.deletingIds + conversation.id) }
@@ -589,23 +571,30 @@ private fun ConversationListScreenViewModel.storeOrReportDisconnected(): Convers
     return currentStore
 }
 
-private fun ConversationListScreenViewModel.radioDeleteAction(
+private suspend fun ConversationListScreenViewModel.radioDeleteAction(
     conversation: Conversation,
     store: ConversationListStore,
 ): (suspend () -> Unit)? = when (conversation) {
-    is Conversation.Channel -> channelService()?.let { service ->
-        suspend { clearChannelOnRadio(service, conversation.channel) }
-    } ?: run {
-        listState.update { setConversationError(it, ConversationListError.ServicesUnavailable) }
-        null
+    is Conversation.Channel -> {
+        val service = channelService()
+            ?: if (!conversation.channel.isSlotted) offlineChannelService?.invoke() else null
+        if (service != null) {
+            suspend { deleteChannelOnRadio(service, conversation.channel) }
+        } else {
+            listState.update { setConversationError(it, ConversationListError.ServicesUnavailable) }
+            null
+        }
     }
     is Conversation.Room -> suspend { store.leaveRoom(conversation.session) }
     is Conversation.Direct -> suspend { }
 }
 
-private suspend fun ConversationListScreenViewModel.clearChannelOnRadio(service: ChannelService, channel: ChannelDto) {
-    service.clearChannel(channel.index)
-    clearChannelNotifications(channel.index, channel.radioID)
+private suspend fun ConversationListScreenViewModel.deleteChannelOnRadio(
+    service: ChannelService,
+    channel: ChannelDto,
+) {
+    service.deleteChannel(channel.radioID, channel.id)
+    clearChannelNotifications(channel.id, channel.radioID)
 }
 
 internal fun ConversationListScreenViewModel.removeConversation(conversation: Conversation) = listState.update {

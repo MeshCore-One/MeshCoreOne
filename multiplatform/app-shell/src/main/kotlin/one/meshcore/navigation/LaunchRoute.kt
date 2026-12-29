@@ -115,7 +115,7 @@ sealed interface LaunchRoute {
             val trimmed = query.trim()
             if (trimmed.isEmpty()) return null
             val slotIndex = trimmed.toIntOrNull()?.takeIf { it in MIN_CHANNEL_SLOT..MAX_CHANNEL_SLOT }
-            val bySlot = slotIndex?.let { slot -> channels.firstOrNull { it.index == slot } }
+            val bySlot = slotIndex?.let { slot -> channels.firstOrNull { it.slotIndex == slot } }
             val normalizedQuery = normalizeName(trimmed, stripLeadingHashtag = true)
             return bySlot ?: normalizedQuery.takeIf(String::isNotEmpty)?.let { needle ->
                 channels.firstOrNull { normalizeName(it.name, stripLeadingHashtag = true) == needle }
@@ -126,7 +126,8 @@ sealed interface LaunchRoute {
 
         fun matchContact(query: String, typeFilter: ContactType?, contacts: List<ContactDto>): ContactDto? {
             val trimmed = query.trim()
-            val pool = if (typeFilter != null) contacts.filter { it.type == typeFilter } else contacts
+            val eligible = contacts.filterNot { it.isVirtualLocalCli }
+            val pool = if (typeFilter != null) eligible.filter { it.type == typeFilter } else eligible
             if (trimmed.isEmpty() || pool.isEmpty()) return null
             val needle = normalizeName(trimmed, stripLeadingHashtag = false)
             val hexQuery = trimmed.lowercase(Locale.ROOT)
@@ -292,7 +293,7 @@ private suspend fun NavigationCoordinator.applyChannelRoute(
         onWarning("Launch route channel '$query' not found among ${channels.size} channels")
         return
     }
-    navigateToChannel(channel.id.value, displayTitle = channel.name)
+    navigateToChannel(channel.id, displayTitle = channel.name)
 }
 
 private suspend fun NavigationCoordinator.applyDirectMessageRoute(
@@ -314,7 +315,7 @@ private suspend fun NavigationCoordinator.applyDirectMessageRoute(
         onWarning("Launch route DM '$query' not found among ${contacts.size} contacts")
         return
     }
-    navigateToChat(contact.id.value, displayTitle = contact.displayName)
+    navigateToChat(contact.id, displayTitle = contact.displayName)
 }
 
 private suspend fun NavigationCoordinator.applyRoomRoute(
@@ -342,7 +343,7 @@ private suspend fun NavigationCoordinator.applyRoomRoute(
         onWarning("Launch route room '$query' not found")
         return
     }
-    navigateToContactDetail(roomContact.id.value)
+    navigateToContactDetail(roomContact.id)
     contactNodeAuthRoute(roomContact, NodeAuthPurpose.JOIN)?.let(::presentOverlay)
 }
 
@@ -364,7 +365,7 @@ private suspend fun NavigationCoordinator.applyContactRoute(
         onWarning("Launch route contact '${route.query}' not found among ${contacts.size} contacts")
         return
     }
-    navigateToContactDetail(contact.id.value)
+    navigateToContactDetail(contact.id)
     contactActionOverlay(contact, route.action)?.let(::presentOverlay)
 }
 

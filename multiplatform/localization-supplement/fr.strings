@@ -191,3 +191,6 @@
 "android_connection_status_accessibility_label" = "État de la connexion radio";
 "android_settings_danger_zone_alert_reset_message" = "Cela effacera toutes les données de l'appareil, y compris les contacts, les messages et les réglages.";
 "android_settings_danger_zone_alert_reset_message_ble_settings" = "Cela effacera toutes les données de l'appareil, y compris les contacts, les messages et les réglages. Si cette radio est associée dans les paramètres Bluetooth d'Android, oubliez-la à cet endroit avant de la jumeler à nouveau.";
+"android_chats_channel_not_slotted_banner_title" = "Canal en lecture seule";
+"android_chats_channel_not_slotted_banner_subtitle" = "Non attribué à un emplacement radio. L'historique reste lisible jusqu'à ce que vous le rejoigniez.";
+"android_localizable_error_channel_not_slotted" = "Ce canal n'est attribué à aucun emplacement radio.";

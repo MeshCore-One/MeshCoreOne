@@ -35,10 +35,11 @@ class ChannelInfoController constructor(
         val regionDiscoverMessage: suspend (RegionDiscoverUiResult) -> String? = { null },
         val addKnownRegion: suspend (String) -> Unit = {},
         val removeKnownRegion: suspend (String) -> Unit = {},
-        val clearChannelNotifications: suspend (channelIndex: Int, radioID: Uuid) -> Unit = { _, _ -> },
-        val removeChannelShortcut: suspend (channelIndex: Int, radioID: Uuid) -> Unit = { _, _ -> },
+        val clearChannelNotifications: suspend (channelID: Uuid, radioID: Uuid) -> Unit = { _, _ -> },
+        val removeChannelShortcut: suspend (channelID: Uuid, radioID: Uuid) -> Unit = { _, _ -> },
         val isRadioReady: () -> Boolean = { true },
         val savedChannel: (suspend (ChannelDto) -> ChannelDto?)? = null,
+        val offlineChannelService: (suspend () -> ChannelService?)? = null,
     )
 
     private val notificationMutex = Mutex()
@@ -104,17 +105,19 @@ class ChannelInfoController constructor(
 
     suspend fun clearMessages(onCleared: () -> Unit) = runSlotAction(
         busy = { state, clearing -> state.copy(isClearingMessages = clearing) },
+        allowOfflineService = true,
         onSuccess = onCleared,
     ) { service, radioId ->
-        service.clearChannelMessages(radioId, channel.index)
+        service.clearChannelMessages(radioId, channel.id)
     }
 
     suspend fun delete(onDeleted: () -> Unit) = runSlotAction(
         busy = { state, deleting -> state.copy(isDeleting = deleting) },
         removesShortcut = true,
+        allowOfflineService = !channel.isSlotted,
         onSuccess = onDeleted,
     ) { service, radioId ->
-        service.clearChannel(channel.index)
+        service.deleteChannel(radioId, channel.id)
     }
 
     private suspend fun <T> applyOptimistic(
@@ -133,12 +136,14 @@ class ChannelInfoController constructor(
     private suspend fun runSlotAction(
         busy: (ChannelInfoState, Boolean) -> ChannelInfoState,
         removesShortcut: Boolean = false,
+        allowOfflineService: Boolean = false,
         onSuccess: () -> Unit,
         command: suspend (ChannelService, Uuid) -> Unit,
     ) {
         val currentDependencies = dependencies
-        val service = currentDependencies.channelService()
         val radioId = currentDependencies.radioId()
+        val service = currentDependencies.channelService()
+            ?: if (allowOfflineService) currentDependencies.offlineChannelService?.invoke() else null
         if (service == null || radioId == null) {
             _state.update { it.copy(error = channelUnavailableError(radioId)) }
             return
@@ -152,8 +157,8 @@ class ChannelInfoController constructor(
             },
         ) {
             command(service, radioId)
-            currentDependencies.clearChannelNotifications(channel.index, radioId)
-            if (removesShortcut) currentDependencies.removeChannelShortcut(channel.index, radioId)
+            currentDependencies.clearChannelNotifications(channel.id, radioId)
+            if (removesShortcut) currentDependencies.removeChannelShortcut(channel.id, radioId)
         }
     }
 
@@ -313,7 +318,7 @@ class ChannelOptionsController(private val dependencies: Dependencies) {
             }
             return
         }
-        val used = channels.map { it.index }.toSet()
+        val used = service.readUsedSlots(radioId, channels)
         val maxChannels = dependencies.maxChannels()
         if (maxChannels == null) {
             _state.update {

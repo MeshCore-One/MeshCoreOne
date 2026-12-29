@@ -85,7 +85,7 @@ extension RxLogEntryDTO {
     radioID: UUID,
     receivedAt: Date = Date(),
     from parsed: ParsedRxLogData,
-    channelIndex: UInt8? = nil,
+    channelID: UUID? = nil,
     channelName: String? = nil,
     decryptStatus: DecryptStatus = .notApplicable,
     fromContactName: String? = nil,
@@ -112,7 +112,7 @@ extension RxLogEntryDTO {
       packetPayload: parsed.packetPayload,
       rawPayload: parsed.rawPayload,
       packetHash: parsed.packetHash,
-      channelIndex: channelIndex,
+      channelID: channelID,
       channelName: channelName,
       decryptStatus: decryptStatus,
       fromContactName: fromContactName,
@@ -234,10 +234,10 @@ final class ConnectedAppTestHarness {
     if let preSeededRadioID {
       try await manager.persistenceStore.saveDevice(
         DeviceDTO.testFixture(
-          id: deviceID,
           radioID: preSeededRadioID,
           publicKey: publicKey,
-          nodeName: nodeName
+          nodeName: nodeName,
+          connectionMethods: [.bluetooth(peripheralUUID: deviceID, displayName: nodeName)]
         )
       )
     }

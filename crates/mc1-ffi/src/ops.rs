@@ -1,4 +1,4 @@
-use crate::custom_types::{PublicKey32, UuidBytes};
+use crate::custom_types::UuidBytes;
 use crate::error::{FfiError, parse_key64};
 use crate::runtime::{FfiCancelToken, Mc1Runtime, OpFuture};
 use mc1_app::{
@@ -11,7 +11,8 @@ use mc1_app::{
     SettingsOutput as So, SimpleRadioOp as Sr, TraceExecutionMode, TraceExecutionOutput,
     WatchlistRefreshScope, WriteId, WriteOutcome,
 };
-use mc1_codecs::{DeviceId, LinkGeneration, PublicKey, RadioId};
+use mc1_codecs::{ChannelId, ChannelSecret16, LinkGeneration, PublicKey, RadioId};
+use mc1_store::backup::dto::MessagePayloadKind;
 use mc1_store::store::TextRulesPreference;
 use meshcore::{
     AutoAddConfig, BatteryInfo, ContactType, DeviceCapabilities, MeshContact, MessageSentInfo,
@@ -51,7 +52,7 @@ pub enum FfiSessionAction {
     },
     SetActiveConversation {
         contact_id: Option<UuidBytes>,
-        channel_index: Option<u8>,
+        channel_id: Option<ChannelId>,
     },
     SetActiveRoomSession {
         session_id: Option<UuidBytes>,
@@ -60,12 +61,11 @@ pub enum FfiSessionAction {
         preference: Option<TextRulesPreference>,
     },
     BeginRadioErase {
-        device_id: UuidBytes,
-        radio_id: UuidBytes,
+        radio_id: RadioId,
         is_factory_reset: bool,
     },
     ReportPairingRemoved {
-        radio_id: UuidBytes,
+        radio_id: RadioId,
         outcome: PairingOutcome,
     },
     LogoutRemoteNode {
@@ -75,7 +75,7 @@ pub enum FfiSessionAction {
         session_id: UuidBytes,
     },
     ClearWatchlistFailure {
-        radio_id: UuidBytes,
+        radio_id: RadioId,
         contact_id: UuidBytes,
     },
     StartWatchlistRefresh {
@@ -100,19 +100,32 @@ pub enum FfiSessionAction {
     },
     EnqueueChannelMessage {
         message_id: UuidBytes,
-        channel_index: u8,
+        channel_id: ChannelId,
         text: String,
         text_type: u8,
         is_resend: bool,
         force_group_text: bool,
     },
+    EnqueueChannelDatagram {
+        message_id: UuidBytes,
+        channel_id: ChannelId,
+        payload_kind: MessagePayloadKind,
+        media_blob: Vec<u8>,
+        is_resend: bool,
+    },
     EnqueueReaction {
-        message_id: Option<UuidBytes>,
+        reaction_id: Option<UuidBytes>,
         target_message_id: UuidBytes,
         emoji: String,
         contact_id: Option<UuidBytes>,
-        channel_index: Option<u8>,
+        channel_id: Option<ChannelId>,
         sender_name: String,
+    },
+    RetryReaction {
+        reaction_id: UuidBytes,
+    },
+    DeleteReaction {
+        reaction_id: UuidBytes,
     },
 }
 
@@ -141,16 +154,20 @@ pub enum FfiRadioWrite {
     SetChannel {
         channel_index: u8,
         name: String,
-        secret_16: UuidBytes,
+        secret_16: ChannelSecret16,
     },
     ClearChannel {
         channel_index: u8,
+    },
+    DeleteChannel {
+        radio_id: RadioId,
+        channel_id: ChannelId,
     },
     AddContact {
         contact: MeshContact,
     },
     ShareContact {
-        public_key: PublicKey32,
+        public_key: PublicKey,
     },
     SetLocation {
         latitude: Option<f64>,
@@ -186,7 +203,7 @@ pub enum FfiRadioWrite {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiRemoteLoginTarget {
     Node {
-        public_key: PublicKey32,
+        public_key: PublicKey,
         role: u8,
         name: String,
         password: LoginPasswordSource,
@@ -216,7 +233,7 @@ pub enum FfiRemoteLoginTarget {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct FfiRemoteTarget {
-    pub public_key: PublicKey32,
+    pub public_key: PublicKey,
     pub is_background: bool,
     pub allow_flood_fallback: bool,
 }
@@ -310,26 +327,23 @@ impl FfiSessionAction {
             Self::TriggerFullSync { force_full_sync } => Ei::TriggerFullSync { force_full_sync },
             Self::SetActiveConversation {
                 contact_id,
-                channel_index,
+                channel_id,
             } => Ei::SetActiveConversation {
                 contact_id,
-                channel_index,
+                channel_id: channel_id.map(|c| c.0),
             },
             Self::SetActiveRoomSession { session_id } => Ei::SetActiveRoomSession { session_id },
             Self::SetTextRulesPreference { preference } => Ei::SetTextRulesPreference(preference),
             Self::BeginRadioErase {
-                device_id,
                 radio_id,
                 is_factory_reset,
             } => Ei::BeginRadioErase {
-                device_id: DeviceId(device_id),
-                radio_id: RadioId(radio_id),
+                radio_id,
                 is_factory_reset,
             },
-            Self::ReportPairingRemoved { radio_id, outcome } => Ei::PairingRemoved {
-                radio_id: RadioId(radio_id),
-                outcome,
-            },
+            Self::ReportPairingRemoved { radio_id, outcome } => {
+                Ei::PairingRemoved { radio_id, outcome }
+            }
             Self::LogoutRemoteNode { session_id } => Ei::LogoutRemoteNode { session_id },
             Self::RemoveRemoteNodeSession { session_id } => {
                 Ei::RemoveRemoteNodeSession { session_id }
@@ -338,7 +352,7 @@ impl FfiSessionAction {
                 radio_id,
                 contact_id,
             } => Ei::ClearWatchlistFailure {
-                radio_id: RadioId(radio_id),
+                radio_id,
                 contact_id,
             },
             Self::StartWatchlistRefresh { scope } => Ei::StartWatchlistRefresh { scope },
@@ -375,34 +389,49 @@ impl FfiSessionAction {
             },
             Self::EnqueueChannelMessage {
                 message_id,
-                channel_index,
+                channel_id,
                 text,
                 text_type,
                 is_resend,
                 force_group_text,
             } => Ei::EnqueueChannelMessage {
                 message_id,
-                channel_index,
+                channel_id: channel_id.0,
                 text,
                 text_type,
                 is_resend,
                 force_group_text,
             },
-            Self::EnqueueReaction {
+            Self::EnqueueChannelDatagram {
                 message_id,
+                channel_id,
+                payload_kind,
+                media_blob,
+                is_resend,
+            } => Ei::EnqueueChannelDatagram {
+                message_id,
+                channel_id: channel_id.0,
+                payload_kind,
+                media_blob,
+                is_resend,
+            },
+            Self::EnqueueReaction {
+                reaction_id,
                 target_message_id,
                 emoji,
                 contact_id,
-                channel_index,
+                channel_id,
                 sender_name,
             } => Ei::EnqueueReaction {
-                message_id,
+                reaction_id,
                 target_message_id,
                 emoji,
                 contact_id,
-                channel_index,
+                channel_id: channel_id.map(|c| c.0),
                 sender_name,
             },
+            Self::RetryReaction { reaction_id } => Ei::RetryReaction { reaction_id },
+            Self::DeleteReaction { reaction_id } => Ei::DeleteReaction { reaction_id },
         }
     }
 }
@@ -462,9 +491,7 @@ impl FfiRadioWrite {
                 });
             }
             Self::ShareContact { public_key } => {
-                return simple(Sr::ShareContact {
-                    public_key: PublicKey(public_key),
-                });
+                return simple(Sr::ShareContact { public_key });
             }
             Self::SetChannel {
                 channel_index,
@@ -475,13 +502,23 @@ impl FfiRadioWrite {
                     op_id,
                     channel_index,
                     name,
-                    secret: meshcore::Secret::new(secret_16),
+                    secret: secret_16.into_secret(),
                 });
             }
             Self::ClearChannel { channel_index } => {
                 return Ok(Ei::ClearChannel {
                     op_id,
                     channel_index,
+                });
+            }
+            Self::DeleteChannel {
+                radio_id,
+                channel_id,
+            } => {
+                return Ok(Ei::DeleteChannel {
+                    op_id,
+                    radio_id,
+                    channel_id: channel_id.0,
                 });
             }
             Self::AddContact { contact } => {
@@ -530,7 +567,7 @@ impl FfiRemoteLoginTarget {
                 use_flood_override,
             } => Ei::LoginRemoteNode {
                 op_id,
-                public_key: PublicKey(public_key),
+                public_key,
                 role,
                 name,
                 password,
@@ -916,7 +953,7 @@ impl Mc1Runtime {
     #[uniffi::method(default(auth_code = 0, cancel = None))]
     pub async fn execute_trace(
         &self,
-        radio_id: UuidBytes,
+        radio_id: RadioId,
         tag: u32,
         flags: u8,
         path: Vec<u8>,
@@ -930,7 +967,7 @@ impl Mc1Runtime {
             cancel,
             |op_id| Ei::ExecuteTrace {
                 op_id,
-                radio_id: RadioId(radio_id),
+                radio_id,
                 tag,
                 auth_code,
                 flags,
@@ -1210,7 +1247,7 @@ impl Mc1Runtime {
             cancel,
             |op_id| Ei::BinaryQuery {
                 op_id,
-                public_key: PublicKey(target.public_key),
+                public_key: target.public_key,
                 request: Bq::Status {
                     contact_type: ct,
                     priority: prio(target.is_background),
@@ -1237,7 +1274,7 @@ impl Mc1Runtime {
             cancel,
             |op_id| Ei::BinaryQuery {
                 op_id,
-                public_key: PublicKey(target.public_key),
+                public_key: target.public_key,
                 request: Bq::Telemetry {
                     priority: prio(target.is_background),
                 },
@@ -1263,7 +1300,7 @@ impl Mc1Runtime {
             cancel,
             |op_id| Ei::BinaryQuery {
                 op_id,
-                public_key: PublicKey(target.public_key),
+                public_key: target.public_key,
                 request: Bq::OwnerInfo {
                     priority: prio(target.is_background),
                 },
@@ -1288,7 +1325,7 @@ impl Mc1Runtime {
         cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<RemoteNeighboursResult, FfiError> {
         let (public_key, priority, allow_flood_fallback) = (
-            PublicKey(target.public_key),
+            target.public_key,
             prio(target.is_background),
             target.allow_flood_fallback,
         );

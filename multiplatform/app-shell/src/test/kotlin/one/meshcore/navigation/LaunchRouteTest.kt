@@ -128,6 +128,12 @@ class LaunchRouteTest {
         assertEquals(hercules, LaunchRoute.matchContact("Hercules", ContactType.REPEATER, contacts))
         assertEquals(hercules, LaunchRoute.matchContact("2b2b", null, contacts))
         assertNull(LaunchRoute.matchContact("Hercules", ContactType.CHAT, contacts))
+
+        val virtualCli = sampleContact(radioA, name = "Local CLI", type = ContactType.CHAT, keyByte = 0x3c)
+            .copy(isVirtualLocalCli = true)
+        assertNull(LaunchRoute.matchContact("Local CLI", ContactType.CHAT, listOf(virtualCli, oscar)))
+        assertNull(LaunchRoute.matchContact("3c3c", null, listOf(virtualCli, oscar)))
+        assertEquals(oscar, LaunchRoute.matchContact("oscar", ContactType.CHAT, listOf(virtualCli, oscar)))
     }
 
     @Test
@@ -156,11 +162,14 @@ class LaunchRouteTest {
 
             apply(LaunchRoute.Channel("0"))
             assertEquals(AppTab.CHATS, nav.selectedTab.value)
-            assertEquals(ChatRoute.Channel(channelA.id.value, displayTitle = "Public"), nav.chatsSelectedRoute.value)
+            assertEquals(
+                ChatRoute.Channel(ChannelRef.ById(channelA.id), displayTitle = "Public"),
+                nav.chatsSelectedRoute.value,
+            )
 
             apply(LaunchRoute.DirectMessage("oscar"))
             assertEquals(
-                ChatRoute.Direct(oscar.id.value, displayTitle = "Óscar Pastoriza"),
+                ChatRoute.Direct(ContactRef.ById(oscar.id), displayTitle = "Óscar Pastoriza"),
                 nav.chatsSelectedRoute.value,
             )
 
@@ -175,14 +184,14 @@ class LaunchRouteTest {
 
             apply(LaunchRoute.Room("Coruna"))
             assertEquals(AppTab.NODES, nav.selectedTab.value)
-            assertEquals(coruna.id.value, nav.selectedContactId.value)
+            assertEquals(ContactRef.ById(coruna.id), nav.selectedContact.value)
             assertEquals(
                 listOf(ShellOverlayRoute.NodeAuth(coruna.id.value, RemoteNodeRole.ROOM_SERVER, NodeAuthPurpose.JOIN)),
                 nav.modalStack.value,
             )
 
             apply(LaunchRoute.Contact("Hercules", ContactType.REPEATER, LaunchRoute.ContactAction.ADMIN))
-            assertEquals(hercules.id.value, nav.selectedContactId.value)
+            assertEquals(ContactRef.ById(hercules.id), nav.selectedContact.value)
             assertEquals(
                 listOf(ShellOverlayRoute.NodeAuth(hercules.id.value, RemoteNodeRole.REPEATER, NodeAuthPurpose.MANAGE)),
                 nav.modalStack.value,
@@ -234,7 +243,7 @@ class LaunchRouteTest {
     private fun sampleChannel(radioId: Uuid, index: Int, name: String): ChannelDto = ChannelDto(
         id = Uuid.random(),
         radioID = radioId,
-        index = index,
+        slotIndex = index,
         name = name,
         secret = ByteArray(16) { index.toByte() },
         isEnabled = true,

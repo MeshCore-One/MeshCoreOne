@@ -4,7 +4,8 @@ mod common;
 
 use common::persistence_seeds::{make_device, open_temp_store, seed_pubkey, seed_uuid};
 use mc1_store::backup::dto::BlockedChannelSenderDto;
-use mc1_store::store::text_rules::{ChannelTextRulesInput, RECENTLY_BLOCKED_RETENTION_LIMIT};
+use mc1_store::channel_slots::{ChannelBatchSyncPlan, ChannelSlotUpsert, PUBLIC_CHANNEL_SECRET};
+use mc1_store::store::text_rules::{ChannelIdTextRulesInput, RECENTLY_BLOCKED_RETENTION_LIMIT};
 use mc1_store::store::{
     TextRule, TextRuleLookIn, TextRuleMatchKind, TextRulesKind, TextRulesPreference,
     TextRulesSelection,
@@ -15,14 +16,13 @@ use std::collections::BTreeMap;
 #[test]
 fn blocked_senders_cascade_and_recently_blocked_tie_break_cap() {
     let (_dir, store) = open_temp_store();
-    let (dev_id, rid) = (seed_uuid(1), seed_uuid(2));
+    let rid = seed_uuid(2);
     store
         .save_device(&make_device(
-            dev_id,
             rid,
             seed_pubkey(0x10, 0).to_vec(),
             "R",
-            true,
+            mc1_store::backup::dto::PairingState::Paired,
             vec![],
             vec![],
         ))
@@ -39,15 +39,36 @@ fn blocked_senders_cascade_and_recently_blocked_tie_break_cap() {
     store.delete_blocked_channel_sender(rid, "Bad").unwrap();
     assert!(store.fetch_blocked_channel_senders(rid).unwrap().is_empty());
 
+    store
+        .apply_channel_batch_sync_plan(
+            rid,
+            &ChannelBatchSyncPlan {
+                upserts: vec![ChannelSlotUpsert::InsertNew {
+                    slot: mc1_codecs::ChannelSlotIndex(0),
+                    name: "Public".to_owned(),
+                    secret: meshcore::Secret::new(PUBLIC_CHANNEL_SECRET),
+                }],
+                deletions: Vec::new(),
+                message_wipes: Vec::new(),
+                occupant_changed_slots: std::collections::BTreeSet::new(),
+            },
+        )
+        .unwrap();
+    let ch_id = store.fetch_channel_by_index(rid, 0).unwrap().unwrap().id;
+
     store.with_write_tx(|tx| {
-        let (m1, m2, m3, dm) = (seed_uuid(91), seed_uuid(92), seed_uuid(93), seed_uuid(94));
+        let (m1, r1, r2, dm) = (seed_uuid(91), seed_uuid(92), seed_uuid(93), seed_uuid(94));
         tx.execute(
-            "INSERT INTO messages (id,radio_id,channel_index,text,timestamp,created_at,sort_date,direction_raw_value,status_raw_value,text_type_raw_value,path_length,sender_node_name,is_read,reaction_target_message_id)
-             VALUES (?1,?2,0,'spam',1,1,1,0,3,0,0,'SpamSender',1,NULL),
-                    (?3,?2,0,'react1',2,2,2,1,3,0,0,'Me',1,?1),
-                    (?4,?2,0,'react2',3,3,3,1,3,0,0,'Me2',1,?3),
-                    (?5,?2,NULL,'keepdm',4,4,4,0,3,0,0,'SpamSender',1,NULL);",
-            params![&m1[..], &rid[..], &m2[..], &m3[..], &dm[..]],
+            "INSERT INTO messages (admitted_seq,id,radio_id,channel_id,text,timestamp,created_at,sort_date,direction_raw_value,status,text_type_raw_value,path_length,sender_node_name)
+             VALUES (1,?1,?2,?4,'spam',1,1,1,0,'received',0,0,'SpamSender'),
+                    (2,?3,?2,NULL,'keepdm',4,4,4,0,'received',0,0,'SpamSender');",
+            params![&m1[..], &rid[..], &dm[..], &ch_id[..]],
+        )?;
+        tx.execute(
+            "INSERT INTO reactions (id,message_id,emoji,sender_name,message_hash,raw_text,received_at,radio_id,status_raw_value,failure_seen)
+             VALUES (?1,?3,'👍','Me','h1','r1',2.0,?4,2,0),
+                    (?2,?3,'🔥','Me2','h1','r2',3.0,?4,0,0);",
+            params![&r1[..], &r2[..], &m1[..], &rid[..]],
         )?;
         Ok(())
     }).unwrap();
@@ -57,10 +78,15 @@ fn blocked_senders_cascade_and_recently_blocked_tie_break_cap() {
             .unwrap(),
         1
     );
-    let rem: i64 = store
-        .with_read(|c| Ok(c.query_row("SELECT COUNT(*) FROM messages;", [], |r| r.get(0))?))
+    let (rem_msgs, rem_rxs): (i64, i64) = store
+        .with_read(|c| {
+            Ok((
+                c.query_row("SELECT COUNT(*) FROM messages;", [], |r| r.get(0))?,
+                c.query_row("SELECT COUNT(*) FROM reactions;", [], |r| r.get(0))?,
+            ))
+        })
         .unwrap();
-    assert_eq!(rem, 1);
+    assert_eq!((rem_msgs, rem_rxs), (1, 0));
 
     let pref = TextRulesPreference::new(
         BTreeMap::from([(TextRulesKind::PublicChannel, TextRulesSelection::All)]),
@@ -74,10 +100,10 @@ fn blocked_senders_cascade_and_recently_blocked_tie_break_cap() {
     for i in 0..=(RECENTLY_BLOCKED_RETENTION_LIMIT as u32 + 4) {
         let text = format!("blocked-{i}");
         let _ = store
-            .admit_channel_text_rules(
-                &ChannelTextRulesInput {
+            .admit_channel_text_rules_by_id(
+                &ChannelIdTextRulesInput {
                     radio_id: rid,
-                    channel_index: 0,
+                    channel_id: ch_id,
                     sender_timestamp: i,
                     wire_text_type: 0,
                     wire_text: text.as_bytes(),

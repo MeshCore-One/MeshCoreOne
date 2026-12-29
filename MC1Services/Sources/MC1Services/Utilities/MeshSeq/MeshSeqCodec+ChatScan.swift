@@ -17,7 +17,7 @@ public extension MeshSeqCodec {
         range: range,
         canonicalText: match.canonicalText,
         rawPayload: match.rawPayload,
-        summary: makeSummary(from: match.summary)
+        summary: makeSummary(from: match.summary, payloadBytes: match.rawPayload)
       )
     }
     guard !matches.isEmpty else { return nil }
@@ -26,6 +26,11 @@ public extension MeshSeqCodec {
 
   static func parsedSequenceMessage(from text: String) -> ParsedMeshSeqMessage? {
     parseChatMessage(text)?.makeParsedMessage()
+  }
+
+  static func parsedSequenceMessage(fromBytes bytes: Data) -> ParsedMeshSeqMessage? {
+    guard let summary = parse(bytes: bytes) else { return nil }
+    return ParsedMeshSeqMessage(proseText: "", contents: [.sequence(summary)])
   }
 
   static func proseExcludingSequences(from text: String) -> String {

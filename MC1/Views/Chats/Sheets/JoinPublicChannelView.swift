@@ -88,7 +88,7 @@ struct JoinPublicChannelView: View {
       // Fetch the public channel (slot 0) to return it
       var publicChannel: ChannelDTO?
       if let channels = try? await appState.services?.dataStore.fetchChannels(radioID: radioID) {
-        publicChannel = channels.first { $0.index == 0 }
+        publicChannel = channels.first { $0.slotIndex == 0 }
       }
       onComplete(publicChannel)
     } catch {

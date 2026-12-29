@@ -119,6 +119,7 @@ struct RoomConversationViewModelTranslationTests {
     let mixed = roomMessage(text: "\(german) \(ringtone)", timestamp: 100)
     viewModel.appendMessageIfNew(pure)
     viewModel.appendMessageIfNew(mixed)
+    await viewModel.mediaPrebakeTask?.value
 
     let pureRow = try #require(viewModel.tiledRows.first { $0.id == pure.id })
     #expect(pureRow.translation == nil)
@@ -203,7 +204,7 @@ struct RoomConversationViewModelTranslationTests {
   }
 
   @Test
-  func `applyFormattingStyle caches mixed-prose formatting, skips pure sequences, and prunes removed rows`() throws {
+  func `applyFormattingStyle caches mixed-prose formatting, skips pure sequences, and prunes removed rows`() async throws {
     let ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
     let viewModel = RoomConversationViewModel()
     let pure = roomMessage(text: ringtone, timestamp: 100)
@@ -216,6 +217,7 @@ struct RoomConversationViewModelTranslationTests {
       contrast: .standard
     )
     viewModel.applyFormattingStyle(lightStyle)
+    await viewModel.mediaPrebakeTask?.value
 
     let pureRow = try #require(viewModel.tiledRows.first { $0.id == pure.id })
     #expect(pureRow.formattedProse == nil)

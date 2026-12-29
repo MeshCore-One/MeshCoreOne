@@ -17,8 +17,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import one.meshcore.connection.RadioConnectionState
-import one.meshcore.connection.lastConnectedDeviceId
 import one.meshcore.connection.lastConnectedDeviceName
+import one.meshcore.connection.lastConnectedRadioId
 import java.lang.ref.WeakReference
 import one.meshcore.core.resources.R as CoreR
 class RadioTileService : TileService() {
@@ -161,7 +161,7 @@ class RadioTileService : TileService() {
             appGraph: one.meshcore.android.di.AndroidAppGraph,
             tileRef: WeakReference<RadioTileService>,
         ) {
-            if (appGraph.preferencesStore.lastConnectedDeviceId() == null) {
+            if (appGraph.preferencesStore.lastConnectedRadioId() == null) {
                 withContext(appGraph.mainDispatcher) { tileRef.get()?.collapseToApp() }
                 return
             }

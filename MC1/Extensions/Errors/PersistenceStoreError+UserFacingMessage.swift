@@ -21,6 +21,8 @@ extension PersistenceStoreError {
       L10n.Localizable.Error.Persistence.fetchFailed(reason)
     case .invalidData:
       L10n.Localizable.Error.Persistence.invalidData
+    case .virtualLocalCliNotAllowed:
+      errorDescription ?? localizedDescription
     }
   }
 }

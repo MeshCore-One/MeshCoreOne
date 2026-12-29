@@ -301,8 +301,8 @@ class MentionUtilitiesTest {
     }
 
     private fun contact(name: String, type: ContactType = ContactType.CHAT): ContactDto = testContactDto(
-        id = Uuid("id-$name"),
-        radioID = Uuid("radio"),
+        id = Uuid.random(),
+        radioID = RADIO_ID,
         publicKey = ByteArray(PUBLIC_KEY_LENGTH),
         name = name,
         typeRawValue = type.raw,
@@ -310,5 +310,6 @@ class MentionUtilitiesTest {
 
     private companion object {
         const val PUBLIC_KEY_LENGTH = 32
+        val RADIO_ID = Uuid.normalized("A0000000-0000-0000-0000-000000000001")
     }
 }

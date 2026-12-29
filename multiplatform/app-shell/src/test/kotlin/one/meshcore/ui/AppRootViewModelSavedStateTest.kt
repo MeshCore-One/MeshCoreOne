@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import one.meshcore.model.Uuid
 import one.meshcore.navigation.AppTab
+import one.meshcore.navigation.ChannelRef
 import one.meshcore.navigation.ChatRoute
 import one.meshcore.navigation.MeshCoreDeepLink
 import one.meshcore.navigation.NavKey
@@ -63,7 +64,9 @@ class AppRootViewModelSavedStateTest {
         firstCoordinator.restoreNavigationState(radioId, isConnected = true)
         advanceUntilIdle()
 
-        firstCoordinator.push(AppTab.CHATS, NavKey.ChatDetail(ChatRoute.Channel("ch-4")))
+        val channelId = Uuid.normalized("C0000000-0000-0000-0000-000000000004")
+        val channelRoute = ChatRoute.Channel(ChannelRef.ById(channelId))
+        firstCoordinator.push(AppTab.CHATS, NavKey.ChatDetail(channelRoute))
         firstCoordinator.navigateToSettings(SettingsDestination.Preferences.Appearance)
         firstCoordinator.pushModal(ShellSheetRoute.JoinHashtagFromMessage("ops"))
         firstCoordinator.stageChannelLink(
@@ -86,7 +89,7 @@ class AppRootViewModelSavedStateTest {
 
         assertEquals(AppTab.TOOLS, restoredVm.coordinator.selectedTab.value)
         assertEquals(
-            ChatRoute.Channel("ch-4"),
+            channelRoute,
             restoredCoordinator.backStackOf(AppTab.CHATS)
                 .filterIsInstance<NavKey.ChatDetail>()
                 .lastOrNull()

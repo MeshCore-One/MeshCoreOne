@@ -20,14 +20,14 @@ class FooterHopPathRegionTest {
     )
 
     private fun floodChannelMessage() = ChatFixtures.message(
-        channelIndex = 0,
+        channelID = ChatFixtures.CHANNEL,
         direction = MessageDirection.INCOMING,
     ).copy(
         pathLength = 0x02,
         regionScope = "EU433",
     )
 
-    private fun directMessage() = ChatFixtures.message(channelIndex = null).copy(
+    private fun directMessage() = ChatFixtures.message(channelID = null).copy(
         routeType = RouteType.DIRECT,
         pathLength = 0x02,
         regionScope = "EU433",
@@ -58,7 +58,7 @@ class FooterHopPathRegionTest {
     @Test
     fun hopHiddenForOutgoingFloodEvenWhenToggleOn() {
         val item = MessageFragmentBuilder.makeItem(
-            ChatFixtures.message(channelIndex = 0).copy(pathLength = 0x02),
+            ChatFixtures.message(channelID = ChatFixtures.CHANNEL).copy(pathLength = 0x02),
             buildInputs(ChatFixtures.RADIO),
             env(showIncomingHopCount = true),
         )
@@ -67,7 +67,10 @@ class FooterHopPathRegionTest {
 
     @Test
     fun hopStaysOffWhenThePathLengthByteDoesNotDecode() {
-        val channel = ChatFixtures.message(channelIndex = 0, direction = MessageDirection.INCOMING).copy(
+        val channel = ChatFixtures.message(
+            channelID = ChatFixtures.CHANNEL,
+            direction = MessageDirection.INCOMING,
+        ).copy(
             pathLength = 0xFF,
             routeType = null,
         )
@@ -80,7 +83,7 @@ class FooterHopPathRegionTest {
         assertTrue(channel.isFloodRouted)
         assertFalse(channelItem.footer.showHop)
 
-        val direct = ChatFixtures.message(channelIndex = null, direction = MessageDirection.INCOMING).copy(
+        val direct = ChatFixtures.message(channelID = null, direction = MessageDirection.INCOMING).copy(
             pathLength = 0xFF,
             routeType = null,
         )

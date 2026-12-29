@@ -23,6 +23,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.accessibility.enableAccessibilityChecks
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -40,6 +41,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.MessageRepeatDto
+import one.meshcore.backup.OutgoingReactionRow
+import one.meshcore.backup.ReactionStatus
 import one.meshcore.chat.BaseColorSlot
 import one.meshcore.chat.ChatConstants
 import one.meshcore.chat.ChatRenderState
@@ -190,6 +193,105 @@ class ChatThreadHotPathAndSheetTest {
         assertEquals(initialReads, translationPhaseReads)
         onNodeWithText("abc").assertExists()
     }
+
+    @Test
+    fun chatMessageBubbleRendersFailedOutgoingReactionRetryAndDeleteActions() = runComposeUiTest {
+        val messageId = testUuid(43)
+        val reactionId = testUuid(44)
+        val item = MessageItem(
+            id = messageId,
+            content = listOf(
+                MessageFragment.Text(
+                    MessageTextPayload(
+                        raw = "Hello mesh",
+                        formattedText = null,
+                        baseColor = BaseColorSlot.INCOMING,
+                        isOutgoing = false,
+                        currentUserName = "Me",
+                    ),
+                ),
+            ),
+            envelope = MessageEnvelope(
+                messageID = messageId,
+                isOutgoing = false,
+                senderName = "Alice",
+                senderResolution = NodeNameResolution(displayName = "Alice", matchKind = NodeNameMatchKind.EXACT),
+                status = MessageStatus.DELIVERED,
+                dateEpochSeconds = 1_700_000_000.0,
+                containsSelfMention = false,
+                mentionSeen = false,
+            ),
+            footer = MessageFooter(
+                showStatusRow = false,
+                status = MessageStatus.DELIVERED,
+                isChannelMessage = false,
+                heardRepeats = 0,
+                retryAttempt = 0,
+                maxRetryAttempts = 0,
+                sendCount = 1,
+                sendTimeToShowEpochSeconds = 1_700_000_000.0,
+                sendTimeWasCorrected = false,
+                showHop = false,
+                hopCount = 0,
+                formattedPath = null,
+                regionToShow = null,
+            ),
+            grouping = GroupingFlags(
+                showTimestamp = false,
+                showDirectionGap = false,
+                showSenderName = false,
+                showNewMessagesDivider = false,
+            ),
+            shouldRequestPreviewFetch = false,
+            actionAvailability = MessageActionAvailability(
+                canReply = false,
+                canCopy = true,
+                canSendAgain = false,
+                canBlockSender = false,
+                canSendDM = false,
+                canShowRepeatDetails = false,
+                canViewPath = false,
+                canDelete = true,
+            ),
+        )
+        val failedReaction = OutgoingReactionRow(
+            id = reactionId,
+            targetMessageID = messageId,
+            radioID = ChatFixtures.RADIO,
+            contactID = ChatFixtures.CONTACT,
+            emoji = "🔥",
+            senderName = "Me",
+            status = ReactionStatus.OUTGOING_FAILED,
+            failureSeen = false,
+            receivedAt = 1_700_000_001.0,
+        )
+        val retried = mutableListOf<Uuid>()
+        val deleted = mutableListOf<Uuid>()
+
+        setContent {
+            MaterialTheme {
+                CompositionLocalProvider(
+                    LocalTimestampFormatter provides JvmTimestampFormatter(Locale.US, ZoneId.of("UTC"), "Unavailable"),
+                ) {
+                    ChatMessageBubble(
+                        item = item,
+                        onRetry = {},
+                        failedOutgoingReactions = listOf(failedReaction),
+                        onRetryReaction = { retried += it },
+                        onDeleteReaction = { deleted += it },
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        onNodeWithTag("failed-reaction-retry-${reactionId.value}", useUnmergedTree = true).performClick()
+        onNodeWithTag("failed-reaction-delete-${reactionId.value}", useUnmergedTree = true).performClick()
+        waitForIdle()
+
+        assertEquals(listOf(reactionId), retried)
+        assertEquals(listOf(reactionId), deleted)
+    }
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -257,7 +359,7 @@ class ChatSheetDismissAndAccessibilityTest {
             runBlocking {
                 runtime.seedBackup(
                     devices = listOf(
-                        seedDevice(testUuid(91), ChatFixtures.RADIO, ByteArray(32) { 0x7F }, emptyList()),
+                        seedDevice(ChatFixtures.RADIO, ByteArray(32) { 0x7F }, emptyList()),
                     ),
                     contacts = listOf(alice),
                 )
@@ -530,7 +632,7 @@ class ChatSheetDismissAndAccessibilityTest {
         val details = ChatFixtures.message(
             id = messageId,
             direction = MessageDirection.INCOMING,
-            channelIndex = 0,
+            channelID = ChatFixtures.CHANNEL,
         ).copy(
             routeType = RouteType.FLOOD,
             pathLength = 1,
@@ -547,7 +649,7 @@ class ChatSheetDismissAndAccessibilityTest {
             runBlocking {
                 runtime.seedBackup(
                     devices = listOf(
-                        seedDevice(testUuid(92), ChatFixtures.RADIO, ByteArray(32) { 0x7F }, emptyList()),
+                        seedDevice(ChatFixtures.RADIO, ByteArray(32) { 0x7F }, emptyList()),
                     ),
                     contacts = listOf(repeater),
                 )

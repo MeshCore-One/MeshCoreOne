@@ -40,16 +40,19 @@ struct ChatConversationTypeTests {
 
   private func makeChannel(
     id: UUID = UUID(),
-    index: UInt8 = 1,
+    slotIndex: UInt8? = 1,
+    kind: ChannelKind? = nil,
     name: String = "General",
+    secret: Data = Data(repeating: 0, count: 16),
     floodScope: ChannelFloodScope = .inherit
   ) -> ChannelDTO {
     ChannelDTO(
       id: id,
       radioID: UUID(),
-      index: index,
+      slotIndex: slotIndex,
+      kind: kind,
       name: name,
-      secret: Data(repeating: 0, count: 16),
+      secret: secret,
       isEnabled: true,
       lastMessageDate: nil,
       unreadCount: 0,
@@ -82,9 +85,16 @@ struct ChatConversationTypeTests {
 
   @Test
   func `Channel navigationTitle returns default name when empty`() {
-    let channel = makeChannel(index: 3, name: "")
+    let channel = makeChannel(slotIndex: 3, name: "")
     let sut = ChatConversationType.channel(channel)
     #expect(sut.navigationTitle == L10n.Chats.Chats.Channel.defaultName(3))
+  }
+
+  @Test
+  func `Channel navigationTitle returns unnamed fallback when empty and unslotted`() {
+    let channel = makeChannel(slotIndex: nil, name: "")
+    let sut = ChatConversationType.channel(channel)
+    #expect(sut.navigationTitle == L10n.Chats.Chats.Channel.unnamed)
   }
 
   // MARK: - navigationSubtitle
@@ -105,28 +115,28 @@ struct ChatConversationTypeTests {
 
   @Test
   func `Channel subtitle empty for public channel with no region`() {
-    let channel = makeChannel(index: 0, name: "Public")
+    let channel = makeChannel(slotIndex: 0, name: "Public", secret: ChannelService.publicChannelSecret)
     let sut = ChatConversationType.channel(channel)
     #expect(sut.navigationSubtitle(deviceDefaultFloodScopeName: nil) == "")
   }
 
   @Test
   func `Channel subtitle empty for hashtag channel with no region`() {
-    let channel = makeChannel(index: 5, name: "#random")
+    let channel = makeChannel(slotIndex: 5, name: "#random", secret: ChannelService.hashSecret("#random"))
     let sut = ChatConversationType.channel(channel)
     #expect(sut.navigationSubtitle(deviceDefaultFloodScopeName: nil) == "")
   }
 
   @Test
   func `Channel subtitle empty for private channel with no region`() {
-    let channel = makeChannel(index: 3, name: "Secret")
+    let channel = makeChannel(slotIndex: 3, name: "Secret")
     let sut = ChatConversationType.channel(channel)
     #expect(sut.navigationSubtitle(deviceDefaultFloodScopeName: nil) == "")
   }
 
   @Test
   func `Channel subtitle shows Region label for explicit region`() {
-    let channel = makeChannel(index: 3, name: "Ops", floodScope: .region("Germany"))
+    let channel = makeChannel(slotIndex: 3, name: "Ops", floodScope: .region("Germany"))
     let sut = ChatConversationType.channel(channel)
     let expected = L10n.Chats.Chats.Channel.headerRegion("Germany")
     #expect(sut.navigationSubtitle(deviceDefaultFloodScopeName: nil) == expected)
@@ -135,7 +145,7 @@ struct ChatConversationTypeTests {
 
   @Test
   func `Channel subtitle shows Region label with (default) when inheriting device default`() {
-    let channel = makeChannel(index: 3, name: "Ops", floodScope: .inherit)
+    let channel = makeChannel(slotIndex: 3, name: "Ops", floodScope: .inherit)
     let sut = ChatConversationType.channel(channel)
     let expected = L10n.Chats.Chats.Channel.headerRegion(
       L10n.Chats.Chats.ChannelInfo.Region.scopedDefault("Spain")
@@ -145,7 +155,7 @@ struct ChatConversationTypeTests {
 
   @Test
   func `Channel subtitle shows Region label with (default) when explicit region matches device default`() {
-    let channel = makeChannel(index: 3, name: "Ops", floodScope: .region("Spain"))
+    let channel = makeChannel(slotIndex: 3, name: "Ops", floodScope: .region("Spain"))
     let sut = ChatConversationType.channel(channel)
     let expected = L10n.Chats.Chats.Channel.headerRegion(
       L10n.Chats.Chats.ChannelInfo.Region.scopedDefault("Spain")
@@ -155,7 +165,7 @@ struct ChatConversationTypeTests {
 
   @Test
   func `Channel subtitle empty when inherit and no device default`() {
-    let channel = makeChannel(index: 3, name: "Ops", floodScope: .inherit)
+    let channel = makeChannel(slotIndex: 3, name: "Ops", floodScope: .inherit)
     let sut = ChatConversationType.channel(channel)
     #expect(sut.navigationSubtitle(deviceDefaultFloodScopeName: nil) == "")
     #expect(sut.navigationSubtitle(deviceDefaultFloodScopeName: "") == "")
@@ -163,7 +173,7 @@ struct ChatConversationTypeTests {
 
   @Test
   func `Channel subtitle empty for allRegions scope`() {
-    let channel = makeChannel(index: 3, name: "Ops", floodScope: .allRegions)
+    let channel = makeChannel(slotIndex: 3, name: "Ops", floodScope: .allRegions)
     let sut = ChatConversationType.channel(channel)
     #expect(sut.navigationSubtitle(deviceDefaultFloodScopeName: "Spain") == "")
   }
@@ -195,24 +205,31 @@ struct ChatConversationTypeTests {
   }
 
   @Test
-  func `Public channel (index 0) isPublicStyleChannel is true`() {
-    let channel = makeChannel(index: 0, name: "Public")
+  func `Public channel isPublicStyleChannel is true`() {
+    let channel = makeChannel(slotIndex: 0, name: "Public", secret: ChannelService.publicChannelSecret)
     let sut = ChatConversationType.channel(channel)
     #expect(sut.isPublicStyleChannel == true)
   }
 
   @Test
-  func `Hash-prefixed channel isPublicStyleChannel is true`() {
-    let channel = makeChannel(index: 5, name: "#general")
+  func `Hashtag channel isPublicStyleChannel is true`() {
+    let channel = makeChannel(slotIndex: 5, name: "#general", secret: ChannelService.hashSecret("#general"))
     let sut = ChatConversationType.channel(channel)
     #expect(sut.isPublicStyleChannel == true)
   }
 
   @Test
   func `Private channel isPublicStyleChannel is false`() {
-    let channel = makeChannel(index: 3, name: "Secret")
+    let channel = makeChannel(slotIndex: 3, name: "Secret", secret: Data(repeating: 0xAB, count: 16))
     let sut = ChatConversationType.channel(channel)
     #expect(sut.isPublicStyleChannel == false)
+  }
+
+  @Test
+  func `Unslotted channel isReadOnlyChannel is true`() {
+    #expect(ChatConversationType.channel(makeChannel(slotIndex: nil)).isReadOnlyChannel == true)
+    #expect(ChatConversationType.channel(makeChannel(slotIndex: 2)).isReadOnlyChannel == false)
+    #expect(ChatConversationType.dm(makeContact()).isReadOnlyChannel == false)
   }
 
   // MARK: - suppressesMapPreviews
@@ -297,7 +314,7 @@ struct ChatConversationTypeTests {
     let channel = ChannelDTO(
       id: UUID(),
       radioID: radio,
-      index: 3,
+      slotIndex: 3,
       name: "General",
       secret: Data(repeating: 0, count: 16),
       isEnabled: true,
@@ -342,10 +359,11 @@ struct ChatConversationTypeTests {
   }
 
   @Test
-  func `Channel draftConversationID keys on the slot index, not the row UUID`() {
-    let channel = makeChannel(index: 3)
+  func `Channel draftConversationID keys on ChannelId`() {
+    let channel = makeChannel(slotIndex: 3)
     let sut = ChatConversationType.channel(channel)
 
-    #expect(sut.draftConversationID == .channel(radioID: channel.radioID, channelIndex: channel.index))
+    #expect(sut.draftConversationID == .channel(radioID: channel.radioID, channelID: channel.id))
+    #expect(sut.coordinatorID == .channel(radioID: channel.radioID, channelID: channel.id))
   }
 }

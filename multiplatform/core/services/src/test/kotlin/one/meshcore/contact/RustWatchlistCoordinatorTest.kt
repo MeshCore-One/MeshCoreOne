@@ -11,12 +11,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.NodeStatusSnapshotDto
 import one.meshcore.backup.TelemetrySnapshotEntry
 import one.meshcore.connection.AndroidRadioTransport
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.RadioConnectionState
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.meshLinkFactory
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
@@ -31,8 +32,8 @@ import one.meshcore.rust.StatusWireReply
 import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
 import one.meshcore.rust.bridge.RustBridgeClock
-import one.meshcore.rustffi.toFfiBytes
-import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.rust.ffi.toFfiRadioId
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.testing.testContactDto
 import one.meshcore.testing.testDeviceDto
 import one.meshcore.transport.WakefulScheduler
@@ -108,7 +109,7 @@ class RustWatchlistCoordinatorTest {
                 onContactsChanged = { contactsChanged.incrementAndGet() },
                 defaultScope = scope,
             )
-            withTimeout(10_000L) { manager.connectBle("AA:BB:CC:DD:EE:41") }
+            withTimeout(10_000L) { manager.connectBle(BleMac.parse("AA:BB:CC:DD:EE:41")) }
             coordinator.loadReadings(listOf(repContact), radioId)
 
             val sawRefreshing = CompletableDeferred<Unit>()
@@ -129,7 +130,7 @@ class RustWatchlistCoordinatorTest {
             assertEquals("rep-secret", passwords.retrievePassword(repKey))
             assertTrue(contactsChanged.get() >= 1)
             assertTrue(coordinator.state.value.failures.isEmpty())
-            assertTrue(rustRuntime.host.fetchWatchlistFailures(radioId.toFfiBytes()).isEmpty())
+            assertTrue(rustRuntime.host.fetchWatchlistFailures(radioId.toFfiRadioId()).isEmpty())
 
             coordinator.shutdown()
             manager.disconnect()
@@ -201,7 +202,7 @@ class RustWatchlistCoordinatorTest {
                 connectionState = { RadioConnectionState.Ready("AA:BB:CC:DD:EE:42") },
                 defaultScope = scope,
             )
-            withTimeout(10_000L) { manager.connectBle("AA:BB:CC:DD:EE:42") }
+            withTimeout(10_000L) { manager.connectBle(BleMac.parse("AA:BB:CC:DD:EE:42")) }
             coordinator.loadReadings(listOf(repContact), radioId)
 
             coordinator.refresh(listOf(repContact), WatchlistScope.ALL)
@@ -211,7 +212,7 @@ class RustWatchlistCoordinatorTest {
                 }
             }
             assertTrue(link.sendLoginCalls.isEmpty())
-            val persisted = rustRuntime.host.fetchWatchlistFailures(radioId.toFfiBytes())
+            val persisted = rustRuntime.host.fetchWatchlistFailures(radioId.toFfiRadioId())
             assertEquals(1, persisted.size)
             assertEquals(repId, persisted.single().contactId.toMc1Uuid())
             assertEquals(RustWatchlistFailureKind.DEVICE_LOCKED, persisted.single().kind)
@@ -234,7 +235,7 @@ class RustWatchlistCoordinatorTest {
                     !it.refreshing && !it.failures.containsKey(repId) && it.batteryReadings[repId]?.millivolts == 4_000
                 }
             }
-            assertTrue(rustRuntime.host.fetchWatchlistFailures(radioId.toFfiBytes()).isEmpty())
+            assertTrue(rustRuntime.host.fetchWatchlistFailures(radioId.toFfiRadioId()).isEmpty())
 
             reloaded.shutdown()
             coordinator.shutdown()
@@ -299,7 +300,7 @@ class RustWatchlistCoordinatorTest {
                 connectionState = { RadioConnectionState.Ready("AA:BB:CC:DD:EE:43") },
                 defaultScope = scope,
             )
-            withTimeout(10_000L) { manager.connectBle("AA:BB:CC:DD:EE:43") }
+            withTimeout(10_000L) { manager.connectBle(BleMac.parse("AA:BB:CC:DD:EE:43")) }
             coordinator.loadReadings(listOf(repContact), radioId)
 
             coordinator.refresh(listOf(repContact), WatchlistScope.ALL)
@@ -322,8 +323,11 @@ class RustWatchlistCoordinatorTest {
         }
     }
 
-    private fun testRadioDevice(deviceId: Uuid, radioId: Uuid, publicKey: ByteArray): DeviceDto = testDeviceDto(
-        id = deviceId,
+    private fun testRadioDevice(
+        @Suppress("UNUSED_PARAMETER") deviceId: Uuid,
+        radioId: Uuid,
+        publicKey: ByteArray,
+    ): DeviceDto = testDeviceDto(
         radioID = radioId,
         publicKey = publicKey,
         nodeName = "FieldNode",
@@ -332,7 +336,7 @@ class RustWatchlistCoordinatorTest {
         manufacturerName = "RAK 4631",
         maxContacts = 50,
         maxChannels = 4,
-        connectionMethods = listOf(ConnectionMethod.Bluetooth(peripheralUuid = deviceId, displayName = "FieldNode")),
+        endpoints = listOf(RadioEndpoint.Ble("AA:BB:CC:DD:EE:40", displayName = "FieldNode")),
     )
 
     private class AdvancingWatchlistClock : RustBridgeClock {

@@ -11,6 +11,12 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import one.meshcore.backup.MessageDto
+import one.meshcore.backup.OutgoingReactionRow
+import one.meshcore.backup.ReactionDto
+import one.meshcore.backup.ReactionStatus
+import one.meshcore.backup.ReactionSummary
+import one.meshcore.chat.reactions.ReactionAggregation
+import one.meshcore.chat.reactions.ReactionStore
 import one.meshcore.chat.ui.ChatSearchController
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
@@ -139,7 +145,7 @@ class ChatThreadViewModelTest {
         val store = FakeChatThreadStore(rows = listOf(first, second))
         val (viewModel, _) = makeThreadViewModel(
             store = store,
-            conversationID = ChatConversationID.channel(ChatFixtures.RADIO, channelIndex = 0),
+            conversationID = ChatConversationID.channel(ChatFixtures.RADIO, ChatFixtures.CHANNEL),
         )
         viewModel.loadInitial()
         runCurrent()
@@ -231,7 +237,7 @@ class ChatThreadViewModelTest {
         val store = FakeChatThreadStore(rows = rows(3))
         val (viewModel, _) = makeThreadViewModel(
             store = store,
-            conversationID = ChatConversationID.channel(ChatFixtures.RADIO, channelIndex = 0),
+            conversationID = ChatConversationID.channel(ChatFixtures.RADIO, ChatFixtures.CHANNEL),
         )
         viewModel.loadInitial()
         runCurrent()
@@ -465,6 +471,140 @@ class ChatThreadViewModelTest {
         runCurrent()
 
         assertEquals(0, store.markFailedSendsSeenCalls)
+    }
+
+    @Test
+    fun `failed outgoing reactions load on open and support retry delete and status events`() = runTest {
+        val target = incoming(1_000L)
+        val failedId = ChatFixtures.freshUuid()
+        val pendingId = ChatFixtures.freshUuid()
+        val failedRow = OutgoingReactionRow(
+            id = failedId,
+            targetMessageID = target.id,
+            radioID = ChatFixtures.RADIO,
+            contactID = ChatFixtures.CONTACT,
+            emoji = "🔥",
+            senderName = "Me",
+            status = ReactionStatus.OUTGOING_FAILED,
+            failureSeen = false,
+            receivedAt = 1_001.0,
+        )
+        val pendingRow = failedRow.copy(
+            id = pendingId,
+            emoji = "👍",
+            status = ReactionStatus.OUTGOING_PENDING,
+        )
+        var activeRows = listOf(failedRow, pendingRow)
+        val reactionStore = object : ReactionStore {
+            override suspend fun fetchReactions(messageID: Uuid, limit: Int): List<ReactionDto> = emptyList()
+            override suspend fun fetchActiveOutgoingReactions(radioID: Uuid): List<OutgoingReactionRow> = activeRows
+            override suspend fun reactionExists(messageID: Uuid, senderName: String, emoji: String): Boolean = false
+        }
+        val stepper = RecordingRustEngineStepper()
+        val store = FakeChatThreadStore(rows = listOf(target))
+        val messageService = testMessageService(store.asMessageStore(), stepper)
+        var notifications = 0
+        val (viewModel, _) = makeThreadViewModel(
+            store = store,
+            messageService = { messageService },
+            reactionStore = { reactionStore },
+            onConversationsChanged = { notifications += 1 },
+        )
+
+        viewModel.loadInitial()
+        runCurrent()
+        assertEquals(
+            mapOf(target.id to listOf(failedRow)),
+            viewModel.renderState.value.failedOutgoingReactionsByMessageID,
+        )
+
+        notifications = 0
+        viewModel.retryReaction(failedId)
+        runCurrent()
+        assertEquals(listOf<RecordedRustSend>(RecordedRustSend.RetryReaction(failedId)), stepper.sends)
+        assertTrue(viewModel.renderState.value.failedOutgoingReactionsByMessageID.isEmpty())
+        assertEquals(1, notifications)
+
+        val secondFailedId = ChatFixtures.freshUuid()
+        val secondFailedRow = failedRow.copy(id = secondFailedId, emoji = "🎉")
+        activeRows = listOf(secondFailedRow)
+        store.markFailedSendsSeenCalls = 0
+        viewModel.handleStatus(
+            MessageStatusEvent.ReactionStatusResolved(
+                reactionID = secondFailedId,
+                messageID = target.id,
+                status = ReactionStatus.OUTGOING_FAILED,
+                summary = null,
+                contactID = ChatFixtures.CONTACT,
+            ),
+        )
+        runCurrent()
+        assertEquals(
+            mapOf(target.id to listOf(secondFailedRow)),
+            viewModel.renderState.value.failedOutgoingReactionsByMessageID,
+        )
+        assertEquals(1, store.markFailedSendsSeenCalls)
+
+        viewModel.deleteReaction(secondFailedId)
+        runCurrent()
+        assertEquals(RecordedRustSend.DeleteReaction(secondFailedId), stepper.sends.last())
+        assertTrue(viewModel.renderState.value.failedOutgoingReactionsByMessageID.isEmpty())
+
+        val thirdFailedId = ChatFixtures.freshUuid()
+        val thirdFailedRow = failedRow.copy(id = thirdFailedId, emoji = "❤️")
+        activeRows = listOf(thirdFailedRow)
+        viewModel.handleStatus(
+            MessageStatusEvent.ReactionStatusResolved(
+                reactionID = thirdFailedId,
+                messageID = target.id,
+                status = ReactionStatus.OUTGOING_FAILED,
+                summary = null,
+                contactID = ChatFixtures.CONTACT,
+            ),
+        )
+        runCurrent()
+        assertEquals(
+            mapOf(target.id to listOf(thirdFailedRow)),
+            viewModel.renderState.value.failedOutgoingReactionsByMessageID,
+        )
+
+        activeRows = emptyList()
+        viewModel.handleStatus(
+            MessageStatusEvent.ReactionDeleted(
+                reactionID = thirdFailedId,
+                messageID = target.id,
+                summary = null,
+                contactID = ChatFixtures.CONTACT,
+            ),
+        )
+        runCurrent()
+        assertTrue(viewModel.renderState.value.failedOutgoingReactionsByMessageID.isEmpty())
+    }
+
+    @Test
+    fun `structured reaction summaries flow to fragments and badges without string splitting`() = runTest {
+        val entries = listOf(
+            ReactionSummary("👍", 2),
+            ReactionSummary("🔥", 1),
+            ReactionSummary("🎉", 1),
+            ReactionSummary("❤️", 1),
+        )
+        val message = incoming(1_000L).copy(reactionSummary = null, reactionSummaries = entries)
+        val store = FakeChatThreadStore(rows = listOf(message))
+        val (viewModel, _) = makeThreadViewModel(store = store)
+        viewModel.loadInitial()
+        runCurrent()
+
+        val fragment = viewModel.renderState.value.items.single().content
+            .filterIsInstance<MessageFragment.ReactionSummary>()
+            .single()
+        assertEquals(entries, fragment.entries)
+
+        val badges = ReactionAggregation.badges(fragment.entries)
+        assertEquals(3, badges.visible.size)
+        assertEquals("👍", badges.visible[0].emoji)
+        assertEquals(2, badges.visible[0].count)
+        assertEquals(1, badges.overflowCount)
     }
 }
 
@@ -743,7 +883,7 @@ class ChatThreadScrollTest {
         val store = FakeChatThreadStore(rows = rows(20)).apply { storedUnreadCount = 12 }
         val (viewModel, _) = makeThreadViewModel(
             store = store,
-            conversationID = ChatConversationID.channel(ChatFixtures.RADIO, channelIndex = 1),
+            conversationID = ChatConversationID.channel(ChatFixtures.RADIO, ChatFixtures.CHANNEL),
             unreadCount = { 0 },
         )
         viewModel.loadInitial()
@@ -1116,7 +1256,7 @@ class ChatThreadSendTest {
 
     @Test
     fun `applyEnvInputs rebakes hop footer when the toggle changes`() = runTest {
-        val flood = incoming(1_000L).copy(channelIndex = 0, pathLength = 0x02)
+        val flood = incoming(1_000L).copy(channelID = ChatFixtures.CHANNEL, pathLength = 0x02)
         val store = FakeChatThreadStore(rows = listOf(flood))
         var env = EnvInputs(currentUserName = "Me", showIncomingSendTime = false)
         val (viewModel, _) = makeThreadViewModel(store = store, envInputs = { env })
@@ -1135,7 +1275,7 @@ class ChatThreadSendTest {
     @Test
     fun `applyEnvInputs rebakes map preview appearance without changing chrome`() = runTest {
         val withCoord = incoming(1_000L).copy(
-            channelIndex = 0,
+            channelID = ChatFixtures.CHANNEL,
             text = "at 37.77,-122.42",
         )
         var env = EnvInputs(
@@ -1165,7 +1305,7 @@ class ChatThreadSendTest {
 
     @Test
     fun `applyEnvInputs is a no-op when env is unchanged`() = runTest {
-        val flood = incoming(1_000L).copy(channelIndex = 0, pathLength = 0x02)
+        val flood = incoming(1_000L).copy(channelID = ChatFixtures.CHANNEL, pathLength = 0x02)
         val store = FakeChatThreadStore(rows = listOf(flood))
         val env = EnvInputs(currentUserName = "Me", showIncomingSendTime = false, showIncomingHopCount = true)
         val (viewModel, _) = makeThreadViewModel(store = store, envInputs = { env })

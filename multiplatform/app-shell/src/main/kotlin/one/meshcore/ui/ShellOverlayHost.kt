@@ -65,7 +65,7 @@ internal fun ShellOverlayContent(
                 },
                 onChannelChanged = { channel ->
                     popOne()
-                    coordinator.navigateToChannel(channel.id.value)
+                    coordinator.navigateToChannel(channel.id)
                 },
             )
         }
@@ -84,7 +84,7 @@ internal fun ShellOverlayContent(
                 contactStore = { rootViewModel?.effectiveContactStore() },
                 onViewExisting = { existing ->
                     dismissAll()
-                    coordinator.navigateToContactDetail(existing.id.value)
+                    coordinator.navigateToContactDetail(existing.id)
                 },
             )
         }
@@ -98,7 +98,7 @@ internal fun ShellOverlayContent(
                 now = { rootViewModel?.clock?.nowEpochSeconds()?.toLong() ?: 0L },
                 onScanned = { contact ->
                     dismissAll()
-                    coordinator.navigateToContactDetail(contact.id.value)
+                    coordinator.navigateToContactDetail(contact.id)
                 },
                 onBack = popOne,
                 scanner = uiBridge.contactScanner ?: { _, _, _ -> },

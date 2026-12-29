@@ -24,13 +24,17 @@ import one.meshcore.rust.RustRuntimeHost
 import one.meshcore.rust.backup.RustBackupCoordinator
 import one.meshcore.rust.bridge.RustEngineBridge
 import one.meshcore.rust.bridge.SystemRustBridgeClock
+import one.meshcore.rust.ffi.toDomainBleMac
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.stores.toDomain
 import one.meshcore.rust.toMeshBridgeException
-import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.rustffi.RadioId
 import uniffi.mc1_app.PairingOutcome
+import uniffi.mc1_ffi.FfiDeviceQuery
 import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiSessionAction
 import uniffi.mc1_ffi.initLogging
+import uniffi.mc1_store.BluetoothAddress
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -169,11 +173,11 @@ class AndroidRustRuntimeController(
                         ioDispatcher = ioDispatcher,
                         scope = appScope,
                         wakeLockGuard = transportPorts.value.wakeLockGuard,
-                        onRemovePairing = { radioId, pairingId ->
+                        onRemovePairing = { radioId, bluetoothAddress ->
                             removeCompanionPairingAndNotify(
                                 host = host,
                                 radioId = radioId,
-                                pairingId = pairingId,
+                                bluetoothAddress = bluetoothAddress,
                                 registry = transportPorts.value.companionDeviceRegistry,
                             )
                         },
@@ -314,27 +318,20 @@ private suspend fun dispatchLifecycleSignal(
 @Suppress("TooGenericExceptionCaught")
 internal suspend fun removeCompanionPairingAndNotify(
     host: RustRuntimeHost,
-    radioId: ByteArray,
-    pairingId: ByteArray,
+    radioId: RadioId,
+    bluetoothAddress: BluetoothAddress?,
     registry: CompanionDeviceRegistry?,
 ): PairingOutcome {
     val outcome = try {
-        val targetDevice = host.runBlockingIo { runtime ->
-            runtime.fetchDevice(uniffi.mc1_ffi.FfiDeviceQuery.ById(pairingId))
-                ?: runtime.fetchDevices().firstOrNull { device ->
-                    device.radioId.contentEquals(radioId) ||
-                        device.connectionMethods.any { method ->
-                            method is uniffi.mc1_store.ConnectionMethodDto.Bluetooth &&
-                                method.peripheralUuid.contentEquals(pairingId)
-                        }
-                }
-        }
-        val handle = targetDevice?.let { device ->
-            DeviceSelectionFilter.bleHandle(
-                methods = device.connectionMethods.map { it.toDomain() },
-                lastHandleIfThisDevice = null,
-            )
-        }
+        val handle = (bluetoothAddress as? BluetoothAddress.BleMac)?.v1?.toDomainBleMac()?.formatted
+            ?: host.runBlockingIo { runtime ->
+                runtime.fetchDevice(FfiDeviceQuery.ByRadioId(radioId))
+                    ?: bluetoothAddress?.let { addr ->
+                        runtime.fetchDevice(FfiDeviceQuery.ByBluetoothAddress(addr))
+                    }
+            }?.let { device ->
+                DeviceSelectionFilter.bleHandle(endpoints = device.endpoints.map { it.toDomain() })
+            }
         if (handle != null) {
             val activeRegistry = registry
             if (activeRegistry == null) {

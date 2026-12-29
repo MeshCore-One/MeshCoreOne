@@ -299,7 +299,7 @@ class NeighborPrefixResolverTest {
     private fun contact(publicKey: ByteArray, name: String, place: ContactPlace = ContactPlace()): ContactDto =
         testContactDto(
             id = Uuid.normalized("C0000000-0000-0000-0000-000000000001"),
-            radioID = Uuid.normalized("R0000000-0000-0000-0000-000000000001"),
+            radioID = Uuid.normalized("A0000000-0000-0000-0000-000000000001"),
             publicKey = publicKey,
             name = name,
             typeRawValue = 1,
@@ -319,7 +319,7 @@ class NeighborPrefixResolverTest {
         lastAdvertTimestamp: Long = 0,
     ): DiscoveredNodeRecord = DiscoveredNodeRecord(
         id = Uuid.normalized("D0000000-0000-0000-0000-000000000001"),
-        radioID = Uuid.normalized("R0000000-0000-0000-0000-000000000001"),
+        radioID = Uuid.normalized("A0000000-0000-0000-0000-000000000001"),
         publicKey = publicKey,
         name = name,
         typeRawValue = 1,

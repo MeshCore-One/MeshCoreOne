@@ -423,19 +423,19 @@ final class NavigationCoordinator {
         navigateToContactDetail(contact)
       }
 
-    case let .channelTap(radioID, channelIndex):
+    case let .channelTap(radioID, channelTarget):
       guard radioID == activeRadioID else { return }
-      guard let channel = try? await dataStore.fetchChannel(radioID: radioID, index: channelIndex) else { return }
+      guard let channel = await channelTarget.resolveChannel(radioID: radioID, in: dataStore) else { return }
       navigateToChannel(with: channel)
 
-    case let .reactionTap(contactID, channelIndex, radioID, messageID):
+    case let .reactionTap(contactID, channelTarget, radioID, messageID):
       if let contactID,
          let contact = try? await dataStore.fetchContact(id: contactID),
          contact.radioID == activeRadioID {
         navigateToChat(with: contact, scrollToMessageID: messageID)
-      } else if let channelIndex, let radioID,
+      } else if let channelTarget, let radioID,
                 radioID == activeRadioID,
-                let channel = try? await dataStore.fetchChannel(radioID: radioID, index: channelIndex) {
+                let channel = await channelTarget.resolveChannel(radioID: radioID, in: dataStore) {
         navigateToChannel(with: channel, scrollToMessageID: messageID)
       }
 

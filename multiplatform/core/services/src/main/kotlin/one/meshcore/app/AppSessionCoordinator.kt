@@ -32,7 +32,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.DeviceDto
 import one.meshcore.battery.BatteryDisplay
 import one.meshcore.battery.BatteryOcv
@@ -41,6 +40,7 @@ import one.meshcore.battery.OCVPreset
 import one.meshcore.channel.ChannelFloodScopeDeviceInputs
 import one.meshcore.connection.ActiveLinkSwitch
 import one.meshcore.connection.AndroidRadioTransport
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.CompanionAssociation
 import one.meshcore.connection.CompanionDeviceRegistry
 import one.meshcore.connection.ConnectionActions
@@ -53,6 +53,7 @@ import one.meshcore.connection.ConnectionUiState
 import one.meshcore.connection.DeviceSelectionFilter
 import one.meshcore.connection.HANDSHAKE_COMMAND_TIMEOUT
 import one.meshcore.connection.PairingFailure
+import one.meshcore.connection.PairingTarget
 import one.meshcore.connection.RadioCleanupItem
 import one.meshcore.connection.RadioCleanupState
 import one.meshcore.connection.RadioConnectionState
@@ -63,13 +64,12 @@ import one.meshcore.connection.TransportType
 import one.meshcore.connection.canArmBleReconnect
 import one.meshcore.connection.captureConnectionWifiDial
 import one.meshcore.connection.classifySavedDeviceConnectError
-import one.meshcore.connection.companionHandleMatches
 import one.meshcore.connection.companionPresenceHandlesToObserve
 import one.meshcore.connection.isBluetoothUnauthorized
 import one.meshcore.connection.lastConnectedDeviceHandle
-import one.meshcore.connection.lastConnectedDeviceId
 import one.meshcore.connection.lastConnectedDeviceName
 import one.meshcore.connection.lastConnectedRadioId
+import one.meshcore.connection.lastConnectedReconnectRadioId
 import one.meshcore.connection.savedDeviceMatchingCompanionHandle
 import one.meshcore.connection.shouldRunForegroundWifiOrBleArm
 import one.meshcore.connection.shouldStartConnectionOnRadioPresence
@@ -106,9 +106,9 @@ import one.meshcore.runExceptionFallback
 import one.meshcore.runLoggedException
 import one.meshcore.rust.RustHostServices
 import one.meshcore.rust.RustRuntimeHost
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.stores.RustDeviceStore
 import one.meshcore.rust.stores.RustUnreadCountsStore
-import one.meshcore.rustffi.toMc1Uuid
 import one.meshcore.session.ConnectionServiceBridge
 import one.meshcore.session.DeviceLifecycleAndDiagnosticsController
 import one.meshcore.session.PlatformShortcutsBridge
@@ -296,7 +296,7 @@ class AppSessionCoordinator(
     private var lastLinked: Boolean = false
     private var servicesSeen = false
     private var navigatedRadioId: Uuid? = null
-    private var surfacedBondLossDeviceId: String? = null
+    private var surfacedBondLossMac: BleMac? = null
     private var contactEventsCollector: Job? = null
     internal var batteryEventsCollector: Job? = null
     private var batteryPoller: Job? = null
@@ -440,7 +440,7 @@ class AppSessionCoordinator(
     private fun observeStoredRadioSelection() {
         scope.launch {
             prefs.observeString(PersistenceKeys.LAST_CONNECTED_RADIO_ID).collectLatest { raw ->
-                navigation.setActiveRadioId(raw?.let(Uuid::normalized))
+                navigation.setActiveRadioId(raw?.let(Uuid::parseOrNull))
             }
         }
     }
@@ -448,10 +448,8 @@ class AppSessionCoordinator(
     suspend fun refreshUnread() {
         val runtimeChannels = channels ?: return
         runLoggedException(logger::warning, UNREAD_REFRESH_FAILED, fallback = {}) {
-            val radio = activePartition?.value?.currentRadioId()
-            val deviceId = prefs.lastConnectedDeviceId()
-            val device = deviceId?.let { effectiveDeviceStore.fetchDeviceById(it) }
-                ?: radio?.let { effectiveDeviceStore.fetchDeviceByRadioId(it) }
+            val radio = activePartition?.value?.currentRadioId() ?: prefs.lastConnectedRadioId()
+            val device = radio?.let { effectiveDeviceStore.fetchDeviceByRadioId(it) }
             runtimeChannels.selfPublicKeyBytes.value = device?.publicKey
             runtimeChannels.maxContactsCap.value = device?.maxContacts
             runtimeChannels.maxChannelsCap.value = device?.maxChannels
@@ -483,14 +481,15 @@ class AppSessionCoordinator(
 
     private fun routeBondLoss(state: RadioConnectionState) {
         if (state !is RadioConnectionState.BondLost) {
-            surfacedBondLossDeviceId = null
+            surfacedBondLossMac = null
             return
         }
-        if (surfacedBondLossDeviceId == state.handle) return
-        surfacedBondLossDeviceId = state.handle
+        if (surfacedBondLossMac == state.mac) return
+        surfacedBondLossMac = state.mac
+        val target = PairingTarget.Ble(state.mac)
         val routed = connectionUi.connectionAlert.value
-            .let { it is ConnectionAlert.Pairing && it.deviceId == state.handle }
-        if (!routed) connectionUi.presentPairingFailure(PairingFailure.ConnectionFailed(state.handle, true))
+            .let { it is ConnectionAlert.Pairing && it.target == target }
+        if (!routed) connectionUi.presentPairingFailure(PairingFailure.ConnectionFailed(target, true))
     }
 
     private suspend fun updateConnectionUi(
@@ -503,7 +502,7 @@ class AppSessionCoordinator(
             connectionUi.clearPairingFailure()
             return
         }
-        val lastId = prefs.lastConnectedDeviceId()?.value
+        val lastId = prefs.lastConnectedReconnectRadioId()?.value
         val suppress = intentStore.restore().isUserDisconnected
         if (membershipChanged) {
             connectionUi.handleDisconnect(state, lastId, suppress)
@@ -571,7 +570,8 @@ class AppSessionCoordinator(
     internal suspend fun publishBattery(battery: BatteryInfo) {
         batteryReading.value = battery
         val ocv = runExceptionFallback({ OCVPreset.LI_ION.ocvArray }) {
-            val d = prefs.lastConnectedDeviceId()?.let { deviceStore?.fetchDeviceById(it) }
+            val d = (radioTransport.radioId ?: prefs.lastConnectedRadioId())
+                ?.let { effectiveDeviceStore.fetchDeviceByRadioId(it) }
                 ?: return@runExceptionFallback OCVPreset.LI_ION.ocvArray
             BatteryOcv.activeArray(d.ocvPreset, d.customOCVArrayString)
         }
@@ -599,7 +599,7 @@ class AppSessionCoordinator(
     internal suspend fun reconcileForeground(skipBatteryRefresh: Boolean = false) {
         radioTransport.checkWifiConnectionHealth()
         if (!skipBatteryRefresh && radioTransport.state.value.isReady) refreshBattery()
-        if (radioTransport.state.value is RadioConnectionState.BondLost) surfacedBondLossDeviceId = null
+        if (radioTransport.state.value is RadioConnectionState.BondLost) surfacedBondLossMac = null
         if (!shouldRunForegroundWifiOrBleArm(
                 canArmBleReconnect(radioTransport.state.value),
                 radioTransport.isBleReconnectInProgress(),
@@ -607,8 +607,9 @@ class AppSessionCoordinator(
         ) {
             return
         }
-        val wifi = prefs.lastConnectedDeviceId()?.let { deviceStore?.fetchDeviceById(it)?.connectionMethods }
-            ?.filterIsInstance<ConnectionMethod.WiFi>()?.firstOrNull()
+        val wifi = prefs.lastConnectedReconnectRadioId()
+            ?.let { effectiveDeviceStore.fetchDeviceByRadioId(it)?.endpoints }
+            ?.let(DeviceSelectionFilter::primaryWifi)
         if (wifi != null) {
             suspendRunCatchingException {
                 radioTransport.connectWifi(wifi.host, wifi.port, respectCooldown = true)
@@ -619,14 +620,28 @@ class AppSessionCoordinator(
         if (bluetoothAdapterEnabled()) radioTransport.armBleReconnectIfWanted()
     }
 
-    override suspend fun connect(deviceId: String) {
+    override suspend fun connect(target: PairingTarget) {
+        when (target) {
+            is PairingTarget.Ble -> connectBleTarget(target.mac)
+            is PairingTarget.SavedRadio -> {
+                val saved = listSavedDevices().firstOrNull { it.radioId == target.radioId }
+                if (saved != null) {
+                    connectSavedDevice(saved)
+                } else {
+                    connectionUi.presentConnectionFailure(null)
+                }
+            }
+        }
+    }
+
+    private suspend fun connectBleTarget(mac: BleMac) {
         refreshCompanionAssociations()
         serviceBridge.startConnectionService()
         try {
             retireConnectionLinkSwitch()
             connectionUi.hideDisconnectedPill()
-            runConnect({ presentConnectFailure(deviceId, it) }) {
-                radioTransport.connectBle(deviceId, forceFullSync = true, forceReconnect = true)
+            runConnect({ presentConnectFailure(mac, it) }) {
+                radioTransport.connectBle(mac, forceFullSync = true, forceReconnect = true)
             }
             syncCompanionPresence()
         } finally {
@@ -656,10 +671,10 @@ class AppSessionCoordinator(
     }
 
     override suspend fun reconnectLastDevice(): Boolean {
-        val lastId = prefs.lastConnectedDeviceId() ?: return false
+        val lastRadioId = prefs.lastConnectedReconnectRadioId() ?: return false
         serviceBridge.startConnectionService()
         return try {
-            val reconnected = reconnectSavedLastDevice(lastId)
+            val reconnected = reconnectSavedLastDevice(lastRadioId)
             syncCompanionPresence()
             reconnected
         } finally {
@@ -667,17 +682,18 @@ class AppSessionCoordinator(
         }
     }
 
-    private suspend fun reconnectSavedLastDevice(lastId: Uuid): Boolean {
-        if (radioTransport.isSimulatorDeviceId(lastId)) {
+    private suspend fun reconnectSavedLastDevice(lastRadioId: Uuid): Boolean {
+        if (radioTransport.isSimulatorDeviceId(lastRadioId)) {
             connectSimulator()
             return true
         }
-        val saved = listSavedDevices().firstOrNull { it.id == lastId } ?: return false
+        val saved = listSavedDevices().firstOrNull { it.radioId == lastRadioId } ?: return false
         saved.wifi?.let {
             connectViaWiFi(it.host, it.port)
             return true
         }
-        connect(saved.bleHandle ?: return false)
+        val bleMac = saved.bleMac ?: return false
+        connect(PairingTarget.Ble(bleMac))
         return true
     }
 
@@ -717,27 +733,24 @@ class AppSessionCoordinator(
     }
 
     override suspend fun listSavedDevices(): List<SavedRadioDevice> {
-        val lastId = prefs.lastConnectedDeviceId()
-        val lastHandle = prefs.lastConnectedDeviceHandle()
         val pendingEraseIds = fetchPendingRadioEraseIds()
         return effectiveDeviceStore.fetchDevices()
             .filter { it.radioID !in pendingEraseIds }
             .mapNotNull { dto ->
-                val methods = dto.connectionMethods
-                val handle = DeviceSelectionFilter.bleHandle(methods, if (dto.id == lastId) lastHandle else null)
-                if (!DeviceSelectionFilter.isConnectable(methods, handle)) return@mapNotNull null
+                val endpoints = dto.endpoints
+                if (!DeviceSelectionFilter.isConnectable(endpoints)) return@mapNotNull null
                 SavedRadioDevice(
-                    dto.id,
-                    dto.nodeName,
-                    DeviceSelectionFilter.primaryWifi(methods),
-                    handle,
-                    dto.lastConnected,
+                    radioId = dto.radioID,
+                    name = dto.nodeName,
+                    wifi = DeviceSelectionFilter.primaryWifi(endpoints),
+                    bleMac = DeviceSelectionFilter.bleMac(endpoints),
+                    lastConnected = dto.lastConnected,
                 )
             }
             .sortedByDescending { it.lastConnected }
     }
 
-    override suspend fun lastConnectedDeviceId(): Uuid? = prefs.lastConnectedDeviceId()
+    override suspend fun lastConnectedRadioId(): Uuid? = prefs.lastConnectedReconnectRadioId()
 
     override suspend fun connectSavedDevice(device: SavedRadioDevice) {
         refreshCompanionAssociations()
@@ -745,14 +758,14 @@ class AppSessionCoordinator(
         try {
             runConnect({ error ->
                 connectionUi.presentSavedDeviceConnectFailure(
-                    device.id.value,
+                    PairingTarget.SavedRadio(device.radioId),
                     classifySavedDeviceConnectError(error),
                 )
             }) {
                 device.wifi?.let {
                     radioTransport.connectWifi(it.host, it.port, forceFullSync = true)
                 } ?: radioTransport.connectBle(
-                    device.bleHandle ?: error("Saved device is not connectable"),
+                    device.bleMac ?: error("Saved device is not connectable"),
                     forceFullSync = true,
                     forceReconnect = true,
                 )
@@ -763,14 +776,14 @@ class AppSessionCoordinator(
         }
     }
 
-    override suspend fun deleteSavedDevice(deviceId: Uuid) {
+    override suspend fun deleteSavedDevice(radioId: Uuid) {
         val lifecycle = deviceLifecycle?.value
         if (lifecycle != null) {
-            lifecycle.removeDevice(targetDeviceId = deviceId, deleteData = false)
+            lifecycle.removeDevice(targetRadioId = radioId, deleteData = false)
             return
         }
         executeDeviceRemoval(
-            targetDeviceId = deviceId,
+            targetRadioId = radioId,
             deleteData = false,
             radioTransport = radioTransport,
             deviceStore = effectiveDeviceStore,
@@ -912,7 +925,7 @@ class AppSessionCoordinator(
                     connectionUi.hideDisconnectedPill()
                     when (target) {
                         TransportType.BLUETOOTH ->
-                            active.bluetoothHandle?.let {
+                            active.bluetoothMac?.let {
                                 radioTransport.connectBle(it, forceFullSync = true, forceReconnect = true)
                             }
                         TransportType.WIFI ->
@@ -923,16 +936,17 @@ class AppSessionCoordinator(
                 }
                 outcome.onFailure { error ->
                     if (mutableActiveLinkSwitch.value == active) {
-                        val alertId = if (target == TransportType.BLUETOOTH) {
-                            active.bluetoothHandle ?: active.deviceId?.value
-                        } else {
-                            active.deviceId?.value
+                        val alertTarget = when {
+                            target == TransportType.BLUETOOTH && active.bluetoothMac != null ->
+                                PairingTarget.Ble(active.bluetoothMac)
+                            active.radioId != null -> PairingTarget.SavedRadio(active.radioId)
+                            else -> null
                         }
-                        if (alertId == null) {
+                        if (alertTarget == null) {
                             connectionUi.presentConnectionFailure(null)
                         } else {
                             connectionUi.presentSavedDeviceConnectFailure(
-                                alertId,
+                                alertTarget,
                                 classifySavedDeviceConnectError(error),
                             )
                         }
@@ -985,14 +999,13 @@ class AppSessionCoordinator(
         val base = existing ?: ActiveLinkSwitch(
             previousTransport = radioTransport.currentTransportType ?: return null,
             target = target,
-            hasBluetoothPeripheral = !savedFacts.bluetoothHandle.isNullOrBlank(),
+            hasBluetoothPeripheral = savedFacts.bluetoothMac != null,
             wifi = wifiDial,
             radioId = savedFacts.radioId ?: return null,
-            deviceId = savedFacts.deviceId ?: return null,
-            bluetoothHandle = savedFacts.bluetoothHandle?.takeIf(String::isNotBlank),
+            bluetoothMac = savedFacts.bluetoothMac,
         )
         val canDial = if (target == TransportType.BLUETOOTH) {
-            !base.bluetoothHandle.isNullOrBlank()
+            base.bluetoothMac != null
         } else {
             base.wifi?.canDial == true
         }
@@ -1013,36 +1026,33 @@ class AppSessionCoordinator(
     }
 
     private suspend fun lastConnectedDevice(): DeviceDto? {
-        radioTransport.radioId?.let { effectiveDeviceStore.fetchDeviceByRadioId(it)?.let { d -> return d } }
-        return prefs.lastConnectedDeviceId()?.let { effectiveDeviceStore.fetchDeviceById(it) }
+        val rid = radioTransport.radioId ?: prefs.lastConnectedRadioId() ?: return null
+        return effectiveDeviceStore.fetchDeviceByRadioId(rid)
     }
 
     private suspend fun connectionLinkDialFacts(): ConnectionLinkDialFacts {
-        val device = lastConnectedDevice() ?: return ConnectionLinkDialFacts(null, null, null, null)
+        val device = lastConnectedDevice() ?: return ConnectionLinkDialFacts(null, null, null)
         return ConnectionLinkDialFacts(
             device.radioID,
-            device.id,
-            DeviceSelectionFilter.bleHandle(device.connectionMethods, prefs.lastConnectedDeviceHandle()),
-            DeviceSelectionFilter.primaryWifi(device.connectionMethods)
+            DeviceSelectionFilter.bleMac(device.endpoints),
+            DeviceSelectionFilter.primaryWifi(device.endpoints)
                 ?.let { ConnectionLinkWifiDial(it.host, it.port) },
         )
     }
 
-    override suspend fun removePairingForRetry(deviceId: String) = removeRetryMutex.withLock {
-        val normalizedRowId = Uuid.normalized(deviceId)
-        val saved = listSavedDevices().firstOrNull { device ->
-            device.bleHandle?.let { companionHandleMatches(it, deviceId) } == true ||
-                device.id == normalizedRowId
-        }
-        if (saved != null) {
-            deleteSavedDevice(saved.id)
-            val isDistinctBleHandle = normalizedRowId != saved.id &&
-                saved.bleHandle?.let { companionHandleMatches(it, deviceId) } != true
-            if (isDistinctBleHandle) {
-                disassociateHandle(deviceId)
+    override suspend fun removePairingForRetry(target: PairingTarget) = removeRetryMutex.withLock {
+        when (target) {
+            is PairingTarget.Ble -> {
+                val device = effectiveDeviceStore.fetchDeviceByBluetoothAddress(target.mac)
+                if (device != null) {
+                    deleteSavedDevice(device.radioID)
+                } else {
+                    disassociateHandle(target.mac.formatted)
+                }
             }
-        } else {
-            disassociateHandle(deviceId)
+            is PairingTarget.SavedRadio -> {
+                deleteSavedDevice(target.radioId)
+            }
         }
         if (radioTransport.state.value !is RadioConnectionState.Disconnected || radioTransport.wantsConnection) {
             disconnect()
@@ -1116,9 +1126,11 @@ class AppSessionCoordinator(
         if (removed.isEmpty()) return
         val saved = listSavedDevices()
         for (association in removed) {
-            val device = savedDeviceMatchingCompanionHandle(saved, association.handle)
-            if (device != null) {
-                deleteSavedDevice(device.id)
+            val matchedRadioId = BleMac.parseOrNull(association.handle)
+                ?.let { effectiveDeviceStore.fetchDeviceByBluetoothAddress(it)?.radioID }
+                ?: savedDeviceMatchingCompanionHandle(saved, association.handle)?.radioId
+            if (matchedRadioId != null) {
+                deleteSavedDevice(matchedRadioId)
             }
         }
     }
@@ -1148,7 +1160,7 @@ class AppSessionCoordinator(
 
     internal suspend fun refreshDisconnectedPill(suppress: Boolean) = connectionUi.updateDisconnectedPillState(
         connectionState.value,
-        prefs.lastConnectedDeviceId()?.value,
+        prefs.lastConnectedReconnectRadioId()?.value,
         suppress,
     )
 
@@ -1156,17 +1168,16 @@ class AppSessionCoordinator(
         suspendRunCatching { connect() }.onFailure { present(it) }.getOrThrow()
     }
 
-    private suspend fun presentConnectFailure(deviceId: String, error: Throwable) {
-        val normalizedId = Uuid.normalized(deviceId)
+    private suspend fun presentConnectFailure(mac: BleMac, error: Throwable) {
+        val target = PairingTarget.Ble(mac)
         val isSaved = isBluetoothUnauthorized(error) ||
-            listSavedDevices().any { saved ->
-                saved.id == normalizedId || saved.bleHandle?.let { companionHandleMatches(it, deviceId) } == true
-            }
+            effectiveDeviceStore.fetchDeviceByBluetoothAddress(mac)
+                ?.let { DeviceSelectionFilter.isConnectable(it.endpoints) } == true
         if (isSaved) {
-            connectionUi.presentSavedDeviceConnectFailure(deviceId, classifySavedDeviceConnectError(error))
+            connectionUi.presentSavedDeviceConnectFailure(target, classifySavedDeviceConnectError(error))
             return
         }
-        val pf = freshPairingFailure(deviceId, error)
+        val pf = freshPairingFailure(target, error)
         if (pf != null) connectionUi.presentFreshPairingFailure(pf) else connectionUi.presentConnectionFailure(null)
     }
 
@@ -1180,7 +1191,7 @@ class AppSessionCoordinator(
         OnboardingResumeInputs(
             prefs.getBoolean(PersistenceKeys.HAS_COMPLETED_ONBOARDING) ?: false,
             pairedAccessoriesCount,
-            prefs.lastConnectedDeviceId()?.value,
+            prefs.lastConnectedReconnectRadioId()?.value,
             locationPermissionDetermined,
             notificationPermissionDetermined,
             bluetoothPermissionDetermined,
@@ -1202,32 +1213,36 @@ suspend fun AppSessionCoordinator.activate(): AutoReconnectDecision {
         return AutoReconnectDecision.SKIP_USER_DISCONNECTED
     }
     if (radioTransport.pairingInProgress) return AutoReconnectDecision.SKIP_PAIRING_IN_PROGRESS
-    val lastId = prefs.lastConnectedDeviceId() ?: return AutoReconnectDecision.NOTHING_TO_RECONNECT
+    val lastRadioId = prefs.lastConnectedReconnectRadioId() ?: return AutoReconnectDecision.NOTHING_TO_RECONNECT
     intentStore.persist(ConnectionIntent.WantsConnection())
-    return activateSavedRadio(lastId)
+    return activateSavedRadio(lastRadioId)
 }
 
-private suspend fun AppSessionCoordinator.activateSavedRadio(lastId: Uuid): AutoReconnectDecision {
-    if (radioTransport.isSimulatorDeviceId(lastId)) {
+private suspend fun AppSessionCoordinator.activateSavedRadio(lastRadioId: Uuid): AutoReconnectDecision {
+    if (radioTransport.isSimulatorDeviceId(lastRadioId)) {
         val ok = runExceptionFallback({ false }) {
             radioTransport.connectSimulator()
             true
         }
         return if (ok) AutoReconnectDecision.RECONNECT_SIMULATOR else AutoReconnectDecision.NOTHING_TO_RECONNECT
     }
-    val methods = deviceStore?.fetchDeviceById(lastId)?.connectionMethods ?: emptyList()
-    val wifi = methods.filterIsInstance<ConnectionMethod.WiFi>().firstOrNull()
+    val endpoints = deviceStore?.fetchDeviceByRadioId(lastRadioId)?.endpoints ?: emptyList()
+    val wifi = DeviceSelectionFilter.primaryWifi(endpoints)
     val wifiOk = wifi != null &&
         runExceptionFallback({ false }) {
             radioTransport.connectWifi(wifi.host, wifi.port)
             true
         }
-    val bleHandle = if (wifiOk) null else DeviceSelectionFilter.bleHandle(methods, prefs.lastConnectedDeviceHandle())
+    val bleMac = if (wifiOk) {
+        null
+    } else {
+        DeviceSelectionFilter.bleMac(endpoints) ?: prefs.lastConnectedDeviceHandle()?.let(BleMac::parseOrNull)
+    }
     return when {
         wifiOk -> AutoReconnectDecision.RECONNECT_WIFI
-        bleHandle != null -> {
-            suspendRunCatchingException { radioTransport.activateLastBle(bleHandle) }.onFailure { error ->
-                radioTransport.persistActivateReconnectFailure(bleHandle, error)
+        bleMac != null -> {
+            suspendRunCatchingException { radioTransport.activateLastBle(bleMac) }.onFailure { error ->
+                radioTransport.persistActivateReconnectFailure(bleMac.formatted, error)
                 radioTransport.armBleReconnectIfWanted()
             }
             AutoReconnectDecision.RECONNECT_BLE
@@ -1262,12 +1277,12 @@ suspend fun AppSessionCoordinator.beginLinkSwitch(target: TransportType) {
     runLinkSwitch(target)
 }
 
-internal fun freshPairingFailure(deviceId: String, error: Throwable): PairingFailure? = when (error) {
+internal fun freshPairingFailure(target: PairingTarget, error: Throwable): PairingFailure? = when (error) {
     is BondLostException ->
-        PairingFailure.ConnectionFailed(deviceId, isAuthenticationFailure = true)
+        PairingFailure.ConnectionFailed(target, isAuthenticationFailure = true)
     is MeshLinkConnectException,
     is CharacteristicNotFoundException,
     is NotificationsNotEnabledException,
-    -> PairingFailure.ConnectionFailed(deviceId, isAuthenticationFailure = false)
+    -> PairingFailure.ConnectionFailed(target, isAuthenticationFailure = false)
     else -> null
 }

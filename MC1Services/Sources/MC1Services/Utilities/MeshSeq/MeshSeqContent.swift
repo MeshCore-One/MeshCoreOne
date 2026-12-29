@@ -4,6 +4,7 @@ public struct MeshSeqSummary: Sendable, Hashable {
   public static let waveformBarCount = 48
 
   public let canonicalText: String
+  public let payloadBytes: Data?
   public let payloadByteCount: Int
   public let durationSeconds: Double
   public let isPlayable: Bool
@@ -26,9 +27,11 @@ public struct MeshSeqSummary: Sendable, Hashable {
     hasDrums: Bool,
     loopByDefault: Bool,
     message: String?,
-    waveformBars: [Float]
+    waveformBars: [Float],
+    payloadBytes: Data? = nil
   ) {
     self.canonicalText = canonicalText
+    self.payloadBytes = payloadBytes
     self.payloadByteCount = payloadByteCount
     self.durationSeconds = durationSeconds
     self.isPlayable = isPlayable

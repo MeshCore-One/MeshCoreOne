@@ -14,16 +14,17 @@ import one.meshcore.backup.BackupImportPreview
 import one.meshcore.backup.BackupImportResult
 import one.meshcore.backup.BlockedChannelSenderDto
 import one.meshcore.backup.ChannelDto
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.MessageDto
 import one.meshcore.backup.MessageRepeatDto
 import one.meshcore.backup.NodeStatusSnapshotDto
+import one.meshcore.backup.PairingState
 import one.meshcore.backup.ReactionDto
 import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.backup.RoomMessageDto
 import one.meshcore.backup.SavedTracePathDto
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.InMemoryNodePasswordStore
 import one.meshcore.remotenode.NodePasswordStore
@@ -37,12 +38,13 @@ import one.meshcore.rust.bridge.RustBridgeClock
 import one.meshcore.rust.bridge.RustEngineBridge
 import one.meshcore.rust.bridge.RustEngineBridgeProvider
 import one.meshcore.rust.bridge.SystemRustBridgeClock
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.stores.RustContactStore
 import one.meshcore.rust.stores.RustDeviceStore
 import one.meshcore.rust.stores.RustDiscoveredNodeStore
 import one.meshcore.rust.stores.RustRoomReadStore
-import one.meshcore.rustffi.toFfiBytes
-import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.rust.stores.toFfiEndpoint
+import one.meshcore.rustffi.PublicKey
 import one.meshcore.testing.backup.BACKUP_FORMAT_CURRENT_VERSION
 import one.meshcore.testing.backup.DiscoveredNodeFixture
 import one.meshcore.testing.backup.backupJson
@@ -66,7 +68,7 @@ import uniffi.mc1_ffi.FfiSessionAction
 import uniffi.mc1_ffi.Mc1EventObserver
 import uniffi.mc1_ffi.Mc1Runtime
 import uniffi.mc1_store.BackupUserDefaultsDto
-import uniffi.mc1_store.ConnectionMethodDto
+import uniffi.mc1_store.BluetoothAddress
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
@@ -104,7 +106,7 @@ class TestRustRuntime(
     val hostProvider: RustRuntimeHostProvider = RustRuntimeHostProvider { host }
     val backupCoordinator: RustBackupCoordinator = RustBackupCoordinator(host = host, backupDispatcher = ioDispatcher)
 
-    val removedPairings = CopyOnWriteArrayList<Pair<Uuid, Uuid>>()
+    val removedPairings = CopyOnWriteArrayList<Pair<Uuid, BluetoothAddress?>>()
     val pairingRemovalOutcomes = ConcurrentHashMap<Uuid, PairingOutcome>()
 
     private val bridgeLock = Any()
@@ -122,11 +124,10 @@ class TestRustRuntime(
                     clock = clock,
                     ioDispatcher = ioDispatcher,
                     scope = scope,
-                    onRemovePairing = { rawRadioId, rawPairingId ->
+                    onRemovePairing = { rawRadioId, bluetoothAddress ->
                         val rId = rawRadioId.toMc1Uuid()
-                        val pId = rawPairingId.toMc1Uuid()
-                        removedPairings += rId to pId
-                        val outcome = pairingRemovalOutcomes[pId] ?: PairingOutcome.REMOVED
+                        removedPairings += rId to bluetoothAddress
+                        val outcome = pairingRemovalOutcomes[rId] ?: PairingOutcome.REMOVED
                         host.dispatch(FfiSessionAction.ReportPairingRemoved(radioId = rawRadioId, outcome = outcome))
                     },
                 ).also { createdBridge = it }
@@ -138,22 +139,22 @@ class TestRustRuntime(
     val contactStore: RustContactStore = RustContactStore(hostProvider)
     val discoveredNodeStore: RustDiscoveredNodeStore = RustDiscoveredNodeStore(hostProvider)
 
-    fun remoteNodeStore(radioIdProvider: () -> Uuid): RemoteNodeStore = RustRoomReadStore(hostProvider, radioIdProvider)
+    fun remoteNodeStore(radioIdProvider: () -> Uuid?): RemoteNodeStore =
+        RustRoomReadStore(hostProvider, radioIdProvider)
 
-    fun roomStore(radioIdProvider: () -> Uuid): RoomStore = RustRoomReadStore(hostProvider, radioIdProvider)
+    fun roomStore(radioIdProvider: () -> Uuid?): RoomStore = RustRoomReadStore(hostProvider, radioIdProvider)
 
     suspend fun connectLink(
         link: MeshLink,
-        transportId: Uuid = Uuid.random(),
-        connectionMethod: ConnectionMethod = ConnectionMethod.WiFi(
-            displayName = "TestRadio",
-            host = "127.0.0.1",
+        endpoint: RadioEndpoint? = RadioEndpoint.Wifi(
+            rawHost = "127.0.0.1",
             port = 5000,
+            displayName = "TestRadio",
         ),
         timeoutMs: Long = 10_000L,
     ): Uuid = withContext(ioDispatcher) {
         val bridge = bridgeProvider.awaitBridge()
-        val generation = bridge.attachLink(link, transportId, connectionMethod)
+        val generation = bridge.attachLink(link, endpoint)
         val ready = withTimeout(timeoutMs) {
             bridge.connectionState.first {
                 it is EngineConnectionState.Ready && it.generation == generation
@@ -326,10 +327,10 @@ private fun seedInitialDevices(rootDir: File, dbDir: File, stagingDir: File, ini
         )
     }
     val noopSecrets = object : FfiSecretStore {
-        override fun loadSecret(publicKey: ByteArray): FfiSecretLoadResult = FfiSecretLoadResult.NotFound
-        override fun saveSecret(publicKey: ByteArray, secretUtf8: ByteArray): FfiSecretWriteResult =
+        override fun loadSecret(publicKey: PublicKey): FfiSecretLoadResult = FfiSecretLoadResult.NotFound
+        override fun saveSecret(publicKey: PublicKey, secretUtf8: ByteArray): FfiSecretWriteResult =
             FfiSecretWriteResult.Ok
-        override fun deleteSecret(publicKey: ByteArray): FfiSecretWriteResult = FfiSecretWriteResult.Ok
+        override fun deleteSecret(publicKey: PublicKey): FfiSecretWriteResult = FfiSecretWriteResult.Ok
     }
     val runtime = Mc1Runtime.open(dbDir.absolutePath, stagingDir.absolutePath, observer, noopSecrets)
     try {
@@ -338,8 +339,8 @@ private fun seedInitialDevices(rootDir: File, dbDir: File, stagingDir: File, ini
         events.clear()
 
         var mono = 1_000UL
-        for (dev in initialDevices.sortedBy { it.isActive }) {
-            if (dev.connectionMethods.isEmpty() && !dev.isActive) continue
+        for (dev in initialDevices.sortedBy { it.pairingState == PairingState.PAIRED }) {
+            if (dev.endpoints.isEmpty() && dev.pairingState != PairingState.PAIRED) continue
             if (dev.publicKey.size != 32) continue
             mono = registerSeededDeviceIdentity(runtime, events, dev, mono)
         }
@@ -359,11 +360,10 @@ private fun registerSeededDeviceIdentity(
 ): ULong {
     var mono = startMono
     val unix = dev.lastConnected.toLong().coerceAtLeast(1L).toUInt()
-    val btMethod = dev.connectionMethods
-        .filterIsInstance<ConnectionMethod.Bluetooth>()
-        .firstOrNull()
-        ?.let { ConnectionMethodDto.Bluetooth(it.displayName, it.peripheralUuid.toFfiBytes()) }
-    runtime.transportConnected(dev.id.toFfiBytes(), btMethod, null, mono, unix)
+    val btEndpoint = dev.endpoints
+        .firstOrNull { it is RadioEndpoint.Ble || it is RadioEndpoint.CoreBluetooth }
+        ?.toFfiEndpoint()
+    runtime.transportConnected(btEndpoint, null, mono, unix)
 
     var readyGen: ULong? = null
     while (readyGen == null) {

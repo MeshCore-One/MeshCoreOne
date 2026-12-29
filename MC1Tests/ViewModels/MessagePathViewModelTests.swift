@@ -42,26 +42,26 @@ struct MessagePathViewModelTests {
   private func sender(
     senderKeyPrefix: Data?,
     senderNodeName: String? = nil,
-    channelIndex: UInt8? = nil
+    channelID: UUID? = nil
   ) -> MessagePathSender {
     MessagePathSender(message: createMessage(
       senderKeyPrefix: senderKeyPrefix,
       senderNodeName: senderNodeName,
-      channelIndex: channelIndex
+      channelID: channelID
     ))
   }
 
   private func createMessage(
     senderKeyPrefix: Data?,
     senderNodeName: String? = nil,
-    channelIndex: UInt8? = nil,
+    channelID: UUID? = nil,
     direction: MessageDirection = .incoming
   ) -> MessageDTO {
     MessageDTO(
       id: UUID(),
       radioID: UUID(),
-      contactID: channelIndex == nil ? UUID() : nil,
-      channelIndex: channelIndex,
+      contactID: channelID == nil ? UUID() : nil,
+      channelID: channelID,
       text: "Test",
       timestamp: 0,
       createdAt: Date(),
@@ -141,7 +141,7 @@ struct MessagePathViewModelTests {
   @Test
   func `sender name returns channel sender node name for channel messages`() {
     let viewModel = MessagePathViewModel()
-    let message = createMessage(senderKeyPrefix: nil, senderNodeName: "RemoteNode", channelIndex: 0)
+    let message = createMessage(senderKeyPrefix: nil, senderNodeName: "RemoteNode", channelID: UUID())
     #expect(viewModel.senderName(for: MessagePathSender(message: message), localDeviceName: "") == "RemoteNode")
   }
 
@@ -162,7 +162,7 @@ struct MessagePathViewModelTests {
     let message = createMessage(
       senderKeyPrefix: nil,
       senderNodeName: nil,
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .outgoing
     )
     let result = viewModel.senderResolution(for: MessagePathSender(message: message), localDeviceName: "Radio")
@@ -173,7 +173,7 @@ struct MessagePathViewModelTests {
   @Test
   func `sender resolution ignores local device name for incoming channel messages`() {
     let viewModel = MessagePathViewModel()
-    let message = createMessage(senderKeyPrefix: nil, senderNodeName: "RemoteNode", channelIndex: 0)
+    let message = createMessage(senderKeyPrefix: nil, senderNodeName: "RemoteNode", channelID: UUID())
     let result = viewModel.senderResolution(for: MessagePathSender(message: message), localDeviceName: "Radio")
     #expect(result.displayName == "RemoteNode")
     #expect(result.matchKind == .exact)
@@ -253,7 +253,7 @@ struct MessagePathViewModelTests {
     viewModel.contacts = [contact]
 
     let result = viewModel.locatedSender(
-      for: sender(senderKeyPrefix: nil, senderNodeName: "RemoteNode", channelIndex: 0)
+      for: sender(senderKeyPrefix: nil, senderNodeName: "RemoteNode", channelID: UUID())
     )
 
     #expect(result?.id == contact.id)
@@ -266,7 +266,7 @@ struct MessagePathViewModelTests {
     viewModel.contacts = [contact]
 
     let result = viewModel.locatedSender(
-      for: sender(senderKeyPrefix: nil, senderNodeName: "RemoteNode", channelIndex: 0)
+      for: sender(senderKeyPrefix: nil, senderNodeName: "RemoteNode", channelID: UUID())
     )
 
     #expect(result == nil)
@@ -285,7 +285,7 @@ struct MessagePathViewModelTests {
     viewModel.contacts = [located, unlocated]
 
     let result = viewModel.locatedSender(
-      for: sender(senderKeyPrefix: nil, senderNodeName: "Alice", channelIndex: 0)
+      for: sender(senderKeyPrefix: nil, senderNodeName: "Alice", channelID: UUID())
     )
 
     #expect(result == nil)
@@ -304,7 +304,7 @@ struct MessagePathViewModelTests {
     ]
 
     let result = viewModel.locatedSender(
-      for: sender(senderKeyPrefix: nil, senderNodeName: "RemoteNode", channelIndex: 0)
+      for: sender(senderKeyPrefix: nil, senderNodeName: "RemoteNode", channelID: UUID())
     )
 
     #expect(result == nil)
@@ -322,7 +322,7 @@ struct MessagePathViewModelTests {
     viewModel.contacts = [contact]
 
     let result = viewModel.locatedSender(
-      for: sender(senderKeyPrefix: nil, senderNodeName: "remotenode", channelIndex: 0)
+      for: sender(senderKeyPrefix: nil, senderNodeName: "remotenode", channelID: UUID())
     )
 
     #expect(result?.id == contact.id)
@@ -341,7 +341,7 @@ struct MessagePathViewModelTests {
     viewModel.contacts = [contact]
 
     let result = viewModel.locatedSender(
-      for: sender(senderKeyPrefix: nil, senderNodeName: "RemoteNode", channelIndex: 0)
+      for: sender(senderKeyPrefix: nil, senderNodeName: "RemoteNode", channelID: UUID())
     )
 
     #expect(result?.id == contact.id)

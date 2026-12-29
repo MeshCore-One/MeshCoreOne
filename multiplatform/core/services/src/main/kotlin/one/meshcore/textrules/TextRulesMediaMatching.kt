@@ -1,7 +1,7 @@
 package one.meshcore.textrules
 
-import one.meshcore.rustffi.toFfiBytes
-import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.rust.ffi.toFfiBytes
+import one.meshcore.rust.ffi.toMc1Uuid
 import uniffi.mc1_store.TextRule as RustTextRule
 import uniffi.mc1_store.TextRuleHighlight as RustTextRuleHighlight
 import uniffi.mc1_store.TextRuleLookIn as RustTextRuleLookIn
@@ -92,6 +92,34 @@ fun TextRulesPreference.Kind.toFfiKind(): RustTextRulesKind = when (this) {
     TextRulesPreference.Kind.ROOM -> RustTextRulesKind.ROOM
 }
 
+fun RustTextRulesKind.toDomainKind(): TextRulesPreference.Kind = when (this) {
+    RustTextRulesKind.PUBLIC_CHANNEL -> TextRulesPreference.Kind.PUBLIC_CHANNEL
+    RustTextRulesKind.HASHTAG_CHANNEL -> TextRulesPreference.Kind.HASHTAG_CHANNEL
+    RustTextRulesKind.PRIVATE_CHANNEL -> TextRulesPreference.Kind.PRIVATE_CHANNEL
+    RustTextRulesKind.DIRECT_MESSAGE -> TextRulesPreference.Kind.DIRECT_MESSAGE
+    RustTextRulesKind.ROOM -> TextRulesPreference.Kind.ROOM
+}
+
+fun TextRulesPreference.Key.toFfiKey(): RustTextRulesKey =
+    RustTextRulesKey(radioId.toFfiBytes(), conversationId.toFfiBytes())
+
+fun RustTextRulesKey.toDomainKey(): TextRulesPreference.Key =
+    TextRulesPreference.Key(radioId.toMc1Uuid(), conversationId.toMc1Uuid())
+
+fun TextRulesPreference.Selection.toFfiSelection(): RustTextRulesSelection = when (this) {
+    TextRulesPreference.Selection.Off -> RustTextRulesSelection.Off
+    TextRulesPreference.Selection.All -> RustTextRulesSelection.All
+    is TextRulesPreference.Selection.Fixed -> RustTextRulesSelection.Fixed(keys.map { it.toFfiKey() })
+}
+
+fun RustTextRulesSelection.toDomainSelection(): TextRulesPreference.Selection = when (this) {
+    RustTextRulesSelection.Off -> TextRulesPreference.Selection.Off
+    RustTextRulesSelection.All -> TextRulesPreference.Selection.All
+    is RustTextRulesSelection.Fixed -> TextRulesPreference.Selection.Fixed(
+        v1.mapTo(mutableSetOf()) { it.toDomainKey() },
+    )
+}
+
 fun TextRulesPreference.Rule.toFfiRule(): RustTextRule = RustTextRule(
     id.toFfiBytes(),
     phrase,
@@ -106,36 +134,37 @@ fun TextRulesPreference.Rule.toFfiRule(): RustTextRule = RustTextRule(
     },
 )
 
+fun RustTextRule.toDomainRule(): TextRulesPreference.Rule = TextRulesPreference.Rule(
+    id = id.toMc1Uuid(),
+    phrase = phrase,
+    lookIn = when (lookIn) {
+        RustTextRuleLookIn.MESSAGE -> TextRulesPreference.Rule.LookIn.MESSAGE
+        RustTextRuleLookIn.SENDER -> TextRulesPreference.Rule.LookIn.SENDER
+        RustTextRuleLookIn.MESSAGE_OR_SENDER -> TextRulesPreference.Rule.LookIn.MESSAGE_OR_SENDER
+    },
+    match = when (matchKind) {
+        RustTextRuleMatchKind.CONTAINS -> TextRulesPreference.Rule.Match.CONTAINS
+        RustTextRuleMatchKind.WHOLE_FIELD -> TextRulesPreference.Rule.Match.WHOLE_FIELD
+    },
+)
+
 fun TextRulesPreference.toFfiPreference(): RustTextRulesPreference = RustTextRulesPreference(
     selections = TextRulesPreference.Kind.entries.associate { kind ->
-        kind.toFfiKind() to when (val s = selection(kind)) {
-            TextRulesPreference.Selection.Off -> RustTextRulesSelection.Off
-            TextRulesPreference.Selection.All -> RustTextRulesSelection.All
-            is TextRulesPreference.Selection.Fixed -> RustTextRulesSelection.Fixed(
-                s.keys.map {
-                    RustTextRulesKey(it.radioId.toFfiBytes(), it.conversationId.toFfiBytes())
-                },
-            )
-        }
+        kind.toFfiKind() to selection(kind).toFfiSelection()
     },
     rules = rules.map { it.toFfiRule() },
 )
 
+fun RustTextRulesPreference.toDomainPreference(): TextRulesPreference = TextRulesPreference(
+    rules = rules.map { it.toDomainRule() },
+    selections = TextRulesPreference.Kind.entries.associateWith { kind ->
+        selections[kind.toFfiKind()]?.toDomainSelection() ?: TextRulesPreference.Selection.Off
+    },
+)
+
 fun RustTextRuleMatch.toDomainRuleMatch(body: String?, sender: String?): TextRulesPreference.RuleMatch =
     TextRulesPreference.RuleMatch(
-        rule = TextRulesPreference.Rule(
-            id = rule.id.toMc1Uuid(),
-            phrase = rule.phrase,
-            lookIn = when (rule.lookIn) {
-                RustTextRuleLookIn.MESSAGE -> TextRulesPreference.Rule.LookIn.MESSAGE
-                RustTextRuleLookIn.SENDER -> TextRulesPreference.Rule.LookIn.SENDER
-                RustTextRuleLookIn.MESSAGE_OR_SENDER -> TextRulesPreference.Rule.LookIn.MESSAGE_OR_SENDER
-            },
-            match = when (rule.matchKind) {
-                RustTextRuleMatchKind.CONTAINS -> TextRulesPreference.Rule.Match.CONTAINS
-                RustTextRuleMatchKind.WHOLE_FIELD -> TextRulesPreference.Rule.Match.WHOLE_FIELD
-            },
-        ),
+        rule = rule.toDomainRule(),
         bodyHighlights = body?.let { text ->
             bodyHighlights.mapNotNull { h -> utf8SpanToUtf16Highlight(text, h.location.toInt(), h.length.toInt()) }
         }.orEmpty(),

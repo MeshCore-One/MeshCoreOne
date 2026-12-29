@@ -39,8 +39,9 @@ import kotlin.test.assertTrue
 class MeshSeqLifecycleHookTest {
     private val ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
     private val radioId = Uuid.normalized("AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")
+    private val channelId = Uuid.normalized("C0000000-0000-0000-0000-000000000001")
     private val target = MeshSeqPlaybackTarget.Draft(
-        scope = MeshSeqPlaybackScope.Chat(ChatConversationID.channel(radioId, 0)),
+        scope = MeshSeqPlaybackScope.Chat(ChatConversationID.channel(radioId, channelId)),
     )
 
     private class BlockingEnvironment : MeshSeqAudioEnvironment {

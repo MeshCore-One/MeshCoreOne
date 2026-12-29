@@ -19,13 +19,15 @@ enum LogExportService {
     let device: DeviceDTO?
     if let connectedDevice = appState.connectedDevice {
       device = connectedDevice
-    } else {
+    } else if let radioID = appState.currentRadioID {
       do {
-        device = try await persistenceStore.fetchActiveDevice()
+        device = try await persistenceStore.fetchDevice(radioID: radioID)
       } catch {
-        logger.error("Failed to fetch active device for export: \(error.localizedDescription)")
+        logger.error("Failed to fetch last connected device for export: \(error.localizedDescription)")
         device = nil
       }
+    } else {
+      device = nil
     }
 
     var sections: [String] = []

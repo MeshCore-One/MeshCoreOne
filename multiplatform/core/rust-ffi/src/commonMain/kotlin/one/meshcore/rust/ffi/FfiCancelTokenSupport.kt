@@ -1,4 +1,4 @@
-package one.meshcore.rustffi
+package one.meshcore.rust.ffi
 
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart

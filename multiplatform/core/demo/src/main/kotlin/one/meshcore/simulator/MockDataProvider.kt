@@ -216,7 +216,6 @@ object MockDataProvider {
     fun isSimulatorDeviceId(id: Uuid): Boolean = id == simulatorDeviceID
 
     fun simulatorDevice(nowEpochSeconds: Double): DeviceDto = DeviceDto(
-        id = simulatorDeviceID,
         radioID = simulatorDeviceID,
         publicKey = mockPublicKey(seed = 1),
         nodeName = "Sim",
@@ -247,7 +246,6 @@ object MockDataProvider {
         advertLocationPolicy = 0,
         lastConnected = nowEpochSeconds,
         lastContactSync = 0,
-        isActive = true,
     )
 
     fun contacts(now: Double): List<ContactDto> = corpus.contacts.map { spec ->

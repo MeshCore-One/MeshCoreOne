@@ -29,6 +29,24 @@ struct MECPNotificationTests {
   }
 
   @Test
+  func `binary MCOimg and MeshSeq bytes content project notification previews without text round-trip`() throws {
+    let mcoBytesBody = NotificationService.arrivalBody(
+      content: .mcoImageBytes(Data([0x14, 0x01, 0x02])),
+      senderName: "Ada",
+      bundle: .module
+    )
+    #expect(mcoBytesBody == "Ada: Pixel drawing")
+
+    let ringtonePayload = try MeshSeqCodec.rawPayload(fromText: "sq1:#fKAyc7W0pXd1Em&+\"uJPY\"")
+    let seqBytesBody = NotificationService.arrivalBody(
+      content: .meshSeqBytes(ringtonePayload),
+      senderName: "Ada",
+      bundle: .module
+    )
+    #expect(seqBytesBody == "Ada: Music sequence")
+  }
+
+  @Test
   func `reaction quote truncates the space-joined reading`() {
     let reading = MECPCatalog.displayText(canonical, bundle: .module, preferredLocalizations: ["en"])
     let quote = NotificationActionHandler.reactionPreview(for: reading)

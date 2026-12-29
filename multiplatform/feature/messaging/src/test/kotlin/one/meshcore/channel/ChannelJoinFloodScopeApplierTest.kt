@@ -249,7 +249,7 @@ class ChannelInfoControllerTest {
     private val channel: ChannelDto = testChannelDto(
         id = Uuid.random(),
         radioID = radioId,
-        index = 2,
+        slotIndex = 2,
         name = "Ops",
         notificationLevel = NotificationLevel.ALL,
         isPinned = false,
@@ -259,17 +259,18 @@ class ChannelInfoControllerTest {
         val notificationLevels = mutableListOf<NotificationLevel>()
         val pins = mutableListOf<Boolean>()
         val floodScopes = mutableListOf<ChannelFloodScope>()
-        val clearedNotifications = mutableListOf<Int>()
+        val clearedNotifications = mutableListOf<Uuid>()
         var failFloodScope = false
     }
 
     private fun controller(
+        targetChannel: ChannelDto = channel,
         service: ChannelService? = null,
         activeRadioId: Uuid? = radioId,
         recorder: Recorder,
         isRadioReady: () -> Boolean = { true },
     ) = ChannelInfoController(
-        channel,
+        targetChannel,
         ChannelInfoController.Dependencies(
             channelService = { service },
             radioId = { activeRadioId },
@@ -279,7 +280,7 @@ class ChannelInfoControllerTest {
                 if (recorder.failFloodScope) error("persist failed")
                 recorder.floodScopes += scope
             },
-            clearChannelNotifications = { channelIndex, _ -> recorder.clearedNotifications += channelIndex },
+            clearChannelNotifications = { channelID, _ -> recorder.clearedNotifications += channelID },
             isRadioReady = isRadioReady,
         ),
     )
@@ -299,8 +300,14 @@ class ChannelInfoControllerTest {
             val activeRadio = runtime.connectLink(link)
             val store = RustConversationListStore(runtime.hostProvider)
             val service = ChannelService(runtime.host, store)
+            val syncedChannel = checkNotNull(service.getChannelBySlot(activeRadio, 2))
             val recorder = Recorder()
-            val controller = controller(service = service, activeRadioId = activeRadio, recorder = recorder)
+            val controller = controller(
+                targetChannel = syncedChannel,
+                service = service,
+                activeRadioId = activeRadio,
+                recorder = recorder,
+            )
 
             var deleted = false
             controller.delete { deleted = true }
@@ -309,7 +316,7 @@ class ChannelInfoControllerTest {
             val clearFrame = link.sentFrames.last { it.size == 50 && (it[0].toInt() and 0xFF) == CMD_SET_CHANNEL }
             assertEquals(2, clearFrame[1].toInt() and 0xFF)
             assertTrue(clearFrame.copyOfRange(2, 50).all { it == 0.toByte() })
-            assertEquals(listOf(2), recorder.clearedNotifications)
+            assertEquals(listOf(syncedChannel.id), recorder.clearedNotifications)
         }
     }
 
@@ -320,7 +327,7 @@ class ChannelInfoControllerTest {
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = radioId, publicKey = pk)),
                 channels = listOf(channel),
-                messages = listOf(testMessageDto(radioID = radioId, channelIndex = 2, text = "msg")),
+                messages = listOf(testMessageDto(radioID = radioId, channelID = channel.id, text = "msg")),
             )
             val store = RustConversationListStore(runtime.hostProvider)
             val service = ChannelService(runtime.host, store)
@@ -333,9 +340,9 @@ class ChannelInfoControllerTest {
             assertTrue(cleared)
             assertTrue(
                 RustChatThreadStore({ radioId }, runtime.hostProvider)
-                    .fetchChannelMessages(radioId, 2, 10, 0).isEmpty(),
+                    .fetchChannelMessages(radioId, channel.id, 10, 0).isEmpty(),
             )
-            assertEquals(listOf(2), recorder.clearedNotifications)
+            assertEquals(listOf(channel.id), recorder.clearedNotifications)
         }
     }
 
@@ -411,7 +418,7 @@ class ChannelJoinFloodScopeApplierTest {
     private val channel = testChannelDto(
         id = Uuid.random(),
         radioID = Uuid.normalized("AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"),
-        index = 1,
+        slotIndex = 1,
         name = "Ops",
     )
 

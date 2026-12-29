@@ -59,7 +59,7 @@ struct ChatDraftEditorTests {
     let id = dmID()
     let clock = TestClock()
     let editor = ChatDraftEditor(conversationID: id, store: DraftStore(defaults: defaults), clock: clock)
-    defer { editor.retire() }
+    defer { editor.flush() }
 
     editor.setText("first")
     try await waitUntil("first save should park") { clock.sleeperCount == 1 }
@@ -100,7 +100,7 @@ struct ChatDraftEditorTests {
     #expect(first === second)
     #expect(first.text == "seed")
 
-    let other = ChatConversationID.channel(radioID: UUID(), channelIndex: 2)
+    let other = ChatConversationID.channel(radioID: UUID(), channelID: UUID())
     let isolated = appState.chatDraftEditor(for: other)
     isolated.setText("other")
     isolated.flush()
@@ -112,34 +112,13 @@ struct ChatDraftEditorTests {
   }
 
   @Test
-  func `a retired editor ignores edits and flushes`() async throws {
-    let defaults = makeDefaults()
-    let id = dmID()
-    let clock = TestClock()
-    let editor = ChatDraftEditor(conversationID: id, store: DraftStore(defaults: defaults), clock: clock)
-    defer { editor.retire() }
-
-    editor.setText("live")
-    try await waitUntil("save should park before retirement") { clock.sleeperCount == 1 }
-    editor.retire()
-    try await waitUntil("retire should cancel pending debounce") { clock.sleeperCount == 0 }
-    clock.advance(by: .seconds(1))
-    #expect(persistedDraft(in: defaults, for: id) == nil)
-
-    editor.setText("stale")
-    editor.flush()
-    #expect(editor.text == "live")
-    #expect(persistedDraft(in: defaults, for: id) == nil)
-  }
-
-  @Test
   func `reset cancels a pending save and still accepts a later edit`() async throws {
     let defaults = makeDefaults()
     let id = dmID()
     DraftStore(defaults: defaults).setDraft("saved", for: id)
     let clock = TestClock()
     let editor = ChatDraftEditor(conversationID: id, store: DraftStore(defaults: defaults), clock: clock)
-    defer { editor.retire() }
+    defer { editor.flush() }
 
     editor.setText("pending")
     try await waitUntil("save should park before reset") { clock.sleeperCount == 1 }
@@ -158,50 +137,7 @@ struct ChatDraftEditorTests {
   }
 
   @Test
-  func `backup reset clears affected slots and keeps every other draft`() {
-    let defaults = makeDefaults()
-    let appState = AppState(defaults: defaults)
-    defer { appState.shutdown() }
-    let radioA = UUID()
-    let radioB = UUID()
-    let affected = ChatConversationID.channel(radioID: radioA, channelIndex: 1)
-    let otherSlot = ChatConversationID.channel(radioID: radioA, channelIndex: 2)
-    let otherRadio = ChatConversationID.channel(radioID: radioB, channelIndex: 1)
-    let direct = dmID()
-
-    let affectedEditor = appState.chatDraftEditor(for: affected)
-    affectedEditor.setText("gone")
-    affectedEditor.flush()
-    affectedEditor.setText("pending")
-    let slotEditor = appState.chatDraftEditor(for: otherSlot)
-    slotEditor.setText("slot")
-    slotEditor.flush()
-    let radioEditor = appState.chatDraftEditor(for: otherRadio)
-    radioEditor.setText("radio")
-    radioEditor.flush()
-    let directEditor = appState.chatDraftEditor(for: direct)
-    directEditor.setText("dm")
-    directEditor.flush()
-
-    appState.resetChannelDrafts(slotsByRadio: [radioA: [1]])
-
-    #expect(affectedEditor === appState.chatDraftEditor(for: affected))
-    #expect(affectedEditor.text.isEmpty)
-    #expect(persistedDraft(in: defaults, for: affected) == nil)
-    #expect(slotEditor.text == "slot")
-    #expect(persistedDraft(in: defaults, for: otherSlot) == "slot")
-    #expect(radioEditor.text == "radio")
-    #expect(persistedDraft(in: defaults, for: otherRadio) == "radio")
-    #expect(directEditor.text == "dm")
-    #expect(persistedDraft(in: defaults, for: direct) == "dm")
-
-    affectedEditor.setText("after")
-    affectedEditor.flush()
-    #expect(persistedDraft(in: defaults, for: affected) == "after")
-  }
-
-  @Test
-  func `shutdown flushes dirty text and retirement rejects later writes`() {
+  func `shutdown flushes dirty text and clears cached editors`() {
     let defaults = makeDefaults()
     let appState = AppState(defaults: defaults)
     defer { appState.shutdown() }
@@ -212,10 +148,9 @@ struct ChatDraftEditorTests {
     appState.shutdown()
 
     #expect(persistedDraft(in: defaults, for: id) == "dirty")
-    editor.setText("after")
-    editor.flush()
-    #expect(editor.text == "dirty")
-    #expect(persistedDraft(in: defaults, for: id) == "dirty")
+    let reloaded = appState.chatDraftEditor(for: id)
+    #expect(reloaded !== editor)
+    #expect(reloaded.text == "dirty")
   }
 
   @Test

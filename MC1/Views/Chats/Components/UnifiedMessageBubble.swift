@@ -176,10 +176,10 @@ struct UnifiedMessageBubble: View, Equatable {
           ForEach(layout.meshSeqs) { entry in
             if case let .sequence(summary) = entry.content, summary.isPlayable {
               Button(L10n.Chats.Chats.Meshseq.togglePlayback) {
-                callbacks.onToggleMeshSeqPlayback?(entry.index, summary.canonicalText, summary.loopByDefault)
+                callbacks.onToggleMeshSeqPlayback?(entry.index, summary)
               }
               Button(L10n.Chats.Chats.Meshseq.toggleLoop) {
-                callbacks.onToggleMeshSeqLoop?(entry.index, summary.canonicalText, summary.loopByDefault)
+                callbacks.onToggleMeshSeqLoop?(entry.index, summary)
               }
             }
           }
@@ -236,9 +236,9 @@ struct UnifiedMessageBubble: View, Equatable {
   @ViewBuilder
   private func siblingFragmentBody(_ fragment: MessageFragment) -> some View {
     switch fragment {
-    case let .reactionSummary(summary):
+    case let .reactionSummary(items):
       ReactionsFragmentView(
-        summary: summary,
+        items: items,
         onSelect: { emoji in
           reactionDetails = ReactionDetailsRequest(messageID: message.id, initialEmoji: emoji)
         }

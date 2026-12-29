@@ -99,16 +99,27 @@ public final class NotificationActionHandler {
     )
   }
 
-  public func handleChannelQuickReply(radioID: UUID, channelIndex: UInt8, text: String) async {
-    // Fetch channel for display name in failure notification
-    let channel = try? await dataStore.fetchChannel(radioID: radioID, index: channelIndex)
-    let channelName = channelDisplayName(name: channel?.name, index: channelIndex)
+  public func handleChannelQuickReply(radioID: UUID, channel: NotificationChannelTarget, text: String) async {
+    let resolvedChannel = await channel.resolveChannel(radioID: radioID, in: dataStore)
+    guard let resolvedChannel else {
+      if case let .channelID(channelID) = channel {
+        await notificationService.postChannelQuickReplyFailedNotification(
+          channelName: channelDisplayName(name: nil, slotIndex: nil),
+          radioID: radioID,
+          channelID: channelID
+        )
+      }
+      return
+    }
 
-    guard isConnectionReady(radioID) else {
+    let channelID = resolvedChannel.id
+    let channelName = channelDisplayName(name: resolvedChannel.name, slotIndex: resolvedChannel.slotIndex)
+
+    guard resolvedChannel.slotIndex != nil, isConnectionReady(radioID) else {
       await notificationService.postChannelQuickReplyFailedNotification(
         channelName: channelName,
         radioID: radioID,
-        channelIndex: channelIndex
+        channelID: channelID
       )
       return
     }
@@ -116,15 +127,15 @@ public final class NotificationActionHandler {
     do {
       _ = try await messageService.sendChannelMessage(
         text: text,
-        channelIndex: channelIndex,
+        channelID: channelID,
         radioID: radioID
       )
 
-      // Clear unread state - user replied so they've seen the channel
-      try? await dataStore.clearChannelUnreadCount(radioID: radioID, index: channelIndex)
+      try? await dataStore.clearChannelUnreadCount(channelID: channelID)
       await notificationService.removeDeliveredNotifications(
-        forChannelIndex: channelIndex,
-        radioID: radioID
+        forChannelID: channelID,
+        radioID: radioID,
+        legacyChannelIndex: resolvedChannel.slotIndex ?? channel.legacySlotIndex
       )
       notificationService.scheduleBadgeUpdate()
       syncCoordinator.notifyConversationsChanged()
@@ -132,17 +143,20 @@ public final class NotificationActionHandler {
       await notificationService.postChannelQuickReplyFailedNotification(
         channelName: channelName,
         radioID: radioID,
-        channelIndex: channelIndex
+        channelID: channelID
       )
     }
   }
 
-  /// Resolves a channel's display name, preferring the stored name, then
-  /// the localized fallback, then a last-resort English literal.
-  func channelDisplayName(name: String?, index: UInt8) -> String {
-    name
-      ?? notificationService.strings?.defaultChannelName(index: Int(index))
-      ?? "Channel \(index)"
+  func channelDisplayName(name: String?, slotIndex: UInt8?) -> String {
+    if let name, !name.isEmpty {
+      return name
+    }
+    if let slotIndex {
+      return notificationService.strings?.defaultChannelName(index: Int(slotIndex))
+        ?? "Channel \(slotIndex)"
+    }
+    return "Channel"
   }
 
   // MARK: - Mark as Read
@@ -160,11 +174,30 @@ public final class NotificationActionHandler {
     }
   }
 
-  public func handleChannelMarkAsRead(radioID: UUID, channelIndex: UInt8, messageID: UUID) async {
+  public func handleChannelMarkAsRead(radioID: UUID, channel: NotificationChannelTarget, messageID: UUID) async {
     try? await dataStore.markMessageAsRead(id: messageID)
+    let resolvedChannel = await channel.resolveChannel(radioID: radioID, in: dataStore)
     do {
-      try await dataStore.clearChannelUnreadCount(radioID: radioID, index: channelIndex)
-      await notificationService.removeDeliveredNotifications(forChannelIndex: channelIndex, radioID: radioID)
+      if let resolvedChannel {
+        try await dataStore.clearChannelUnreadCount(channelID: resolvedChannel.id)
+        await notificationService.removeDeliveredNotifications(
+          forChannelID: resolvedChannel.id,
+          radioID: radioID,
+          legacyChannelIndex: resolvedChannel.slotIndex ?? channel.legacySlotIndex
+        )
+      } else if case let .channelID(channelID) = channel {
+        try await dataStore.clearChannelUnreadCount(channelID: channelID)
+        await notificationService.removeDeliveredNotifications(
+          forChannelID: channelID,
+          radioID: radioID
+        )
+      } else if case let .legacySlotIndex(index) = channel {
+        await notificationService.removeDeliveredNotifications(
+          forChannelIDs: [],
+          radioID: radioID,
+          legacyChannelIndices: [index]
+        )
+      }
       notificationService.scheduleBadgeUpdate()
       syncCoordinator.notifyConversationsChanged()
     } catch {
@@ -218,8 +251,8 @@ public final class NotificationActionHandler {
     if let contactID = message.contactID {
       let contact = try? await dataStore.fetchContact(id: contactID)
       isMuted = contact?.isMuted ?? false
-    } else if let channelIndex = message.channelIndex {
-      let channel = try? await dataStore.fetchChannel(radioID: message.radioID, index: channelIndex)
+    } else if let channelID = message.channelID {
+      let channel = try? await dataStore.fetchChannel(id: channelID)
       isMuted = channel?.isMuted ?? false
     } else {
       isMuted = false
@@ -227,7 +260,8 @@ public final class NotificationActionHandler {
 
     guard !isMuted else { return }
 
-    let truncatedPreview = Self.reactionPreview(for: MECPCatalog.displayText(message.text))
+    let previewSource = NotificationService.arrivalBody(content: message.content)
+    let truncatedPreview = Self.reactionPreview(for: previewSource)
     let body = notificationService.strings?.reactionNotificationBody(
       emoji: latestReaction.emoji,
       messagePreview: truncatedPreview
@@ -239,8 +273,8 @@ public final class NotificationActionHandler {
       body: body,
       messageID: messageID,
       contactID: message.contactID,
-      channelIndex: message.channelIndex,
-      radioID: message.channelIndex != nil ? message.radioID : nil
+      channelID: message.channelID,
+      radioID: message.channelID != nil ? message.radioID : nil
     )
   }
 }

@@ -161,6 +161,31 @@ pub fn prose_excluding_sequences(raw: &str) -> Option<Cow<'_, str>> {
     (!prose.is_empty()).then_some(Cow::Owned(prose))
 }
 
+pub fn parse_payload_summary(payload: &[u8]) -> Option<MeshSeqSummaryRecord> {
+    if payload.is_empty() {
+        return None;
+    }
+    let song = decode_song_capped(payload, DEFAULT_SYNCHRONOUS_EVENT_CAP).ok()?;
+    let canonical_text = format!("{TEXT_PREFIX}{}", encode_base91(payload));
+    Some(make_summary(&song, payload.len(), &canonical_text))
+}
+
+pub fn fast_display_summary_payload(payload: &[u8], fallback_title: &str) -> Option<String> {
+    if payload.is_empty() {
+        return None;
+    }
+    let song = decode_song_capped(payload, DEFAULT_SYNCHRONOUS_EVENT_CAP).ok()?;
+    let title = song
+        .message
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    match title {
+        Some(title) => Some(format!("♪ {title}")),
+        None => Some(fallback_title.to_owned()),
+    }
+}
+
 pub fn parse_chat_summaries(text: &str) -> Option<MeshSeqChatParseRecord> {
     if !text.contains(TEXT_PREFIX) {
         return None;

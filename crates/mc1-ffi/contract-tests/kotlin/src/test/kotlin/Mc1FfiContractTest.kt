@@ -3,6 +3,7 @@ import com.sun.jna.Native
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import one.meshcore.rustffi.BleMacBytes
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import uniffi.mc1_app.*
@@ -34,9 +35,9 @@ private interface PosixLib : Library {
 }
 
 private class NoopSecretStore : FfiSecretStore {
-    override fun loadSecret(publicKey: ByteArray): FfiSecretLoadResult = FfiSecretLoadResult.NotFound
-    override fun saveSecret(publicKey: ByteArray, secretUtf8: ByteArray): FfiSecretWriteResult = FfiSecretWriteResult.Ok
-    override fun deleteSecret(publicKey: ByteArray): FfiSecretWriteResult = FfiSecretWriteResult.Ok
+    override fun loadSecret(publicKey: PublicKey): FfiSecretLoadResult = FfiSecretLoadResult.NotFound
+    override fun saveSecret(publicKey: PublicKey, secretUtf8: ByteArray): FfiSecretWriteResult = FfiSecretWriteResult.Ok
+    override fun deleteSecret(publicKey: PublicKey): FfiSecretWriteResult = FfiSecretWriteResult.Ok
 }
 
 private class RecordingObserver : Mc1EventObserver {
@@ -139,8 +140,8 @@ private fun selfInfoFrame(publicKey: ByteArray, name: String): ByteArray =
     byteArrayOf(0x05, 0x01, 20, 22) + publicKey + ByteArray(12) +
         putU32Le(915_000u) + putU32Le(250_000u) + byteArrayOf(10, 5) + name.toByteArray(Charsets.UTF_8)
 
-private fun deviceInfoFrame(maxChannels: Byte): ByteArray =
-    byteArrayOf(0x0D, 10, 50, maxChannels) + putU32Le(123_456u) +
+private fun deviceInfoFrame(maxChannels: Byte, firmwareVersion: Byte = 10): ByteArray =
+    byteArrayOf(0x0D, firmwareVersion, 50, maxChannels) + putU32Le(123_456u) +
         padBytes("2026-01-01", 12) + padBytes("KotlinTestRadio", 40) + padBytes("1.11.0", 20)
 
 private fun channelInfoFrame(index: Byte, name: String, secret: ByteArray): ByteArray =
@@ -328,18 +329,17 @@ private fun withTempDirs(prefix: String, block: (File, String, String) -> Unit) 
 }
 
 private fun connectHandshake(
-    runtime: Mc1Runtime, observer: RecordingObserver, transportId: ByteArray, publicKey: ByteArray, nodeName: String,
-): Pair<ULong, ByteArray> {
+    runtime: Mc1Runtime, observer: RecordingObserver, transportId: ByteArray, publicKey: ByteArray, nodeName: String, firmwareVersion: Byte = 10,
+): Pair<ULong, RadioId> {
     var mono = 1_000UL
     val unix = 1_700_000_000u
     runtime.transportConnected(
-        transportId,
-        ConnectionMethodDto.Bluetooth(nodeName, transportId),
+        RadioEndpoint.Bluetooth(BluetoothAddress.CoreBluetoothUuid(transportId), nodeName),
         null,
         mono, unix,
     )
     var readyGen: ULong? = null
-    var readyRadio: ByteArray? = null
+    var readyRadio: RadioId? = null
     var syncDone = false
     var clockDone = false
     while (!(readyGen != null && syncDone && clockDone)) {
@@ -350,7 +350,7 @@ private fun connectHandshake(
             val cmd = send.bytes.firstOrNull()?.toInt()?.and(0xFF) ?: continue
             val replies = when (cmd) {
                 0x01 -> listOf(selfInfoFrame(publicKey, nodeName))
-                0x16 -> listOf(deviceInfoFrame(4))
+                0x16 -> listOf(deviceInfoFrame(4, firmwareVersion))
                 0x05 -> { clockDone = true; listOf(byteArrayOf(0x09) + putU32Le(unix)) }
                 0x3B -> listOf(byteArrayOf(0x19, 0x00, 0x00))
                 0x17 -> listOf(byteArrayOf(0x0F))
@@ -393,7 +393,8 @@ class Mc1FfiContractTest {
         initLogging()
         withTempDirs("mc1-ffi-kotlin-") { tmp, dbDir, stagingDir ->
             val cancel = FfiCancelToken()
-            val (radioId, contactId, roomId, msgId) = listOf(0x11, 0x22, 0x33, 0x44).map { b -> ByteArray(16) { b.toByte() } }
+            val (radioIdBytes, contactId, roomId, msgId) = listOf(0x11, 0x22, 0x33, 0x44).map { b -> ByteArray(16) { b.toByte() } }
+            val radioId = RadioId.fromBytes(radioIdBytes)
             val observer = RecordingObserver()
             val runtime = Mc1Runtime.open(dbDir, stagingDir, observer, NoopSecretStore())
             try {
@@ -405,10 +406,10 @@ class Mc1FfiContractTest {
                     runtime,
                     tmp,
                     backupEnvelopeJson(
-                        devices = listOf(deviceBackupJson(radioId, "KotlinNode", listOf("#west"))),
-                        contacts = listOf(contactBackupJson(contactId, radioId, ByteArray(32) { 0x22 }, "Alice", ByteArray(128) { 0xAB.toByte() })),
-                        messages = listOf(messageBackupJson(msgId, radioId, contactId, "Kotlin contract beacon")),
-                        sessions = listOf(sessionBackupJson(roomId, radioId, ByteArray(32) { 0x33 }, "OpsRoom", 1_700_000_200.0)),
+                        devices = listOf(deviceBackupJson(radioIdBytes, "KotlinNode", listOf("#west"))),
+                        contacts = listOf(contactBackupJson(contactId, radioIdBytes, ByteArray(32) { 0x22 }, "Alice", ByteArray(128) { 0xAB.toByte() })),
+                        messages = listOf(messageBackupJson(msgId, radioIdBytes, contactId, "Kotlin contract beacon")),
+                        sessions = listOf(sessionBackupJson(roomId, radioIdBytes, ByteArray(32) { 0x33 }, "OpsRoom", 1_700_000_200.0)),
                         roomMessages = listOf(roomMsg),
                     ),
                     cancel,
@@ -417,6 +418,11 @@ class Mc1FfiContractTest {
                 val contacts = runtime.fetchContacts(radioId, FfiContactListFilter.ALL)
                 assertEquals(1, contacts.size)
                 assertTrue(contacts[0].hasAvatar)
+                assertFalse(contacts[0].isVirtualLocalCli)
+                val sessions = runtime.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByRadio(radioId, false))
+                assertEquals(1, sessions.size)
+                assertArrayEquals(roomId, sessions[0].session.id)
+                assertFalse(sessions[0].isConnected)
                 assertTrue(runtime.fetchWatchlistFailures(radioId).isEmpty())
                 val prepared = runtime.prepareChannelMessage(radioId, "hello channel", false)
                 assertEquals("hello channel", prepared.canonicalText)
@@ -426,24 +432,64 @@ class Mc1FfiContractTest {
                 }
                 assertEquals(128, runtime.fetchContactAvatars(listOf(contacts[0].publicKey)).single().imageData.size)
                 val dmKey = FfiConversationKey.Direct(radioId, contactId)
-                assertEquals(1, runtime.fetchMessageWindow(dmKey, null, 50u).messages.size)
-                assertEquals(1, runtime.fetchRoomMessages(radioId, roomId, null, null).size)
+                val dmWindow = runtime.fetchMessageWindow(dmKey, null, 50u)
+                assertEquals(1, dmWindow.messages.size)
+                assertEquals(MessageStatus.Received, dmWindow.messages[0].message.status)
+                assertTrue(dmWindow.messages[0].message.admittedSeq > 0L)
+                val dmSeq = dmWindow.messages[0].message.admittedSeq
+                val roomMsgs = runtime.fetchRoomMessages(radioId, roomId, null, null)
+                assertEquals(1, roomMsgs.size)
+                assertEquals(RoomMessageStatus.Received, roomMsgs[0].status)
+                assertTrue(roomMsgs[0].admittedSeq > 0L)
                 assertEquals(
                     2,
                     runtime.searchGlobalMessages(
                         radioId,
                         "beacon",
                         FfiGlobalSearchScope(includeDirect = true, includeChannels = true, includeRooms = true),
-                        false,
                         50u,
                         cancel,
                     ).size,
                 )
 
                 runtime.applyPureStoreMutation(
+                    PureStoreMutation.SetConversationReadState(SearchConversationKind.DIRECT, contactId, false),
+                )
+                val remindedContact = runtime.fetchContact(FfiContactQuery.ById(radioId, contactId))!!
+                assertTrue(remindedContact.hasUnreadReminder)
+                runtime.applyPureStoreMutation(
                     PureStoreMutation.SetConversationReadState(SearchConversationKind.DIRECT, contactId, true),
                 )
                 assertNotNull(observer.waitDirtyScopes { (it.toInt() and 0x02) != 0 })
+                val readContact = runtime.fetchContact(FfiContactQuery.ById(radioId, contactId))!!
+                assertFalse(readContact.hasUnreadReminder)
+                assertEquals(dmSeq, readContact.lastReadWatermark)
+
+                // ClearRoomConversation clears room messages and resets room watermark/reminder state.
+                runtime.applyPureStoreMutation(
+                    PureStoreMutation.SetConversationReadState(SearchConversationKind.ROOM, roomId, false),
+                )
+                assertTrue(runtime.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ById(roomId)).single().session.hasUnreadReminder)
+                runtime.applyEngineMutation(
+                    EngineStoreMutation.ClearRoomConversation(roomId),
+                    550UL,
+                    1_700_000_350u,
+                )
+                assertTrue(runtime.fetchRoomMessages(radioId, roomId, null, null).isEmpty())
+                val clearedRoom = runtime.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ById(roomId)).single()
+                assertEquals(0L, clearedRoom.session.unreadCount)
+                assertNull(clearedRoom.session.lastReadWatermark)
+                assertFalse(clearedRoom.session.hasUnreadReminder)
+
+                // Single-rule ChannelSenderDisplayName normalization & matching.
+                val normSender = normalizeChannelSenderDisplayName("  Älice \n")!!
+                assertEquals(ChannelSenderDisplayName("Älice", "älice"), normSender)
+                assertTrue(channelSenderDisplayNamesMatch(" Alice ", "ALICE"))
+                assertFalse(channelSenderDisplayNamesMatch("Alice", "Bob"))
+                assertNull(normalizeChannelSenderDisplayName("   "))
+                val cleanedMeshSeq = normalizeChannelSenderDisplayName("\u202EAda\u00A0", true)!!
+                assertEquals(ChannelSenderDisplayName("Ada", "ada"), cleanedMeshSeq)
+                assertNull(normalizeChannelSenderDisplayName("\uFEFF\u202E\u00A0", true))
                 assertEquals(0u, runtime.countRecentlyBlockedMessages())
                 assertEquals(2, parseRegionTree("* F\n on^ F\n").size)
                 assertEquals(ParsedDefaultScope.Cleared, parseDefaultScopeReply("default scope is <null>"))
@@ -474,7 +520,7 @@ class Mc1FfiContractTest {
                 val commitStaged = runtime.stageBackupFromPath(backupFile.absolutePath, cancel)
                 val commitResult = runtime.commitStagedBackup(commitStaged, 1_700_000_450u, null, cancel)
                 assertEquals(1, commitResult.restoredDevices.size)
-                assertArrayEquals(radioId, commitResult.restoredDevices[0].radioId)
+                assertArrayEquals(radioIdBytes, commitResult.restoredDevices[0].radioId)
                 assertEquals("KotlinNode", commitResult.restoredDevices[0].nodeName)
 
                 assertEquals(0L, runtime.prepareForBackground(500u, 600UL, 1_700_000_500u).busy)
@@ -488,11 +534,19 @@ class Mc1FfiContractTest {
 
                 val keyCancel = FfiCancelToken().also { it.cancel() }
                 assertThrows(FfiException.Cancelled::class.java) {
-                    generateVanityKeypair(ByteArray(32) { 0x42 }, "CAFE", keyCancel)
+                    generateVanityKeypair(Seed32(ByteArray(32) { 0x42 }), "CAFE", keyCancel)
                 }
 
-                val (gen, liveRadioId) = connectHandshake(runtime, observer, ByteArray(16) { 0x09 }, ByteArray(32) { 0xCC.toByte() }, "LiveKotlinRadio")
+                val liveBleId = ByteArray(16) { 0x09 }
+                val (gen, liveRadioId) = connectHandshake(runtime, observer, liveBleId, ByteArray(32) { 0xCC.toByte() }, "LiveKotlinRadio")
                 observer.drainAll()
+                val liveByRadio = runtime.fetchDevice(FfiDeviceQuery.ByRadioId(liveRadioId))
+                val liveByBle = runtime.fetchDevice(FfiDeviceQuery.ByBluetoothAddress(BluetoothAddress.CoreBluetoothUuid(liveBleId)))
+                assertNotNull(liveByRadio)
+                assertNotNull(liveByBle)
+                assertArrayEquals(liveRadioId.toBytes(), liveByRadio!!.radioId)
+                assertArrayEquals(liveRadioId.toBytes(), liveByBle!!.radioId)
+                assertEquals(PairingState.PAIRED, liveByRadio.pairingState)
 
                 runBlocking {
                     val battDeferred = async(Dispatchers.Default) {
@@ -516,7 +570,7 @@ class Mc1FfiContractTest {
                     connectedStaged.cancel()
                 }
 
-                assertNull(runtime.removeBluetoothMethod(ByteArray(16) { 0xAA.toByte() }))
+                assertNull(runtime.removeBluetoothMethod(BluetoothAddress.CoreBluetoothUuid(ByteArray(16) { 0xAA.toByte() })))
 
                 val pref = TextRulesPreference(
                     mapOf(TextRulesKind.DIRECT_MESSAGE to TextRulesSelection.All),
@@ -566,7 +620,8 @@ class Mc1FfiContractTest {
         initLogging()
         withTempDirs("mc1-ffi-kotlin-order-") { tmp, dbDir, stagingDir ->
             val cancel = FfiCancelToken()
-            val radioId = ByteArray(16) { 0x12 }
+            val radioIdBytes = ByteArray(16) { 0x12 }
+            val radioId = RadioId.fromBytes(radioIdBytes)
             val roomId = ByteArray(16) { 0x34 }
             val rows = listOf(
                 Triple(0x51.toByte(), 1_700_000_100u to 10.0, "m1"),
@@ -583,8 +638,8 @@ class Mc1FfiContractTest {
                     runtime,
                     tmp,
                     backupEnvelopeJson(
-                        devices = listOf(deviceBackupJson(radioId, "KotlinOrderNode")),
-                        sessions = listOf(sessionBackupJson(roomId, radioId, ByteArray(32) { 0x44 }, "OrderRoom", 1_700_000_300.0)),
+                        devices = listOf(deviceBackupJson(radioIdBytes, "KotlinOrderNode")),
+                        sessions = listOf(sessionBackupJson(roomId, radioIdBytes, ByteArray(32) { 0x44 }, "OrderRoom", 1_700_000_300.0)),
                         roomMessages = rows,
                     ),
                     cancel,
@@ -971,5 +1026,398 @@ class Mc1FfiContractTest {
         assertNotNull(mid)
         assertEquals(mid!!.latitude, batch[12].latitude)
         assertEquals(mid.longitude, batch[12].longitude)
+    }
+
+    @Test
+    fun valueEquatableCustomTypesDefensiveCopiesAndSecretRedaction() {
+        val raw16a = ByteArray(16) { (it + 1).toByte() }
+        val raw16b = raw16a.copyOf()
+        val raw16c = ByteArray(16) { 0x99.toByte() }
+
+        val r1 = RadioId.fromBytes(raw16a)
+        val r2 = RadioId.fromBytes(raw16b)
+        val r3 = RadioId.fromBytes(raw16c)
+        assertEquals(r1, r2)
+        assertEquals(r1.hashCode(), r2.hashCode())
+        assertNotEquals(r1, r3)
+        assertEquals(2, setOf(r1, r2, r3).size)
+        assertEquals("primary", mapOf(r1 to "primary")[r2])
+        assertEquals(r1, RadioId.fromUuid(r1.toUuid()))
+        assertEquals(r1, RadioId.fromString(r1.toString()))
+        assertArrayEquals(raw16a, r1.toBytes())
+
+        val d1 = DeviceId.fromBytes(raw16a)
+        val d2 = DeviceId.fromBytes(raw16b)
+        val c1 = ChannelId.fromBytes(raw16a)
+        val c2 = ChannelId.fromBytes(raw16b)
+        val k1 = ContactId.fromBytes(raw16a)
+        val k2 = ContactId.fromBytes(raw16b)
+        assertEquals(d1, d2)
+        assertEquals(d1.hashCode(), d2.hashCode())
+        assertEquals(c1, c2)
+        assertEquals(c1.hashCode(), c2.hashCode())
+        assertEquals(k1, k2)
+        assertEquals(k1.hashCode(), k2.hashCode())
+        assertEquals(1, setOf(d1, d2).size)
+        assertEquals(1, setOf(c1, c2).size)
+        assertEquals(1, setOf(k1, k2).size)
+
+        val pkInput = ByteArray(32) { 0x5A }
+        val pk1 = PublicKey(pkInput)
+        pkInput[0] = 0x00
+        val pk2 = PublicKey(ByteArray(32) { 0x5A })
+        assertEquals(pk1, pk2)
+        assertEquals(pk1.hashCode(), pk2.hashCode())
+        assertEquals(1, setOf(pk1, pk2).size)
+        assertEquals(42, mapOf(pk1 to 42)[pk2])
+        val pkOut = pk1.toBytes()
+        pkOut[0] = 0x11
+        assertEquals(pk1, pk2)
+
+        val secInput = raw16a.copyOf()
+        val sec1 = ChannelSecret16(secInput)
+        secInput[0] = 0x7F
+        val sec2 = ChannelSecret16(raw16b)
+        assertEquals(sec1, sec2)
+        assertEquals(sec1.hashCode(), sec2.hashCode())
+        assertEquals(1, setOf(sec1, sec2).size)
+        assertEquals("ChannelSecret16([REDACTED])", sec1.toString())
+
+        val seedInput = ByteArray(32) { 0x3C }
+        val seed1 = Seed32(seedInput)
+        seedInput[0] = 0x00
+        val seed2 = Seed32(ByteArray(32) { 0x3C })
+        assertEquals(seed1, seed2)
+        assertEquals(seed1.hashCode(), seed2.hashCode())
+        assertEquals(1, setOf(seed1, seed2).size)
+        assertEquals("Seed32([REDACTED])", seed1.toString())
+
+        val macInput = byteArrayOf(0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xDD.toByte(), 0xEE.toByte(), 0xFF.toByte())
+        val mac1 = BleMacBytes(macInput)
+        macInput[0] = 0x00
+        val mac2 = BleMacBytes(byteArrayOf(0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xDD.toByte(), 0xEE.toByte(), 0xFF.toByte()))
+        assertEquals(mac1, mac2)
+        assertEquals(mac1.hashCode(), mac2.hashCode())
+        assertEquals("AA:BB:CC:DD:EE:FF", mac1.toFormattedString())
+        assertEquals(BluetoothAddress.BleMac(mac1), BluetoothAddress.BleMac(mac2))
+        assertEquals(1, setOf(BluetoothAddress.BleMac(mac1), BluetoothAddress.BleMac(mac2)).size)
+
+        assertThrows(IllegalArgumentException::class.java) { RadioId.fromBytes(ByteArray(3)) }
+        assertThrows(IllegalArgumentException::class.java) { PublicKey(ByteArray(3)) }
+        assertThrows(IllegalArgumentException::class.java) { Seed32(ByteArray(3)) }
+        assertThrows(IllegalArgumentException::class.java) { ChannelSecret16(ByteArray(3)) }
+        assertThrows(IllegalArgumentException::class.java) { BleMacBytes(ByteArray(3)) }
+
+        val generated = generateVanityKeypair(seed1, null, FfiCancelToken())
+        assertEquals(generated.publicKey, PublicKey(generated.publicKey.toBytes()))
+        val vcontact = zcVcontactPublicKey(generated.publicKey.toBytes())
+        assertNotNull(vcontact)
+        assertEquals(vcontact, PublicKey(vcontact!!.toBytes()))
+    }
+
+    @Test
+    fun channelIdConversationsChannelKindSlotOccupancyChannelNotSlottedAndDeleteChannel() {
+        initLogging()
+        withTempDirs("mc1-ffi-kotlin-chan-") { _, dbDir, stagingDir ->
+            val observer = RecordingObserver()
+            val runtime = Mc1Runtime.open(dbDir, stagingDir, observer, NoopSecretStore())
+            try {
+                val (gen, radioId) = connectHandshake(
+                    runtime,
+                    observer,
+                    ByteArray(16) { 0x61 },
+                    ByteArray(32) { 0x62 },
+                    "KotlinChanRadio",
+                )
+                observer.drainAll()
+
+                val pub = runtime.fetchChannel(FfiChannelQuery.ByIndex(radioId, 0u))
+                assertNotNull(pub)
+                assertEquals(ChannelKind.PUBLIC, pub!!.kind)
+                assertEquals(0u.toUByte(), pub.slotIndex)
+                val pubBySecret = runtime.fetchChannel(FfiChannelQuery.BySecret(radioId, ChannelSecret16(PUB_SECRET)))
+                assertNotNull(pubBySecret)
+                assertArrayEquals(pub.id, pubBySecret!!.id)
+
+                fun ackRadioWrite(mono: ULong, unix: UInt, op: suspend () -> Unit) = runBlocking {
+                    val deferred = async(Dispatchers.Default) { op() }
+                    val sendEv = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                    runtime.writeCompleted(gen, sendEv.writeId, WriteOutcome.ACKED, EngineClock(mono + 1UL, unix))
+                    runtime.inboundFrame(gen, byteArrayOf(0x00), EngineClock(mono + 2UL, unix))
+                    deferred.await()
+                }
+
+                val privSecretA = ByteArray(16) { 0x24 }
+                ackRadioWrite(6_000UL, 1_700_002_000u) {
+                    runtime.applyRadioWrite(
+                        FfiRadioWrite.SetChannel(1u, "AlphaTeam", ChannelSecret16(privSecretA)),
+                        EngineClock(6_000UL, 1_700_002_000u),
+                    )
+                }
+                val alpha = runtime.fetchChannel(FfiChannelQuery.BySecret(radioId, ChannelSecret16(privSecretA)))
+                assertNotNull(alpha)
+                val alphaId = ChannelId.fromBytes(alpha!!.id)
+                assertEquals(ChannelKind.PRIVATE, alpha.kind)
+                assertEquals(1u.toUByte(), alpha.slotIndex)
+                assertArrayEquals(alpha.id, runtime.fetchChannel(FfiChannelQuery.ById(alphaId))!!.id)
+                assertEquals(2, runtime.fetchRadioChannelSlots(radioId).size)
+
+                val alphaMsgId = ByteArray(16) { 0x6A }
+                runtime.dispatchSessionAction(
+                    FfiSessionAction.SetActiveConversation(null, alphaId),
+                    EngineClock(6_100UL, 1_700_002_010u),
+                )
+                runtime.dispatchSessionAction(
+                    FfiSessionAction.EnqueueChannelMessage(alphaMsgId, alphaId, "alpha msg", 0u, false, false),
+                    EngineClock(6_110UL, 1_700_002_010u),
+                )
+                val sendMsg = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                runtime.writeCompleted(gen, sendMsg.writeId, WriteOutcome.ACKED, EngineClock(6_115UL, 1_700_002_010u))
+                runtime.inboundFrame(gen, byteArrayOf(0x00), EngineClock(6_120UL, 1_700_002_010u))
+                observer.drainAll()
+
+                val privSecretB = ByteArray(16) { 0x48 }
+                ackRadioWrite(6_200UL, 1_700_002_020u) {
+                    runtime.applyRadioWrite(
+                        FfiRadioWrite.SetChannel(1u, "BetaTeam", ChannelSecret16(privSecretB)),
+                        EngineClock(6_200UL, 1_700_002_020u),
+                    )
+                }
+                val beta = runtime.fetchChannel(FfiChannelQuery.ByIndex(radioId, 1u))!!
+                val betaId = ChannelId.fromBytes(beta.id)
+                assertEquals(ChannelKind.PRIVATE, beta.kind)
+                assertEquals(1u.toUByte(), beta.slotIndex)
+
+                val displacedAlpha = runtime.fetchChannel(FfiChannelQuery.ById(alphaId))!!
+                assertNull(displacedAlpha.slotIndex)
+
+                val alphaKey = FfiConversationKey.Channel(radioId, alphaId)
+                val alphaWindow = runtime.fetchMessageWindow(alphaKey, null, 20u)
+                assertEquals(1, alphaWindow.messages.size)
+                assertEquals(FfiMessageContent.Text("alpha msg", false), alphaWindow.messages[0].content)
+                assertEquals(1, runtime.fetchLastMessages(radioId, emptyList(), listOf(alphaId), 5u).size)
+
+                val err = assertThrows(FfiException.Op::class.java) {
+                    runtime.dispatchSessionAction(
+                        FfiSessionAction.EnqueueChannelMessage(
+                            ByteArray(16) { 0x6B },
+                            alphaId,
+                            "unslotted fail",
+                            0u,
+                            false,
+                            false,
+                        ),
+                        EngineClock(6_300UL, 1_700_002_030u),
+                    )
+                }
+                assertEquals(OpError.ChannelNotSlotted, err.error)
+
+                observer.drainAll()
+                ackRadioWrite(6_400UL, 1_700_002_040u) {
+                    runtime.applyRadioWrite(
+                        FfiRadioWrite.DeleteChannel(radioId, betaId),
+                        EngineClock(6_400UL, 1_700_002_040u),
+                    )
+                }
+                assertNull(runtime.fetchChannel(FfiChannelQuery.ById(betaId)))
+                assertEquals(1, runtime.fetchRadioChannelSlots(radioId).size)
+
+                runtime.transportDisconnected(gen, EngineClock(6_500UL, 1_700_002_050u))
+                runBlocking {
+                    runtime.applyRadioWrite(
+                        FfiRadioWrite.DeleteChannel(radioId, alphaId),
+                        EngineClock(6_510UL, 1_700_002_050u),
+                    )
+                }
+                assertNull(runtime.fetchChannel(FfiChannelQuery.ById(alphaId)))
+                assertTrue(runtime.fetchMessageWindow(alphaKey, null, 20u).messages.isEmpty())
+            } finally {
+                runtime.shutdown()
+                runtime.close()
+            }
+        }
+    }
+
+    @Test
+    fun wave3aRawByteMediaStructuredReactionsTextRulesAndSinglePassMecpSearch() {
+        initLogging()
+        withTempDirs("mc1-ffi-kotlin-wave3a-") { tmp, dbDir, stagingDir ->
+            val cancel = FfiCancelToken()
+            val seedRadioBytes = ByteArray(16) { 0x71 }
+            val seedRadioId = RadioId.fromBytes(seedRadioBytes)
+            val roomId = ByteArray(16) { 0x72 }
+            val observer = RecordingObserver()
+            val runtime = Mc1Runtime.open(dbDir, stagingDir, observer, NoopSecretStore())
+            try {
+                val roomMediaMsg = roomMsgBackupJson(
+                    ByteArray(16) { 0x75 }, roomId, byteArrayOf(0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xDD.toByte()),
+                    "im3:ABCD", 1_700_000_200u, 1_700_000_200.0, "kotlin-rm-media",
+                )
+                val roomMecpMsg = roomMsgBackupJson(
+                    ByteArray(16) { 0x76 }, roomId, byteArrayOf(0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xDD.toByte()),
+                    "MECP/0/M01 T01 ridge", 1_700_000_201u, 1_700_000_201.0, "kotlin-rm-mecp",
+                )
+                seedRuntimeFromBackup(
+                    runtime,
+                    tmp,
+                    backupEnvelopeJson(
+                        devices = listOf(deviceBackupJson(seedRadioBytes, "Wave3KotlinSeed")),
+                        sessions = listOf(sessionBackupJson(roomId, seedRadioBytes, ByteArray(32) { 0x74 }, "MediaRoom", 1_700_000_201.0)),
+                        roomMessages = listOf(roomMediaMsg, roomMecpMsg),
+                    ),
+                    cancel,
+                )
+
+                val roomRows = runtime.fetchRoomMessages(seedRadioId, roomId, null, null)
+                assertEquals(2, roomRows.size)
+                assertTrue(roomRows[0].hasInlineMedia)
+                assertFalse(roomRows[1].hasInlineMedia)
+
+                val mecpHits = runtime.searchConversationMessages(
+                    FfiConversationKey.Room(seedRadioId, roomId),
+                    "injury",
+                    20u,
+                    cancel,
+                )
+                assertEquals(1, mecpHits.size)
+                assertEquals("MECP/0/M01 T01 ridge", mecpHits[0].text)
+
+                // SQLite TextRules CRUD
+                val rule1 = TextRule(ByteArray(16) { 0x73 }, "spammer", TextRuleLookIn.MESSAGE, TextRuleMatchKind.CONTAINS)
+                val rule2 = TextRule(ByteArray(16) { 0x77 }, "noise", TextRuleLookIn.SENDER, TextRuleMatchKind.WHOLE_FIELD)
+                assertTrue(runtime.upsertTextRule(rule1))
+                val fetchedRules = runtime.fetchTextRules()
+                assertEquals(1, fetchedRules.size)
+                assertArrayEquals(rule1.id, fetchedRules[0].id)
+                assertEquals("spammer", fetchedRules[0].phrase)
+                assertEquals(TextRuleLookIn.MESSAGE, fetchedRules[0].lookIn)
+                assertEquals(TextRuleMatchKind.CONTAINS, fetchedRules[0].matchKind)
+                runtime.replaceTextRules(listOf(rule1, rule2))
+                assertEquals(2, runtime.fetchTextRules().size)
+                assertTrue(runtime.deleteTextRule(rule1.id))
+                val key = TextRulesKey(seedRadioBytes, roomId)
+                runtime.setTextRulesSelection(TextRulesKind.ROOM, TextRulesSelection.Fixed(listOf(key)))
+                assertTrue(runtime.setConversationTextRulesOverride(TextRulesKind.ROOM, key, null))
+                val pref = runtime.fetchTextRulesPreference()
+                assertEquals(1, pref.rules.size)
+                runtime.saveTextRulesPreference(pref)
+
+                // Live fw=11 radio for EnqueueChannelDatagram + *_bytes decoders + structured reactions
+                val (gen, liveRadioId) = connectHandshake(
+                    runtime, observer, ByteArray(16) { 0x78 }, ByteArray(32) { 0x79 }, "Wave3Kotlin", firmwareVersion = 11,
+                )
+                observer.drainAll()
+                val pubCh = runtime.fetchChannel(FfiChannelQuery.ByIndex(liveRadioId, 0u))!!
+                val pubChId = ChannelId.fromBytes(pubCh.id)
+
+                val pixelsLe = ByteArray(16 * 16 * 2)
+                pixelsLe[0] = 2
+                val raster = McoImageRaster(16u, 16u, 2u, pixelsLe, null)
+                val encodedImg = mcoImageEncodeRaster(raster, McoRasterTransport.CHANNEL_DATA, 11u, 42u)
+                val imgBlob = mcoImageDataField(encodedImg.text, "Wave3Kotlin")!!
+                val imgMsgId = ByteArray(16) { 0x7A }
+                runtime.dispatchSessionAction(
+                    FfiSessionAction.EnqueueChannelDatagram(imgMsgId, pubChId, MessagePayloadKind.MCO_IMAGE, imgBlob, false),
+                    EngineClock(5_000UL, 1_700_002_000u),
+                )
+                val s1 = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                runtime.writeCompleted(gen, s1.writeId, WriteOutcome.ACKED, EngineClock(5_005UL, 1_700_002_000u))
+                runtime.inboundFrame(gen, byteArrayOf(0x00), EngineClock(5_010UL, 1_700_002_000u))
+                assertNotNull(
+                    observer.waitFor {
+                        it is PushEvent.MessageStatusResolved &&
+                            it.messageId.contentEquals(imgMsgId) &&
+                            it.status == MessageStatus.ChannelOutgoing(BroadcastDeliveryStatus.SENT)
+                    },
+                )
+
+                val imgView = runtime.fetchMessageById(imgMsgId)!!
+                assertEquals(MessageStatus.ChannelOutgoing(BroadcastDeliveryStatus.SENT), imgView.message.status)
+                assertTrue(imgView.message.admittedSeq > 0L)
+                val imgBytes = (imgView.content as FfiMessageContent.McoImageBytes).v1
+                val decodedImg = mcoImageDecodeBytes(imgBytes)
+                assertTrue(decodedImg is McoImageContent.Document)
+                val doc = (decodedImg as McoImageContent.Document).document
+                assertEquals(16u.toUShort(), doc.width)
+                assertEquals(16u.toUShort(), doc.height)
+
+                val ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
+                val seqBlob = meshSeqDataField(ringtone, "Wave3Kotlin", 1_700_002_001u)!!
+                val seqMsgId = ByteArray(16) { 0x7B }
+                runtime.dispatchSessionAction(
+                    FfiSessionAction.EnqueueChannelDatagram(seqMsgId, pubChId, MessagePayloadKind.MESH_SEQ, seqBlob, false),
+                    EngineClock(5_020UL, 1_700_002_001u),
+                )
+                val s2 = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                runtime.writeCompleted(gen, s2.writeId, WriteOutcome.ACKED, EngineClock(5_025UL, 1_700_002_001u))
+                runtime.inboundFrame(gen, byteArrayOf(0x00), EngineClock(5_030UL, 1_700_002_001u))
+
+                val seqView = runtime.fetchMessageById(seqMsgId)!!
+                val seqBytes = (seqView.content as FfiMessageContent.MeshSeqBytes).v1
+                val seqSummary = parseMeshSeqBytes(seqBytes)!!
+                assertTrue(seqSummary.isPlayable)
+                assertEquals(ringtone, seqSummary.canonicalText)
+                assertEquals("Music sequence", fastMeshSeqSummaryBytes(seqBytes, "Music sequence"))
+                val seqPlan = prepareMeshSeqPlanBytes(seqBytes, null)!!
+                try {
+                    assertTrue(seqPlan.isPlayable())
+                } finally {
+                    seqPlan.close()
+                }
+
+                // Structured reactions + DeleteReaction + PushEvents
+                assertEquals(
+                    listOf(FfiReactionSummary("🔥", 2u), FfiReactionSummary("👍", 1u)),
+                    parseReactionSummary("🔥:2,👍:1"),
+                )
+                observer.drainAll()
+                val rxnId = ByteArray(16) { 0x7C }
+                runtime.dispatchSessionAction(
+                    FfiSessionAction.EnqueueReaction(rxnId, imgMsgId, "🔥", null, pubChId, "Wave3Kotlin"),
+                    EngineClock(5_040UL, 1_700_002_002u),
+                )
+                assertEquals(1, runtime.fetchActiveOutgoingReactions(liveRadioId).size)
+                val s3 = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                runtime.writeCompleted(gen, s3.writeId, WriteOutcome.ACKED, EngineClock(5_045UL, 1_700_002_002u))
+                runtime.inboundFrame(gen, byteArrayOf(0x01, 0x04), EngineClock(5_050UL, 1_700_002_002u))
+                assertNotNull(
+                    observer.waitFor {
+                        it is PushEvent.ReactionStatusResolved &&
+                            it.reactionId.contentEquals(rxnId) &&
+                            it.status == ReactionStatus.OUTGOING_FAILED
+                    },
+                )
+                assertEquals(ReactionStatus.OUTGOING_FAILED, runtime.fetchActiveOutgoingReactions(liveRadioId).single().status)
+
+                runtime.dispatchSessionAction(
+                    FfiSessionAction.RetryReaction(rxnId),
+                    EngineClock(5_052UL, 1_700_002_002u),
+                )
+                val s4 = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                runtime.writeCompleted(gen, s4.writeId, WriteOutcome.ACKED, EngineClock(5_055UL, 1_700_002_002u))
+                runtime.inboundFrame(gen, byteArrayOf(0x00), EngineClock(5_058UL, 1_700_002_002u))
+                assertNotNull(
+                    observer.waitFor {
+                        it is PushEvent.ReactionStatusResolved &&
+                            it.reactionId.contentEquals(rxnId) &&
+                            it.status == ReactionStatus.OUTGOING_SENT
+                    },
+                )
+                assertEquals(listOf(FfiReactionSummary("🔥", 1u)), runtime.fetchReactionSummary(imgMsgId))
+                assertEquals(listOf(FfiReactionSummary("🔥", 1u)), runtime.fetchMessageById(imgMsgId)!!.reactionSummary)
+
+                runtime.dispatchSessionAction(
+                    FfiSessionAction.DeleteReaction(rxnId),
+                    EngineClock(5_060UL, 1_700_002_003u),
+                )
+                assertNotNull(
+                    observer.waitFor { it is PushEvent.ReactionDeleted && it.reactionId.contentEquals(rxnId) },
+                )
+                assertTrue(runtime.fetchReactionSummary(imgMsgId).isEmpty())
+            } finally {
+                runtime.shutdown()
+                runtime.close()
+            }
+        }
     }
 }

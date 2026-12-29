@@ -9,7 +9,6 @@ data class NeighborBaseline(val previous: NodeStatusSnapshotDto?, val seenPrefix
 
 interface NodeSnapshotStore {
     suspend fun recordSelfTelemetry(
-        deviceID: Uuid,
         radioID: Uuid,
         nodePublicKey: ByteArray,
         telemetry: List<TelemetrySnapshotEntry>?,

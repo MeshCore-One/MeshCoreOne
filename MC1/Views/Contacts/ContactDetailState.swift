@@ -102,6 +102,7 @@ final class ContactDetailState {
   }
 
   var isVContact: Bool {
+    if currentContact.isVirtualLocalCli { return true }
     let selfKey: Data? = if let connectedDevice, connectedDevice.radioID == currentContact.radioID {
       connectedDevice.publicKey
     } else {

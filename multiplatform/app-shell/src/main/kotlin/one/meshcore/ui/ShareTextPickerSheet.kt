@@ -63,8 +63,11 @@ internal fun ShareTextPickerSheet(
                 .sortedBy { it.name.lowercase() }
                 .map { Conversation.Direct(it) }
             val channels = listStore.fetchChannels(radioId)
-                .filter { it.name.isNotBlank() || it.secret.isNotEmpty() }
-                .sortedBy { it.index }
+                .filter { it.isSlotted && (it.name.isNotBlank() || it.secret.isNotEmpty()) }
+                .sortedWith(
+                    compareBy<one.meshcore.backup.ChannelDto> { it.slotIndex ?: Int.MAX_VALUE }
+                        .thenBy { it.name.lowercase() },
+                )
                 .map { Conversation.Channel(it) }
             contacts + channels
         } else {

@@ -62,23 +62,19 @@ class ActivePartitionTrackerTest {
         runtime.close()
     }
 
-    private fun tracker(
-        fixtureRadioId: () -> Uuid? = { null },
-        activeRadioIdFlow: MutableStateFlow<Uuid?>? = null,
-    ): ActivePartitionTracker = ActivePartitionTracker(
-        rustHostProvider = runtime.hostProvider,
-        scope = scope,
-        preferences = prefs,
-        liveRadioId = { liveRadio },
-        fixtureRadioId = fixtureRadioId,
-        activeRadioIdFlow = activeRadioIdFlow,
-    )
+    private fun tracker(activeRadioIdFlow: MutableStateFlow<Uuid?>? = null): ActivePartitionTracker =
+        ActivePartitionTracker(
+            rustHostProvider = runtime.hostProvider,
+            scope = scope,
+            preferences = prefs,
+            liveRadioId = { liveRadio },
+            activeRadioIdFlow = activeRadioIdFlow,
+        )
 
     private suspend fun seedStoredRows(radioId: Uuid) {
         runtime.seedBackup(
             devices = listOf(
                 testDeviceDto(
-                    id = deviceRow,
                     radioID = radioId,
                     publicKey = ByteArray(PUBLIC_KEY_BYTES) { 0x01 },
                     nodeName = "Radio",
@@ -117,7 +113,7 @@ class ActivePartitionTrackerTest {
     }
 
     private suspend fun persistLastConnection(radioId: Uuid) {
-        prefs.persistLastConnection(deviceId = deviceRow, radioId = radioId, deviceName = "Radio", handle = "handle")
+        prefs.persistLastConnection(radioId = radioId, deviceName = "Radio", handle = "handle")
     }
 
     @Test
@@ -238,20 +234,6 @@ class ActivePartitionTrackerTest {
         partition.refresh()
         assertEquals(otherRadio, partition.currentRadioId())
         assertNotSame(first, partition.threadCoordinatorRegistry(otherRadio))
-    }
-
-    @Test
-    fun demoFixturePartitionStillWinsOverPersistedRadio() = runBlocking<Unit> {
-        seedStoredRows(radio)
-        persistLastConnection(radio)
-
-        var fixturesActive = false
-        val partition = tracker(fixtureRadioId = { ScreenshotChatFixtures.RADIO_ID.takeIf { fixturesActive } })
-        partition.refresh()
-        assertEquals(radio, partition.currentRadioId())
-
-        fixturesActive = true
-        assertEquals(ScreenshotChatFixtures.RADIO_ID, partition.currentRadioId())
     }
 
     @Test

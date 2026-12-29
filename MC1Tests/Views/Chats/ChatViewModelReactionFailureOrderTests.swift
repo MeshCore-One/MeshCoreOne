@@ -13,7 +13,7 @@ struct ChatViewModelReactionFailureOrderTests {
   private static let senderName = "Melody"
 
   @Test(arguments: [false, true], LoadedWindow.allCases)
-  private func `failed hidden reaction appears before newer messages without recounting its row`(
+  private func `failed outgoing reaction surfaces without mutating message order or paging counts`(
     isChannel: Bool, window: LoadedWindow
   ) async throws {
     let environment = try await makeEnvironment(isChannel: isChannel, window: window)
@@ -24,33 +24,48 @@ struct ChatViewModelReactionFailureOrderTests {
     await viewModel.coordinator?.buildItemsTask?.value
     let rawCount = viewModel.totalFetchedCount
     let expected = Array(environment.history.suffix(rawCount))
-    let expectedVisible = expected.filter { $0.id != environment.reaction.id }
     let oldestVisibleID = try #require(viewModel.messages.first?.id)
     #expect(rawCount == (window == .firstPage ? environment.history.count : ChatCoordinator.pageSize * 2))
-    #expect(viewModel.messages.map(\.id) == expectedVisible.map(\.id))
-    #expect(viewModel.items.map(\.id) == expectedVisible.map(\.id))
-    #expect(viewModel.messagesByID[environment.reaction.id] == nil)
-    #expect(environment.target.sortDate < environment.reaction.sortDate)
-    #expect(environment.reaction.sortDate < environment.newer.sortDate)
-    if window == .boundary {
-      #expect(expected.first?.id == environment.reaction.id)
-      #expect(viewModel.messagesByID[environment.target.id] == nil)
-    }
+    expectChronologicalMessages(viewModel, expected: expected, rawCount: rawCount)
+    #expect(viewModel.failedOutgoingReactions.isEmpty)
 
-    try await environment.store.updateMessageStatus(id: environment.reaction.id, status: .failed)
-    await viewModel.handle(.messageFailed(messageID: environment.reaction.id))
+    let failedReaction = ReactionDTO(
+      id: UUID(),
+      messageID: environment.target.id,
+      emoji: Self.emoji,
+      senderName: "Test Radio",
+      messageHash: "deadbeef",
+      rawText: "r:deadbeef:\(Self.emoji)",
+      receivedAt: Date(timeIntervalSince1970: TimeInterval(environment.target.timestamp + 1)),
+      contactID: environment.target.contactID,
+      radioID: environment.target.radioID,
+      status: .outgoingFailed,
+      failureSeen: false
+    )
+    try await environment.store.saveReaction(failedReaction)
+
+    await viewModel.handle(.reactionStatusResolved(
+      reactionID: failedReaction.id,
+      messageID: environment.target.id,
+      status: .outgoingFailed,
+      summary: [],
+      contactID: environment.target.contactID,
+      channelID: environment.target.channelID
+    ))
 
     expectChronologicalMessages(viewModel, expected: expected, rawCount: rawCount)
     #expect(viewModel.messagesByID[oldestVisibleID] != nil)
-    #expect(viewModel.messagesByID[environment.reaction.id]?.status == .failed)
+    #expect(viewModel.failedOutgoingReactions.map(\.id) == [failedReaction.id])
     #expect(viewModel.sendErrorMessage == L10n.Chats.Chats.Alert.UnableToSend.message)
-    #expect(try await environment.store.fetchMessage(id: environment.reaction.id)?.failureSeen == true)
 
-    await viewModel.coordinator?.coalescedReloadTask?.value
-    await viewModel.coordinator?.buildItemsTask?.value
-
-    expectChronologicalMessages(viewModel, expected: expected, rawCount: rawCount)
-    #expect(viewModel.messagesByID[oldestVisibleID] != nil)
+    await viewModel.handle(.reactionDeleted(
+      reactionID: failedReaction.id,
+      messageID: environment.target.id,
+      summary: [],
+      contactID: environment.target.contactID,
+      channelID: environment.target.channelID
+    ))
+    #expect(viewModel.failedOutgoingReactions.isEmpty)
 
     if window != .firstPage {
       #expect(viewModel.hasMoreMessages)
@@ -76,19 +91,19 @@ struct ChatViewModelReactionFailureOrderTests {
       dataStore: { store }, connectionState: { .ready }, currentRadioID: { radioID }
     ))
     let contactID: UUID?
-    let channelIndex: UInt8?
+    let channelID: UUID?
     let conversationID: ChatConversationID
     if isChannel {
       let channel = ChannelDTO(
-        id: UUID(), radioID: radioID, index: 0, name: "test",
+        id: UUID(), radioID: radioID, slotIndex: 0, name: "test",
         secret: Data(repeating: 1, count: 16), isEnabled: true,
         lastMessageDate: nil, unreadCount: 0
       )
       try await store.saveChannel(channel)
       viewModel.currentChannel = channel
       contactID = nil
-      channelIndex = channel.index
-      conversationID = .channel(radioID: radioID, channelIndex: channel.index)
+      channelID = channel.id
+      conversationID = .channel(radioID: radioID, channelID: channel.id)
     } else {
       let contact = ContactDTO(
         id: UUID(), radioID: radioID, publicKey: Data(repeating: 2, count: 32),
@@ -101,7 +116,7 @@ struct ChatViewModelReactionFailureOrderTests {
       try await store.saveContact(contact)
       viewModel.currentContact = contact
       contactID = contact.id
-      channelIndex = nil
+      channelID = nil
       conversationID = .dm(radioID: radioID, contactID: contact.id)
     }
 
@@ -113,38 +128,20 @@ struct ChatViewModelReactionFailureOrderTests {
     var history: [MessageDTO] = []
     for index in 0..<olderCount {
       history.append(makeIncoming(
-        radioID: radioID, contactID: contactID, channelIndex: channelIndex,
+        radioID: radioID, contactID: contactID, channelID: channelID,
         text: "Message \(index)", timestamp: Self.baseTimestamp + UInt32(index)
       ))
     }
     let target = makeIncoming(
-      radioID: radioID, contactID: contactID, channelIndex: channelIndex,
+      radioID: radioID, contactID: contactID, channelID: channelID,
       text: "Reaction target", timestamp: Self.baseTimestamp + UInt32(olderCount)
     )
-    let text = isChannel
-      ? ReactionParser.buildReactionText(
-        emoji: Self.emoji, targetSender: Self.senderName, targetText: target.text, targetTimestamp: target.reactionTimestamp
-      )
-      : ReactionParser.buildDMReactionText(emoji: Self.emoji, targetText: target.text, targetTimestamp: target.reactionTimestamp)
-    let reactionTimestamp = target.timestamp + 1
-    let reaction = MessageDTO.testFixture(
-      radioID: radioID, contactID: contactID, channelIndex: channelIndex,
-      text: text, timestamp: reactionTimestamp,
-      createdAt: Date(timeIntervalSince1970: TimeInterval(reactionTimestamp)),
-      direction: .outgoing,
-      status: .sent,
-      reactionTargetMessageID: target.id, reactionSenderName: "Test Radio"
-    )
-    let newer = makeIncoming(
-      radioID: radioID, contactID: contactID, channelIndex: channelIndex,
-      text: "Newer message", timestamp: reactionTimestamp + 1
-    )
-    history.append(contentsOf: [target, reaction, newer])
-    let newerCount = window == .boundary ? ChatCoordinator.pageSize * 2 - 1 : 1
-    for index in 1..<newerCount {
+    history.append(target)
+    let newerCount = window == .boundary ? ChatCoordinator.pageSize * 2 : 2
+    for index in 1...newerCount {
       history.append(makeIncoming(
-        radioID: radioID, contactID: contactID, channelIndex: channelIndex,
-        text: "Newer message \(index)", timestamp: newer.timestamp + UInt32(index)
+        radioID: radioID, contactID: contactID, channelID: channelID,
+        text: "Newer message \(index)", timestamp: target.timestamp + UInt32(index)
       ))
     }
     for message in history {
@@ -156,21 +153,19 @@ struct ChatViewModelReactionFailureOrderTests {
     } else if let contact = viewModel.currentContact {
       await viewModel.loadMessages(for: contact, populateMode: .replace)
     }
-    return Environment(
-      viewModel: viewModel, store: store, target: target, reaction: reaction, newer: newer, history: history
-    )
+    return Environment(viewModel: viewModel, store: store, target: target, history: history)
   }
 
   private func makeIncoming(
-    radioID: UUID, contactID: UUID?, channelIndex: UInt8?, text: String, timestamp: UInt32
+    radioID: UUID, contactID: UUID?, channelID: UUID?, text: String, timestamp: UInt32
   ) -> MessageDTO {
     MessageDTO.testFixture(
-      radioID: radioID, contactID: contactID, channelIndex: channelIndex,
+      radioID: radioID, contactID: contactID, channelID: channelID,
       text: text, timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
       direction: .incoming,
       status: .delivered,
-      senderNodeName: channelIndex != nil ? Self.senderName : nil
+      senderNodeName: channelID != nil ? Self.senderName : nil
     )
   }
 
@@ -178,8 +173,6 @@ struct ChatViewModelReactionFailureOrderTests {
     let viewModel: ChatViewModel
     let store: PersistenceStore
     let target: MessageDTO
-    let reaction: MessageDTO
-    let newer: MessageDTO
     let history: [MessageDTO]
   }
 

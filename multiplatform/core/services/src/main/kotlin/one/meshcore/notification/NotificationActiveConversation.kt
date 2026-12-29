@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import one.meshcore.backup.MessageContent
 import one.meshcore.battery.LowBatteryAlertPolicy
 import one.meshcore.battery.LowBatteryAlertTracker
 import one.meshcore.chat.ActiveChannel
@@ -35,8 +36,8 @@ import kotlin.concurrent.Volatile
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
-suspend fun NotificationCoordinator.removeDeliveredForChannel(radioID: Uuid, channelIndex: Int) {
-    poster?.removeDeliveredForChannel(radioID, channelIndex)
+suspend fun NotificationCoordinator.removeDeliveredForChannel(radioID: Uuid, channelID: Uuid) {
+    poster?.removeDeliveredForChannel(radioID, channelID)
 }
 
 suspend fun NotificationCoordinator.removeDeliveredForRoom(sessionID: Uuid) {
@@ -45,7 +46,7 @@ suspend fun NotificationCoordinator.removeDeliveredForRoom(sessionID: Uuid) {
 
 suspend fun NotificationCoordinator.clearDeliveredForActiveConversation() {
     activeConversation.activeContactID()?.let { poster?.removeDeliveredForContact(it) }
-    activeConversation.activeChannel()?.let { poster?.removeDeliveredForChannel(it.radioID, it.index) }
+    activeConversation.activeChannel()?.let { poster?.removeDeliveredForChannel(it.radioID, it.channelID) }
     activeConversation.activeRoomSessionID()?.let { poster?.removeDeliveredForRoom(it) }
     updateBadge()
 }
@@ -57,9 +58,9 @@ suspend fun NotificationCoordinator.setActiveContact(contactID: Uuid?) {
     updateBadge()
 }
 
-suspend fun NotificationCoordinator.setActiveChannel(radioID: Uuid, channelIndex: Int) {
-    activeConversation.setActiveChannel(ActiveChannel(radioID, channelIndex))
-    poster?.removeDeliveredForChannel(radioID, channelIndex)
+suspend fun NotificationCoordinator.setActiveChannel(radioID: Uuid, channelID: Uuid) {
+    activeConversation.setActiveChannel(ActiveChannel(radioID, channelID))
+    poster?.removeDeliveredForChannel(radioID, channelID)
     updateBadge()
 }
 
@@ -77,8 +78,8 @@ suspend fun NotificationCoordinator.clearActiveContact(contactID: Uuid) {
     activeConversation.clear()
 }
 
-suspend fun NotificationCoordinator.clearActiveChannel(radioID: Uuid, channelIndex: Int) {
-    if (activeConversation.activeChannel() != ActiveChannel(radioID, channelIndex)) return
+suspend fun NotificationCoordinator.clearActiveChannel(radioID: Uuid, channelID: Uuid) {
+    if (activeConversation.activeChannel() != ActiveChannel(radioID, channelID)) return
     activeConversation.clear()
 }
 
@@ -92,7 +93,7 @@ class NotificationActiveConversationSink(
         when (val key = conversation.conversation) {
             is ChatConversationID.ConversationKey.Dm -> coordinator.setActiveContact(key.contactID)
             is ChatConversationID.ConversationKey.Channel ->
-                coordinator.setActiveChannel(conversation.radioID, key.channelIndex)
+                coordinator.setActiveChannel(conversation.radioID, key.channelID)
         }
     }
 
@@ -101,7 +102,7 @@ class NotificationActiveConversationSink(
             when (val key = conversation.conversation) {
                 is ChatConversationID.ConversationKey.Dm -> coordinator.clearActiveContact(key.contactID)
                 is ChatConversationID.ConversationKey.Channel ->
-                    coordinator.clearActiveChannel(conversation.radioID, key.channelIndex)
+                    coordinator.clearActiveChannel(conversation.radioID, key.channelID)
             }
         }
     }
@@ -158,7 +159,14 @@ class NotificationCoordinator(
         text: String,
         messageID: Uuid,
         hasSelfMention: Boolean,
-    ) = postDirectNotification(contact, text, messageID)
+    ) = postDirectNotification(contact, MessageContent.Text(text, hasInlineMedia = true), messageID)
+
+    override suspend fun postDirectMessage(
+        contact: ResolvedContact,
+        content: MessageContent,
+        messageID: Uuid,
+        hasSelfMention: Boolean,
+    ) = postDirectNotification(contact, content, messageID)
 
     override suspend fun postChannelMessage(notice: ChannelMessageNotice) = postChannelNotification(notice)
 

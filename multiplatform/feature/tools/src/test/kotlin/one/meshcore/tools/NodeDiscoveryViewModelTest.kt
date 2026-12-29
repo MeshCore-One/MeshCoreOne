@@ -698,11 +698,9 @@ private class NodeDiscoveryRadioFixture(onAddContact: suspend () -> Byte? = { nu
         prefix = "mc1-node-discovery-",
         initialDevices = listOf(
             testDeviceDto(
-                id = DEVICE_ID,
                 radioID = RADIO_ID,
                 publicKey = RADIO_PK,
                 nodeName = "DiscoveryRadio",
-                isActive = true,
             ),
         ),
     )

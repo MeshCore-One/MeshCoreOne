@@ -34,13 +34,14 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import one.meshcore.app.AppSessionCoordinator
 import one.meshcore.app.beginLinkSwitch
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.connection.ActiveLinkSwitch
 import one.meshcore.connection.AndroidRadioTransport
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.ConnectionIntentStore
 import one.meshcore.connection.ConnectionSettingsSnapshot
 import one.meshcore.connection.ConnectionUiState
 import one.meshcore.connection.RadioConnectionState
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.TransportType
 import one.meshcore.connection.meshLinkFactory
 import one.meshcore.connection.persistLastConnection
@@ -225,12 +226,11 @@ private fun withRadio(
         prefix = "mesh-link-switch-",
         initialDevices = listOf(
             testDeviceDto(
-                id = LAST_ID,
                 radioID = RADIO_ID,
                 publicKey = ByteArray(PUBLIC_KEY_LENGTH) { 0x01 },
-                connectionMethods = listOf(
-                    ConnectionMethod.WiFi(HOST, PORT, null),
-                    ConnectionMethod.Bluetooth(PERIPHERAL_ID, BLE_HANDLE),
+                endpoints = listOf(
+                    RadioEndpoint.Wifi(HOST, PORT, null),
+                    RadioEndpoint.Ble(BleMac.parse(BLE_HANDLE), BLE_HANDLE),
                 ),
             ),
         ),
@@ -238,7 +238,7 @@ private fun withRadio(
     val prefs = InMemoryPreferencesStore()
     try {
         runBlocking {
-            prefs.persistLastConnection(LAST_ID, RADIO_ID, "Radio", handle = "$HOST:$PORT")
+            prefs.persistLastConnection(RADIO_ID, "Radio", handle = "$HOST:$PORT")
         }
         val manager = AndroidRadioTransport(
             scope = scope,
@@ -262,7 +262,7 @@ private fun withRadio(
             if (live == TransportType.WIFI) {
                 manager.connectWifi(HOST, PORT)
             } else {
-                manager.connectBle(BLE_HANDLE)
+                manager.connectBle(BleMac.parse(BLE_HANDLE))
             }
         }
         bleCalls.set(0)
@@ -330,7 +330,7 @@ private fun linkSnapshot(transport: TransportType) = ConnectionSettingsSnapshot(
 
 private const val HOST = "10.0.0.5"
 private const val PORT = 4403
-private const val BLE_HANDLE = "device-1"
+private const val BLE_HANDLE = "AA:BB:CC:DD:EE:01"
 private const val PUBLIC_KEY_LENGTH = 32
 private const val LINK_SWITCH_DENSITY = 1f
 private const val LINK_SWITCH_WIDTH_DP = 420

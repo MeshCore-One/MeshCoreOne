@@ -19,8 +19,8 @@ struct RoomMessageBubble: View {
   var onRetry: (() -> Void)?
   var onLongPress: ((RoomMessageDTO) -> Void)?
   var onTranslationAction: (() -> Void)?
-  var onToggleMeshSeqPlayback: ((Int, String, Bool) -> Void)?
-  var onToggleMeshSeqLoop: ((Int, String, Bool) -> Void)?
+  var onToggleMeshSeqPlayback: ((Int, MeshSeqSummary) -> Void)?
+  var onToggleMeshSeqLoop: ((Int, MeshSeqSummary) -> Void)?
 
   @Environment(\.colorSchemeContrast) private var colorSchemeContrast
   @Environment(\.appTheme) private var theme
@@ -35,7 +35,9 @@ struct RoomMessageBubble: View {
   }
 
   var body: some View {
-    let resolvedProse = proseText ?? MeshSeqCodec.proseExcludingSequences(from: message.text)
+    let resolvedProse = proseText ?? (
+      message.hasInlineMedia ? MeshSeqCodec.proseExcludingSequences(from: message.text) : message.text
+    )
     let visible = MessageVisibleBody(stored: resolvedProse, translation: translation)
     let isPureSequence = !meshSeqs.isEmpty && resolvedProse.isEmpty
     let formatted = (mcoImage == nil && !isPureSequence && visible.plainText == nil)
@@ -88,10 +90,10 @@ struct RoomMessageBubble: View {
           ForEach(Array(meshSeqs.enumerated()), id: \.offset) { index, sequence in
             if case let .sequence(summary) = sequence, summary.isPlayable {
               Button(L10n.Chats.Chats.Meshseq.togglePlayback) {
-                onToggleMeshSeqPlayback?(index, summary.canonicalText, summary.loopByDefault)
+                onToggleMeshSeqPlayback?(index, summary)
               }
               Button(L10n.Chats.Chats.Meshseq.toggleLoop) {
-                onToggleMeshSeqLoop?(index, summary.canonicalText, summary.loopByDefault)
+                onToggleMeshSeqLoop?(index, summary)
               }
             }
           }
@@ -116,11 +118,14 @@ struct RoomMessageBubble: View {
   }
 
   var accessibilityMessageLabel: String {
-    let parsed = MeshSeqCodec.parsedSequenceMessage(from: message.text)
+    let parsed = (meshSeqs.isEmpty && message.hasInlineMedia)
+      ? MeshSeqCodec.parsedSequenceMessage(from: message.text)
+      : nil
     let resolvedMeshSeqs = meshSeqs.isEmpty ? (parsed?.contents ?? []) : meshSeqs
     let resolvedProse = proseText ?? parsed?.proseText ?? message.text
+    let resolvedMCOImage = mcoImage ?? (message.hasInlineMedia ? MCOImageCodec.content(from: message.text) : nil)
     return spokenLabel(
-      mcoImage: mcoImage ?? MCOImageCodec.content(from: message.text),
+      mcoImage: resolvedMCOImage,
       meshSeqs: resolvedMeshSeqs,
       visible: MessageVisibleBody(stored: resolvedProse, translation: translation)
     )

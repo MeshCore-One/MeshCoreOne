@@ -23,8 +23,9 @@ import one.meshcore.remotenode.RemoteNodeService
 import one.meshcore.remotenode.RemoteNodeStore
 import one.meshcore.remotenode.removeSession
 import one.meshcore.runExceptionFallback
+import one.meshcore.rust.ffi.toFfiBytes
+import one.meshcore.rust.ffi.toFfiPublicKey
 import one.meshcore.rust.toException
-import one.meshcore.rustffi.toFfiBytes
 import one.meshcore.trace.MAX_TRACE_HASH_MODE
 import one.meshcore.trace.MIN_TRACE_HASH_MODE
 import one.meshcore.trace.traceHashSize
@@ -83,7 +84,7 @@ internal class ContactRadioCommands(private val dependencies: Dependencies) {
     suspend fun shareContact(publicKey: ByteArray) {
         runContactSession(mapDeviceCode = dependencies.mapShareError) {
             dependencies.backend.execContactOp(errorMapper = { it.toException() }) {
-                applyRadioWrite(FfiRadioWrite.ShareContact(publicKey))
+                applyRadioWrite(FfiRadioWrite.ShareContact(publicKey.toFfiPublicKey()))
             }
         }
     }
@@ -194,12 +195,15 @@ suspend fun ContactService.readContactsOrNull(radioID: Uuid): List<ContactDto>? 
 class RemoteNodeServiceSessionCleanup(
     private val store: RemoteNodeStore,
     private val remoteNodeService: RemoteNodeService,
-    private val radioID: () -> Uuid,
+    private val radioID: () -> Uuid?,
 ) : RemoteNodeSessionCleanup {
-    override suspend fun findSessionId(publicKey: ByteArray): Uuid? = store
-        .fetchSessionsByRadioId(radioID())
-        .firstOrNull { it.publicKey.contentEquals(publicKey) }
-        ?.id
+    override suspend fun findSessionId(publicKey: ByteArray): Uuid? {
+        val currentRadio = radioID() ?: return null
+        return store
+            .fetchSessionsByRadioId(currentRadio)
+            .firstOrNull { it.publicKey.contentEquals(publicKey) }
+            ?.id
+    }
 
     override suspend fun removeSession(publicKey: ByteArray) {
         val sessionId = findSessionId(publicKey) ?: return
@@ -256,7 +260,7 @@ suspend fun runOcvCurveSave(onCancel: () -> Unit, onFailure: () -> Unit, block: 
 object VContactIdentity {
     private const val PUBLIC_KEY_SIZE = 32
 
-    fun publicKey(selfPublicKey: ByteArray): ByteArray? = zcVcontactPublicKey(selfPublicKey)
+    fun publicKey(selfPublicKey: ByteArray): ByteArray? = zcVcontactPublicKey(selfPublicKey)?.toBytes()
 
     fun isVContact(publicKey: ByteArray, selfPublicKey: ByteArray): Boolean {
         if (publicKey.size != PUBLIC_KEY_SIZE) return false

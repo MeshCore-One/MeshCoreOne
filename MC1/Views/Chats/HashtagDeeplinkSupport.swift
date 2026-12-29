@@ -21,14 +21,15 @@ enum HashtagDeeplinkSupport {
     return "#\(normalizedName)"
   }
 
-  static func findChannelByName(
-    _ name: String,
+  static func derivedSecret(for fullChannelName: String) -> Data {
+    ChannelService.hashSecret(fullChannelName)
+  }
+
+  static func findChannel(
+    forHashtag fullChannelName: String,
     radioID: UUID,
-    fetchChannels: @Sendable (UUID) async throws -> [ChannelDTO]
+    fetchBySecret: @Sendable (UUID, Data) async throws -> ChannelDTO?
   ) async throws -> ChannelDTO? {
-    let channels = try await fetchChannels(radioID)
-    return channels.first(where: { channel in
-      channel.name.localizedCaseInsensitiveCompare(name) == .orderedSame
-    })
+    try await fetchBySecret(radioID, derivedSecret(for: fullChannelName))
   }
 }

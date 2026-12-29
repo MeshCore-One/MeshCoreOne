@@ -64,14 +64,14 @@ class FakeChatThreadStore(var rows: List<MessageDto> = emptyList()) : ChatThread
 
     override suspend fun fetchChannelMessages(
         radioID: Uuid,
-        channelIndex: Int,
+        channelID: Uuid,
         limit: Int,
         offset: Int,
     ): List<MessageDto> = page(limit, offset)
 
     override suspend fun fetchChannelMessagesBefore(
         radioID: Uuid,
-        channelIndex: Int,
+        channelID: Uuid,
         cursor: MessagePageCursor,
         limit: Int,
     ): List<MessageDto> = pageBefore(cursor, limit)
@@ -121,7 +121,7 @@ class FakeChatThreadStore(var rows: List<MessageDto> = emptyList()) : ChatThread
 
     override suspend fun fetchChannelMessagesBeforePage(
         radioID: Uuid,
-        channelIndex: Int,
+        channelID: Uuid,
         cursor: MessagePageCursor,
         limit: Int,
     ): MessageCursorPage = pageBeforeCursorPage(cursor, limit)
@@ -134,7 +134,7 @@ class FakeChatThreadStore(var rows: List<MessageDto> = emptyList()) : ChatThread
 
     override suspend fun fetchChannelMessagesAfter(
         radioID: Uuid,
-        channelIndex: Int,
+        channelID: Uuid,
         cursor: MessagePageCursor,
         limit: Int,
     ): MessageCursorPage = pageAfterCursorPage(cursor, limit)
@@ -170,7 +170,7 @@ class FakeChatThreadStore(var rows: List<MessageDto> = emptyList()) : ChatThread
 
     override suspend fun searchChannelMessages(
         radioID: Uuid,
-        channelIndex: Int,
+        channelID: Uuid,
         query: ChatSearchQuery,
         limit: Int,
     ): List<ConversationSearchHit> = searchFakeRows(query, limit)

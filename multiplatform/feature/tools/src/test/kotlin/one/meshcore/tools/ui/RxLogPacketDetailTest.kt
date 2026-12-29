@@ -77,7 +77,7 @@ class RxLogPacketDetailTest {
             packetHash = "AABBCCDD",
             packetPayloadSize = 6,
             decryptStatus = DecryptStatus.SUCCESS,
-            channelIndex = 0,
+            channelID = Uuid.normalized("C0000000-0000-0000-0000-000000000001"),
             channelName = "Ops",
             decodedText = "Alice: Look at ridge",
         )

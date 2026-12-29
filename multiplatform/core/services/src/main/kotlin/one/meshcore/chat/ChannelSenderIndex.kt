@@ -7,13 +7,14 @@ import kotlinx.coroutines.flow.update
 import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.MessageDto
-import one.meshcore.channel.ChannelSecret
 import one.meshcore.contact.CONTACT_FLOOD_PATH_SENTINEL
+import one.meshcore.model.ChannelKind
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.navigation.ChatRoute
 import one.meshcore.remotenode.ui.NeighborPrefixResolver
+import one.meshcore.rustffi.PublicKey
 import one.meshcore.text.extendedGraphemeCount
 
 data class ChannelSenderIndex(val senders: List<ContactDto> = emptyList(), val order: Map<String, UInt> = emptyMap()) {
@@ -88,7 +89,7 @@ private const val UUID_BYTES = 16
 internal const val HASHTAG_CHANNEL_PREFIX = "#"
 
 val ChannelDto.isEncryptedChannel: Boolean
-    get() = index != ChannelSecret.PUBLIC_CHANNEL_SLOT && !name.startsWith(HASHTAG_CHANNEL_PREFIX)
+    get() = kind == ChannelKind.PRIVATE
 
 fun composerShowsEncryptedLock(conversationID: ChatConversationID, channel: ChannelDto?): Boolean =
     when (conversationID.conversation) {
@@ -134,12 +135,12 @@ class ChannelSlotGenerationTracker {
 
     fun generation(id: ChatConversationID): Int = _generations.value[id] ?: 0
 
-    fun bump(radioID: Uuid, indices: Set<Int>) {
-        if (indices.isEmpty()) return
+    fun bump(radioID: Uuid, channelIDs: Set<Uuid>) {
+        if (channelIDs.isEmpty()) return
         _generations.update { current ->
             val next = current.toMutableMap()
-            for (index in indices) {
-                val id = ChatConversationID.channel(radioID, index)
+            for (channelID in channelIDs) {
+                val id = ChatConversationID.channel(radioID, channelID)
                 next[id] = (next[id] ?: 0) + 1
             }
             next
@@ -149,35 +150,37 @@ class ChannelSlotGenerationTracker {
 
 suspend fun applyChannelSlotOccupantChanged(
     radioID: Uuid,
-    indices: Set<Int>,
+    channelIDs: Set<Uuid>,
     draftEditors: ChatDraftEditors,
     registry: ChatCoordinatorRegistry?,
     generations: ChannelSlotGenerationTracker,
-    clearQuickReplyChannelDrafts: suspend (Uuid, Set<Int>) -> Unit = { _, _ -> },
+    clearQuickReplyChannelDrafts: suspend (Uuid, Set<Uuid>) -> Unit = { _, _ -> },
 ) {
-    draftEditors.retireChannelDrafts(radioID, indices)
-    clearQuickReplyChannelDrafts(radioID, indices)
-    for (index in indices) {
-        registry?.remove(ChatConversationID.channel(radioID, index))
+    draftEditors.retireChannelDrafts(radioID, channelIDs)
+    clearQuickReplyChannelDrafts(radioID, channelIDs)
+    for (channelID in channelIDs) {
+        registry?.remove(ChatConversationID.channel(radioID, channelID))
     }
-    generations.bump(radioID, indices)
+    generations.bump(radioID, channelIDs)
 }
 
 suspend fun shouldCloseOpenChannelChat(
     selected: ChatRoute?,
     radioID: Uuid,
-    changedIndices: Set<Int>,
+    changedSlots: Set<Int>,
     resolveChannel: suspend (Uuid) -> ChannelDto?,
 ): Boolean {
     val route = selected as? ChatRoute.Channel ?: return false
-    val channel = resolveChannel(Uuid.normalized(route.channelId)) ?: return true
-    return channel.radioID == radioID && channel.index in changedIndices
+    val channelId = route.channel.idOrNull ?: return true
+    val channel = resolveChannel(channelId) ?: return true
+    return channel.radioID == radioID && channel.slotIndex in changedSlots
 }
 
 data class ChannelSenderTables(
     val contacts: List<ContactDto> = emptyList(),
     val nicknamesByLoweredName: Map<String, String> = emptyMap(),
     val incomingAvatars: Map<String, IncomingAvatarIdentity> = emptyMap(),
+    val contactsByPublicKey: Map<PublicKey, ContactDto> = emptyMap(),
 ) {
     companion object {
         val EMPTY = ChannelSenderTables()
@@ -191,10 +194,18 @@ data class ChannelSenderTables(
                     if (counts[key] == 1 && !nickname.isNullOrEmpty()) put(key, nickname)
                 }
             }
+            val byPublicKey = buildMap {
+                contacts.forEach { contact ->
+                    if (contact.publicKey.size == PublicKey.BYTE_LENGTH) {
+                        put(PublicKey.fromBytes(contact.publicKey), contact)
+                    }
+                }
+            }
             return ChannelSenderTables(
                 contacts = contacts,
                 nicknamesByLoweredName = lookup,
                 incomingAvatars = IncomingAvatarIdentity.identitiesFrom(contacts),
+                contactsByPublicKey = byPublicKey,
             )
         }
     }
@@ -242,7 +253,7 @@ object ChannelSenderNameResolver {
 
 fun channelAwareSenderResolver(tables: () -> ChannelSenderTables, unknownLabel: () -> String) =
     SenderNameResolver { message ->
-        if (message.channelIndex != null) {
+        if (message.channelID != null) {
             ChannelSenderNameResolver.resolve(message, tables(), unknownLabel())
         } else {
             NodeNameResolution(message.senderNodeName.orEmpty(), NodeNameMatchKind.UNRESOLVED)

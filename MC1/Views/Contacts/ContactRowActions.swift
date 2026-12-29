@@ -19,8 +19,9 @@ struct ContactRowActions: View {
     appState.connectionState == .ready
   }
 
-  /// ZephCore V-contact remove is disabled (would turn off firmware admin CLI).
+  /// ZephCore V-contact remove and block are disabled (would disrupt firmware admin CLI).
   private var isVContact: Bool {
+    if contact.isVirtualLocalCli { return true }
     let selfKey: Data? = if let connectedDevice = appState.connectedDevice, connectedDevice.radioID == contact.radioID {
       connectedDevice.publicKey
     } else {
@@ -30,30 +31,42 @@ struct ContactRowActions: View {
     return VContactIdentity.isVContact(publicKey: contact.publicKey, selfPublicKey: selfKey)
   }
 
+  static func showsSendMessage(for contact: ContactDTO) -> Bool {
+    contact.type == .chat && !contact.isBlocked
+  }
+
+  static func showsBlock(for contact: ContactDTO, isVContact: Bool) -> Bool {
+    contact.type == .chat && !isVContact && !contact.isVirtualLocalCli
+  }
+
+  static func showsDelete(for contact: ContactDTO, isVContact: Bool) -> Bool {
+    !isVContact && !contact.isVirtualLocalCli
+  }
+
   var body: some View {
     switch edge {
     case .all:
-      if contact.type == .chat, !contact.isBlocked {
+      if Self.showsSendMessage(for: contact) {
         sendMessageButton
       }
-      if contact.type == .chat {
+      if Self.showsBlock(for: contact, isVContact: isVContact) {
         blockButton
       }
       favoriteButton
       if contact.supportsWatchlist, !(isVContact && !contact.isMyNode) {
         watchlistButton
       }
-      if !isVContact {
+      if Self.showsDelete(for: contact, isVContact: isVContact) {
         Divider()
         deleteButton
       }
     case .leading:
       favoriteButton
     case .trailing:
-      if !isVContact {
+      if Self.showsDelete(for: contact, isVContact: isVContact) {
         deleteButton
       }
-      if contact.type == .chat {
+      if Self.showsBlock(for: contact, isVContact: isVContact) {
         blockButton
       }
     }

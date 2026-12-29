@@ -17,10 +17,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import one.meshcore.backup.ConnectionMethod
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.CompanionAssociateResult
 import one.meshcore.connection.CompanionAssociation
 import one.meshcore.connection.CompanionDeviceRegistry
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.di.HostTransportCapabilities
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.NodePasswordLoadOutcome
@@ -31,10 +32,11 @@ import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
 import one.meshcore.rust.bridge.RustEngineBridge
 import one.meshcore.rust.bridge.SystemRustBridgeClock
+import one.meshcore.rust.ffi.toFfiPublicKey
+import one.meshcore.rust.ffi.toFfiRadioId
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.generationOrNull
-import one.meshcore.rust.stores.toFfiConnectionMethod
-import one.meshcore.rustffi.toFfiBytes
-import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.rust.stores.toFfiEndpoint
 import one.meshcore.transport.WakefulScheduler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -125,7 +127,7 @@ class AndroidRustRuntimeControllerTest {
         ) { host, radioId, outcome, _ ->
             assertEquals(PairingOutcome.REMOVED, outcome)
             assertEquals(listOf("disassociate:$BLE_HANDLE", "notified:REMOVED"), order.toList())
-            assertNull(host.runBlockingIo { it.fetchDevice(FfiDeviceQuery.ByRadioId(radioId.toFfiBytes())) })
+            assertNull(host.runBlockingIo { it.fetchDevice(FfiDeviceQuery.ByRadioId(radioId.toFfiRadioId())) })
         }
 
         runPairingEraseScenario(
@@ -148,7 +150,7 @@ class AndroidRustRuntimeControllerTest {
         ) { host, radioId, outcome, deferred ->
             assertEquals(PairingOutcome.FAILED, outcome)
             assertEquals(radioId, checkNotNull(deferred).radioId.toMc1Uuid())
-            assertNotNull(host.runBlockingIo { it.fetchDevice(FfiDeviceQuery.ByRadioId(radioId.toFfiBytes())) })
+            assertNotNull(host.runBlockingIo { it.fetchDevice(FfiDeviceQuery.ByRadioId(radioId.toFfiRadioId())) })
         }
     }
 
@@ -192,8 +194,7 @@ class AndroidRustRuntimeControllerTest {
             val remotePk = ByteArray(32) { 0x7A }
             bridge.attachLink(
                 link = TestMeshLink(publicKey = DEVICE_PK, nodeName = "DeadlockFree", defaultRemoteKey = remotePk),
-                transportId = TRANSPORT_ID,
-                connectionMethod = ConnectionMethod.Bluetooth(TRANSPORT_ID, BLE_HANDLE),
+                endpoint = BLE_ENDPOINT,
             )
             withTimeout(TIMEOUT_MS) {
                 bridge.connectionState.first { it is EngineConnectionState.Ready }
@@ -211,7 +212,7 @@ class AndroidRustRuntimeControllerTest {
                 host.runAsyncOp { rt, clock ->
                     rt.loginRemote(
                         target = FfiRemoteLoginTarget.Node(
-                            publicKey = remotePk,
+                            publicKey = remotePk.toFfiPublicKey(),
                             role = 2u,
                             name = "Repeater7A",
                             password = LoginPasswordSource.Explicit("s3cr3t".encodeToByteArray()),
@@ -231,7 +232,7 @@ class AndroidRustRuntimeControllerTest {
                 host.runAsyncOp { rt, clock ->
                     rt.loginRemote(
                         target = FfiRemoteLoginTarget.Node(
-                            publicKey = remotePk,
+                            publicKey = remotePk.toFfiPublicKey(),
                             role = 2u,
                             name = "Repeater7A",
                             password = LoginPasswordSource.StoredRequired,
@@ -288,8 +289,7 @@ class AndroidRustRuntimeControllerTest {
             val remotePk = ByteArray(32) { 0x7B }
             bridge.attachLink(
                 link = TestMeshLink(publicKey = DEVICE_PK, nodeName = "ErrorProp", defaultRemoteKey = remotePk),
-                transportId = TRANSPORT_ID,
-                connectionMethod = ConnectionMethod.Bluetooth(TRANSPORT_ID, BLE_HANDLE),
+                endpoint = BLE_ENDPOINT,
             )
             withTimeout(TIMEOUT_MS) {
                 bridge.connectionState.first { it is EngineConnectionState.Ready }
@@ -300,7 +300,7 @@ class AndroidRustRuntimeControllerTest {
                 host.runAsyncOp { rt, clock ->
                     rt.loginRemote(
                         target = FfiRemoteLoginTarget.Node(
-                            publicKey = remotePk,
+                            publicKey = remotePk.toFfiPublicKey(),
                             role = 2u,
                             name = "Repeater7B",
                             password = LoginPasswordSource.Explicit("pw".encodeToByteArray()),
@@ -322,7 +322,7 @@ class AndroidRustRuntimeControllerTest {
                 host.runAsyncOp { rt, clock ->
                     rt.loginRemote(
                         target = FfiRemoteLoginTarget.Node(
-                            publicKey = remotePk,
+                            publicKey = remotePk.toFfiPublicKey(),
                             role = 2u,
                             name = "Repeater7B",
                             password = LoginPasswordSource.Explicit("pw".encodeToByteArray()),
@@ -371,8 +371,7 @@ class AndroidRustRuntimeControllerTest {
         try {
             bridge.attachLink(
                 link = TestMeshLink(publicKey = DEVICE_PK, nodeName = "ShutdownNoDeadlock"),
-                transportId = TRANSPORT_ID,
-                connectionMethod = ConnectionMethod.Bluetooth(TRANSPORT_ID, BLE_HANDLE),
+                endpoint = BLE_ENDPOINT,
             )
             withTimeout(TIMEOUT_MS) {
                 bridge.connectionState.first { it is EngineConnectionState.Ready }
@@ -380,11 +379,10 @@ class AndroidRustRuntimeControllerTest {
 
             bridge.close()
 
-            val method = ConnectionMethod.Bluetooth(TRANSPORT_ID, BLE_HANDLE).toFfiConnectionMethod()
+            val ffiEndpoint = BLE_ENDPOINT.toFfiEndpoint()
             val probeGen = host.runBlockingWrite { rt ->
                 rt.transportConnected(
-                    TRANSPORT_ID.toFfiBytes(),
-                    method,
+                    ffiEndpoint,
                     null,
                     host.nowMonotonicMs(),
                     host.nowUnixSecs(),
@@ -398,8 +396,7 @@ class AndroidRustRuntimeControllerTest {
             repeat(300) {
                 lastGen = host.runBlockingWrite { rt ->
                     rt.transportConnected(
-                        TRANSPORT_ID.toFfiBytes(),
-                        method,
+                        ffiEndpoint,
                         null,
                         host.nowMonotonicMs(),
                         host.nowUnixSecs(),
@@ -502,8 +499,8 @@ class AndroidRustRuntimeControllerTest {
                 clock = SystemRustBridgeClock(),
                 ioDispatcher = Dispatchers.IO,
                 scope = scope,
-                onRemovePairing = { radioId, pairingId ->
-                    val outcome = removeCompanionPairingAndNotify(runtime.host, radioId, pairingId, registry)
+                onRemovePairing = { radioId, bluetoothAddress ->
+                    val outcome = removeCompanionPairingAndNotify(runtime.host, radioId, bluetoothAddress, registry)
                     onOutcome(outcome)
                     outcomeDone.complete(outcome)
                 },
@@ -511,15 +508,14 @@ class AndroidRustRuntimeControllerTest {
             try {
                 bridge.attachLink(
                     link = TestMeshLink(publicKey = DEVICE_PK, nodeName = nodeName),
-                    transportId = TRANSPORT_ID,
-                    connectionMethod = ConnectionMethod.Bluetooth(TRANSPORT_ID, BLE_HANDLE),
+                    endpoint = BLE_ENDPOINT,
                 )
                 val ready = withTimeout(TIMEOUT_MS) {
                     bridge.connectionState.first { it is EngineConnectionState.Ready } as EngineConnectionState.Ready
                 }
                 val radioId = ready.radioId.toMc1Uuid()
-                val deviceRow = checkNotNull(
-                    runtime.host.runBlockingIo { it.fetchDevice(FfiDeviceQuery.ByRadioId(radioId.toFfiBytes())) },
+                checkNotNull(
+                    runtime.host.runBlockingIo { it.fetchDevice(FfiDeviceQuery.ByRadioId(radioId.toFfiRadioId())) },
                 )
                 val deferredEvent = CompletableDeferred<PushEvent.RadioEraseDeferred>()
                 val waiter = if (expectDeferred) {
@@ -533,8 +529,7 @@ class AndroidRustRuntimeControllerTest {
                 try {
                     runtime.host.dispatch(
                         FfiSessionAction.BeginRadioErase(
-                            deviceId = deviceRow.id,
-                            radioId = radioId.toFfiBytes(),
+                            radioId = radioId.toFfiRadioId(),
                             isFactoryReset = false,
                         ),
                     )
@@ -553,9 +548,9 @@ class AndroidRustRuntimeControllerTest {
 
     private companion object {
         const val BLE_HANDLE = "AA:BB:CC:DD:EE:FF"
+        val BLE_ENDPOINT = RadioEndpoint.Ble(BleMac.parse(BLE_HANDLE))
         const val TIMEOUT_MS = 5_000L
         val DEVICE_PK = ByteArray(32) { 0x42 }
-        val TRANSPORT_ID = Uuid("41414141-4141-4141-8141-414141414141")
     }
 }
 

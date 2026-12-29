@@ -13,7 +13,7 @@ internal fun ConnectRadioSheetState.currentLeftovers(call: ConnectSheetCall): Li
         associations = call.viewModel.companionDevices?.associations().orEmpty(),
         savedDevices = savedDevices,
         connectionState = call.connectionState(),
-        lastConnectedId = lastConnectedId,
+        lastConnectedRadioId = lastConnectedId,
     )
 
 internal fun ConnectRadioSheetState.refreshNeedsSetup(call: ConnectSheetCall) {
@@ -22,7 +22,7 @@ internal fun ConnectRadioSheetState.refreshNeedsSetup(call: ConnectSheetCall) {
 
 internal suspend fun ConnectRadioSheetState.openConnectSheet(call: ConnectSheetCall) {
     savedDevices = call.viewModel.actions.listSavedDevices()
-    lastConnectedId = call.viewModel.actions.lastConnectedDeviceId()
+    lastConnectedId = call.viewModel.actions.lastConnectedRadioId()
     refreshNeedsSetup(call)
     if (shouldAutoStartConnectSheetBleScan(call.connectionState())) {
         startBleScanRequestingPermission(call.uiBridge.permissions, call.viewModel.bleScan)

@@ -2,7 +2,6 @@ package one.meshcore.backup
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import one.meshcore.model.Uuid
 
 sealed class AppBackupError(message: String) : Exception(message) {
     class InvalidFile(cause: String) : AppBackupError("Backup file is invalid or could not be read: $cause")
@@ -104,11 +103,10 @@ private fun nextStorageSize(current: Int, needed: Int): Int {
     return size
 }
 
-// Backup export strips Bluetooth, but Rust still decodes both variants.
-sealed interface ConnectionMethod {
-    data class WiFi(val host: String, val port: Int, val displayName: String?) : ConnectionMethod
-
-    data class Bluetooth(val peripheralUuid: Uuid, val displayName: String?) : ConnectionMethod
+enum class PairingState(val wireName: String) {
+    PAIRED("paired"),
+    GHOST("ghost"),
+    IMPORTED_UNPAIRED("importedUnpaired"),
 }
 
 @Serializable

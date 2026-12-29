@@ -4,12 +4,13 @@ use crate::common::raw::{
     seed_device, seed_uuid, test_encrypt_channel_raw, tick,
 };
 use mc1_app::{EngineClock, EngineEffect, EngineInput};
-use mc1_codecs::{DeviceId, MonotonicMillis, RadioId, UnixSeconds};
+use mc1_codecs::{MonotonicMillis, RadioId, UnixSeconds};
+use mc1_store::backup::dto::{BroadcastDeliveryStatus, DmDeliveryStatus, MessageStatus};
 use mc1_store::store::diagnostics::{
     DECRYPT_STATUS_DM_NO_MATCHING_KEY, DECRYPT_STATUS_NO_MATCHING_KEY,
     DECRYPT_STATUS_NOT_APPLICABLE, DECRYPT_STATUS_PENDING, DECRYPT_STATUS_SUCCESS,
 };
-use mc1_store::store::messages::{MESSAGE_DIRECTION_INCOMING, MESSAGE_STATUS_DELIVERED};
+use mc1_store::store::messages::MESSAGE_DIRECTION_INCOMING;
 use meshcore::{ContactType, ExpandedPrivateKey, PayloadType, RouteType};
 
 fn status_name(raw: i64) -> &'static str {
@@ -27,7 +28,7 @@ fn status_name(raw: i64) -> &'static str {
 fn parity_rx_log_decrypt_batch_region() {
     let f = load_fixture("rx_log_decrypt_batch_region.json");
     let (_d, store, mut e) = open_engine();
-    let (dev, rid) = (DeviceId(seed_uuid(8101)), RadioId(seed_uuid(8102)));
+    let rid = RadioId(seed_uuid(8102));
     let rec_key: [u8; 64] = decode_hex(f["recipientExpandedKeyHex"].as_str().unwrap())
         .try_into()
         .unwrap();
@@ -41,7 +42,7 @@ fn parity_rx_log_decrypt_batch_region() {
         .try_into()
         .unwrap();
     store
-        .save_device(&seed_device(dev.0, rid.0, rec_pk, "RxRadio", false))
+        .save_device(&seed_device(rid.0, rec_pk, "RxRadio"))
         .unwrap();
 
     let fx_e = f["entries"].as_array().unwrap();
@@ -55,7 +56,6 @@ fn parity_rx_log_decrypt_batch_region() {
     let c = mesh_contact_for(sender_pk, "Sender", ContactType::Chat, 0xFF, Vec::new(), 0);
     let (g, cur, _, _) = drive_to_ready_with(
         &mut e,
-        dev,
         rec_pk,
         "RxRadio",
         12,
@@ -66,17 +66,22 @@ fn parity_rx_log_decrypt_batch_region() {
         clock(1_000, 0),
     );
 
+    let ops_ch_id = store
+        .fetch_channel_by_index(rid.0, ch_idx)
+        .unwrap()
+        .unwrap()
+        .id;
     let mid = seed_uuid(8150);
     store
         .save_message(&make_test_message_dto(
             mid,
             rid,
             None,
-            Some(ch_idx),
+            Some(ops_ch_id),
             "hello from ops",
             f["chMsgTimestamp"].as_u64().unwrap() as u32,
             MESSAGE_DIRECTION_INCOMING,
-            MESSAGE_STATUS_DELIVERED,
+            MessageStatus::Received,
         ))
         .unwrap();
 
@@ -116,13 +121,13 @@ fn parity_rx_log_decrypt_batch_region() {
     let (ce, de, se) = (get(&raw_ch), get(&raw_dm), get(&raw_sh));
     assert_eq!(
         (
-            ce.channel_index,
+            ce.channel_id,
             ce.channel_name.as_deref(),
             status_name(ce.decrypt_status),
             ce.sender_timestamp
         ),
         (
-            Some(i64::from(ch_idx)),
+            Some(ops_ch_id),
             Some("Ops"),
             ch_e["decryptStatus"].as_str().unwrap(),
             ch_e["senderTimestamp"].as_i64()
@@ -222,46 +227,16 @@ fn rx_log_ingest_decodes_directly_batch_redecrypts_on_channel_secret_and_keeps_r
     use mc1_store::store::messages::MESSAGE_DIRECTION_OUTGOING;
 
     let (_d, store, mut e) = open_engine();
-    let (dev, rid) = (DeviceId(seed_uuid(8201)), RadioId(seed_uuid(8202)));
+    let rid = RadioId(seed_uuid(8202));
     let rec_pk = [0x33u8; 32];
     let ops_secret = [0x44u8; 16];
     let late_secret = [0x55u8; 16];
     store
-        .save_device(&seed_device(dev.0, rid.0, rec_pk, "RxIngestRadio", false))
+        .save_device(&seed_device(rid.0, rec_pk, "RxIngestRadio"))
         .unwrap();
-
-    let old_sent_id = seed_uuid(8210);
-    let old_sent_ts = FIXED_EPOCH + 1;
-    let mut old_msg = make_test_message_dto(
-        old_sent_id,
-        rid,
-        None,
-        Some(1),
-        "first echo target",
-        old_sent_ts,
-        MESSAGE_DIRECTION_OUTGOING,
-        MESSAGE_STATUS_DELIVERED,
-    );
-    old_msg.created_at = f64::from(old_sent_ts);
-    store.save_message(&old_msg).unwrap();
-    for i in 1..520u32 {
-        let mut m = make_test_message_dto(
-            seed_uuid(8300 + i),
-            rid,
-            None,
-            Some(1),
-            &format!("filler {i}"),
-            FIXED_EPOCH + 1 + i,
-            MESSAGE_DIRECTION_OUTGOING,
-            MESSAGE_STATUS_DELIVERED,
-        );
-        m.created_at = f64::from(FIXED_EPOCH + 1 + i);
-        store.save_message(&m).unwrap();
-    }
 
     let (g, cur, _, _) = drive_to_ready_with(
         &mut e,
-        dev,
         rec_pk,
         "RxIngestRadio",
         14,
@@ -271,6 +246,36 @@ fn rx_log_ingest_decodes_directly_batch_redecrypts_on_channel_secret_and_keeps_r
         &[(1, "Ops".into(), ops_secret)],
         clock(1_000, 600),
     );
+    let ops_ch_id = store.fetch_channel_by_index(rid.0, 1).unwrap().unwrap().id;
+
+    let old_sent_id = seed_uuid(8210);
+    let old_sent_ts = FIXED_EPOCH + 1;
+    let mut old_msg = make_test_message_dto(
+        old_sent_id,
+        rid,
+        None,
+        Some(ops_ch_id),
+        "first echo target",
+        old_sent_ts,
+        MESSAGE_DIRECTION_OUTGOING,
+        MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Sent),
+    );
+    old_msg.created_at = f64::from(old_sent_ts);
+    store.save_message(&old_msg).unwrap();
+    for i in 1..520u32 {
+        let mut m = make_test_message_dto(
+            seed_uuid(8300 + i),
+            rid,
+            None,
+            Some(ops_ch_id),
+            &format!("filler {i}"),
+            FIXED_EPOCH + 1 + i,
+            MESSAGE_DIRECTION_OUTGOING,
+            MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Sent),
+        );
+        m.created_at = f64::from(FIXED_EPOCH + 1 + i);
+        store.save_message(&m).unwrap();
+    }
 
     let echo_raw = test_encrypt_channel_raw(
         &ops_secret,
@@ -297,7 +302,7 @@ fn rx_log_ingest_decodes_directly_batch_redecrypts_on_channel_secret_and_keeps_r
     let direct_rows = store.fetch_rx_log_entries(rid.0, 10).unwrap();
     assert_eq!(direct_rows.len(), 1);
     assert_eq!(direct_rows[0].decrypt_status, DECRYPT_STATUS_SUCCESS);
-    assert_eq!(direct_rows[0].channel_index, Some(1));
+    assert_eq!(direct_rows[0].channel_id, Some(ops_ch_id));
     assert_eq!(direct_rows[0].channel_name.as_deref(), Some("Ops"));
     assert_eq!(
         direct_rows[0].decoded_text.as_deref(),
@@ -379,8 +384,9 @@ fn rx_log_ingest_decodes_directly_batch_redecrypts_on_channel_secret_and_keeps_r
         .into_iter()
         .find(|r| r.raw_payload == late_raw)
         .unwrap();
+    let late_ch_id = store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap().id;
     assert_eq!(after.decrypt_status, DECRYPT_STATUS_SUCCESS);
-    assert_eq!(after.channel_index, Some(0));
+    assert_eq!(after.channel_id, Some(late_ch_id));
     assert_eq!(after.channel_name.as_deref(), Some("LateOps"));
     assert_eq!(
         after.decoded_text.as_deref(),
@@ -504,7 +510,6 @@ fn verified_rx_log_advert_dm_region_echo_path_update_trace_and_lastmod_zero() {
 
     let (g, cur, _, _) = drive_to_ready_with(
         &mut e,
-        DeviceId(seed_uuid(3041)),
         self_pk,
         "MySelf",
         14,
@@ -715,17 +720,18 @@ fn verified_rx_log_advert_dm_region_echo_path_update_trace_and_lastmod_zero() {
         .expect("positive witness: CliData DM logged");
     assert_eq!(cli_row.decrypt_status, DECRYPT_STATUS_NOT_APPLICABLE);
 
+    let ops_ch_id = store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap().id;
     let sent_ch_id = seed_uuid(3049);
     let echo_ts = FIXED_EPOCH + 50;
     let sent_msg = make_test_message_dto(
         sent_ch_id,
         rid,
         None,
-        Some(0),
+        Some(ops_ch_id),
         "twin text",
         echo_ts,
         MESSAGE_DIRECTION_OUTGOING,
-        MESSAGE_STATUS_DELIVERED,
+        MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Sent),
     );
     store.save_message(&sent_msg).unwrap();
     let make_ch_raw = |sender: &str, path: &[u8]| -> Vec<u8> {
@@ -908,25 +914,22 @@ fn verified_rx_log_advert_dm_region_echo_path_update_trace_and_lastmod_zero() {
 
 #[test]
 fn outgoing_dm_echoes_record_flood_and_direct_repeats_and_retry_clears_them() {
-    use mc1_store::store::messages::{
-        MESSAGE_DIRECTION_OUTGOING, MESSAGE_STATUS_FAILED, MESSAGE_STATUS_SENT,
-    };
+    use mc1_store::store::messages::MESSAGE_DIRECTION_OUTGOING;
     use meshcore::FLOOD_PATH_LEN_SENTINEL;
 
     let (_d, store, mut e) = open_engine();
-    let (dev, rid) = (DeviceId(seed_uuid(8901)), RadioId(seed_uuid(8902)));
+    let rid = RadioId(seed_uuid(8902));
     let mut self_pk = [0x11u8; 32];
     self_pk[0] = 0x5A;
     let mut alice_pk = [0x22u8; 32];
     alice_pk[0] = 0xA1;
     store
-        .save_device(&seed_device(dev.0, rid.0, self_pk, "MyNode", false))
+        .save_device(&seed_device(rid.0, self_pk, "MyNode"))
         .unwrap();
 
     let alice = mesh_contact_for(alice_pk, "Alice", ContactType::Chat, 0xFF, Vec::new(), 0);
     let (g, cur, _, _) = drive_to_ready_with(
         &mut e,
-        dev,
         self_pk,
         "MyNode",
         14,
@@ -962,7 +965,7 @@ fn outgoing_dm_echoes_record_flood_and_direct_repeats_and_retry_clears_them() {
             "already delivered",
             FIXED_EPOCH + 1,
             MESSAGE_DIRECTION_OUTGOING,
-            MESSAGE_STATUS_DELIVERED,
+            MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered),
         ))
         .unwrap();
     let failed_id = seed_uuid(8911);
@@ -975,7 +978,7 @@ fn outgoing_dm_echoes_record_flood_and_direct_repeats_and_retry_clears_them() {
             "already failed",
             FIXED_EPOCH + 2,
             MESSAGE_DIRECTION_OUTGOING,
-            MESSAGE_STATUS_FAILED,
+            MessageStatus::DmOutgoing(DmDeliveryStatus::Failed),
         ))
         .unwrap();
     let settled_fx = rx(
@@ -1006,7 +1009,7 @@ fn outgoing_dm_echoes_record_flood_and_direct_repeats_and_retry_clears_them() {
             "hello alice",
             FIXED_EPOCH + 3,
             MESSAGE_DIRECTION_OUTGOING,
-            MESSAGE_STATUS_SENT,
+            MessageStatus::DmOutgoing(DmDeliveryStatus::Sent),
         ))
         .unwrap();
 

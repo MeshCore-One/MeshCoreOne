@@ -78,6 +78,7 @@ import one.meshcore.core.resources.R
 import one.meshcore.layout.SidebarLayout
 import one.meshcore.navigation.AppTab
 import one.meshcore.navigation.ChatRoute
+import one.meshcore.navigation.ContactRef
 import one.meshcore.navigation.NavKey
 import one.meshcore.navigation.NavigationCoordinator
 import one.meshcore.navigation.SettingsDestination
@@ -97,7 +98,7 @@ data class AppShellSlots(
     val nodesContent: (@Composable () -> Unit)? = null,
     val chatsContent: (@Composable () -> Unit)? = null,
     val chatDetailContent: (@Composable (ChatRoute) -> Unit)? = null,
-    val contactDetailContent: (@Composable (contactId: String, fromDirectChat: Boolean) -> Unit)? = null,
+    val contactDetailContent: (@Composable (contact: ContactRef, fromDirectChat: Boolean) -> Unit)? = null,
     val toolsContent: (@Composable () -> Unit)? = null,
     val settingsContent: (@Composable () -> Unit)? = null,
     val mapContent: (@Composable () -> Unit)? = null,
@@ -106,7 +107,7 @@ data class AppShellSlots(
     val discoveryContent: (@Composable () -> Unit)? = null,
     val blockedContactsContent: (@Composable () -> Unit)? = null,
     val watchlistContent: (@Composable () -> Unit)? = null,
-    val savedHistoryContent: (@Composable (contactId: String, fromDirectChat: Boolean) -> Unit)? = null,
+    val savedHistoryContent: (@Composable (contact: ContactRef, fromDirectChat: Boolean) -> Unit)? = null,
 )
 
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
@@ -119,7 +120,7 @@ fun AppShell(
     nodesContent: (@Composable () -> Unit)? = null,
     chatsContent: (@Composable () -> Unit)? = null,
     chatDetailContent: (@Composable (ChatRoute) -> Unit)? = null,
-    contactDetailContent: (@Composable (contactId: String, fromDirectChat: Boolean) -> Unit)? = null,
+    contactDetailContent: (@Composable (contact: ContactRef, fromDirectChat: Boolean) -> Unit)? = null,
     toolsContent: (@Composable () -> Unit)? = null,
     settingsContent: (@Composable () -> Unit)? = null,
     mapContent: (@Composable () -> Unit)? = null,
@@ -128,7 +129,7 @@ fun AppShell(
     discoveryContent: (@Composable () -> Unit)? = null,
     blockedContactsContent: (@Composable () -> Unit)? = null,
     watchlistContent: (@Composable () -> Unit)? = null,
-    savedHistoryContent: (@Composable (contactId: String, fromDirectChat: Boolean) -> Unit)? = null,
+    savedHistoryContent: (@Composable (contact: ContactRef, fromDirectChat: Boolean) -> Unit)? = null,
     onBottomBarHeightChange: (Int) -> Unit = {},
     isDeviceConnected: Boolean = true,
 ) {
@@ -537,11 +538,11 @@ private fun ShellDisplayContent(
         }
         is NavKey.ContactDetail -> if (slots.contactDetailContent != null) {
             ReadableDetailFrame(enabled = constrainReadableWidth) {
-                slots.contactDetailContent.invoke(navKey.contactId, navKey.fromDirectChat)
+                slots.contactDetailContent.invoke(navKey.contact, navKey.fromDirectChat)
             }
         } else {
             PlaceholderPane(
-                title = navKey.contactId,
+                title = navKey.contact.routeKey,
                 subtitle = stringResource(R.string.contacts_list_select_node),
                 modifier = Modifier.fillMaxSize(),
             )
@@ -559,11 +560,11 @@ private fun ShellDisplayContent(
         is NavKey.SavedHistory -> {
             if (slots.savedHistoryContent != null) {
                 ReadableDetailFrame(enabled = constrainReadableWidth) {
-                    slots.savedHistoryContent.invoke(navKey.contactId, navKey.fromDirectChat)
+                    slots.savedHistoryContent.invoke(navKey.contact, navKey.fromDirectChat)
                 }
             } else {
                 PlaceholderPane(
-                    title = navKey.contactId,
+                    title = navKey.contact.routeKey,
                     subtitle = stringResource(R.string.contacts_list_select_node),
                     modifier = Modifier.fillMaxSize(),
                 )

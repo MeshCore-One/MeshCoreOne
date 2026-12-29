@@ -5,15 +5,21 @@ mod common;
 use crate::common::persistence_seeds::{
     make_contact_frame, make_device, make_msg, open_temp_store, seed_pubkey, seed_uuid,
 };
-use mc1_codecs::{ChannelId, ChannelSlotIndex};
+use mc1_codecs::ChannelSlotIndex;
 use mc1_store::StorageError;
-use mc1_store::backup::dto::RoomMessageDto;
-use mc1_store::channel_slots::{PersistedChannelSlot, diff_channel_slots};
-use mc1_store::store::{
-    ChannelTextRulesDecision, ChannelTextRulesInput, TextRule, TextRuleLookIn, TextRuleMatchKind,
-    TextRulesKind, TextRulesPreference, TextRulesSelection,
+use mc1_store::backup::dto::{
+    BluetoothAddress, ChannelDto, PairingState, RadioEndpoint, RoomMessageDto, WifiEndpoint,
 };
-use meshcore::{ChannelInfo, ChannelSecret, ContactType};
+use mc1_store::channel_slots::{
+    ChannelKind, PUBLIC_CHANNEL_SECRET, PersistedChannelSlot, RadioChannelSlotBinding,
+    diff_channel_slots,
+};
+use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::store::{
+    ChannelIdTextRulesInput, ChannelTextRulesDecision, TextRule, TextRuleLookIn, TextRuleMatchKind,
+    TextRulesKind, TextRulesPreference, TextRulesSelection, UnassignedChannelFrame,
+};
+use meshcore::{ChannelInfo, ContactType};
 use rusqlite::params;
 use std::collections::BTreeMap;
 
@@ -23,19 +29,7 @@ fn sync_channels(
     configured: &[ChannelInfo],
     unconfigured: &[u8],
 ) -> Vec<PersistedChannelSlot> {
-    let existing = store.fetch_channels(radio_id).unwrap();
-    let prior: Vec<PersistedChannelSlot> = existing
-        .into_iter()
-        .filter_map(|c| {
-            let secret = ChannelSecret::from_slice(&c.secret).ok()?;
-            Some(PersistedChannelSlot {
-                id: ChannelId(c.id),
-                slot: ChannelSlotIndex(c.index),
-                name: c.name,
-                secret,
-            })
-        })
-        .collect();
+    let prior = store.fetch_persisted_channel_slots(radio_id).unwrap();
     let unconf: Vec<ChannelSlotIndex> =
         unconfigured.iter().copied().map(ChannelSlotIndex).collect();
     let plan = diff_channel_slots(&prior, configured, &unconf, None);
@@ -68,24 +62,26 @@ fn pending_radio_erase_blocks_backup_export_and_commit_and_keeps_reads_consisten
 
     let (dir, store) = open_temp_store();
     let cancel = AtomicBool::new(false);
-    let (live_id, live_rid) = (seed_uuid(100), seed_uuid(101));
-    let (erase_id, erase_rid) = (seed_uuid(102), seed_uuid(103));
+    let live_rid = seed_uuid(101);
+    let erase_rid = seed_uuid(103);
+    let erase_ble = BluetoothAddress::CoreBluetoothUuid(seed_uuid(102));
     let live_dev = make_device(
-        live_id,
         live_rid,
         seed_pubkey(0x11, 1).to_vec(),
         "Live",
-        true,
+        PairingState::Paired,
         vec![],
         vec![],
     );
     let erase_dev = make_device(
-        erase_id,
         erase_rid,
         seed_pubkey(0x22, 1).to_vec(),
         "Erasing",
-        false,
-        vec![],
+        PairingState::Paired,
+        vec![RadioEndpoint::Bluetooth {
+            address: erase_ble,
+            display_name: Some("Erasing-BLE".to_owned()),
+        }],
         vec![],
     );
     store.save_device(&live_dev).unwrap();
@@ -103,12 +99,12 @@ fn pending_radio_erase_blocks_backup_export_and_commit_and_keeps_reads_consisten
             erase_msg_id,
             erase_rid,
             None,
-            Some(0),
+            Some(erase_ch_id),
             "pending-erase-msg",
             1_700_000_010,
             1_700_000_010.0,
             MESSAGE_DIRECTION_INCOMING,
-            2,
+            mc1_store::backup::dto::MessageStatus::Received,
         ))
         .unwrap();
     let erase_sess = store
@@ -124,6 +120,7 @@ fn pending_radio_erase_blocks_backup_export_and_commit_and_keeps_reads_consisten
     let erase_rm_id = seed_uuid(111);
     store
         .insert_outgoing_room_message(&RoomMessageDto {
+            admitted_seq: 0,
             id: erase_rm_id,
             session_id: erase_sess.id,
             author_key_prefix: vec![0x01, 0x02, 0x03, 0x04, 0x05, 0x06],
@@ -133,12 +130,15 @@ fn pending_radio_erase_blocks_backup_export_and_commit_and_keeps_reads_consisten
             created_at: 1_700_000_020.0,
             is_from_self: true,
             deduplication_key: "rm-erase-1".to_owned(),
-            status_raw_value: 2,
+            status: mc1_store::backup::dto::RoomMessageStatus::Outgoing(
+                mc1_store::backup::dto::BroadcastDeliveryStatus::Sent,
+            ),
             ack_code: None,
             round_trip_time: None,
             retry_attempt: 0,
             max_retry_attempts: 3,
             failure_seen: false,
+            has_inline_media: false,
         })
         .unwrap();
 
@@ -156,9 +156,9 @@ fn pending_radio_erase_blocks_backup_export_and_commit_and_keeps_reads_consisten
     let backup_path = dir.path().join("baseline.mc1backup");
     std::fs::write(&backup_path, &baseline_backup).unwrap();
 
-    let erase_row = store.begin_radio_erase(&erase_dev, true).unwrap();
+    let erase_row = store.begin_radio_erase(erase_rid, true).unwrap();
     assert_eq!(erase_row.radio_id, erase_rid);
-    assert_eq!(erase_row.device_id, erase_id);
+    assert_eq!(erase_row.bluetooth_address, Some(erase_ble));
     assert_eq!(erase_row.radio_name, "Erasing");
     assert_eq!(erase_row.is_factory_reset, Some(true));
     assert!(store.is_radio_erase_pending(erase_rid).unwrap());
@@ -216,17 +216,17 @@ fn pending_radio_erase_blocks_backup_export_and_commit_and_keeps_reads_consisten
 #[test]
 fn reconnect_preserves_auto_add_and_local_fields_and_maps_erase_pending() {
     let (_dir, store) = open_temp_store();
-    let (dev_id, rid) = (seed_uuid(200), seed_uuid(201));
+    let (ble_uuid, rid) = (seed_uuid(200), seed_uuid(201));
+    let ble_addr = BluetoothAddress::CoreBluetoothUuid(ble_uuid);
     let pk = seed_pubkey(0x41, 1).to_vec();
     let mut initial = make_device(
-        dev_id,
         rid,
         pk.clone(),
         "Initial",
-        true,
-        vec![mc1_store::backup::dto::ConnectionMethodDto::Bluetooth {
+        PairingState::Paired,
+        vec![RadioEndpoint::Bluetooth {
             display_name: Some("Initial".to_owned()),
-            peripheral_uuid: dev_id,
+            address: ble_addr,
         }],
         vec![],
     );
@@ -272,10 +272,10 @@ fn reconnect_preserves_auto_add_and_local_fields_and_maps_erase_pending() {
         path_hash_mode: 0,
     };
     let reg = store
-        .connect_radio(dev_id, None, &reconnect_info, &caps, 1_700_001_000.0)
+        .connect_radio(None, &reconnect_info, &caps, 1_700_001_000.0)
         .unwrap()
         .device;
-    let stored = store.fetch_device_by_id(dev_id).unwrap().unwrap();
+    let stored = store.fetch_device_by_radio_id(rid).unwrap().unwrap();
     for d in [&reg, &stored] {
         assert_eq!(d.radio_id, rid);
         assert_eq!(d.node_name, "Renamed");
@@ -288,32 +288,31 @@ fn reconnect_preserves_auto_add_and_local_fields_and_maps_erase_pending() {
         assert_eq!(d.ocv_preset.as_deref(), Some("liion"));
         assert_eq!(d.custom_ocv_array_string.as_deref(), Some("4200,3700"));
         assert_eq!(d.last_contact_sync, 1_700_000_999);
-        assert!(d.is_active);
+        assert_eq!(d.pairing_state, PairingState::Paired);
         assert_eq!(d.pre_repeat_frequency, Some(910_525));
     }
 
     caps.client_repeat = false;
     let _ = store
-        .connect_radio(dev_id, None, &reconnect_info, &caps, 1_700_001_001.0)
+        .connect_radio(None, &reconnect_info, &caps, 1_700_001_001.0)
         .unwrap();
-    let after_no_repeat = store.fetch_device_by_id(dev_id).unwrap().unwrap();
+    let after_no_repeat = store.fetch_device_by_radio_id(rid).unwrap().unwrap();
     assert_eq!(after_no_repeat.auto_add_config, 0b1011);
     assert_eq!(after_no_repeat.auto_add_max_hops, 5);
     assert_eq!(after_no_repeat.pre_repeat_frequency, None);
 
-    let (ghost_id, ghost_rid) = (seed_uuid(202), seed_uuid(203));
+    let ghost_rid = seed_uuid(203);
     let ghost_pk = seed_pubkey(0x42, 2);
     let ghost = make_device(
-        ghost_id,
         ghost_rid,
         ghost_pk.to_vec(),
         "Ghost",
-        false,
+        PairingState::Ghost,
         vec![],
         vec![],
     );
     store.save_device(&ghost).unwrap();
-    store.begin_radio_erase(&ghost, false).unwrap();
+    store.begin_radio_erase(ghost_rid, false).unwrap();
 
     let info = meshcore::SelfInfo {
         advertisement_type: meshcore::ContactType::Chat,
@@ -330,40 +329,39 @@ fn reconnect_preserves_auto_add_and_local_fields_and_maps_erase_pending() {
         name: "Rotated".to_owned(),
     };
     assert!(matches!(
-        store.import_connection_identity(dev_id, rid, pk_arr, &info, None, None),
+        store.import_connection_identity(rid, pk_arr, &info, None, None),
         Err(StorageError::RadioErasePending)
     ));
 
     store.cancel_radio_erase(ghost_rid).unwrap();
 
-    let cur_dev = store.fetch_device_by_id(dev_id).unwrap().unwrap();
-    store.begin_radio_erase(&cur_dev, false).unwrap();
+    store.begin_radio_erase(rid, false).unwrap();
     assert!(matches!(
-        store.import_connection_identity(dev_id, rid, pk_arr, &info, None, None),
+        store.import_connection_identity(rid, pk_arr, &info, None, None),
         Err(StorageError::RadioErasePending)
     ));
     store.cancel_radio_erase(rid).unwrap();
 
     let adopted = store
-        .import_connection_identity(dev_id, rid, pk_arr, &info, None, None)
+        .import_connection_identity(rid, pk_arr, &info, None, None)
         .unwrap()
         .expect("ghost adoption succeeds after clearing pending erase");
     assert_eq!(adopted.radio_id, ghost_rid);
-    assert_eq!(adopted.id, dev_id);
+    assert_eq!(adopted.bluetooth_address(), Some(ble_addr));
+    assert_eq!(adopted.pairing_state, PairingState::Paired);
     assert_eq!(adopted.public_key, ghost_pk);
 }
 
 #[test]
 fn channel_save_preserves_is_pinned_and_applies_firmware_slot_and_secret_semantics() {
     let (_dir, store) = open_temp_store();
-    let (dev_id, rid) = (seed_uuid(210), seed_uuid(211));
+    let rid = seed_uuid(211);
     store
         .save_device(&make_device(
-            dev_id,
             rid,
             seed_pubkey(0x51, 1).to_vec(),
             "Radio",
-            true,
+            PairingState::Paired,
             vec![],
             vec![],
         ))
@@ -389,12 +387,12 @@ fn channel_save_preserves_is_pinned_and_applies_firmware_slot_and_secret_semanti
             msg_id,
             rid,
             None,
-            Some(1),
+            Some(ch_id),
             "keep me",
             1_700_000_010,
             10.0,
             0,
-            2,
+            mc1_store::backup::dto::MessageStatus::Received,
         ))
         .unwrap();
 
@@ -424,28 +422,481 @@ fn channel_save_preserves_is_pinned_and_applies_firmware_slot_and_secret_semanti
         }],
         &[],
     );
-    assert!(store.fetch_channel_by_id(ch_id).unwrap().is_none());
+    let prior_unslotted = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
+    assert_eq!(prior_unslotted.slot_index, None);
+    assert!(prior_unslotted.is_pinned);
+    assert_eq!(prior_unslotted.name, "OpsRenamed");
     let after_reassign = store.fetch_channel_by_index(rid, 1).unwrap().unwrap();
     assert_ne!(after_reassign.id, ch_id);
+    assert_eq!(after_reassign.slot_index, Some(1));
     assert!(!after_reassign.is_pinned);
     assert_eq!(after_reassign.name, "OpsReset");
-    assert!(store.fetch_message(msg_id).unwrap().is_none());
+    assert!(store.fetch_message(msg_id).unwrap().is_some());
 
     let _ = sync_channels(&store, rid, &[], &[1]);
     assert!(store.fetch_channel_by_index(rid, 1).unwrap().is_none());
+    let reset_unslotted = store
+        .fetch_channel_by_id(after_reassign.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reset_unslotted.slot_index, None);
+}
+
+#[test]
+fn channel_catalog_secret_identity_slot_moves_duplicates_unslotted_ordering_and_kind() {
+    let (_dir, store) = open_temp_store();
+    let rid = seed_uuid(214);
+    store
+        .save_device(&make_device(
+            rid,
+            seed_pubkey(0x52, 1).to_vec(),
+            "CatalogRadio",
+            PairingState::Paired,
+            vec![],
+            vec![],
+        ))
+        .unwrap();
+
+    let hashtag_secret = meshcore::hashtag_channel_secret("#mesh-ops");
+    let private_secret = [0xA1; 16];
+    let unslotted_old_secret = [0xB2; 16];
+    let unslotted_new_secret = [0xC3; 16];
+
+    assert_eq!(
+        ChannelKind::classify("Public", &PUBLIC_CHANNEL_SECRET),
+        ChannelKind::Public
+    );
+    let mut padded_public = [0u8; 32];
+    padded_public[..16].copy_from_slice(&PUBLIC_CHANNEL_SECRET);
+    assert_eq!(
+        ChannelKind::classify("RenamedPublic", &padded_public),
+        ChannelKind::Public
+    );
+    assert_eq!(
+        ChannelKind::classify("#mesh-ops", &hashtag_secret),
+        ChannelKind::Hashtag
+    );
+    assert_eq!(
+        ChannelKind::classify("#Mesh-Ops", &hashtag_secret),
+        ChannelKind::Hashtag
+    );
+    assert_eq!(
+        ChannelKind::classify("#mesh-ops", &private_secret),
+        ChannelKind::Private
+    );
+    assert_eq!(
+        ChannelKind::classify("#", &private_secret),
+        ChannelKind::Private
+    );
+    assert_eq!(
+        ChannelKind::classify("Ops", &private_secret),
+        ChannelKind::Private
+    );
+    assert_eq!(
+        TextRulesKind::from_channel_kind(ChannelKind::Public),
+        TextRulesKind::PublicChannel
+    );
+    assert_eq!(
+        TextRulesKind::from_channel_kind(ChannelKind::Hashtag),
+        TextRulesKind::HashtagChannel
+    );
+    assert_eq!(
+        TextRulesKind::from_channel_kind(ChannelKind::Private),
+        TextRulesKind::PrivateChannel
+    );
+
+    let hashtag_secret_b64 = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(hashtag_secret)
+    };
+    let legacy_json = serde_json::json!({
+        "id": "00000000-0000-4000-8000-0000000000AA",
+        "radioID": "00000000-0000-4000-8000-0000000000BB",
+        "index": 2,
+        "name": "#mesh-ops",
+        "secret": hashtag_secret_b64,
+        "isEnabled": true,
+        "unreadCount": 0
+    });
+    let decoded_legacy: ChannelDto = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(decoded_legacy.kind, ChannelKind::Hashtag);
+    assert_eq!(decoded_legacy.slot_index, None);
+    let reencoded = serde_json::to_value(&decoded_legacy).unwrap();
+    assert_eq!(reencoded["kind"], serde_json::json!("hashtag"));
+    assert!(reencoded.get("slotIndex").is_none());
+
+    let _ = sync_channels(
+        &store,
+        rid,
+        &[
+            ChannelInfo {
+                index: 0,
+                name: "Public".to_owned(),
+                secret: meshcore::Secret::new(PUBLIC_CHANNEL_SECRET),
+            },
+            ChannelInfo {
+                index: 1,
+                name: "#mesh-ops".to_owned(),
+                secret: meshcore::Secret::new(hashtag_secret),
+            },
+            ChannelInfo {
+                index: 2,
+                name: "Alpha".to_owned(),
+                secret: meshcore::Secret::new(unslotted_old_secret),
+            },
+            ChannelInfo {
+                index: 4,
+                name: "Beta".to_owned(),
+                secret: meshcore::Secret::new(unslotted_new_secret),
+            },
+        ],
+        &[],
+    );
+
+    let pub_ch = store.fetch_channel_by_index(rid, 0).unwrap().unwrap();
+    let hash_ch = store.fetch_channel_by_index(rid, 1).unwrap().unwrap();
+    let alpha_ch = store.fetch_channel_by_index(rid, 2).unwrap().unwrap();
+    let beta_ch = store.fetch_channel_by_index(rid, 4).unwrap().unwrap();
+    assert_eq!(pub_ch.kind, ChannelKind::Public);
+    assert_eq!(hash_ch.kind, ChannelKind::Hashtag);
+    assert_eq!(alpha_ch.kind, ChannelKind::Private);
+    assert_eq!(beta_ch.kind, ChannelKind::Private);
+
+    store.set_channel_pinned(hash_ch.id, true).unwrap();
+    store
+        .update_channel_last_message(alpha_ch.id, Some(100.0))
+        .unwrap();
+    store
+        .update_channel_last_message(beta_ch.id, Some(250.0))
+        .unwrap();
+    store
+        .with_write_tx(|tx| {
+            tx.execute(
+                "UPDATE channels SET text_rules_override = 'off' WHERE id = ?1;",
+                [&hash_ch.id[..]],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let _ = sync_channels(
+        &store,
+        rid,
+        &[
+            ChannelInfo {
+                index: 0,
+                name: "Public".to_owned(),
+                secret: meshcore::Secret::new(PUBLIC_CHANNEL_SECRET),
+            },
+            ChannelInfo {
+                index: 3,
+                name: "#mesh-ops".to_owned(),
+                secret: meshcore::Secret::new(hashtag_secret),
+            },
+            ChannelInfo {
+                index: 5,
+                name: "#mesh-ops".to_owned(),
+                secret: meshcore::Secret::new(hashtag_secret),
+            },
+        ],
+        &[1, 2, 4],
+    );
+
+    let moved = store
+        .fetch_channel_by_secret(rid, &hashtag_secret)
+        .unwrap()
+        .unwrap();
+    assert_eq!(moved.id, hash_ch.id);
+    assert_eq!(moved.slot_index, Some(3));
+    assert!(moved.is_pinned);
+    let override_after: Option<String> = store
+        .with_read(|conn| {
+            Ok(conn.query_row(
+                "SELECT text_rules_override FROM channels WHERE id = ?1;",
+                [&hash_ch.id[..]],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(override_after.as_deref(), Some("off"));
+
+    let slot_bindings = store.fetch_radio_channel_slots(rid).unwrap();
+    assert_eq!(
+        slot_bindings,
+        vec![
+            RadioChannelSlotBinding {
+                slot_index: 0,
+                channel_id: pub_ch.id,
+            },
+            RadioChannelSlotBinding {
+                slot_index: 3,
+                channel_id: hash_ch.id,
+            },
+            RadioChannelSlotBinding {
+                slot_index: 5,
+                channel_id: hash_ch.id,
+            },
+        ]
+    );
+    assert_eq!(
+        store.fetch_channel_id_for_slot(rid, 3).unwrap(),
+        Some(hash_ch.id)
+    );
+    assert_eq!(
+        store.fetch_channel_id_for_slot(rid, 5).unwrap(),
+        Some(hash_ch.id)
+    );
+    assert_eq!(store.fetch_channel_id_for_slot(rid, 1).unwrap(), None);
+    assert_eq!(
+        store.fetch_slots_for_channel(rid, hash_ch.id).unwrap(),
+        vec![3, 5]
+    );
+    assert_eq!(
+        store.fetch_channel_by_index(rid, 5).unwrap().unwrap().id,
+        hash_ch.id
+    );
+
+    let ordered = store.fetch_channels(rid).unwrap();
+    let summary: Vec<(UuidBytes, Option<u8>)> =
+        ordered.iter().map(|c| (c.id, c.slot_index)).collect();
+    assert_eq!(
+        summary,
+        vec![
+            (pub_ch.id, Some(0)),
+            (hash_ch.id, Some(3)),
+            (beta_ch.id, None),
+            (alpha_ch.id, None),
+        ]
+    );
+
+    let hash_convs = store
+        .text_rules_conversations(Some(TextRulesKind::HashtagChannel))
+        .unwrap();
+    assert_eq!(hash_convs.len(), 1);
+    assert_eq!(hash_convs[0].key.conversation_id, hash_ch.id);
+    let priv_convs = store
+        .text_rules_conversations(Some(TextRulesKind::PrivateChannel))
+        .unwrap();
+    assert_eq!(priv_convs.len(), 2);
+
+    let pref = TextRulesPreference::new(
+        BTreeMap::from([(TextRulesKind::HashtagChannel, TextRulesSelection::All)]),
+        vec![TextRule {
+            id: seed_uuid(215),
+            phrase: "blocked-word".to_owned(),
+            look_in: TextRuleLookIn::Message,
+            match_kind: TextRuleMatchKind::Contains,
+        }],
+    );
+    let by_id_decision = store
+        .admit_channel_text_rules_by_id(
+            &ChannelIdTextRulesInput {
+                radio_id: rid,
+                channel_id: hash_ch.id,
+                sender_timestamp: 500,
+                wire_text_type: 0,
+                wire_text: b"Bob: blocked-word",
+                field_sender: Some("Bob"),
+                field_body: "blocked-word",
+                arrived_at: 500.0,
+                is_reaction: false,
+            },
+            Some(&pref),
+        )
+        .unwrap();
+    assert_eq!(
+        by_id_decision,
+        ChannelTextRulesDecision::Suppressed { recorded: true }
+    );
+}
+
+#[test]
+fn unassigned_channel_messages_append_drain_clear_reopen_and_cascade() {
+    use mc1_store::db::{SqliteStore, StoragePaths};
+    use tempfile::TempDir;
+
+    let tmp = TempDir::new().unwrap();
+    let rid1 = seed_uuid(216);
+    let rid2 = seed_uuid(217);
+
+    {
+        let store = SqliteStore::open(StoragePaths::with_single_dir(tmp.path())).unwrap();
+        store
+            .save_device(&make_device(
+                rid1,
+                seed_pubkey(0x53, 1).to_vec(),
+                "RadioOne",
+                PairingState::Paired,
+                vec![],
+                vec![],
+            ))
+            .unwrap();
+        store
+            .save_device(&make_device(
+                rid2,
+                seed_pubkey(0x54, 1).to_vec(),
+                "RadioTwo",
+                PairingState::Paired,
+                vec![],
+                vec![],
+            ))
+            .unwrap();
+
+        let text_frame = UnassignedChannelFrame::Text {
+            txt_type: 0,
+            text: "Alice: first".to_owned(),
+            path_len: 2,
+            snr_quarter_db: Some(24),
+            sender_timestamp: 1_700_000_001,
+        };
+        let dgram_frame = UnassignedChannelFrame::GroupData {
+            data_type: 0x0104,
+            payload_bytes: vec![0xDE, 0xAD, 0xBE, 0xEF],
+            path_len: 1,
+            snr_quarter_db: -12,
+        };
+        let text_no_snr = UnassignedChannelFrame::Text {
+            txt_type: 1,
+            text: "Bob: third".to_owned(),
+            path_len: 0xFF,
+            snr_quarter_db: None,
+            sender_timestamp: 1_700_000_003,
+        };
+
+        assert!(matches!(
+            store.append_unassigned_channel_message(rid1, 2, f64::NAN, &text_frame),
+            Err(StorageError::NonFiniteFloat {
+                field: "received_at"
+            })
+        ));
+
+        let seq1 = store
+            .append_unassigned_channel_message(rid1, 2, 100.5, &text_frame)
+            .unwrap();
+        let seq2 = store
+            .append_unassigned_channel_message(rid1, 2, 101.5, &dgram_frame)
+            .unwrap();
+        let seq3 = store
+            .append_unassigned_channel_message(rid1, 2, 102.5, &text_no_snr)
+            .unwrap();
+        assert_eq!((seq1, seq2, seq3), (1, 2, 3));
+        assert_eq!(text_frame.snr(), Some(6.0));
+        assert_eq!(dgram_frame.snr(), Some(-3.0));
+        assert_eq!(text_no_snr.snr(), None);
+
+        let _ = store
+            .append_unassigned_channel_message(rid1, 4, 103.0, &text_frame)
+            .unwrap();
+        let _ = store
+            .append_unassigned_channel_message(rid2, 2, 104.0, &dgram_frame)
+            .unwrap();
+        assert_eq!(
+            store.fetch_unassigned_channel_slots(rid1).unwrap(),
+            vec![2, 4]
+        );
+    }
+
+    let store = SqliteStore::open(StoragePaths::with_single_dir(tmp.path())).unwrap();
+    let peeked = store.fetch_unassigned_channel_messages(rid1, 2).unwrap();
+    assert_eq!(peeked.len(), 3);
+    assert_eq!(
+        peeked.iter().map(|m| m.arrival_seq).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+
+    let drained = store.drain_unassigned_channel_messages(rid1, 2).unwrap();
+    assert_eq!(drained, peeked);
+    assert_eq!(drained[0].received_at, 100.5);
+    assert_eq!(
+        drained[0].frame,
+        UnassignedChannelFrame::Text {
+            txt_type: 0,
+            text: "Alice: first".to_owned(),
+            path_len: 2,
+            snr_quarter_db: Some(24),
+            sender_timestamp: 1_700_000_001,
+        }
+    );
+    assert_eq!(
+        drained[1].frame,
+        UnassignedChannelFrame::GroupData {
+            data_type: 0x0104,
+            payload_bytes: vec![0xDE, 0xAD, 0xBE, 0xEF],
+            path_len: 1,
+            snr_quarter_db: -12,
+        }
+    );
+    assert_eq!(
+        drained[2].frame,
+        UnassignedChannelFrame::Text {
+            txt_type: 1,
+            text: "Bob: third".to_owned(),
+            path_len: 0xFF,
+            snr_quarter_db: None,
+            sender_timestamp: 1_700_000_003,
+        }
+    );
+    assert!(
+        store
+            .fetch_unassigned_channel_messages(rid1, 2)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .fetch_unassigned_channel_messages(rid1, 4)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .fetch_unassigned_channel_messages(rid2, 2)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let cleared = store.clear_unassigned_channel_messages(rid1, 4).unwrap();
+    assert_eq!(cleared, 1);
+    assert!(
+        store
+            .fetch_unassigned_channel_messages(rid1, 4)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .fetch_unassigned_channel_messages(rid2, 2)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    store
+        .with_write_tx(|tx| {
+            tx.execute("DELETE FROM radios WHERE radio_id = ?1;", [&rid2[..]])?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        store
+            .fetch_unassigned_channel_messages(rid2, 2)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
 fn contact_prefix_lookup_rejects_empty_and_matches_short_prefixes() {
     let (_dir, store) = open_temp_store();
-    let (dev_id, rid) = (seed_uuid(220), seed_uuid(221));
+    let rid = seed_uuid(221);
     store
         .save_device(&make_device(
-            dev_id,
             rid,
             seed_pubkey(0x61, 1).to_vec(),
             "Radio",
-            true,
+            PairingState::Paired,
             vec![],
             vec![],
         ))
@@ -505,25 +956,24 @@ fn contact_prefix_lookup_rejects_empty_and_matches_short_prefixes() {
 #[test]
 fn channel_and_room_text_rules_evaluate_current_db_state_regardless_of_expected_id() {
     let (_dir, store) = open_temp_store();
-    let (dev_id, rid) = (seed_uuid(230), seed_uuid(231));
+    let rid = seed_uuid(231);
     store
         .save_device(&make_device(
-            dev_id,
             rid,
             seed_pubkey(0x71, 1).to_vec(),
             "Radio",
-            true,
+            PairingState::Paired,
             vec![],
             vec![],
         ))
         .unwrap();
-    let _ch_id = save_channel(
+    let ch_id = save_channel(
         &store,
         rid,
         &ChannelInfo {
             index: 0,
             name: "Public".to_owned(),
-            secret: meshcore::Secret::new([0x11; 16]),
+            secret: meshcore::Secret::new(PUBLIC_CHANNEL_SECRET),
         },
     );
 
@@ -541,10 +991,10 @@ fn channel_and_room_text_rules_evaluate_current_db_state_regardless_of_expected_
     );
 
     let blocked_none = store
-        .admit_channel_text_rules(
-            &ChannelTextRulesInput {
+        .admit_channel_text_rules_by_id(
+            &ChannelIdTextRulesInput {
                 radio_id: rid,
-                channel_index: 0,
+                channel_id: ch_id,
                 sender_timestamp: 100,
                 wire_text_type: 0,
                 wire_text: b"Bob: buy spam",
@@ -562,10 +1012,10 @@ fn channel_and_room_text_rules_evaluate_current_db_state_regardless_of_expected_
     );
 
     let allowed_mismatch = store
-        .admit_channel_text_rules(
-            &ChannelTextRulesInput {
+        .admit_channel_text_rules_by_id(
+            &ChannelIdTextRulesInput {
                 radio_id: rid,
-                channel_index: 0,
+                channel_id: ch_id,
                 sender_timestamp: 101,
                 wire_text_type: 0,
                 wire_text: b"Bob: clean message",
@@ -597,18 +1047,20 @@ fn channel_and_room_text_rules_evaluate_current_db_state_regardless_of_expected_
     let author_pk = seed_pubkey(0x73, 3);
     let make_post = |id, text: &str, ts, key: &str| RoomMessageDto {
         ack_code: None,
+        admitted_seq: 0,
         author_key_prefix: author_pk[..4].to_vec(),
         author_name: None,
         created_at: f64::from(ts),
         deduplication_key: key.to_owned(),
         failure_seen: false,
+        has_inline_media: false,
         id,
         is_from_self: false,
         max_retry_attempts: 0,
         retry_attempt: 0,
         round_trip_time: None,
         session_id: sess_id,
-        status_raw_value: 1,
+        status: mc1_store::backup::dto::RoomMessageStatus::Received,
         text: text.to_owned(),
         timestamp: ts,
     };
@@ -646,68 +1098,71 @@ fn channel_and_room_text_rules_evaluate_current_db_state_regardless_of_expected_
 
 #[test]
 fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreferenced_shared_rows() {
-    use mc1_store::backup::dto::ConnectionMethodDto;
     use mc1_store::store::{LinkPreviewDataDto, WatchlistFailureKind};
 
     let (_dir, store) = open_temp_store();
-    let (r1_dev, r1, r1_pk) = (seed_uuid(501), seed_uuid(502), seed_pubkey(0xA1, 1));
-    let (r2_dev, r2, r2_pk) = (seed_uuid(503), seed_uuid(504), seed_pubkey(0xA2, 2));
-    let (ghost_dev, ghost_rid, ghost_pk) = (seed_uuid(505), seed_uuid(506), seed_pubkey(0xA3, 3));
+    let (r1_ble, r1, r1_pk) = (
+        BluetoothAddress::CoreBluetoothUuid(seed_uuid(501)),
+        seed_uuid(502),
+        seed_pubkey(0xA1, 1),
+    );
+    let (r2, r2_pk) = (seed_uuid(504), seed_pubkey(0xA2, 2));
+    let (ghost_rid, ghost_pk) = (seed_uuid(506), seed_pubkey(0xA3, 3));
 
     let d1 = make_device(
-        r1_dev,
         r1,
         r1_pk.to_vec(),
         "RadioOne",
-        true,
+        PairingState::Paired,
         vec![
-            ConnectionMethodDto::Bluetooth {
+            RadioEndpoint::Bluetooth {
                 display_name: Some("BLE-1".into()),
-                peripheral_uuid: r1_dev,
+                address: r1_ble,
             },
-            ConnectionMethodDto::Bluetooth {
+            RadioEndpoint::Bluetooth {
                 display_name: Some("BLE-Dup".into()),
-                peripheral_uuid: seed_uuid(599),
+                address: BluetoothAddress::CoreBluetoothUuid(seed_uuid(599)),
             },
-            ConnectionMethodDto::Wifi {
+            RadioEndpoint::Wifi(WifiEndpoint {
                 display_name: Some("LAN".into()),
                 host: "Radio.Local".into(),
                 port: 5000,
-            },
-            ConnectionMethodDto::Wifi {
+            }),
+            RadioEndpoint::Wifi(WifiEndpoint {
                 display_name: Some("LAN-Dup".into()),
                 host: "radio.local".into(),
                 port: 5000,
-            },
+            }),
         ],
         vec!["#west".into(), "#north".into()],
     );
     store.save_device(&d1).unwrap();
-    let loaded_d1 = store.fetch_device_by_id(r1_dev).unwrap().unwrap();
-    assert_eq!(loaded_d1.connection_methods.len(), 2);
+    let loaded_d1 = store
+        .fetch_device_by_bluetooth_address(r1_ble)
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded_d1.endpoints.len(), 2);
     assert_eq!(loaded_d1.known_regions, vec!["#west", "#north"]);
 
     let d2 = make_device(
-        r2_dev,
         r2,
         r2_pk.to_vec(),
         "RadioTwo",
-        false,
-        vec![ConnectionMethodDto::Wifi {
+        PairingState::Paired,
+        vec![RadioEndpoint::Wifi(WifiEndpoint {
             display_name: Some("Two".into()),
             host: "10.0.0.2".into(),
             port: 5000,
-        }],
+        })],
         vec!["#keep".into()],
     );
     store.save_device(&d2).unwrap();
 
     let ghost = make_device(
-        ghost_dev,
         ghost_rid,
         ghost_pk.to_vec(),
         "BackupGhost",
-        false,
+        PairingState::Ghost,
         vec![],
         vec!["#ghost-region".into()],
     );
@@ -747,7 +1202,17 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
             },
         );
         let msg_id = seed_uuid(tag + 1);
-        let mut msg = make_msg(msg_id, rid, Some(c_own), None, "hi", 100, 100.0, 0, 2);
+        let mut msg = make_msg(
+            msg_id,
+            rid,
+            Some(c_own),
+            None,
+            "hi",
+            100,
+            100.0,
+            0,
+            mc1_store::backup::dto::MessageStatus::Received,
+        );
         msg.link_preview_url = Some(url.to_owned());
         store.save_message(&msg).unwrap();
         let shared_msg_id = seed_uuid(tag + 2);
@@ -760,7 +1225,7 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
             101,
             101.0,
             0,
-            2,
+            mc1_store::backup::dto::MessageStatus::Received,
         );
         smsg.link_preview_url = Some(shared_url.to_owned());
         store.save_message(&smsg).unwrap();
@@ -815,7 +1280,7 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
                     params![&seed_uuid(tag + 6)[..], &rid[..], &own_pk[..]],
                 )?;
                 tx.execute(
-                    "INSERT INTO room_messages (id, session_id, author_key_prefix, text, timestamp, created_at, is_from_self, deduplication_key) VALUES (?1, ?2, X'01020304', 'post', 100, 100.0, 0, 'dk');",
+                    "INSERT INTO room_messages (admitted_seq, id, session_id, author_key_prefix, text, timestamp, created_at, is_from_self, deduplication_key, status) VALUES (100, ?1, ?2, X'01020304', 'post', 100, 100.0, 0, 'dk', 'received');",
                     params![&seed_uuid(tag + 7)[..], &seed_uuid(tag + 6)[..]],
                 )?;
                 tx.execute(
@@ -835,8 +1300,8 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
                     params![&seed_uuid(tag + 11)[..], &rid[..]],
                 )?;
                 tx.execute(
-                    "INSERT INTO pending_sends (id, radio_id, message_id, kind_raw_value, is_resend, message_text, message_timestamp, sequence, enqueued_at) VALUES (?1, ?2, ?3, 0, 0, 'hi', 100, 1, 100.0);",
-                    params![&seed_uuid(tag + 12)[..], &rid[..], &msg_id[..]],
+                    "INSERT INTO pending_sends (id, radio_id, kind, message_id, contact_id, is_resend, message_text, message_timestamp, sequence, enqueued_at) VALUES (?1, ?2, 'text_send', ?3, ?4, 0, 'hi', 100, 1, 100.0);",
+                    params![&seed_uuid(tag + 12)[..], &rid[..], &msg_id[..], &c_own[..]],
                 )?;
                 tx.execute(
                     "INSERT INTO recently_blocked_messages (id, radio_id, sender_timestamp, wire_text, arrived_at, body, match_data) VALUES (?1, ?2, 100, X'6869', 100.0, 'hi', X'7B7D');",
@@ -912,11 +1377,12 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
         name: "BackupGhost".to_owned(),
     };
     let adopted = store
-        .import_connection_identity(r1_dev, r1, r1_pk, &ghost_info, None, None)
+        .import_connection_identity(r1, r1_pk, &ghost_info, None, None)
         .unwrap()
         .expect("ghost adoption succeeds");
     assert_eq!(adopted.radio_id, ghost_rid);
-    assert_eq!(adopted.id, r1_dev);
+    assert_eq!(adopted.bluetooth_address(), Some(r1_ble));
+    assert_eq!(adopted.pairing_state, PairingState::Paired);
     assert_eq!(adopted.public_key, ghost_pk);
     assert_eq!(count_for_radio(r1), 0);
     let self_snaps_on_ghost: i64 = store
@@ -933,27 +1399,27 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
     assert!(store.fetch_link_preview(shared_url).unwrap().is_some());
     assert_eq!(
         store
-            .fetch_device_by_id(r1_dev)
+            .fetch_device_by_bluetooth_address(r1_ble)
             .unwrap()
             .unwrap()
             .known_regions,
         vec!["#ghost-region"]
     );
 
-    let demoted_id = store.demote_device_to_ghost(r2_dev).unwrap().unwrap();
-    assert_ne!(demoted_id, r2_dev);
-    let demoted = store.fetch_device_by_id(demoted_id).unwrap().unwrap();
-    assert!(!demoted.is_active && demoted.connection_methods.is_empty());
+    assert!(store.demote_device_to_ghost(r2).unwrap());
+    let demoted = store.fetch_device_by_radio_id(r2).unwrap().unwrap();
+    assert_eq!(demoted.pairing_state, PairingState::Ghost);
+    assert!(demoted.endpoints.is_empty());
     assert_eq!(demoted.known_regions, vec!["#keep"]);
     assert!(count_for_radio(r2) >= 13);
 
-    store.begin_radio_erase(&demoted, false).unwrap();
+    store.begin_radio_erase(r2, false).unwrap();
     assert!(matches!(
-        store.delete_device(demoted_id),
+        store.delete_device(r2),
         Err(StorageError::RadioErasePending)
     ));
     store.cancel_radio_erase(r2).unwrap();
-    assert!(store.delete_device(demoted_id).unwrap());
+    assert!(store.delete_device(r2).unwrap());
     assert_eq!(count_for_radio(r2), 0);
     assert!(
         store
@@ -972,39 +1438,36 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
 }
 
 #[test]
-fn save_device_syncs_known_regions_remints_colliding_device_id_and_delete_cleans_shared() {
-    use mc1_store::backup::dto::ConnectionMethodDto;
+fn save_device_syncs_known_regions_displaces_colliding_bluetooth_and_delete_cleans_shared() {
     use mc1_store::store::LinkPreviewDataDto;
 
     let (_dir, store) = open_temp_store();
-    let shared_dev_id = seed_uuid(801);
+    let shared_ble_addr = BluetoothAddress::CoreBluetoothUuid(seed_uuid(801));
     let r1 = seed_uuid(802);
     let r2 = seed_uuid(803);
-    let r_keep_dev = seed_uuid(804);
     let r_keep = seed_uuid(805);
 
-    let shared_ble = ConnectionMethodDto::Bluetooth {
+    let shared_ble = RadioEndpoint::Bluetooth {
         display_name: Some("SharedBLE".into()),
-        peripheral_uuid: shared_dev_id,
+        address: shared_ble_addr,
     };
-    let r1_wifi = ConnectionMethodDto::Wifi {
+    let r1_wifi = RadioEndpoint::Wifi(WifiEndpoint {
         display_name: Some("R1-LAN".into()),
         host: "192.168.1.11".into(),
         port: 5000,
-    };
-    let r2_wifi = ConnectionMethodDto::Wifi {
+    });
+    let r2_wifi = RadioEndpoint::Wifi(WifiEndpoint {
         display_name: Some("R2-LAN".into()),
         host: "192.168.1.12".into(),
         port: 5000,
-    };
+    });
 
     let mut d1 = make_device(
-        shared_dev_id,
         r1,
         seed_pubkey(0xE1, 1).to_vec(),
         "First",
-        true,
-        vec![shared_ble.clone(), r1_wifi],
+        PairingState::Paired,
+        vec![shared_ble.clone(), r1_wifi.clone()],
         vec!["#alpha".into(), "#beta".into()],
     );
     store.save_device(&d1).unwrap();
@@ -1013,7 +1476,7 @@ fn save_device_syncs_known_regions_remints_colliding_device_id_and_delete_cleans
             .fetch_device_by_radio_id(r1)
             .unwrap()
             .unwrap()
-            .connection_methods
+            .endpoints
             .len(),
         2
     );
@@ -1049,11 +1512,10 @@ fn save_device_syncs_known_regions_remints_colliding_device_id_and_delete_cleans
     );
 
     let d_keep = make_device(
-        r_keep_dev,
         r_keep,
         seed_pubkey(0xE2, 2).to_vec(),
         "Keeper",
-        false,
+        PairingState::Paired,
         vec![],
         vec![],
     );
@@ -1098,7 +1560,7 @@ fn save_device_syncs_known_regions_remints_colliding_device_id_and_delete_cleans
         100,
         100.0,
         0,
-        2,
+        mc1_store::backup::dto::MessageStatus::Received,
     );
     m_only.link_preview_url = Some(only_r1_url.to_owned());
     store.save_message(&m_only).unwrap();
@@ -1111,7 +1573,7 @@ fn save_device_syncs_known_regions_remints_colliding_device_id_and_delete_cleans
         101,
         101.0,
         0,
-        2,
+        mc1_store::backup::dto::MessageStatus::Received,
     );
     m_sh.link_preview_url = Some(shared_url.to_owned());
     store.save_message(&m_sh).unwrap();
@@ -1139,16 +1601,15 @@ fn save_device_syncs_known_regions_remints_colliding_device_id_and_delete_cleans
         .unwrap();
 
     let d2 = make_device(
-        shared_dev_id,
         r2,
         seed_pubkey(0xE3, 3).to_vec(),
         "Replacement",
-        true,
+        PairingState::Paired,
         vec![shared_ble, r2_wifi.clone()],
         vec!["#fresh".into()],
     );
 
-    store.begin_radio_erase(&d1, false).unwrap();
+    store.begin_radio_erase(r1, false).unwrap();
     assert!(matches!(
         store.save_device(&d2),
         Err(StorageError::RadioErasePending)
@@ -1162,32 +1623,31 @@ fn save_device_syncs_known_regions_remints_colliding_device_id_and_delete_cleans
         .fetch_device_by_radio_id(r1)
         .unwrap()
         .expect("displaced radio row preserved");
-    assert_ne!(displaced_d1.id, shared_dev_id);
-    assert!(!displaced_d1.is_active);
-    assert!(
-        displaced_d1.connection_methods.is_empty(),
-        "displaced radio must not retain stale endpoints"
-    );
+    assert_eq!(displaced_d1.endpoints, vec![r1_wifi]);
+    assert_eq!(displaced_d1.pairing_state, PairingState::Paired);
     assert_eq!(
         store.fetch_message(seed_uuid(810)).unwrap().map(|m| m.text),
         Some("only".to_owned())
     );
     assert!(store.fetch_link_preview(only_r1_url).unwrap().is_some());
 
-    let loaded_d2 = store.fetch_device_by_id(shared_dev_id).unwrap().unwrap();
+    let loaded_d2 = store
+        .fetch_device_by_bluetooth_address(shared_ble_addr)
+        .unwrap()
+        .unwrap();
     assert_eq!(loaded_d2.radio_id, r2);
-    assert!(loaded_d2.is_active);
+    assert_eq!(loaded_d2.pairing_state, PairingState::Paired);
     assert_eq!(loaded_d2.known_regions, vec!["#fresh"]);
-    assert_eq!(loaded_d2.connection_methods.len(), 2);
+    assert_eq!(loaded_d2.endpoints.len(), 2);
 
     let stripped = store
-        .remove_bluetooth_method(shared_dev_id)
+        .remove_bluetooth_method(shared_ble_addr)
         .unwrap()
         .expect("remove_bluetooth_method should target active replacement radio");
     assert_eq!(stripped.radio_id, r2);
-    assert_eq!(stripped.connection_methods, vec![r2_wifi]);
+    assert_eq!(stripped.endpoints, vec![r2_wifi]);
 
-    assert!(store.delete_device(displaced_d1.id).unwrap());
+    assert!(store.delete_device(displaced_d1.radio_id).unwrap());
 
     assert!(store.fetch_device_by_radio_id(r1).unwrap().is_none());
     assert_eq!(
@@ -1230,7 +1690,6 @@ fn save_device_syncs_known_regions_remints_colliding_device_id_and_delete_cleans
 
 #[test]
 fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption() {
-    use mc1_store::backup::dto::ConnectionMethodDto;
     use meshcore::{DeviceCapabilities, OtherParamsConfig, SelfInfo};
 
     let (_dir, store) = open_temp_store();
@@ -1260,119 +1719,101 @@ fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption(
         path_hash_mode: 0,
     };
 
-    let ble_id = seed_uuid(900);
+    let ble_addr = BluetoothAddress::CoreBluetoothUuid(seed_uuid(900));
     let pk_a = seed_pubkey(0xA1, 1);
-    let ble_method = ConnectionMethodDto::Bluetooth {
+    let ble_method = RadioEndpoint::Bluetooth {
         display_name: Some("RadioA-BLE".to_owned()),
-        peripheral_uuid: ble_id,
+        address: ble_addr,
     };
     let out_ble = store
         .connect_radio(
-            ble_id,
             Some(ble_method.clone()),
             &mk_info(pk_a, "RadioA"),
             &caps,
             1_000.0,
         )
         .unwrap();
-    assert_eq!(out_ble.device.id, ble_id);
+    assert_eq!(out_ble.device.bluetooth_address(), Some(ble_addr));
+    assert_eq!(out_ble.device.pairing_state, PairingState::Paired);
     assert_eq!(out_ble.previous_radio_id, None);
     assert_eq!(out_ble.previous_public_key, None);
     let rid_a = out_ble.device.radio_id;
 
-    let wifi_method_a = ConnectionMethodDto::Wifi {
+    let wifi_method_a = RadioEndpoint::Wifi(WifiEndpoint {
         display_name: Some("RadioA-LAN".to_owned()),
         host: "192.168.1.10".to_owned(),
         port: 5000,
-    };
+    });
     let out_wifi_switch = store
         .connect_radio(
-            seed_uuid(901),
             Some(wifi_method_a.clone()),
             &mk_info(pk_a, "RadioA-WiFi"),
             &caps,
             1_005.0,
         )
         .unwrap();
-    assert_eq!(out_wifi_switch.device.id, ble_id);
     assert_eq!(out_wifi_switch.device.radio_id, rid_a);
     assert_eq!(out_wifi_switch.previous_radio_id, Some(rid_a));
     assert_eq!(out_wifi_switch.previous_public_key, Some(pk_a));
-    assert!(
-        out_wifi_switch
-            .device
-            .connection_methods
-            .contains(&ble_method)
-    );
-    assert!(
-        out_wifi_switch
-            .device
-            .connection_methods
-            .contains(&wifi_method_a)
-    );
+    assert!(out_wifi_switch.device.endpoints.contains(&ble_method));
+    assert!(out_wifi_switch.device.endpoints.contains(&wifi_method_a));
 
     let pk_b = seed_pubkey(0xA2, 2);
-    let wifi_method_b = ConnectionMethodDto::Wifi {
+    let wifi_method_b = RadioEndpoint::Wifi(WifiEndpoint {
         display_name: Some("RadioB-LAN".to_owned()),
         host: "192.168.1.20".to_owned(),
         port: 5000,
-    };
+    });
     let out_wifi_new = store
         .connect_radio(
-            seed_uuid(902),
             Some(wifi_method_b),
             &mk_info(pk_b, "RadioB"),
             &caps,
             1_010.0,
         )
         .unwrap();
-    assert_eq!(
-        out_wifi_new.device.id,
-        mc1_codecs::derive_device_id(&mc1_codecs::PublicKey(pk_b)).0
-    );
+    assert_eq!(out_wifi_new.device.radio_id[6] >> 4, 4);
     assert_ne!(out_wifi_new.device.radio_id, rid_a);
 
-    let (ghost_wifi_dev_id, ghost_wifi_rid) = (seed_uuid(903), seed_uuid(904));
+    let ghost_wifi_rid = seed_uuid(904);
     let pk_c = seed_pubkey(0xA3, 3);
     store
         .save_device(&make_device(
-            ghost_wifi_dev_id,
             ghost_wifi_rid,
             pk_c.to_vec(),
             "GhostC",
-            false,
+            PairingState::Ghost,
             vec![],
             vec!["#ghost-c".to_owned()],
         ))
         .unwrap();
     let out_wifi_ghost = store
         .connect_radio(
-            seed_uuid(905),
-            Some(ConnectionMethodDto::Wifi {
+            Some(RadioEndpoint::Wifi(WifiEndpoint {
                 display_name: None,
                 host: "192.168.1.30".to_owned(),
                 port: 5000,
-            }),
+            })),
             &mk_info(pk_c, "GhostC-Live"),
             &caps,
             1_015.0,
         )
         .unwrap();
-    assert_eq!(out_wifi_ghost.device.id, ghost_wifi_dev_id);
     assert_eq!(out_wifi_ghost.device.radio_id, ghost_wifi_rid);
+    assert_eq!(out_wifi_ghost.device.pairing_state, PairingState::Paired);
     assert_eq!(out_wifi_ghost.device.known_regions, vec!["#ghost-c"]);
 
-    let (cur_dev_id, cur_rid) = (seed_uuid(910), seed_uuid(911));
+    let cur_ble_addr = BluetoothAddress::CoreBluetoothUuid(seed_uuid(910));
+    let cur_rid = seed_uuid(911);
     let pk_cur = seed_pubkey(0xA4, 4);
     let mut cur_dev = make_device(
-        cur_dev_id,
         cur_rid,
         pk_cur.to_vec(),
         "CurBLE",
-        true,
-        vec![ConnectionMethodDto::Bluetooth {
+        PairingState::Paired,
+        vec![RadioEndpoint::Bluetooth {
             display_name: Some("CurBLE".to_owned()),
-            peripheral_uuid: cur_dev_id,
+            address: cur_ble_addr,
         }],
         vec!["#cur".to_owned()],
     );
@@ -1383,14 +1824,13 @@ fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption(
     cur_dev.default_flood_scope_name = Some("#cur".to_owned());
     store.save_device(&cur_dev).unwrap();
 
-    let (target_dev_id, target_rid) = (seed_uuid(912), seed_uuid(913));
+    let target_rid = seed_uuid(913);
     let pk_target = seed_pubkey(0xA5, 5);
     let mut target_ghost = make_device(
-        target_dev_id,
         target_rid,
         pk_target.to_vec(),
         "BackupGhost",
-        false,
+        PairingState::ImportedUnpaired,
         vec![],
         vec!["#backup".to_owned()],
     );
@@ -1403,18 +1843,18 @@ fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption(
 
     let adopted = store
         .connect_radio(
-            cur_dev_id,
-            Some(ConnectionMethodDto::Bluetooth {
+            Some(RadioEndpoint::Bluetooth {
                 display_name: Some("CurBLE".to_owned()),
-                peripheral_uuid: cur_dev_id,
+                address: cur_ble_addr,
             }),
             &mk_info(pk_target, "AdoptedName"),
             &caps,
             1_020.0,
         )
         .unwrap();
-    assert_eq!(adopted.device.id, cur_dev_id);
+    assert_eq!(adopted.device.bluetooth_address(), Some(cur_ble_addr));
     assert_eq!(adopted.device.radio_id, target_rid);
+    assert_eq!(adopted.device.pairing_state, PairingState::Paired);
     assert_eq!(adopted.previous_radio_id, Some(cur_rid));
     assert_eq!(adopted.previous_public_key, Some(pk_cur));
     assert_eq!(adopted.device.last_contact_sync, 123);
@@ -1436,10 +1876,9 @@ fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption(
 
     let displaced_connect = store
         .connect_radio(
-            cur_dev_id,
-            Some(ConnectionMethodDto::Bluetooth {
+            Some(RadioEndpoint::Bluetooth {
                 display_name: Some("CurBLE".to_owned()),
-                peripheral_uuid: cur_dev_id,
+                address: cur_ble_addr,
             }),
             &mk_info(pk_a, "Collision"),
             &caps,
@@ -1447,44 +1886,31 @@ fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption(
         )
         .unwrap();
     assert_eq!(displaced_connect.device.radio_id, rid_a);
-    assert_eq!(displaced_connect.device.id, cur_dev_id);
+    assert_eq!(
+        displaced_connect.device.bluetooth_address(),
+        Some(cur_ble_addr)
+    );
     assert_eq!(displaced_connect.previous_radio_id, Some(target_rid));
     assert_eq!(displaced_connect.previous_public_key, Some(pk_target));
-    assert!(
-        displaced_connect
-            .device
-            .connection_methods
-            .contains(&wifi_method_a)
-    );
+    assert!(displaced_connect.device.endpoints.contains(&wifi_method_a));
     let displaced_target = store
         .fetch_device_by_radio_id(target_rid)
         .unwrap()
         .expect("displaced radio must survive");
-    assert_ne!(displaced_target.id, cur_dev_id);
-    assert!(!displaced_target.is_active);
-    assert!(
-        displaced_target
-            .connection_methods
-            .iter()
-            .all(|m| !m.is_bluetooth())
-    );
+    assert_eq!(displaced_target.pairing_state, PairingState::Ghost);
+    assert!(displaced_target.endpoints.iter().all(|m| !m.is_bluetooth()));
 
-    store.begin_radio_erase(&displaced_target, false).unwrap();
+    store
+        .begin_radio_erase(displaced_target.radio_id, false)
+        .unwrap();
     assert!(matches!(
-        store.connect_radio(
-            displaced_target.id,
-            None,
-            &mk_info(pk_target, "Blocked"),
-            &caps,
-            1_030.0
-        ),
+        store.connect_radio(None, &mk_info(pk_target, "Blocked"), &caps, 1_030.0),
         Err(StorageError::RadioErasePending)
     ));
 }
 
 #[test]
-fn connect_radio_displaces_conflicting_volatile_device_id_preserving_both_radios_history() {
-    use mc1_store::backup::dto::ConnectionMethodDto;
+fn connect_radio_displaces_conflicting_bluetooth_address_preserving_both_radios_history() {
     use meshcore::{DeviceCapabilities, OtherParamsConfig, SelfInfo};
 
     let (_dir, store) = open_temp_store();
@@ -1514,28 +1940,27 @@ fn connect_radio_displaces_conflicting_volatile_device_id_preserving_both_radios
         path_hash_mode: 0,
     };
 
-    let shared_ble_id = seed_uuid(930);
+    let shared_ble_addr = BluetoothAddress::BleMac([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
     let pk_1 = seed_pubkey(0xC1, 1);
     let pk_2 = seed_pubkey(0xC2, 2);
     let pk_ghost = seed_pubkey(0xC3, 3);
-    let ble_ep = ConnectionMethodDto::Bluetooth {
+    let ble_ep = RadioEndpoint::Bluetooth {
         display_name: Some("RadioX-BLE".to_owned()),
-        peripheral_uuid: shared_ble_id,
+        address: shared_ble_addr,
     };
-    let r1_wifi = ConnectionMethodDto::Wifi {
+    let r1_wifi = RadioEndpoint::Wifi(WifiEndpoint {
         display_name: Some("Radio1-LAN".to_owned()),
         host: "192.168.10.1".to_owned(),
         port: 5000,
-    };
-    let r2_wifi = ConnectionMethodDto::Wifi {
+    });
+    let r2_wifi = RadioEndpoint::Wifi(WifiEndpoint {
         display_name: Some("Radio2-LAN".to_owned()),
         host: "192.168.10.2".to_owned(),
         port: 5000,
-    };
+    });
 
     let out_r1 = store
         .connect_radio(
-            shared_ble_id,
             Some(ble_ep.clone()),
             &mk_info(pk_1, "Radio1"),
             &caps,
@@ -1545,7 +1970,6 @@ fn connect_radio_displaces_conflicting_volatile_device_id_preserving_both_radios
     let rid_1 = out_r1.device.radio_id;
     let _ = store
         .connect_radio(
-            seed_uuid(931),
             Some(r1_wifi.clone()),
             &mk_info(pk_1, "Radio1"),
             &caps,
@@ -1570,13 +1994,12 @@ fn connect_radio_displaces_conflicting_volatile_device_id_preserving_both_radios
             2_006,
             2_006.0,
             0,
-            3,
+            mc1_store::backup::dto::MessageStatus::Received,
         ))
         .unwrap();
 
     let out_r2_wifi = store
         .connect_radio(
-            seed_uuid(934),
             Some(r2_wifi.clone()),
             &mk_info(pk_2, "Radio2"),
             &caps,
@@ -1601,13 +2024,12 @@ fn connect_radio_displaces_conflicting_volatile_device_id_preserving_both_radios
             2_011,
             2_011.0,
             0,
-            3,
+            mc1_store::backup::dto::MessageStatus::Received,
         ))
         .unwrap();
 
     let out_r2_ble = store
         .connect_radio(
-            shared_ble_id,
             Some(ble_ep.clone()),
             &mk_info(pk_2, "Radio2-BLE"),
             &caps,
@@ -1615,19 +2037,18 @@ fn connect_radio_displaces_conflicting_volatile_device_id_preserving_both_radios
         )
         .unwrap();
     assert_eq!(out_r2_ble.device.radio_id, rid_2);
-    assert_eq!(out_r2_ble.device.id, shared_ble_id);
-    assert!(out_r2_ble.device.is_active);
-    assert!(out_r2_ble.device.connection_methods.contains(&ble_ep));
-    assert!(out_r2_ble.device.connection_methods.contains(&r2_wifi));
+    assert_eq!(out_r2_ble.device.bluetooth_address(), Some(shared_ble_addr));
+    assert_eq!(out_r2_ble.device.pairing_state, PairingState::Paired);
+    assert!(out_r2_ble.device.endpoints.contains(&ble_ep));
+    assert!(out_r2_ble.device.endpoints.contains(&r2_wifi));
 
     let displaced_r1 = store
         .fetch_device_by_radio_id(rid_1)
         .unwrap()
         .expect("R1 row must survive paired-target displacement");
-    assert_ne!(displaced_r1.id, shared_ble_id);
-    assert!(!displaced_r1.is_active);
+    assert_eq!(displaced_r1.pairing_state, PairingState::Paired);
     assert_eq!(displaced_r1.public_key, pk_1.to_vec());
-    assert_eq!(displaced_r1.connection_methods, vec![r1_wifi]);
+    assert_eq!(displaced_r1.endpoints, vec![r1_wifi]);
     assert_eq!(
         store
             .fetch_contact_without_avatar_by_id(c1_id)
@@ -1651,15 +2072,14 @@ fn connect_radio_displaces_conflicting_volatile_device_id_preserving_both_radios
         Some("r2-history".to_owned())
     );
 
-    let (ghost_dev_id, ghost_rid) = (seed_uuid(937), seed_uuid(938));
+    let ghost_rid = seed_uuid(938);
     let mg_id = seed_uuid(940);
     store
         .save_device(&make_device(
-            ghost_dev_id,
             ghost_rid,
             pk_ghost.to_vec(),
             "BackupGhost",
-            false,
+            PairingState::ImportedUnpaired,
             vec![],
             vec!["#ghost".to_owned()],
         ))
@@ -1680,13 +2100,12 @@ fn connect_radio_displaces_conflicting_volatile_device_id_preserving_both_radios
             2_015,
             2_015.0,
             0,
-            3,
+            mc1_store::backup::dto::MessageStatus::Received,
         ))
         .unwrap();
 
     let out_ghost_ble = store
         .connect_radio(
-            shared_ble_id,
             Some(ble_ep.clone()),
             &mk_info(pk_ghost, "Ghost-Live"),
             &caps,
@@ -1694,18 +2113,16 @@ fn connect_radio_displaces_conflicting_volatile_device_id_preserving_both_radios
         )
         .unwrap();
     assert_eq!(out_ghost_ble.device.radio_id, ghost_rid);
-    assert_eq!(out_ghost_ble.device.id, shared_ble_id);
-    assert!(out_ghost_ble.device.is_active);
-    assert_eq!(out_ghost_ble.device.connection_methods, vec![ble_ep]);
+    assert_eq!(out_ghost_ble.device.pairing_state, PairingState::Paired);
+    assert_eq!(out_ghost_ble.device.endpoints, vec![ble_ep]);
     assert_eq!(out_ghost_ble.device.known_regions, vec!["#ghost"]);
 
     let displaced_r2 = store
         .fetch_device_by_radio_id(rid_2)
         .unwrap()
         .expect("R2 row with persisted history must be displaced, not cascade-deleted");
-    assert_ne!(displaced_r2.id, shared_ble_id);
-    assert!(!displaced_r2.is_active);
-    assert_eq!(displaced_r2.connection_methods, vec![r2_wifi]);
+    assert_eq!(displaced_r2.pairing_state, PairingState::Paired);
+    assert_eq!(displaced_r2.endpoints, vec![r2_wifi]);
     assert_eq!(
         store
             .fetch_contact_without_avatar_by_id(c2_id)
@@ -1732,7 +2149,6 @@ fn connect_radio_displaces_conflicting_volatile_device_id_preserving_both_radios
 
 #[test]
 fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
-    use mc1_store::backup::dto::ConnectionMethodDto;
     use meshcore::{OtherParamsConfig, SelfInfo};
 
     let (_dir, store) = open_temp_store();
@@ -1751,19 +2167,21 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
         name: name.to_owned(),
     };
 
-    let (dev_id, rid) = (seed_uuid(950), seed_uuid(951));
+    let (ble_addr, rid) = (
+        BluetoothAddress::CoreBluetoothUuid(seed_uuid(950)),
+        seed_uuid(951),
+    );
     let pk_1 = seed_pubkey(0xB1, 1);
     let pk_2 = seed_pubkey(0xB2, 2);
-    let ble_ep = ConnectionMethodDto::Bluetooth {
+    let ble_ep = RadioEndpoint::Bluetooth {
         display_name: Some("Radio1".to_owned()),
-        peripheral_uuid: dev_id,
+        address: ble_addr,
     };
     let mut cur = make_device(
-        dev_id,
         rid,
         pk_1.to_vec(),
         "Radio1",
-        false,
+        PairingState::Paired,
         vec![ble_ep.clone()],
         vec!["#cur-region".to_owned()],
     );
@@ -1777,20 +2195,6 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
     assert_eq!(
         store
             .import_connection_identity(
-                seed_uuid(999),
-                rid,
-                pk_1,
-                &mk_info(pk_2, "X", 915_000),
-                None,
-                None,
-            )
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        store
-            .import_connection_identity(
-                dev_id,
                 seed_uuid(998),
                 pk_1,
                 &mk_info(pk_2, "X", 915_000),
@@ -1802,26 +2206,18 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
     );
     assert_eq!(
         store
-            .import_connection_identity(
-                dev_id,
-                rid,
-                pk_2,
-                &mk_info(pk_2, "X", 915_000),
-                None,
-                None,
-            )
+            .import_connection_identity(rid, pk_2, &mk_info(pk_2, "X", 915_000), None, None)
             .unwrap(),
         None
     );
 
-    let wifi_ep = ConnectionMethodDto::Wifi {
+    let wifi_ep = RadioEndpoint::Wifi(WifiEndpoint {
         display_name: Some("LAN".to_owned()),
         host: "10.0.0.5".to_owned(),
         port: 5000,
-    };
+    });
     let rotated = store
         .import_connection_identity(
-            dev_id,
             rid,
             pk_1,
             &mk_info(pk_2, "RotatedInPlace", 906_875),
@@ -1831,28 +2227,26 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
         .unwrap()
         .expect("in-place rotation succeeds");
     assert_eq!(rotated.radio_id, rid);
-    assert_eq!(rotated.id, dev_id);
     assert_eq!(rotated.public_key, pk_2);
     assert_eq!(rotated.node_name, "RotatedInPlace");
     assert_eq!(rotated.frequency, 906_875);
-    assert!(rotated.is_active);
+    assert_eq!(rotated.pairing_state, PairingState::Paired);
     assert_eq!(rotated.last_connected, 2_000.0);
-    assert!(rotated.connection_methods.contains(&ble_ep));
-    assert!(rotated.connection_methods.contains(&wifi_ep));
+    assert!(rotated.endpoints.contains(&ble_ep));
+    assert!(rotated.endpoints.contains(&wifi_ep));
 
-    let (g1_id, g1_rid) = (seed_uuid(952), seed_uuid(953));
+    let g1_rid = seed_uuid(953);
     let pk_g1 = seed_pubkey(0xB3, 3);
-    let g1_wifi = ConnectionMethodDto::Wifi {
+    let g1_wifi = RadioEndpoint::Wifi(WifiEndpoint {
         display_name: Some("GhostWiFi".to_owned()),
         host: "10.0.0.9".to_owned(),
         port: 5000,
-    };
+    });
     let mut ghost1 = make_device(
-        g1_id,
         g1_rid,
         pk_g1.to_vec(),
         "Ghost1",
-        false,
+        PairingState::ImportedUnpaired,
         vec![g1_wifi.clone()],
         vec!["#ghost-region".to_owned()],
     );
@@ -1875,7 +2269,6 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
 
     let adopted1 = store
         .import_connection_identity(
-            dev_id,
             rid,
             pk_2,
             &mk_info(pk_g1, "AdoptedGhost1", 915_000),
@@ -1885,7 +2278,6 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
         .unwrap()
         .expect("ghost adoption succeeds");
     assert_eq!(adopted1.radio_id, g1_rid);
-    assert_eq!(adopted1.id, dev_id);
     assert_eq!(adopted1.last_contact_sync, 42);
     assert_eq!(
         adopted1.default_flood_scope_name.as_deref(),
@@ -1901,8 +2293,8 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
         adopted1.applied_radio_preset_id.as_deref(),
         Some("us-narrow")
     );
-    assert!(adopted1.connection_methods.contains(&ble_ep));
-    assert!(adopted1.connection_methods.contains(&g1_wifi));
+    assert!(adopted1.endpoints.contains(&ble_ep));
+    assert!(adopted1.endpoints.contains(&g1_wifi));
     assert!(store.fetch_device_by_radio_id(rid).unwrap().is_none());
 
     store
@@ -1914,14 +2306,13 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
             Ok(())
         })
         .unwrap();
-    let (g2_id, g2_rid) = (seed_uuid(954), seed_uuid(955));
+    let g2_rid = seed_uuid(955);
     let pk_g2 = seed_pubkey(0xB4, 4);
     let mut ghost2 = make_device(
-        g2_id,
         g2_rid,
         pk_g2.to_vec(),
         "Ghost2",
-        false,
+        PairingState::Ghost,
         vec![],
         vec!["#g2".to_owned()],
     );
@@ -1934,7 +2325,6 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
 
     let adopted2 = store
         .import_connection_identity(
-            dev_id,
             g1_rid,
             pk_g1,
             &mk_info(pk_g2, "AdoptedGhost2", 915_000),
@@ -1944,7 +2334,6 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
         .unwrap()
         .expect("second ghost adoption succeeds");
     assert_eq!(adopted2.radio_id, g2_rid);
-    assert_eq!(adopted2.id, dev_id);
     assert_eq!(adopted2.last_contact_sync, 77);
     assert_eq!(adopted2.default_flood_scope_name.as_deref(), Some("#g2"));
     assert_eq!(adopted2.known_regions, vec!["#g2"]);
@@ -1957,4 +2346,265 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
         adopted2.applied_radio_preset_id.as_deref(),
         Some("us-narrow")
     );
+}
+
+#[test]
+fn pair_rotate_then_fresh_pair_old_key_preserves_radio1_and_mints_distinct_radio2() {
+    use meshcore::{DeviceCapabilities, OtherParamsConfig, SelfInfo};
+
+    let (_dir, store) = open_temp_store();
+    let mk_info = |pk: [u8; 32], name: &str| SelfInfo {
+        advertisement_type: ContactType::Chat,
+        tx_power: 20,
+        max_tx_power: 22,
+        public_key: pk,
+        latitude_e6: 0,
+        longitude_e6: 0,
+        other_params: OtherParamsConfig::default(),
+        radio_frequency_khz: 915_000,
+        radio_bandwidth_hz: 250_000,
+        radio_spreading_factor: 10,
+        radio_coding_rate: 5,
+        name: name.to_owned(),
+    };
+    let caps = DeviceCapabilities {
+        firmware_version: 14,
+        max_contacts: 100,
+        max_channels: 8,
+        ble_pin: 0,
+        firmware_build: "2026".to_owned(),
+        model: "M".to_owned(),
+        version: "1.14".to_owned(),
+        client_repeat: false,
+        path_hash_mode: 0,
+    };
+
+    let pk_a = seed_pubkey(0xE1, 1);
+    let pk_b = seed_pubkey(0xE2, 2);
+    let ep_1 = RadioEndpoint::Wifi(WifiEndpoint {
+        display_name: Some("Radio1-WiFi".to_owned()),
+        host: "10.0.1.10".to_owned(),
+        port: 5000,
+    });
+    let ep_2 = RadioEndpoint::Wifi(WifiEndpoint {
+        display_name: Some("Radio2-WiFi".to_owned()),
+        host: "10.0.1.20".to_owned(),
+        port: 5000,
+    });
+
+    let r1 = store
+        .connect_radio(Some(ep_1.clone()), &mk_info(pk_a, "Radio1"), &caps, 1_000.0)
+        .unwrap()
+        .device;
+    assert_eq!(r1.pairing_state, PairingState::Paired);
+    let rid_1 = r1.radio_id;
+    let (c1_id, _) = store
+        .save_contact_from_frame(
+            rid_1,
+            &make_contact_frame(seed_pubkey(0xE9, 9), "Peer1", ContactType::Chat, 0, 1_001),
+        )
+        .unwrap();
+    let m1_id = seed_uuid(970);
+    store
+        .save_message(&make_msg(
+            m1_id,
+            rid_1,
+            Some(c1_id),
+            None,
+            "radio1-partition",
+            1_002,
+            1_002.0,
+            0,
+            mc1_store::backup::dto::MessageStatus::Received,
+        ))
+        .unwrap();
+
+    let rotated = store
+        .import_connection_identity(
+            rid_1,
+            pk_a,
+            &mk_info(pk_b, "Radio1-Rotated"),
+            None,
+            Some(1_010.0),
+        )
+        .unwrap()
+        .expect("in-place rotation to PK_B succeeds");
+    assert_eq!(rotated.radio_id, rid_1);
+    assert_eq!(rotated.public_key, pk_b);
+
+    let r2 = store
+        .connect_radio(Some(ep_2.clone()), &mk_info(pk_a, "Radio2"), &caps, 1_020.0)
+        .unwrap()
+        .device;
+    let rid_2 = r2.radio_id;
+    assert_ne!(rid_2, rid_1);
+    assert_eq!(r2.radio_id[6] >> 4, 4);
+    assert_eq!(r2.public_key, pk_a);
+    assert_eq!(r2.endpoints, vec![ep_2]);
+    assert_eq!(r2.pairing_state, PairingState::Paired);
+
+    let r1_after = store
+        .fetch_device_by_radio_id(rid_1)
+        .unwrap()
+        .expect("Radio 1 preserved");
+    assert_eq!(r1_after.public_key, pk_b);
+    assert_eq!(r1_after.endpoints, vec![ep_1]);
+    assert_eq!(r1_after.pairing_state, PairingState::Paired);
+    assert_eq!(
+        store
+            .fetch_contact_without_avatar_by_id(c1_id)
+            .unwrap()
+            .map(|c| c.name),
+        Some("Peer1".to_owned())
+    );
+    assert_eq!(
+        store.fetch_message(m1_id).unwrap().map(|m| m.text),
+        Some("radio1-partition".to_owned())
+    );
+}
+
+#[test]
+fn connect_radio_wifi_mid_import_drop_recovery_and_non_matching_rejections() {
+    use meshcore::{DeviceCapabilities, OtherParamsConfig, SelfInfo};
+
+    let (_dir, store) = open_temp_store();
+    let mk_info = |pk: [u8; 32], name: &str| SelfInfo {
+        advertisement_type: ContactType::Chat,
+        tx_power: 20,
+        max_tx_power: 22,
+        public_key: pk,
+        latitude_e6: 0,
+        longitude_e6: 0,
+        other_params: OtherParamsConfig::default(),
+        radio_frequency_khz: 915_000,
+        radio_bandwidth_hz: 250_000,
+        radio_spreading_factor: 10,
+        radio_coding_rate: 5,
+        name: name.to_owned(),
+    };
+    let caps = DeviceCapabilities {
+        firmware_version: 14,
+        max_contacts: 100,
+        max_channels: 8,
+        ble_pin: 0,
+        firmware_build: "2026".to_owned(),
+        model: "M".to_owned(),
+        version: "1.14".to_owned(),
+        client_repeat: false,
+        path_hash_mode: 0,
+    };
+
+    let pk_old = seed_pubkey(0xF1, 1);
+    let pk_new = seed_pubkey(0xF2, 2);
+    let pk_wrong = seed_pubkey(0xF3, 3);
+    let wifi_ep = RadioEndpoint::Wifi(WifiEndpoint {
+        display_name: Some("LanRadio".to_owned()),
+        host: "192.168.50.10".to_owned(),
+        port: 5000,
+    });
+    let wrong_host_ep = RadioEndpoint::Wifi(WifiEndpoint {
+        display_name: Some("OtherLan".to_owned()),
+        host: "192.168.50.99".to_owned(),
+        port: 5000,
+    });
+    let wrong_port_ep = RadioEndpoint::Wifi(WifiEndpoint {
+        display_name: Some("WrongPort".to_owned()),
+        host: "192.168.50.10".to_owned(),
+        port: 5001,
+    });
+
+    let initial = store
+        .connect_radio(
+            Some(wifi_ep.clone()),
+            &mk_info(pk_old, "LanRadio"),
+            &caps,
+            1_000.0,
+        )
+        .unwrap()
+        .device;
+    let rid = initial.radio_id;
+    store.set_pending_identity_import(rid, pk_new).unwrap();
+    assert_eq!(
+        store.pending_identity_import().unwrap(),
+        Some((rid, pk_new))
+    );
+
+    let wrong_pk_out = store
+        .connect_radio(
+            Some(wifi_ep.clone()),
+            &mk_info(pk_wrong, "WrongKey"),
+            &caps,
+            1_005.0,
+        )
+        .unwrap();
+    assert_ne!(wrong_pk_out.device.radio_id, rid);
+    assert_eq!(
+        store
+            .fetch_device_by_radio_id(rid)
+            .unwrap()
+            .unwrap()
+            .public_key,
+        pk_old
+    );
+    assert_eq!(
+        store.pending_identity_import().unwrap(),
+        Some((rid, pk_new))
+    );
+
+    let wrong_host_out = store
+        .connect_radio(
+            Some(wrong_host_ep),
+            &mk_info(pk_new, "WrongHost"),
+            &caps,
+            1_010.0,
+        )
+        .unwrap();
+    assert_ne!(wrong_host_out.device.radio_id, rid);
+    assert!(store.delete_device(wrong_host_out.device.radio_id).unwrap());
+
+    let wrong_port_out = store
+        .connect_radio(
+            Some(wrong_port_ep),
+            &mk_info(pk_new, "WrongPort"),
+            &caps,
+            1_012.0,
+        )
+        .unwrap();
+    assert_ne!(wrong_port_out.device.radio_id, rid);
+    assert!(store.delete_device(wrong_port_out.device.radio_id).unwrap());
+
+    let recovered = store
+        .connect_radio(
+            Some(wifi_ep.clone()),
+            &mk_info(pk_new, "LanRadio-NewKey"),
+            &caps,
+            1_020.0,
+        )
+        .unwrap();
+    assert_eq!(recovered.device.radio_id, rid);
+    assert_eq!(recovered.device.public_key, pk_new);
+    assert_eq!(recovered.previous_radio_id, Some(rid));
+    assert_eq!(recovered.previous_public_key, Some(pk_old));
+    assert_eq!(recovered.device.pairing_state, PairingState::Paired);
+    assert_eq!(store.pending_identity_import().unwrap(), None);
+
+    store.set_pending_identity_import(rid, pk_old).unwrap();
+    assert_eq!(
+        store.pending_identity_import().unwrap(),
+        Some((rid, pk_old))
+    );
+    let rejected_reconn = store
+        .connect_radio(
+            Some(wifi_ep),
+            &mk_info(pk_new, "StillOldKey"),
+            &caps,
+            1_030.0,
+        )
+        .unwrap();
+    assert_eq!(rejected_reconn.device.radio_id, rid);
+    assert_eq!(store.pending_identity_import().unwrap(), None);
+
+    store.set_pending_identity_import(rid, pk_old).unwrap();
+    assert!(store.delete_device(rid).unwrap());
+    assert_eq!(store.pending_identity_import().unwrap(), None);
 }

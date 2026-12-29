@@ -401,11 +401,6 @@ extension ImportResult {
       counts[BackupModelKind(ffi: ffiKind)] = PerTypeCounts(ffi: ffiCounts)
     }
     userDefaultsRestored = ffi.userDefaultsRestored
-    for affected in ffi.channelSlotsAffected {
-      if let radioID = UUID(ffiBytes: affected.radioId), !affected.slots.isEmpty {
-        channelSlotsAffectedByImport[radioID, default: []].formUnion(affected.slots)
-      }
-    }
   }
 }
 

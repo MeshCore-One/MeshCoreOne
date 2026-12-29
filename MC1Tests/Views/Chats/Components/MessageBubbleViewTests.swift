@@ -68,7 +68,7 @@ struct MessageBubbleViewTests {
       id: id,
       radioID: Self.radioID,
       contactID: Self.contactID,
-      channelIndex: nil,
+      channelID: nil,
       text: text,
       timestamp: UInt32(Self.referenceDate.timeIntervalSince1970),
       createdAt: Self.referenceDate,

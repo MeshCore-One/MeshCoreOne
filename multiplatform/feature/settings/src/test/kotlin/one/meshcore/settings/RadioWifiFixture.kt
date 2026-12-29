@@ -132,13 +132,11 @@ class RadioWifiFixture(private val firmwareVersion: Int = 14) : AutoCloseable {
             prefix = "mc1-radio-wifi-fixture-",
             initialDevices = listOf(
                 testDeviceDto(
-                    id = DEFAULT_DEVICE_ID,
                     radioID = DEFAULT_RADIO_ID,
                     publicKey = RADIO_PUBLIC_KEY,
                     nodeName = "WifiFixtureRadio",
                     firmwareVersion = fw,
                     firmwareVersionString = "1.$fw.0",
-                    isActive = true,
                 ),
             ),
         )

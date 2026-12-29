@@ -48,14 +48,14 @@ class LastConnectionPersistTest {
 
     @Test
     fun anEmptyLastConnectionIsForgotten() = runTest {
-        val forgotten = readLastConnectionForgotten(readDeviceId = { null }, warning = { _ -> })
+        val forgotten = readLastConnectionForgotten(readRadioId = { null }, warning = { _ -> })
         assertTrue(forgotten)
     }
 
     @Test
     fun aStoredLastConnectionIsRemembered() = runTest {
         val stored = Uuid.normalized("11111111-1111-1111-1111-111111111111")
-        val forgotten = readLastConnectionForgotten(readDeviceId = { stored }, warning = { _ -> })
+        val forgotten = readLastConnectionForgotten(readRadioId = { stored }, warning = { _ -> })
         assertFalse(forgotten)
     }
 
@@ -63,7 +63,7 @@ class LastConnectionPersistTest {
     fun aForgottenReadExceptionStaysRemembered() = runTest {
         val warnings = mutableListOf<String>()
         val forgotten = readLastConnectionForgotten(
-            readDeviceId = { error("datastore locked") },
+            readRadioId = { error("datastore locked") },
             warning = warnings::add,
         )
         assertFalse(forgotten)
@@ -75,33 +75,33 @@ class LastConnectionPersistTest {
         val cancelled = CancellationException("torn down")
         val warnings = mutableListOf<String>()
         val thrown = assertFailsWith<CancellationException> {
-            readLastConnectionForgotten(readDeviceId = { throw cancelled }, warning = warnings::add)
+            readLastConnectionForgotten(readRadioId = { throw cancelled }, warning = warnings::add)
         }
         assertSame(cancelled, thrown)
         assertTrue(warnings.isEmpty())
     }
 
     @Test
-    fun aLastDeviceIdReadReturnsTheStoredId() = runTest {
+    fun aLastRadioIdReadReturnsTheStoredId() = runTest {
         val stored = Uuid.normalized("11111111-1111-1111-1111-111111111111")
         val fallback = Uuid.normalized("22222222-2222-2222-2222-222222222222")
-        val read = readLastConnectedDeviceId(readDeviceId = { stored }, warning = { _ -> }, fallback = fallback)
+        val read = readLastConnectedRadioId(readRadioId = { stored }, warning = { _ -> }, fallback = fallback)
         assertEquals(stored, read)
     }
 
     @Test
-    fun aMissingLastDeviceIdStaysMissing() = runTest {
+    fun aMissingLastRadioIdStaysMissing() = runTest {
         val fallback = Uuid.normalized("22222222-2222-2222-2222-222222222222")
-        val read = readLastConnectedDeviceId(readDeviceId = { null }, warning = { _ -> }, fallback = fallback)
+        val read = readLastConnectedRadioId(readRadioId = { null }, warning = { _ -> }, fallback = fallback)
         assertEquals(null, read)
     }
 
     @Test
-    fun aLastDeviceIdReadExceptionUsesTheDeletedRow() = runTest {
+    fun aLastRadioIdReadExceptionUsesTheDeletedRow() = runTest {
         val fallback = Uuid.normalized("22222222-2222-2222-2222-222222222222")
         val warnings = mutableListOf<String>()
-        val read = readLastConnectedDeviceId(
-            readDeviceId = { error("datastore locked") },
+        val read = readLastConnectedRadioId(
+            readRadioId = { error("datastore locked") },
             warning = warnings::add,
             fallback = fallback,
         )
@@ -110,13 +110,13 @@ class LastConnectionPersistTest {
     }
 
     @Test
-    fun aCancelledLastDeviceIdReadIsRethrown() = runTest {
+    fun aCancelledLastRadioIdReadIsRethrown() = runTest {
         val cancelled = CancellationException("torn down")
         val fallback = Uuid.normalized("22222222-2222-2222-2222-222222222222")
         val warnings = mutableListOf<String>()
         val thrown = assertFailsWith<CancellationException> {
-            readLastConnectedDeviceId(
-                readDeviceId = { throw cancelled },
+            readLastConnectedRadioId(
+                readRadioId = { throw cancelled },
                 warning = warnings::add,
                 fallback = fallback,
             )

@@ -61,8 +61,8 @@ struct ClosedChatTailSyncTests {
       envInputs: { _ in .default },
       isConversationActive: isActive,
       isInForeground: isInForeground,
-      channel: { radioID, index in
-        await (try? dataStore.fetchChannel(radioID: radioID, index: index)) ?? nil
+      channel: { _, channelID in
+        await (try? dataStore.fetchChannel(id: channelID)) ?? nil
       },
       contact: { _, contactID in
         await (try? dataStore.fetchContact(id: contactID)) ?? nil
@@ -71,13 +71,13 @@ struct ClosedChatTailSyncTests {
     )
   }
 
-  private func makeChannel(radioID: UUID, index: UInt8 = 0) -> ChannelDTO {
+  private func makeChannel(radioID: UUID, slotIndex: UInt8 = 0) -> ChannelDTO {
     ChannelDTO(
       id: UUID(),
       radioID: radioID,
-      index: index,
+      slotIndex: slotIndex,
       name: "TestChannel",
-      secret: Data(),
+      secret: Data(repeating: slotIndex + 1, count: ProtocolLimits.channelSecretSize),
       isEnabled: true,
       lastMessageDate: Date(),
       unreadCount: 0,
@@ -87,12 +87,12 @@ struct ClosedChatTailSyncTests {
     )
   }
 
-  private func makeChannelMessage(radioID: UUID, channelIndex: UInt8 = 0, timestamp: UInt32, text: String) -> MessageDTO {
+  private func makeChannelMessage(radioID: UUID, channelID: UUID, timestamp: UInt32, text: String) -> MessageDTO {
     MessageDTO(
       id: UUID(),
       radioID: radioID,
       contactID: nil,
-      channelIndex: channelIndex,
+      channelID: channelID,
       text: text,
       timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
@@ -142,7 +142,7 @@ struct ClosedChatTailSyncTests {
       id: UUID(),
       radioID: radioID,
       contactID: contactID,
-      channelIndex: nil,
+      channelID: nil,
       text: text,
       timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
@@ -197,24 +197,24 @@ struct ClosedChatTailSyncTests {
     let radioID = UUID()
     let channel = makeChannel(radioID: radioID)
     try await dataStore.saveChannel(channel)
-    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, timestamp: 1000, text: "old"))
+    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, channelID: channel.id, timestamp: 1000, text: "old"))
 
     await warmCoordinator(registry: registry, dataStore: dataStore, conversation: .channel(channel))
-    let id = ChatConversationID.channel(radioID: radioID, channelIndex: channel.index)
+    let id = ChatConversationID.channel(radioID: radioID, channelID: channel.id)
     let coordinator = try #require(registry.existingCoordinator(for: id))
     #expect(coordinator.messages.count == 1)
 
     // Message arrives while the chat is closed.
-    let newMessage = makeChannelMessage(radioID: radioID, timestamp: 2000, text: "new")
+    let newMessage = makeChannelMessage(radioID: radioID, channelID: channel.id, timestamp: 2000, text: "new")
     try await dataStore.saveMessage(newMessage)
 
     let refresher = ClosedChatTailSync(
       hooks: makeHooks(registry: registry, dataStore: dataStore),
       debounce: .zero
     )
-    refresher.noteChannelMessage(radioID: radioID, channelIndex: channel.index)
+    refresher.noteChannelMessage(radioID: radioID, channelID: channel.id)
     // A second arrival in the same window coalesces onto the scheduled refresh.
-    refresher.noteChannelMessage(radioID: radioID, channelIndex: channel.index)
+    refresher.noteChannelMessage(radioID: radioID, channelID: channel.id)
     #expect(refresher.inFlight.count == 1)
 
     let task = try #require(refresher.inFlight[id])
@@ -303,19 +303,19 @@ struct ClosedChatTailSyncTests {
     let radioID = UUID()
     let channel = makeChannel(radioID: radioID)
     try await dataStore.saveChannel(channel)
-    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, timestamp: 1000, text: "old"))
+    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, channelID: channel.id, timestamp: 1000, text: "old"))
 
     await warmCoordinator(registry: registry, dataStore: dataStore, conversation: .channel(channel))
-    let id = ChatConversationID.channel(radioID: radioID, channelIndex: channel.index)
+    let id = ChatConversationID.channel(radioID: radioID, channelID: channel.id)
     let coordinator = try #require(registry.existingCoordinator(for: id))
 
-    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, timestamp: 2000, text: "new"))
+    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, channelID: channel.id, timestamp: 2000, text: "new"))
 
     let refresher = ClosedChatTailSync(
       hooks: makeHooks(registry: registry, dataStore: dataStore, isActive: { _ in true }),
       debounce: .zero
     )
-    refresher.noteChannelMessage(radioID: radioID, channelIndex: channel.index)
+    refresher.noteChannelMessage(radioID: radioID, channelID: channel.id)
 
     #expect(refresher.inFlight.isEmpty)
     #expect(coordinator.messages.count == 1)
@@ -326,15 +326,16 @@ struct ClosedChatTailSyncTests {
     let dataStore = try makeStore()
     let registry = ChatCoordinatorRegistry(dataStore: dataStore)
     let radioID = UUID()
+    let channelID = UUID()
 
     let refresher = ClosedChatTailSync(
       hooks: makeHooks(registry: registry, dataStore: dataStore),
       debounce: .zero
     )
-    refresher.noteChannelMessage(radioID: radioID, channelIndex: 0)
+    refresher.noteChannelMessage(radioID: radioID, channelID: channelID)
 
     #expect(refresher.inFlight.isEmpty)
-    #expect(registry.existingCoordinator(for: .channel(radioID: radioID, channelIndex: 0)) == nil)
+    #expect(registry.existingCoordinator(for: .channel(radioID: radioID, channelID: channelID)) == nil)
   }
 
   @Test
@@ -342,12 +343,12 @@ struct ClosedChatTailSyncTests {
     let dataStore = try makeStore()
     let registry = ChatCoordinatorRegistry(dataStore: dataStore)
     let radioID = UUID()
-    let warmChannel = makeChannel(radioID: radioID, index: 0)
+    let warmChannel = makeChannel(radioID: radioID, slotIndex: 0)
     try await dataStore.saveChannel(warmChannel)
-    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, channelIndex: 0, timestamp: 10, text: "Hello"))
+    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, channelID: warmChannel.id, timestamp: 10, text: "Hello"))
     await warmCoordinator(registry: registry, dataStore: dataStore, conversation: .channel(warmChannel))
 
-    let id = ChatConversationID.channel(radioID: radioID, channelIndex: 0)
+    let id = ChatConversationID.channel(radioID: radioID, channelID: warmChannel.id)
     let warmed = try #require(registry.existingCoordinator(for: id))
     #expect(warmed.renderState.phase == .loaded)
 
@@ -360,14 +361,14 @@ struct ClosedChatTailSyncTests {
       debounce: .zero
     )
 
-    refresher.noteChannelMessage(radioID: radioID, channelIndex: 0)
+    refresher.noteChannelMessage(radioID: radioID, channelID: warmChannel.id)
     #expect(registry.existingCoordinator(for: id) == nil)
     #expect(refresher.inFlight.isEmpty)
 
-    let coldChannel = makeChannel(radioID: radioID, index: 1)
+    let coldChannel = makeChannel(radioID: radioID, slotIndex: 1)
     try await dataStore.saveChannel(coldChannel)
-    refresher.noteChannelMessage(radioID: radioID, channelIndex: 1)
-    let coldID = ChatConversationID.channel(radioID: radioID, channelIndex: 1)
+    refresher.noteChannelMessage(radioID: radioID, channelID: coldChannel.id)
+    let coldID = ChatConversationID.channel(radioID: radioID, channelID: coldChannel.id)
     #expect(registry.existingCoordinator(for: coldID) == nil)
     #expect(refresher.inFlight.isEmpty)
   }
@@ -377,12 +378,12 @@ struct ClosedChatTailSyncTests {
     let dataStore = try makeStore()
     let registry = ChatCoordinatorRegistry(dataStore: dataStore)
     let radioID = UUID()
-    let channel = makeChannel(radioID: radioID, index: 0)
+    let channel = makeChannel(radioID: radioID, slotIndex: 0)
     try await dataStore.saveChannel(channel)
-    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, channelIndex: 0, timestamp: 10, text: "Active"))
+    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, channelID: channel.id, timestamp: 10, text: "Active"))
     await warmCoordinator(registry: registry, dataStore: dataStore, conversation: .channel(channel))
 
-    let id = ChatConversationID.channel(radioID: radioID, channelIndex: 0)
+    let id = ChatConversationID.channel(radioID: radioID, channelID: channel.id)
     let original = try #require(registry.existingCoordinator(for: id))
 
     let refresher = ClosedChatTailSync(
@@ -395,7 +396,7 @@ struct ClosedChatTailSyncTests {
       debounce: .zero
     )
 
-    refresher.noteChannelMessage(radioID: radioID, channelIndex: 0)
+    refresher.noteChannelMessage(radioID: radioID, channelID: channel.id)
     #expect(registry.existingCoordinator(for: id) === original)
     #expect(refresher.inFlight.isEmpty)
   }
@@ -405,12 +406,12 @@ struct ClosedChatTailSyncTests {
     let dataStore = try makeStore()
     let registry = ChatCoordinatorRegistry(dataStore: dataStore)
     let radioID = UUID()
-    let channel = makeChannel(radioID: radioID, index: 0)
+    let channel = makeChannel(radioID: radioID, slotIndex: 0)
     try await dataStore.saveChannel(channel)
-    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, channelIndex: 0, timestamp: 10, text: "Old"))
+    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, channelID: channel.id, timestamp: 10, text: "Old"))
     await warmCoordinator(registry: registry, dataStore: dataStore, conversation: .channel(channel))
 
-    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, channelIndex: 0, timestamp: 20, text: "FG"))
+    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, channelID: channel.id, timestamp: 20, text: "FG"))
 
     let refresher = ClosedChatTailSync(
       hooks: makeHooks(
@@ -421,8 +422,8 @@ struct ClosedChatTailSyncTests {
       debounce: .milliseconds(40)
     )
 
-    let id = ChatConversationID.channel(radioID: radioID, channelIndex: 0)
-    refresher.noteChannelMessage(radioID: radioID, channelIndex: 0)
+    let id = ChatConversationID.channel(radioID: radioID, channelID: channel.id)
+    refresher.noteChannelMessage(radioID: radioID, channelID: channel.id)
     #expect(refresher.inFlight[id] != nil)
 
     refresher.handleEnterBackground()
@@ -430,8 +431,8 @@ struct ClosedChatTailSyncTests {
     #expect(registry.existingCoordinator(for: id) == nil)
 
     await warmCoordinator(registry: registry, dataStore: dataStore, conversation: .channel(channel))
-    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, channelIndex: 0, timestamp: 30, text: "FG2"))
-    refresher.noteChannelMessage(radioID: radioID, channelIndex: 0)
+    try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, channelID: channel.id, timestamp: 30, text: "FG2"))
+    refresher.noteChannelMessage(radioID: radioID, channelID: channel.id)
     let task = try #require(refresher.inFlight[id])
     await task.value
 
@@ -460,8 +461,8 @@ struct ClosedChatTailSyncTests {
       envInputs: { _ in .default },
       isConversationActive: { _ in false },
       isInForeground: { true },
-      channel: { radioID, index in
-        await (try? dataStore.fetchChannel(radioID: radioID, index: index)) ?? nil
+      channel: { _, channelID in
+        await (try? dataStore.fetchChannel(id: channelID)) ?? nil
       },
       contact: { _, contactID in
         reachedFetchContinuation?.resume()

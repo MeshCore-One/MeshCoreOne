@@ -41,6 +41,7 @@ pub(crate) struct ActiveSyncRun {
     pub(crate) contacts_status: SyncPhaseStatus,
     pub(crate) channels_status: SyncPhaseStatus,
     pub(crate) messages_status: SyncPhaseStatus,
+    pub(crate) failed_channel_indices: Vec<u8>,
 }
 
 impl ActiveSyncRun {
@@ -51,6 +52,7 @@ impl ActiveSyncRun {
             contacts_status: SyncPhaseStatus::Skipped,
             channels_status: SyncPhaseStatus::Skipped,
             messages_status: SyncPhaseStatus::Skipped,
+            failed_channel_indices: Vec::new(),
         }
     }
 }
@@ -61,6 +63,7 @@ pub(crate) enum ActiveSyncWork {
     Idle,
     Ordinary(ActiveSyncRun),
     Advert(AdvertSyncRun),
+    ChannelRetry(Box<ChannelSyncProgress>),
 }
 
 #[derive(Default)]
@@ -73,8 +76,9 @@ pub(crate) struct SyncState {
     pub(crate) last_clock_sync_at: Option<MonotonicMillis>,
     pub(crate) auto_add_config_synced: bool,
     pub(crate) resync_budget: Option<AutoResyncState>,
+    pub(crate) channel_sync_retry: Option<AutoResyncState>,
     pub(crate) active_conversation_contact: Option<UuidBytes>,
-    pub(crate) active_conversation_channel: Option<u8>,
+    pub(crate) active_conversation_channel: Option<UuidBytes>,
 }
 
 impl SyncState {
@@ -100,7 +104,13 @@ impl SyncState {
         if !can_auto_resync || !self.is_idle() {
             return None;
         }
-        self.resync_budget.and_then(|s| s.next_retry_at)
+        [
+            self.resync_budget.and_then(|s| s.next_retry_at),
+            self.channel_sync_retry.and_then(|s| s.next_retry_at),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     pub(crate) fn is_polling_messages(&self) -> bool {
@@ -180,7 +190,7 @@ impl AppEngine {
         };
         match self.active.as_ref().map(|a| &a.sync.work) {
             Some(ActiveSyncWork::Ordinary(_)) => return Ok(()),
-            Some(ActiveSyncWork::Advert(_)) => {
+            Some(ActiveSyncWork::Advert(_) | ActiveSyncWork::ChannelRetry(_)) => {
                 if let Some(a) = self.active.as_mut() {
                     a.sync.waiting_ordinary_sync = true;
                 }
@@ -195,6 +205,7 @@ impl AppEngine {
             if !is_auto_resync_retry {
                 s.resync_budget = None;
             }
+            s.channel_sync_retry = None;
             s.suppress_notifications = true;
             s.sync_activity_active = true;
             s.work = ActiveSyncWork::Ordinary(ActiveSyncRun::new(
@@ -426,8 +437,13 @@ impl AppEngine {
                 .delete_channel_messages_from_sender(radio_id.0, name)?;
         }
         self.swept_blocked_names.insert(radio_id, blocked.clone());
+        let match_keys = blocked
+            .iter()
+            .filter_map(|name| mc1_codecs::ChannelSenderDisplayName::normalize(name))
+            .map(|n| n.match_key)
+            .collect();
         if let Some(a) = self.active.as_mut() {
-            a.sync.blocked_names = blocked;
+            a.sync.blocked_names = match_keys;
         }
         Ok(())
     }
@@ -451,7 +467,7 @@ impl AppEngine {
 
     pub(crate) fn complete_active_sync(&mut self, cx: &mut Cx) -> AppRes {
         self.end_sync_activity_once(cx.fx);
-        let Some((run, generation, device_id, radio_id, public_key, was_syncing)) =
+        let Some((run, generation, radio_id, public_key, was_syncing)) =
             self.active.as_mut().and_then(|a| {
                 let run = match std::mem::take(&mut a.sync.work) {
                     ActiveSyncWork::Ordinary(r) => r,
@@ -464,7 +480,6 @@ impl AppEngine {
                 Some((
                     run,
                     a.generation,
-                    a.device_id,
                     a.radio_id,
                     a.public_key,
                     matches!(a.lifecycle, ConnectionLifecycle::Syncing),
@@ -480,9 +495,10 @@ impl AppEngine {
             contacts: run.contacts_status,
             channels: run.channels_status,
             messages: run.messages_status,
-            failed_channel_indices: Vec::new(),
+            failed_channel_indices: run.failed_channel_indices,
         };
         let usable = result.is_connection_usable();
+        let channels_failed = result.channels == SyncPhaseStatus::Failed;
         let is_auto_resync_retry = run.is_auto_resync_retry;
         cx.fx
             .push(EngineEffect::Push(crate::types::PushEvent::SyncCompleted {
@@ -492,21 +508,35 @@ impl AppEngine {
         if usable {
             if let Some(a) = self.active.as_mut() {
                 a.sync.resync_budget = None;
+                a.sync.channel_sync_retry = if channels_failed {
+                    Some(AutoResyncState {
+                        retries_used: 0,
+                        next_retry_at: Some(MonotonicMillis(
+                            cx.clock
+                                .monotonic
+                                .0
+                                .saturating_add(RESYNC_RETRY_INTERVAL_MS),
+                        )),
+                    })
+                } else {
+                    None
+                };
             }
-            if was_syncing && let (Some(device_id), Some(public_key)) = (device_id, public_key) {
+            if was_syncing && let Some(public_key) = public_key {
                 if let Some(a) = self.active.as_mut() {
                     a.lifecycle = ConnectionLifecycle::Ready;
                 }
                 cx.fx.push(EngineEffect::Push(
                     crate::types::PushEvent::ConnectionStateChanged(EngineConnectionState::Ready {
                         generation,
-                        device_id,
                         radio_id,
                         public_key,
                     }),
                 ));
                 self.on_connection_ready_wake_send_queue(cx)?;
                 self.emit_wifi_state_for_ready(radio_id, cx.fx);
+            } else {
+                self.try_start_next_channel_send(cx)?;
             }
             self.maybe_start_auto_timezone_sync(cx)?;
         } else {
@@ -578,6 +608,23 @@ impl AppEngine {
             return self.with_sq(clock, fx, |this, cx| {
                 this.begin_ordinary_sync_internal(true, cx)
             });
+        }
+        let fire_channel_retry = self.active.as_mut().is_some_and(|a| {
+            if !matches!(a.lifecycle, ConnectionLifecycle::Ready) || !a.sync.is_idle() {
+                return false;
+            }
+            let Some(budget) = a.sync.channel_sync_retry.as_mut() else {
+                return false;
+            };
+            if budget.next_retry_at.is_none_or(|due| clock.monotonic < due) {
+                return false;
+            }
+            budget.next_retry_at = None;
+            budget.retries_used = budget.retries_used.saturating_add(1);
+            true
+        });
+        if fire_channel_retry {
+            return self.with_sq(clock, fx, |this, cx| this.start_channel_sync_retry(cx));
         }
         Ok(())
     }

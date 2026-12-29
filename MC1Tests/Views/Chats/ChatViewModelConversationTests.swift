@@ -2,6 +2,7 @@ import Foundation
 @testable import MC1
 @testable import MC1Services
 @testable import MC1TestSupport
+import Synchronization
 import Testing
 
 @MainActor
@@ -51,7 +52,7 @@ struct ChatViewModelConversationTests {
     ChannelDTO(
       id: id,
       radioID: radioID,
-      index: 1,
+      slotIndex: 1,
       name: name,
       secret: Data(repeating: 0, count: 16),
       isEnabled: true,
@@ -330,7 +331,7 @@ struct ChatViewModelConversationTests {
     let store = try makeStore()
     let seededChannel = makeChannel(isPinned: false)
     try await store.saveChannel(seededChannel)
-    let channel = try #require(try await store.fetchChannel(radioID: seededChannel.radioID, index: seededChannel.index))
+    let channel = try #require(try await store.fetchChannel(id: seededChannel.id))
 
     let viewModel = configuredViewModel(dataStore: store)
     viewModel.channels = [channel]
@@ -379,7 +380,7 @@ struct ChatViewModelConversationTests {
       defer { container.shutdown(removeDirectory: false) }
       let store = PersistenceStore(modelContainer: container)
       try await store.saveChannel(seededChannel)
-      let channel = try #require(try await store.fetchChannel(radioID: seededChannel.radioID, index: seededChannel.index))
+      let channel = try #require(try await store.fetchChannel(id: seededChannel.id))
       savedChannelID = channel.id
       let viewModel = configuredViewModel(dataStore: store)
       try await viewModel.setPinned(.channel(channel), isPinned: !initialPin)
@@ -451,7 +452,7 @@ struct ChatViewModelConversationTests {
         id: UUID(),
         radioID: UUID(),
         contactID: conversationID,
-        channelIndex: nil,
+        channelID: nil,
         text: text,
         timestamp: 100,
         createdAt: Date(timeIntervalSince1970: 100),
@@ -484,11 +485,110 @@ struct ChatViewModelConversationTests {
 
     viewModel.lastMessageCache[conversationID] = makeMessage("sq1:invalid!")
     #expect(viewModel.lastMessagePreview(id: conversationID) == "sq1:invalid!")
-    #expect(viewModel.meshSeqPreviewCache[conversationID]?.text == "sq1:invalid!")
+    #expect(viewModel.meshSeqPreviewCache[conversationID]?.content == .text("sq1:invalid!", hasInlineMedia: true))
     #expect(viewModel.meshSeqPreviewCache[conversationID]?.preview == nil)
     #expect(viewModel.lastMessagePreview(id: conversationID) == "sq1:invalid!")
 
     viewModel.lastMessageCache[conversationID] = makeMessage("plain follow-up")
     #expect(viewModel.lastMessagePreview(id: conversationID) == "plain follow-up")
+
+    let binaryImageMessage = MessageDTO.testFixture(
+      channelID: conversationID,
+      text: "",
+      payloadKind: .mcoImage,
+      mediaBlob: Data([0x14, 0x01]),
+      hasInlineMedia: false,
+      content: .mcoImageBytes(Data([0x14, 0x01]))
+    )
+    viewModel.lastMessageCache[conversationID] = binaryImageMessage
+    #expect(viewModel.lastMessagePreview(id: conversationID) == L10n.Chats.Chats.Mcoimg.image)
+
+    let binarySeqMessage = MessageDTO.testFixture(
+      channelID: conversationID,
+      text: "",
+      payloadKind: .meshSeq,
+      mediaBlob: titledPayload,
+      hasInlineMedia: false,
+      content: .meshSeqBytes(titledPayload)
+    )
+    viewModel.lastMessageCache[conversationID] = binarySeqMessage
+    #expect(viewModel.lastMessagePreview(id: conversationID) == "♪ Traveler")
+
+    let plainWithPrefixText = MessageDTO.testFixture(
+      contactID: conversationID,
+      text: "im4:not-inline",
+      hasInlineMedia: false,
+      content: .text("im4:not-inline", hasInlineMedia: false)
+    )
+    viewModel.lastMessageCache[conversationID] = plainWithPrefixText
+    #expect(viewModel.lastMessagePreview(id: conversationID) == "im4:not-inline")
+  }
+
+  @Test
+  func `loadLastMessagePreviews fetches with limit 1 for both contacts and channels`() async throws {
+    let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
+    let radioID = UUID()
+    let contact = ContactDTO(
+      id: UUID(), radioID: radioID, publicKey: Data(repeating: 0x12, count: 32),
+      name: "Alice", typeRawValue: ContactType.chat.rawValue, flags: 0,
+      outPathLength: 0, outPath: Data(), lastAdvertTimestamp: 0,
+      latitude: 0, longitude: 0, lastModified: 0, lastHeardTimestamp: nil,
+      nickname: nil, isBlocked: false, isMuted: false, isFavorite: false,
+      lastMessageDate: Date(timeIntervalSince1970: 200), unreadCount: 0
+    )
+    let channel = ChannelDTO(
+      id: UUID(), radioID: radioID, slotIndex: 1, name: "General",
+      secret: Data(repeating: 0x34, count: 16), isEnabled: true,
+      lastMessageDate: Date(timeIntervalSince1970: 250), unreadCount: 0
+    )
+    try await store.saveContact(contact)
+    try await store.saveChannel(channel)
+    try await store.saveMessage(MessageDTO.testFixture(
+      radioID: radioID, contactID: contact.id, text: "older dm",
+      timestamp: 100, createdAt: Date(timeIntervalSince1970: 100)
+    ))
+    try await store.saveMessage(MessageDTO.testFixture(
+      radioID: radioID, contactID: contact.id, text: "latest dm",
+      timestamp: 200, createdAt: Date(timeIntervalSince1970: 200)
+    ))
+    try await store.saveMessage(MessageDTO.testFixture(
+      radioID: radioID, channelID: channel.id, text: "older channel",
+      timestamp: 150, createdAt: Date(timeIntervalSince1970: 150)
+    ))
+    try await store.saveMessage(MessageDTO.testFixture(
+      radioID: radioID, channelID: channel.id, text: "latest channel",
+      timestamp: 250, createdAt: Date(timeIntervalSince1970: 250)
+    ))
+
+    let recordedContactLimits = Mutex<[Int]>([])
+    let recordedChannelLimits = Mutex<[Int]>([])
+    let fetcher = ConversationListViewModel.LastMessagePreviewFetcher(
+      fetchContactMessages: { dataStore, rid, ids, limit in
+        recordedContactLimits.withLock { $0.append(limit) }
+        return try await dataStore.fetchLastMessages(radioID: rid, contactIDs: ids, limit: limit)
+      },
+      fetchChannelMessages: { dataStore, channels, limit in
+        recordedChannelLimits.withLock { $0.append(limit) }
+        return try await dataStore.fetchLastChannelMessages(channels: channels, limit: limit)
+      }
+    )
+
+    let viewModel = ConversationListViewModel(lastMessagePreviewFetcher: fetcher)
+    viewModel.configure(dependencies: .init(
+      dataStore: { store },
+      notificationService: { nil },
+      syncCoordinator: { nil },
+      connectionState: { .ready },
+      currentRadioID: { radioID }
+    ))
+    viewModel.conversations = [contact]
+    viewModel.channels = [channel]
+
+    await viewModel.loadLastMessagePreviews()
+
+    #expect(recordedContactLimits.withLock { $0 } == [1])
+    #expect(recordedChannelLimits.withLock { $0 } == [1])
+    #expect(viewModel.lastMessagePreview(id: contact.id) == "latest dm")
+    #expect(viewModel.lastMessagePreview(id: channel.id) == "latest channel")
   }
 }

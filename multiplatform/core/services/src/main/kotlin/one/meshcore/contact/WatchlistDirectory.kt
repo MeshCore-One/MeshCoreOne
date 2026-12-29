@@ -21,7 +21,7 @@ object WatchlistDirectory {
     }
 
     fun isEligible(contact: ContactDto, selfPublicKey: ByteArray?): Boolean {
-        if (!contact.supportsWatchlist()) return false
+        if (!contact.supportsWatchlist() || contact.isVirtualLocalCli) return false
         if (contact.typeRawValue == ContactType.CHAT.raw) {
             val vContactKey = selfPublicKey?.let(VContactIdentity::publicKey)
             if (vContactKey != null && contact.publicKey.contentEquals(vContactKey)) return false
@@ -44,7 +44,8 @@ object WatchlistDirectory {
             when (contact.typeRawValue) {
                 ContactType.REPEATER.raw -> repeaters.add(contact)
                 ContactType.CHAT.raw -> {
-                    val isVContact = vContactKey != null && contact.publicKey.contentEquals(vContactKey)
+                    val isVContact = contact.isVirtualLocalCli ||
+                        (vContactKey != null && contact.publicKey.contentEquals(vContactKey))
                     if (!isVContact) companions.add(contact)
                 }
             }
@@ -67,12 +68,8 @@ object WatchlistDirectory {
     ): Boolean {
         if (searchText.isNotEmpty() || radioID == null) return false
         return contacts.any { contact ->
-            if (contact.radioID != radioID ||
-                contact.id in pendingRemovalIds ||
-                !contact.supportsWatchlist()
-            ) {
-                return@any false
-            }
+            if (contact.radioID != radioID || contact.id in pendingRemovalIds) return@any false
+            if (!contact.supportsWatchlist() || contact.isVirtualLocalCli) return@any false
             if (contact.typeRawValue == ContactType.CHAT.raw &&
                 vContactKey != null &&
                 contact.publicKey.contentEquals(vContactKey)

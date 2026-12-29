@@ -14,6 +14,22 @@ final class ConversationListViewModel {
     var currentRadioID: @MainActor () -> UUID?
   }
 
+  struct LastMessagePreviewFetcher: Sendable {
+    var fetchContactMessages: @Sendable (DataStore, UUID, [UUID], Int) async throws -> [UUID: [MessageDTO]]
+    var fetchChannelMessages: @Sendable (DataStore, [(radioID: UUID, id: UUID)], Int) async throws -> [UUID: [MessageDTO]]
+
+    static let live = LastMessagePreviewFetcher(
+      fetchContactMessages: { store, radioID, contactIDs, limit in
+        try await store.fetchLastMessages(radioID: radioID, contactIDs: contactIDs, limit: limit)
+      },
+      fetchChannelMessages: { store, channels, limit in
+        try await store.fetchLastChannelMessages(channels: channels, limit: limit)
+      }
+    )
+  }
+
+  private static let lastMessagePreviewFetchLimit = 1
+
   private enum ReadStateConversationKind: Hashable {
     case direct, channel, room
   }
@@ -53,7 +69,7 @@ final class ConversationListViewModel {
   var errorBannerMessage: String?
 
   var lastMessageCache: [UUID: MessageDTO] = [:]
-  @ObservationIgnored var meshSeqPreviewCache: [UUID: (text: String, preview: String?)] = [:]
+  @ObservationIgnored var meshSeqPreviewCache: [UUID: (content: MessageContent, preview: String?)] = [:]
   var failedSendConversationIDs: Set<UUID> = []
   @ObservationIgnored var failedSendRefreshGeneration = 0
 
@@ -77,13 +93,16 @@ final class ConversationListViewModel {
 
   @ObservationIgnored let notificationDefaults: UserDefaults
   @ObservationIgnored let notificationSystemOperations: NotificationService.SystemOperations
+  @ObservationIgnored let lastMessagePreviewFetcher: LastMessagePreviewFetcher
 
   init(
     notificationDefaults: UserDefaults = .standard,
-    notificationSystemOperations: NotificationService.SystemOperations = .live
+    notificationSystemOperations: NotificationService.SystemOperations = .live,
+    lastMessagePreviewFetcher: LastMessagePreviewFetcher = .live
   ) {
     self.notificationDefaults = notificationDefaults
     self.notificationSystemOperations = notificationSystemOperations
+    self.lastMessagePreviewFetcher = lastMessagePreviewFetcher
   }
 
   func configure(dependencies: Dependencies) {
@@ -439,22 +458,39 @@ final class ConversationListViewModel {
   }
 
   func lastMessagePreview(id: UUID) -> String? {
-    guard let text = lastMessageCache[id]?.text else { return nil }
-    if MCOImageCodec.isMCOImageText(text) { return L10n.Chats.Chats.Mcoimg.image }
-    if MeshSeqCodec.containsTextPrefix(text) {
-      if let cached = meshSeqPreviewCache[id], cached.text == text {
-        return cached.preview ?? MECPCatalog.displayText(text)
+    guard let message = lastMessageCache[id] else { return nil }
+    switch message.content {
+    case .mcoImageBytes:
+      return L10n.Chats.Chats.Mcoimg.image
+    case let .meshSeqBytes(bytes):
+      if let cached = meshSeqPreviewCache[id], cached.content == message.content {
+        return cached.preview ?? L10n.Chats.Chats.Meshseq.sequence
       }
-      if let preview = MeshSeqCodec.fastDisplaySummaryText(
-        for: text,
+      let preview = MeshSeqCodec.fastSummary(
+        bytes: bytes,
         fallbackTitle: L10n.Chats.Chats.Meshseq.sequence
-      ) {
-        meshSeqPreviewCache[id] = (text: text, preview: preview)
-        return preview
+      )
+      meshSeqPreviewCache[id] = (content: message.content, preview: preview)
+      return preview ?? L10n.Chats.Chats.Meshseq.sequence
+    case let .text(text, hasInlineMedia):
+      if hasInlineMedia {
+        if MCOImageCodec.isMCOImageText(text) { return L10n.Chats.Chats.Mcoimg.image }
+        if MeshSeqCodec.containsTextPrefix(text) {
+          if let cached = meshSeqPreviewCache[id], cached.content == message.content {
+            return cached.preview ?? MECPCatalog.displayText(text)
+          }
+          if let preview = MeshSeqCodec.fastDisplaySummaryText(
+            for: text,
+            fallbackTitle: L10n.Chats.Chats.Meshseq.sequence
+          ) {
+            meshSeqPreviewCache[id] = (content: message.content, preview: preview)
+            return preview
+          }
+          meshSeqPreviewCache[id] = (content: message.content, preview: nil)
+        }
       }
-      meshSeqPreviewCache[id] = (text: text, preview: nil)
+      return MECPCatalog.displayText(text)
     }
-    return MECPCatalog.displayText(text)
   }
 
   func loadLastMessagePreviews() async {
@@ -462,16 +498,19 @@ final class ConversationListViewModel {
 
     if !conversations.isEmpty {
       do {
-        let contactMessages = try await dataStore.fetchLastMessages(contactIDs: conversations.map(\.id), limit: 10)
-        for contact in conversations {
-          let lastMessage = contactMessages[contact.id]?.last { message in
-            !message.isHiddenOutgoingReaction(isDM: true)
-          }
-
-          if let lastMessage {
-            lastMessageCache[contact.id] = lastMessage
-          } else if contactMessages[contact.id]?.isEmpty ?? true {
-            lastMessageCache.removeValue(forKey: contact.id)
+        for (radioID, radioConversations) in Dictionary(grouping: conversations, by: \.radioID) {
+          let contactMessages = try await lastMessagePreviewFetcher.fetchContactMessages(
+            dataStore,
+            radioID,
+            radioConversations.map(\.id),
+            Self.lastMessagePreviewFetchLimit
+          )
+          for contact in radioConversations {
+            if let lastMessage = contactMessages[contact.id]?.last {
+              lastMessageCache[contact.id] = lastMessage
+            } else {
+              lastMessageCache.removeValue(forKey: contact.id)
+            }
           }
         }
       } catch {
@@ -481,16 +520,16 @@ final class ConversationListViewModel {
 
     if !channels.isEmpty {
       do {
-        let channelParams = channels.map { (radioID: $0.radioID, channelIndex: $0.index, id: $0.id) }
-        let channelMessages = try await dataStore.fetchLastChannelMessages(channels: channelParams, limit: 20)
+        let channelParams = channels.map { (radioID: $0.radioID, id: $0.id) }
+        let channelMessages = try await lastMessagePreviewFetcher.fetchChannelMessages(
+          dataStore,
+          channelParams,
+          Self.lastMessagePreviewFetchLimit
+        )
         for channel in channels {
           guard let messages = channelMessages[channel.id] else { continue }
 
-          let lastMessage = messages.last { message in
-            !message.isHiddenOutgoingReaction(isDM: false)
-          }
-
-          if let lastMessage {
+          if let lastMessage = messages.last {
             lastMessageCache[channel.id] = lastMessage
           } else {
             lastMessageCache.removeValue(forKey: channel.id)
@@ -535,6 +574,10 @@ final class ConversationListViewModel {
     switch event {
     case .messageFailed, .messageResent, .roomMessageFailed:
       true
+    case let .reactionStatusResolved(_, _, status, _, _, _):
+      status.hasFailed || !failedSendConversationIDs.isEmpty
+    case .reactionDeleted:
+      !failedSendConversationIDs.isEmpty
     case .messageStatusResolved, .roomMessageStatusUpdated:
       !failedSendConversationIDs.isEmpty
     case .directMessageReceived, .channelMessageReceived, .roomMessageReceived,
@@ -582,7 +625,10 @@ final class ConversationListViewModel {
         )
       case let .channel(channel):
         await NotificationService.deliveredNotificationIdentifiers(
-          forChannelIndex: channel.index, radioID: radioID, systemOperations: notificationSystemOperations
+          forChannelID: channel.id,
+          radioID: radioID,
+          legacyChannelIndex: channel.slotIndex,
+          systemOperations: notificationSystemOperations
         )
       case let .room(session):
         await NotificationService.deliveredNotificationIdentifiers(

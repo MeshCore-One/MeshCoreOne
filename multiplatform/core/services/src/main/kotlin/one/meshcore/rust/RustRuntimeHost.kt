@@ -33,15 +33,16 @@ import one.meshcore.crypto.secureRandomBytes
 import one.meshcore.meshcore.BatteryInfo
 import one.meshcore.meshcore.BridgeErrorCode
 import one.meshcore.meshcore.MeshBridgeException
-import one.meshcore.model.Uuid
 import one.meshcore.remotenode.NodePasswordLoadOutcome
 import one.meshcore.remotenode.NodePasswordStore
 import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.rust.bridge.RustBridgeClock
 import one.meshcore.rust.bridge.SystemRustBridgeClock
+import one.meshcore.rust.ffi.withFfiCancelToken
 import one.meshcore.rust.stores.toDomainEntry
-import one.meshcore.rustffi.toMc1Uuid
-import one.meshcore.rustffi.withFfiCancelToken
+import one.meshcore.rustffi.PublicKey
+import one.meshcore.rustffi.RadioId
+import one.meshcore.rustffi.Seed32
 import one.meshcore.settings.IdentityKeyGenerator
 import one.meshcore.settings.KeyGenerationService
 import one.meshcore.settings.VanityPrefix
@@ -55,7 +56,6 @@ import uniffi.mc1_app.TransportDirective
 import uniffi.mc1_ffi.EngineStoreMutation
 import uniffi.mc1_ffi.FfiCancelToken
 import uniffi.mc1_ffi.FfiDeadlineUpdate
-import uniffi.mc1_ffi.FfiDeviceQuery
 import uniffi.mc1_ffi.FfiEventBatch
 import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiFloodRetryObserver
@@ -124,7 +124,7 @@ val EngineConnectionState.generationOrNull: ULong?
         is EngineConnectionState.Ready -> generation
     }
 
-val EngineConnectionState.radioIdOrNull: ByteArray?
+val EngineConnectionState.radioIdOrNull: RadioId?
     get() = when (this) {
         is EngineConnectionState.Syncing -> radioId
         is EngineConnectionState.Ready -> radioId
@@ -280,10 +280,7 @@ class RustRuntimeHost private constructor(
     suspend fun <T> runBlockingOn(dispatcher: CoroutineDispatcher, block: (Mc1Runtime) -> T): T =
         withContext(dispatcher) { withOpenRuntime(block) }
 
-    suspend fun fetchActiveRadioId(): Uuid? =
-        runBlockingIo { it.fetchDevice(FfiDeviceQuery.Active)?.radioId?.toMc1Uuid() }
-
-    suspend fun fetchWatchlistFailures(radioId: ByteArray): List<WatchlistFailureEntry> =
+    suspend fun fetchWatchlistFailures(radioId: RadioId): List<WatchlistFailureEntry> =
         runBlockingIo { it.fetchWatchlistFailures(radioId) }
 
     suspend fun applyPureStoreMutation(mutation: PureStoreMutation) =
@@ -475,10 +472,11 @@ private class NodePasswordFfiSecretStore(
     }
 
     @Suppress("TooGenericExceptionCaught")
-    override fun loadSecret(publicKey: ByteArray): FfiSecretLoadResult {
+    override fun loadSecret(publicKey: PublicKey): FfiSecretLoadResult {
         val store = passwordStore ?: return FfiSecretLoadResult.NotFound
+        val rawKey = publicKey.toBytes()
         return try {
-            when (val r = awaitSuspend { store.retrievePasswordOutcome(publicKey) }) {
+            when (val r = awaitSuspend { store.retrievePasswordOutcome(rawKey) }) {
                 is NodePasswordLoadOutcome.Found -> FfiSecretLoadResult.Found(r.password.encodeToByteArray())
                 NodePasswordLoadOutcome.NotFound -> FfiSecretLoadResult.NotFound
                 NodePasswordLoadOutcome.DeviceLocked -> FfiSecretLoadResult.DeviceLocked
@@ -505,20 +503,22 @@ private class NodePasswordFfiSecretStore(
         FfiSecretWriteResult.IoError(error.message ?: error::class.simpleName.orEmpty())
     }
 
-    override fun saveSecret(publicKey: ByteArray, secretUtf8: ByteArray): FfiSecretWriteResult = try {
+    override fun saveSecret(publicKey: PublicKey, secretUtf8: ByteArray): FfiSecretWriteResult = try {
         val store = passwordStore
         if (store == null) {
             FfiSecretWriteResult.Ok
         } else {
-            runWrite { store.storePassword(publicKey, secretUtf8.decodeToString()) }
+            val rawKey = publicKey.toBytes()
+            runWrite { store.storePassword(rawKey, secretUtf8.decodeToString()) }
         }
     } finally {
         secretUtf8.fill(0)
     }
 
-    override fun deleteSecret(publicKey: ByteArray): FfiSecretWriteResult {
+    override fun deleteSecret(publicKey: PublicKey): FfiSecretWriteResult {
         val store = passwordStore ?: return FfiSecretWriteResult.Ok
-        return runWrite { store.deletePassword(publicKey) }
+        val rawKey = publicKey.toBytes()
+        return runWrite { store.deletePassword(rawKey) }
     }
 
     override fun close() = scope.cancel()
@@ -549,8 +549,8 @@ object RustIdentityKeyGenerator : IdentityKeyGenerator {
             withFfiCancelToken(Dispatchers.Default) { cancel ->
                 val seed = secureRandomBytes(KeyGenerationService.SEED_SIZE)
                 try {
-                    val g = generateVanityKeypair(seed, cleaned.ifEmpty { null }, cancel)
-                    KeyGenerationService.GeneratedIdentity(g.expandedPrivateKey, g.publicKey)
+                    val g = generateVanityKeypair(Seed32.fromBytes(seed), cleaned.ifEmpty { null }, cancel)
+                    KeyGenerationService.GeneratedIdentity(g.expandedPrivateKey, g.publicKey.toBytes())
                 } finally {
                     seed.fill(0)
                 }
@@ -631,6 +631,8 @@ fun FfiException.toMeshBridgeException(): MeshBridgeException = when (this) {
     )
     is FfiException.RadioErasePending ->
         MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, "Radio erase pending", this)
+    is FfiException.VirtualLocalCliNotAllowed ->
+        MeshBridgeException(BridgeErrorCode.INVALID_INPUT, "Virtual local CLI contact not allowed", this)
     is FfiException.BackupFileTooLarge -> MeshBridgeException(
         BridgeErrorCode.DATA_TOO_LARGE,
         "Backup file exceeds limit ($actualBytes > $maxBytes bytes)",
@@ -686,6 +688,10 @@ internal fun OpError.toMeshBridgeException(): MeshBridgeException = when (this) 
         MeshBridgeException(BridgeErrorCode.PREEMPTED, "Preempted", afterHandOff = afterHandOff)
     is OpError.IdentityImportFailed -> v1.toMeshBridgeException()
     is OpError.StorageError -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, v1)
+    OpError.VirtualLocalCliNotAllowed ->
+        MeshBridgeException(BridgeErrorCode.INVALID_INPUT, "Virtual local CLI contact not allowed")
+    OpError.ChannelNotSlotted ->
+        MeshBridgeException(BridgeErrorCode.INVALID_INPUT, "Channel is not assigned to a radio slot")
     else -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, toString())
 }
 

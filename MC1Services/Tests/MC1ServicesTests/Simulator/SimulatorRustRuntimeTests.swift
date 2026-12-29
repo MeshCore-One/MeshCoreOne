@@ -21,16 +21,15 @@ struct SimulatorRustRuntimeTests {
     let states = env.host.connectionStates()
     let generation = try await env.bridge.attachLink(
       transport,
-      transportID: radioID,
       endpoint: .bluetooth(peripheralUUID: radioID, displayName: MockDataProvider.simulatorDevice.nodeName)
     )
 
     var readyRadioID: UUID?
     var readyPublicKey: Data?
     for await state in states {
-      if case let .ready(readyGen, _, readyRadioBytes, publicKey) = state, readyGen == generation {
-        readyRadioID = UUID(ffiBytes: readyRadioBytes)
-        readyPublicKey = publicKey
+      if case let .ready(readyGen, readyRadio, publicKey) = state, readyGen == generation {
+        readyRadioID = readyRadio.uuid
+        readyPublicKey = publicKey.data
         break
       }
     }
@@ -49,10 +48,12 @@ struct SimulatorRustRuntimeTests {
 
     let channels = try await store.fetchChannels(radioID: radioID)
     #expect(channels.count == MockDataProvider.channels.count)
-    let muted = try #require(channels.first { $0.index == MockDataProvider.trailCrewChannelIndex })
+    let muted = try #require(channels.first { $0.id == MockDataProvider.trailCrewChannelID })
     #expect(muted.notificationLevel == .muted)
-    let pinned = try #require(channels.first { $0.index == MockDataProvider.bayAreaChannelIndex })
+    #expect(muted.slotIndex == MockDataProvider.trailCrewChannelIndex)
+    let pinned = try #require(channels.first { $0.id == MockDataProvider.bayAreaChannelID })
     #expect(pinned.isPinned)
+    #expect(pinned.slotIndex == MockDataProvider.bayAreaChannelIndex)
 
     let previewMsg = try #require(try await store.fetchMessage(id: MockDataProvider.aliceLinkPreviewMessageID))
     let previewURL = try #require(previewMsg.linkPreviewURL)
@@ -110,7 +111,7 @@ struct SimulatorRustRuntimeTests {
     let dmCountBefore = try await store.fetchMessages(radioID: radioID, contactID: alice.id, limit: 200).count
     let channelCountBefore = try await store.fetchMessages(
       radioID: radioID,
-      channelIndex: MockDataProvider.publicChannelIndex,
+      channelID: MockDataProvider.publicChannelID,
       limit: 200
     ).count
 
@@ -124,7 +125,7 @@ struct SimulatorRustRuntimeTests {
     #expect(
       try await store.fetchMessages(
         radioID: radioID,
-        channelIndex: MockDataProvider.publicChannelIndex,
+        channelID: MockDataProvider.publicChannelID,
         limit: 200
       ).count == channelCountBefore
     )

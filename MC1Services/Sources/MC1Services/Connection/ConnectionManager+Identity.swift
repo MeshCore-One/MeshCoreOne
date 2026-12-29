@@ -41,7 +41,6 @@ extension ConnectionManager {
         await ensureInPlaceIdentitySwitchover(
           host: host,
           rustGeneration: rustGeneration,
-          newDeviceID: identity.deviceID,
           newRadioID: identity.radioID,
           newPublicKey: identity.publicKey
         )

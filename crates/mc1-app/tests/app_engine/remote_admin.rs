@@ -10,7 +10,7 @@ use mc1_app::{
     LoginPasswordPersistence, LoginPasswordSource, OpError, PairingOutcome, RemoteOpId,
     SecretString, validate_remote_password_length,
 };
-use mc1_codecs::{DeviceId, LinkGeneration, PublicKey, RadioId};
+use mc1_codecs::{LinkGeneration, PublicKey, RadioId};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::db::SqliteStore;
 use mc1_store::store::rooms::{
@@ -56,12 +56,11 @@ fn seed_s(s: &SqliteStore, id: UuidBytes, rid: RadioId, pk: [u8; 32], name: &str
 
 fn connect_ready(
     e: &mut AppEngine,
-    dev: DeviceId,
     pk: [u8; 32],
     name: &str,
     clk: EngineClock,
 ) -> (LinkGeneration, RadioId) {
-    let (g, _, _) = complete_handshake(e, dev, pk, name, 8, None, clk);
+    let (g, _, _) = complete_handshake(e, pk, name, 8, None, clk);
     let a = e.active().expect("active");
     assert_eq!(a.phase(), ConnectionPhase::Ready);
     (g, a.radio_id().expect("radio_id"))
@@ -139,13 +138,7 @@ fn remote_login_permissions_and_cross_radio_secret_lifecycle() {
     assert!(validate_remote_password_length("1234567890123456").is_err());
 
     let (_d, store, secrets, mut e) = open_engine_with_secrets();
-    let (g, radio_a) = connect_ready(
-        &mut e,
-        DeviceId(seed_uuid(1)),
-        seed_pubkey(0x11),
-        "Radio-A",
-        clock(1_000, 10),
-    );
+    let (g, radio_a) = connect_ready(&mut e, seed_pubkey(0x11), "Radio-A", clock(1_000, 10));
     let (rep_pk, rep_sid) = (seed_pubkey(0x44), seed_uuid(11));
     let rep_p6: [u8; 6] = rep_pk[..6].try_into().unwrap();
     let rep_cid = seed_c(&store, radio_a, rep_pk, "Hilltop-Rep", 2, vec![0xAA, 0xBB]);
@@ -213,15 +206,9 @@ fn remote_login_permissions_and_cross_radio_secret_lifecycle() {
     let e_full = rx(&mut e, g, err_frame(0x03), clock(3_200, 30));
     assert!(e_full.iter().any(|x| matches!(x, EngineEffect::Op(mc1_app::OpCompletion::RemoteLoginCompleted { op_id: o, result: Err(OpError::RadioContactsFull), .. }) if *o == op2)));
 
-    let (dev_b, radio_b) = (DeviceId(seed_uuid(98)), RadioId(seed_uuid(99)));
+    let radio_b = RadioId(seed_uuid(99));
     store
-        .save_device(&seed_device(
-            dev_b.0,
-            radio_b.0,
-            seed_pubkey(0x22),
-            "Radio-B",
-            false,
-        ))
+        .save_device(&seed_device(radio_b.0, seed_pubkey(0x22), "Radio-B"))
         .unwrap();
     seed_s(
         &store,
@@ -244,7 +231,6 @@ fn remote_login_permissions_and_cross_radio_secret_lifecycle() {
     let _ = e
         .step(
             EngineInput::BeginRadioErase {
-                device_id: dev_b,
                 radio_id: radio_b,
                 is_factory_reset: false,
             },
@@ -292,13 +278,7 @@ fn remote_login_permissions_and_cross_radio_secret_lifecycle() {
 #[test]
 fn remote_cli_serial_queue_password_invalidation_and_unsolicited_passthrough() {
     let (_d, store, secrets, mut e) = open_engine_with_secrets();
-    let (g, rid) = connect_ready(
-        &mut e,
-        DeviceId(seed_uuid(1)),
-        seed_pubkey(0x11),
-        "Radio-CLI",
-        clock(1_000, 10),
-    );
+    let (g, rid) = connect_ready(&mut e, seed_pubkey(0x11), "Radio-CLI", clock(1_000, 10));
     let (rep_pk, rep_sid) = (seed_pubkey(0x55), seed_uuid(31));
     let rep_p6: [u8; 6] = rep_pk[..6].try_into().unwrap();
     seed_c(&store, rid, rep_pk, "CLI-Rep", 1, vec![0xAB]);

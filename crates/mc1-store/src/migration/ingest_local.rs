@@ -3,9 +3,11 @@ use crate::migration::local_store::{
     LocalMigrationWriter, check_cancel, check_finite, check_opt_finite,
 };
 use crate::migration::records_local::{
-    LinkPreviewDataMigrationRow, PendingSendMigrationRow, pack_ack_codes,
+    LinkPreviewDataMigrationRow, PendingSendMigrationRow, TextRulesMigrationRow, pack_ack_codes,
 };
-use rusqlite::params;
+use crate::store::text_rules::replace_text_rules_tx;
+use crate::text_rules::{TextRule, TextRuleLookIn, TextRuleMatchKind, TextRulesKind};
+use rusqlite::{TransactionBehavior, params};
 use std::sync::atomic::AtomicBool;
 
 impl LocalMigrationWriter {
@@ -35,41 +37,126 @@ impl LocalMigrationWriter {
         cancel: &AtomicBool,
     ) -> Result<usize, StorageError> {
         check_cancel(cancel)?;
-        let sql = "INSERT OR IGNORE INTO pending_sends (id, radio_id, message_id, kind_raw_value, contact_id, channel_index, is_resend, is_single_attempt, message_text, message_timestamp, local_node_name, sequence, enqueued_at, attempt_count, next_wire_attempt, ack_codes, ack_sent_at, ack_deadline) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18);";
-        self.ingest_each(rows, cancel, sql, |stmt, row| {
-            let Some(attempt_count) = row.attempt_count else {
-                return Ok(0);
-            };
-            check_finite(row.enqueued_at, "enqueued_at")?;
-            check_opt_finite(row.ack_sent_at, "ack_sent_at")?;
-            check_opt_finite(row.ack_deadline, "ack_deadline")?;
-            let ack_blob = match row.ack_codes.as_deref() {
-                Some(codes) => {
-                    let valid: Vec<Vec<u8>> =
-                        codes.iter().filter(|c| c.len() == 4).cloned().collect();
-                    let dropped = codes.len() - valid.len();
-                    if dropped > 0 {
-                        crate::mc1_log!(
-                            tracing::Level::WARN,
-                            "dropped malformed pending send ack_codes during migration",
-                            pub dropped = dropped,
-                            pub kept = valid.len()
-                        );
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let tx = self
+            .conn_mut()?
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut count = 0usize;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR IGNORE INTO _mig_pending_sends (id, radio_id, target_id, kind_raw_value, contact_id, channel_index, is_resend, is_single_attempt, message_text, message_timestamp, local_node_name, sequence, enqueued_at, attempt_count, next_wire_attempt, ack_codes, ack_sent_at, ack_deadline)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18);",
+            )?;
+            for row in rows {
+                check_cancel(cancel)?;
+                let Some(attempt_count) = row.attempt_count else {
+                    continue;
+                };
+                check_finite(row.enqueued_at, "enqueued_at")?;
+                check_opt_finite(row.ack_sent_at, "ack_sent_at")?;
+                check_opt_finite(row.ack_deadline, "ack_deadline")?;
+                let ack_blob = match row.ack_codes.as_deref() {
+                    Some(codes) => {
+                        let valid: Vec<Vec<u8>> =
+                            codes.iter().filter(|c| c.len() == 4).cloned().collect();
+                        let dropped = codes.len() - valid.len();
+                        if dropped > 0 {
+                            crate::mc1_log!(
+                                tracing::Level::WARN,
+                                "dropped malformed pending send ack_codes during migration",
+                                pub dropped = dropped,
+                                pub kept = valid.len()
+                            );
+                        }
+                        if valid.is_empty() {
+                            None
+                        } else {
+                            Some(pack_ack_codes(&valid)?)
+                        }
                     }
-                    if valid.is_empty() {
-                        None
-                    } else {
-                        Some(pack_ack_codes(&valid)?)
-                    }
+                    None => None,
+                };
+                count += stmt.execute(params![
+                    &row.id[..],
+                    &row.radio_id[..],
+                    &row.message_id[..],
+                    row.kind_raw_value,
+                    row.contact_id.as_ref().map(|b| &b[..]),
+                    row.channel_index,
+                    row.is_resend,
+                    row.is_single_attempt,
+                    &row.message_text,
+                    row.message_timestamp,
+                    row.local_node_name.as_deref(),
+                    row.sequence,
+                    row.enqueued_at,
+                    attempt_count,
+                    row.next_wire_attempt,
+                    ack_blob.as_deref(),
+                    row.ack_sent_at,
+                    row.ack_deadline,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+
+    pub fn ingest_text_rules_batch(
+        &mut self,
+        rows: &[TextRulesMigrationRow],
+        cancel: &AtomicBool,
+    ) -> Result<usize, StorageError> {
+        check_cancel(cancel)?;
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let tx = self
+            .conn_mut()?
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut sel_stmt = tx.prepare(
+                "INSERT INTO _mig_text_rules_selections (kind, mode, fixed_keys_json)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(kind) DO UPDATE SET
+                     mode = excluded.mode,
+                     fixed_keys_json = excluded.fixed_keys_json;",
+            )?;
+            for row in rows {
+                check_cancel(cancel)?;
+                let mut parsed_rules = Vec::with_capacity(row.rules.len());
+                for entry in &row.rules {
+                    let look_in = TextRuleLookIn::from_wire_str(&entry.look_in)
+                        .ok_or(StorageError::InvalidData("unknown text_rule look_in"))?;
+                    let match_kind = TextRuleMatchKind::from_wire_str(&entry.match_kind)
+                        .ok_or(StorageError::InvalidData("unknown text_rule match_kind"))?;
+                    parsed_rules.push(TextRule {
+                        id: entry.id,
+                        phrase: entry.phrase.clone(),
+                        look_in,
+                        match_kind,
+                    });
                 }
-                None => None,
-            };
-            Ok(stmt.execute(crate::store::messages::pending_send_params!(
-                row,
-                row.sequence,
-                attempt_count,
-                ack_blob.as_deref()
-            ))?)
-        })
+                replace_text_rules_tx(&tx, &parsed_rules)?;
+                for sel in &row.selections {
+                    let kind = TextRulesKind::from_wire_str(&sel.kind)
+                        .ok_or(StorageError::InvalidData("unknown text_rules kind"))?;
+                    let mode = match sel.mode.as_str() {
+                        "off" | "all" | "fixed" => sel.mode.as_str(),
+                        _ => {
+                            return Err(StorageError::InvalidData(
+                                "unknown text_rules selection mode",
+                            ));
+                        }
+                    };
+                    let fixed_keys_json = serde_json::to_string(&sel.fixed_keys)?;
+                    sel_stmt.execute(params![kind.as_sql_str(), mode, &fixed_keys_json])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(rows.len())
     }
 }

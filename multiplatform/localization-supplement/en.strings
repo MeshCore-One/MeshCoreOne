@@ -189,3 +189,6 @@
 "android_connection_status_accessibility_label" = "Radio connection status";
 "android_settings_danger_zone_alert_reset_message" = "This will erase all device data including contacts, messages, and settings.";
 "android_settings_danger_zone_alert_reset_message_ble_settings" = "This will erase all device data including contacts, messages, and settings. If this radio is paired in Android Bluetooth settings, forget it there before pairing again.";
+"android_chats_channel_not_slotted_banner_title" = "Read-only channel";
+"android_chats_channel_not_slotted_banner_subtitle" = "Not assigned to a radio slot. History stays readable until you rejoin.";
+"android_localizable_error_channel_not_slotted" = "This channel is not assigned to a radio slot.";

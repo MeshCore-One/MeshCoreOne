@@ -63,6 +63,8 @@ import one.meshcore.meshcore.MeshRequestPriority
 import one.meshcore.meshcore.TelemetryResponse
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.Uuid
+import one.meshcore.model.decodeHex
+import one.meshcore.navigation.ContactRef
 import one.meshcore.navigation.NavigationCoordinator
 import one.meshcore.navigation.PendingExternalUrl
 import one.meshcore.navigation.ShellSheetRoute
@@ -301,6 +303,19 @@ class AppRootViewModel(
         return found?.takeIf { it.radioID == activeRadioId }
     }
 
+    suspend fun fetchContactForActiveRadio(contact: ContactRef): ContactDto? = when (contact) {
+        is ContactRef.ById -> fetchContactForActiveRadio(contact.id)
+        is ContactRef.ByPublicKey -> {
+            val activeRadioId = currentRadioId()
+            val keyBytes = decodeHex(contact.publicKeyHex)
+            if (activeRadioId != null && keyBytes != null) {
+                effectiveContactStore()?.fetchContact(activeRadioId, keyBytes)
+            } else {
+                null
+            }
+        }
+    }
+
     suspend fun fetchRoomSessionForActiveRadio(id: Uuid): RemoteNodeSessionDto? {
         val activeRadioId = currentRadioId() ?: return null
         val found = activeSession?.services?.roomServerService?.fetchSession(id)
@@ -504,7 +519,7 @@ class AppRootViewModel(
             )
             is Conversation.Channel -> ChatConversationID.channel(
                 radioID = conversation.channel.radioID,
-                channelIndex = conversation.channel.index,
+                channelID = conversation.channel.id,
             )
             is Conversation.Room -> null
         }

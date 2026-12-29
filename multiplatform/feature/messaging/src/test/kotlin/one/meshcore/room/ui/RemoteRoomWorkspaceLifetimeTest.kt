@@ -89,7 +89,11 @@ class RemoteRoomWorkspaceLifetimeTest {
                 if (command.startsWith("set ")) ack.await() else "Original owner"
             }
             val session = rig.joinRoom()
-            val harness = RoomWorkspaceHarness(backgroundScope, rig.services.roomAdminService, rig.services.radioId)
+            val harness = RoomWorkspaceHarness(
+                backgroundScope,
+                rig.services.roomAdminService,
+                checkNotNull(rig.services.activeRadioId),
+            )
             val settings = harness.workspaces.family(session).roomSettings()
             settings.loadContactInfo()
             awaitCondition { settings.state.value.contactInfo.load.loaded }
@@ -126,7 +130,11 @@ class RemoteRoomWorkspaceLifetimeTest {
         ).use { rig ->
             val commands = scriptCli(rig) { "OK" }
             val session = rig.joinRoom()
-            val harness = RoomWorkspaceHarness(backgroundScope, rig.services.roomAdminService, rig.services.radioId)
+            val harness = RoomWorkspaceHarness(
+                backgroundScope,
+                rig.services.roomAdminService,
+                checkNotNull(rig.services.activeRadioId),
+            )
             val settings = harness.workspaces.family(session).roomSettings()
             settings.loadContactInfo()
             awaitCondition { commands.size == 1 && !settings.state.value.contactInfo.load.isLoading }
@@ -163,7 +171,7 @@ class RemoteRoomWorkspaceLifetimeTest {
                 val harness = RoomWorkspaceHarness(
                     backgroundScope,
                     oldRig.services.roomAdminService,
-                    oldRig.services.radioId,
+                    checkNotNull(oldRig.services.activeRadioId),
                 )
                 val settings = harness.workspaces.family(session).roomSettings()
                 settings.loadContactInfo()
@@ -193,7 +201,11 @@ class RemoteRoomWorkspaceLifetimeTest {
                 if (command.startsWith("set ")) withContext(NonCancellable) { ack.await() } else "Original"
             }
             val session = rig.joinRoom()
-            val harness = RoomWorkspaceHarness(backgroundScope, rig.services.roomAdminService, rig.services.radioId)
+            val harness = RoomWorkspaceHarness(
+                backgroundScope,
+                rig.services.roomAdminService,
+                checkNotNull(rig.services.activeRadioId),
+            )
             val old = harness.workspaces.family(session).roomSettings()
             old.loadContactInfo()
             awaitCondition { old.state.value.contactInfo.load.loaded }
@@ -221,13 +233,17 @@ class RemoteRoomWorkspaceLifetimeTest {
             withIdleRustRuntime { replacementRuntime ->
                 rig.link.onRequestStatus = { _, _ -> StatusWireReply.NoReply(5_000u) }
                 val session = rig.joinRoom()
-                val harness = RoomWorkspaceHarness(backgroundScope, rig.services.roomAdminService, rig.services.radioId)
+                val harness = RoomWorkspaceHarness(
+                    backgroundScope,
+                    rig.services.roomAdminService,
+                    checkNotNull(rig.services.activeRadioId),
+                )
                 val vm = harness.workspaces.family(session).roomStatus()
                 vm.requestStatus()
                 awaitCondition { rig.link.requestStatusCalls.size == 1 }
                 assertEquals(1, rig.link.requestStatusCalls.size)
                 harness.currentRoom = RoomAdminService(
-                    replacementRuntime.roomStore { rig.services.radioId },
+                    replacementRuntime.roomStore { checkNotNull(rig.services.activeRadioId) },
                     engine = replacementRuntime.host,
                 )
                 rig.manager.disconnect()
@@ -307,7 +323,7 @@ class RemoteRoomWorkspaceLifetimeTest {
         withIdleRustRuntime { runtime ->
             val contact = testContact()
             runtime.seedBackup(
-                devices = listOf(seedDevice(testUuid(91), contact.radioID, ByteArray(32) { 0x01 }, emptyList())),
+                devices = listOf(seedDevice(contact.radioID, ByteArray(32) { 0x01 }, emptyList())),
                 contacts = listOf(contact),
             )
             val backing = runtime.contactStore

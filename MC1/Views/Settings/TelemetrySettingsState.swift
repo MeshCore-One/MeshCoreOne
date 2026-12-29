@@ -278,7 +278,8 @@ final class TelemetrySettingsState {
 
   private func fetchChatContacts(radioID: UUID) async throws -> [ContactDTO] {
     guard let contactService else { return [] }
-    return try await contactService.getContacts(radioID: radioID).filter { $0.type == .chat }
+    return try await contactService.getContacts(radioID: radioID)
+      .filter { $0.type == .chat && !$0.isVirtualLocalCli }
   }
 
   private func setPermissions(contactID: UUID, telemetryBits: ContactFlags) async throws -> ContactDTO {

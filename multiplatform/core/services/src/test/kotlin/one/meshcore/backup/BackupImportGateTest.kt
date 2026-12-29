@@ -13,18 +13,17 @@ import kotlinx.serialization.json.jsonPrimitive
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.Uuid
 import one.meshcore.rust.backup.toBackupImportResult
+import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.rust.previewBackupJsonViaRust
 import one.meshcore.rust.roundTripBackupJsonObjectViaRust
 import one.meshcore.rust.roundTripBackupJsonViaRust
 import one.meshcore.rust.stores.toDomainDto
-import one.meshcore.rustffi.toFfiBytes
 import one.meshcore.testing.backup.BACKUP_FORMAT_CURRENT_VERSION
 import one.meshcore.testing.backup.BACKUP_FORMAT_LEGACY_VERSION
 import one.meshcore.testing.backup.backupJson
 import one.meshcore.testing.backup.buildBackupFixtureJson
 import one.meshcore.testing.backup.loadBackupFixture
 import one.meshcore.testing.testContactDto
-import uniffi.mc1_ffi.FfiAffectedChannelSlots
 import uniffi.mc1_ffi.FfiImportResult
 import uniffi.mc1_store.BackupModelKind
 import uniffi.mc1_store.ImportedDeviceSummary
@@ -95,13 +94,16 @@ class BackupFixtureDecodeTest {
         val device = root.getValue("devices").jsonArray.single().jsonObject
         assertEquals(radioId, device.getValue("radioID").jsonPrimitive.content)
         assertContentEquals(devicePublicKey, Base64.decode(device.getValue("publicKey").jsonPrimitive.content))
-        val methods = device.getValue("connectionMethods").jsonArray
-        assertEquals(1, methods.size)
-        val wifi = assertNotNull(methods.single().jsonObject["wifi"]?.jsonObject)
+        assertFalse("id" in device)
+        assertFalse("isActive" in device)
+        assertEquals("importedUnpaired", device.getValue("pairingState").jsonPrimitive.content)
+        val endpoints = device.getValue("endpoints").jsonArray
+        assertEquals(1, endpoints.size)
+        val wifi = assertNotNull(endpoints.single().jsonObject["wifi"]?.jsonObject)
         assertEquals("192.168.1.50", wifi.getValue("host").jsonPrimitive.content)
         assertEquals(5000, wifi.getValue("port").jsonPrimitive.int)
         assertEquals("Base Camp", wifi.getValue("displayName").jsonPrimitive.content)
-        assertTrue(methods.none { "bluetooth" in it.jsonObject })
+        assertTrue(endpoints.none { "bluetooth" in it.jsonObject })
         assertEquals(
             listOf("US915", "EU868"),
             device.getValue("knownRegions").jsonArray.map { it.jsonPrimitive.content },
@@ -123,7 +125,7 @@ class BackupFixtureDecodeTest {
 
         val session = root.getValue("remoteNodeSessions").jsonArray.single().jsonObject
         assertFalse("textRulesOverride" in session)
-        assertFalse(session.getValue("isConnected").jsonPrimitive.boolean)
+        assertFalse("isConnected" in session)
 
         val reaction = root.getValue("reactions").jsonArray.single().jsonObject
         assertEquals("👍", reaction.getValue("emoji").jsonPrimitive.content)
@@ -191,7 +193,7 @@ class BackupFixtureEncodeTest {
         assertFalse(encoded.contains("\n"), "export must be single-line compact JSON")
 
         val repreview = previewBackupJsonViaRust(encoded)
-        assertEquals(BACKUP_FORMAT_LEGACY_VERSION, repreview.version)
+        assertEquals(BACKUP_FORMAT_CURRENT_VERSION, repreview.version)
         assertTrue(repreview.manifestValid)
         assertEquals(1, repreview.deviceCount)
         assertEquals(1, repreview.contactCount)
@@ -236,7 +238,7 @@ class BackupFixtureEncodeTest {
         val radioId = Uuid.normalized("10000000-0000-4000-8000-000000000002")
         val msg = RustMessageDto(
             ackCode = null,
-            channelIndex = 0u,
+            channelId = Uuid.normalized("10000000-0000-4000-8000-000000000003").toFfiBytes(),
             contactId = null,
             containsSelfMention = false,
             createdAt = 1_700_000_000.0,
@@ -278,6 +280,10 @@ class BackupFixtureEncodeTest {
             timestamp = 1_700_000_000u,
             timestampCorrected = false,
             transportRawValue = null,
+            hasInlineMedia = false,
+            hasWireSendTime = true,
+            mediaBlob = null,
+            payloadKind = uniffi.mc1_store.MessagePayloadKind.TEXT,
         )
         assertEquals(-92, msg.toDomainDto().rssi)
         assertNull(msg.copy(rssi = null).toDomainDto().rssi)
@@ -461,10 +467,6 @@ class BackupImportResultTest {
                 BackupModelKind.NODE_STATUS_SNAPSHOTS to PerTypeCounts(113uL, 0uL, 127uL, 0uL),
                 BackupModelKind.DISCOVERED_NODES to PerTypeCounts(131uL, 0uL, 137uL, 139uL),
             ),
-            channelSlotsAffected = listOf(
-                FfiAffectedChannelSlots(radioA.toFfiBytes(), byteArrayOf(1, 3)),
-                FfiAffectedChannelSlots(radioB.toFfiBytes(), byteArrayOf(2)),
-            ),
             restoredDevices = listOf(
                 ImportedDeviceSummary(radioA.toFfiBytes(), "NodeA"),
                 ImportedDeviceSummary(radioB.toFfiBytes(), "NodeB"),
@@ -507,7 +509,6 @@ class BackupImportResultTest {
         assertEquals(131, mapped.discoveredNodesInserted)
         assertEquals(137, mapped.discoveredNodesSkipped)
         assertEquals(139, mapped.discoveredNodesDropped)
-        assertEquals(mapOf(radioA to setOf(1, 3), radioB to setOf(2)), mapped.channelSlotsAffected)
         assertTrue(mapped.userDefaultsRestored)
         assertEquals(
             listOf(

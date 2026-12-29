@@ -17,6 +17,7 @@ import one.meshcore.backup.NodeStatusSnapshotDto
 import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.battery.BatteryOcv
 import one.meshcore.battery.OCVPreset
+import one.meshcore.battery.OcvCurveError
 import one.meshcore.contact.ContactLocalFieldsPatch
 import one.meshcore.contact.ContactService
 import one.meshcore.contact.ContactStore
@@ -757,7 +758,7 @@ class NodeStatusViewModelSnapshotTest {
                 runtime.contactStore.fetchContact(contactId)?.ocvPreset,
             )
             assertEquals(
-                NodeSectionError.Message(NodeStatusViewModel.OCV_SAVE_NO_CONTACT_KEY),
+                OcvCurveError.SaveNoContact,
                 vm.state.value.ocvError,
             )
         }
@@ -841,7 +842,7 @@ class NodeStatusViewModelSnapshotTest {
             vm.commitOcvValues(bad)
             runCurrent()
             assertEquals(OCVPreset.LI_ION, vm.state.value.ocvPreset)
-            assertEquals("not_descending", (vm.state.value.ocvError as? NodeSectionError.Message)?.text)
+            assertEquals(OcvCurveError.NotDescending, vm.state.value.ocvError)
             assertNull(runtime.contactStore.fetchContact(contactId)?.customOCVArrayString)
         }
     }
@@ -857,7 +858,7 @@ class NodeStatusViewModelSnapshotTest {
             runCurrent()
             assertTrue(vm.state.value.ocvLoaded)
             assertEquals(
-                NodeSectionError.Message(NodeStatusViewModel.OCV_LOAD_FAILED_KEY),
+                OcvCurveError.LoadFailed,
                 vm.state.value.ocvError,
             )
         }
@@ -907,7 +908,7 @@ class NodeStatusViewModelSnapshotTest {
             vm.selectOcvPreset(OCVPreset.LI_ION)
             awaitRust { !vm.state.value.isSavingOcv && vm.state.value.ocvError != null }
             assertEquals(
-                NodeSectionError.Message(NodeStatusViewModel.OCV_SAVE_FAILED_KEY),
+                OcvCurveError.SaveFailed,
                 vm.state.value.ocvError,
             )
             assertEquals(OCVPreset.LI_FE_PO4.rawValue, runtime.contactStore.fetchContact(repeaterContactId)?.ocvPreset)

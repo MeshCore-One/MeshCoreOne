@@ -24,7 +24,6 @@ struct TelemetrySharingStateTests {
     environment: UInt8 = 0
   ) -> DeviceDTO {
     DeviceDTO(
-      id: UUID(),
       radioID: radioID,
       publicKey: Data(repeating: 0xC2, count: ProtocolLimits.publicKeySize),
       nodeName: "Relay",
@@ -52,7 +51,7 @@ struct TelemetrySharingStateTests {
       advertLocationPolicy: 0,
       lastConnected: Date(),
       lastContactSync: 0,
-      isActive: true,
+      pairingState: .paired,
       ocvPreset: nil,
       customOCVArrayString: nil
     )

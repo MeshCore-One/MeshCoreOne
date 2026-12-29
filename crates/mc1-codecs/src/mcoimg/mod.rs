@@ -400,6 +400,30 @@ pub fn encode_channel_data(text: &str, sender_name: &str) -> Result<Vec<u8>, Mco
     Ok(encode_channel_app_data_envelope(&payload, sender_name))
 }
 
+pub fn decode_app_payload(payload: &[u8]) -> McoImageContent {
+    let Some(&header) = payload.first() else {
+        return McoImageContent::Damaged;
+    };
+    if (header >> SUBTYPE_SHIFT) != SUBTYPE {
+        return McoImageContent::Damaged;
+    }
+    let version = header & VERSION_MASK;
+    let body = &payload[1..];
+    match version {
+        V3_VERSION => match decode_v3_body(body) {
+            Ok(image) => McoImageContent::Raster { image },
+            Err(McoImageError::Unsupported) => McoImageContent::Unsupported,
+            Err(McoImageError::Damaged) => McoImageContent::Damaged,
+        },
+        V4_VERSION => match decode_v4_body(body) {
+            Ok(document) => McoImageContent::Document { document },
+            Err(McoImageError::Unsupported) => McoImageContent::Unsupported,
+            Err(McoImageError::Damaged) => McoImageContent::Damaged,
+        },
+        _ => McoImageContent::Unsupported,
+    }
+}
+
 pub fn decode_text(text: &str) -> Option<McoImageContent> {
     let (trimmed, version, _) = parse_prefix(text)?;
     if version != V3_VERSION && version != V4_VERSION {

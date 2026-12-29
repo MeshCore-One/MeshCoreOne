@@ -623,7 +623,6 @@ struct ContactsViewModelTests {
     let radioID = UUID()
     let services = try ServiceContainer.forTesting(radioID: radioID)
     let device = DeviceDTO.testFixture(
-      id: radioID,
       radioID: radioID,
       publicKey: Data(repeating: 0x22, count: 32),
       nodeName: "Radio"

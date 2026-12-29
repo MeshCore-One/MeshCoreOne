@@ -2,28 +2,37 @@ use crate::backup::{
     UnlinkGuard, VfsStagingCleanup,
     dto::{
         BackupManifest, BlockedChannelSenderDto, ChannelDto, ContactDto, DeviceDto,
-        DiscoveredNodeDto, MessageDto, MessageRepeatDto, NodeStatusSnapshotDto, ReactionDto,
-        RemoteNodeSessionDto, RoomMessageDto, SavedTracePathDto,
+        DiscoveredNodeDto, MessageDto, MessagePayloadKind, MessageRepeatDto, NodeStatusSnapshotDto,
+        ReactionDto, RemoteNodeSessionDto, RoomMessageDto, SavedTracePathDto,
     },
     preferences::BackupUserDefaultsDto,
     serde_codecs::deserialize_finite_number,
+    wire_v1_v2::{
+        StagedChannelWire, StagedDeviceWire, StagedMessageWire, StagedReactionWire,
+        StagedRoomMessageWire, StagedSessionWire, upcast_legacy_media_fields,
+    },
 };
+use crate::channel_slots::canonical_channel_secret;
 use crate::codec::uuid_v4::new_uuid_v4;
 use crate::error::{
     BackupError, MAX_BACKUP_COMPRESSED_BYTES, MAX_BACKUP_UNCOMPRESSED_BYTES,
     MAX_SUPPORTED_BACKUP_VERSION, StorageError,
 };
 use crate::store::{
-    channels::CHANNEL_SELECT_COLS,
+    channels::CHANNEL_STAGE_COLS,
     diagnostics::SNAPSHOT_SELECT_COLS,
     discovered_nodes::DISCOVERED_NODE_SELECT_COLS,
-    messages::{MESSAGE_COLS, MESSAGE_REPEAT_SELECT_COLS, resolve_message_dto_transport},
+    messages::{
+        MESSAGE_DIRECTION_OUTGOING, MESSAGE_REPEAT_SELECT_COLS, MESSAGE_STAGE_COLS,
+        compute_text_searchable_override, resolve_message_dto_transport,
+    },
     reactions::REACTION_SELECT_COLS,
-    rooms::{ROOM_MESSAGE_SELECT_COLS, SESSION_SELECT_COLS},
+    rooms::{ROOM_MESSAGE_STAGE_COLS, SESSION_STAGE_COLS},
     text_rules::BLOCKED_SENDER_SELECT_COLS,
 };
 use flate2::bufread::DeflateDecoder;
 use mc1_codecs::format_uuid_upper;
+use mc1_codecs::media::{MessageTransport, has_inline_media_text};
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, Statement, Transaction, TransactionBehavior, params,
 };
@@ -115,8 +124,9 @@ pub fn open_staging_connection_with_vfs(
 
 pub fn create_staging_indexes(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_staging_messages_radio_ch ON messages(radio_id, channel_index);
-         CREATE INDEX IF NOT EXISTS idx_staging_reactions_radio_ch ON reactions(radio_id, channel_index);",
+        "CREATE INDEX IF NOT EXISTS idx_staging_messages_radio_ch ON messages(radio_id, channel_id);
+         CREATE INDEX IF NOT EXISTS idx_staging_messages_radio_legacy_ch ON messages(radio_id, legacy_channel_index);
+         CREATE INDEX IF NOT EXISTS idx_staging_reactions_radio_msg ON reactions(radio_id, message_id);",
     )?;
     Ok(())
 }
@@ -130,18 +140,18 @@ pub(crate) fn insert_sql(table: &str, cols: &str) -> String {
     format!("INSERT INTO {table} ({cols}) VALUES ({placeholders});")
 }
 
-const STAGING_DEVICE_COLS: &str = "id, radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, client_repeat, path_hash_mode, default_flood_scope_name, pre_repeat_frequency, pre_repeat_bandwidth, pre_repeat_spreading_factor, pre_repeat_coding_rate, manual_add_contacts, auto_add_config, auto_add_max_hops, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, is_active, ocv_preset, applied_radio_preset_id, custom_ocv_array_string, connection_methods_json, known_regions_json";
+const STAGING_DEVICE_COLS: &str = "radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, client_repeat, path_hash_mode, default_flood_scope_name, pre_repeat_frequency, pre_repeat_bandwidth, pre_repeat_spreading_factor, pre_repeat_coding_rate, manual_add_contacts, auto_add_config, auto_add_max_hops, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, pairing_state, ocv_preset, applied_radio_preset_id, custom_ocv_array_string, endpoints_json, known_regions_json";
 const STAGING_CONTACT_COLS: &str = "id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, last_heard_timestamp, nickname, is_blocked, is_muted, is_favorite, is_pinned, last_message_date, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version, avatar_image_data";
 const STAGING_TRACE_PATH_COLS: &str = "id, radio_id, name, path_bytes, hash_size, created_date";
 const STAGING_TRACE_RUN_COLS: &str =
     "id, saved_path_id, date, success, round_trip_ms, hops_data, end_snr";
 
 pub(crate) fn insert_device(stmt: &mut Statement<'_>, d: &DeviceDto) -> Result<(), BackupError> {
-    let methods_json = serde_json::to_string(&d.connection_methods)?;
+    let endpoints_json = serde_json::to_string(&d.endpoints)?;
     let regions_json = serde_json::to_string(&d.known_regions)?;
     stmt.execute(crate::store::devices::radio_params!(
         d,
-        &methods_json,
+        &endpoints_json,
         &regions_json
     ))?;
     Ok(())
@@ -179,13 +189,19 @@ pub(crate) fn insert_contact(stmt: &mut Statement<'_>, c: &ContactDto) -> Result
     Ok(())
 }
 
-pub(crate) fn insert_channel(stmt: &mut Statement<'_>, c: &ChannelDto) -> Result<(), BackupError> {
+pub(crate) fn insert_staged_channel(
+    stmt: &mut Statement<'_>,
+    c: &ChannelDto,
+    legacy_channel_index: Option<u8>,
+) -> Result<(), BackupError> {
+    let canonical_secret = canonical_channel_secret(&c.secret);
     match stmt.execute(params![
         &c.id[..],
         &c.radio_id[..],
-        c.index,
         &c.name,
         &c.secret[..],
+        canonical_secret,
+        c.kind.as_sql_str(),
         c.is_enabled,
         c.last_message_date,
         c.unread_count,
@@ -193,7 +209,8 @@ pub(crate) fn insert_channel(stmt: &mut Statement<'_>, c: &ChannelDto) -> Result
         c.notification_level,
         c.is_pinned,
         c.region_scope.as_deref(),
-        &c.flood_scope_mode_raw_value
+        &c.flood_scope_mode_raw_value,
+        legacy_channel_index
     ]) {
         Ok(_) => Ok(()),
         Err(rusqlite::Error::SqliteFailure(err, _))
@@ -205,18 +222,94 @@ pub(crate) fn insert_channel(stmt: &mut Statement<'_>, c: &ChannelDto) -> Result
     }
 }
 
-pub(crate) fn insert_message(stmt: &mut Statement<'_>, m: &MessageDto) -> Result<(), BackupError> {
+pub(crate) fn insert_staged_message(
+    stmt: &mut Statement<'_>,
+    m: &MessageDto,
+    legacy_is_read: Option<bool>,
+    legacy_channel_index: Option<u8>,
+    explicit_has_wire_send_time: bool,
+) -> Result<(), BackupError> {
     let matches_json = serde_json::to_string(&m.region_scope_matches)?;
-    let transport = resolve_message_dto_transport(m);
-    stmt.execute(crate::store::messages::message_params!(
-        m,
+    let transport = if m.payload_kind != MessagePayloadKind::Text {
+        m.payload_kind.to_transport()
+    } else {
+        match m.transport_raw_value {
+            Some(raw) => MessageTransport::from_i64(i64::from(raw)),
+            None if legacy_channel_index.is_some() => MessageTransport::infer(
+                legacy_channel_index,
+                m.direction == MESSAGE_DIRECTION_OUTGOING,
+                &m.text,
+                m.sender_timestamp,
+                m.sender_node_name.as_deref(),
+                m.deduplication_key.as_deref(),
+            ),
+            None => resolve_message_dto_transport(m),
+        }
+    };
+    let effective_ts = if m.timestamp == 0 {
+        m.created_at.clamp(0.0, f64::from(u32::MAX)) as u32
+    } else {
+        m.timestamp
+    };
+    let upcast = upcast_legacy_media_fields(
+        transport,
+        m.payload_kind,
+        m.media_blob.as_deref(),
+        m.has_wire_send_time,
+        explicit_has_wire_send_time,
+        &m.text,
+        effective_ts,
+        m.sender_timestamp,
+        m.sender_node_name.as_deref(),
+    );
+    stmt.execute(params![
+        &m.id[..],
+        &m.radio_id[..],
+        m.contact_id.as_ref().map(|b| &b[..]),
+        m.channel_id.as_ref().map(|b| &b[..]),
+        &m.text,
         m.timestamp,
+        m.created_at,
         m.sort_date,
-        m.deduplication_key.as_deref(),
+        m.direction,
+        m.status.as_sql_str(),
+        m.text_type,
+        m.ack_code,
+        m.path_length,
+        m.snr,
+        m.rssi,
+        m.path_nodes.as_deref(),
+        m.sender_key_prefix.as_deref(),
+        m.sender_node_name.as_deref(),
+        m.reply_to_id.as_ref().map(|b| &b[..]),
+        m.round_trip_time,
+        m.heard_repeats,
+        m.send_count,
+        m.retry_attempt,
+        m.max_retry_attempts,
+        Option::<&str>::None,
+        m.link_preview_url.as_deref(),
+        m.link_preview_title.as_deref(),
+        m.contains_self_mention,
+        m.mention_seen,
+        m.failure_seen,
+        m.timestamp_corrected,
+        m.sender_timestamp,
+        m.reaction_summary.as_deref(),
+        m.reaction_target_message_id.as_ref().map(|b| &b[..]),
+        m.reaction_sender_name.as_deref(),
         m.route_type.map(i64::from),
+        m.region_scope.as_deref(),
         &matches_json,
-        transport.as_i64()
-    ))?;
+        upcast.payload_kind.to_transport().as_i64(),
+        upcast.payload_kind.as_sql_str(),
+        upcast.media_blob.as_deref(),
+        upcast.has_wire_send_time,
+        upcast.has_inline_media,
+        upcast.searchable_override.as_deref(),
+        legacy_is_read,
+        legacy_channel_index,
+    ])?;
     Ok(())
 }
 
@@ -228,11 +321,25 @@ pub(crate) fn insert_message_repeat(
     Ok(())
 }
 
-pub(crate) fn insert_reaction(
+pub(crate) fn insert_staged_reaction(
     stmt: &mut Statement<'_>,
     r: &ReactionDto,
+    legacy_channel_index: Option<u8>,
 ) -> Result<(), BackupError> {
-    stmt.execute(crate::store::reactions::reaction_params!(r))?;
+    stmt.execute(params![
+        &r.id[..],
+        &r.message_id[..],
+        &r.emoji,
+        &r.sender_name,
+        &r.message_hash,
+        &r.raw_text,
+        r.received_at,
+        r.contact_id.as_ref().map(|b| &b[..]),
+        &r.radio_id[..],
+        r.status.as_i64(),
+        r.failure_seen,
+        legacy_channel_index,
+    ])?;
     Ok(())
 }
 
@@ -254,7 +361,13 @@ pub(crate) fn insert_room_message(
     stmt: &mut Statement<'_>,
     m: &RoomMessageDto,
 ) -> Result<(), BackupError> {
-    stmt.execute(crate::store::rooms::room_message_params!(m))?;
+    let has_inline_media = has_inline_media_text(&m.text);
+    let searchable_override = compute_text_searchable_override(&m.text);
+    stmt.execute(crate::store::rooms::room_message_stage_params!(
+        m,
+        has_inline_media,
+        searchable_override.as_deref()
+    ))?;
     Ok(())
 }
 
@@ -428,6 +541,16 @@ pub(crate) struct SeedContext<'a, 'c> {
     pub abort_error: Option<BackupError>,
     pub seen_keys: BTreeSet<&'static str>,
     pub version: Option<i64>,
+    pub saw_v1_v2_device: bool,
+    pub saw_v3_device: bool,
+    pub saw_v1_v2_session: bool,
+    pub saw_v1_v2_channel: bool,
+    pub saw_v3_channel: bool,
+    pub saw_v1_v2_message: bool,
+    pub saw_v3_message: bool,
+    pub saw_v1_v2_reaction: bool,
+    pub saw_v1_v2_room_message: bool,
+    pub saw_v3_room_message: bool,
     pub export_date: Option<f64>,
     pub app_version: Option<String>,
     pub app_build: Option<String>,
@@ -510,7 +633,29 @@ impl<'de> Visitor<'de> for &mut SeedContext<'_, '_> {
                 "appVersion" => self.app_version = Some(map.next_value()?),
                 "appBuild" => self.app_build = Some(map.next_value()?),
                 "manifest" => self.manifest = Some(map.next_value()?),
-                "devices" => seq_arm!("devices", STAGING_DEVICE_COLS, device_count, insert_device),
+                "devices" => {
+                    let sql = insert_sql("devices", STAGING_DEVICE_COLS);
+                    let mut stmt = self.tx.prepare(&sql).map_err(|e| {
+                        self.set_abort(e.into());
+                        A::Error::custom("staging prepare failed")
+                    })?;
+                    let (mut saw_v1_v2, mut saw_v3) = (false, false);
+                    map.next_value_seed(SeqSeed {
+                        ctx: self,
+                        count_field: |m| &mut m.device_count,
+                        insert: |item: &StagedDeviceWire| {
+                            if item.is_v1_v2() {
+                                saw_v1_v2 = true;
+                            } else {
+                                saw_v3 = true;
+                            }
+                            insert_device(&mut stmt, item.as_device())
+                        },
+                        _marker: PhantomData,
+                    })?;
+                    self.saw_v1_v2_device |= saw_v1_v2;
+                    self.saw_v3_device |= saw_v3;
+                }
                 "contacts" => {
                     seq_arm!(
                         "contacts",
@@ -520,38 +665,118 @@ impl<'de> Visitor<'de> for &mut SeedContext<'_, '_> {
                     )
                 }
                 "channels" => {
-                    seq_arm!(
-                        "channels",
-                        CHANNEL_SELECT_COLS,
-                        channel_count,
-                        insert_channel
-                    )
+                    let cols = format!("{CHANNEL_STAGE_COLS}, legacy_channel_index");
+                    let sql = insert_sql("channels", &cols);
+                    let mut stmt = self.tx.prepare(&sql).map_err(|e| {
+                        self.set_abort(e.into());
+                        A::Error::custom("staging prepare failed")
+                    })?;
+                    let (mut saw_v1_v2, mut saw_v3) = (false, false);
+                    map.next_value_seed(SeqSeed {
+                        ctx: self,
+                        count_field: |m| &mut m.channel_count,
+                        insert: |item: &StagedChannelWire| {
+                            if item.saw_v1_v2 {
+                                saw_v1_v2 = true;
+                            } else {
+                                saw_v3 = true;
+                            }
+                            insert_staged_channel(&mut stmt, &item.dto, item.legacy_channel_index)
+                        },
+                        _marker: PhantomData,
+                    })?;
+                    self.saw_v1_v2_channel |= saw_v1_v2;
+                    self.saw_v3_channel |= saw_v3;
                 }
-                "messages" => seq_arm!("messages", MESSAGE_COLS, message_count, insert_message),
+                "messages" => {
+                    let sql = insert_sql("messages", MESSAGE_STAGE_COLS);
+                    let mut stmt = self.tx.prepare(&sql).map_err(|e| {
+                        self.set_abort(e.into());
+                        A::Error::custom("staging prepare failed")
+                    })?;
+                    let (mut saw_v1_v2, mut saw_v3) = (false, false);
+                    map.next_value_seed(SeqSeed {
+                        ctx: self,
+                        count_field: |m| &mut m.message_count,
+                        insert: |item: &StagedMessageWire| {
+                            saw_v1_v2 |= item.saw_v1_v2;
+                            saw_v3 |= item.saw_v3_message;
+                            insert_staged_message(
+                                &mut stmt,
+                                &item.dto,
+                                item.legacy_is_read,
+                                item.legacy_channel_index,
+                                item.saw_explicit_has_wire_send_time,
+                            )
+                        },
+                        _marker: PhantomData,
+                    })?;
+                    self.saw_v1_v2_message |= saw_v1_v2;
+                    self.saw_v3_message |= saw_v3;
+                }
                 "messageRepeats" => seq_arm!(
                     "message_repeats",
                     MESSAGE_REPEAT_SELECT_COLS,
                     message_repeat_count,
                     insert_message_repeat
                 ),
-                "reactions" => seq_arm!(
-                    "reactions",
-                    REACTION_SELECT_COLS,
-                    reaction_count,
-                    insert_reaction
-                ),
-                "roomMessages" => seq_arm!(
-                    "room_messages",
-                    ROOM_MESSAGE_SELECT_COLS,
-                    room_message_count,
-                    insert_room_message
-                ),
-                "remoteNodeSessions" => seq_arm!(
-                    "remote_node_sessions",
-                    SESSION_SELECT_COLS,
-                    remote_node_session_count,
-                    insert_session
-                ),
+                "reactions" => {
+                    let cols = format!("{REACTION_SELECT_COLS}, legacy_channel_index");
+                    let sql = insert_sql("reactions", &cols);
+                    let mut stmt = self.tx.prepare(&sql).map_err(|e| {
+                        self.set_abort(e.into());
+                        A::Error::custom("staging prepare failed")
+                    })?;
+                    let mut saw_v1_v2 = false;
+                    map.next_value_seed(SeqSeed {
+                        ctx: self,
+                        count_field: |m| &mut m.reaction_count,
+                        insert: |item: &StagedReactionWire| {
+                            saw_v1_v2 |= item.saw_v1_v2;
+                            insert_staged_reaction(&mut stmt, &item.dto, item.legacy_channel_index)
+                        },
+                        _marker: PhantomData,
+                    })?;
+                    self.saw_v1_v2_reaction |= saw_v1_v2;
+                }
+                "roomMessages" => {
+                    let sql = insert_sql("room_messages", ROOM_MESSAGE_STAGE_COLS);
+                    let mut stmt = self.tx.prepare(&sql).map_err(|e| {
+                        self.set_abort(e.into());
+                        A::Error::custom("staging prepare failed")
+                    })?;
+                    let (mut saw_v1_v2, mut saw_v3) = (false, false);
+                    map.next_value_seed(SeqSeed {
+                        ctx: self,
+                        count_field: |m| &mut m.room_message_count,
+                        insert: |item: &StagedRoomMessageWire| {
+                            saw_v1_v2 |= item.saw_v1_v2;
+                            saw_v3 |= item.saw_v3;
+                            insert_room_message(&mut stmt, &item.dto)
+                        },
+                        _marker: PhantomData,
+                    })?;
+                    self.saw_v1_v2_room_message |= saw_v1_v2;
+                    self.saw_v3_room_message |= saw_v3;
+                }
+                "remoteNodeSessions" => {
+                    let sql = insert_sql("remote_node_sessions", SESSION_STAGE_COLS);
+                    let mut stmt = self.tx.prepare(&sql).map_err(|e| {
+                        self.set_abort(e.into());
+                        A::Error::custom("staging prepare failed")
+                    })?;
+                    let mut saw_legacy = false;
+                    map.next_value_seed(SeqSeed {
+                        ctx: self,
+                        count_field: |m| &mut m.remote_node_session_count,
+                        insert: |item: &StagedSessionWire| {
+                            saw_legacy |= item.saw_legacy_fields;
+                            insert_session(&mut stmt, &item.dto)
+                        },
+                        _marker: PhantomData,
+                    })?;
+                    self.saw_v1_v2_session |= saw_legacy;
+                }
                 "savedTracePaths" => {
                     let path_sql = insert_sql("saved_trace_paths", STAGING_TRACE_PATH_COLS);
                     let run_sql = insert_sql("trace_path_runs", STAGING_TRACE_RUN_COLS);
@@ -707,6 +932,16 @@ pub fn stage_backup_reader_with_limits_and_vfs<R: Read>(
         abort_error: None,
         seen_keys: BTreeSet::new(),
         version: None,
+        saw_v1_v2_device: false,
+        saw_v3_device: false,
+        saw_v1_v2_session: false,
+        saw_v1_v2_channel: false,
+        saw_v3_channel: false,
+        saw_v1_v2_message: false,
+        saw_v3_message: false,
+        saw_v1_v2_reaction: false,
+        saw_v1_v2_room_message: false,
+        saw_v3_room_message: false,
         export_date: None,
         app_version: None,
         app_build: None,
@@ -788,6 +1023,21 @@ pub fn stage_backup_reader_with_limits_and_vfs<R: Read>(
         return Err(BackupError::InvalidFile);
     }
     let version = ctx.version.ok_or(BackupError::InvalidFile)?;
+    if (version <= 2
+        && (ctx.saw_v3_device
+            || ctx.saw_v3_channel
+            || ctx.saw_v3_message
+            || ctx.saw_v3_room_message))
+        || (version >= 3
+            && (ctx.saw_v1_v2_device
+                || ctx.saw_v1_v2_session
+                || ctx.saw_v1_v2_channel
+                || ctx.saw_v1_v2_message
+                || ctx.saw_v1_v2_reaction
+                || ctx.saw_v1_v2_room_message))
+    {
+        return Err(BackupError::InvalidFile);
+    }
     let manifest = ctx.manifest.ok_or(BackupError::InvalidFile)?;
     if manifest != ctx.observed {
         return Err(BackupError::CorruptedManifest);

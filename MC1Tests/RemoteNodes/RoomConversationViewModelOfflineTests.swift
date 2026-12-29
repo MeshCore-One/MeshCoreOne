@@ -2,6 +2,7 @@ import Foundation
 @testable import MC1
 @testable import MC1Services
 @testable import MC1TestSupport
+import Synchronization
 import Testing
 
 @Suite("RoomConversationViewModel offline load")
@@ -112,5 +113,123 @@ struct RoomConversationViewModelOfflineTests {
     await viewModel.loadMessages(for: session)
     #expect(viewModel.lastLoadFailed)
     #expect(viewModel.messages.map(\.id) == [savedID])
+  }
+
+  @Test
+  func `hasInlineMedia false makes zero media-decoder calls while true prebakes off MainActor`() async throws {
+    let store = try makeStore()
+    let radioID = UUID()
+    let session = RemoteNodeSessionDTO(
+      radioID: radioID,
+      publicKey: Data(repeating: 0xAA, count: 32),
+      name: "Media Prebake Room",
+      role: .roomServer,
+      isConnected: false
+    )
+    try await store.saveRemoteNodeSessionDTO(session)
+
+    let raster = MCOImageRaster(width: 2, height: 2, profile: 0, pixels: [0, 1, 1, 0])
+    let im4Text = try MCOImageCodec.encodeRaster(raster, transport: .direct, senderNameByteCount: 0, nonce: 11).text
+    let sq1Text = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
+
+    let plainMsg = RoomMessageDTO(
+      sessionID: session.id,
+      authorKeyPrefix: Data([0x11, 0x22, 0x33, 0x44]),
+      authorName: "Alice",
+      text: "Plain message without inline media",
+      timestamp: 1_700_000_100,
+      hasInlineMedia: false
+    )
+    try await store.saveRoomMessage(plainMsg)
+
+    let flaggedFalseMsg = RoomMessageDTO(
+      sessionID: session.id,
+      authorKeyPrefix: Data([0x11, 0x22, 0x33, 0x44]),
+      authorName: "Alice",
+      text: "im4:fake sq1:fake",
+      timestamp: 1_700_000_110,
+      hasInlineMedia: false
+    )
+
+    struct CallLog: Sendable {
+      var mcoCalls = 0
+      var seqCalls = 0
+      var calledOnMain = false
+    }
+    let log = Mutex(CallLog())
+    let spyDecoders = MessageMediaDecoders(
+      decodeMCOImageText: { text in
+        let onMain = Thread.isMainThread
+        log.withLock {
+          $0.mcoCalls += 1
+          $0.calledOnMain = $0.calledOnMain || onMain
+        }
+        return MCOImageCodec.content(from: text)
+      },
+      decodeMCOImageBytes: { MCOImageCodec.decode(bytes: $0) },
+      parseMeshSeqText: { text in
+        let onMain = Thread.isMainThread
+        log.withLock {
+          $0.seqCalls += 1
+          $0.calledOnMain = $0.calledOnMain || onMain
+        }
+        return MeshSeqCodec.parsedSequenceMessage(from: text)
+      },
+      parseMeshSeqBytes: { MeshSeqCodec.parsedSequenceMessage(fromBytes: $0) }
+    )
+
+    let viewModel = RoomConversationViewModel(mediaDecoders: spyDecoders)
+    viewModel.configure(
+      roomServerService: { nil },
+      dataStore: { store },
+      syncCoordinator: { nil },
+      notificationService: { nil }
+    )
+
+    await viewModel.loadMessages(for: session)
+    viewModel.appendMessageIfNew(flaggedFalseMsg)
+    viewModel.refreshTiledRows()
+
+    let afterPlain = log.withLock { $0 }
+    #expect(afterPlain.mcoCalls == 0)
+    #expect(afterPlain.seqCalls == 0)
+    #expect(viewModel.tiledRows.count == 2)
+
+    let imageMsg = RoomMessageDTO(
+      sessionID: session.id,
+      authorKeyPrefix: Data([0x11, 0x22, 0x33, 0x44]),
+      authorName: "Alice",
+      text: im4Text,
+      timestamp: 1_700_000_120,
+      hasInlineMedia: true
+    )
+    let seqMsg = RoomMessageDTO(
+      sessionID: session.id,
+      authorKeyPrefix: Data([0x11, 0x22, 0x33, 0x44]),
+      authorName: "Alice",
+      text: sq1Text,
+      timestamp: 1_700_000_130,
+      hasInlineMedia: true
+    )
+
+    viewModel.appendMessageIfNew(imageMsg)
+    await viewModel.mediaPrebakeTask?.value
+    viewModel.appendMessageIfNew(seqMsg)
+    await viewModel.mediaPrebakeTask?.value
+
+    let afterInline = log.withLock { $0 }
+    #expect(!afterInline.calledOnMain)
+    #expect(afterInline.mcoCalls == 2)
+    #expect(afterInline.seqCalls == 1)
+
+    let imageRow = try #require(viewModel.tiledRows.first { $0.id == imageMsg.id })
+    #expect(imageRow.mcoImage == .raster(raster))
+    let seqRow = try #require(viewModel.tiledRows.first { $0.id == seqMsg.id })
+    #expect(seqRow.meshSeqs.count == 1)
+
+    viewModel.refreshTiledRows()
+    let afterCachedRefresh = log.withLock { $0 }
+    #expect(afterCachedRefresh.mcoCalls == afterInline.mcoCalls)
+    #expect(afterCachedRefresh.seqCalls == afterInline.seqCalls)
   }
 }

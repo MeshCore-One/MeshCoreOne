@@ -1,32 +1,35 @@
 import Foundation
-internal import MC1FFIBindings
 
 public extension MessageDTO {
   var meshSeq: MeshSeqContent? {
-    MeshSeqCodec.content(from: text)
+    switch content {
+    case let .meshSeqBytes(bytes):
+      return MeshSeqCodec.content(fromBytes: bytes)
+    case .mcoImageBytes:
+      return nil
+    case let .text(text, hasInlineMedia):
+      guard hasInlineMedia else { return nil }
+      return MeshSeqCodec.content(from: text)
+    }
   }
 
   var isMeshSeqText: Bool {
-    MeshSeqCodec.isMeshSeqText(text)
+    switch content {
+    case .meshSeqBytes:
+      true
+    case .mcoImageBytes:
+      false
+    case let .text(text, hasInlineMedia):
+      hasInlineMedia && MeshSeqCodec.isMeshSeqText(text)
+    }
   }
 
   var isChannelMeshSeq: Bool {
-    channelIndex != nil && MeshSeqCodec.isMeshSeqText(text)
+    channelID != nil && isMeshSeqText
   }
 
   var isDatagramMeshSeq: Bool {
-    guard let channelIndex, MeshSeqCodec.containsTextPrefix(text) else { return false }
-    if let resolvedTransport {
-      return resolvedTransport == .channelDataMeshSeq
-        && (try? MeshSeqCodec.rawPayload(fromText: text)) != nil
-    }
-    return inferMessageTransport(
-      channelIndex: channelIndex,
-      isOutgoing: isOutgoing,
-      text: text,
-      senderTimestamp: senderTimestamp,
-      senderNodeName: senderNodeName,
-      deduplicationKey: deduplicationKey
-    ) == .channelDataMeshSeq
+    guard channelID != nil else { return false }
+    return resolvedTransport == .channelDataMeshSeq || payloadKind == .meshSeq
   }
 }

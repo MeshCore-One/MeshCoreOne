@@ -73,7 +73,7 @@ extension ChatViewModel {
       notificationService?.setActiveConversation(contactID: contact.id)
     case let .channel(channel):
       notificationService?.setActiveConversation(
-        channelIndex: channel.index,
+        channelID: channel.id,
         channelRadioID: channel.radioID
       )
     }

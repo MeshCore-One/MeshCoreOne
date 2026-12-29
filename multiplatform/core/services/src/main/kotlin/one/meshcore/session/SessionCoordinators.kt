@@ -6,7 +6,6 @@ import dev.zacsweers.metro.SingleIn
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -21,8 +20,6 @@ import one.meshcore.backup.backupUserDefaultsSnapshot
 import one.meshcore.backup.restoreInto
 import one.meshcore.billing.BillingClient
 import one.meshcore.billing.EntitlementReconciler
-import one.meshcore.chat.ChatDraftEditors
-import one.meshcore.chat.applyChannelSlotOccupantChanged
 import one.meshcore.connection.AndroidRadioTransport
 import one.meshcore.connection.RadioConnectionState
 import one.meshcore.connection.adoptOfflineScope
@@ -30,15 +27,12 @@ import one.meshcore.connection.lastConnectedRadioId
 import one.meshcore.di.AppClock
 import one.meshcore.di.AppCoroutineScope
 import one.meshcore.di.AppLoggers
-import one.meshcore.di.AppRuntimeChannels
 import one.meshcore.di.HostTransportCapabilities
 import one.meshcore.di.IoDispatcher
 import one.meshcore.di.ListInvalidationBus
-import one.meshcore.di.MainDispatcher
 import one.meshcore.model.Uuid
 import one.meshcore.navigation.SendAdvertShortcutOutcome
 import one.meshcore.notification.NotificationCoordinator
-import one.meshcore.notification.clearQuickReplyChannelDrafts
 import one.meshcore.prefs.PreferencesStore
 import one.meshcore.runLoggedException
 import one.meshcore.rust.RustRuntimeHost
@@ -92,14 +86,11 @@ data class BackupBuildInfo(val versionName: String, val buildNumber: String)
 class DefaultBackupCoordinator internal constructor(
     private val appScope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher,
-    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val clock: AppClock,
     private val rustBackupProvider: RustBackupCoordinatorProvider,
     private val preferences: PreferencesStore,
     private val radioTransport: Lazy<AndroidRadioTransport>,
     private val activePartition: Lazy<ActivePartitionTracker>,
-    private val draftEditors: ChatDraftEditors,
-    private val channels: AppRuntimeChannels,
     private val notificationCoordinator: NotificationCoordinator,
     private val listInvalidationBus: ListInvalidationBus,
     private val buildInfo: BackupBuildInfo,
@@ -110,14 +101,11 @@ class DefaultBackupCoordinator internal constructor(
     constructor(
         @AppCoroutineScope appScope: CoroutineScope,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
-        @MainDispatcher mainDispatcher: CoroutineDispatcher,
         clock: AppClock,
         rustBackupProvider: RustBackupCoordinatorProvider,
         preferences: PreferencesStore,
         radioTransport: Lazy<AndroidRadioTransport>,
         activePartition: Lazy<ActivePartitionTracker>,
-        draftEditors: ChatDraftEditors,
-        channels: AppRuntimeChannels,
         notificationCoordinator: NotificationCoordinator,
         listInvalidationBus: ListInvalidationBus,
         buildInfo: BackupBuildInfo,
@@ -126,14 +114,11 @@ class DefaultBackupCoordinator internal constructor(
     ) : this(
         appScope = appScope,
         ioDispatcher = ioDispatcher,
-        mainDispatcher = mainDispatcher,
         clock = clock,
         rustBackupProvider = rustBackupProvider,
         preferences = preferences,
         radioTransport = radioTransport,
         activePartition = activePartition,
-        draftEditors = draftEditors,
-        channels = channels,
         notificationCoordinator = notificationCoordinator,
         listInvalidationBus = listInvalidationBus,
         buildInfo = buildInfo,
@@ -186,22 +171,6 @@ class DefaultBackupCoordinator internal constructor(
                     if (restored != null) {
                         val written = restored.restoreInto(preferences) { message -> logger.warning(message) }
                         userDefaultsRestored = written.isNotEmpty()
-                    }
-                    if (result.channelSlotsAffected.isNotEmpty()) {
-                        withContext(mainDispatcher) {
-                            for ((radioID, slots) in result.channelSlotsAffected) {
-                                applyChannelSlotOccupantChanged(
-                                    radioID = radioID,
-                                    indices = slots,
-                                    draftEditors = draftEditors,
-                                    registry = activePartition.value.threadCoordinatorRegistry(radioID),
-                                    generations = channels.channelSlotGenerations,
-                                    clearQuickReplyChannelDrafts = { radio, idx ->
-                                        notificationCoordinator.clearQuickReplyChannelDrafts(radio, idx)
-                                    },
-                                )
-                            }
-                        }
                     }
                     if (transport.state.value is RadioConnectionState.Disconnected && transport.services == null) {
                         val currentRadio = preferences.lastConnectedRadioId()

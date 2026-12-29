@@ -74,7 +74,7 @@ extension ConversationUnreadMutationTests {
         ))
         for timestamp in UInt32(1000)...UInt32(1002) {
           try await store.saveMessage(MessageDTO(
-            id: UUID(), radioID: radioID, contactID: contact.id, channelIndex: nil,
+            id: UUID(), radioID: radioID, contactID: contact.id, channelID: nil,
             text: "Message \(timestamp)", timestamp: timestamp,
             createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)), direction: .incoming,
             status: .delivered, textType: .plain, ackCode: nil, pathLength: 0, snr: nil,
@@ -85,13 +85,13 @@ extension ConversationUnreadMutationTests {
         conversation = .direct(contact)
       case .channel:
         let channel = ChannelDTO(
-          id: UUID(), radioID: radioID, index: 1, name: "General",
+          id: UUID(), radioID: radioID, slotIndex: 1, name: "General",
           secret: Data(repeating: 0x22, count: 16), isEnabled: true,
           lastMessageDate: Date(), unreadCount: 3, unreadMentionCount: 1, notificationLevel: level
         )
         try await store.saveChannel(channel)
-        await harness.radio.setChannel(index: channel.index, name: channel.name, secret: channel.secret)
-        let savedChannel = try #require(try await store.fetchChannel(radioID: radioID, index: channel.index))
+        await harness.radio.setChannel(index: 1, name: channel.name, secret: channel.secret)
+        let savedChannel = try #require(try await store.fetchChannel(id: channel.id))
         conversation = .channel(savedChannel)
       case .room:
         let room = RemoteNodeSessionDTO(

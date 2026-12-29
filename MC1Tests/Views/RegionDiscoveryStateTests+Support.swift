@@ -154,7 +154,6 @@ extension RegionDiscoveryStateTests {
         resolvedRadioID.ffiBytes + resolvedRadioID.ffiBytes
       }
       return DeviceDTO(
-        id: resolvedRadioID,
         radioID: resolvedRadioID,
         publicKey: publicKey,
         nodeName: name,
@@ -181,7 +180,7 @@ extension RegionDiscoveryStateTests {
         advertLocationPolicy: 0,
         lastConnected: Date(),
         lastContactSync: 0,
-        isActive: true,
+        pairingState: .paired,
         ocvPreset: nil,
         customOCVArrayString: nil,
         knownRegions: regions

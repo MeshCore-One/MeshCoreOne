@@ -20,6 +20,7 @@ import one.meshcore.connection.CompanionAssociateResult
 import one.meshcore.connection.CompanionAssociation
 import one.meshcore.connection.CompanionDeviceRegistry
 import one.meshcore.connection.ConnectionActions
+import one.meshcore.connection.PairingTarget
 import one.meshcore.connection.RadioConnectionState
 import one.meshcore.connection.StatusPillState
 import one.meshcore.prefs.InMemoryPreferencesStore
@@ -75,7 +76,7 @@ class OnboardingPairStepUiTest {
         val connectRelease = CompletableDeferred<Unit>()
         val actions = object : ConnectionActions by InertConnectionActions() {
             var disconnectCalls = 0
-            override suspend fun connect(deviceId: String) {
+            override suspend fun connect(target: PairingTarget) {
                 connectStarted.complete(Unit)
                 connectRelease.await()
                 error("abort connect after assertion")
@@ -161,7 +162,7 @@ class OnboardingPairStepUiTest {
         val connectionState = MutableStateFlow<RadioConnectionState>(RadioConnectionState.Disconnected.Idle)
         val statusPill = MutableStateFlow<StatusPillState>(StatusPillState.Hidden)
         val actions = object : ConnectionActions by InertConnectionActions() {
-            override suspend fun connect(deviceId: String) {
+            override suspend fun connect(target: PairingTarget) {
                 connectStarted.complete(Unit)
                 connectRelease.await()
             }

@@ -327,4 +327,42 @@ class TelemetrySettingsAndSharingStateTest {
             telemetrySettingsFooterLines(openAll, context),
         )
     }
+
+    @Test
+    fun reloadContactsAndRepairExcludeVirtualLocalCli() = runTest(UnconfinedTestDispatcher()) {
+        val virtualCli = chatContact(
+            idA,
+            radioA,
+            "Local CLI",
+            flags = TelemetryContactFlagBits.LOCATION,
+        ).copy(isVirtualLocalCli = true)
+        val normalChat = chatContact(idB, radioA, "Alice", flags = TelemetryContactFlagBits.LOCATION)
+        val repairedIds = mutableListOf<Uuid>()
+        var currentModes = TelemetryModes(base = 2, location = 1, environment = 0)
+        val state = settingsState(
+            scope = backgroundScope,
+            modes = { currentModes },
+            fetchContacts = { listOf(virtualCli, normalChat) },
+            writeMode = { currentModes = TelemetryModes(base = 1, location = 1, environment = 0) },
+            setPermissions = { id, b, l, e ->
+                repairedIds += id
+                var flags = 0
+                if (b) flags = flags or TelemetryContactFlagBits.BASE
+                if (l) flags = flags or TelemetryContactFlagBits.LOCATION
+                if (e) flags = flags or TelemetryContactFlagBits.ENVIRONMENT
+                chatContact(id, radioA, "Updated", flags)
+            },
+        )
+        state.activate()
+        state.reloadContacts()
+        runCurrent()
+
+        assertEquals(listOf(idB), state.contacts.map { it.id })
+        assertEquals(listOf(idB), state.filteredContacts.map { it.id })
+
+        state.selectAudience(TelemetryAudience.CONTACTS, TelemetryCategory.BASE)
+        runCurrent()
+
+        assertEquals(listOf(idB), repairedIds)
+    }
 }

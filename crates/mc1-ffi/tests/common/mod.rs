@@ -6,8 +6,8 @@ pub mod frames;
 pub use frames::ok_frame;
 
 use mc1_app::{EngineClock, WriteOutcome};
-use mc1_codecs::{MonotonicMillis, UnixSeconds};
-use mc1_ffi::custom_types::{PublicKey32, UuidBytes};
+use mc1_codecs::{ChannelId, MonotonicMillis, PublicKey, RadioId, UnixSeconds};
+use mc1_ffi::custom_types::UuidBytes;
 use mc1_ffi::error::FfiError;
 use mc1_ffi::events::*;
 #[cfg(feature = "apple-swiftdata-migration")]
@@ -19,7 +19,7 @@ use mc1_ffi::queries::*;
 #[cfg(feature = "apple-swiftdata-migration")]
 use mc1_ffi::runtime::FfiCancelToken;
 use mc1_ffi::runtime::{FfiSecretLoadResult, FfiSecretStore, FfiSecretWriteResult, Mc1Runtime};
-use mc1_store::backup::dto::{ConnectionMethodDto, DeviceDto};
+use mc1_store::backup::dto::{BluetoothAddress, DeviceDto, PairingState, RadioEndpoint};
 #[cfg(feature = "apple-swiftdata-migration")]
 use mc1_store::migration::DeviceMigrationRow;
 use meshcore::{CommandCode, ContactFlags, ContactType, MeshContact, MeshPath};
@@ -75,8 +75,17 @@ pub const DIRTY_ALL: u8 = u8::MAX;
 pub fn id(b: u8) -> UuidBytes {
     [b; 16]
 }
-pub fn pk(b: u8) -> PublicKey32 {
+pub fn rid(b: u8) -> RadioId {
+    RadioId([b; 16])
+}
+pub fn cid(b: u8) -> ChannelId {
+    ChannelId([b; 16])
+}
+pub fn pk(b: u8) -> [u8; 32] {
     [b; 32]
+}
+pub fn pubkey(b: u8) -> PublicKey {
+    PublicKey([b; 32])
 }
 pub fn msg_sent(tag: [u8; 4], ms: u32) -> Vec<u8> {
     frames::message_sent_frame(0, tag, ms)
@@ -87,19 +96,19 @@ pub fn temp_paths() -> (TempDir, String, String) {
     let st = tmp.path().join("staging").to_string_lossy().into_owned();
     (tmp, db, st)
 }
-pub fn conv_dm(radio_id: UuidBytes, contact_id: UuidBytes) -> FfiConversationKey {
+pub fn conv_dm(radio_id: RadioId, contact_id: UuidBytes) -> FfiConversationKey {
     FfiConversationKey::Direct {
         radio_id,
         contact_id,
     }
 }
-pub fn conv_ch(radio_id: UuidBytes, channel_index: u8) -> FfiConversationKey {
+pub fn conv_ch(radio_id: RadioId, channel_id: ChannelId) -> FfiConversationKey {
     FfiConversationKey::Channel {
         radio_id,
-        channel_index,
+        channel_id,
     }
 }
-pub fn conv_room(radio_id: UuidBytes, session_id: UuidBytes) -> FfiConversationKey {
+pub fn conv_room(radio_id: RadioId, session_id: UuidBytes) -> FfiConversationKey {
     FfiConversationKey::Room {
         radio_id,
         session_id,
@@ -268,9 +277,8 @@ impl Mc1EventObserver for TestObserver {
 
 pub struct ConnectedRadio {
     pub generation: u64,
-    pub device_id: UuidBytes,
-    pub radio_id: UuidBytes,
-    pub public_key: [u8; 32],
+    pub radio_id: RadioId,
+    pub public_key: PublicKey,
 }
 
 #[derive(Default)]
@@ -286,22 +294,22 @@ impl TestSecretStore {
 }
 
 impl FfiSecretStore for TestSecretStore {
-    fn load_secret(&self, pk: [u8; 32]) -> FfiSecretLoadResult {
+    fn load_secret(&self, pk: PublicKey) -> FfiSecretLoadResult {
         self.0
             .lock()
             .unwrap()
-            .get(&pk)
+            .get(&pk.0)
             .map_or(FfiSecretLoadResult::NotFound, |s| {
                 FfiSecretLoadResult::Found {
                     secret_utf8: s.as_bytes().to_vec(),
                 }
             })
     }
-    fn save_secret(&self, pk: [u8; 32], mut secret_utf8: Vec<u8>) -> FfiSecretWriteResult {
+    fn save_secret(&self, pk: PublicKey, mut secret_utf8: Vec<u8>) -> FfiSecretWriteResult {
         use zeroize::Zeroize;
         let res = match std::str::from_utf8(&secret_utf8) {
             Ok(s) => {
-                self.0.lock().unwrap().insert(pk, s.to_owned());
+                self.0.lock().unwrap().insert(pk.0, s.to_owned());
                 FfiSecretWriteResult::Ok
             }
             Err(_) => FfiSecretWriteResult::IoError {
@@ -311,8 +319,8 @@ impl FfiSecretStore for TestSecretStore {
         secret_utf8.zeroize();
         res
     }
-    fn delete_secret(&self, pk: [u8; 32]) -> FfiSecretWriteResult {
-        self.0.lock().unwrap().remove(&pk);
+    fn delete_secret(&self, pk: PublicKey) -> FfiSecretWriteResult {
+        self.0.lock().unwrap().remove(&pk.0);
         FfiSecretWriteResult::Ok
     }
 }
@@ -455,14 +463,24 @@ impl TestEnv {
         .expect("add contact");
     }
     pub fn connect(&self, tid: [u8; 16], key: [u8; 32], name: &str, max_ch: u8) -> ConnectedRadio {
+        self.connect_with_fw(tid, key, name, max_ch, 10)
+    }
+    pub fn connect_with_fw(
+        &self,
+        tid: [u8; 16],
+        key: [u8; 32],
+        name: &str,
+        max_ch: u8,
+        fw: u8,
+    ) -> ConnectedRadio {
         let mut mono = 1_000u64;
-        let method = ConnectionMethodDto::Bluetooth {
+        let endpoint = RadioEndpoint::Bluetooth {
+            address: BluetoothAddress::CoreBluetoothUuid(tid),
             display_name: Some(name.into()),
-            peripheral_uuid: tid,
         };
         let cgen = self
             .rt
-            .transport_connected(tid, Some(method), None, mono, UNIX)
+            .transport_connected(Some(endpoint), None, mono, UNIX)
             .expect("connect");
         let (mut ready, mut synced, mut clocked) = (None, false, false);
         while !(ready.is_some() && synced && clocked) {
@@ -482,7 +500,8 @@ impl TestEnv {
                     unreachable!()
                 };
                 drop(g);
-                let (cmd, r) = handshake_replies(&bytes, key, name, max_ch, UNIX, vec![]);
+                let (cmd, r) =
+                    handshake_replies_with_fw(&bytes, key, name, max_ch, fw, UNIX, vec![]);
                 clocked |= cmd == Some(CommandCode::GetTime);
                 mono += 10;
                 ack_and_reply(&self.rt, generation.0, write_id.0, r, mono, UNIX);
@@ -496,10 +515,9 @@ impl TestEnv {
                 match g.events.remove(i).unwrap() {
                     PushEvent::ConnectionStateChanged(EngineConnectionState::Ready {
                         generation,
-                        device_id,
                         radio_id,
-                        ..
-                    }) => ready = Some((generation.0, device_id.0, radio_id.0)),
+                        public_key,
+                    }) => ready = Some((generation.0, radio_id, public_key)),
                     PushEvent::SyncCompleted { .. } => synced = true,
                     _ => {}
                 }
@@ -510,13 +528,12 @@ impl TestEnv {
                 let _ = self.obs.cv.wait_timeout(g, rem).unwrap();
             }
         }
-        let (generation, device_id, radio_id) = ready.unwrap();
+        let (generation, radio_id, public_key) = ready.unwrap();
         assert_eq!(generation, cgen);
         ConnectedRadio {
             generation,
-            device_id,
             radio_id,
-            public_key: key,
+            public_key,
         }
     }
 }
@@ -529,10 +546,22 @@ pub fn handshake_replies(
     unix: u32,
     contacts: Vec<Vec<u8>>,
 ) -> (Option<CommandCode>, Vec<Vec<u8>>) {
+    handshake_replies_with_fw(bytes, key, name, max_ch, 10, unix, contacts)
+}
+
+pub fn handshake_replies_with_fw(
+    bytes: &[u8],
+    key: [u8; 32],
+    name: &str,
+    max_ch: u8,
+    fw: u8,
+    unix: u32,
+    contacts: Vec<Vec<u8>>,
+) -> (Option<CommandCode>, Vec<Vec<u8>>) {
     let cmd = bytes.first().copied().and_then(CommandCode::from_byte);
     let r = match cmd {
         Some(CommandCode::AppStart) => vec![frames::self_info_frame(key, name)],
-        Some(CommandCode::DeviceQuery) => vec![frames::device_info_frame(10, 100, max_ch)],
+        Some(CommandCode::DeviceQuery) => vec![frames::device_info_frame(fw, 100, max_ch)],
         Some(CommandCode::GetTime) => vec![frames::current_time_frame(unix)],
         Some(CommandCode::GetAutoAddConfig) => {
             vec![vec![meshcore::ResponseCode::AutoAddConfig.as_byte(), 0, 0]]
@@ -603,7 +632,7 @@ pub fn mesh_contact(
 pub fn dev_row(
     id: UuidBytes,
     radio_id: UuidBytes,
-    public_key: PublicKey32,
+    public_key: [u8; 32],
     name: &str,
 ) -> DeviceMigrationRow {
     DeviceMigrationRow {
@@ -652,15 +681,9 @@ pub fn dev_row(
     }
 }
 
-pub fn device_dto(
-    id: UuidBytes,
-    radio_id: UuidBytes,
-    public_key: PublicKey32,
-    name: &str,
-) -> DeviceDto {
+pub fn device_dto(radio_id: RadioId, public_key: [u8; 32], name: &str) -> DeviceDto {
     DeviceDto {
-        id,
-        radio_id,
+        radio_id: radio_id.0,
         public_key: public_key.to_vec(),
         node_name: name.into(),
         firmware_version: 10,
@@ -695,11 +718,11 @@ pub fn device_dto(
         advert_location_policy: 0,
         last_connected: f64::from(UNIX),
         last_contact_sync: 0,
-        is_active: true,
+        pairing_state: PairingState::Paired,
         ocv_preset: None,
         applied_radio_preset_id: None,
         custom_ocv_array_string: None,
-        connection_methods: vec![],
+        endpoints: vec![],
         known_regions: vec![],
     }
 }

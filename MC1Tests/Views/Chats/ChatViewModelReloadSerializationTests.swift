@@ -77,7 +77,7 @@ struct ChatViewModelReloadSerializationTests {
     ChannelDTO(
       id: id,
       radioID: radioID,
-      index: index,
+      slotIndex: index,
       name: name,
       secret: secret,
       isEnabled: true,

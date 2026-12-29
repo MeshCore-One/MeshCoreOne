@@ -980,9 +980,12 @@ private fun ContactDetailPingRow(
 internal fun editableContactAvatarContentDescription(displayName: String, actionLabel: String): String =
     "$displayName, $actionLabel"
 
-// Returns false for the radio's loopback V-contact; deleting it disables the firmware CLI.
-internal fun allowDeleteContact(selfPublicKey: ByteArray?, contactPublicKey: ByteArray): Boolean =
-    selfPublicKey?.let { !VContactIdentity.isVContact(contactPublicKey, it) } ?: true
+// Returns false for the radio's virtual local CLI or loopback V-contact; deleting it disables the firmware CLI.
+internal fun allowDeleteContact(
+    selfPublicKey: ByteArray?,
+    contactPublicKey: ByteArray,
+    isVirtualLocalCli: Boolean = false,
+): Boolean = !isVirtualLocalCli && (selfPublicKey?.let { !VContactIdentity.isVContact(contactPublicKey, it) } ?: true)
 
 internal fun shareAdvertFailureMessage(
     error: Throwable,

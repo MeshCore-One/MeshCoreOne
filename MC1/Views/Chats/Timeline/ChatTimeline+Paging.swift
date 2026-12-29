@@ -54,7 +54,6 @@ extension ChatTimeline {
     if role == .interactive, !openAnchorState.hasUnread, !isCentered {
       bake.dividerComputed = true
     }
-    let isDM = if case .dm = conversation { true } else { false }
     do {
       outcome = try await coordinator.performWindowOperation {
         try Task.checkCancellation()
@@ -102,10 +101,7 @@ extension ChatTimeline {
             onWindowReplaced?(Set(coordinator.messages.map(\.id)))
           }
           if preserveDetachedUntilBaked, !result.hasMoreNewer {
-            _ = await reattachLiveTailWhenBaked(
-              coordinator: coordinator,
-              isDM: isDM
-            )
+            _ = await reattachLiveTailWhenBaked(coordinator: coordinator)
             guard !Task.isCancelled, self.coordinator === coordinator, coordinator.isCurrentOwner(self) else {
               return .cancelled
             }
@@ -141,7 +137,6 @@ extension ChatTimeline {
     coordinator.updateRenderState(owner: self) { $0.with(isLoadingOlder: false, isLoadingNewer: false) }
 
     do {
-      let isDM: Bool
       let rawMessages: [MessageDTO]
       let hasMoreOlder: Bool
       let hasMoreNewer: Bool
@@ -151,11 +146,9 @@ extension ChatTimeline {
 
       switch strategy {
       case let .centered(centeredMessageID):
-        let centered: CenteredMessageWindow?
-        switch conversation {
+        let centered: CenteredMessageWindow? = switch conversation {
         case let .dm(contact):
-          isDM = true
-          centered = try await dataStore.fetchCenteredMessageWindow(
+          try await dataStore.fetchCenteredMessageWindow(
             messageID: centeredMessageID,
             radioID: contact.radioID,
             contactID: contact.id,
@@ -163,11 +156,10 @@ extension ChatTimeline {
             newerCount: ChatCoordinator.centeredWindowHalfSize
           )
         case let .channel(channel):
-          isDM = false
-          centered = try await dataStore.fetchCenteredMessageWindow(
+          try await dataStore.fetchCenteredMessageWindow(
             messageID: centeredMessageID,
             radioID: channel.radioID,
-            channelIndex: channel.index,
+            channelID: channel.id,
             olderCount: ChatCoordinator.centeredWindowHalfSize,
             newerCount: ChatCoordinator.centeredWindowHalfSize
           )
@@ -186,22 +178,18 @@ extension ChatTimeline {
       case let .live(anchorSortDate):
         unreadCount = await currentUnreadCount(for: conversation, dataStore: dataStore)
         let floorLimit = ChatCoordinator.initialPageSize(unreadCount: unreadCount)
-        let window: (messages: [MessageDTO], hasMore: Bool)
-
-        switch conversation {
+        let window: (messages: [MessageDTO], hasMore: Bool) = switch conversation {
         case let .dm(contact):
-          isDM = true
-          window = try await dataStore.fetchMessageWindow(
+          try await dataStore.fetchMessageWindow(
             radioID: contact.radioID,
             contactID: contact.id,
             anchorSortDate: anchorSortDate,
             floorLimit: floorLimit
           )
         case let .channel(channel):
-          isDM = false
-          window = try await dataStore.fetchMessageWindow(
+          try await dataStore.fetchMessageWindow(
             radioID: channel.radioID,
-            channelIndex: channel.index,
+            channelID: channel.id,
             anchorSortDate: anchorSortDate,
             floorLimit: floorLimit
           )
@@ -226,11 +214,8 @@ extension ChatTimeline {
         bake.newMessagesDividerMessageID = nil
         bake.dividerComputed = true
       } else {
-        // Divider from the unfiltered fetch so a hidden outgoing reaction at
-        // the boundary still places the line at the correct visual index.
-        bake.computeDividerPosition(from: fetchedMessages, unreadCount: unreadCount, isDM: isDM)
+        bake.computeDividerPosition(from: fetchedMessages, unreadCount: unreadCount)
       }
-      fetchedMessages = bake.filterOutgoingReactionMessages(fetchedMessages, isDM: isDM)
 
       if !hasMoreNewer, !pendingTailArrivals.isEmpty {
         let buffered = pendingTailArrivals
@@ -238,8 +223,6 @@ extension ChatTimeline {
         let merged = Self.mergeBufferedTailArrivals(
           into: fetchedMessages,
           buffered: buffered,
-          isDM: isDM,
-          bake: bake,
           oldestCursor: oldestCursor,
           newestCursor: newestCursor
         )
@@ -270,7 +253,9 @@ extension ChatTimeline {
       coordinator.replaceAll(fetchedMessages, owner: self)
 
       rebakeAll()
+      async let activeReactions: Void = coordinator.refreshActiveOutgoingReactions()
       await coordinator.buildItemsTask?.value
+      await activeReactions
       guard !Task.isCancelled, self.coordinator === coordinator, coordinator.isCurrentOwner(self) else {
         throw CancellationError()
       }
@@ -297,7 +282,7 @@ extension ChatTimeline {
       let fresh = await (try? dataStore.fetchContact(id: contact.id)) ?? nil
       return fresh?.unreadCount ?? contact.unreadCount
     case let .channel(channel):
-      let fresh = await (try? dataStore.fetchChannel(radioID: channel.radioID, index: channel.index)) ?? nil
+      let fresh = await (try? dataStore.fetchChannel(id: channel.id)) ?? nil
       return fresh?.unreadCount ?? channel.unreadCount
     }
   }
@@ -348,7 +333,6 @@ extension ChatTimeline {
             return []
           }
 
-          let isDM = if case .dm = conversation { true } else { false }
           let page = try await fetchDirectionalPage(
             direction: direction,
             cursor: cursor,
@@ -363,7 +347,7 @@ extension ChatTimeline {
 
           let unfilteredCount = page.messages.count
           let existingIDs = Set(coordinator.messages.map(\.id))
-          let pageMessages = bake.filterOutgoingReactionMessages(page.messages, isDM: isDM)
+          let pageMessages = page.messages
             .filter { !existingIDs.contains($0.id) }
 
           var returnedMessages = pageMessages
@@ -382,7 +366,6 @@ extension ChatTimeline {
             if !page.hasMore {
               let drained = drainNewerPageArrivals(
                 coordinator: coordinator,
-                isDM: isDM,
                 oldestCursor: &nextOldest,
                 newestCursor: &nextNewest,
                 totalIncrement: &totalIncrement
@@ -408,10 +391,7 @@ extension ChatTimeline {
           await coordinator.buildItemsTask?.value
 
           if direction == .newer, !page.hasMore {
-            let residual = await reattachLiveTailWhenBaked(
-              coordinator: coordinator,
-              isDM: isDM
-            )
+            let residual = await reattachLiveTailWhenBaked(coordinator: coordinator)
             returnedMessages.append(contentsOf: residual)
           }
           return returnedMessages
@@ -489,14 +469,14 @@ extension ChatTimeline {
       try await dataStore.fetchMessagesOlderThan(
         cursor: cursor,
         radioID: channel.radioID,
-        channelIndex: channel.index,
+        channelID: channel.id,
         limit: ChatCoordinator.pageSize
       )
     case let (.channel(channel), .newer):
       try await dataStore.fetchMessagesNewerThan(
         cursor: cursor,
         radioID: channel.radioID,
-        channelIndex: channel.index,
+        channelID: channel.id,
         limit: ChatCoordinator.pageSize
       )
     }
@@ -504,7 +484,6 @@ extension ChatTimeline {
 
   private func drainNewerPageArrivals(
     coordinator: ChatCoordinator,
-    isDM: Bool,
     oldestCursor: inout MessagePageCursor?,
     newestCursor: inout MessagePageCursor?,
     totalIncrement: inout Int
@@ -516,8 +495,6 @@ extension ChatTimeline {
       let merged = Self.mergeBufferedTailArrivals(
         into: coordinator.messages,
         buffered: batch,
-        isDM: isDM,
-        bake: bake,
         oldestCursor: oldestCursor,
         newestCursor: newestCursor
       )

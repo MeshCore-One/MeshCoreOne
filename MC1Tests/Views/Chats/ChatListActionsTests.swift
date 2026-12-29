@@ -66,6 +66,35 @@ struct ChatListActionsPendingNavigationTests {
     #expect(viewModel.allConversations.contains { $0.id == session.id })
   }
 
+  @Test
+  func `deleteChannel deletes an unslotted channel locally while disconnected`() async throws {
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true)
+    defer {
+      appState.shutdown()
+      container.shutdown()
+    }
+    let radioID = UUID()
+    appState.connectionManager.persistConnection(deviceID: UUID(), radioID: radioID, deviceName: "TestRadio")
+    let channel = ChannelDTO(
+      id: UUID(),
+      radioID: radioID,
+      slotIndex: nil,
+      name: "Archived Ops",
+      secret: Data(repeating: 0x42, count: ProtocolLimits.channelSecretSize),
+      isEnabled: true,
+      lastMessageDate: nil,
+      unreadCount: 0
+    )
+    try await appState.connectionManager.persistenceStore.saveChannel(channel)
+    let saved = try #require(try await appState.connectionManager.persistenceStore.fetchChannel(id: channel.id))
+    #expect(!saved.isSlotted)
+
+    try await ChatConversationActions.deleteChannel(saved, appState: appState)
+
+    #expect(try await appState.connectionManager.persistenceStore.fetchChannel(id: channel.id) == nil)
+  }
+
   private func makeActions(
     appState: AppState,
     roomToAuthenticate: Binding<RemoteNodeSessionDTO?> = .constant(nil)

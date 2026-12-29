@@ -327,8 +327,10 @@ internal fun ContactDetailBody(
     }
     val type = contact.contactType
     val typeLabel = type.kindLabel()
-    val actionFlags = remember(type, contact.isBlocked, showFromDirectChat) {
-        ContactDetailLogic.actionFlags(type, contact.isBlocked, showFromDirectChat)
+    val actionFlags = remember(type, contact.isBlocked, contact.isVirtualLocalCli, showFromDirectChat) {
+        ContactDetailLogic.actionFlags(type, contact.isBlocked, showFromDirectChat).let { flags ->
+            if (contact.isVirtualLocalCli) flags.copy(block = false) else flags
+        }
     }
     val enablement = ContactDetailLogic.actionEnablement(
         isRadioReady = uiState.isRadioReady,

@@ -19,15 +19,16 @@ import one.meshcore.contact.ui.ContactFullMapOverlayHost
 import one.meshcore.core.resources.R
 import one.meshcore.map.ui.rememberMapDisplayChrome
 import one.meshcore.model.Uuid
+import one.meshcore.navigation.ChatRoute
 import one.meshcore.navigation.NavigationCoordinator
 import one.meshcore.navigation.ShellOverlayRoute
 import one.meshcore.navigation.clearChatRouteIfMatching
 import one.meshcore.navigation.pushOverlay
 import one.meshcore.remotenode.NodeLocationFix
-import one.meshcore.remotenode.TelemetryHistoryDemo
 import one.meshcore.remotenode.ui.NeighborSnrChartContent
 import one.meshcore.remotenode.ui.NodeLocationFixContent
 import one.meshcore.room.ui.RoomInfoOverlayHost
+import one.meshcore.runExceptionFallback
 import one.meshcore.settings.ui.BackupImportOverlayHost
 import one.meshcore.settings.ui.DeviceIdentityOverlayHost
 import one.meshcore.settings.ui.DeviceTelemetryHistoryOverlayHost
@@ -50,21 +51,19 @@ internal fun ShellOverlayTypedCoverContent(
         is ShellOverlayRoute.ContactMap -> ContactMapCoverHost(route.contactId, rootViewModel, popOne)
         is ShellOverlayRoute.RoomInfo -> RoomInfoCoverHost(route.sessionId, coordinator, rootViewModel, popOne)
         is ShellOverlayRoute.ChannelInfo -> ChannelInfoOverlayHost(
-            channelId = route.channelId,
-            loadChannelInfo = { id ->
+            channel = route.channel,
+            loadChannelInfo = { ref ->
                 val activeRadioId = rootViewModel?.currentRadioId() ?: return@ChannelInfoOverlayHost null
-                rootViewModel.channelInfoDependenciesFactory?.loadChannelInfoContext(id)
-                    ?.takeIf { (channel, _) -> channel.radioID == activeRadioId }
+                rootViewModel.channelInfoDependenciesFactory?.loadChannelInfoContext(ref, activeRadioId)
             },
             onNotifyChanged = { rootViewModel?.listInvalidationBus?.notifyChanged() },
             onDismiss = popOne,
             onManageRegions = { coordinator.pushOverlay(ShellOverlayRoute.RegionManagement) },
             onChannelDeleted = {
-                val targetId = "channel:${route.channelId}"
+                val targetId = ChatRoute.Channel(route.channel).conversationId
                 popOne()
                 coordinator.clearChatRouteIfMatching {
-                    it.conversationId == targetId ||
-                        it.conversationId == route.channelId
+                    it.conversationId == targetId
                 }
             },
         )
@@ -186,16 +185,9 @@ private fun NeighborSnrChartCoverHost(
             currentOnDismiss()
             return@LaunchedEffect
         }
-        snapshots = telemetryHistorySnapshots(
-            fetch = { rootViewModel.activeSession?.services?.nodeSnapshotService?.fetchSnapshots(contact.publicKey) },
-            demoEnabled = { rootViewModel.demoModeStore?.isEnabled?.value == true },
-            demoSnapshots = {
-                TelemetryHistoryDemo.sampleSnapshots(
-                    nodePublicKey = contact.publicKey,
-                    nowEpochSeconds = nowEpochSeconds,
-                )
-            },
-        )
+        snapshots = runExceptionFallback({ emptyList() }) {
+            rootViewModel.activeSession?.services?.nodeSnapshotService?.fetchSnapshots(contact.publicKey).orEmpty()
+        }
     }
     val prefixBytes = remember(route.prefixHex) {
         runCatching { route.prefixHex.hexToByteArray() }.getOrDefault(ByteArray(0))

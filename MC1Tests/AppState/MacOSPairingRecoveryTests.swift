@@ -22,7 +22,7 @@ struct MacOSPairingRecoveryTests {
       }
 
       #expect(harness.appState.isRecoveringPairing)
-      #expect(harness.appState.connectionUI.failedPairingDeviceID == nil)
+      #expect(harness.appState.connectionUI.connectionAlert.pairingFailure == nil)
       pairing.cancel()
       await removal.value
       try await waitUntil(timeout: .seconds(2), "pairing task should finish after cancel") {
@@ -49,7 +49,7 @@ struct MacOSPairingRecoveryTests {
     do {
       let removal = try #require(harness.appState.removeFailedPairingAndRetry())
       await removal.value
-      #expect(harness.appState.connectionUI.failedPairingDeviceID == nil)
+      #expect(harness.appState.connectionUI.connectionAlert.pairingFailure == nil)
       #expect(!harness.appState.connectionUI.isBusy)
       #expect(!harness.appState.isRecoveringPairing)
       #expect(mockASK.showPickerCallCount == 1)

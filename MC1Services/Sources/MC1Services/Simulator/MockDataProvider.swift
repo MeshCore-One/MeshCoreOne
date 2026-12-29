@@ -87,7 +87,6 @@ public enum MockDataProvider {
   /// Mock simulator device with realistic configuration
   public static var simulatorDevice: DeviceDTO {
     DeviceDTO(
-      id: simulatorDeviceID,
       radioID: simulatorDeviceID,
       publicKey: mockPublicKey(seed: 1),
       nodeName: "Sim",
@@ -114,9 +113,10 @@ public enum MockDataProvider {
       advertLocationPolicy: 0,
       lastConnected: Date(),
       lastContactSync: 0,
-      isActive: true,
+      pairingState: .paired,
       ocvPreset: nil,
-      customOCVArrayString: nil
+      customOCVArrayString: nil,
+      connectionMethods: [.bluetooth(peripheralUUID: simulatorDeviceID, displayName: "Sim")]
     )
   }
 }

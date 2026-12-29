@@ -47,4 +47,14 @@ class MCOImageV4CodecTest {
         assertEquals(MCOImageV4Point(0, 0), nested.origin)
         assertEquals(raster, nested.image)
     }
+
+    @Test
+    fun decodesRawAppPayloadBytesDirectly() {
+        val v4Payload = byteArrayOf(MCOImageCodec.V4_SUBTYPE.toByte(), 0, 0, 0, 0)
+        val content = assertIs<MCOImageContent.Document>(MCOImageCodec.decodeBytes(v4Payload))
+        assertEquals(1, content.document.width)
+        assertEquals(1, content.document.height)
+        assertTrue(content.document.figures.isEmpty())
+        assertEquals(MCOImageContent.Damaged, MCOImageCodec.decodeBytes(byteArrayOf(MCOImageCodec.V4_SUBTYPE.toByte())))
+    }
 }

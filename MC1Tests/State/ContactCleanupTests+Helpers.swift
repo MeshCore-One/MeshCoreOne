@@ -78,7 +78,12 @@ extension ContactCleanupTests {
     )
     let store = manager.persistenceStore
     try await store.saveDevice(
-      DeviceDTO.testFixture(id: deviceID, radioID: radioID, publicKey: selfKey, nodeName: "TestRadio")
+      DeviceDTO.testFixture(
+        radioID: radioID,
+        publicKey: selfKey,
+        nodeName: "TestRadio",
+        connectionMethods: [.bluetooth(peripheralUUID: deviceID, displayName: "TestRadio")]
+      )
     )
     var ids: [UUID] = []
     for byte: UInt8 in [2, 3, 4] {
@@ -107,7 +112,7 @@ extension ContactCleanupTests {
         id: UUID(),
         radioID: radioID,
         contactID: saved.id,
-        channelIndex: nil,
+        channelID: nil,
         text: "History",
         timestamp: 0,
         createdAt: Date(timeIntervalSince1970: 0),

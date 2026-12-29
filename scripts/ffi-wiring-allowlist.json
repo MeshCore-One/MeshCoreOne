@@ -15,17 +15,21 @@
     "unwired_events": {
       "TransportDirective.PrepareForBackground": "Apple-only iOS background suspension directive; Android uses a foreground service"
     },
-    "unwired_mutations": {},
+    "unwired_mutations": {
+      "ClearRoomConversation": "Wave 3B.2 staged FFI cutover; wired on Android in Slice 3B.4"
+    },
     "unwired_methods": {
       "FfiCancelToken.is_cancelled": "Apple-only pre-execution cancellation probe on GCD queues; Android uses structured coroutines",
       "Mc1Runtime.cancel_background_work": "Apple-only iOS background expiration cancellation hook",
       "Mc1Runtime.handle_device_locked": "Apple-only iOS Class C file protection lock lifecycle hook",
       "Mc1Runtime.notify_protected_data_available": "Apple-only iOS protected data unlock lifecycle hook",
-      "Mc1Runtime.remove_bluetooth_method": "Apple-only AccessorySetupKit/BLE method removal"
+      "top_level.channel_sender_display_names_match": "Wave 3B.2 staged FFI cutover; wired on Android in Slice 3B.4",
+      "top_level.normalize_channel_sender_display_name": "Wave 3B.2 staged FFI cutover; wired on Android in Slice 3B.4"
     }
   },
   "swift": {
     "unwired_commands": {
+      "FfiSessionAction.SetTextRulesPreference": "Retired on Apple in Slice 3A.4b (Mc1Runtime syncs SQLite TextRules automatically); still called by Android RustNodeReadStores",
       "IpLiteralClassification.NOT_IP_LITERAL": "Apple only checks classifyIpLiteral == .privateOrReserved; Android also checks != NOT_IP_LITERAL in IpAddressClassifier.isIpLiteral",
       "ParsedMeshCoreUrl.SendAdvert": "Android-only meshcore://advert deep link; Apple uses App Intents",
       "ParsedMeshCoreUrl.SendMessage": "Android-only meshcore://send deep link; Apple uses App Intents",
@@ -39,6 +43,7 @@
       "PushEvent.TraceSnrObserved": "Android low-level trace SNR event; Apple uses Mc1Runtime.execute_trace"
     },
     "unwired_mutations": {
+      "ClearRoomConversation": "Wave 3B.2 staged FFI cutover; wired on Apple in Slice 3B.3a/b",
       "UpdateDeviceWifiEndpoint": "Android WiFi endpoint update mutation; Apple persists device endpoints via saveDevice"
     },
     "unwired_methods": {
@@ -46,6 +51,8 @@
       "Mc1Runtime.fetch_room_messages_newest": "Android cursor-paged room history query; Apple uses fetch_room_messages",
       "Mc1Runtime.send_trace": "Android low-level trace send retained alongside execute_trace; Apple uses Mc1Runtime.execute_trace",
       "Mc1Runtime.stage_backup_from_path": "Android path-based backup staging; Apple stages backups from bytes/file coordinator",
+      "top_level.channel_sender_display_names_match": "Wave 3B.2 staged FFI cutover; wired on Apple in Slice 3B.3b",
+      "top_level.normalize_channel_sender_display_name": "Wave 3B.2 staged FFI cutover; wired on Apple in Slice 3B.3b",
       "top_level.parse_dm_reaction": "Android DM reaction parser; Apple parses reactions via Rust runtime / is_reaction_text",
       "top_level.reconcile_radio_preset_id": "Android radio preset reconciliation helper; Apple uses match_radio_preset_id",
       "top_level.validate_radio_params": "Android radio parameter validator helper; Rust validates on apply_radio_write on Apple"

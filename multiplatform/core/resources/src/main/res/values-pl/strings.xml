@@ -59,6 +59,9 @@
     <string name="chats_contact_info_has_location">Ma lokalizację</string>
     <string name="chats_input_placeholder_direct_message">Wiadomość bezpośrednia</string>
     <string name="chats_channel_default_name">Kanał %1$d</string>
+    <string name="chats_channel_unnamed">Channel</string>
+    <string name="chats_channel_read_only_banner">Channel not on radio — read-only</string>
+    <string name="chats_channel_read_only_hint">Rejoin this channel to a radio slot to send messages.</string>
     <string name="chats_channel_type_public">Kanał publiczny</string>
     <string name="chats_channel_type_private">Kanał prywatny</string>
     <string name="chats_channel_header_region">Region: %1$s</string>
@@ -1079,9 +1082,11 @@
     <string name="localizable_error_message_service_invalid_recipient">Nie można wysyłać wiadomości do tego odbiorcy.</string>
     <string name="localizable_error_message_service_message_too_long">Wiadomość przekracza maksymalną dozwoloną długość.</string>
     <string name="localizable_error_message_service_channel_data_unsupported">Ten obraz wymaga, aby radio miało firmware 1.15 lub nowszy.</string>
+    <string name="localizable_error_message_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_not_connected">Brak połączenia z urządzeniem.</string>
     <string name="localizable_error_channel_service_channel_not_found">Nie znaleziono kanału.</string>
     <string name="localizable_error_channel_service_invalid_channel_index">Nieprawidłowy indeks kanału.</string>
+    <string name="localizable_error_channel_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_secret_hashing_failed">Nie udało się obliczyć skrótu klucza tajnego kanału.</string>
     <string name="localizable_error_channel_service_save_failed">Nie udało się zapisać kanału: %1$s</string>
     <string name="localizable_error_channel_service_send_failed">Wysyłanie nie powiodło się: %1$s</string>
@@ -3222,6 +3227,9 @@
     <string name="android_connection_status_accessibility_label">Status połączenia radia</string>
     <string name="android_settings_danger_zone_alert_reset_message">Spowoduje to usunięcie wszystkich danych z urządzenia, w tym kontaktów, wiadomości i ustawień.</string>
     <string name="android_settings_danger_zone_alert_reset_message_ble_settings">Spowoduje to usunięcie wszystkich danych z urządzenia, w tym kontaktów, wiadomości i ustawień. Jeśli to radio jest sparowane w ustawieniach Bluetooth systemu Android, zapomnij je tam przed ponownym sparowaniem.</string>
+    <string name="android_chats_channel_not_slotted_banner_title">Kanał tylko do odczytu</string>
+    <string name="android_chats_channel_not_slotted_banner_subtitle">Nie przypisano do slotu radia. Historia pozostaje dostępna do czasu ponownego dołączenia.</string>
+    <string name="android_localizable_error_channel_not_slotted">Ten kanał nie jest przypisany do żadnego slotu radia.</string>
     <plurals name="android_remotenodes_status_uptime_days">
         <item quantity="one">%1$d dzień %2$dh %3$dm</item>
         <item quantity="few">%1$d dni %2$dh %3$dm</item>

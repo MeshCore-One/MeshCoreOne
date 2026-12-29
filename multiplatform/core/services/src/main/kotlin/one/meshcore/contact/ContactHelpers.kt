@@ -6,7 +6,7 @@ import kotlinx.coroutines.ensureActive
 import one.meshcore.backup.ContactDto
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
-import one.meshcore.rustffi.toFfiBytes
+import one.meshcore.rust.ffi.toFfiBytes
 import uniffi.mc1_app.ContactMutationAction
 
 fun receivedTraceDataLine(tag: Long, hopCount: Int): String = "Received trace data: tag=$tag, hops=$hopCount"
@@ -92,20 +92,20 @@ internal class ContactPreferences(
         rejectWatchlistUnfavorite(currentRow, isFavorite)
         val isBeingBlocked = isBlocked == true && !currentRow.isBlocked
         val isBeingUnblocked = isBlocked == false && currentRow.isBlocked
-        if (isBeingBlocked) {
-            executeRustContactMutation(contactID, ContactMutationAction.SetRemoteCliAllowed(allowed = false))
+        if (isBeingBlocked || isBeingUnblocked) {
+            executeRustContactMutation(contactID, ContactMutationAction.SetBlocked(isBlocked = isBlocked))
         }
-        val updated = store.updateContactLocalFields(
-            contactID,
-            ContactLocalFieldsPatch(
-                updateNickname = nickname != null,
-                nickname = nickname?.trim()?.ifEmpty { null },
-                isBlocked = isBlocked,
-                isFavorite = isFavorite,
-                clearRemoteCli = isBeingBlocked,
-            ),
-        )
-        if (!updated) throw ContactServiceError.ContactNotFound()
+        if (nickname != null || isFavorite != null) {
+            val updated = store.updateContactLocalFields(
+                contactID,
+                ContactLocalFieldsPatch(
+                    updateNickname = nickname != null,
+                    nickname = nickname?.trim()?.ifEmpty { null },
+                    isFavorite = isFavorite,
+                ),
+            )
+            if (!updated) throw ContactServiceError.ContactNotFound()
+        }
 
         when {
             isBeingBlocked -> cleanupCoordinator?.handleCleanup(

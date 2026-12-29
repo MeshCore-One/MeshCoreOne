@@ -10,7 +10,7 @@ extension AppState {
     guard !isRecoveringPairing else { return }
     let (operation, previous) = beginFreshPairingOperation(source: .explicitSwitch)
     connectionUI.hideDisconnectedPill()
-    connectionUI.failedPairingDeviceID = nil
+    connectionUI.clearPairingFailure()
     freshPairingTask = Task {
       defer { finishFreshPairingWork(operation.actionID, attempt: .initial) }
       await withPairingFlowErrorHandling(actionID: operation.actionID) {
@@ -205,8 +205,9 @@ extension AppState {
   /// Remove the failed Bluetooth association, then pair while the removal receipt is current.
   @discardableResult
   func removeFailedPairingAndRetry() -> Task<Void, Never>? {
-    guard !isRecoveringPairing, let deviceID = connectionUI.failedPairingDeviceID else { return nil }
-    let episodeID = connectionUI.pairingFailureEpisodeID
+    guard !isRecoveringPairing, let failure = connectionUI.connectionAlert.pairingFailure else { return nil }
+    let deviceID = failure.deviceID
+    let episodeID = failure.episodeID
     let (operation, previous) = beginFreshPairingOperation(source: .bondLossRecovery)
     connectionUI.hideDisconnectedPill()
     let task = Task {
@@ -217,18 +218,17 @@ extension AppState {
           result = try await connectionManager.removeFailedPairing(deviceID: deviceID)
         } catch {
           guard ownsFreshPairingOperation(operation.actionID),
-                connectionUI.pairingFailureEpisodeID == episodeID,
+                connectionUI.connectionAlert.pairingFailure?.episodeID == episodeID,
                 let failure = currentConnectionFailure(error) else { return }
-          connectionUI.connectionFailedMessage = failure.userFacingMessage
-          connectionUI.showingConnectionFailedAlert = true
+          connectionUI.presentPairingRemovalFailure(episodeID: episodeID, message: failure.userFacingMessage)
           return
         }
         guard ownsFreshPairingOperation(operation.actionID),
-              connectionUI.pairingFailureEpisodeID == episodeID,
-              connectionUI.failedPairingDeviceID == deviceID,
+              connectionUI.connectionAlert.pairingFailure?.episodeID == episodeID,
+              connectionUI.connectionAlert.pairingFailure?.deviceID == deviceID,
               case let .removed(receipt) = result, connectionManager.isCurrent(receipt) else { return }
         freshPairingOperation?.requestID = receipt.requestID
-        connectionUI.failedPairingDeviceID = nil
+        connectionUI.clearPairingFailure(matching: episodeID)
         await previous?.value
         try await completeFreshPairing(actionID: operation.actionID)
       }

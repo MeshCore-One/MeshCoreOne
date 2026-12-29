@@ -1,4 +1,5 @@
 import CoreLocation
+import MC1Services
 import UIKit
 
 /// Callbacks for message bubble interactions.
@@ -19,6 +20,6 @@ struct MessageBubbleCallbacks {
   var requestSnapshot: ((MapSnapshotRequest) -> Void)?
   var retrySnapshot: ((MapSnapshotRequest) -> Void)?
   var onTranslationAction: (() -> Void)?
-  var onToggleMeshSeqPlayback: ((Int, String, Bool) -> Void)?
-  var onToggleMeshSeqLoop: ((Int, String, Bool) -> Void)?
+  var onToggleMeshSeqPlayback: ((Int, MeshSeqSummary) -> Void)?
+  var onToggleMeshSeqLoop: ((Int, MeshSeqSummary) -> Void)?
 }

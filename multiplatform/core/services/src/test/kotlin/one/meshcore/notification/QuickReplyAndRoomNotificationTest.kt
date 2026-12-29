@@ -56,8 +56,11 @@ class QuickReplyAndRoomNotificationTest {
     @Test
     fun `a channel draft is reachable from the open channel thread's conversation id`() = runTest {
         val coordinator = coordinator(RecordingPoster())
-        val conversation = ChatConversationID.channel(NotificationFixtures.RADIO, CHANNEL_INDEX)
-        coordinator.saveQuickReplyDraft(ConversationKey.channel(NotificationFixtures.RADIO, CHANNEL_INDEX), "roger")
+        val conversation = ChatConversationID.channel(NotificationFixtures.RADIO, NotificationFixtures.CHANNEL)
+        coordinator.saveQuickReplyDraft(
+            ConversationKey.channel(NotificationFixtures.RADIO, NotificationFixtures.CHANNEL),
+            "roger",
+        )
         assertEquals("roger", coordinator.consumeQuickReplyDraft(conversation.notificationKey()))
     }
 
@@ -121,9 +124,9 @@ class QuickReplyAndRoomNotificationTest {
     fun `opening a channel clears its delivered notifications and refreshes the badge`() = runTest {
         val poster = RecordingPoster()
         val coordinator = coordinator(poster, unread = { UnreadCounts(contacts = 0, channels = 5, rooms = 0) })
-        coordinator.setActiveChannel(NotificationFixtures.RADIO, CHANNEL_INDEX)
+        coordinator.setActiveChannel(NotificationFixtures.RADIO, NotificationFixtures.CHANNEL)
         advanceUntilIdle()
-        assertEquals(listOf(NotificationFixtures.RADIO to CHANNEL_INDEX), poster.clearedChannels)
+        assertEquals(listOf(NotificationFixtures.RADIO to NotificationFixtures.CHANNEL), poster.clearedChannels)
         assertEquals(listOf(5), poster.badges)
     }
 
@@ -160,8 +163,4 @@ class QuickReplyAndRoomNotificationTest {
             unreadCounts = unread,
         ),
     )
-
-    private companion object {
-        const val CHANNEL_INDEX = 2
-    }
 }

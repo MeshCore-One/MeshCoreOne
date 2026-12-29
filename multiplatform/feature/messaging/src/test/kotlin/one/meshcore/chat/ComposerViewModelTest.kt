@@ -258,7 +258,7 @@ class ComposerViewModelTest {
 
     @Test
     fun channelComposerEvaluatesRichDraftsAndUpdatesBudgetFlagsOffThread() = runTest {
-        val channelId = ChatConversationID.channel(radio, 1)
+        val channelId = ChatConversationID.channel(radio, Uuid.normalized("C0000000-0000-0000-0000-000000000001"))
         val draftStore = DraftStore.create(InMemoryPreferencesStore())
         val dispatcher = StandardTestDispatcher(testScheduler)
         val sent = mutableListOf<String>()

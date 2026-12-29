@@ -402,8 +402,8 @@ private fun ShellAppShellHost(
         chatDetailContent = { route ->
             ShellChatDetail(route, viewModel.coordinator, pendingChatScroll, onLinkTap)
         },
-        contactDetailContent = { contactId, fromDirectChat ->
-            ShellContactDetail(contactId, fromDirectChat, viewModel.coordinator)
+        contactDetailContent = { contact, fromDirectChat ->
+            ShellContactDetail(contact, fromDirectChat, viewModel.coordinator, viewModel)
         },
         toolsContent = { ShellToolsTab() },
         mapContent = { ShellMapTab(viewModel.coordinator) },
@@ -419,9 +419,9 @@ private fun ShellAppShellHost(
         discoveryContent = { ShellDiscoveryPane(viewModel.coordinator) },
         blockedContactsContent = { ShellBlockedContactsPane(viewModel.coordinator) },
         watchlistContent = { ShellWatchlistBoard(viewModel.coordinator) },
-        savedHistoryContent = { contactId, _ ->
+        savedHistoryContent = { contact, _ ->
             ContactSavedHistoryPane(
-                contactId = contactId,
+                contact = contact,
                 onDismiss = viewModel.coordinator::dismissSavedHistory,
                 rootViewModel = viewModel,
             )

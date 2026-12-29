@@ -150,8 +150,8 @@ class NotificationCoordinatorTest {
         val coordinator = coordinator(poster)
         coordinator.postChannelMessage(
             ChannelMessageNotice(
-                channel = NotificationFixtures.channel(index = 2),
-                channelIndex = 2,
+                channel = NotificationFixtures.channel(),
+                channelID = NotificationFixtures.CHANNEL,
                 radioID = NotificationFixtures.RADIO,
                 senderNodeName = "Bob",
                 text = "hello all",
@@ -168,11 +168,11 @@ class NotificationCoordinatorTest {
     fun `mentions-only channel posts only a self-mention and uses the mentions channel`() = runTest {
         val poster = RecordingPoster()
         val coordinator = coordinator(poster)
-        val channel = NotificationFixtures.channel(index = 3, level = NotificationLevel.MENTIONS_ONLY)
+        val channel = NotificationFixtures.channel(level = NotificationLevel.MENTIONS_ONLY)
         coordinator.postChannelMessage(
             ChannelMessageNotice(
                 channel = channel,
-                channelIndex = 3,
+                channelID = channel.id,
                 radioID = NotificationFixtures.RADIO,
                 senderNodeName = "Bob",
                 text = "no ping",
@@ -184,7 +184,7 @@ class NotificationCoordinatorTest {
         coordinator.postChannelMessage(
             ChannelMessageNotice(
                 channel = channel,
-                channelIndex = 3,
+                channelID = channel.id,
                 radioID = NotificationFixtures.RADIO,
                 senderNodeName = "Bob",
                 text = "hey @me",
@@ -199,12 +199,12 @@ class NotificationCoordinatorTest {
     fun `active channel suppresses the post`() = runTest {
         val poster = RecordingPoster()
         val active = ActiveConversationState()
-        active.setActiveChannel(ActiveChannel(NotificationFixtures.RADIO, 2))
+        active.setActiveChannel(ActiveChannel(NotificationFixtures.RADIO, NotificationFixtures.CHANNEL))
         val coordinator = coordinator(poster, active = active)
         coordinator.postChannelMessage(
             ChannelMessageNotice(
-                channel = NotificationFixtures.channel(index = 2),
-                channelIndex = 2,
+                channel = NotificationFixtures.channel(),
+                channelID = NotificationFixtures.CHANNEL,
                 radioID = NotificationFixtures.RADIO,
                 senderNodeName = "Bob",
                 text = "hi",
@@ -330,7 +330,7 @@ class NotificationCoordinatorTest {
                 messagePreview = "hi",
                 messageID = NotificationFixtures.CONTACT,
                 contactID = NotificationFixtures.CONTACT,
-                channelIndex = null,
+                channelID = null,
                 radioID = NotificationFixtures.RADIO,
             ),
         )
@@ -414,7 +414,7 @@ class NotificationCoordinatorTest {
                 messagePreview = "hi",
                 messageID = NotificationFixtures.CONTACT,
                 contactID = NotificationFixtures.CONTACT,
-                channelIndex = null,
+                channelID = null,
                 radioID = NotificationFixtures.RADIO,
             ),
         )
@@ -685,12 +685,12 @@ class NotificationCoordinatorTest {
         val poster = RecordingPoster()
         val active = ActiveConversationState()
         val coordinator = coordinator(poster, active = active)
-        coordinator.setActiveChannel(NotificationFixtures.RADIO, 2)
+        coordinator.setActiveChannel(NotificationFixtures.RADIO, NotificationFixtures.CHANNEL)
         poster.clearedChannels.clear()
 
         coordinator.clearDeliveredForActiveConversation()
 
-        assertEquals(listOf(NotificationFixtures.RADIO to 2), poster.clearedChannels)
+        assertEquals(listOf(NotificationFixtures.RADIO to NotificationFixtures.CHANNEL), poster.clearedChannels)
     }
 
     @Test

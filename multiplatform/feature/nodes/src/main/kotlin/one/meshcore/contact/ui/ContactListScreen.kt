@@ -59,6 +59,9 @@ import one.meshcore.map.isAuthorized
 import one.meshcore.map.isDenied
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
+import one.meshcore.model.decodeHex
+import one.meshcore.model.toUppercaseHex
+import one.meshcore.navigation.ContactRef
 import one.meshcore.ui.AcknowledgedAlertDialog
 import one.meshcore.ui.AnnounceOnAppear
 import one.meshcore.ui.AppRootTopBar
@@ -520,8 +523,11 @@ internal fun ContactListBody(state: ContactListBodyState, actions: ContactListBo
                         inboundHopCount = state.list.inboundHopByKey[contact.publicKeyHex],
                         nowSeconds = state.nowSeconds,
                         userLocation = state.userLocation,
-                        allowDelete = state.vContactKey == null ||
-                            !contact.publicKey.contentEquals(state.vContactKey),
+                        allowDelete = !contact.isVirtualLocalCli &&
+                            (
+                                state.vContactKey == null ||
+                                    !contact.publicKey.contentEquals(state.vContactKey)
+                                ),
                         onTap = { actions.onContactTap(contact) },
                         onSendMessage = { actions.onSendMessage(contact) },
                         onToggleFavorite = { actions.onToggleFavorite(contact) },
@@ -638,7 +644,7 @@ fun ContactListRoot(
 
     val state by viewModel.connectionState.collectAsStateWithLifecycle()
     val selfPublicKey by viewModel.selfPublicKeyFlow.collectAsStateWithLifecycle()
-    val selectedContactId by viewModel.selectedContactIdFlow.collectAsStateWithLifecycle()
+    val selectedContact by viewModel.selectedContactFlow.collectAsStateWithLifecycle()
     val locationStatus by viewModel.locationStatusFlow.collectAsStateWithLifecycle()
     val currentContactService = viewModel.currentContactService()
     val currentContactStore = viewModel.currentContactStore()
@@ -649,13 +655,31 @@ fun ContactListRoot(
 
     LaunchedEffect(viewModel, state, currentContactService, currentRadioId) { viewModel.load() }
 
-    LaunchedEffect(viewModel, selectedContactId, currentContactService, currentContactStore) {
-        admitSelectedContact(
-            selectedId = selectedContactId,
-            contacts = viewModel.listState.value.contacts,
-            lookup = { id -> currentContactStore?.fetchContact(id) },
-            admit = viewModel::admitIfAbsent,
-        )
+    LaunchedEffect(viewModel, selectedContact, currentRadioId, currentContactService, currentContactStore) {
+        when (val sel = selectedContact) {
+            is ContactRef.ById -> admitSelectedContact(
+                selectedId = sel.id.value,
+                contacts = viewModel.listState.value.contacts,
+                lookup = { id -> currentContactStore?.fetchContact(id) },
+                admit = viewModel::admitIfAbsent,
+            )
+            is ContactRef.ByPublicKey -> {
+                val radioId = currentRadioId
+                val keyBytes = decodeHex(sel.publicKeyHex)
+                if (radioId != null && keyBytes != null) {
+                    currentContactStore?.fetchContact(radioId, keyBytes)?.let(viewModel::admitIfAbsent)
+                }
+            }
+            null -> Unit
+        }
+    }
+
+    val selectedContactId = when (val sel = selectedContact) {
+        is ContactRef.ById -> sel.id.value
+        is ContactRef.ByPublicKey -> viewModel.listState.value.contacts.firstOrNull {
+            it.publicKey.toUppercaseHex().equals(sel.publicKeyHex, ignoreCase = true)
+        }?.id?.value
+        null -> null
     }
 
     AnnounceOnAppear(
@@ -674,7 +698,7 @@ fun ContactListRoot(
             selfPublicKey = selfPublicKey,
             locationStatus = locationStatus,
             radioId = currentRadioId,
-            watchlistHighlighted = showingWatchlist && selectedContactId == null,
+            watchlistHighlighted = showingWatchlist && selectedContact == null,
         ),
         actions = ContactListScreenActions(
             onContactTap = { contact -> onContactTap(contact.id.value) },
@@ -709,8 +733,8 @@ fun ContactRow(
     onDelete: () -> Unit,
     onSendMessage: (() -> Unit)? = null,
     userLocation: UserLocation? = null,
-    allowDelete: Boolean = true,
-    isVContact: Boolean = !allowDelete,
+    allowDelete: Boolean = !contact.isVirtualLocalCli,
+    isVContact: Boolean = contact.isVirtualLocalCli || !allowDelete,
     onToggleWatchlist: (() -> Unit)? = null,
     isSelected: Boolean = false,
 ) {
@@ -741,15 +765,17 @@ fun ContactRow(
         isFavorite = contact.isFavorite,
         isVContact = isVContact,
     )
+    val canBlock = contact.contactType == ContactType.CHAT && !contact.isVirtualLocalCli
+    val canDelete = allowDelete && !contact.isVirtualLocalCli
     val accessibilityActions = remember(
         canSendMessage,
+        canBlock,
+        canDelete,
         isReady,
-        contact.contactType,
         contact.isMyNode,
         isTogglingFavorite,
         favoriteLocked,
         canToggleWatchlist,
-        allowDelete,
         isDeletePending,
         sendMessageLabel,
         blockLabel,
@@ -762,48 +788,23 @@ fun ContactRow(
         onToggleWatchlist,
         onDelete,
     ) {
-        buildList {
-            if (canSendMessage && isReady) {
-                add(
-                    CustomAccessibilityAction(sendMessageLabel) {
-                        onSendMessage()
-                        true
-                    },
-                )
-            }
-            if (contact.contactType == ContactType.CHAT && isReady) {
-                add(
-                    CustomAccessibilityAction(blockLabel) {
-                        onToggleBlocked()
-                        true
-                    },
-                )
-            }
-            if (isReady && !isTogglingFavorite && !favoriteLocked) {
-                add(
-                    CustomAccessibilityAction(favoriteLabel) {
-                        onToggleFavorite()
-                        true
-                    },
-                )
-            }
-            if (canToggleWatchlist && (contact.isMyNode || isReady)) {
-                add(
-                    CustomAccessibilityAction(watchlistLabel) {
-                        onToggleWatchlist()
-                        true
-                    },
-                )
-            }
-            if (allowDelete && isReady && !isDeletePending) {
-                add(
-                    CustomAccessibilityAction(deleteLabel) {
-                        onDelete()
-                        true
-                    },
-                )
-            }
-        }
+        contactRowAccessibilityActions(
+            canSendMessage = canSendMessage && isReady,
+            canBlock = canBlock && isReady,
+            canFavorite = isReady && !isTogglingFavorite && !favoriteLocked,
+            canWatchlist = canToggleWatchlist && (contact.isMyNode || isReady),
+            canDelete = canDelete && isReady && !isDeletePending,
+            sendMessageLabel = sendMessageLabel,
+            blockLabel = blockLabel,
+            favoriteLabel = favoriteLabel,
+            watchlistLabel = watchlistLabel,
+            deleteLabel = deleteLabel,
+            onSendMessage = onSendMessage,
+            onToggleBlocked = onToggleBlocked,
+            onToggleFavorite = onToggleFavorite,
+            onToggleWatchlist = onToggleWatchlist,
+            onDelete = onDelete,
+        )
     }
 
     Box(
@@ -894,7 +895,7 @@ private fun ContextMenu(
                 onClick = { onSendMessage() },
             )
         }
-        if (contact.contactType == ContactType.CHAT) {
+        if (contact.contactType == ContactType.CHAT && !contact.isVirtualLocalCli) {
             val blockLabel = if (contact.isBlocked) {
                 R.string.contacts_action_unblock
             } else {
@@ -928,7 +929,7 @@ private fun ContextMenu(
                 onClick = onToggleWatchlist,
             )
         }
-        if (allowDelete) {
+        if (allowDelete && !contact.isVirtualLocalCli) {
             McActionSheetDivider()
             McActionSheetItem(
                 text = stringResource(R.string.contacts_common_delete),
@@ -942,3 +943,63 @@ private fun ContextMenu(
 }
 
 private const val CONTACT_DELETING_ROW_ALPHA = 0.5f
+
+@Suppress("LongParameterList")
+private fun contactRowAccessibilityActions(
+    canSendMessage: Boolean,
+    canBlock: Boolean,
+    canFavorite: Boolean,
+    canWatchlist: Boolean,
+    canDelete: Boolean,
+    sendMessageLabel: String,
+    blockLabel: String,
+    favoriteLabel: String,
+    watchlistLabel: String,
+    deleteLabel: String,
+    onSendMessage: (() -> Unit)?,
+    onToggleBlocked: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onToggleWatchlist: (() -> Unit)?,
+    onDelete: () -> Unit,
+): List<CustomAccessibilityAction> = buildList {
+    if (canSendMessage && onSendMessage != null) {
+        add(
+            CustomAccessibilityAction(sendMessageLabel) {
+                onSendMessage()
+                true
+            },
+        )
+    }
+    if (canBlock) {
+        add(
+            CustomAccessibilityAction(blockLabel) {
+                onToggleBlocked()
+                true
+            },
+        )
+    }
+    if (canFavorite) {
+        add(
+            CustomAccessibilityAction(favoriteLabel) {
+                onToggleFavorite()
+                true
+            },
+        )
+    }
+    if (canWatchlist && onToggleWatchlist != null) {
+        add(
+            CustomAccessibilityAction(watchlistLabel) {
+                onToggleWatchlist()
+                true
+            },
+        )
+    }
+    if (canDelete) {
+        add(
+            CustomAccessibilityAction(deleteLabel) {
+                onDelete()
+                true
+            },
+        )
+    }
+}

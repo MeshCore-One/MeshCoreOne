@@ -71,8 +71,8 @@ class NavigationCoordinator(private val scope: CoroutineScope, internal val pref
     private val _chatsSelectedRoute = MutableStateFlow<ChatRoute?>(null)
     val chatsSelectedRoute: StateFlow<ChatRoute?> = _chatsSelectedRoute.asStateFlow()
 
-    private val _selectedContactId = MutableStateFlow<String?>(null)
-    val selectedContactId: StateFlow<String?> = _selectedContactId.asStateFlow()
+    private val _selectedContact = MutableStateFlow<ContactRef?>(null)
+    val selectedContact: StateFlow<ContactRef?> = _selectedContact.asStateFlow()
 
     private val _nodesShowingDiscovery = MutableStateFlow(false)
     val nodesShowingDiscovery: StateFlow<Boolean> = _nodesShowingDiscovery.asStateFlow()
@@ -208,9 +208,9 @@ class NavigationCoordinator(private val scope: CoroutineScope, internal val pref
         _isSidebarTiled.value = computeSidebarTiled(wide, tab, tool)
         _chatsSelectedRoute.value =
             (stacks[AppTab.CHATS]?.lastOrNull { it is NavKey.ChatDetail } as? NavKey.ChatDetail)?.route
-        _selectedContactId.value = when (val top = stacks[AppTab.NODES]?.lastOrNull()) {
-            is NavKey.ContactDetail -> top.contactId
-            is NavKey.SavedHistory -> top.contactId
+        _selectedContact.value = when (val top = stacks[AppTab.NODES]?.lastOrNull()) {
+            is NavKey.ContactDetail -> top.contact
+            is NavKey.SavedHistory -> top.contact
             else -> null
         }
         val nodesStack = stacks[AppTab.NODES].orEmpty()
@@ -307,9 +307,10 @@ fun NavigationCoordinator.reconcileSelectedChatRoute(
     val refreshed = refresh(current)
     when {
         refreshed == null -> {
-            val retainDirect = current is ChatRoute.Direct &&
-                (retainingDirectContactIDs == null || Uuid.normalized(current.contactId) in retainingDirectContactIDs)
-            if (!retainDirect) closeChatsSelection()
+            val directId = (current as? ChatRoute.Direct)?.contact?.idOrNull
+            val retained = retainingDirectContactIDs == null ||
+                (directId != null && directId in retainingDirectContactIDs)
+            if (current !is ChatRoute.Direct || !retained) closeChatsSelection()
         }
         current.roomConnection() == true && refreshed.roomConnection() == false ->
             presentDisconnectedRoom((refreshed as ChatRoute.Room).sessionId)
@@ -392,7 +393,14 @@ internal fun decodePersistedNavigationState(raw: String): PersistedNavigationSta
 }
 
 internal fun NavKey.toPersistedNavKeyOrNull(): NavKey? = when (this) {
-    is NavKey.ChatDetail -> NavKey.ChatDetail(route.navigationIdentity())
+    is NavKey.ChatDetail -> when (val chatRoute = route) {
+        is ChatRoute.Channel -> if (chatRoute.channel.isPersistable) {
+            NavKey.ChatDetail(chatRoute.navigationIdentity())
+        } else {
+            null
+        }
+        is ChatRoute.Direct, is ChatRoute.Room -> NavKey.ChatDetail(chatRoute.navigationIdentity())
+    }
     is NavKey.ContactDetail,
     NavKey.Discovery,
     NavKey.BlockedContacts,
@@ -406,9 +414,9 @@ internal fun NavKey.toPersistedNavKeyOrNull(): NavKey? = when (this) {
     -> null
 }
 
-internal fun NavKey.toRestorableNavKeyOrNull(): NavKey? = when (this) {
-    is NavKey.ChatDetail -> when (route) {
-        is ChatRoute.Room -> null
+internal fun NavKey.toRestorableNavKeyOrNull(isConnected: Boolean = false): NavKey? = when (this) {
+    is NavKey.ChatDetail -> when (val chatRoute = route) {
+        is ChatRoute.Room -> if (isConnected) null else NavKey.ChatDetail(chatRoute.copy(isConnected = false))
         is ChatRoute.Direct, is ChatRoute.Channel -> this
     }
     is NavKey.ContactDetail,
@@ -478,7 +486,7 @@ internal fun NavigationCoordinator.applyRestoredNavigationState(
     val restoredTab = AppTab.entries.firstOrNull { it.index == saved.selectedTab } ?: AppTab.CHATS
 
     val restoredChats = if (sameRadio) {
-        saved.chats.mapNotNull { it.toRestorableNavKeyOrNull() }
+        saved.chats.mapNotNull { it.toRestorableNavKeyOrNull(isConnected = isConnected) }
     } else {
         emptyList()
     }

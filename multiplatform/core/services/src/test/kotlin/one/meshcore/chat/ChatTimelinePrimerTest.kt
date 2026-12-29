@@ -13,6 +13,7 @@ import one.meshcore.model.MessageStatus
 import one.meshcore.model.Uuid
 import one.meshcore.rust.TestRustRuntime
 import one.meshcore.rust.stores.RustChatThreadStore
+import one.meshcore.rustffi.PublicKey
 import one.meshcore.testing.chat.ChatFixtures
 import one.meshcore.testing.testDeviceDto
 import kotlin.test.Test
@@ -45,14 +46,14 @@ class ChatTimelinePrimerTest {
 
     private suspend inline fun TestScope.withStore(
         messages: List<MessageDto> = emptyList(),
-        channelIndex: Int? = null,
+        channelID: Uuid? = null,
         block: suspend (TestRustRuntime, ObservingStore, ChatCoordinatorRegistry) -> Unit,
     ) {
         TestRustRuntime("mc1-primer-", ioDispatcher = UnconfinedTestDispatcher(testScheduler)).use { runtime ->
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = ChatFixtures.RADIO, publicKey = ByteArray(32) { 0x01 })),
                 contacts = listOf(ChatFixtures.contact(name = "Pat", id = ChatFixtures.CONTACT)),
-                channels = channelIndex?.let { listOf(ChatFixtures.channel(name = "ops", index = it)) } ?: emptyList(),
+                channels = channelID?.let { listOf(ChatFixtures.channel(name = "ops", id = it)) } ?: emptyList(),
                 messages = messages,
             )
             val store = ObservingStore(RustChatThreadStore({ ChatFixtures.RADIO }, runtime.hostProvider))
@@ -103,8 +104,30 @@ class ChatTimelinePrimerTest {
             )!!
             assertEquals(listOf(visible.id), coordinator.messages.map { it.id })
             assertEquals(listOf(visible.id), coordinator.renderState.items.map { it.id })
-            assertEquals(2, coordinator.renderState.totalFetchedCount)
+            assertEquals(1, coordinator.renderState.totalFetchedCount)
         }
+
+        val unfilteredStore = object : ChatCoordinatorStore {
+            override suspend fun fetchMessage(id: Uuid): MessageDto? =
+                listOf(visible, sentReaction).firstOrNull { it.id == id }
+            override suspend fun fetchDirectMessages(contactID: Uuid, limit: Int, offset: Int): List<MessageDto> =
+                listOf(visible, sentReaction)
+            override suspend fun fetchChannelMessages(
+                radioID: Uuid,
+                channelID: Uuid,
+                limit: Int,
+                offset: Int,
+            ): List<MessageDto> = emptyList()
+        }
+        val registry = ChatCoordinatorRegistry(unfilteredStore, backgroundScope)
+        val conversation = Conversation.Direct(ChatFixtures.contact(name = "Pat", id = ChatFixtures.CONTACT))
+        ChatTimelinePrimer(hooks(registry, unfilteredStore)).prime(conversation)
+        val coordinator = registry.existingCoordinator(
+            ChatConversationID.dm(ChatFixtures.RADIO, ChatFixtures.CONTACT),
+        )!!
+        assertEquals(listOf(visible.id), coordinator.messages.map { it.id })
+        assertEquals(listOf(visible.id), coordinator.renderState.items.map { it.id })
+        assertEquals(2, coordinator.renderState.totalFetchedCount)
     }
 
     @Test
@@ -148,10 +171,10 @@ class ChatTimelinePrimerTest {
     fun primingAChannelWarmsSenderTablesAvatarHashesAndUnknownLabel() = runTest {
         ChannelSenderTableStore.withIsolatedStorageSuspending {
             val chMsg = ChatFixtures.channelMessage(timestamp = 2_000, createdAt = 2_000.0)
-            withStore(messages = listOf(chMsg), channelIndex = 0) { _, store, registry ->
+            withStore(messages = listOf(chMsg), channelID = ChatFixtures.CHANNEL) { _, store, registry ->
                 val contact = ChatFixtures.contact(name = "Maya", id = ChatFixtures.CONTACT)
                     .copy(avatarImageData = JPEG, avatarCacheKey = avatarMemoryCacheKey(JPEG))
-                val conversation = Conversation.Channel(ChatFixtures.channel(name = "ops", index = 0))
+                val conversation = Conversation.Channel(ChatFixtures.channel(name = "ops", id = ChatFixtures.CHANNEL))
 
                 ChatTimelinePrimer(
                     hooks(
@@ -163,10 +186,11 @@ class ChatTimelinePrimerTest {
 
                 val tables = ChannelSenderTableStore.tables(ChatFixtures.RADIO)
                 assertEquals(contact.id, tables.contacts.single().id)
+                assertEquals(contact.id, tables.contactsByPublicKey[PublicKey(contact.publicKey.copyOf())]?.id)
                 assertEquals(contact.id, tables.incomingAvatars["maya"]?.matchedContactID)
                 assertEquals(avatarMemoryCacheKey(JPEG), tables.incomingAvatars["maya"]?.avatarHash)
                 val item = registry.existingCoordinator(
-                    ChatConversationID.channel(ChatFixtures.RADIO, 0),
+                    ChatConversationID.channel(ChatFixtures.RADIO, ChatFixtures.CHANNEL),
                 )!!.renderState.items.single()
                 assertEquals("Unknown", item.envelope.senderName)
             }

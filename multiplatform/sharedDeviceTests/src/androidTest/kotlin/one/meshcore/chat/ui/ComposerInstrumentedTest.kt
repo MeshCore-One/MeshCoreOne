@@ -502,7 +502,7 @@ class ComposerKeyboardInstrumentedTest {
         const val ROW_PADDING_DP = 8f
         const val ROUNDING_DP = 2f
         const val BYTE_BUDGET = 150
-        const val CHAT_ID = "C0000000-0000-0000-0000-000000000001"
+        val CHAT_ID = Uuid.normalized("C0000000-0000-0000-0000-000000000001")
         const val TITLE = "Keyboard fixture"
         const val ROOT = "Conversation list fixture"
         const val DRAFT = "Draft remains here"

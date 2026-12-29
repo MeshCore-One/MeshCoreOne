@@ -19,8 +19,9 @@ extension AppState {
   /// brief BLE flap, etc. Auth-failure paths route through `removeFailedPairingAndRetry`
   /// because the bond itself needs to be torn down before retrying.
   func retryFailedPairingConnect() async {
-    guard let deviceID = connectionUI.failedPairingDeviceID else { return }
-    let episodeID = connectionUI.pairingFailureEpisodeID
+    guard let failure = connectionUI.connectionAlert.pairingFailure else { return }
+    let deviceID = failure.deviceID
+    let episodeID = failure.episodeID
     let actionID = connectionUI.beginConnectionAction()
     defer {
       connectionUI.finishConnectionAction(actionID)
@@ -28,10 +29,9 @@ extension AppState {
     do {
       let result = try await connectionManager.connect(to: deviceID, forceReconnect: true)
       guard case let .operational(snapshot) = result, connectionManager.isCurrent(snapshot) else { return }
-      guard connectionUI.pairingFailureEpisodeID == episodeID else { return }
-      connectionUI.failedPairingDeviceID = nil
+      connectionUI.clearPairingFailure(matching: episodeID)
     } catch {
-      guard connectionUI.pairingFailureEpisodeID == episodeID,
+      guard connectionUI.connectionAlert.pairingFailure?.episodeID == episodeID,
             let failure = currentConnectionFailure(error) else { return }
       connectionUI.presentPairingFailure(.connectionFailed(deviceID: deviceID, underlying: failure))
     }

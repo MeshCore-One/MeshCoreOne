@@ -27,7 +27,7 @@ class CompanionAssociationTest {
             associations = listOf(radio, other),
             savedDevices = listOf(saved("AA:BB:CC:DD:EE:FF")),
             connectionState = RadioConnectionState.Disconnected.Idle,
-            lastConnectedId = null,
+            lastConnectedRadioId = null,
         )
         assertEquals(listOf(other), leftovers)
     }
@@ -57,7 +57,7 @@ class CompanionAssociationTest {
             leftoverProtectedHandles(
                 savedDevices = listOf(saved("AA:BB:CC:DD:EE:FF")),
                 connectionState = RadioConnectionState.Disconnected.Idle,
-                lastConnectedId = Uuid.normalized("11111111-1111-1111-1111-111111111111"),
+                lastConnectedRadioId = Uuid.normalized("11111111-1111-1111-1111-111111111111"),
             ).isEmpty(),
         )
     }
@@ -70,7 +70,7 @@ class CompanionAssociationTest {
             leftoverProtectedHandles(
                 savedDevices = listOf(saved("AA:BB:CC:DD:EE:FF")),
                 connectionState = RadioConnectionState.Ready(handle = "AA:BB:CC:DD:EE:FF"),
-                lastConnectedId = lastId,
+                lastConnectedRadioId = lastId,
             ),
         )
     }
@@ -403,10 +403,10 @@ class CompanionAssociationTest {
     }
 
     private fun saved(handle: String) = SavedRadioDevice(
-        id = Uuid.normalized("11111111-1111-1111-1111-111111111111"),
+        radioId = Uuid.normalized("11111111-1111-1111-1111-111111111111"),
         name = "Radio",
         wifi = null,
-        bleHandle = handle,
+        bleMac = BleMac.parse(handle),
         lastConnected = 0.0,
     )
 }

@@ -118,7 +118,7 @@ struct RemoteCLIContactsPickerView: View {
     }
 
     static func eligibleContacts(_ contacts: [ContactDTO]) -> [ContactDTO] {
-      contacts.filter { $0.type == .chat && !$0.isBlocked }
+      contacts.filter { $0.type == .chat && !$0.isBlocked && !$0.isVirtualLocalCli }
     }
 
     static func grantedIDs(in contacts: [ContactDTO]) -> Set<UUID> {

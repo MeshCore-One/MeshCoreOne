@@ -6,7 +6,8 @@ import Foundation
 public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable {
   public private(set) var id: UUID
   public var radioID: UUID
-  public private(set) var index: UInt8
+  public private(set) var slotIndex: UInt8?
+  public private(set) var kind: ChannelKind
   public let name: String
   public let secret: Data
   public let isEnabled: Bool
@@ -32,7 +33,8 @@ public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable {
   public init(
     id: UUID,
     radioID: UUID,
-    index: UInt8,
+    slotIndex: UInt8? = nil,
+    kind: ChannelKind? = nil,
     name: String,
     secret: Data,
     isEnabled: Bool,
@@ -45,7 +47,8 @@ public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable {
   ) {
     self.id = id
     self.radioID = radioID
-    self.index = index
+    self.slotIndex = slotIndex
+    self.kind = kind ?? ChannelKind.classify(name: name, secret: secret)
     self.name = name
     self.secret = secret
     self.isEnabled = isEnabled
@@ -86,7 +89,8 @@ public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable {
   init(
     id: UUID,
     radioID: UUID,
-    index: UInt8,
+    slotIndex: UInt8?,
+    kind: ChannelKind,
     name: String,
     secret: Data,
     isEnabled: Bool,
@@ -100,7 +104,8 @@ public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable {
   ) {
     self.id = id
     self.radioID = radioID
-    self.index = index
+    self.slotIndex = slotIndex
+    self.kind = kind
     self.name = name
     self.secret = secret
     self.isEnabled = isEnabled
@@ -114,16 +119,22 @@ public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable {
   }
 
   public var isPublicChannel: Bool {
-    index == 0
+    kind == .public
+  }
+
+  public var isHashtagChannel: Bool {
+    kind == .hashtag
+  }
+
+  public var isSlotted: Bool {
+    slotIndex != nil
   }
 
   public var hasSecret: Bool {
     !secret.allSatisfy { $0 == 0 }
   }
 
-  /// Whether this channel uses meaningful encryption (private channels only).
-  /// Public channels (index 0) and hashtag channels use publicly-derivable keys.
   public var isEncryptedChannel: Bool {
-    !isPublicChannel && !name.hasPrefix("#")
+    kind == .private
   }
 }

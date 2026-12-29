@@ -127,12 +127,14 @@ impl ChannelSecret {
         Self(Secret::new(buf), 16)
     }
     pub fn from_slice(bytes: &[u8]) -> Result<Self, CryptoError> {
-        let len = bytes.len();
-        if !matches!(len, 16 | 32) {
-            return Err(CryptoError::InvalidKeyLength);
-        }
+        let len = match bytes.len() {
+            16 => 16,
+            32 if bytes[16..].iter().all(|&b| b == 0) => 16,
+            32 => 32,
+            _ => return Err(CryptoError::InvalidKeyLength),
+        };
         let mut buf = [0u8; 32];
-        buf[..len].copy_from_slice(bytes);
+        buf[..len].copy_from_slice(&bytes[..len]);
         Ok(Self(Secret::new(buf), len))
     }
     pub fn as_slice(&self) -> &[u8] {
@@ -341,7 +343,7 @@ pub fn calculate_packet_hash(
 
 pub fn derive_scope_key(region_name: &str) -> Option<[u8; 16]> {
     let t = region_name.trim();
-    (!t.is_empty() && !t.starts_with('$')).then(|| hashtag_channel_secret(t))
+    (!t.is_empty() && t != "*" && !t.starts_with('$')).then(|| hashtag_channel_secret(t))
 }
 
 pub fn calc_transport_code(scope_key: &[u8; 16], payload_type_bits: u8, payload: &[u8]) -> u16 {

@@ -109,7 +109,7 @@ struct ChatLinkRouterTests {
     let existing = ChannelDTO(
       id: UUID(),
       radioID: radioID,
-      index: 1,
+      slotIndex: 1,
       name: "Ops",
       secret: secret,
       isEnabled: true,
@@ -126,7 +126,7 @@ struct ChatLinkRouterTests {
 
     let store = try #require(appState.offlineDataStore)
     try await store.saveChannel(existing)
-    let saved = try #require(try await store.fetchChannel(radioID: radioID, index: existing.index))
+    let saved = try #require(try await store.fetchChannel(id: existing.id))
 
     let secretHex = secret.uppercaseHexString()
     let url = try #require(
@@ -142,8 +142,70 @@ struct ChatLinkRouterTests {
       #expect(opened.floodScope == .region("Germany"))
     }
 
-    let fetched = try await store.fetchChannel(radioID: radioID, index: existing.index)
+    let fetched = try await store.fetchChannel(id: existing.id)
     #expect(fetched?.floodScope == .region("Germany"))
+  }
+
+  @Test
+  func `Hashtag tap matches by derived secret, not display name`() async throws {
+    let suiteName = "test.chat-link-router.hashtag.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
+    defer {
+      appState.shutdown()
+      container.shutdown()
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let radioID = UUID()
+    appState.connectionManager.persistConnection(
+      deviceID: UUID(),
+      radioID: radioID,
+      deviceName: "TestRadio"
+    )
+    let store = try #require(appState.offlineDataStore)
+
+    // A private channel named "#ops" with a non-hashtag secret must not match `#ops`.
+    let decoy = ChannelDTO(
+      id: UUID(),
+      radioID: radioID,
+      slotIndex: 1,
+      name: "#ops",
+      secret: Data(repeating: 0xEE, count: ProtocolLimits.channelSecretSize),
+      isEnabled: true,
+      lastMessageDate: nil,
+      unreadCount: 0
+    )
+    try await store.saveChannel(decoy)
+
+    let url = try #require(URL(string: "meshcoreone://hashtag/ops"))
+    #expect(ChatLinkRouter.route(url, appState: appState))
+    try await waitUntil("Decoy channel with matching name must stage join instead of navigating") {
+      appState.navigation.pendingHashtag?.id == "#ops"
+    }
+    #expect(appState.navigation.chatsSelectedRoute == nil)
+
+    // Now add the real hashtag channel (derived secret) with a different display name.
+    appState.navigation.pendingHashtag = nil
+    let realHashtag = ChannelDTO(
+      id: UUID(),
+      radioID: radioID,
+      slotIndex: 2,
+      name: "Ops Custom Label",
+      secret: ChannelService.hashSecret("#ops"),
+      isEnabled: true,
+      lastMessageDate: nil,
+      unreadCount: 0
+    )
+    try await store.saveChannel(realHashtag)
+    let savedReal = try #require(try await store.fetchChannel(id: realHashtag.id))
+
+    #expect(ChatLinkRouter.route(url, appState: appState))
+    try await waitUntil("Hashtag tap must navigate by derived secret") {
+      appState.navigation.chatsSelectedRoute == .channel(savedReal)
+    }
+    #expect(appState.navigation.pendingHashtag == nil)
   }
 
   @Test

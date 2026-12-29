@@ -1,8 +1,10 @@
 package one.meshcore.ui
 
 import kotlinx.coroutines.launch
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.CompanionAssociateResult
 import one.meshcore.connection.FreshCompanionAssociate
+import one.meshcore.connection.PairingTarget
 import one.meshcore.connection.SavedRadioDevice
 import one.meshcore.connection.completeFreshCompanionAssociate
 import one.meshcore.connection.prepareCompanionChooser
@@ -25,7 +27,7 @@ internal suspend fun ConnectRadioSheetState.consumeCompanionAssociateResult(
         is CompanionAssociateResult.Associated -> {
             call.stopScan()
             beginConnect(call, dismissWhenStarted = true) {
-                call.viewModel.actions.connect(result.association.handle)
+                call.viewModel.actions.connect(PairingTarget.Ble(BleMac.parse(result.association.handle)))
             }
         }
         CompanionAssociateResult.Cancelled -> {
@@ -143,7 +145,7 @@ internal fun ConnectRadioSheetState.dismissWifiEditorIfIdle() {
 internal fun ConnectRadioSheetState.forgetSavedDevice(call: ConnectSheetCall, device: SavedRadioDevice) {
     pendingForget = null
     call.scope.launch {
-        call.viewModel.actions.deleteSavedDevice(device.id)
+        call.viewModel.actions.deleteSavedDevice(device.radioId)
         reloadSaved(call)
     }
 }

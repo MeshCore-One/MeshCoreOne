@@ -5,7 +5,7 @@ use mc1_app::{
     ConfigSections, LoginPasswordPersistence, LoginPasswordSource, OpError, SecretString,
     WriteOutcome,
 };
-use mc1_ffi::custom_types::PublicKey32;
+use mc1_codecs::{PublicKey, RadioId, Seed32};
 use mc1_ffi::error::FfiError;
 use mc1_ffi::events::*;
 use mc1_ffi::generate_vanity_keypair;
@@ -35,7 +35,7 @@ fn id_sections() -> ConfigSections {
 }
 
 fn login_target(
-    key: PublicKey32,
+    key: PublicKey,
     role: u8,
     name: &str,
     pw: &str,
@@ -116,7 +116,7 @@ fn handle_device_locked_cancels_secret_ops_once_and_recovers_on_unlock() {
     assert!(matches!(
         block_on(env.rt.login_remote(
             login_target(
-                pk(0x33),
+                pubkey(0x33),
                 2,
                 "Repeater",
                 "topsecret",
@@ -197,7 +197,7 @@ fn handle_device_locked_cancels_secret_ops_once_and_recovers_on_unlock() {
     let kc = FfiCancelToken::new();
     kc.cancel();
     assert!(matches!(
-        generate_vanity_keypair(pk(0x77), Some("DEAD".into()), kc),
+        generate_vanity_keypair(Seed32::new(pk(0x77)), Some("DEAD".into()), kc),
         Err(FfiError::Cancelled)
     ));
 
@@ -265,7 +265,6 @@ fn four_slot_ro_pool_and_prepare_for_background_cancel_search_and_checkpoint() {
                             rid,
                             "hello".into(),
                             scope,
-                            false,
                             50,
                             FfiCancelToken::new(),
                         )
@@ -290,7 +289,7 @@ fn four_slot_ro_pool_and_prepare_for_background_cancel_search_and_checkpoint() {
     c.cancel();
     assert!(matches!(
         env.rt
-            .search_global_messages(r.radio_id, "hello".into(), scope, false, 50, c),
+            .search_global_messages(r.radio_id, "hello".into(), scope, 50, c),
         Err(FfiError::Cancelled)
     ));
     env.rt.shutdown();
@@ -316,15 +315,19 @@ fn observer_panic_is_caught_and_dispatcher_keeps_delivering() {
     ));
     let rt =
         Mc1Runtime::open(db, st, Arc::clone(&obs) as _, TestSecretStore::new(), false).unwrap();
-    rt.apply_pure_store_mutation(PureStoreMutation::ClearRxLogEntries { radio_id: id(0x11) })
-        .unwrap();
+    rt.apply_pure_store_mutation(PureStoreMutation::ClearRxLogEntries {
+        radio_id: rid(0x11),
+    })
+    .unwrap();
     let dl = Instant::now() + Duration::from_secs(2);
     while obs.0.load(Ordering::Acquire) == 0 && Instant::now() < dl {
         thread::yield_now();
     }
     assert_eq!(obs.0.load(Ordering::Acquire), 1);
-    rt.apply_pure_store_mutation(PureStoreMutation::ClearRxLogEntries { radio_id: id(0x11) })
-        .unwrap();
+    rt.apply_pure_store_mutation(PureStoreMutation::ClearRxLogEntries {
+        radio_id: rid(0x11),
+    })
+    .unwrap();
     let mut g = obs.1.lock().unwrap();
     let dl = Instant::now() + Duration::from_secs(2);
     while g.is_empty() {
@@ -397,7 +400,7 @@ fn op_future_resolves_strictly_after_observer_dirty_scopes_and_progress_callback
 
     let mut login_fut = Box::pin(env.rt.login_remote(
         FfiRemoteLoginTarget::Node {
-            public_key: rpk,
+            public_key: PublicKey(rpk),
             role: mc1_store::store::rooms::REMOTE_NODE_ROLE_REPEATER,
             name: "Rep83".into(),
             password: LoginPasswordSource::StoredOrEmpty,
@@ -512,6 +515,16 @@ fn op_future_resolves_strictly_after_observer_dirty_scopes_and_progress_callback
         "DirtyScopes::ROOMS and RemoteSessionUpdated must already be delivered when OpFuture returns"
     );
     assert_eq!(*order.lock().unwrap(), vec!["flood_retry", "op_resolved"]);
+    let sessions = env
+        .rt
+        .fetch_remote_node_sessions(mc1_ffi::queries::FfiRemoteSessionQuery::ByRadio {
+            radio_id: radio.radio_id,
+            connected_only: true,
+        })
+        .unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].session.id, outcome.session_id);
+    assert!(sessions[0].is_connected);
     env.rt.shutdown();
 }
 
@@ -641,6 +654,14 @@ fn op_error_consolidates_overlapping_variants_onto_canonical_ffi_errors() {
         FfiError::Cancelled
     ));
     assert!(matches!(
+        FfiError::from(OpError::VirtualLocalCliNotAllowed),
+        FfiError::VirtualLocalCliNotAllowed
+    ));
+    assert!(matches!(
+        FfiError::from(mc1_store::StorageError::VirtualLocalCliNotAllowed),
+        FfiError::VirtualLocalCliNotAllowed
+    ));
+    assert!(matches!(
         FfiError::from(OpError::StorageError("disk full".into())),
         FfiError::Storage { ref detail } if detail == "disk full"
     ));
@@ -653,7 +674,7 @@ fn op_error_consolidates_overlapping_variants_onto_canonical_ffi_errors() {
 #[test]
 fn closed_runtime_rejects_queries_and_backup_operations() {
     let env = TestEnv::open();
-    let rid = [0x55; 16];
+    let rid = RadioId([0x55; 16]);
     let cancel = mc1_ffi::runtime::FfiCancelToken::new();
     assert!(env.rt.fetch_devices().is_ok());
 
@@ -673,7 +694,6 @@ fn closed_runtime_rejects_queries_and_backup_operations() {
                 include_channels: true,
                 include_rooms: true,
             },
-            false,
             10,
             Arc::clone(&cancel),
         ),
@@ -911,7 +931,6 @@ fn build_test_backup(
     let store = SqliteStore::open(StoragePaths::new(base.join("db"), base.join("st"))).unwrap();
     store
         .save_device(&DeviceDto {
-            id: [pk_byte; 16],
             radio_id: rid,
             public_key: vec![pk_byte; 32],
             node_name: name.to_owned(),
@@ -947,11 +966,11 @@ fn build_test_backup(
             advert_location_policy: 0,
             last_connected: f64::from(UNIX),
             last_contact_sync: 0,
-            is_active: false,
+            pairing_state: mc1_store::backup::dto::PairingState::Paired,
             ocv_preset: None,
             applied_radio_preset_id: None,
             custom_ocv_array_string: None,
-            connection_methods: vec![],
+            endpoints: vec![],
             known_regions: vec![],
         })
         .unwrap();
@@ -982,25 +1001,29 @@ fn build_test_backup(
             store
                 .save_message(&MessageDto {
                     ack_code: None,
-                    channel_index: None,
+                    admitted_seq: 0,
+                    channel_id: None,
                     contact_id: Some(cid),
                     contains_self_mention: false,
                     created_at: f64::from(ts),
                     deduplication_key: Some(format!("lock-dm-{i}")),
                     direction: 0,
                     failure_seen: false,
+                    has_inline_media: false,
+                    has_wire_send_time: true,
                     heard_repeats: 0,
                     id: mid,
-                    is_read: true,
                     link_preview_fetched: false,
                     link_preview_icon_data: None,
                     link_preview_image_data: None,
                     link_preview_title: None,
                     link_preview_url: None,
                     max_retry_attempts: 0,
+                    media_blob: None,
                     mention_seen: false,
                     path_length: 0,
                     path_nodes: None,
+                    payload_kind: mc1_store::backup::dto::MessagePayloadKind::Text,
                     radio_id: rid,
                     reaction_sender_name: None,
                     reaction_summary: None,
@@ -1018,7 +1041,7 @@ fn build_test_backup(
                     sender_timestamp: Some(ts),
                     snr: None,
                     sort_date: f64::from(ts),
-                    status: 0,
+                    status: mc1_store::backup::dto::MessageStatus::Received,
                     text: format!("lock-msg-{i:05}-{pad}"),
                     text_type: 0,
                     timestamp: ts,
@@ -1121,7 +1144,7 @@ fn handle_device_locked_aborts_inflight_backup_commit_without_deadlock_and_fails
 
     let devices_after_abort = env.rt.fetch_devices().unwrap();
     assert_eq!(devices_after_abort.len(), 1);
-    assert_eq!(devices_after_abort[0].radio_id, pre.radio_id);
+    assert_eq!(devices_after_abort[0].radio_id, pre.radio_id.0);
     assert_eq!(devices_after_abort[0].node_name, "PreExisting");
 
     assert!(matches!(
@@ -1209,7 +1232,7 @@ fn prepare_for_background_interrupts_inflight_backup_commit_and_rolls_back() {
 
     let devices_after_abort = env.rt.fetch_devices().unwrap();
     assert_eq!(devices_after_abort.len(), 1);
-    assert_eq!(devices_after_abort[0].radio_id, pre.radio_id);
+    assert_eq!(devices_after_abort[0].radio_id, pre.radio_id.0);
     assert_eq!(devices_after_abort[0].node_name, "PreExisting");
 
     env.rt.shutdown();

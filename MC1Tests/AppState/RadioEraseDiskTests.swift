@@ -22,7 +22,6 @@ struct RadioEraseDiskTests {
     let radioID = UUID()
     let peripheralID = UUID()
     let radio = DeviceDTO.testFixture(
-      id: peripheralID,
       radioID: radioID,
       publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize),
       nodeName: "Target",
@@ -31,7 +30,7 @@ struct RadioEraseDiskTests {
     let other = DeviceDTO.testFixture(
       publicKey: Data(repeating: 2, count: ProtocolLimits.publicKeySize),
       nodeName: "Other",
-      isActive: false
+      pairingState: .paired
     )
 
     do {
@@ -95,7 +94,7 @@ struct RadioEraseDiskTests {
       }
 
       #expect(try await reopened.fetchPendingRadioErases().isEmpty)
-      #expect(try await reopened.fetchDevice(id: other.id) != nil)
+      #expect(try await reopened.fetchDevice(radioID: other.radioID) != nil)
     }
   }
 }

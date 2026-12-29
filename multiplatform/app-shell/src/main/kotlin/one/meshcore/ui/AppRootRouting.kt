@@ -60,11 +60,11 @@ internal fun ChatRoute.refreshedPayload(conversations: List<Conversation>): Chat
 
 internal fun NavigationCoordinator.openConversation(conversation: Conversation) = when (conversation) {
     is Conversation.Direct -> navigateToChat(
-        conversation.id.value,
+        conversation.id,
         displayTitle = conversation.displayName,
     )
     is Conversation.Channel -> navigateToChannel(
-        conversation.id.value,
+        conversation.id,
         displayTitle = conversation.displayName,
     )
     is Conversation.Room -> navigateToRoom(
@@ -80,15 +80,15 @@ internal fun NavigationCoordinator.openGlobalSearchHit(
     conversations: List<Conversation>,
 ) = when (hit.conversationKind) {
     SearchConversationKind.DIRECT -> navigateToChat(
-        contactId = hit.conversationID.value,
-        scrollToMessageId = hit.id.value,
+        contactId = hit.conversationID,
+        scrollToMessageId = hit.id,
         displayTitle = hit.conversationTitle,
         deliveryMode = ChatScrollDeliveryMode.CENTERED_WINDOW,
         highlightTokens = queryTokens,
     )
     SearchConversationKind.CHANNEL -> navigateToChannel(
-        channelId = hit.conversationID.value,
-        scrollToMessageId = hit.id.value,
+        channelId = hit.conversationID,
+        scrollToMessageId = hit.id,
         displayTitle = hit.conversationTitle,
         deliveryMode = ChatScrollDeliveryMode.CENTERED_WINDOW,
         highlightTokens = queryTokens,
@@ -101,7 +101,7 @@ internal fun NavigationCoordinator.openGlobalSearchHit(
             sessionId = hit.conversationID.value,
             displayTitle = hit.conversationTitle,
             isConnected = room?.session?.isConnected == true,
-            scrollToMessageId = hit.id.value,
+            scrollToMessageId = hit.id,
             allowDisconnectedHistory = true,
             highlightTokens = queryTokens,
         )

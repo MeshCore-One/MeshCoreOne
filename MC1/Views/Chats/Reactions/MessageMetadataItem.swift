@@ -120,7 +120,7 @@ struct MessageMetadataItem: Identifiable, Equatable, Sendable {
 
     rows.append(contentsOf: meshSeqItems(
       text: message.text,
-      isChannelDatagram: message.channelIndex != nil ? message.isDatagramMeshSeq : nil
+      isChannelDatagram: message.channelID != nil ? message.isDatagramMeshSeq : nil
     ))
 
     return rows
@@ -207,7 +207,7 @@ struct MessageMetadataItem: Identifiable, Equatable, Sendable {
 
     rows.append(contentsOf: meshSeqItems(
       text: message.text,
-      isChannelDatagram: message.channelIndex != nil ? message.isDatagramMeshSeq : nil
+      isChannelDatagram: message.channelID != nil ? message.isDatagramMeshSeq : nil
     ))
 
     return rows

@@ -57,6 +57,7 @@ public struct MessageBuildInputs: Sendable, Hashable {
   /// Pre-parsed MeshSeq tokens and stripped prose text from bake state, if
   /// the message contains `sq1:` tokens.
   public let parsedMeshSeq: ParsedMeshSeqMessage?
+  public let mcoImage: MCOImageContent?
 
   public init(
     messageID: UUID,
@@ -84,7 +85,8 @@ public struct MessageBuildInputs: Sendable, Hashable {
     showDayDivider: Bool = false,
     incomingAvatar: IncomingAvatarIdentity? = nil,
     translation: MessageTranslationChrome? = nil,
-    parsedMeshSeq: ParsedMeshSeqMessage? = nil
+    parsedMeshSeq: ParsedMeshSeqMessage? = nil,
+    mcoImage: MCOImageContent? = nil
   ) {
     self.messageID = messageID
     self.previewState = previewState
@@ -112,5 +114,6 @@ public struct MessageBuildInputs: Sendable, Hashable {
     self.incomingAvatar = incomingAvatar
     self.translation = translation
     self.parsedMeshSeq = parsedMeshSeq
+    self.mcoImage = mcoImage
   }
 }

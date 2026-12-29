@@ -59,6 +59,9 @@
     <string name="chats_contact_info_has_location">A une position</string>
     <string name="chats_input_placeholder_direct_message">Message direct</string>
     <string name="chats_channel_default_name">Canal %1$d</string>
+    <string name="chats_channel_unnamed">Channel</string>
+    <string name="chats_channel_read_only_banner">Channel not on radio — read-only</string>
+    <string name="chats_channel_read_only_hint">Rejoin this channel to a radio slot to send messages.</string>
     <string name="chats_channel_type_public">Canal public</string>
     <string name="chats_channel_type_private">Canal privé</string>
     <string name="chats_channel_header_region">Région : %1$s</string>
@@ -1077,9 +1080,11 @@
     <string name="localizable_error_message_service_invalid_recipient">Impossible d\'envoyer des messages à ce destinataire.</string>
     <string name="localizable_error_message_service_message_too_long">Le message dépasse la longueur maximale autorisée.</string>
     <string name="localizable_error_message_service_channel_data_unsupported">Cette image nécessite le firmware 1.15 ou ultérieur de la radio.</string>
+    <string name="localizable_error_message_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_not_connected">Non connecté à l\'appareil.</string>
     <string name="localizable_error_channel_service_channel_not_found">Canal introuvable.</string>
     <string name="localizable_error_channel_service_invalid_channel_index">Index de canal non valide.</string>
+    <string name="localizable_error_channel_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_secret_hashing_failed">Échec du hachage de la clé secrète du canal.</string>
     <string name="localizable_error_channel_service_save_failed">Échec de l\'enregistrement du canal : %1$s</string>
     <string name="localizable_error_channel_service_send_failed">Échec de l\'envoi : %1$s</string>
@@ -3200,6 +3205,9 @@
     <string name="android_connection_status_accessibility_label">État de la connexion radio</string>
     <string name="android_settings_danger_zone_alert_reset_message">Cela effacera toutes les données de l\'appareil, y compris les contacts, les messages et les réglages.</string>
     <string name="android_settings_danger_zone_alert_reset_message_ble_settings">Cela effacera toutes les données de l\'appareil, y compris les contacts, les messages et les réglages. Si cette radio est associée dans les paramètres Bluetooth d\'Android, oubliez-la à cet endroit avant de la jumeler à nouveau.</string>
+    <string name="android_chats_channel_not_slotted_banner_title">Canal en lecture seule</string>
+    <string name="android_chats_channel_not_slotted_banner_subtitle">Non attribué à un emplacement radio. L\'historique reste lisible jusqu\'à ce que vous le rejoigniez.</string>
+    <string name="android_localizable_error_channel_not_slotted">Ce canal n\'est attribué à aucun emplacement radio.</string>
     <plurals name="android_remotenodes_status_uptime_days">
         <item quantity="one">%1$d jour %2$d h %3$d min</item>
         <item quantity="other">%1$d jours %2$d h %3$d min</item>

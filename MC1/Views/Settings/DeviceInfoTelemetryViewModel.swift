@@ -169,7 +169,6 @@ final class DeviceInfoTelemetryViewModel: TelemetryDisclosurePresenting {
     if entries != nil || reading.location != nil, let dataStore {
       do {
         try await dataStore.recordSelfTelemetrySnapshot(
-          deviceID: inflight.deviceID,
           radioID: inflight.radioID,
           nodePublicKey: inflight.publicKey,
           telemetry: entries,

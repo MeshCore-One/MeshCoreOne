@@ -84,12 +84,13 @@ class MessageNotificationInstrumentedTest {
     fun channelMessageNotificationIsPosted() = runBlocking {
         val poster = AndroidNotificationPoster(context, this)
         val radioID = Uuid.normalized("00000000-0000-0000-0000-0000000000BB")
-        val conversationTag = ConversationKey.channel(radioID, channelIndex = 2).value
+        val channelID = Uuid.normalized("00000000-0000-0000-0000-0000000000CC")
+        val conversationTag = ConversationKey.channel(radioID, channelID = channelID).value
         val messageID = Uuid.normalized("00000000-0000-0000-0000-000000000002")
         poster.postChannel(
             ChannelMessageNotification(
                 radioID = radioID,
-                channelIndex = 2,
+                channelID = channelID,
                 messageID = messageID,
                 title = "General",
                 body = "Bob: hi all",
@@ -100,7 +101,7 @@ class MessageNotificationInstrumentedTest {
             ),
         )
         assertTrue("channel notification should reach the shade", awaitPosted(conversationTag))
-        poster.removeDeliveredForChannel(radioID, channelIndex = 2)
+        poster.removeDeliveredForChannel(radioID, channelID = channelID)
         assertTrue("channel notification should be cleared", awaitPosted(conversationTag, expected = false))
     }
 

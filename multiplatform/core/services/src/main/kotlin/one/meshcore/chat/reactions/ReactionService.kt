@@ -5,9 +5,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import one.meshcore.backup.MessageDto
+import one.meshcore.backup.OutgoingReactionRow
 import one.meshcore.backup.ReactionDto
+import one.meshcore.backup.ReactionSummary
 import one.meshcore.chat.MessageService
+import one.meshcore.chat.deleteReaction
 import one.meshcore.chat.enqueueReaction
+import one.meshcore.chat.retryReaction
 import one.meshcore.model.Uuid
 import one.meshcore.runExceptionFallback
 import one.meshcore.runReportingException
@@ -18,7 +22,7 @@ data class ReactionNotice(
     val messagePreview: String,
     val messageID: Uuid,
     val contactID: Uuid?,
-    val channelIndex: Int?,
+    val channelID: Uuid?,
     val radioID: Uuid,
 )
 
@@ -33,10 +37,22 @@ fun interface ReactionSender {
 class MessageServiceReactionSender(var messageService: (() -> MessageService)? = null) : ReactionSender {
     override suspend fun queueReaction(target: MessageDto, emoji: String, senderName: String): Boolean =
         messageService?.invoke()?.enqueueReaction(target, emoji, senderName) == true
+
+    suspend fun retryReaction(reactionID: Uuid) {
+        messageService?.invoke()?.retryReaction(reactionID)
+    }
+
+    suspend fun deleteReaction(reactionID: Uuid) {
+        messageService?.invoke()?.deleteReaction(reactionID)
+    }
 }
 
 interface ReactionStore {
     suspend fun fetchReactions(messageID: Uuid, limit: Int = DEFAULT_FETCH_LIMIT): List<ReactionDto>
+
+    suspend fun fetchReactionSummary(messageID: Uuid): List<ReactionSummary> = emptyList()
+
+    suspend fun fetchActiveOutgoingReactions(radioID: Uuid): List<OutgoingReactionRow> = emptyList()
 
     suspend fun reactionExists(messageID: Uuid, senderName: String, emoji: String): Boolean
 

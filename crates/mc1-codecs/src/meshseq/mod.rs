@@ -16,9 +16,9 @@ pub use {
     chat::{
         FORMAT_BYTE, MAXIMUM_INSPECTABLE_BODY_CHARS, MeshSeqChatMatchRecord,
         MeshSeqChatParseRecord, MeshSeqPastedBody, MeshSeqPastedSummary, TEXT_PREFIX,
-        fast_display_summary_text, inspect_pasted_mesh_seq, mesh_seq_data_field,
-        parse_channel_mesh_seq, parse_chat_summaries, parse_pasted_summary,
-        prose_excluding_sequences, validate_payload,
+        fast_display_summary_payload, fast_display_summary_text, inspect_pasted_mesh_seq,
+        mesh_seq_data_field, parse_channel_mesh_seq, parse_chat_summaries, parse_pasted_summary,
+        parse_payload_summary, prose_excluding_sequences, validate_payload,
     },
     decoder::{
         DEFAULT_SYNCHRONOUS_EVENT_CAP, MeshSeqSummaryRecord, SUPPORTED_REVISION,

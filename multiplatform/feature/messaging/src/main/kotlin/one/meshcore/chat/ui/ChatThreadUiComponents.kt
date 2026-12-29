@@ -197,6 +197,7 @@ fun rememberChatErrorMessages(): ChatErrorMessages {
         deleteTimedOut = stringResource(R.string.android_chats_error_delete_timed_out),
         sessionError = bridgeErrorText,
         channelDataUnsupported = stringResource(R.string.localizable_error_message_service_channel_data_unsupported),
+        channelNotSlotted = stringResource(R.string.android_localizable_error_channel_not_slotted),
     )
 }
 
@@ -219,6 +220,7 @@ fun resolveChatErrorMessages(context: Context): ChatErrorMessages = ChatErrorMes
     deleteTimedOut = context.getString(R.string.android_chats_error_delete_timed_out),
     sessionError = { error -> resolveMeshBridgeErrorText(context, error) },
     channelDataUnsupported = context.getString(R.string.localizable_error_message_service_channel_data_unsupported),
+    channelNotSlotted = context.getString(R.string.android_localizable_error_channel_not_slotted),
 )
 
 @Composable

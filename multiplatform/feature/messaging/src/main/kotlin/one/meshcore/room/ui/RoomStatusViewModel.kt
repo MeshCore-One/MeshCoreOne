@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import one.meshcore.backup.NodeStatusSnapshotDto
 import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.battery.OCVPreset
+import one.meshcore.battery.OcvCurveError
 import one.meshcore.contact.ContactService
 import one.meshcore.meshcore.MeshRequestPriority
 import one.meshcore.meshcore.StatusResponse
@@ -27,7 +28,6 @@ import one.meshcore.remotenode.publicKeyPrefix
 import one.meshcore.remotenode.ui.NodeSectionError
 import one.meshcore.remotenode.ui.OcvCurveAccess
 import one.meshcore.remotenode.ui.OcvCurveController
-import one.meshcore.remotenode.ui.OcvCurveKeys
 import one.meshcore.remotenode.ui.OcvCurveState
 import one.meshcore.remotenode.ui.RemoteSectionRequest
 import one.meshcore.remotenode.ui.StatusReadingState
@@ -145,12 +145,6 @@ class RoomStatusViewModel(
         isClosed = true
         ownerJob.cancel()
     }
-
-    companion object {
-        const val OCV_LOAD_FAILED_KEY = OcvCurveKeys.LOAD_FAILED
-        const val OCV_SAVE_NO_CONTACT_KEY = OcvCurveKeys.SAVE_NO_CONTACT
-        const val OCV_SAVE_FAILED_KEY = OcvCurveKeys.SAVE_FAILED
-    }
 }
 
 @Immutable
@@ -170,7 +164,7 @@ data class RoomStatusState(
     override val ocvLoaded: Boolean = false,
     override val ocvPreset: OCVPreset = OCVPreset.LI_ION,
     override val ocvValues: List<Int> = OCVPreset.LI_ION.ocvArray,
-    override val ocvError: NodeSectionError? = null,
+    override val ocvError: OcvCurveError? = null,
     override val isSavingOcv: Boolean = false,
     val historySnapshots: List<NodeStatusSnapshotDto> = emptyList(),
 ) : StatusReadingState,

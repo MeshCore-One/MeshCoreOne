@@ -19,9 +19,9 @@ import one.meshcore.connection.applyLastConnectionPersist
 import one.meshcore.connection.clearLastConnection
 import one.meshcore.connection.companionHandleMatches
 import one.meshcore.connection.lastConnectedDeviceHandle
-import one.meshcore.connection.lastConnectedDeviceId
 import one.meshcore.connection.lastConnectedRadioId
-import one.meshcore.connection.readLastConnectedDeviceId
+import one.meshcore.connection.lastConnectedReconnectRadioId
+import one.meshcore.connection.readLastConnectedRadioId
 import one.meshcore.contact.ContactStaleNodeRemover
 import one.meshcore.contact.ContactStore
 import one.meshcore.contact.DiscoveredNodeStore
@@ -50,8 +50,8 @@ import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.sendRadioCLICommand
 import one.meshcore.room.RoomReadStore
 import one.meshcore.rust.RustRuntimeHostProvider
+import one.meshcore.rust.ffi.toFfiRadioId
 import one.meshcore.rust.stores.RustDeviceStore
-import one.meshcore.rustffi.toFfiBytes
 import one.meshcore.settings.ActivePartitionTracker
 import one.meshcore.settings.DeviceLocationPreferences
 import one.meshcore.settings.PersistentLogger
@@ -77,52 +77,50 @@ private suspend fun disassociateRemovedHandles(
 }
 
 private data class ResolvedRemoval(
-    val lastId: Uuid?,
-    val effectiveDeviceId: Uuid?,
-    val radioId: Uuid?,
+    val lastRadioId: Uuid?,
+    val effectiveRadioId: Uuid?,
     val shouldTearDown: Boolean,
     val handlesToDisassociate: Set<String>,
 )
 
 private suspend fun resolveRemoval(
-    targetDeviceId: Uuid?,
+    targetRadioId: Uuid?,
     deleteData: Boolean,
     radioTransport: AndroidRadioTransport,
     deviceStore: RustDeviceStore,
     preferences: PreferencesStore,
     logger: PersistentLogger,
 ): ResolvedRemoval? {
-    val lastId = if (targetDeviceId != null) {
-        readLastConnectedDeviceId({ preferences.lastConnectedDeviceId() }, logger::warning, targetDeviceId)
+    val lastRadioId = if (targetRadioId != null) {
+        readLastConnectedRadioId({ preferences.lastConnectedRadioId() }, logger::warning, targetRadioId)
     } else {
-        preferences.lastConnectedDeviceId()
+        preferences.lastConnectedRadioId()
     }
     val lastHandle = preferences.lastConnectedDeviceHandle()
-    val effectiveDeviceId = targetDeviceId ?: lastId
-    val radioId = if (targetDeviceId == null) radioTransport.radioId ?: preferences.lastConnectedRadioId() else null
-    val existingMethods = if (targetDeviceId != null) {
-        deviceStore.fetchDeviceById(targetDeviceId)?.connectionMethods ?: return null
+    val effectiveRadioId = targetRadioId ?: radioTransport.radioId ?: lastRadioId
+    val existingEndpoints = if (targetRadioId != null) {
+        deviceStore.fetchDeviceByRadioId(targetRadioId)?.endpoints ?: return null
     } else {
-        effectiveDeviceId?.let { deviceStore.fetchDeviceById(it)?.connectionMethods }.orEmpty()
+        effectiveRadioId?.let { deviceStore.fetchDeviceByRadioId(it)?.endpoints }.orEmpty()
     }
-    val bleHandle = DeviceSelectionFilter.bleHandle(existingMethods, lastHandle.takeIf { lastId == effectiveDeviceId })
-    val shouldTearDown = targetDeviceId == null ||
-        lastId == targetDeviceId ||
+    val bleHandle = DeviceSelectionFilter.bleHandle(existingEndpoints)
+    val shouldTearDown = targetRadioId == null ||
+        lastRadioId == targetRadioId ||
         (bleHandle != null && radioTransport.currentHandle?.let { companionHandleMatches(it, bleHandle) } == true)
-    val handlesToDisassociate = if (!deleteData || radioId == null) {
+    val handlesToDisassociate = if (!deleteData || effectiveRadioId == null) {
         buildSet {
-            if (targetDeviceId == null && lastHandle != null) add(lastHandle)
+            if (targetRadioId == null && lastHandle != null) add(lastHandle)
             if (bleHandle != null) add(bleHandle)
         }
     } else {
         emptySet()
     }
-    return ResolvedRemoval(lastId, effectiveDeviceId, radioId, shouldTearDown, handlesToDisassociate)
+    return ResolvedRemoval(lastRadioId, effectiveRadioId, shouldTearDown, handlesToDisassociate)
 }
 
 @Suppress("LongParameterList")
 internal suspend fun executeDeviceRemoval(
-    targetDeviceId: Uuid?,
+    targetRadioId: Uuid?,
     deleteData: Boolean,
     radioTransport: AndroidRadioTransport,
     deviceStore: RustDeviceStore,
@@ -136,11 +134,11 @@ internal suspend fun executeDeviceRemoval(
     onDataChanged: () -> Unit,
     logger: PersistentLogger,
     onTearDownExtra: suspend () -> Unit = {},
-    onPersistRemoval: (suspend (radioId: Uuid?, deviceId: Uuid?) -> Unit)? = null,
+    onPersistRemoval: (suspend (radioId: Uuid?) -> Unit)? = null,
     onAfterRemoval: suspend () -> Unit = {},
 ) {
     val resolved = resolveRemoval(
-        targetDeviceId = targetDeviceId,
+        targetRadioId = targetRadioId,
         deleteData = deleteData,
         radioTransport = radioTransport,
         deviceStore = deviceStore,
@@ -151,7 +149,7 @@ internal suspend fun executeDeviceRemoval(
     val work: suspend () -> Unit = {
         disassociateRemovedHandles(resolved.handlesToDisassociate, companionDevices, ioDispatcher)
         if (resolved.shouldTearDown) {
-            if (targetDeviceId == null || resolved.lastId == targetDeviceId) {
+            if (targetRadioId == null || resolved.lastRadioId == targetRadioId) {
                 applyLastConnectionPersist(
                     { preferences.clearLastConnection() },
                     logger,
@@ -162,15 +160,15 @@ internal suspend fun executeDeviceRemoval(
             suspendRunCatchingException { radioTransport.disconnect() }.onFailure {
                 logger.warning("Forget disconnect failed: ${it.message ?: it}")
             }
-            if (targetDeviceId == null || preferences.lastConnectedDeviceId() == null) {
+            if (targetRadioId == null || preferences.lastConnectedReconnectRadioId() == null) {
                 serviceBridge.stopConnectionService()
             }
             onTearDownExtra()
         }
         if (onPersistRemoval != null) {
-            onPersistRemoval(resolved.radioId, resolved.effectiveDeviceId)
-        } else if (resolved.effectiveDeviceId != null) {
-            suspendRunCatchingException { deviceStore.demoteToGhost(resolved.effectiveDeviceId) }.onFailure {
+            onPersistRemoval(resolved.effectiveRadioId)
+        } else if (resolved.effectiveRadioId != null) {
+            suspendRunCatchingException { deviceStore.demoteToGhost(resolved.effectiveRadioId) }.onFailure {
                 logger.warning("Failed to demote device in store: ${it.message ?: it}")
             }
         }
@@ -317,22 +315,22 @@ class DeviceLifecycleAndDiagnosticsController(
             sendReset = { services.factoryReset() },
             afterExpectedReboot = {
                 delay(FACTORY_RESET_REBOOT_GRACE_MS)
-                removeDevice(targetDeviceId = null, deleteData = true, skipBeginRadioErase = true)
+                removeDevice(targetRadioId = null, deleteData = true, skipBeginRadioErase = true)
             },
         )
     }
 
     suspend fun forgetDevice(deleteData: Boolean) {
-        removeDevice(targetDeviceId = null, deleteData = deleteData, skipBeginRadioErase = false)
+        removeDevice(targetRadioId = null, deleteData = deleteData, skipBeginRadioErase = false)
     }
 
     suspend fun removeDevice(
-        targetDeviceId: Uuid? = null,
+        targetRadioId: Uuid? = null,
         deleteData: Boolean = false,
         skipBeginRadioErase: Boolean = false,
     ) {
         executeDeviceRemoval(
-            targetDeviceId = targetDeviceId,
+            targetRadioId = targetRadioId,
             deleteData = deleteData,
             radioTransport = radioTransport.value,
             deviceStore = deviceStore,
@@ -346,50 +344,42 @@ class DeviceLifecycleAndDiagnosticsController(
             onDataChanged = listInvalidationBus::notifyChanged,
             logger = connectionLogger,
             onTearDownExtra = {
-                if (targetDeviceId == null) {
+                if (targetRadioId == null) {
                     withContext(ioDispatcher) { serviceBridge.scrubSensitiveExportCaches() }
                     diagnosticsLogs.onDeviceForgotten(deleteData)
                     cliTerminalReset.reset()
                 }
             },
-            onPersistRemoval = { radioId, deviceId ->
+            onPersistRemoval = { radioId ->
                 persistForgetPartition(
                     deleteData = deleteData,
                     radioId = radioId,
-                    deviceId = deviceId,
                     skipBeginRadioErase = skipBeginRadioErase,
                 )
             },
             onAfterRemoval = {
-                if (targetDeviceId == null) appState.value.refreshUnread()
+                if (targetRadioId == null) appState.value.refreshUnread()
             },
         )
     }
 
-    private suspend fun persistForgetPartition(
-        deleteData: Boolean,
-        radioId: Uuid?,
-        deviceId: Uuid?,
-        skipBeginRadioErase: Boolean,
-    ) {
+    private suspend fun persistForgetPartition(deleteData: Boolean, radioId: Uuid?, skipBeginRadioErase: Boolean) {
         when {
             deleteData && radioId != null -> {
                 val fallbackShortcutIds =
                     contactStore.fetchContacts(radioId).map { ConversationKey.direct(it.id).value } +
                         conversationListStore.fetchChannels(radioId)
-                            .map { ConversationKey.channel(radioId, it.index).value } +
+                            .map { ConversationKey.channel(radioId, it.id).value } +
                         roomReadStore.fetchSessions(radioId)
                             .map { ConversationKey.room(it.id).value }
                 suspendRunCatchingException {
-                    val targetDeviceId = deviceId ?: deviceStore.fetchDeviceByRadioId(radioId)?.id
-                    if (targetDeviceId != null && !skipBeginRadioErase) {
+                    if (!skipBeginRadioErase) {
                         radioTransport.value.activateRustLifecycle()
                         appState.value.ensureRadioCleanupObservers()
                         val host = rustHostProvider.awaitHost()
                         host.dispatch(
                             FfiSessionAction.BeginRadioErase(
-                                deviceId = targetDeviceId.toFfiBytes(),
-                                radioId = radioId.toFfiBytes(),
+                                radioId = radioId.toFfiRadioId(),
                                 isFactoryReset = false,
                             ),
                         )
@@ -405,9 +395,7 @@ class DeviceLifecycleAndDiagnosticsController(
                 }
                 shortcuts.removeRadioShortcuts(radioId, fallbackShortcutIds)
             }
-            deleteData && deviceId != null -> suspendRunCatchingException { deviceStore.deleteDevice(deviceId) }
-                .onFailure { connectionLogger.warning("Failed to delete device data from store: ${it.message ?: it}") }
-            !deleteData && deviceId != null -> suspendRunCatchingException { deviceStore.demoteToGhost(deviceId) }
+            !deleteData && radioId != null -> suspendRunCatchingException { deviceStore.demoteToGhost(radioId) }
                 .onFailure { connectionLogger.warning("Failed to demote device in store: ${it.message ?: it}") }
         }
     }

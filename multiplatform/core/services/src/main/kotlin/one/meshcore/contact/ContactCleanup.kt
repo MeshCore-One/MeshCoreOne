@@ -75,7 +75,6 @@ const val STALE_CLEANUP_COOLDOWN_SECONDS: Long = 3L * 3600L
 const val STALE_CLEANUP_RETRY_COOLDOWN_SECONDS: Long = 15L * 60L
 
 private const val SECONDS_PER_DAY: Long = 86_400L
-private val DEFAULT_CLEANUP_RADIO_ID: Uuid = Uuid.normalized("00000000-0000-0000-0000-000000000000")
 
 fun shouldShowStaleCleanupLastRun(thresholdDays: Int, lastRunSeconds: Long): Boolean =
     thresholdDays > 0 && lastRunSeconds > 0
@@ -131,7 +130,7 @@ class StaleNodeCleanupScheduler(
     private val remover: StaleNodeRemoving,
     private val nowSeconds: () -> Long,
     private val isAppForeground: () -> Boolean = { true },
-    private val radioId: () -> Uuid? = { DEFAULT_CLEANUP_RADIO_ID },
+    private val radioId: () -> Uuid? = { null },
     private val shouldSuppressBackoff: () -> Boolean = { false },
 ) {
     private val mutex = Mutex()
@@ -216,15 +215,16 @@ class ContactStaleNodeRemover(
 
     suspend fun removeAllNonFavorites(): StaleNodeRemovalResult {
         if (!stillCurrent()) return StaleNodeRemovalResult(removed = 0, total = 0, finished = false)
-        val targets = contactStore.fetchContacts(radioID).filter { !it.isFavorite }
+        val targets = contactStore.fetchContacts(radioID).filter { !it.isFavorite && !it.isVirtualLocalCli }
         return removeTargets(
             targets = targets,
             sortOldestFirst = false,
             maxBatchSize = null,
-        ) { !it.isFavorite }
+        ) { !it.isFavorite && !it.isVirtualLocalCli }
     }
 
-    suspend fun unfavoritedCount(): Int = contactStore.fetchContacts(radioID).count { !it.isFavorite }
+    suspend fun unfavoritedCount(): Int =
+        contactStore.fetchContacts(radioID).count { !it.isFavorite && !it.isVirtualLocalCli }
 
     private suspend fun removeTargets(
         targets: List<ContactDto>,
@@ -386,7 +386,7 @@ class PrefsStaleNodeCleanupPreferences(private val preferences: one.meshcore.pre
 }
 
 suspend fun unfavoritedNodeCount(radioID: Uuid, contactService: ContactService): Int =
-    contactService.getContacts(radioID).count { !it.isFavorite }
+    contactService.getContacts(radioID).count { !it.isFavorite && !it.isVirtualLocalCli }
 
 suspend fun unfavoritedNodeCount(radioID: Uuid, contactStore: ContactStore): Int =
-    contactStore.fetchContacts(radioID).count { !it.isFavorite }
+    contactStore.fetchContacts(radioID).count { !it.isFavorite && !it.isVirtualLocalCli }

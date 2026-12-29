@@ -20,7 +20,7 @@ struct ConversationUnreadMutationTests {
   func `DM deletion publishes zero and preserves the contact`() async throws {
     let fixture = try await Fixture(kind: .direct)
     defer { fixture.shutdown() }
-    try #require(try await fixture.store.fetchMessages(contactID: fixture.contact.id).count == 3)
+    try #require(try await fixture.store.fetchMessages(radioID: fixture.contact.radioID, contactID: fixture.contact.id).count == 3)
 
     fixture.viewModel.removeConversation(fixture.conversation)
     try await fixture.viewModel.deleteDirectConversation(for: fixture.contact)
@@ -29,7 +29,7 @@ struct ConversationUnreadMutationTests {
     await fixture.finishEvents()
 
     #expect(fixture.viewModel.allConversations.isEmpty)
-    #expect(try await fixture.store.fetchMessages(contactID: fixture.contact.id).isEmpty)
+    #expect(try await fixture.store.fetchMessages(radioID: fixture.contact.radioID, contactID: fixture.contact.id).isEmpty)
     let contact = try #require(try await fixture.store.fetchContact(id: fixture.contact.id))
     #expect(contact.unreadCount == 0)
     #expect(contact.lastMessageDate == nil)

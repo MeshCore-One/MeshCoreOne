@@ -6,20 +6,27 @@ use crate::room_server::emit_room_status;
 use crate::send_channel::{ActiveChannelSend, classify_outgoing_channel_datagram};
 use crate::send_dm::{ActiveDmSend, DmSendStage, PendingAck};
 use crate::types::{EngineClock, EngineEffect, POOL_BACKOFF_BASE_MS, POOL_BACKOFF_MAX_RETRIES};
+use mc1_codecs::mcoimg::{V4_SUBTYPE, decode_v4_body};
 use mc1_codecs::media::{
-    ChannelMessagePreflightError, MessageTransport, is_mco_image_channel_data_text,
-    parse_channel_mesh_seq, prepare_channel_message,
+    ChannelMessagePreflightError, MAXIMUM_CHANNEL_DATA_BYTES, MCO_IMAGE_APP_DATA_TYPE,
+    MESH_SEQ_APP_DATA_TYPE, MessageTransport, decode_channel_app_data_envelope,
+    has_inline_media_text, is_mco_image_channel_data_text, parse_channel_mesh_seq,
+    prepare_channel_message,
 };
+use mc1_codecs::meshseq::{FORMAT_BYTE as MESH_SEQ_FORMAT_BYTE, validate_payload};
 use mc1_codecs::reactions::generate_message_hash;
-use mc1_codecs::{MonotonicMillis, PublicKey, RadioId};
-use mc1_store::backup::dto::MessageDto;
-use mc1_store::codec::uuid_v4::UuidBytes;
-use mc1_store::store::PendingSendDto;
-use mc1_store::store::messages::{
-    INITIAL_ATTEMPT_COUNT, MESSAGE_DIRECTION_OUTGOING, MESSAGE_STATUS_FAILED,
-    MESSAGE_STATUS_PENDING, PENDING_SEND_KIND_CHANNEL, PENDING_SEND_KIND_DM,
+use mc1_codecs::{
+    ChannelSenderDisplayName, MonotonicMillis, PublicKey, RadioId, channel_datagram_dedup_key,
 };
-use mc1_store::store::reactions::channel_reaction_target;
+use mc1_store::backup::dto::{
+    BroadcastDeliveryStatus, DmDeliveryStatus, MessageDto, MessagePayloadKind, MessageStatus,
+    ReactionStatus, RoomMessageStatus,
+};
+use mc1_store::channel_slots::canonical_channel_secret;
+use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::store::messages::{INITIAL_ATTEMPT_COUNT, MESSAGE_DIRECTION_OUTGOING};
+use mc1_store::store::reactions::{OutgoingReactionInput, channel_reaction_target};
+use mc1_store::store::{PendingSendDestination, PendingSendDto, PendingSendTarget};
 use meshcore::ContactType;
 use meshcore::protocol_limits::{MAX_DIRECT_MESSAGE_LENGTH, MAX_DM_TEXT_BYTES};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -42,26 +49,49 @@ pub(crate) fn enqueue_err_to_session(err: AppEngineError) -> SessionError {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DmItemKind {
+    Message { message_id: UuidBytes },
+    Reaction { reaction_id: UuidBytes },
+}
+
+impl DmItemKind {
+    pub(crate) const fn key_id(self) -> UuidBytes {
+        match self {
+            Self::Message { message_id } => message_id,
+            Self::Reaction { reaction_id } => reaction_id,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct QueuedDmItem {
     pub(crate) pending_send_id: UuidBytes,
-    pub(crate) message_id: UuidBytes,
+    pub(crate) kind: DmItemKind,
     pub(crate) contact_id: UuidBytes,
     pub(crate) is_resend: bool,
     pub(crate) is_single_attempt: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChannelItemKind {
+    Message { message_id: UuidBytes },
+    Reaction { reaction_id: UuidBytes },
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct QueuedChannelItem {
     pub(crate) pending_send_id: UuidBytes,
-    pub(crate) message_id: UuidBytes,
-    pub(crate) channel_index: u8,
+    pub(crate) kind: ChannelItemKind,
+    pub(crate) channel_id: UuidBytes,
     pub(crate) local_node_name: Option<String>,
     pub(crate) is_resend: bool,
+    pub(crate) refresh_mco_nonce: bool,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct QueuedRoomSend {
+    pub(crate) pending_send_id: Option<UuidBytes>,
     pub(crate) session_id: UuidBytes,
     pub(crate) message_id: UuidBytes,
     pub(crate) text: String,
@@ -69,17 +99,31 @@ pub(crate) struct QueuedRoomSend {
     pub(crate) wire_attempt_offset: u8,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InFlightReaction {
+    pub(crate) pending_send_id: UuidBytes,
+    pub(crate) reaction_id: UuidBytes,
+    pub(crate) contact_id: Option<UuidBytes>,
+    pub(crate) channel_id: Option<UuidBytes>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendPurgeFilter {
     Message {
         message_id: UuidBytes,
+    },
+    Reaction {
+        reaction_id: UuidBytes,
     },
     DirectConversation {
         contact_id: UuidBytes,
     },
     ChannelConversation {
         radio_id: RadioId,
-        channel_index: u8,
+        channel_id: UuidBytes,
+    },
+    RoomConversation {
+        session_id: UuidBytes,
     },
 }
 
@@ -129,48 +173,109 @@ impl SendQueueState {
             .iter()
             .filter(|(_, dm)| !dm.ack_codes.is_empty())
             .filter_map(|(&message_id, dm)| {
-                Some(PendingAck {
+                let crate::send_dm::SendTarget::Dm { item, .. } = &dm.target else {
+                    return None;
+                };
+                matches!(item.kind, DmItemKind::Message { .. }).then_some(PendingAck {
                     message_id,
-                    pending_send_id: dm.pending_send_id()?,
+                    pending_send_id: item.pending_send_id,
                 })
             })
             .collect()
+    }
+
+    pub(crate) fn in_flight_reactions(&self) -> Vec<InFlightReaction> {
+        let mut out = Vec::new();
+        for dm in self.active_dms.values() {
+            if let crate::send_dm::SendTarget::Dm { item, .. } = &dm.target
+                && let DmItemKind::Reaction { reaction_id } = item.kind
+            {
+                out.push(InFlightReaction {
+                    pending_send_id: item.pending_send_id,
+                    reaction_id,
+                    contact_id: Some(item.contact_id),
+                    channel_id: None,
+                });
+            }
+        }
+        if let Some(ch) = self.active_channel.as_deref()
+            && let ChannelItemKind::Reaction { reaction_id } = ch.item.kind
+        {
+            out.push(InFlightReaction {
+                pending_send_id: ch.item.pending_send_id,
+                reaction_id,
+                contact_id: None,
+                channel_id: Some(ch.item.channel_id),
+            });
+        }
+        out
     }
 
     pub(crate) fn clear_for_hydration(&mut self) {
         *self = Self::default();
     }
 
-    pub(crate) fn push_pending_send_row(
-        &mut self,
-        row: &PendingSendDto,
-        message_id: UuidBytes,
-        channel_is_resend: bool,
-    ) -> bool {
-        match row.kind_raw_value {
-            PENDING_SEND_KIND_DM => row.contact_id.is_some_and(|contact_id| {
+    pub(crate) fn push_pending_send_row(&mut self, row: &PendingSendDto) -> bool {
+        match row.target {
+            PendingSendTarget::TextSend {
+                message_id,
+                destination: PendingSendDestination::Direct(contact_id),
+            } => {
                 self.dm_queue.push_back(QueuedDmItem {
                     pending_send_id: row.id,
-                    message_id,
+                    kind: DmItemKind::Message { message_id },
                     contact_id,
                     is_resend: row.is_resend,
                     is_single_attempt: row.is_single_attempt,
                 });
                 true
-            }),
-            PENDING_SEND_KIND_CHANNEL => {
-                if let Some(channel_index) = row.channel_index {
-                    self.channel_queue.push_back(QueuedChannelItem {
-                        pending_send_id: row.id,
-                        message_id,
-                        channel_index,
-                        local_node_name: row.local_node_name.clone(),
-                        is_resend: channel_is_resend,
-                    });
-                }
+            }
+            PendingSendTarget::TextSend {
+                message_id,
+                destination: PendingSendDestination::Channel(channel_id),
+            }
+            | PendingSendTarget::DatagramSend {
+                message_id,
+                channel_id,
+            } => {
+                self.channel_queue.push_back(QueuedChannelItem {
+                    pending_send_id: row.id,
+                    kind: ChannelItemKind::Message { message_id },
+                    channel_id,
+                    local_node_name: row.local_node_name.clone(),
+                    is_resend: row.is_resend,
+                    refresh_mco_nonce: false,
+                });
                 false
             }
-            _ => false,
+            PendingSendTarget::ReactionSend {
+                reaction_id,
+                destination: PendingSendDestination::Direct(contact_id),
+            } => {
+                self.dm_queue.push_back(QueuedDmItem {
+                    pending_send_id: row.id,
+                    kind: DmItemKind::Reaction { reaction_id },
+                    contact_id,
+                    is_resend: row.is_resend,
+                    is_single_attempt: true,
+                });
+                true
+            }
+            PendingSendTarget::ReactionSend {
+                reaction_id,
+                destination: PendingSendDestination::Channel(channel_id),
+            } => {
+                self.channel_queue.push_back(QueuedChannelItem {
+                    pending_send_id: row.id,
+                    kind: ChannelItemKind::Reaction { reaction_id },
+                    channel_id,
+                    local_node_name: row.local_node_name.clone(),
+                    is_resend: row.is_resend,
+                    refresh_mco_nonce: false,
+                });
+                false
+            }
+            PendingSendTarget::RoomPostSend { .. } => false,
         }
     }
 }
@@ -180,29 +285,35 @@ pub(crate) fn outgoing_message_dto(
     radio_id: RadioId,
     text: String,
     timestamp: u32,
+    status: MessageStatus,
 ) -> MessageDto {
     let ts = f64::from(timestamp);
+    let has_inline_media = has_inline_media_text(&text);
     MessageDto {
         ack_code: None,
-        channel_index: None,
+        admitted_seq: 0,
+        channel_id: None,
         contact_id: None,
         contains_self_mention: false,
         created_at: ts,
         deduplication_key: None,
         direction: MESSAGE_DIRECTION_OUTGOING,
         failure_seen: false,
+        has_inline_media,
+        has_wire_send_time: true,
         heard_repeats: 0,
         id,
-        is_read: true,
         link_preview_fetched: false,
         link_preview_icon_data: None,
         link_preview_image_data: None,
         link_preview_title: None,
         link_preview_url: None,
         max_retry_attempts: 0,
+        media_blob: None,
         mention_seen: false,
         path_length: 0,
         path_nodes: None,
+        payload_kind: MessagePayloadKind::Text,
         radio_id: radio_id.0,
         reaction_sender_name: None,
         reaction_summary: None,
@@ -220,7 +331,7 @@ pub(crate) fn outgoing_message_dto(
         sender_timestamp: None,
         snr: None,
         sort_date: ts,
-        status: MESSAGE_STATUS_PENDING,
+        status,
         text,
         text_type: 0,
         timestamp,
@@ -250,11 +361,62 @@ pub(crate) struct DmStageRequest {
 
 pub(crate) struct EnqueueChannelMessageRequest {
     pub message_id: UuidBytes,
-    pub channel_index: u8,
+    pub channel_id: UuidBytes,
     pub text: String,
     pub text_type: u8,
     pub is_resend: bool,
     pub force_group_text: bool,
+}
+
+pub(crate) struct EnqueueChannelDatagramRequest {
+    pub message_id: UuidBytes,
+    pub channel_id: UuidBytes,
+    pub payload_kind: MessagePayloadKind,
+    pub media_blob: Vec<u8>,
+    pub is_resend: bool,
+}
+
+fn validate_outgoing_datagram_blob(
+    payload_kind: MessagePayloadKind,
+    blob: &[u8],
+) -> Result<(u16, String, bool), AppEngineError> {
+    if blob.len() > MAXIMUM_CHANNEL_DATA_BYTES {
+        return Err(AppEngineError::InvalidState(
+            "channel message exceeds maximum length",
+        ));
+    }
+    let Some((sender, app_payload)) = decode_channel_app_data_envelope(blob) else {
+        return Err(AppEngineError::InvalidState(
+            "invalid channel datagram payload",
+        ));
+    };
+    match payload_kind {
+        MessagePayloadKind::McoImage => {
+            if sender.is_empty()
+                || app_payload.first() != Some(&V4_SUBTYPE)
+                || decode_v4_body(&app_payload[1..]).is_err()
+            {
+                return Err(AppEngineError::InvalidState(
+                    "invalid channel datagram payload",
+                ));
+            }
+            Ok((MCO_IMAGE_APP_DATA_TYPE, sender, false))
+        }
+        MessagePayloadKind::MeshSeq => {
+            if app_payload.len() <= 5
+                || app_payload[0] != MESH_SEQ_FORMAT_BYTE
+                || validate_payload(&app_payload[5..]).is_err()
+            {
+                return Err(AppEngineError::InvalidState(
+                    "invalid channel datagram payload",
+                ));
+            }
+            Ok((MESH_SEQ_APP_DATA_TYPE, sender, true))
+        }
+        MessagePayloadKind::Text => Err(AppEngineError::InvalidState(
+            "invalid channel datagram payload",
+        )),
+    }
 }
 
 fn reject_repeater_or_sensor(type_raw_value: u8) -> Result<(), AppEngineError> {
@@ -300,10 +462,7 @@ impl AppEngine {
     fn stage_pending_send(
         &mut self,
         radio_id: RadioId,
-        message_id: UuidBytes,
-        kind_raw_value: i64,
-        contact_id: Option<UuidBytes>,
-        channel_index: Option<u8>,
+        target: PendingSendTarget,
         local_node_name: Option<String>,
         is_resend: bool,
         is_single_attempt: bool,
@@ -316,10 +475,7 @@ impl AppEngine {
         let pending = PendingSendDto {
             id,
             radio_id: radio_id.0,
-            message_id,
-            kind_raw_value,
-            contact_id,
-            channel_index,
+            target,
             is_resend,
             is_single_attempt,
             message_text: String::new(),
@@ -333,7 +489,7 @@ impl AppEngine {
             ack_sent_at: None,
             ack_deadline: None,
         };
-        if is_replacement {
+        if is_replacement && let Some(message_id) = target.message_id() {
             let (_, cleared_repeats) =
                 self.store
                     .stage_pending_send_for_retry(message_id, refreshed_text, &pending)?;
@@ -417,8 +573,13 @@ impl AppEngine {
                 }
                 let existed = self.store.fetch_message(req.message_id)?.is_some();
                 if !existed {
-                    let mut msg =
-                        outgoing_message_dto(req.message_id, radio_id, text.clone(), clock.unix.0);
+                    let mut msg = outgoing_message_dto(
+                        req.message_id,
+                        radio_id,
+                        text.clone(),
+                        clock.unix.0,
+                        MessageStatus::DmOutgoing(DmDeliveryStatus::Pending),
+                    );
                     msg.contact_id = Some(req.contact_id);
                     msg.text_type = text_type;
                     msg.reply_to_id = reply_to_id;
@@ -463,10 +624,10 @@ impl AppEngine {
         };
         let pending_id = self.stage_pending_send(
             radio_id,
-            req.message_id,
-            PENDING_SEND_KIND_DM,
-            Some(req.contact_id),
-            None,
+            PendingSendTarget::TextSend {
+                message_id: req.message_id,
+                destination: PendingSendDestination::Direct(req.contact_id),
+            },
             None,
             req.is_resend,
             req.is_single_attempt,
@@ -479,9 +640,12 @@ impl AppEngine {
         let mut replaced_handle = None;
         if let Some(a) = self.active.as_mut() {
             if is_replacement {
-                a.send_queue
-                    .dm_queue
-                    .retain(|i| i.message_id != req.message_id);
+                a.send_queue.dm_queue.retain(|i| {
+                    i.kind
+                        != DmItemKind::Message {
+                            message_id: req.message_id,
+                        }
+                });
                 replaced_handle = a
                     .send_queue
                     .active_dms
@@ -490,7 +654,9 @@ impl AppEngine {
             }
             a.send_queue.dm_queue.push_back(QueuedDmItem {
                 pending_send_id: pending_id,
-                message_id: req.message_id,
+                kind: DmItemKind::Message {
+                    message_id: req.message_id,
+                },
                 contact_id: req.contact_id,
                 is_resend: req.is_resend,
                 is_single_attempt: req.is_single_attempt,
@@ -511,7 +677,18 @@ impl AppEngine {
             .filter(|a| !a.is_retiring())
             .and_then(|a| Some((a.radio_id?, a.node_name().to_owned(), a.firmware_version)))
             .ok_or(AppEngineError::NotConnected)?;
-        let local_node_name = (!self_name.is_empty()).then_some(self_name.clone());
+        let channel = self
+            .store
+            .fetch_channel_by_id(req.channel_id)?
+            .filter(|c| c.radio_id == radio_id.0)
+            .ok_or(AppEngineError::Op(crate::error::OpError::ChannelNotSlotted))?;
+        if channel.slot_index.is_none() {
+            return Err(AppEngineError::Op(crate::error::OpError::ChannelNotSlotted));
+        }
+        let canonical_secret: [u8; 16] = canonical_channel_secret(&channel.secret)
+            .try_into()
+            .map_err(|_| AppEngineError::InvalidState("invalid channel secret length"))?;
+        let local_node_name = ChannelSenderDisplayName::normalize(&self_name).map(|n| n.display);
         let existing = self.store.fetch_message(req.message_id)?;
         let preflight_name = if req.is_resend
             && !req.force_group_text
@@ -550,40 +727,71 @@ impl AppEngine {
         } else {
             MessageTransport::Text
         };
+        let payload_kind = MessagePayloadKind::from_transport(transport);
         let sender_name = prepared
             .sender_node_name
             .or_else(|| local_node_name.clone());
         let existed = existing.is_some();
         let is_replacement = existed || req.is_resend;
+        let mut msg_probe = outgoing_message_dto(
+            req.message_id,
+            radio_id,
+            text.clone(),
+            clock.unix.0,
+            MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Pending),
+        );
+        msg_probe.channel_id = Some(req.channel_id);
+        msg_probe.text_type = req.text_type;
+        msg_probe.sender_node_name = sender_name;
+        msg_probe.payload_kind = payload_kind;
+        msg_probe.has_wire_send_time = payload_kind != MessagePayloadKind::McoImage;
+        msg_probe.has_inline_media =
+            payload_kind == MessagePayloadKind::Text && has_inline_media_text(&text);
+        msg_probe.transport_raw_value = Some(transport.as_i64() as u8);
+        let datagram = classify_outgoing_channel_datagram(
+            fw,
+            &msg_probe,
+            local_node_name.as_deref(),
+            msg_probe.timestamp,
+        );
+        let mut refresh_mco_nonce = false;
+        let updated_datagram = datagram.as_ref().map(|(dt, df)| {
+            let dk = channel_datagram_dedup_key(&canonical_secret, *dt, df);
+            (df.clone(), dk)
+        });
         if !existed {
-            let mut msg =
-                outgoing_message_dto(req.message_id, radio_id, text.clone(), clock.unix.0);
-            msg.channel_index = Some(req.channel_index);
-            msg.text_type = req.text_type;
-            msg.sender_node_name = sender_name;
-            msg.transport_raw_value = Some(transport.as_i64() as u8);
-            let datagram = classify_outgoing_channel_datagram(
-                req.channel_index,
-                fw,
-                &msg,
-                local_node_name.as_deref(),
-                msg.timestamp,
-            );
-            if let Some((dt, ref df)) = datagram {
-                msg.deduplication_key = crate::sync_inbound_extras::channel_datagram_dedup_key(
-                    req.channel_index,
-                    dt,
-                    df,
-                );
+            if let Some((ref df, ref dk)) = updated_datagram {
+                msg_probe.media_blob = Some(df.clone());
+                msg_probe.deduplication_key = Some(dk.clone());
             }
-            self.store.save_message(&msg)?;
+            self.store.save_message(&msg_probe)?;
+        } else if let (Some(ex), Some((df, dk))) = (existing.as_ref(), updated_datagram.as_ref()) {
+            if payload_kind == MessagePayloadKind::McoImage
+                && req.is_resend
+                && ex.media_blob.as_deref() == Some(df.as_slice())
+            {
+                refresh_mco_nonce = true;
+            } else if ex.media_blob.as_deref() != Some(df.as_slice())
+                || ex.deduplication_key.as_deref() != Some(dk.as_str())
+            {
+                self.store
+                    .update_message_media_blob_and_dedup_key(req.message_id, df, dk)?;
+            }
         }
+        let target = if payload_kind != MessagePayloadKind::Text {
+            PendingSendTarget::DatagramSend {
+                message_id: req.message_id,
+                channel_id: req.channel_id,
+            }
+        } else {
+            PendingSendTarget::TextSend {
+                message_id: req.message_id,
+                destination: PendingSendDestination::Channel(req.channel_id),
+            }
+        };
         let pending_id = self.stage_pending_send(
             radio_id,
-            req.message_id,
-            PENDING_SEND_KIND_CHANNEL,
-            None,
-            Some(req.channel_index),
+            target,
             local_node_name.clone(),
             req.is_resend,
             false,
@@ -596,21 +804,171 @@ impl AppEngine {
         let mut replaced_handle = None;
         if let Some(a) = self.active.as_mut() {
             if is_replacement {
-                a.send_queue
-                    .channel_queue
-                    .retain(|i| i.message_id != req.message_id);
+                a.send_queue.channel_queue.retain(|i| {
+                    i.kind
+                        != ChannelItemKind::Message {
+                            message_id: req.message_id,
+                        }
+                });
                 replaced_handle = a
                     .send_queue
                     .active_channel
-                    .take_if(|ch| ch.item.message_id == req.message_id)
+                    .take_if(|ch| {
+                        ch.item.kind
+                            == ChannelItemKind::Message {
+                                message_id: req.message_id,
+                            }
+                    })
                     .and_then(|ch| ch.handle);
             }
             a.send_queue.channel_queue.push_back(QueuedChannelItem {
                 pending_send_id: pending_id,
-                message_id: req.message_id,
-                channel_index: req.channel_index,
+                kind: ChannelItemKind::Message {
+                    message_id: req.message_id,
+                },
+                channel_id: req.channel_id,
                 local_node_name,
                 is_resend: req.is_resend,
+                refresh_mco_nonce,
+            });
+        }
+        self.cancel_and_wake_send_lane(replaced_handle, false, clock, fx)
+    }
+
+    pub(crate) fn handle_enqueue_channel_datagram(
+        &mut self,
+        req: EnqueueChannelDatagramRequest,
+        clock: EngineClock,
+        fx: &mut Fx,
+    ) -> AppRes {
+        let (radio_id, self_name, fw) = self
+            .active
+            .as_ref()
+            .filter(|a| !a.is_retiring())
+            .and_then(|a| Some((a.radio_id?, a.node_name().to_owned(), a.firmware_version)))
+            .ok_or(AppEngineError::NotConnected)?;
+        if fw < crate::types::CHANNEL_DATA_MIN_FIRMWARE_VERSION {
+            return Err(AppEngineError::InvalidState(
+                "channel data requires firmware version 11+",
+            ));
+        }
+        let channel = self
+            .store
+            .fetch_channel_by_id(req.channel_id)?
+            .filter(|c| c.radio_id == radio_id.0)
+            .ok_or(AppEngineError::Op(crate::error::OpError::ChannelNotSlotted))?;
+        if channel.slot_index.is_none() {
+            return Err(AppEngineError::Op(crate::error::OpError::ChannelNotSlotted));
+        }
+        let canonical_secret: [u8; 16] = canonical_channel_secret(&channel.secret)
+            .try_into()
+            .map_err(|_| AppEngineError::InvalidState("invalid channel secret length"))?;
+        let existing = self.store.fetch_message(req.message_id)?;
+        let blob = if req.is_resend && req.media_blob.is_empty() {
+            existing.as_ref().and_then(|m| m.media_blob.clone()).ok_or(
+                AppEngineError::InvalidState("invalid channel datagram payload"),
+            )?
+        } else {
+            req.media_blob
+        };
+        let (data_type, sender, has_wire_send_time) =
+            validate_outgoing_datagram_blob(req.payload_kind, &blob)?;
+        let dedup_key = channel_datagram_dedup_key(&canonical_secret, data_type, &blob);
+        let local_node_name = ChannelSenderDisplayName::normalize(&self_name).map(|n| n.display);
+        let existed = existing.is_some();
+        let is_replacement = existed || req.is_resend;
+        let mut refresh_mco_nonce = false;
+        if let Some(ex) = existing.as_ref() {
+            if ex.radio_id != radio_id.0
+                || ex.channel_id != Some(req.channel_id)
+                || ex.direction != MESSAGE_DIRECTION_OUTGOING
+                || ex.payload_kind != req.payload_kind
+            {
+                return Err(AppEngineError::InvalidState(
+                    "channel datagram resend target does not match outgoing channel datagram",
+                ));
+            }
+            if req.payload_kind == MessagePayloadKind::McoImage
+                && req.is_resend
+                && ex.media_blob.as_deref() == Some(blob.as_slice())
+            {
+                refresh_mco_nonce = true;
+            } else if ex.media_blob.as_deref() != Some(blob.as_slice())
+                || ex.deduplication_key.as_deref() != Some(dedup_key.as_str())
+            {
+                self.store.update_message_media_blob_and_dedup_key(
+                    req.message_id,
+                    &blob,
+                    &dedup_key,
+                )?;
+            }
+        } else {
+            let mut msg = outgoing_message_dto(
+                req.message_id,
+                radio_id,
+                String::new(),
+                clock.unix.0,
+                MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Pending),
+            );
+            msg.channel_id = Some(req.channel_id);
+            msg.sender_node_name =
+                if req.payload_kind == MessagePayloadKind::MeshSeq || !sender.is_empty() {
+                    Some(sender)
+                } else {
+                    None
+                };
+            msg.payload_kind = req.payload_kind;
+            msg.media_blob = Some(blob);
+            msg.has_wire_send_time = has_wire_send_time;
+            msg.has_inline_media = false;
+            msg.transport_raw_value = Some(req.payload_kind.to_transport().as_i64() as u8);
+            msg.deduplication_key = Some(dedup_key);
+            self.store.save_message(&msg)?;
+        }
+        let pending_id = self.stage_pending_send(
+            radio_id,
+            PendingSendTarget::DatagramSend {
+                message_id: req.message_id,
+                channel_id: req.channel_id,
+            },
+            local_node_name.clone(),
+            req.is_resend,
+            false,
+            is_replacement,
+            None,
+            clock.unix.0,
+            fx,
+        )?;
+        emit_msg_enqueued(fx, false, true);
+        let mut replaced_handle = None;
+        if let Some(a) = self.active.as_mut() {
+            if is_replacement {
+                a.send_queue.channel_queue.retain(|i| {
+                    i.kind
+                        != ChannelItemKind::Message {
+                            message_id: req.message_id,
+                        }
+                });
+                replaced_handle = a
+                    .send_queue
+                    .active_channel
+                    .take_if(|ch| {
+                        ch.item.kind
+                            == ChannelItemKind::Message {
+                                message_id: req.message_id,
+                            }
+                    })
+                    .and_then(|ch| ch.handle);
+            }
+            a.send_queue.channel_queue.push_back(QueuedChannelItem {
+                pending_send_id: pending_id,
+                kind: ChannelItemKind::Message {
+                    message_id: req.message_id,
+                },
+                channel_id: req.channel_id,
+                local_node_name,
+                is_resend: req.is_resend,
+                refresh_mco_nonce,
             });
         }
         self.cancel_and_wake_send_lane(replaced_handle, false, clock, fx)
@@ -619,11 +977,11 @@ impl AppEngine {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handle_enqueue_reaction(
         &mut self,
-        message_id: Option<UuidBytes>,
+        reaction_id: Option<UuidBytes>,
         target_message_id: UuidBytes,
         emoji: String,
         contact_id: Option<UuidBytes>,
-        channel_index: Option<u8>,
+        channel_id: Option<UuidBytes>,
         sender_name: String,
         clock: EngineClock,
         fx: &mut Fx,
@@ -634,6 +992,14 @@ impl AppEngine {
             .filter(|a| !a.is_retiring())
             .and_then(|a| a.radio_id)
             .ok_or(AppEngineError::NotConnected)?;
+        if let Some(cid) = channel_id
+            && self
+                .store
+                .fetch_slots_for_channel(radio_id.0, cid)?
+                .is_empty()
+        {
+            return Err(AppEngineError::Op(crate::error::OpError::ChannelNotSlotted));
+        }
         let Some(target) = self
             .store
             .fetch_message(target_message_id)?
@@ -641,7 +1007,7 @@ impl AppEngine {
         else {
             return Ok(());
         };
-        let wire_text = if channel_index.is_some() {
+        let wire_text = if channel_id.is_some() {
             let Some(ch) = channel_reaction_target(&target, Some(&sender_name)) else {
                 return Ok(());
             };
@@ -655,122 +1021,334 @@ impl AppEngine {
         } else {
             return Ok(());
         };
-        let reaction_msg_id = match message_id {
+        let id = match reaction_id {
             Some(id) => id,
             None => mc1_store::codec::uuid_v4::new_uuid_v4()?,
         };
-        let mut msg = outgoing_message_dto(reaction_msg_id, radio_id, wire_text, clock.unix.0);
-        msg.contact_id = contact_id;
-        msg.channel_index = channel_index;
-        msg.sender_node_name = channel_index.map(|_| sender_name.clone());
-        msg.reaction_target_message_id = Some(target_message_id);
-        msg.reaction_sender_name = Some(sender_name);
-        let Some(admitted) = self.store.admit_outgoing_reaction(&msg)? else {
-            return Ok(());
-        };
-        emit_msg_enqueued(fx, contact_id.is_some(), channel_index.is_some());
-        let Some(row) = self
-            .store
-            .fetch_pending_sends_for_message(admitted.id)?
-            .into_iter()
-            .next()
+        let Some(admitted) = self.store.admit_outgoing_reaction(&OutgoingReactionInput {
+            id,
+            radio_id: radio_id.0,
+            target_message_id,
+            contact_id,
+            channel_id,
+            sender_name,
+            raw_text: wire_text,
+            timestamp: clock.unix.0,
+            created_at: f64::from(clock.unix.0),
+        })?
         else {
             return Ok(());
         };
+        fx.push(EngineEffect::Push(
+            crate::types::PushEvent::ReactionStatusResolved {
+                radio_id,
+                reaction_id: admitted.reaction.id,
+                message_id: admitted.reaction.message_id,
+                status: ReactionStatus::OutgoingPending,
+                summary: target.reaction_summary,
+                contact_id,
+                channel_id,
+            },
+        ));
         let is_dm = self
             .active
             .as_mut()
-            .is_some_and(|a| a.send_queue.push_pending_send_row(&row, admitted.id, false));
+            .is_some_and(|a| a.send_queue.push_pending_send_row(&admitted.pending_send));
         self.cancel_and_wake_send_lane(None, is_dm, clock, fx)
+    }
+
+    pub(crate) fn handle_retry_reaction(
+        &mut self,
+        reaction_id: UuidBytes,
+        clock: EngineClock,
+        fx: &mut Fx,
+    ) -> AppRes {
+        let reaction = self
+            .store
+            .fetch_reaction(reaction_id)?
+            .ok_or(AppEngineError::InvalidState("reaction not found"))?;
+        if reaction.status != ReactionStatus::OutgoingFailed {
+            return Err(AppEngineError::InvalidState(
+                "only failed outgoing reactions can be retried",
+            ));
+        }
+        let radio_id = RadioId(reaction.radio_id);
+        if !self
+            .active
+            .as_ref()
+            .is_some_and(|a| !a.is_retiring() && a.radio_id == Some(radio_id))
+        {
+            return Err(AppEngineError::NotConnected);
+        }
+        let target = self
+            .store
+            .fetch_message(reaction.message_id)?
+            .filter(|m| m.radio_id == reaction.radio_id)
+            .ok_or(AppEngineError::InvalidState(
+                "reaction target message not found",
+            ))?;
+        let destination = if let Some(contact_id) = reaction.contact_id {
+            let contact = self
+                .store
+                .fetch_contact_without_avatar_by_id(contact_id)?
+                .filter(|c| c.radio_id == reaction.radio_id)
+                .ok_or(AppEngineError::InvalidState("contact not found"))?;
+            reject_repeater_or_sensor(contact.type_raw_value)?;
+            PendingSendDestination::Direct(contact_id)
+        } else {
+            let channel_id = target
+                .channel_id
+                .ok_or(AppEngineError::InvalidState("reaction missing destination"))?;
+            if self
+                .store
+                .fetch_slots_for_channel(reaction.radio_id, channel_id)?
+                .is_empty()
+            {
+                return Err(AppEngineError::Op(crate::error::OpError::ChannelNotSlotted));
+            }
+            PendingSendDestination::Channel(channel_id)
+        };
+        let is_dm = matches!(destination, PendingSendDestination::Direct(_));
+        let mut pending = PendingSendDto {
+            id: mc1_store::codec::uuid_v4::new_uuid_v4()?,
+            radio_id: reaction.radio_id,
+            target: PendingSendTarget::ReactionSend {
+                reaction_id,
+                destination,
+            },
+            is_resend: true,
+            is_single_attempt: is_dm,
+            message_text: reaction.raw_text.clone(),
+            message_timestamp: clock.unix.0,
+            local_node_name: (!is_dm).then(|| reaction.sender_name.clone()),
+            sequence: 0,
+            enqueued_at: f64::from(clock.unix.0),
+            attempt_count: Some(INITIAL_ATTEMPT_COUNT),
+            next_wire_attempt: 0,
+            ack_codes: None,
+            ack_sent_at: None,
+            ack_deadline: None,
+        };
+        pending.sequence = self
+            .store
+            .stage_pending_reaction_send_for_retry(reaction_id, &pending)?;
+        fx.push(EngineEffect::Push(
+            crate::types::PushEvent::ReactionStatusResolved {
+                radio_id,
+                reaction_id,
+                message_id: reaction.message_id,
+                status: ReactionStatus::OutgoingPending,
+                summary: target.reaction_summary,
+                contact_id: destination.contact_id(),
+                channel_id: destination.channel_id(),
+            },
+        ));
+        let mut replaced_handle = None;
+        if let Some(a) = self.active.as_mut() {
+            a.send_queue
+                .dm_queue
+                .retain(|i| i.kind != DmItemKind::Reaction { reaction_id });
+            if a.send_queue.active_dms.get(&reaction_id).is_some_and(|dm| {
+                matches!(
+                    &dm.target,
+                    crate::send_dm::SendTarget::Dm { item, .. }
+                        if item.kind == DmItemKind::Reaction { reaction_id }
+                )
+            }) {
+                replaced_handle = a
+                    .send_queue
+                    .active_dms
+                    .remove(&reaction_id)
+                    .and_then(|dm| dm.handle);
+            }
+            a.send_queue
+                .channel_queue
+                .retain(|i| i.kind != ChannelItemKind::Reaction { reaction_id });
+            if a.send_queue
+                .active_channel
+                .as_ref()
+                .is_some_and(|ch| ch.item.kind == ChannelItemKind::Reaction { reaction_id })
+            {
+                replaced_handle = replaced_handle
+                    .or_else(|| a.send_queue.active_channel.take().and_then(|ch| ch.handle));
+            }
+            let _ = a.send_queue.push_pending_send_row(&pending);
+        }
+        self.cancel_and_wake_send_lane(replaced_handle, is_dm, clock, fx)
+    }
+
+    pub(crate) fn handle_delete_reaction(
+        &mut self,
+        reaction_id: UuidBytes,
+        clock: EngineClock,
+        fx: &mut Fx,
+    ) -> AppRes {
+        let Some(reaction) = self.store.fetch_reaction(reaction_id)? else {
+            return Ok(());
+        };
+        let channel_id = if reaction.contact_id.is_none() {
+            self.store
+                .fetch_message(reaction.message_id)?
+                .and_then(|m| m.channel_id)
+        } else {
+            None
+        };
+        self.with_sq(clock, fx, |this, cx| {
+            this.purge_sends_into(SendPurgeFilter::Reaction { reaction_id }, cx)
+        })?;
+        for row in self.store.fetch_pending_sends_for_reaction(reaction_id)? {
+            self.store.delete_pending_send(row.id)?;
+        }
+        if let Some(update) = self.store.delete_reaction(reaction_id)? {
+            fx.push(EngineEffect::Push(
+                crate::types::PushEvent::ReactionDeleted {
+                    radio_id: RadioId(reaction.radio_id),
+                    reaction_id,
+                    message_id: update.message_id,
+                    summary: update.summary,
+                    contact_id: reaction.contact_id,
+                    channel_id,
+                },
+            ));
+        }
+        Ok(())
     }
 
     pub fn purge_sends(&mut self, filter: SendPurgeFilter, clock: EngineClock) -> AppRes<Fx> {
         let mut fx = Vec::new();
-        self.with_sq(clock, &mut fx, |this, cx| {
-            let mut cancel_handles = Vec::new();
-            let mut pump_dm = false;
-            let mut pump_channel = false;
-            if let Some(a) = this.active.as_mut() {
-                match filter {
-                    SendPurgeFilter::Message { message_id } => {
-                        a.send_queue.dm_queue.retain(|i| i.message_id != message_id);
-                        if a.send_queue
-                            .active_dms
-                            .get(&message_id)
-                            .is_some_and(|dm| !dm.is_room())
-                            && let Some(dm) = a.send_queue.active_dms.remove(&message_id)
-                        {
+        self.with_sq(clock, &mut fx, |this, cx| this.purge_sends_into(filter, cx))?;
+        Ok(fx)
+    }
+
+    pub(crate) fn purge_sends_into(&mut self, filter: SendPurgeFilter, cx: &mut Cx) -> AppRes {
+        if let SendPurgeFilter::RoomConversation { session_id } = filter {
+            let had_active = self.active.as_ref().is_some_and(|a| {
+                a.send_queue
+                    .active_dms
+                    .values()
+                    .any(|dm| dm.room_session_id() == Some(session_id))
+            });
+            let _ = self.drain_room_sends(Some(session_id), false, Some((cx.clock, cx.sq)), cx.fx);
+            if had_active {
+                self.pump_unacked_sends(cx)?;
+            }
+            return Ok(());
+        }
+        let mut cancel_handles = Vec::new();
+        let mut pump_dm = false;
+        let mut pump_channel = false;
+        if let Some(a) = self.active.as_mut() {
+            match filter {
+                SendPurgeFilter::Message { message_id } => {
+                    a.send_queue
+                        .dm_queue
+                        .retain(|i| i.kind != DmItemKind::Message { message_id });
+                    if a.send_queue.active_dms.get(&message_id).is_some_and(|dm| {
+                        matches!(
+                            &dm.target,
+                            crate::send_dm::SendTarget::Dm { item, .. }
+                                if item.kind == DmItemKind::Message { message_id }
+                        )
+                    }) && let Some(dm) = a.send_queue.active_dms.remove(&message_id)
+                    {
+                        cancel_handles.extend(dm.handle);
+                        pump_dm = true;
+                    }
+                    a.send_queue
+                        .channel_queue
+                        .retain(|i| i.kind != ChannelItemKind::Message { message_id });
+                    if a.send_queue
+                        .active_channel
+                        .as_ref()
+                        .is_some_and(|ch| ch.item.kind == ChannelItemKind::Message { message_id })
+                        && let Some(ch) = a.send_queue.active_channel.take()
+                    {
+                        cancel_handles.extend(ch.handle);
+                        pump_channel = true;
+                    }
+                }
+                SendPurgeFilter::Reaction { reaction_id } => {
+                    a.send_queue
+                        .dm_queue
+                        .retain(|i| i.kind != DmItemKind::Reaction { reaction_id });
+                    if a.send_queue.active_dms.get(&reaction_id).is_some_and(|dm| {
+                        matches!(
+                            &dm.target,
+                            crate::send_dm::SendTarget::Dm { item, .. }
+                                if item.kind == DmItemKind::Reaction { reaction_id }
+                        )
+                    }) && let Some(dm) = a.send_queue.active_dms.remove(&reaction_id)
+                    {
+                        cancel_handles.extend(dm.handle);
+                        pump_dm = true;
+                    }
+                    a.send_queue
+                        .channel_queue
+                        .retain(|i| i.kind != ChannelItemKind::Reaction { reaction_id });
+                    if a.send_queue
+                        .active_channel
+                        .as_ref()
+                        .is_some_and(|ch| ch.item.kind == ChannelItemKind::Reaction { reaction_id })
+                        && let Some(ch) = a.send_queue.active_channel.take()
+                    {
+                        cancel_handles.extend(ch.handle);
+                        pump_channel = true;
+                    }
+                }
+                SendPurgeFilter::DirectConversation { contact_id } => {
+                    a.send_queue.dm_queue.retain(|i| i.contact_id != contact_id);
+                    let active_ids: Vec<UuidBytes> = a
+                        .send_queue
+                        .active_dms
+                        .iter()
+                        .filter_map(|(&mid, dm)| {
+                            matches!(
+                                &dm.target,
+                                crate::send_dm::SendTarget::Dm { item, .. }
+                                    if item.contact_id == contact_id
+                            )
+                            .then_some(mid)
+                        })
+                        .collect();
+                    for mid in active_ids {
+                        if let Some(dm) = a.send_queue.active_dms.remove(&mid) {
                             cancel_handles.extend(dm.handle);
                             pump_dm = true;
                         }
+                    }
+                }
+                SendPurgeFilter::ChannelConversation {
+                    radio_id,
+                    channel_id,
+                } => {
+                    if a.radio_id == Some(radio_id) {
                         a.send_queue
                             .channel_queue
-                            .retain(|i| i.message_id != message_id);
+                            .retain(|i| i.channel_id != channel_id);
                         if a.send_queue
                             .active_channel
                             .as_ref()
-                            .is_some_and(|ch| ch.item.message_id == message_id)
+                            .is_some_and(|ch| ch.item.channel_id == channel_id)
                             && let Some(ch) = a.send_queue.active_channel.take()
                         {
                             cancel_handles.extend(ch.handle);
                             pump_channel = true;
                         }
                     }
-                    SendPurgeFilter::DirectConversation { contact_id } => {
-                        a.send_queue.dm_queue.retain(|i| i.contact_id != contact_id);
-                        let active_ids: Vec<UuidBytes> = a
-                            .send_queue
-                            .active_dms
-                            .iter()
-                            .filter_map(|(&mid, dm)| {
-                                matches!(
-                                    &dm.target,
-                                    crate::send_dm::SendTarget::Dm { item, .. }
-                                        if item.contact_id == contact_id
-                                )
-                                .then_some(mid)
-                            })
-                            .collect();
-                        for mid in active_ids {
-                            if let Some(dm) = a.send_queue.active_dms.remove(&mid) {
-                                cancel_handles.extend(dm.handle);
-                                pump_dm = true;
-                            }
-                        }
-                    }
-                    SendPurgeFilter::ChannelConversation {
-                        radio_id,
-                        channel_index,
-                    } => {
-                        if a.radio_id == Some(radio_id) {
-                            a.send_queue
-                                .channel_queue
-                                .retain(|i| i.channel_index != channel_index);
-                            if a.send_queue
-                                .active_channel
-                                .as_ref()
-                                .is_some_and(|ch| ch.item.channel_index == channel_index)
-                                && let Some(ch) = a.send_queue.active_channel.take()
-                            {
-                                cancel_handles.extend(ch.handle);
-                                pump_channel = true;
-                            }
-                        }
-                    }
                 }
+                SendPurgeFilter::RoomConversation { .. } => {}
             }
-            for h in cancel_handles {
-                this.cancel_session_handle_into(h, cx.clock, cx.sq);
-            }
-            if pump_dm {
-                this.pump_unacked_sends(cx)?;
-            }
-            if pump_channel {
-                this.try_start_next_channel_send(cx)?;
-            }
-            Ok(())
-        })?;
-        Ok(fx)
+        }
+        for h in cancel_handles {
+            self.cancel_session_handle_into(h, cx.clock, cx.sq);
+        }
+        if pump_dm {
+            self.pump_unacked_sends(cx)?;
+        }
+        if pump_channel {
+            self.try_start_next_channel_send(cx)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn fire_due_send_queue_timers(&mut self, clock: EngineClock, fx: &mut Fx) -> AppRes {
@@ -792,7 +1370,7 @@ impl AppEngine {
             a.send_queue.room_queue.retain(|item| {
                 let drop = filter_sid.is_none_or(|s| item.session_id == s);
                 if drop {
-                    removed.push((item.session_id, item.message_id));
+                    removed.push((item.session_id, item.message_id, item.pending_send_id));
                 }
                 !drop
             });
@@ -822,13 +1400,21 @@ impl AppEngine {
                 self.cancel_session_handle_into(h, *clock, queue);
             }
             if let Some(sid) = dm.room_session_id() {
-                out.push((sid, dm.message_id));
+                out.push((sid, dm.message_id, dm.pending_send_id()));
             }
         }
         out.into_iter()
-            .map(|(sid, mid)| {
+            .map(|(sid, mid, ps_id)| {
+                if let Some(ps_id) = ps_id {
+                    let _ = self.store.delete_pending_send(ps_id);
+                }
                 if emit_failed {
-                    emit_room_status(fx, sid, mid, MESSAGE_STATUS_FAILED);
+                    emit_room_status(
+                        fx,
+                        sid,
+                        mid,
+                        RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Failed),
+                    );
                 }
                 mid
             })
@@ -839,6 +1425,7 @@ impl AppEngine {
         &mut self,
         pending_send_id: UuidBytes,
         message_id: UuidBytes,
+        failed_status: MessageStatus,
         timestamp_updated: bool,
         fx: &mut Fx,
     ) -> AppRes<bool> {
@@ -848,21 +1435,72 @@ impl AppEngine {
         }
         let updated = self
             .store
-            .update_message_status_unless_delivered_with_reaction(
-                message_id,
-                MESSAGE_STATUS_FAILED,
-            )?
+            .update_message_status_unless_delivered_with_reaction(message_id, failed_status)?
             .updated;
         if updated {
             fx.push(EngineEffect::Push(
                 crate::types::PushEvent::MessageStatusResolved {
                     message_id,
-                    status: MESSAGE_STATUS_FAILED,
+                    status: failed_status,
                     round_trip_time: None,
                     timestamp_updated,
                 },
             ));
         }
         Ok(updated)
+    }
+
+    pub(crate) fn delete_pending_send_and_fail_reaction_if_orphaned(
+        &mut self,
+        pending_send_id: UuidBytes,
+        reaction_id: UuidBytes,
+        contact_id: Option<UuidBytes>,
+        channel_id: Option<UuidBytes>,
+        fx: &mut Fx,
+    ) -> AppRes<bool> {
+        self.store.delete_pending_send(pending_send_id)?;
+        if self.store.has_pending_reaction_send(reaction_id)? {
+            return Ok(false);
+        }
+        let Some(reaction) = self.store.fetch_reaction(reaction_id)? else {
+            return Ok(false);
+        };
+        let Some(update) = self
+            .store
+            .update_reaction_status(reaction_id, ReactionStatus::OutgoingFailed)?
+        else {
+            return Ok(false);
+        };
+        if update.updated {
+            fx.push(EngineEffect::Push(
+                crate::types::PushEvent::ReactionStatusResolved {
+                    radio_id: RadioId(reaction.radio_id),
+                    reaction_id,
+                    message_id: update.message_id,
+                    status: ReactionStatus::OutgoingFailed,
+                    summary: update.summary,
+                    contact_id,
+                    channel_id,
+                },
+            ));
+        }
+        Ok(update.updated)
+    }
+
+    pub(crate) fn fail_all_in_flight_reactions(
+        &mut self,
+        reactions: Vec<InFlightReaction>,
+        fx: &mut Fx,
+    ) -> AppRes {
+        for r in reactions {
+            let _ = self.delete_pending_send_and_fail_reaction_if_orphaned(
+                r.pending_send_id,
+                r.reaction_id,
+                r.contact_id,
+                r.channel_id,
+                fx,
+            )?;
+        }
+        Ok(())
     }
 }

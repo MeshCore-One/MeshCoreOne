@@ -1365,7 +1365,6 @@ struct InferredTraceHashModeTests {
 struct AdoptHashSizeFromPasteTests {
   private func makeViewModel(supportsOverride: Bool) -> TracePathViewModel {
     let device = DeviceDTO(
-      id: UUID(),
       radioID: UUID(),
       publicKey: Data(repeating: 0x01, count: 32),
       nodeName: "TestDevice",
@@ -1392,7 +1391,7 @@ struct AdoptHashSizeFromPasteTests {
       advertLocationPolicy: 0,
       lastConnected: Date(),
       lastContactSync: 0,
-      isActive: false,
+      pairingState: .paired,
       ocvPreset: nil,
       customOCVArrayString: nil,
       connectionMethods: []
@@ -1460,7 +1459,6 @@ struct AdoptHashSizeFromPasteTests {
 struct TraceHashSizeCapabilityGateTests {
   private func makeDevice(firmwareVersion: UInt8, firmwareVersionString: String) -> DeviceDTO {
     DeviceDTO(
-      id: UUID(),
       radioID: UUID(),
       publicKey: Data(repeating: 0x01, count: 32),
       nodeName: "TestDevice",
@@ -1487,7 +1485,7 @@ struct TraceHashSizeCapabilityGateTests {
       advertLocationPolicy: 0,
       lastConnected: Date(),
       lastContactSync: 0,
-      isActive: false,
+      pairingState: .paired,
       ocvPreset: nil,
       customOCVArrayString: nil,
       connectionMethods: []

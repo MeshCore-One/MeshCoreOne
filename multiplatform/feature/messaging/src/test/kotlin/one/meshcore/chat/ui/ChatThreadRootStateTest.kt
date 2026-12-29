@@ -56,7 +56,7 @@ class ChatThreadRootStateTest {
         )
         assertEquals(
             "Canal 2",
-            threadHeaderTitle(null, channel.copy(name = "", index = 2), "fallback") {
+            threadHeaderTitle(null, channel.copy(name = "", slotIndex = 2), "fallback") {
                 "Canal $it"
             },
         )
@@ -304,7 +304,7 @@ class ChatThreadTeardownTest {
     private companion object {
         const val TYPED = "holding at the north trailhead"
         const val MAX_BYTES = 150
-        const val CHANNEL_LEFT = 3
+        val CHANNEL_LEFT = Uuid.normalized("C0000000-0000-0000-0000-000000000003")
     }
 }
 

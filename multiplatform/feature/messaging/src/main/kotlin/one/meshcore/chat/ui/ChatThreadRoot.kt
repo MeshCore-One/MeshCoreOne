@@ -100,14 +100,6 @@ fun ChatThreadRoot(
     }
 
     val currentOnBack by rememberUpdatedState(onBack)
-    val slotWasReassigned by viewModel.slotWasReassigned.collectAsStateWithLifecycle()
-    LaunchedEffect(slotWasReassigned) {
-        leaveReassignedSlot(
-            reassigned = slotWasReassigned,
-            clear = { viewModel.clearComposerIfReassigned() },
-            leave = { currentOnBack() },
-        )
-    }
 
     val renderState by viewModel.threadRenderState.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
@@ -156,6 +148,8 @@ fun ChatThreadRoot(
             onPinToBottom = viewModel::requestPinToBottom,
             onRetry = { id -> viewModel.retryMessage(id) },
             onDelete = viewModel::deleteMessage,
+            onRetryReaction = viewModel::retryReaction,
+            onDeleteReaction = viewModel::deleteReaction,
             onClearError = viewModel::clearError,
             onClearSendError = viewModel::clearSendError,
             onClearErrorBanner = viewModel::clearErrorBanner,
@@ -349,26 +343,13 @@ internal suspend fun applyChannelInfoDismiss(
     current: ChannelDto?,
     radioId: Uuid?,
     hasService: Boolean,
-    load: suspend (Uuid, Int) -> ChannelDto?,
+    load: suspend (Uuid) -> ChannelDto?,
     assign: (ChannelDto) -> Unit,
 ) {
     if (current != null && radioId != null && hasService) {
-        assign(channelAfterInfoDismiss(current, load(radioId, current.index)))
+        assign(channelAfterInfoDismiss(current, load(current.id)))
     }
 }
-
-internal fun leaveReassignedSlot(reassigned: Boolean, clear: () -> Unit, leave: () -> Unit) {
-    if (!reassigned) return
-    clear()
-    leave()
-}
-
-internal fun clearComposerIfReassigned(reassigned: Boolean, clear: () -> Unit) {
-    if (reassigned) clear()
-}
-
-internal fun slotGenerationFor(generations: Map<ChatConversationID, Int>, id: ChatConversationID): Int =
-    generations[id] ?: 0
 
 internal fun chatEnvUserName(name: String?): String = name ?: ""
 
@@ -414,6 +395,8 @@ data class ChatThreadActions(
     val onPinToBottom: () -> Unit = {},
     val onRetry: (Uuid) -> Unit,
     val onDelete: (Uuid) -> Unit,
+    val onRetryReaction: (Uuid) -> Unit = {},
+    val onDeleteReaction: (Uuid) -> Unit = {},
     val onClearError: () -> Unit,
     val onClearSendError: () -> Unit,
     val onClearErrorBanner: () -> Unit = {},
@@ -471,7 +454,7 @@ internal fun threadHeaderTitle(
     fallback: String,
     unnamedChannelName: (Int) -> String,
 ): String = contact?.displayName?.takeIf { it.isNotEmpty() }
-    ?: channel?.let { channelDisplayName(it.name, it.index, unnamedChannelName) }?.takeIf { it.isNotEmpty() }
+    ?: channel?.let { channelDisplayName(it.name, it.slotIndex, unnamedChannelName) }?.takeIf { it.isNotEmpty() }
     ?: fallback
 
 internal fun channelAfterInfoDismiss(current: ChannelDto, fetched: ChannelDto?): ChannelDto = fetched ?: current

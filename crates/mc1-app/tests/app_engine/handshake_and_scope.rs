@@ -12,9 +12,9 @@ use mc1_app::{
     is_channel_configured,
 };
 use mc1_codecs::PublicKey;
+use mc1_store::backup::dto::{BroadcastDeliveryStatus, DmDeliveryStatus, MessageStatus};
 use mc1_store::db::StoragePaths;
 use mc1_store::db::pool::SqliteStore;
-use mc1_store::store::messages::MESSAGE_STATUS_SENT;
 use mc1_store::store::rooms::REMOTE_NODE_ROLE_REPEATER;
 use meshcore::{ChannelInfo, CommandCode, ContactType, ErrorCode, ResponseCode, Secret};
 use std::sync::Arc;
@@ -42,7 +42,6 @@ fn sync_clock_is_forward_only_and_skips_get_message_when_erase_pending() {
     let cmds = send_frames(&fx_fs);
     assert_eq!(cmds[0].2[0], CommandCode::GetTime.as_byte());
     let rid = engine.active().unwrap().radio_id().unwrap();
-    let dev_id = engine.active().unwrap().device_id().unwrap();
 
     let after_time = send_frames(&rx(
         &mut engine,
@@ -101,7 +100,6 @@ fn sync_clock_is_forward_only_and_skips_get_message_when_erase_pending() {
     let fx_erase = engine
         .step(
             EngineInput::BeginRadioErase {
-                device_id: dev_id,
                 radio_id: rid,
                 is_factory_reset: false,
             },
@@ -137,7 +135,7 @@ fn non_channel_rf_sends_reset_flood_scope_and_cancelled_then_send_skips_second_f
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: [0xC1; 16],
-                channel_index: 0,
+                channel_id: ch.id,
                 text: "scoped hello".into(),
                 text_type: 0,
                 is_resend: false,
@@ -200,8 +198,8 @@ fn non_channel_rf_sends_reset_flood_scope_and_cancelled_then_send_skips_second_f
 
 #[test]
 fn invalid_default_flood_scope_rejected_and_im4_force_group_text_works_below_fw11() {
-    let (_dir, _store, mut engine, _g, _rid) =
-        open_ready_engine(10, "v1.10.0", pk(0x11), "Me", &[]);
+    let (_dir, store, mut engine, _g, rid) = open_ready_engine(10, "v1.10.0", pk(0x11), "Me", &[]);
+    let pub_ch_id = store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap().id;
 
     let fx_bad_scope = engine
         .step(
@@ -228,7 +226,7 @@ fn invalid_default_flood_scope_rejected_and_im4_force_group_text_works_below_fw1
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: [0xD1; 16],
-                channel_index: 0,
+                channel_id: pub_ch_id,
                 text: valid_im4,
                 text_type: 0,
                 is_resend: false,
@@ -246,12 +244,16 @@ fn invalid_default_flood_scope_rejected_and_im4_force_group_text_works_below_fw1
 }
 
 #[test]
-fn disconnect_clears_active_device_in_store() {
+fn disconnect_clears_active_connection_and_preserves_device_in_store() {
     let (_dir, store, mut engine, _g, rid) =
         open_ready_engine(11, "v1.11.0", pk(0x41), "ActiveRadio", &[]);
-    let active_before = store.fetch_active_device().unwrap().unwrap();
-    assert_eq!(active_before.radio_id, rid.0);
-    assert!(active_before.is_active);
+    assert_eq!(engine.active().unwrap().radio_id(), Some(rid));
+    let stored_before = store.fetch_device_by_radio_id(rid.0).unwrap().unwrap();
+    assert_eq!(stored_before.radio_id, rid.0);
+    assert_eq!(
+        stored_before.pairing_state,
+        mc1_store::backup::dto::PairingState::Paired
+    );
 
     let _ = engine
         .step(
@@ -261,13 +263,12 @@ fn disconnect_clears_active_device_in_store() {
             clk(3_100, 4),
         )
         .unwrap();
-    assert!(store.fetch_active_device().unwrap().is_none());
-    assert!(
-        !store
-            .fetch_device_by_radio_id(rid.0)
-            .unwrap()
-            .unwrap()
-            .is_active
+    assert!(engine.active().is_none());
+    let stored_after = store.fetch_device_by_radio_id(rid.0).unwrap().unwrap();
+    assert_eq!(stored_after.radio_id, rid.0);
+    assert_eq!(
+        stored_after.pairing_state,
+        mc1_store::backup::dto::PairingState::Paired
     );
 }
 
@@ -329,15 +330,16 @@ fn handshake_survives_flood_scope_disabled_reconciles_channels_and_allows_tx() {
     );
     assert_eq!(
         store.fetch_message(dm_id).unwrap().unwrap().status,
-        MESSAGE_STATUS_SENT
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Sent)
     );
 
     let ch_id = uuid(0x32);
+    let pub_ch_id = store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap().id;
     let fx_ch = engine
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: ch_id,
-                channel_index: 0,
+                channel_id: pub_ch_id,
                 text: "hi-ch".into(),
                 text_type: 0,
                 is_resend: false,
@@ -354,7 +356,7 @@ fn handshake_survives_flood_scope_disabled_reconciles_channels_and_allows_tx() {
     let _ = rx(&mut engine, g2, ok_frame(), clk(62_105, 62));
     assert_eq!(
         store.fetch_message(ch_id).unwrap().unwrap().status,
-        MESSAGE_STATUS_SENT
+        MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Sent)
     );
 }
 
@@ -543,7 +545,7 @@ fn unsupported_set_flood_scope_rejects_region_channel_send_and_device_lock_drops
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: msg_id,
-                channel_index: 0,
+                channel_id: ch.id,
                 text: "must-stay-regional".into(),
                 text_type: 0,
                 is_resend: false,
@@ -578,7 +580,7 @@ fn unsupported_set_flood_scope_rejects_region_channel_send_and_device_lock_drops
         .step(
             EngineInput::EnqueueChannelMessage {
                 message_id: msg_ok,
-                channel_index: 0,
+                channel_id: ch.id,
                 text: "prime-region".into(),
                 text_type: 0,
                 is_resend: false,
@@ -637,4 +639,83 @@ fn unsupported_set_flood_scope_rejects_region_channel_send_and_device_lock_drops
         send_frames(&fx_after_ok).is_empty(),
         "detached ThenSend after device lock must never emit secret SendLogin frame"
     );
+}
+
+#[test]
+fn set_default_flood_scope_wildcard_normalizes_to_unscoped() {
+    let (_dir, store, mut engine, g, rid) =
+        open_ready_engine(11, "v1.11.0", pk(0x51), "ScopeNode", &[]);
+
+    let fx_set = engine
+        .step(
+            EngineInput::Settings {
+                op_id: RemoteOpId(910),
+                command: SettingsCommand::SetDefaultFloodScope {
+                    name: Some("#north".into()),
+                },
+            },
+            clk(2_000, 2),
+        )
+        .unwrap();
+    let set_frames = send_frames(&fx_set);
+    assert_eq!(set_frames.len(), 1);
+    assert_eq!(
+        set_frames[0].2[0],
+        CommandCode::SetDefaultFloodScope.as_byte()
+    );
+    assert_eq!(set_frames[0].2.len(), 1 + 31 + 16);
+    let _ = ack_all_writes(&mut engine, &fx_set, clk(2_005, 2));
+    let _ = rx(&mut engine, g, ok_frame(), clk(2_010, 2));
+    assert_eq!(
+        store
+            .fetch_device_by_radio_id(rid.0)
+            .unwrap()
+            .unwrap()
+            .default_flood_scope_name
+            .as_deref(),
+        Some("#north")
+    );
+
+    let (expected_unscoped_wire, _) =
+        meshcore::encode_command(&meshcore::Command::SetDefaultFloodScope {
+            name: String::new(),
+            scope_key: None,
+        })
+        .unwrap();
+
+    for (idx, wildcard) in ["*", " * "].into_iter().enumerate() {
+        let base_t = 3_000 + (idx as u64) * 100;
+        let op_id = RemoteOpId(911 + idx as u64);
+        let fx_clear = engine
+            .step(
+                EngineInput::Settings {
+                    op_id,
+                    command: SettingsCommand::SetDefaultFloodScope {
+                        name: Some(wildcard.into()),
+                    },
+                },
+                clk(base_t, 3 + idx as u32),
+            )
+            .unwrap();
+        let clear_frames = send_frames(&fx_clear);
+        assert_eq!(clear_frames.len(), 1);
+        assert_eq!(clear_frames[0].2, expected_unscoped_wire);
+        let _ = ack_all_writes(&mut engine, &fx_clear, clk(base_t + 5, 3 + idx as u32));
+        let fx_done = rx(&mut engine, g, ok_frame(), clk(base_t + 10, 3 + idx as u32));
+        assert!(fx_done.iter().any(|e| matches!(
+            e,
+            EngineEffect::Op(OpCompletion::SettingsOpCompleted {
+                op_id: done_id,
+                result: Ok(mc1_app::SettingsOutput::DefaultFloodScope(None)),
+            }) if *done_id == op_id
+        )));
+        assert_eq!(
+            store
+                .fetch_device_by_radio_id(rid.0)
+                .unwrap()
+                .unwrap()
+                .default_flood_scope_name,
+            None
+        );
+    }
 }

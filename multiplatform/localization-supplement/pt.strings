@@ -191,3 +191,6 @@
 "android_connection_status_accessibility_label" = "Estado da ligação do rádio";
 "android_settings_danger_zone_alert_reset_message" = "Isto irá apagar todos os dados do dispositivo, incluindo contactos, mensagens e definições.";
 "android_settings_danger_zone_alert_reset_message_ble_settings" = "Isto irá apagar todos os dados do dispositivo, incluindo contactos, mensagens e definições. Se este rádio estiver emparelhado nas definições de Bluetooth do Android, esqueça-o aí antes de voltar a emparelhar.";
+"android_chats_channel_not_slotted_banner_title" = "Canal só de leitura";
+"android_chats_channel_not_slotted_banner_subtitle" = "Não atribuído a uma ranhura do rádio. O histórico permanece legível até voltar a aderir.";
+"android_localizable_error_channel_not_slotted" = "Este canal não está atribuído a uma ranhura do rádio.";

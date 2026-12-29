@@ -3,9 +3,9 @@ import MC1FFIBindings
 import Testing
 
 private final class NoopSecretStore: FfiSecretStore, @unchecked Sendable {
-  func loadSecret(publicKey: Data) -> FfiSecretLoadResult { .notFound }
-  func saveSecret(publicKey: Data, secretUtf8: Data) -> FfiSecretWriteResult { .ok }
-  func deleteSecret(publicKey: Data) -> FfiSecretWriteResult { .ok }
+  func loadSecret(publicKey: PublicKey) -> FfiSecretLoadResult { .notFound }
+  func saveSecret(publicKey: PublicKey, secretUtf8: Data) -> FfiSecretWriteResult { .ok }
+  func deleteSecret(publicKey: PublicKey) -> FfiSecretWriteResult { .ok }
 }
 
 private final class RecordingObserver: Mc1EventObserver, @unchecked Sendable {
@@ -94,8 +94,8 @@ private func selfInfoFrame(publicKey: Data, name: String) -> Data {
     leBytes(UInt32(915_000)) + leBytes(UInt32(250_000)) + Data([10, 5]) + Data(name.utf8)
 }
 
-private func deviceInfoFrame(maxChannels: UInt8) -> Data {
-  Data([0x0D, 10, 50, maxChannels]) + leBytes(UInt32(123_456)) +
+private func deviceInfoFrame(maxChannels: UInt8, firmwareVersion: UInt8 = 10) -> Data {
+  Data([0x0D, firmwareVersion, 50, maxChannels]) + leBytes(UInt32(123_456)) +
     padded("2026-01-01", 12) + padded("SwiftTestRadio", 40) + padded("1.11.0", 20)
 }
 
@@ -104,15 +104,15 @@ private func channelInfoFrame(index: UInt8, name: String, secret: Data) -> Data 
 }
 
 private func connectHandshake(
-  runtime: Mc1Runtime, observer: RecordingObserver, transportId: Data, publicKey: Data, nodeName: String
-) throws -> (generation: UInt64, radioId: Data) {
+  runtime: Mc1Runtime, observer: RecordingObserver, transportId: Data, publicKey: Data, nodeName: String, firmwareVersion: UInt8 = 10
+) throws -> (generation: UInt64, radioId: RadioId) {
   var mono: UInt64 = 1000
   let unix: UInt32 = 1_700_000_000
   _ = try runtime.transportConnected(
-    transportId: transportId, connectionMethod: .bluetooth(displayName: nodeName, peripheralUuid: transportId),
+    endpoint: .bluetooth(address: .coreBluetoothUuid(transportId), displayName: nodeName),
     utcOffsetSecs: nil, monotonicMs: mono, unixSecs: unix
   )
-  var readyGen: UInt64?, readyRadio: Data?, syncDone = false, clockDone = false
+  var readyGen: UInt64?, readyRadio: RadioId?, syncDone = false, clockDone = false
   while !(readyGen != nil && syncDone && clockDone) {
     if case let .sendFrame(generation: gen, writeId: writeId, bytes: bytes) = observer.waitTransport(timeout: 0.05, matching: {
       if case .sendFrame = $0 { true } else { false }
@@ -123,7 +123,7 @@ private func connectHandshake(
       let replies: [Data]
       switch cmd {
       case 0x01: replies = [selfInfoFrame(publicKey: publicKey, name: nodeName)]
-      case 0x16: replies = [deviceInfoFrame(maxChannels: 4)]
+      case 0x16: replies = [deviceInfoFrame(maxChannels: 4, firmwareVersion: firmwareVersion)]
       case 0x05: clockDone = true; replies = [Data([0x09]) + leBytes(unix)]
       case 0x3B: replies = [Data([0x19, 0x00, 0x00])]
       case 0x17: replies = [Data([0x0F])]
@@ -148,7 +148,7 @@ private func connectHandshake(
       }
     }) else { continue }
     switch ev {
-    case let .connectionStateChanged(.ready(generation: gen, deviceId: _, radioId: rid, publicKey: _)):
+    case let .connectionStateChanged(.ready(generation: gen, radioId: rid, publicKey: _)):
       readyGen = gen; readyRadio = rid
     case .syncCompleted: syncDone = true
     default: break
@@ -269,15 +269,17 @@ private func expectFfiError(_ label: String, _ match: (FfiError) -> Bool, _ body
   }
 }
 
-private func seedMigratedStore(dbDir: String, stagingDir: String, cancel: FfiCancelToken) throws -> (Data, Data, Data, Data) {
-  let (radioId, contactId, roomId, msgId) = (Data(repeating: 0x11, count: 16), Data(repeating: 0x22, count: 16), Data(repeating: 0x33, count: 16), Data(repeating: 0x44, count: 16))
+private func seedMigratedStore(dbDir: String, stagingDir: String, cancel: FfiCancelToken) throws -> (RadioId, Data, Data, Data) {
+  let radioIdBytes = Data(repeating: 0x11, count: 16)
+  let radioId = try RadioId(data: radioIdBytes)
+  let (contactId, roomId, msgId) = (Data(repeating: 0x22, count: 16), Data(repeating: 0x33, count: 16), Data(repeating: 0x44, count: 16))
   let writer = try FfiLocalMigrationWriter.create(dbDir: dbDir, stagingDir: stagingDir, nowSecs: 1_700_000_000)
-  #expect(try writer.ingestJsonBatch(table: .devices, rowsJson: deviceMigrationJson(radioId: radioId), cancel: cancel) == 1)
+  #expect(try writer.ingestJsonBatch(table: .devices, rowsJson: deviceMigrationJson(radioId: radioIdBytes), cancel: cancel) == 1)
   let avatarJson = "[{\"public_key_hex\":\"\(hexLower(Data(repeating: 0x22, count: 32)))\",\"image_data\":\(jsonBytes(Data(repeating: 0xAB, count: 128))),\"updated_at\":1700000050.0}]"
   _ = try writer.ingestJsonBatch(table: .contactAvatars, rowsJson: avatarJson, cancel: cancel)
   let contactJson = """
   [{
-    "id":\(jsonBytes(contactId)),"radio_id":\(jsonBytes(radioId)),
+    "id":\(jsonBytes(contactId)),"radio_id":\(jsonBytes(radioIdBytes)),
     "public_key":\(jsonBytes(Data(repeating: 0x22, count: 32))),"name":"Alice","type_raw_value":1,"flags":0,"out_path_length":255,
     "out_path":[],"last_advert_timestamp":0,"latitude":0.0,"longitude":0.0,"last_modified":0,"last_heard_timestamp":0,
     "nickname":null,"is_blocked":false,"is_muted":false,"is_favorite":false,"is_pinned":false,"last_message_date":1700000100.0,
@@ -288,7 +290,7 @@ private func seedMigratedStore(dbDir: String, stagingDir: String, cancel: FfiCan
   _ = try writer.ingestJsonBatch(table: .contacts, rowsJson: contactJson, cancel: cancel)
   let messageJson = """
   [{
-    "id":\(jsonBytes(msgId)),"radio_id":\(jsonBytes(radioId)),"contact_id":\(jsonBytes(contactId)),"channel_index":null,
+    "id":\(jsonBytes(msgId)),"radio_id":\(jsonBytes(radioIdBytes)),"contact_id":\(jsonBytes(contactId)),"channel_index":null,
     "text":"Swift contract beacon","timestamp":1700000100,"created_at":1700000100.0,"sort_date":1700000100.0,
     "direction_raw_value":0,"status_raw_value":2,"text_type_raw_value":0,"ack_code":null,"path_length":0,"snr":null,"rssi":null,
     "path_nodes":null,"sender_key_prefix":null,"sender_node_name":"Alice","is_read":false,"reply_to_id":null,"round_trip_time":null,
@@ -300,7 +302,7 @@ private func seedMigratedStore(dbDir: String, stagingDir: String, cancel: FfiCan
   }]
   """
   _ = try writer.ingestJsonBatch(table: .messages, rowsJson: messageJson, cancel: cancel)
-  _ = try writer.ingestJsonBatch(table: .remoteNodeSessions, rowsJson: sessionMigrationJson(id: roomId, radioId: radioId, pk: Data(repeating: 0x33, count: 32), name: "OpsRoom", lastMsg: 1_700_000_200), cancel: cancel)
+  _ = try writer.ingestJsonBatch(table: .remoteNodeSessions, rowsJson: sessionMigrationJson(id: roomId, radioId: radioIdBytes, pk: Data(repeating: 0x33, count: 32), name: "OpsRoom", lastMsg: 1_700_000_200), cancel: cancel)
   let rm = roomMsgJson(
     id: Data(repeating: 0x55, count: 16), sessionId: roomId, prefix: Data([0xDE, 0xAD, 0xBE, 0xEF]),
     text: "Room beacon copy", ts: 1_700_000_200, createdAt: 1_700_000_200, dedup: "swift-rm-1"
@@ -325,21 +327,61 @@ struct MC1FFIContractTests {
       defer { runtime.shutdown() }
 
       let contacts = try runtime.fetchContacts(radioId: radioId, filter: .all)
-      #expect(contacts.count == 1 && contacts[0].hasAvatar)
+      #expect(contacts.count == 1 && contacts[0].hasAvatar && !contacts[0].isVirtualLocalCli)
+      let sessions = try runtime.fetchRemoteNodeSessions(query: .byRadio(radioId: radioId, connectedOnly: false))
+      #expect(sessions.count == 1 && sessions[0].session.id == roomId && !sessions[0].isConnected)
       #expect(try runtime.fetchContactAvatars(publicKeys: [contacts[0].publicKey]).first?.imageData.count == 128)
       let dmKey = FfiConversationKey.direct(radioId: radioId, contactId: contactId)
-      #expect(try runtime.fetchMessageWindow(target: dmKey, anchorSortDate: nil, limit: 50).messages.count == 1)
-      #expect(try runtime.fetchRoomMessages(radioId: radioId, sessionId: roomId, limit: nil, offset: nil).count == 1)
+      let dmWindow = try runtime.fetchMessageWindow(target: dmKey, anchorSortDate: nil, limit: 50)
+      #expect(dmWindow.messages.count == 1)
+      #expect(dmWindow.messages[0].message.status == .received)
+      #expect(dmWindow.messages[0].message.admittedSeq > 0)
+      let dmSeq = dmWindow.messages[0].message.admittedSeq
+      let roomMsgs = try runtime.fetchRoomMessages(radioId: radioId, sessionId: roomId, limit: nil, offset: nil)
+      #expect(roomMsgs.count == 1)
+      #expect(roomMsgs[0].status == .received)
+      #expect(roomMsgs[0].admittedSeq > 0)
       #expect(try runtime.searchGlobalMessages(
         radioId: radioId, query: "beacon",
         scope: FfiGlobalSearchScope(includeDirect: true, includeChannels: true, includeRooms: true),
-        includeMecpCandidates: false, limit: 50, cancel: cancel
+        limit: 50, cancel: cancel
       ).count == 2)
 
+      try runtime.applyPureStoreMutation(
+        mutation: .setConversationReadState(kind: .direct, id: contactId, isRead: false)
+      )
+      let remindedContact = try #require(try runtime.fetchContact(query: .byId(radioId: radioId, contactId: contactId)))
+      #expect(remindedContact.hasUnreadReminder)
       try runtime.applyPureStoreMutation(
         mutation: .setConversationReadState(kind: .direct, id: contactId, isRead: true)
       )
       #expect(observer.waitDirtyScopes { ($0 & 0x02) != 0 } != nil)
+      let readContact = try #require(try runtime.fetchContact(query: .byId(radioId: radioId, contactId: contactId)))
+      #expect(!readContact.hasUnreadReminder)
+      #expect(readContact.lastReadWatermark == dmSeq)
+
+      // ClearRoomConversation clears room messages and resets room watermark/reminder state.
+      try runtime.applyPureStoreMutation(
+        mutation: .setConversationReadState(kind: .room, id: roomId, isRead: false)
+      )
+      #expect(try runtime.fetchRemoteNodeSessions(query: .byId(sessionId: roomId)).first?.session.hasUnreadReminder == true)
+      try runtime.applyEngineMutation(
+        mutation: .clearRoomConversation(sessionId: roomId),
+        monotonicMs: 550, unixSecs: 1_700_000_350
+      )
+      #expect(try runtime.fetchRoomMessages(radioId: radioId, sessionId: roomId, limit: nil, offset: nil).isEmpty)
+      let clearedRoom = try #require(try runtime.fetchRemoteNodeSessions(query: .byId(sessionId: roomId)).first)
+      #expect(clearedRoom.session.unreadCount == 0 && clearedRoom.session.lastReadWatermark == nil && !clearedRoom.session.hasUnreadReminder)
+
+      // Single-rule ChannelSenderDisplayName normalization & matching.
+      let normSender = try #require(normalizeChannelSenderDisplayName(raw: "  Älice \n"))
+      #expect(normSender == ChannelSenderDisplayName(display: "Älice", matchKey: "älice"))
+      #expect(channelSenderDisplayNamesMatch(lhs: " Alice ", rhs: "ALICE"))
+      #expect(!channelSenderDisplayNamesMatch(lhs: "Alice", rhs: "Bob"))
+      #expect(normalizeChannelSenderDisplayName(raw: "   ") == nil)
+      let cleanedMeshSeq = try #require(normalizeChannelSenderDisplayName(raw: "\u{202E}Ada\u{00A0}", isMeshSeqDatagram: true))
+      #expect(cleanedMeshSeq == ChannelSenderDisplayName(display: "Ada", matchKey: "ada"))
+      #expect(normalizeChannelSenderDisplayName(raw: "\u{FEFF}\u{202E}\u{00A0}", isMeshSeqDatagram: true) == nil)
       #expect(try runtime.countRecentlyBlockedMessages() == 0)
       #expect(parseRegionTree(response: "* F\n on^ F\n").count == 2)
       #expect(parseDefaultScopeReply(response: "default scope is <null>") == .cleared)
@@ -355,7 +397,7 @@ struct MC1FFIContractTests {
       staged.cancel()
       let commitStaged = try runtime.stageBackupFromPath(path: backupURL.path, cancel: cancel)
       let commitResult = try runtime.commitStagedBackup(staged: commitStaged, nowUnix: 1_700_000_450, localUserDefaults: nil, cancel: cancel)
-      #expect(commitResult.restoredDevices == [ImportedDeviceSummary(radioId: radioId, nodeName: "SwiftNode")])
+      #expect(commitResult.restoredDevices == [ImportedDeviceSummary(radioId: radioId.data, nodeName: "SwiftNode")])
 
       #expect(try runtime.prepareForBackground(timeoutMs: 500, monotonicMs: 600, unixSecs: 1_700_000_500).busy == 0)
       try runtime.handleDeviceLocked(monotonicMs: 700, unixSecs: 1_700_000_600)
@@ -371,14 +413,19 @@ struct MC1FFIContractTests {
       let keyCancel = FfiCancelToken()
       keyCancel.cancel()
       expectFfiError("Cancelled", { $0 == .Cancelled }) {
-        _ = try generateVanityKeypair(seed32: Data(repeating: 0x42, count: 32), prefixHex: "CAFE", cancel: keyCancel)
+        _ = try generateVanityKeypair(seed32: try Seed32(data: Data(repeating: 0x42, count: 32)), prefixHex: "CAFE", cancel: keyCancel)
       }
 
+      let liveBleId = Data(repeating: 0x09, count: 16)
       let (gen, liveRadioId) = try connectHandshake(
-        runtime: runtime, observer: observer, transportId: Data(repeating: 0x09, count: 16),
+        runtime: runtime, observer: observer, transportId: liveBleId,
         publicKey: Data(repeating: 0xCC, count: 32), nodeName: "LiveRadio"
       )
       observer.drainAll()
+      let liveByRadio = try #require(try runtime.fetchDevice(query: .byRadioId(radioId: liveRadioId)))
+      let liveByBle = try #require(try runtime.fetchDevice(query: .byBluetoothAddress(address: .coreBluetoothUuid(liveBleId))))
+      #expect(liveByRadio.radioId == liveRadioId.data && liveByBle.radioId == liveRadioId.data)
+      #expect(liveByRadio.pairingState == .paired)
 
       let battTask = Task {
         try await runtime.getBattery(clock: EngineClock(monotonic: 5000, unix: 1_700_001_000))
@@ -402,7 +449,7 @@ struct MC1FFIContractTests {
         _ = try runtime.commitStagedBackup(staged: connectedStaged, nowUnix: 1_700_001_100, localUserDefaults: nil, cancel: cancel)
       }
 
-      #expect(try runtime.removeBluetoothMethod(peripheralId: Data(repeating: 0xAA, count: 16)) == nil)
+      #expect(try runtime.removeBluetoothMethod(address: .coreBluetoothUuid(Data(repeating: 0xAA, count: 16))) == nil)
       #expect(try runtime.fetchWatchlistFailures(radioId: liveRadioId).isEmpty)
       let prepared = try runtime.prepareChannelMessage(radioId: liveRadioId, text: "hello channel", forceGroupText: false)
       #expect(prepared.canonicalText == "hello channel" && prepared.forceGroupText)
@@ -456,10 +503,12 @@ struct MC1FFIContractTests {
     initLogging()
     try await withTempDirs { _, dbDir, stagingDir in
       let cancel = FfiCancelToken()
-      let (radioId, roomId) = (Data(repeating: 0x12, count: 16), Data(repeating: 0x34, count: 16))
+      let radioIdBytes = Data(repeating: 0x12, count: 16)
+      let radioId = try RadioId(data: radioIdBytes)
+      let roomId = Data(repeating: 0x34, count: 16)
       let writer = try FfiLocalMigrationWriter.create(dbDir: dbDir, stagingDir: stagingDir, nowSecs: 1_700_000_000)
-      _ = try writer.ingestJsonBatch(table: .devices, rowsJson: deviceMigrationJson(radioId: radioId), cancel: cancel)
-      _ = try writer.ingestJsonBatch(table: .remoteNodeSessions, rowsJson: sessionMigrationJson(id: roomId, radioId: radioId, pk: Data(repeating: 0x44, count: 32), name: "OrderRoom", lastMsg: 1_700_000_300), cancel: cancel)
+      _ = try writer.ingestJsonBatch(table: .devices, rowsJson: deviceMigrationJson(radioId: radioIdBytes), cancel: cancel)
+      _ = try writer.ingestJsonBatch(table: .remoteNodeSessions, rowsJson: sessionMigrationJson(id: roomId, radioId: radioIdBytes, pk: Data(repeating: 0x44, count: 32), name: "OrderRoom", lastMsg: 1_700_000_300), cancel: cancel)
       let specs: [(UInt8, UInt32, Double, String)] = [(0x51, 1_700_000_100, 10, "m1"), (0x52, 1_700_000_200, 20, "m2"), (0x53, 1_700_000_200, 30, "m3"), (0x54, 1_700_000_300, 40, "m4")]
       let rowsJson = "[" + specs.map { roomMsgJson(id: Data(repeating: $0.0, count: 16), sessionId: roomId, prefix: Data([1, 2, 3, 4]), text: $0.3, ts: $0.1, createdAt: $0.2, dedup: "ord-\($0.3)") }.joined(separator: ",") + "]"
       _ = try writer.ingestJsonBatch(table: .roomMessages, rowsJson: rowsJson, cancel: cancel)
@@ -515,7 +564,7 @@ struct MC1FFIContractTests {
         Issue.record("expected Cancelled for pre-cancelled token")
       } catch FfiError.Cancelled {}
 
-      let peerKey = Data(repeating: 0x77, count: 32)
+      let peerKey = try PublicKey(data: Data(repeating: 0x77, count: 32))
       let loginTarget = FfiRemoteLoginTarget.node(
         publicKey: peerKey, role: 2, name: "StalledRepeater",
         password: .explicit(Data("admin".utf8)),
@@ -1051,5 +1100,389 @@ struct MC1FFIContractTests {
       fraction: 0.5
     ))
     #expect(batch[12].latitude == mid.latitude && batch[12].longitude == mid.longitude)
+  }
+
+  @Test
+  func `Value-equatable FFI custom types, redaction, and typed roundtrips`() throws {
+    let raw16a = Data([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10])
+    let raw16b = Data(raw16a)
+    let raw16c = Data(repeating: 0x99, count: 16)
+
+    let r1 = try RadioId(data: raw16a)
+    let r2 = try RadioId(data: raw16b)
+    let r3 = try RadioId(data: raw16c)
+    #expect(r1 == r2 && r1 != r3)
+    #expect(r1.data == raw16a && RadioId(r1.uuid) == r1)
+    #expect(Set([r1, r2, r3]).count == 2)
+    #expect([r1: "primary"][r2] == "primary")
+
+    let d1 = try DeviceId(data: raw16a)
+    let d2 = try DeviceId(data: raw16b)
+    let c1 = try ChannelId(data: raw16a)
+    let c2 = try ChannelId(data: raw16b)
+    let k1 = try ContactId(data: raw16a)
+    let k2 = try ContactId(data: raw16b)
+    #expect(d1 == d2 && c1 == c2 && k1 == k2)
+    #expect(Set([d1, d2]).count == 1 && Set([c1, c2]).count == 1 && Set([k1, k2]).count == 1)
+
+    let pkBytes = Data(repeating: 0x5A, count: 32)
+    let pk1 = try PublicKey(data: pkBytes)
+    let pk2 = try PublicKey(data: Data(pkBytes))
+    #expect(pk1 == pk2 && Set([pk1, pk2]).count == 1)
+    #expect([pk1: 42][pk2] == 42)
+    #expect(pk1.prefix6 == Data(repeating: 0x5A, count: 6))
+
+    let sec1 = try ChannelSecret16(data: raw16a)
+    let sec2 = try ChannelSecret16(data: raw16b)
+    #expect(sec1 == sec2 && Set([sec1, sec2]).count == 1)
+    #expect(sec1.description == "ChannelSecret16([REDACTED])")
+    #expect(sec1.debugDescription == "ChannelSecret16([REDACTED])")
+
+    let seedBytes = Data(repeating: 0x3C, count: 32)
+    let seed1 = try Seed32(data: seedBytes)
+    let seed2 = try Seed32(data: Data(seedBytes))
+    #expect(seed1 == seed2 && Set([seed1, seed2]).count == 1)
+    #expect(seed1.description == "Seed32([REDACTED])")
+    #expect(seed1.debugDescription == "Seed32([REDACTED])")
+
+    let mac1 = try BleMacBytes(bytes: [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF])
+    let mac2 = try BleMacBytes(data: Data([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]))
+    #expect(mac1 == mac2 && mac1.formatted == "AA:BB:CC:DD:EE:FF")
+    #expect(BluetoothAddress.bleMac(mac1) == BluetoothAddress.bleMac(mac2))
+
+    #expect(throws: FfiCustomTypeError.self) { _ = try RadioId(data: Data([1, 2, 3])) }
+    #expect(throws: FfiCustomTypeError.self) { _ = try PublicKey(data: Data([1, 2, 3])) }
+    #expect(throws: FfiCustomTypeError.self) { _ = try Seed32(data: Data([1, 2, 3])) }
+    #expect(throws: FfiCustomTypeError.self) { _ = try ChannelSecret16(data: Data([1, 2, 3])) }
+    #expect(throws: FfiCustomTypeError.self) { _ = try BleMacBytes(data: Data([1, 2, 3])) }
+
+    let generated = try generateVanityKeypair(seed32: seed1, prefixHex: nil, cancel: FfiCancelToken())
+    let reparsed = try PublicKey(data: generated.publicKey.data)
+    #expect(generated.publicKey == reparsed)
+    let vcontact = try #require(zcVcontactPublicKey(selfPublicKey: generated.publicKey.data))
+    #expect(vcontact == (try PublicKey(data: vcontact.data)))
+  }
+
+  @Test
+  func `ChannelId conversations, ChannelKind, slot occupancy, ChannelNotSlotted, and DeleteChannel`() async throws {
+    initLogging()
+    try await withTempDirs { _, dbDir, stagingDir in
+      let observer = RecordingObserver()
+      let runtime = try Mc1Runtime.open(
+        dbDir: dbDir,
+        stagingDir: stagingDir,
+        observer: observer,
+        secretStore: NoopSecretStore()
+      )
+      defer { runtime.shutdown() }
+
+      let (gen, radioId) = try connectHandshake(
+        runtime: runtime,
+        observer: observer,
+        transportId: Data(repeating: 0x61, count: 16),
+        publicKey: Data(repeating: 0x62, count: 32),
+        nodeName: "SwiftChanRadio"
+      )
+      observer.drainAll()
+
+      let pub = try #require(try runtime.fetchChannel(query: .byIndex(radioId: radioId, index: 0)))
+      #expect(pub.kind == .public && pub.slotIndex == 0)
+      let pubBySecret = try #require(try runtime.fetchChannel(
+        query: .bySecret(radioId: radioId, secret: try ChannelSecret16(data: pubSecret))
+      ))
+      #expect(pubBySecret.id == pub.id)
+
+      func ackRadioWrite(mono: UInt64, unix: UInt32, _ op: @escaping @Sendable () async throws -> Void) async throws {
+        let task = Task { try await op() }
+        guard case let .sendFrame(_, writeId, _) = try #require(
+          observer.waitTransport { if case .sendFrame = $0 { true } else { false } }
+        ) else {
+          Issue.record("expected SendFrame"); return
+        }
+        try runtime.writeCompleted(generation: gen, writeId: writeId, outcome: .acked, clock: EngineClock(monotonic: mono + 1, unix: unix))
+        try runtime.inboundFrame(generation: gen, bytes: Data([0x00]), clock: EngineClock(monotonic: mono + 2, unix: unix))
+        try await task.value
+      }
+
+      let privSecretA = Data(repeating: 0x24, count: 16)
+      try await ackRadioWrite(mono: 6_000, unix: 1_700_002_000) {
+        try await runtime.applyRadioWrite(
+          write: .setChannel(channelIndex: 1, name: "AlphaTeam", secret16: try ChannelSecret16(data: privSecretA)),
+          clock: EngineClock(monotonic: 6_000, unix: 1_700_002_000)
+        )
+      }
+      let alpha = try #require(try runtime.fetchChannel(
+        query: .bySecret(radioId: radioId, secret: try ChannelSecret16(data: privSecretA))
+      ))
+      let alphaId = try ChannelId(data: alpha.id)
+      #expect(alpha.kind == .private && alpha.slotIndex == 1)
+      #expect(try runtime.fetchChannel(query: .byId(channelId: alphaId))?.id == alpha.id)
+      #expect(try runtime.fetchRadioChannelSlots(radioId: radioId).count == 2)
+
+      let alphaMsgId = Data(repeating: 0x6A, count: 16)
+      try runtime.dispatchSessionAction(
+        action: .setActiveConversation(contactId: nil, channelId: alphaId),
+        clock: EngineClock(monotonic: 6_100, unix: 1_700_002_010)
+      )
+      try runtime.dispatchSessionAction(
+        action: .enqueueChannelMessage(
+          messageId: alphaMsgId,
+          channelId: alphaId,
+          text: "alpha msg",
+          textType: 0,
+          isResend: false,
+          forceGroupText: false
+        ),
+        clock: EngineClock(monotonic: 6_110, unix: 1_700_002_010)
+      )
+      guard case let .sendFrame(_, sendWriteId, _) = try #require(
+        observer.waitTransport { if case .sendFrame = $0 { true } else { false } }
+      ) else {
+        Issue.record("expected SendChannelMessage frame"); return
+      }
+      try runtime.writeCompleted(generation: gen, writeId: sendWriteId, outcome: .acked, clock: EngineClock(monotonic: 6_115, unix: 1_700_002_010))
+      try runtime.inboundFrame(generation: gen, bytes: Data([0x00]), clock: EngineClock(monotonic: 6_120, unix: 1_700_002_010))
+      observer.drainAll()
+
+      let privSecretB = Data(repeating: 0x48, count: 16)
+      try await ackRadioWrite(mono: 6_200, unix: 1_700_002_020) {
+        try await runtime.applyRadioWrite(
+          write: .setChannel(channelIndex: 1, name: "BetaTeam", secret16: try ChannelSecret16(data: privSecretB)),
+          clock: EngineClock(monotonic: 6_200, unix: 1_700_002_020)
+        )
+      }
+      let beta = try #require(try runtime.fetchChannel(query: .byIndex(radioId: radioId, index: 1)))
+      let betaId = try ChannelId(data: beta.id)
+      #expect(beta.kind == .private && beta.slotIndex == 1)
+
+      let displacedAlpha = try #require(try runtime.fetchChannel(query: .byId(channelId: alphaId)))
+      #expect(displacedAlpha.slotIndex == nil)
+
+      let alphaKey = FfiConversationKey.channel(radioId: radioId, channelId: alphaId)
+      let alphaWindow = try runtime.fetchMessageWindow(target: alphaKey, anchorSortDate: nil, limit: 20)
+      #expect(alphaWindow.messages.count == 1)
+      #expect(alphaWindow.messages[0].content == .text(text: "alpha msg", hasInlineMedia: false))
+      #expect(try runtime.fetchLastMessages(radioId: radioId, contactIds: [], channelIds: [alphaId], limit: 5).count == 1)
+
+      expectFfiError("ChannelNotSlotted", { $0 == .Op(error: .channelNotSlotted) }) {
+        try runtime.dispatchSessionAction(
+          action: .enqueueChannelMessage(
+            messageId: Data(repeating: 0x6B, count: 16),
+            channelId: alphaId,
+            text: "unslotted fail",
+            textType: 0,
+            isResend: false,
+            forceGroupText: false
+          ),
+          clock: EngineClock(monotonic: 6_300, unix: 1_700_002_030)
+        )
+      }
+
+      observer.drainAll()
+      try await ackRadioWrite(mono: 6_400, unix: 1_700_002_040) {
+        try await runtime.applyRadioWrite(
+          write: .deleteChannel(radioId: radioId, channelId: betaId),
+          clock: EngineClock(monotonic: 6_400, unix: 1_700_002_040)
+        )
+      }
+      #expect(try runtime.fetchChannel(query: .byId(channelId: betaId)) == nil)
+      #expect(try runtime.fetchRadioChannelSlots(radioId: radioId).count == 1)
+
+      try runtime.transportDisconnected(generation: gen, clock: EngineClock(monotonic: 6_500, unix: 1_700_002_050))
+      try await runtime.applyRadioWrite(
+        write: .deleteChannel(radioId: radioId, channelId: alphaId),
+        clock: EngineClock(monotonic: 6_510, unix: 1_700_002_050)
+      )
+      #expect(try runtime.fetchChannel(query: .byId(channelId: alphaId)) == nil)
+      #expect(try runtime.fetchMessageWindow(target: alphaKey, anchorSortDate: nil, limit: 20).messages.isEmpty)
+    }
+  }
+
+  @Test
+  func `Wave 3A raw-byte media, structured reactions, SQLite text rules, migration, and MECP search`() async throws {
+    initLogging()
+    try await withTempDirs { _, dbDir, stagingDir in
+      let cancel = FfiCancelToken()
+      let migRadioBytes = Data(repeating: 0x71, count: 16)
+      let migRadioId = try RadioId(data: migRadioBytes)
+      let roomId = Data(repeating: 0x72, count: 16)
+      let ruleId = Data(repeating: 0x73, count: 16)
+
+      let writer = try FfiLocalMigrationWriter.create(dbDir: dbDir, stagingDir: stagingDir, nowSecs: 1_700_000_000)
+      _ = try writer.ingestJsonBatch(table: .devices, rowsJson: deviceMigrationJson(radioId: migRadioBytes), cancel: cancel)
+      _ = try writer.ingestJsonBatch(
+        table: .remoteNodeSessions,
+        rowsJson: sessionMigrationJson(id: roomId, radioId: migRadioBytes, pk: Data(repeating: 0x74, count: 32), name: "MediaRoom", lastMsg: 1_700_000_200),
+        cancel: cancel
+      )
+      let roomMediaMsg = roomMsgJson(
+        id: Data(repeating: 0x75, count: 16), sessionId: roomId, prefix: Data([0xAA, 0xBB, 0xCC, 0xDD]),
+        text: "im3:ABCD", ts: 1_700_000_200, createdAt: 1_700_000_200, dedup: "swift-rm-media"
+      )
+      let roomMecpMsg = roomMsgJson(
+        id: Data(repeating: 0x76, count: 16), sessionId: roomId, prefix: Data([0xAA, 0xBB, 0xCC, 0xDD]),
+        text: "MECP/0/M01 T01 ridge", ts: 1_700_000_201, createdAt: 1_700_000_201, dedup: "swift-rm-mecp"
+      )
+      _ = try writer.ingestJsonBatch(table: .roomMessages, rowsJson: "[\(roomMediaMsg),\(roomMecpMsg)]", cancel: cancel)
+      let textRulesJson = """
+      [{"rules":[{"id":\(jsonBytes(ruleId)),"phrase":"spammer","lookIn":"message","match":"contains"}],"selections":[{"kind":"directMessage","mode":"all","fixedKeys":[]}]}]
+      """
+      #expect(try writer.ingestJsonBatch(table: .textRules, rowsJson: textRulesJson, cancel: cancel) == 1)
+      try writer.finalize(fingerprint: "swift-wave3a-fp", cancel: cancel)
+
+      let observer = RecordingObserver()
+      let runtime = try Mc1Runtime.open(dbDir: dbDir, stagingDir: stagingDir, observer: observer, secretStore: NoopSecretStore())
+      defer { runtime.shutdown() }
+
+      let roomRows = try runtime.fetchRoomMessages(radioId: migRadioId, sessionId: roomId, limit: nil, offset: nil)
+      #expect(roomRows.count == 2)
+      #expect(roomRows[0].hasInlineMedia)
+      #expect(!roomRows[1].hasInlineMedia)
+
+      let mecpHits = try runtime.searchConversationMessages(
+        target: .room(radioId: migRadioId, sessionId: roomId),
+        query: "injury",
+        limit: 20,
+        cancel: cancel
+      )
+      #expect(mecpHits.count == 1 && mecpHits[0].text == "MECP/0/M01 T01 ridge")
+
+      // SQLite TextRules CRUD
+      let migratedRules = try runtime.fetchTextRules()
+      #expect(migratedRules.count == 1 && migratedRules[0].phrase == "spammer")
+      let rule2 = TextRule(id: Data(repeating: 0x77, count: 16), phrase: "noise", lookIn: .sender, matchKind: .wholeField)
+      #expect(try runtime.upsertTextRule(rule: rule2))
+      #expect(try runtime.fetchTextRules().count == 2)
+      #expect(try runtime.deleteTextRule(id: ruleId))
+      try runtime.replaceTextRules(rules: [rule2])
+      let key = TextRulesKey(radioId: migRadioId.data, conversationId: roomId)
+      try runtime.setTextRulesSelection(kind: .room, selection: .fixed([key]))
+      #expect(try runtime.setConversationTextRulesOverride(kind: .room, key: key, enabled: nil))
+      let pref = try runtime.fetchTextRulesPreference()
+      #expect(pref.rules.count == 1)
+      try runtime.saveTextRulesPreference(preference: pref)
+
+      // Live fw=11 radio for EnqueueChannelDatagram + *_bytes decoders + structured reactions
+      let (gen, liveRadioId) = try connectHandshake(
+        runtime: runtime, observer: observer, transportId: Data(repeating: 0x78, count: 16),
+        publicKey: Data(repeating: 0x79, count: 32), nodeName: "Wave3Swift", firmwareVersion: 11
+      )
+      observer.drainAll()
+      let pubCh = try #require(try runtime.fetchChannel(query: .byIndex(radioId: liveRadioId, index: 0)))
+      let pubChId = try ChannelId(data: pubCh.id)
+
+      var pixelsLe = Data(repeating: 0, count: 16 * 16 * 2)
+      pixelsLe[0] = 2
+      let raster = McoImageRaster(width: 16, height: 16, profile: 2, pixelsLe: pixelsLe, transparentColor: nil)
+      let encodedImg = try mcoImageEncodeRaster(image: raster, transport: .channelData, senderNameByteCount: 10, nonce: 42)
+      let imgBlob = try #require(mcoImageDataField(text: encodedImg.text, senderName: "Wave3Swift"))
+      let imgMsgId = Data(repeating: 0x7A, count: 16)
+      try runtime.dispatchSessionAction(
+        action: .enqueueChannelDatagram(messageId: imgMsgId, channelId: pubChId, payloadKind: .mcoImage, mediaBlob: imgBlob, isResend: false),
+        clock: EngineClock(monotonic: 5_000, unix: 1_700_002_000)
+      )
+      guard case let .sendFrame(_, w1, _) = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } }) else {
+        Issue.record("expected SendChannelData"); return
+      }
+      try runtime.writeCompleted(generation: gen, writeId: w1, outcome: .acked, clock: EngineClock(monotonic: 5_005, unix: 1_700_002_000))
+      try runtime.inboundFrame(generation: gen, bytes: Data([0x00]), clock: EngineClock(monotonic: 5_010, unix: 1_700_002_000))
+      #expect(observer.waitFor {
+        if case let .messageStatusResolved(messageId, status, _, _) = $0 {
+          return messageId == imgMsgId && status == .channelOutgoing(.sent)
+        }
+        return false
+      } != nil)
+
+      let imgView = try #require(try runtime.fetchMessageById(id: imgMsgId))
+      #expect(imgView.message.status == .channelOutgoing(.sent))
+      #expect(imgView.message.admittedSeq > 0)
+      guard case let .mcoImageBytes(imgBytes) = imgView.content else {
+        Issue.record("expected .mcoImageBytes"); return
+      }
+      if case let .document(doc) = mcoImageDecodeBytes(bytes: imgBytes) {
+        #expect(doc.width == 16 && doc.height == 16)
+      } else {
+        Issue.record("expected .document from mcoImageDecodeBytes")
+      }
+
+      let ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
+      let seqBlob = try #require(meshSeqDataField(text: ringtone, senderName: "Wave3Swift", sendTime: 1_700_002_001))
+      let seqMsgId = Data(repeating: 0x7B, count: 16)
+      try runtime.dispatchSessionAction(
+        action: .enqueueChannelDatagram(messageId: seqMsgId, channelId: pubChId, payloadKind: .meshSeq, mediaBlob: seqBlob, isResend: false),
+        clock: EngineClock(monotonic: 5_020, unix: 1_700_002_001)
+      )
+      guard case let .sendFrame(_, w2, _) = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } }) else {
+        Issue.record("expected SendChannelData for MeshSeq"); return
+      }
+      try runtime.writeCompleted(generation: gen, writeId: w2, outcome: .acked, clock: EngineClock(monotonic: 5_025, unix: 1_700_002_001))
+      try runtime.inboundFrame(generation: gen, bytes: Data([0x00]), clock: EngineClock(monotonic: 5_030, unix: 1_700_002_001))
+
+      let seqView = try #require(try runtime.fetchMessageById(id: seqMsgId))
+      guard case let .meshSeqBytes(seqBytes) = seqView.content else {
+        Issue.record("expected .meshSeqBytes"); return
+      }
+      let seqSummary = try #require(parseMeshSeqBytes(bytes: seqBytes))
+      #expect(seqSummary.isPlayable && seqSummary.canonicalText == ringtone)
+      #expect(fastMeshSeqSummaryBytes(bytes: seqBytes, fallbackTitle: "Music sequence") == "Music sequence")
+      let seqPlan = try #require(prepareMeshSeqPlanBytes(bytes: seqBytes, cancel: nil))
+      #expect(seqPlan.isPlayable())
+
+      // Structured reactions + RetryReaction / DeleteReaction + PushEvents
+      #expect(parseReactionSummary(summary: "🔥:2,👍:1") == [
+        FfiReactionSummary(emoji: "🔥", count: 2),
+        FfiReactionSummary(emoji: "👍", count: 1)
+      ])
+      observer.drainAll()
+      let rxnId = Data(repeating: 0x7C, count: 16)
+      try runtime.dispatchSessionAction(
+        action: .enqueueReaction(
+          reactionId: rxnId, targetMessageId: imgMsgId, emoji: "🔥",
+          contactId: nil, channelId: pubChId, senderName: "Wave3Swift"
+        ),
+        clock: EngineClock(monotonic: 5_040, unix: 1_700_002_002)
+      )
+      #expect(try runtime.fetchActiveOutgoingReactions(radioId: liveRadioId).count == 1)
+      guard case let .sendFrame(_, w3, _) = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } }) else {
+        Issue.record("expected reaction frame"); return
+      }
+      try runtime.writeCompleted(generation: gen, writeId: w3, outcome: .acked, clock: EngineClock(monotonic: 5_045, unix: 1_700_002_002))
+      try runtime.inboundFrame(generation: gen, bytes: Data([0x01, 0x04]), clock: EngineClock(monotonic: 5_050, unix: 1_700_002_002))
+      #expect(observer.waitFor {
+        if case let .reactionStatusResolved(_, rid, _, status, _, _, _) = $0 {
+          return rid == rxnId && status == .outgoingFailed
+        }
+        return false
+      } != nil)
+      #expect(try runtime.fetchActiveOutgoingReactions(radioId: liveRadioId).first?.status == .outgoingFailed)
+
+      try runtime.dispatchSessionAction(
+        action: .retryReaction(reactionId: rxnId),
+        clock: EngineClock(monotonic: 5_052, unix: 1_700_002_002)
+      )
+      guard case let .sendFrame(_, w4, _) = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } }) else {
+        Issue.record("expected retried reaction frame"); return
+      }
+      try runtime.writeCompleted(generation: gen, writeId: w4, outcome: .acked, clock: EngineClock(monotonic: 5_055, unix: 1_700_002_002))
+      try runtime.inboundFrame(generation: gen, bytes: Data([0x00]), clock: EngineClock(monotonic: 5_058, unix: 1_700_002_002))
+      #expect(observer.waitFor {
+        if case let .reactionStatusResolved(_, rid, _, status, _, _, _) = $0 {
+          return rid == rxnId && status == .outgoingSent
+        }
+        return false
+      } != nil)
+      #expect(try runtime.fetchReactionSummary(messageId: imgMsgId) == [FfiReactionSummary(emoji: "🔥", count: 1)])
+      #expect(try runtime.fetchMessageById(id: imgMsgId)?.reactionSummary == [FfiReactionSummary(emoji: "🔥", count: 1)])
+
+      try runtime.dispatchSessionAction(
+        action: .deleteReaction(reactionId: rxnId),
+        clock: EngineClock(monotonic: 5_060, unix: 1_700_002_003)
+      )
+      #expect(observer.waitFor {
+        if case let .reactionDeleted(_, rid, _, _, _, _) = $0 { return rid == rxnId }
+        return false
+      } != nil)
+      #expect(try runtime.fetchReactionSummary(messageId: imgMsgId).isEmpty)
+    }
   }
 }

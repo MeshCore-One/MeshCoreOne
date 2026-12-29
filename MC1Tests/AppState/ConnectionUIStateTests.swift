@@ -188,10 +188,7 @@ struct ConnectionUIStateTests {
   @Test
   func `Connection alert state defaults`() {
     let appState = AppState()
-    #expect(appState.connectionUI.showingConnectionFailedAlert == false)
-    #expect(appState.connectionUI.connectionFailedMessage == nil)
-    #expect(appState.connectionUI.failedPairingDeviceID == nil)
-    #expect(appState.connectionUI.pairingFailureKind == nil)
+    #expect(appState.connectionUI.connectionAlert == .none)
     #expect(appState.connectionUI.otherAppWarningDeviceID == nil)
     #expect(appState.connectionUI.isBusy == false)
     #expect(appState.connectionUI.isNodeStorageFull == false)
@@ -200,39 +197,52 @@ struct ConnectionUIStateTests {
   // MARK: - presentPairingFailure / presentConnectionFailure
 
   @Test
-  func `presentPairingFailure(auth) sets pairingFailureKind to .authentication`() {
+  func `presentPairingFailure(auth) sets pairingFailureKind to .authentication`() throws {
     let sut = ConnectionUIState()
     let deviceID = UUID()
     sut.presentPairingFailure(.connectionFailed(deviceID: deviceID, underlying: BLEError.authenticationFailed))
 
-    #expect(sut.failedPairingDeviceID == deviceID)
-    #expect(sut.pairingFailureKind == .authentication)
-    #expect(sut.connectionFailedTitle != nil)
-    #expect(sut.showingConnectionFailedAlert == true)
+    let failure = try #require(sut.connectionAlert.pairingFailure)
+    #expect(failure.deviceID == deviceID)
+    #expect(failure.kind == .authentication)
+    #expect(sut.connectionAlert.title == L10n.Localizable.Alert.PairingFailed.title)
+    #expect(sut.connectionAlert.isPresented == true)
   }
 
   @Test
-  func `presentPairingFailure(transient) sets pairingFailureKind to .transient`() {
+  func `presentPairingFailure(transient) sets pairingFailureKind to .transient`() throws {
     let sut = ConnectionUIState()
     let deviceID = UUID()
     sut.presentPairingFailure(.connectionFailed(deviceID: deviceID, underlying: BLEError.connectionFailed("timeout")))
 
-    #expect(sut.failedPairingDeviceID == deviceID)
-    #expect(sut.pairingFailureKind == .transient)
-    #expect(sut.connectionFailedTitle == nil)
-    #expect(sut.showingConnectionFailedAlert == true)
+    let failure = try #require(sut.connectionAlert.pairingFailure)
+    #expect(failure.deviceID == deviceID)
+    #expect(failure.kind == .transient)
+    #expect(sut.connectionAlert.title == L10n.Localizable.Alert.ConnectionFailed.title)
+    #expect(sut.connectionAlert.isPresented == true)
   }
 
   @Test
-  func `presentConnectionFailure clears pairingFailureKind set by a prior pairing failure`() {
+  func `presentConnectionFailure clears pairingFailureKind set by a prior pairing failure`() throws {
     let sut = ConnectionUIState()
-    sut.presentPairingFailure(.connectionFailed(deviceID: UUID(), underlying: BLEError.authenticationFailed))
-    #expect(sut.pairingFailureKind == .authentication)
+    let deviceID = UUID()
+    sut.presentPairingFailure(.connectionFailed(deviceID: deviceID, underlying: BLEError.authenticationFailed))
+    let prior = try #require(sut.connectionAlert.pairingFailure)
+    #expect(prior.kind == .authentication)
+    #expect(prior.deviceID == deviceID)
+    #expect(sut.connectionAlert.isPresented == true)
 
     sut.presentConnectionFailure(message: "generic")
 
-    #expect(sut.pairingFailureKind == nil)
-    #expect(sut.connectionFailedTitle == nil)
+    #expect(sut.connectionAlert == .connectionFailed(message: "generic"))
+    #expect(sut.connectionAlert.isPresented == true)
+    #expect(sut.connectionAlert.pairingFailure == nil)
+    #expect(sut.connectionAlert.title == L10n.Localizable.Alert.ConnectionFailed.title)
+    #expect(sut.connectionAlert.message == "generic")
+
+    sut.presentPairingRemovalFailure(episodeID: prior.episodeID, message: "removal error")
+    #expect(sut.connectionAlert == .connectionFailed(message: "generic"))
+    #expect(sut.connectionAlert.pairingFailure == nil)
   }
 
   // MARK: - handleDisconnect

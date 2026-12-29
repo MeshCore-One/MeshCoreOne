@@ -246,14 +246,20 @@ final class ConnectionLinkSwitchHarness {
   }
 
   private static func makeDevice(id: UUID, publicKey: Data, methods: [ConnectionMethod]) -> DeviceDTO {
-    DeviceDTO(
-      id: id, radioID: UUID(), publicKey: publicKey, nodeName: "Relay", firmwareVersion: 14,
+    let resolvedMethods = methods.map { method -> ConnectionMethod in
+      if case let .bluetooth(_, displayName) = method {
+        return .bluetooth(peripheralUUID: id, displayName: displayName)
+      }
+      return method
+    }
+    return DeviceDTO(
+      radioID: UUID(), publicKey: publicKey, nodeName: "Relay", firmwareVersion: 14,
       firmwareVersionString: "1.18.0", manufacturerName: "Test", buildDate: "2025-01-01",
       maxContacts: 100, maxChannels: 1, frequency: 915_000, bandwidth: 250_000,
       spreadingFactor: 10, codingRate: 5, txPower: 20, maxTxPower: 20, latitude: 0, longitude: 0,
       blePin: 0, manualAddContacts: false, multiAcks: 2, telemetryModeBase: 2, telemetryModeLoc: 0,
       telemetryModeEnv: 0, advertLocationPolicy: 0, lastConnected: Date(), lastContactSync: 0,
-      isActive: true, ocvPreset: nil, customOCVArrayString: nil, connectionMethods: methods
+      pairingState: .paired, ocvPreset: nil, customOCVArrayString: nil, connectionMethods: resolvedMethods
     )
   }
 }

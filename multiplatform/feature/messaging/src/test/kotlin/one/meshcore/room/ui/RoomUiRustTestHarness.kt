@@ -11,12 +11,12 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.NodeStatusSnapshotDto
 import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.connection.AndroidRadioTransport
 import one.meshcore.connection.ConnectionIntentStore
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.meshLinkFactory
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
@@ -187,11 +187,12 @@ internal class ConnectedRoomRustRig(
 ) : AutoCloseable {
     suspend fun joinRoom(publicKey: ByteArray = testPublicKey(), password: String = "secret"): RemoteNodeSessionDto =
         withContext(Dispatchers.Default) {
-            val contact = requireNotNull(services.contactStore.fetchContact(services.radioId, publicKey)) {
+            val radioId = checkNotNull(services.activeRadioId)
+            val contact = requireNotNull(services.contactStore.fetchContact(radioId, publicKey)) {
                 "Room contact must be synced before joinRoom"
             }
             services.roomServerService.joinRoom(
-                radioID = services.radioId,
+                radioID = radioId,
                 contact = contact,
                 password = password,
                 login = RoomServerLogin(rememberPassword = true),
@@ -225,7 +226,6 @@ internal fun roomWireContact(
 @Suppress("LongParameterList")
 internal suspend fun TestScope.openConnectedRoomRig(
     radioId: Uuid = testUuid(99),
-    deviceId: Uuid = testUuid(90),
     radioPublicKey: ByteArray = ByteArray(32) { 0x01 },
     contacts: List<ContactDto> = listOf(roomWireContact(radioID = radioId)),
     initialSessions: List<RemoteNodeSessionDto> = emptyList(),
@@ -253,10 +253,9 @@ internal suspend fun TestScope.openConnectedRoomRig(
         onPathDiscovery = { listOf(byteArrayOf(TestMeshLink.RESP_ERR, 0x01)) }
     }
     val seededDevice = seedDevice(
-        id = deviceId,
         radioID = radioId,
         publicKey = radioPublicKey,
-        methods = listOf(ConnectionMethod.WiFi("127.0.0.1", 4403, null)),
+        endpoints = listOf(RadioEndpoint.Wifi("127.0.0.1", 4403, null)),
     )
     val useBackupSeed = initialSessions.isNotEmpty() || initialSnapshots.isNotEmpty()
     val runtime = TestRustRuntime(

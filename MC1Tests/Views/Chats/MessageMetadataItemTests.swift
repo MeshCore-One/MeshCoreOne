@@ -16,7 +16,7 @@ struct MessageMetadataItemTests {
     let received1 = baseDate.addingTimeInterval(2)
     let received2 = baseDate.addingTimeInterval(9)
     let message = makeMessage(
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .incoming,
       status: .delivered,
       pathLength: path1,
@@ -75,7 +75,7 @@ struct MessageMetadataItemTests {
   func `incoming direct DM preserves Direct hop label`() {
     let message = makeMessage(
       contactID: UUID(),
-      channelIndex: nil,
+      channelID: nil,
       direction: .incoming,
       status: .delivered,
       pathLength: 0,
@@ -96,7 +96,7 @@ struct MessageMetadataItemTests {
   @Test
   func `incoming tcFlood region item handles unique, unknown, and ambiguous scopes`() {
     let uniqueMessage = makeMessage(
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .incoming,
       status: .delivered,
       routeType: .tcFlood,
@@ -104,7 +104,7 @@ struct MessageMetadataItemTests {
       regionScopeMatches: []
     )
     let unknownMessage = makeMessage(
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .incoming,
       status: .delivered,
       routeType: .tcFlood,
@@ -112,7 +112,7 @@ struct MessageMetadataItemTests {
       regionScopeMatches: []
     )
     let ambiguousMessage = makeMessage(
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .incoming,
       status: .delivered,
       routeType: .tcFlood,
@@ -146,7 +146,7 @@ struct MessageMetadataItemTests {
   @Test
   func `incoming region row shows unscoped floods and omits unknown or direct routes`() {
     let unscoped = makeMessage(
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .incoming,
       status: .delivered,
       routeType: .flood,
@@ -154,7 +154,7 @@ struct MessageMetadataItemTests {
     )
     let direct = makeMessage(
       contactID: UUID(),
-      channelIndex: nil,
+      channelID: nil,
       direction: .incoming,
       status: .delivered,
       routeType: .direct,
@@ -162,7 +162,7 @@ struct MessageMetadataItemTests {
     )
     let transportDirect = makeMessage(
       contactID: UUID(),
-      channelIndex: nil,
+      channelID: nil,
       direction: .incoming,
       status: .delivered,
       pathLength: ProtocolLimits.floodPathSentinel,
@@ -170,20 +170,20 @@ struct MessageMetadataItemTests {
       regionScope: "Cascade"
     )
     let uncorrelated = makeMessage(
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .incoming,
       status: .delivered,
       routeType: nil
     )
     let storedFlood = makeMessage(
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .incoming,
       status: .delivered,
       routeType: nil,
       regionScope: "Cascade"
     )
     let storedAmbiguous = makeMessage(
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .incoming,
       status: .delivered,
       routeType: nil,
@@ -191,7 +191,7 @@ struct MessageMetadataItemTests {
     )
     let uncorrelatedDirect = makeMessage(
       contactID: UUID(),
-      channelIndex: nil,
+      channelID: nil,
       direction: .incoming,
       status: .delivered,
       pathLength: ProtocolLimits.floodPathSentinel,
@@ -223,7 +223,7 @@ struct MessageMetadataItemTests {
   @Test
   func `incoming adjusted clock adds badge on Sent and includes Original Send Time`() {
     let message = makeMessage(
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .incoming,
       status: .delivered,
       timestamp: 1_700_003_600,
@@ -251,13 +251,13 @@ struct MessageMetadataItemTests {
   func `outgoing DM sent vs channel sent status values, tones, RTT, repeats, and MECP payload`() {
     let dmSent = makeMessage(
       contactID: UUID(),
-      channelIndex: nil,
+      channelID: nil,
       direction: .outgoing,
       status: .sent,
       routeType: .direct
     )
     let channelSent = makeMessage(
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .outgoing,
       status: .sent,
       text: "MECP/0/M01",
@@ -340,7 +340,7 @@ struct MessageMetadataItemTests {
 
   private func makeMessage(
     contactID: UUID? = nil,
-    channelIndex: UInt8? = nil,
+    channelID: UUID? = nil,
     direction: MessageDirection,
     status: MessageStatus,
     text: String = "Test message",
@@ -360,7 +360,7 @@ struct MessageMetadataItemTests {
       id: UUID(),
       radioID: radioID,
       contactID: contactID,
-      channelIndex: channelIndex,
+      channelID: channelID,
       text: text,
       timestamp: timestamp,
       createdAt: createdAt ?? baseDate,
@@ -391,7 +391,7 @@ struct MessageMetadataItemTests {
     let ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
     let mixedChannel = makeMessage(
       contactID: nil,
-      channelIndex: 0,
+      channelID: UUID(),
       direction: .incoming,
       status: .delivered,
       text: "listen to \(ringtone)!"
@@ -423,7 +423,7 @@ struct MessageMetadataItemTests {
 
     let ordinaryText = makeMessage(
       contactID: UUID(),
-      channelIndex: nil,
+      channelID: nil,
       direction: .incoming,
       status: .delivered,
       text: "sq1:hello"

@@ -84,11 +84,7 @@ struct MeshSeqBubbleView: View {
 
   private func playButton(summary: MeshSeqSummary, isPlaying: Bool) -> some View {
     Button {
-      controller?.togglePlay(
-        target: target,
-        canonicalText: summary.canonicalText,
-        defaultLoop: summary.loopByDefault
-      )
+      controller?.togglePlay(target: target, summary: summary)
     } label: {
       Image(systemName: isPlaying ? "stop.fill" : "play.fill")
         .font(.body.weight(.semibold))
@@ -108,11 +104,7 @@ struct MeshSeqBubbleView: View {
 
   private func loopButton(summary: MeshSeqSummary, isLooping: Bool) -> some View {
     Button {
-      controller?.toggleLoop(
-        target: target,
-        canonicalText: summary.canonicalText,
-        defaultLoop: summary.loopByDefault
-      )
+      controller?.toggleLoop(target: target, summary: summary)
     } label: {
       Image(systemName: "repeat")
         .font(.subheadline.weight(isLooping ? .bold : .regular))
@@ -145,7 +137,7 @@ struct MeshSeqBubbleView: View {
     } else {
       controller.play(
         target: target,
-        canonicalText: summary.canonicalText,
+        summary: summary,
         loop: controller.resolvedLoop(for: target, defaultLoop: summary.loopByDefault),
         initialFraction: fraction
       )

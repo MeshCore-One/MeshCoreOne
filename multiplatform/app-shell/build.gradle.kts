@@ -15,7 +15,6 @@ dependencies {
     implementation(project(":core:meshseq"))
     implementation(project(":core:resources"))
     implementation(project(":core:services"))
-    implementation(project(":core:demo"))
     implementation(project(":core:ui"))
     implementation(project(":feature:node-admin"))
     implementation(project(":feature:messaging"))

@@ -1,19 +1,20 @@
 use crate::engine::AppEngine;
-use crate::error::{AppRes, CmdOut, Cx, Fx, OpError};
+use crate::error::{AppEngineError, AppRes, CmdOut, Cx, Fx, OpError};
 use crate::link_dispatch::CommandTag;
 use crate::link_types::SessionError;
 use crate::radio_link::CommandOutput;
 use crate::secret_store::RemoteOpId;
 use crate::settings::{LocalRadioOp, scaled_latitude_e6, scaled_longitude_e6};
-use crate::types::{EngineClock, EngineEffect};
+use crate::types::{DirtyScopes, EngineClock, EngineEffect};
 use crate::watchlist::is_watchlist_eligible;
 use mc1_codecs::{PublicKey, RadioId};
+use mc1_store::StorageError;
 use mc1_store::backup::dto::ContactDto;
 use mc1_store::codec::uuid_v4::UuidBytes;
-use mc1_store::mc1_log;
+use mc1_store::store::contacts::ContactLocalFieldsPatch;
 use mc1_store::store::watchlist::zc_vcontact_public_key;
+use mc1_store::store::{BlockTransition, ContactNicknameUpdate};
 use meshcore::{Command, ContactFlags, ContactType, FLOOD_PATH_LEN_SENTINEL, MeshContact};
-use tracing::Level;
 
 pub(crate) fn contact_dto_to_mesh_contact(
     dto: &ContactDto,
@@ -101,6 +102,9 @@ pub enum ContactMutationAction {
     SetRemoteCliAllowed {
         allowed: bool,
     },
+    SetBlocked {
+        is_blocked: bool,
+    },
     RemoveContact,
 }
 
@@ -140,7 +144,14 @@ fn apply_action_to_live_contact(live: &mut MeshContact, action: &ContactMutation
                 *allowed,
             ));
         }
-        A::ResetPath | A::RemoveContact => {}
+        A::SetBlocked { is_blocked: true } => {
+            live.flags = ContactFlags(flags_with_bit(
+                live.flags.0,
+                ContactFlags::REMOTE_CLI_ALLOWED.0,
+                false,
+            ));
+        }
+        A::ResetPath | A::RemoveContact | A::SetBlocked { is_blocked: false } => {}
     }
 }
 
@@ -216,6 +227,7 @@ impl AppEngine {
             return emit_cm_done(fx, op_id, contact_id, Err(E::ContactNotFound));
         };
         let public_key = PublicKey(pk_bytes);
+        let is_vcontact = self.is_virtual_local_cli_contact(&contact, &pk_bytes);
         if let A::SetWatchlistWrite { is_member } = action {
             if !is_member {
                 self.store
@@ -225,24 +237,26 @@ impl AppEngine {
                     emit_cm_done(cx.fx, op_id, contact_id, Ok(()))
                 });
             }
+            if is_vcontact {
+                return emit_cm_done(fx, op_id, contact_id, Err(E::VirtualLocalCliNotAllowed));
+            }
             let self_pk = self.active.as_ref().and_then(|a| a.public_key);
             if !is_watchlist_eligible(&contact, self_pk.as_ref().map(|pk| pk.0.as_slice())) {
                 return emit_cm_done(fx, op_id, contact_id, Err(E::InvalidResponse));
             }
         }
-        if matches!(action, A::RemoveContact)
-            && self
-                .active
-                .as_ref()
-                .and_then(|a| a.public_key)
-                .and_then(|pk| zc_vcontact_public_key(&pk.0))
-                .is_some_and(|vk| vk == pk_bytes)
+        if matches!(
+            action,
+            A::RemoveContact | A::SetBlocked { is_blocked: true }
+        ) && is_vcontact
         {
-            mc1_log!(
-                Level::INFO,
-                "removeContact ignored for ZephCore virtual contact"
-            );
-            return emit_cm_done(fx, op_id, contact_id, Ok(()));
+            return emit_cm_done(fx, op_id, contact_id, Err(E::VirtualLocalCliNotAllowed));
+        }
+        if let A::SetBlocked { is_blocked } = action
+            && (!is_blocked || (contact.flags & ContactFlags::REMOTE_CLI_ALLOWED.0) == 0)
+        {
+            let res = self.commit_contact_blocked_locally(radio_id, contact_id, is_blocked, fx)?;
+            return emit_cm_done(fx, op_id, contact_id, res);
         }
         let (stage, cmd) = match action {
             A::ResetPath => (
@@ -297,60 +311,76 @@ impl AppEngine {
                 self.enqueue_contact_mutation_step(op_id, m, Command::UpdateContact(live), cx);
                 return Ok(());
             }
+            (S::PreReading, Ok(CommandOutput::Contact(None)))
+                if matches!(m.action, A::SetBlocked { is_blocked: true }) =>
+            {
+                self.commit_contact_blocked_locally(radio_id, cid, true, cx.fx)?
+            }
             (S::PreReading, Ok(CommandOutput::Contact(None))) => Err(E::ContactNotFound),
             (S::PreReading, Ok(_)) => Err(E::InvalidResponse),
-            (S::Writing, Ok(_)) => {
-                match m.action {
-                    A::SetPath {
+            (S::Writing, Ok(_)) => match m.action {
+                A::SetPath {
+                    out_path_length,
+                    out_path,
+                } => {
+                    self.persist_contact_route_and_notify(
+                        radio_id,
+                        public_key,
                         out_path_length,
-                        out_path,
-                    } => {
-                        self.persist_contact_route_and_notify(
-                            radio_id,
-                            public_key,
-                            out_path_length,
-                            &out_path,
-                            cx.fx,
-                        )?;
-                    }
-                    A::ResetPath => self.mirror_flood_route_locally(radio_id, public_key, cx.fx)?,
-                    A::SetFavorite { is_favorite } => {
-                        self.store.update_contact_favorite(cid, is_favorite)?;
-                    }
-                    A::SetWatchlistWrite { .. } => {
-                        self.store.update_contact_favorite(cid, true)?;
-                        self.store
-                            .update_watchlist_membership(cid, radio_id.0, true)?;
-                    }
-                    A::SetTelemetryPermissions {
-                        share_location,
-                        share_environment,
-                        share_base,
-                    } => {
-                        let bits = telemetry_permission_bits(
-                            share_base,
-                            share_location,
-                            share_environment,
-                        );
-                        self.store
-                            .update_contact_telemetry_permissions(cid, ContactFlags(bits))?;
-                    }
-                    A::SetRemoteCliAllowed { allowed } => {
-                        self.store
-                            .update_contact_remote_cli_permission(cid, allowed)?;
-                    }
-                    A::RemoveContact => {
-                        self.finish_remove_contact_locally(radio_id, public_key, cid, cx)?;
+                        &out_path,
+                        cx.fx,
+                    )?;
+                    Ok(())
+                }
+                A::ResetPath => {
+                    self.mirror_flood_route_locally(radio_id, public_key, cx.fx)?;
+                    Ok(())
+                }
+                A::SetFavorite { is_favorite } => {
+                    self.store.update_contact_favorite(cid, is_favorite)?;
+                    Ok(())
+                }
+                A::SetWatchlistWrite { .. } => {
+                    self.store.update_contact_favorite(cid, true)?;
+                    match self
+                        .store
+                        .update_watchlist_membership(cid, radio_id.0, true)
+                    {
+                        Ok(_) => Ok(()),
+                        Err(StorageError::VirtualLocalCliNotAllowed) => {
+                            Err(E::VirtualLocalCliNotAllowed)
+                        }
+                        Err(err) => return Err(AppEngineError::Storage(err)),
                     }
                 }
-                Ok(())
-            }
+                A::SetTelemetryPermissions {
+                    share_location,
+                    share_environment,
+                    share_base,
+                } => {
+                    let bits =
+                        telemetry_permission_bits(share_base, share_location, share_environment);
+                    self.store
+                        .update_contact_telemetry_permissions(cid, ContactFlags(bits))?;
+                    Ok(())
+                }
+                A::SetRemoteCliAllowed { allowed } => {
+                    self.store
+                        .update_contact_remote_cli_permission(cid, allowed)?;
+                    Ok(())
+                }
+                A::SetBlocked { is_blocked } => {
+                    self.commit_contact_blocked_locally(radio_id, cid, is_blocked, cx.fx)?
+                }
+                A::RemoveContact => {
+                    self.finish_remove_contact_locally(radio_id, public_key, cid, cx)?
+                }
+            },
             (S::Writing, Err(SessionError::DeviceError { code }))
                 if matches!(m.action, A::RemoveContact)
                     && code == meshcore::ErrorCode::NotFound.as_byte() =>
             {
-                self.finish_remove_contact_locally(radio_id, public_key, cid, cx)?;
-                Ok(())
+                self.finish_remove_contact_locally(radio_id, public_key, cid, cx)?
             }
             (_, Err(SessionError::DeviceError { code }))
                 if code == meshcore::ErrorCode::TableFull.as_byte() =>
@@ -363,14 +393,64 @@ impl AppEngine {
         self.resume_live_delta_sync_after_contact_mutation(cx)
     }
 
+    fn is_virtual_local_cli_contact(&self, contact: &ContactDto, pk_bytes: &[u8; 32]) -> bool {
+        contact.is_virtual_local_cli
+            || self
+                .active
+                .as_ref()
+                .and_then(|a| a.public_key)
+                .and_then(|pk| zc_vcontact_public_key(&pk.0))
+                .is_some_and(|vk| vk == *pk_bytes)
+    }
+
+    fn commit_contact_blocked_locally(
+        &mut self,
+        radio_id: RadioId,
+        contact_id: UuidBytes,
+        is_blocked: bool,
+        fx: &mut Fx,
+    ) -> Result<Result<(), OpError>, AppEngineError> {
+        let patch = ContactLocalFieldsPatch {
+            nickname: ContactNicknameUpdate::Unchanged,
+            is_blocked: Some(is_blocked),
+            is_favorite: None,
+            clear_remote_cli: is_blocked,
+            is_pinned: None,
+            is_muted: None,
+            ocv: None,
+        };
+        match self.store.update_contact_local_fields(contact_id, patch) {
+            Ok(commit) => {
+                if commit.block_transition != BlockTransition::None {
+                    self.load_and_sweep_blocked_names(radio_id)?;
+                }
+                fx.push(EngineEffect::Dirty(
+                    DirtyScopes::CONTACTS | DirtyScopes::MESSAGES,
+                ));
+                Ok(Ok(()))
+            }
+            Err(StorageError::VirtualLocalCliNotAllowed) => {
+                Ok(Err(OpError::VirtualLocalCliNotAllowed))
+            }
+            Err(StorageError::ContactNotFound) => Ok(Err(OpError::ContactNotFound)),
+            Err(err) => Err(AppEngineError::Storage(err)),
+        }
+    }
+
     fn finish_remove_contact_locally(
         &mut self,
         radio_id: RadioId,
         public_key: PublicKey,
         cid: UuidBytes,
         cx: &mut Cx,
-    ) -> AppRes {
-        let (_, was_blocked) = self.store.delete_contact_returning_flags(cid)?;
+    ) -> Result<Result<(), OpError>, AppEngineError> {
+        let (_, was_blocked) = match self.store.delete_contact_returning_flags(cid) {
+            Ok(flags) => flags,
+            Err(StorageError::VirtualLocalCliNotAllowed) => {
+                return Ok(Err(OpError::VirtualLocalCliNotAllowed));
+            }
+            Err(err) => return Err(AppEngineError::Storage(err)),
+        };
         if was_blocked {
             self.load_and_sweep_blocked_names(radio_id)?;
         }
@@ -398,7 +478,7 @@ impl AppEngine {
                 is_full: false,
             },
         ));
-        Ok(())
+        Ok(Ok(()))
     }
 
     fn enqueue_contact_mutation_step(

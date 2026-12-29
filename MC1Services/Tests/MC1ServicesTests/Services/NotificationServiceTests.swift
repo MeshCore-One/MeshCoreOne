@@ -9,10 +9,11 @@ struct NotificationServiceTests {
   // MARK: - Routing Parsing Tests
 
   @Test
-  func `parseResponse maps quick reply, mark read, and default taps`() {
+  func `parseResponse maps quick reply, mark read, and default taps including legacy channelIndex fallback`() {
     let contactID = UUID()
     let messageID = UUID()
     let radioID = UUID()
+    let channelID = UUID()
     let sessionID = UUID()
 
     #expect(
@@ -25,9 +26,30 @@ struct NotificationServiceTests {
     #expect(
       NotificationService.parseResponse(
         actionIdentifier: NotificationAction.reply.rawValue,
-        userInfo: ["channelIndex": 2, "radioID": radioID.uuidString],
+        userInfo: ["channelID": channelID.uuidString, "radioID": radioID.uuidString],
         userText: "ch"
-      ) == .channelReply(radioID: radioID, channelIndex: 2, text: "ch")
+      ) == .channelReply(radioID: radioID, channel: .channelID(channelID), text: "ch")
+    )
+    #expect(
+      NotificationService.parseResponse(
+        actionIdentifier: NotificationAction.reply.rawValue,
+        userInfo: ["channelIndex": 2, "radioID": radioID.uuidString],
+        userText: "legacy"
+      ) == .channelReply(radioID: radioID, channel: .legacySlotIndex(2), text: "legacy")
+    )
+    #expect(
+      NotificationService.parseResponse(
+        actionIdentifier: NotificationAction.markRead.rawValue,
+        userInfo: ["channelID": channelID.uuidString, "radioID": radioID.uuidString, "messageID": messageID.uuidString],
+        userText: nil
+      ) == .channelMarkAsRead(radioID: radioID, channel: .channelID(channelID), messageID: messageID)
+    )
+    #expect(
+      NotificationService.parseResponse(
+        actionIdentifier: NotificationAction.markRead.rawValue,
+        userInfo: ["channelIndex": 4, "radioID": radioID.uuidString, "messageID": messageID.uuidString],
+        userText: nil
+      ) == .channelMarkAsRead(radioID: radioID, channel: .legacySlotIndex(4), messageID: messageID)
     )
     #expect(
       NotificationService.parseResponse(
@@ -41,7 +63,33 @@ struct NotificationServiceTests {
         actionIdentifier: UNNotificationDefaultActionIdentifier,
         userInfo: ["type": "reaction", "messageID": messageID.uuidString, "contactID": contactID.uuidString],
         userText: nil
-      ) == .reactionTap(contactID: contactID, channelIndex: nil, radioID: nil, messageID: messageID)
+      ) == .reactionTap(contactID: contactID, channel: nil, radioID: nil, messageID: messageID)
+    )
+    #expect(
+      NotificationService.parseResponse(
+        actionIdentifier: UNNotificationDefaultActionIdentifier,
+        userInfo: [
+          "type": "reaction",
+          "messageID": messageID.uuidString,
+          "channelID": channelID.uuidString,
+          "radioID": radioID.uuidString
+        ],
+        userText: nil
+      ) == .reactionTap(contactID: nil, channel: .channelID(channelID), radioID: radioID, messageID: messageID)
+    )
+    #expect(
+      NotificationService.parseResponse(
+        actionIdentifier: UNNotificationDefaultActionIdentifier,
+        userInfo: ["channelID": channelID.uuidString, "radioID": radioID.uuidString],
+        userText: nil
+      ) == .channelTap(radioID: radioID, channel: .channelID(channelID))
+    )
+    #expect(
+      NotificationService.parseResponse(
+        actionIdentifier: UNNotificationDefaultActionIdentifier,
+        userInfo: ["channelIndex": 1, "radioID": radioID.uuidString],
+        userText: nil
+      ) == .channelTap(radioID: radioID, channel: .legacySlotIndex(1))
     )
     #expect(
       NotificationService.parseResponse(
@@ -57,6 +105,7 @@ struct NotificationServiceTests {
   func `shouldPresent suppresses notifications matching the active conversation`() {
     let service = NotificationService()
     let contactID = UUID()
+    let channelID = UUID()
     let radioID = UUID()
     let sessionID = UUID()
 
@@ -64,9 +113,10 @@ struct NotificationServiceTests {
     #expect(service.shouldPresent(userInfo: ["contactID": contactID.uuidString]) == [])
     #expect(service.shouldPresent(userInfo: ["contactID": UUID().uuidString]) == [.banner, .sound, .badge])
 
-    service.setActiveConversation(channelIndex: 3, channelRadioID: radioID)
-    #expect(service.shouldPresent(userInfo: ["channelIndex": 3, "radioID": radioID.uuidString]) == [])
-    #expect(service.shouldPresent(userInfo: ["channelIndex": 3, "radioID": UUID().uuidString]) == [.banner, .sound, .badge])
+    service.setActiveConversation(channelID: channelID, channelRadioID: radioID)
+    #expect(service.shouldPresent(userInfo: ["channelID": channelID.uuidString, "radioID": radioID.uuidString]) == [])
+    #expect(service.shouldPresent(userInfo: ["channelID": channelID.uuidString, "radioID": UUID().uuidString]) == [.banner, .sound, .badge])
+    #expect(service.shouldPresent(userInfo: ["channelID": UUID().uuidString, "radioID": radioID.uuidString]) == [.banner, .sound, .badge])
 
     service.setActiveConversation(roomSessionID: sessionID)
     #expect(service.shouldPresent(userInfo: ["sessionID": sessionID.uuidString]) == [])
@@ -97,33 +147,35 @@ struct NotificationServiceTests {
   func `setActiveConversation populates only the passed slot and clears the rest`() {
     let service = NotificationService()
     let contactID = UUID()
+    let channelID = UUID()
     let channelRadioID = UUID()
     let roomSessionID = UUID()
 
     // Pre-populate every slot so the setter must clear the unpassed ones.
     service.activeContactID = contactID
-    service.activeChannelIndex = 3
+    service.activeChannelID = channelID
     service.activeChannelRadioID = channelRadioID
     service.activeRoomSessionID = roomSessionID
 
     // Opening a DM clears channel and room slots.
     service.setActiveConversation(contactID: contactID)
     #expect(service.activeContactID == contactID)
-    #expect(service.activeChannelIndex == nil)
+    #expect(service.activeChannelID == nil)
     #expect(service.activeChannelRadioID == nil)
     #expect(service.activeRoomSessionID == nil)
 
     // Opening a channel clears the contact slot.
-    service.setActiveConversation(channelIndex: 5, channelRadioID: channelRadioID)
+    let nextChannelID = UUID()
+    service.setActiveConversation(channelID: nextChannelID, channelRadioID: channelRadioID)
     #expect(service.activeContactID == nil)
-    #expect(service.activeChannelIndex == 5)
+    #expect(service.activeChannelID == nextChannelID)
     #expect(service.activeChannelRadioID == channelRadioID)
     #expect(service.activeRoomSessionID == nil)
 
     // Opening a room clears the channel slots.
     service.setActiveConversation(roomSessionID: roomSessionID)
     #expect(service.activeContactID == nil)
-    #expect(service.activeChannelIndex == nil)
+    #expect(service.activeChannelID == nil)
     #expect(service.activeChannelRadioID == nil)
     #expect(service.activeRoomSessionID == roomSessionID)
   }
@@ -133,29 +185,30 @@ struct NotificationServiceTests {
   func `onActiveConversationChanged emits exact tuples across DM, channel, room, and clear transitions`() {
     struct Snapshot: Equatable {
       let contactID: UUID?
-      let channelIndex: UInt8?
+      let channelID: UUID?
       let channelRadioID: UUID?
     }
 
     let service = NotificationService()
     let contactID = UUID()
+    let channelID = UUID()
     let channelRadioID = UUID()
     let roomSessionID = UUID()
     var recorded: [Snapshot] = []
     service.onActiveConversationChanged = { contact, channel, radio in
-      recorded.append(Snapshot(contactID: contact, channelIndex: channel, channelRadioID: radio))
+      recorded.append(Snapshot(contactID: contact, channelID: channel, channelRadioID: radio))
     }
 
     service.setActiveConversation(contactID: contactID)
-    service.setActiveConversation(channelIndex: 4, channelRadioID: channelRadioID)
+    service.setActiveConversation(channelID: channelID, channelRadioID: channelRadioID)
     service.setActiveConversation(roomSessionID: roomSessionID)
     service.setActiveConversation()
 
     #expect(recorded == [
-      Snapshot(contactID: contactID, channelIndex: nil, channelRadioID: nil),
-      Snapshot(contactID: nil, channelIndex: 4, channelRadioID: channelRadioID),
-      Snapshot(contactID: nil, channelIndex: nil, channelRadioID: nil),
-      Snapshot(contactID: nil, channelIndex: nil, channelRadioID: nil)
+      Snapshot(contactID: contactID, channelID: nil, channelRadioID: nil),
+      Snapshot(contactID: nil, channelID: channelID, channelRadioID: channelRadioID),
+      Snapshot(contactID: nil, channelID: nil, channelRadioID: nil),
+      Snapshot(contactID: nil, channelID: nil, channelRadioID: nil)
     ])
   }
 
@@ -271,6 +324,7 @@ struct NotificationServiceTests {
     let fixture = try await LowBatteryNotificationFixture()
     defer { fixture.cleanup() }
     let contactID = UUID()
+    let channelID = UUID()
     let radioID = UUID()
     let sessionID = UUID()
     await fixture.service.postDirectMessageNotification(
@@ -281,7 +335,7 @@ struct NotificationServiceTests {
     )
     await fixture.service.postChannelMessageNotification(
       channelName: "Public",
-      channelIndex: 0,
+      channelID: channelID,
       radioID: radioID,
       senderName: "Bob",
       messageText: "Broadcast",
@@ -301,6 +355,49 @@ struct NotificationServiceTests {
 
     #expect(fixture.recorder.requests.count == 3)
     #expect(fixture.recorder.requests.allSatisfy { $0.content.badge == nil })
+    let channelRequest = fixture.recorder.requests[1]
+    #expect(channelRequest.content.categoryIdentifier == NotificationCategory.channelMessage.rawValue)
+    #expect(channelRequest.content.userInfo["channelID"] as? String == channelID.uuidString)
+    #expect(channelRequest.content.userInfo["channelIndex"] == nil)
+  }
+
+  @Test
+  @MainActor
+  func `unslotted channel notification disables quick-reply category`() async throws {
+    let fixture = try await LowBatteryNotificationFixture()
+    defer { fixture.cleanup() }
+    let radioID = UUID()
+    let channelID = UUID()
+
+    await fixture.service.postChannelMessageNotification(
+      channelName: "Archived",
+      channelID: channelID,
+      radioID: radioID,
+      canReply: false,
+      senderName: "Bob",
+      messageText: "Offline update",
+      messageID: UUID(),
+      notificationLevel: .all,
+      hasSelfMention: false,
+      scope: ReceiveScope(radioID: radioID, link: CancellationToken(), partition: CancellationToken())
+    )
+
+    let request = try #require(fixture.recorder.requests.first)
+    #expect(request.content.categoryIdentifier == NotificationCategory.channelMessageReadOnly.rawValue)
+
+    let categories = NotificationService.notificationCategories()
+    let readOnlyCategory = try #require(
+      categories.first { $0.identifier == NotificationCategory.channelMessageReadOnly.rawValue }
+    )
+    #expect(readOnlyCategory.actions.map(\.identifier) == [NotificationAction.markRead.rawValue])
+
+    let replyCategory = try #require(
+      categories.first { $0.identifier == NotificationCategory.channelMessage.rawValue }
+    )
+    #expect(
+      replyCategory.actions.map(\.identifier)
+        == [NotificationAction.reply.rawValue, NotificationAction.markRead.rawValue]
+    )
   }
 }
 

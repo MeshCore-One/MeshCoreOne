@@ -30,9 +30,6 @@ struct ChatConversationView: View {
   @State private var scrollToTargetRequest = 0
   @State private var scrollToTargetID: UUID?
 
-  /// `AppState.channelSlotGenerations` value for this channel slot when the view
-  /// appeared; a higher value later means a different channel now owns the slot.
-  @State private var slotGenerationOnAppear: Int?
   /// False until the first load finishes so a reaction-scroll request stays
   /// pending until the timeline can honor it.
   @State private var didCompleteInitialLoad = false
@@ -352,14 +349,6 @@ struct ChatConversationView: View {
       chatViewModel.cancelPendingTranslation()
       performCleanup()
     }
-    .onAppear {
-      if slotGenerationOnAppear == nil {
-        slotGenerationOnAppear = currentSlotGeneration
-      }
-    }
-    .onChange(of: currentSlotGeneration) { _, _ in
-      leaveIfSlotReassigned()
-    }
     .onChange(of: scenePhase) { _, newPhase in
       switch newPhase {
       case .active:
@@ -535,34 +524,12 @@ struct ChatConversationView: View {
       await notificationService.removeDeliveredNotifications(forContactID: contact.id)
     case let .channel(channel):
       await notificationService.removeDeliveredNotifications(
-        forChannelIndex: channel.index,
-        radioID: channel.radioID
+        forChannelID: channel.id,
+        radioID: channel.radioID,
+        legacyChannelIndex: channel.slotIndex
       )
     }
     await notificationService.updateBadgeCount()
-  }
-
-  // MARK: - Slot Reassignment
-
-  private var currentSlotGeneration: Int? {
-    guard case .channel = conversationType else { return nil }
-    return appState.channelSlotGenerations[conversationType.coordinatorID] ?? 0
-  }
-
-  private var slotWasReassigned: Bool {
-    guard let seen = slotGenerationOnAppear, let current = currentSlotGeneration else { return false }
-    return current > seen
-  }
-
-  /// Closes the chat when another channel took over its slot. The occupant change
-  /// already retired this editor, so this view's later flush cannot restore the old text.
-  private func leaveIfSlotReassigned() {
-    guard slotWasReassigned, case let .channel(channel) = conversationType else { return }
-    searchState.dismiss()
-    if case let .channel(selected) = appState.navigation.chatsSelectedRoute, selected.id == channel.id {
-      appState.navigation.setChatsRoute(nil)
-    }
-    dismiss()
   }
 
   private func configureSearch() {
@@ -571,7 +538,7 @@ struct ChatConversationView: View {
     case let .dm(contact):
       .dm(radioID: contact.radioID, contactID: contact.id, title: contact.displayName)
     case let .channel(channel):
-      .channel(radioID: channel.radioID, channelIndex: channel.index, title: channel.displayName)
+      .channel(radioID: channel.radioID, channelID: channel.id, title: channel.displayName)
     }
     searchState.configure(
       dataStore: { appState.currentRadioID == radioID ? appState.offlineDataStore : nil },
@@ -597,7 +564,7 @@ struct ChatConversationView: View {
         service?.setActiveConversation()
       }
     case let .channel(channel):
-      if service?.activeChannelIndex == channel.index,
+      if service?.activeChannelID == channel.id,
          service?.activeChannelRadioID == channel.radioID {
         service?.setActiveConversation()
       }
@@ -658,7 +625,7 @@ struct ChatConversationView: View {
     conversationType = conversationType.replacingChannel(updated)
     chatViewModel.currentChannel = updated
     chatViewModel.timeline.conversation = .channel(updated)
-    searchState.updateScope(.channel(radioID: updated.radioID, channelIndex: updated.index, title: updated.displayName))
+    searchState.updateScope(.channel(radioID: updated.radioID, channelID: updated.id, title: updated.displayName))
   }
 
   // MARK: - Mention Tracking
@@ -677,7 +644,7 @@ struct ChatConversationView: View {
       case let .channel(channel):
         _ = try await dataStore.markMentionsSeen(
           radioID: channel.radioID,
-          channelIndex: channel.index
+          channelID: channel.id
         )
         guard scenePhase == .active, !Task.isCancelled else { return }
         try await dataStore.clearChannelUnreadCount(channelID: channel.id)
@@ -760,6 +727,7 @@ struct ChatConversationView: View {
         deviceDefaultFloodScopeName: appState.connectedDevice?.defaultFloodScopeName
       ),
       recentEmojis: recentEmojisStore.recentEmojis,
+      isReadOnly: conversationType.isReadOnlyChannel,
       onAction: { action in
         dispatch(action, for: message)
       }
@@ -898,6 +866,7 @@ struct ChatConversationView: View {
   }
 
   private func retryMessage(_ message: MessageDTO) {
+    guard !conversationType.isReadOnlyChannel else { return }
     Task {
       switch conversationType {
       case .dm:
@@ -1023,7 +992,7 @@ private extension View {
   let channel = ChannelDTO(
     id: UUID(),
     radioID: UUID(),
-    index: 1,
+    slotIndex: 1,
     name: "General",
     secret: Data(),
     isEnabled: true,
@@ -1034,7 +1003,7 @@ private extension View {
     ChatConversationView(
       conversationType: .channel(channel),
       draftEditor: appState.chatDraftEditor(
-        for: .channel(radioID: channel.radioID, channelIndex: channel.index)
+        for: .channel(radioID: channel.radioID, channelID: channel.id)
       )
     )
   }

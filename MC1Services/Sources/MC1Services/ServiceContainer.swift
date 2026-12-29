@@ -208,9 +208,9 @@ public final class ServiceContainer {
     )
     pushRouterTask = Self.startPushEventRouter(pushStream: pushStream, targets: routerTargets)
 
-    resolvedNotificationService.onActiveConversationChanged = { [weak self] contactID, channelIndex, channelRadioID in
+    resolvedNotificationService.onActiveConversationChanged = { [weak self] contactID, channelID, channelRadioID in
       guard let self, isAcceptingRuntimeWork, host.connectionState.radioIDOrNil == self.radioID else { return }
-      let scopedChannelIndex = channelRadioID == self.radioID ? channelIndex : nil
+      let scopedChannelID = channelRadioID == self.radioID ? channelID : nil
       let previous = activeConversationSyncTask
       previous?.cancel()
       activeConversationSyncTask = Task { [host = self.host] in
@@ -219,7 +219,7 @@ public final class ServiceContainer {
         try? await host.dispatch(
           .setActiveConversation(
             contactId: contactID?.ffiBytes,
-            channelIndex: scopedChannelIndex
+            channelId: scopedChannelID.map(ChannelId.init)
           )
         )
       }
@@ -453,10 +453,10 @@ public final class ServiceContainer {
     case let .meshDiscoverResponse(ffiResponse):
       targets.discoverHub.publish(DiscoverResponse(ffi: ffiResponse))
 
-    case let .channelSlotOccupantsChanged(rawRadioID, changedSlots):
-      if let eventRadioID = UUID(ffiBytes: rawRadioID), !changedSlots.isEmpty {
+    case let .channelSlotOccupantsChanged(eventRadioID, changedSlots):
+      if !changedSlots.isEmpty {
         await targets.channelService.handleSlotOccupantsChanged(
-          radioID: eventRadioID,
+          radioID: eventRadioID.uuid,
           slots: Set(changedSlots)
         )
       }
@@ -494,6 +494,52 @@ public final class ServiceContainer {
     case let .reactionCommitted(_, rawMessageID, summary, _, _):
       if let messageID = UUID(ffiBytes: rawMessageID) {
         targets.messageService.publishStatusEvent(.reactionAccepted(messageID: messageID, summary: summary))
+      }
+      await targets.syncCoordinator.handlePushEvent(event)
+
+    case let .reactionStatusResolved(
+      _,
+      rawReactionID,
+      rawMessageID,
+      ffiStatus,
+      rawSummary,
+      rawContactID,
+      rawChannelID
+    ):
+      if let reactionID = UUID(ffiBytes: rawReactionID),
+         let messageID = UUID(ffiBytes: rawMessageID) {
+        targets.messageService.publishStatusEvent(
+          .reactionStatusResolved(
+            reactionID: reactionID,
+            messageID: messageID,
+            status: ReactionStatus(ffi: ffiStatus),
+            summary: ReactionSummaryItem.parse(rawSummary),
+            contactID: rawContactID.flatMap(UUID.init(ffiBytes:)),
+            channelID: rawChannelID.flatMap(UUID.init(ffiBytes:))
+          )
+        )
+      }
+      await targets.syncCoordinator.handlePushEvent(event)
+
+    case let .reactionDeleted(
+      _,
+      rawReactionID,
+      rawMessageID,
+      rawSummary,
+      rawContactID,
+      rawChannelID
+    ):
+      if let reactionID = UUID(ffiBytes: rawReactionID),
+         let messageID = UUID(ffiBytes: rawMessageID) {
+        targets.messageService.publishStatusEvent(
+          .reactionDeleted(
+            reactionID: reactionID,
+            messageID: messageID,
+            summary: ReactionSummaryItem.parse(rawSummary),
+            contactID: rawContactID.flatMap(UUID.init(ffiBytes:)),
+            channelID: rawChannelID.flatMap(UUID.init(ffiBytes:))
+          )
+        )
       }
       await targets.syncCoordinator.handlePushEvent(event)
 

@@ -10,7 +10,7 @@ import MC1Services
 enum MessageEvent: Equatable {
   case directMessageReceived(message: MessageDTO, contact: ContactDTO, scope: ReceiveScope)
   case channelMessageReceived(
-    message: MessageDTO, channelIndex: UInt8, scope: ReceiveScope
+    message: MessageDTO, channelID: UUID, scope: ReceiveScope
   )
   case roomMessageReceived(message: RoomMessageDTO, sessionID: UUID, roomID: UUID? = nil, scope: ReceiveScope)
   /// Fired when a message's status resolves to .sent or .delivered for an
@@ -38,6 +38,21 @@ enum MessageEvent: Equatable {
   case messageRetrying(messageID: UUID, attempt: Int, maxAttempts: Int)
   case heardRepeatRecorded(messageID: UUID, count: Int)
   case reactionReceived(messageID: UUID, summary: String)
+  case reactionStatusResolved(
+    reactionID: UUID,
+    messageID: UUID,
+    status: ReactionStatus,
+    summary: [ReactionSummaryItem],
+    contactID: UUID?,
+    channelID: UUID?
+  )
+  case reactionDeleted(
+    reactionID: UUID,
+    messageID: UUID,
+    summary: [ReactionSummaryItem],
+    contactID: UUID?,
+    channelID: UUID?
+  )
   /// Region reprocess rewrote dual region fields on these Message rows.
   /// Consumers call `enqueueReload` so open chats re-bake region footers.
   case messagesRegionUpdated(messageIDs: [UUID])

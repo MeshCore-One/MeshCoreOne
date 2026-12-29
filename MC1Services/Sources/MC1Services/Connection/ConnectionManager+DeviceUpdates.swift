@@ -5,13 +5,13 @@ public extension ConnectionManager {
     guard services === producer, let device = connectedDevice else { return }
     guard let refreshed = try? await persistenceStore.fetchDevice(radioID: device.radioID) else { return }
     guard services === producer, let current = connectedDevice,
-          current.radioID == refreshed.radioID, current.id == refreshed.id else { return }
+          current.radioID == refreshed.radioID else { return }
     setPublishedDevice(refreshed)
   }
 
   func updateDevice(with device: DeviceDTO) {
     if let current = installedLink?.device {
-      guard device.id == current.id, device.radioID == current.radioID,
+      guard device.radioID == current.radioID,
             device.publicKey == current.publicKey else { return }
     }
     setPublishedDevice(device)
@@ -55,7 +55,7 @@ public extension ConnectionManager {
     setPublishedDevice(updated)
     _ = enqueueMetadata { store in
       try await store.updateDevicePreRepeatParams(
-        id: updated.id,
+        radioID: updated.radioID,
         frequency: updated.preRepeatFrequency,
         bandwidth: updated.preRepeatBandwidth,
         spreadingFactor: updated.preRepeatSpreadingFactor,
@@ -70,7 +70,7 @@ public extension ConnectionManager {
     setPublishedDevice(updated)
     _ = enqueueMetadata { store in
       try await store.updateDevicePreRepeatParams(
-        id: updated.id,
+        radioID: updated.radioID,
         frequency: nil,
         bandwidth: nil,
         spreadingFactor: nil,

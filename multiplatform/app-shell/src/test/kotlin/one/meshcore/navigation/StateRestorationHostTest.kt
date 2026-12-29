@@ -109,13 +109,15 @@ class StateRestorationHostTest {
             actions = InertConnectionActions(),
             initialOnboardingComplete = true,
         )
+        val aliceId = Uuid.normalized("B0000000-0000-0000-0000-0000000000A1")
+        val aliceRoute = ChatRoute.Direct(ContactRef.ById(aliceId))
         runBlocking {
             firstVm.coordinator.restoreNavigationState(radioId, isConnected = true)
         }
-        firstVm.coordinator.push(AppTab.CHATS, NavKey.ChatDetail(ChatRoute.Direct("alice")))
+        firstVm.coordinator.push(AppTab.CHATS, NavKey.ChatDetail(aliceRoute))
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("detail-direct:alice").assertIsDisplayed()
-        composeRule.onNodeWithText("draft-direct:alice").assertIsDisplayed()
+        composeRule.onNodeWithText("detail-${aliceRoute.conversationId}").assertIsDisplayed()
+        composeRule.onNodeWithText("draft-${aliceRoute.conversationId}").assertIsDisplayed()
 
         firstScope.cancel()
         val restoredScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -139,14 +141,14 @@ class StateRestorationHostTest {
 
             assertEquals(AppTab.CHATS, restoredVm.coordinator.selectedTab.value)
             assertEquals(
-                ChatRoute.Direct("alice"),
+                aliceRoute,
                 restoredVm.coordinator.backStackOf(AppTab.CHATS)
                     .filterIsInstance<NavKey.ChatDetail>()
                     .lastOrNull()
                     ?.route,
             )
-            composeRule.onNodeWithText("detail-direct:alice").assertIsDisplayed()
-            composeRule.onNodeWithText("draft-direct:alice").assertIsDisplayed()
+            composeRule.onNodeWithText("detail-${aliceRoute.conversationId}").assertIsDisplayed()
+            composeRule.onNodeWithText("draft-${aliceRoute.conversationId}").assertIsDisplayed()
         } finally {
             restoredScope.cancel()
         }

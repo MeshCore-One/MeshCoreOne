@@ -92,7 +92,11 @@ public final class BluetoothScanPairingService: DevicePairingService {
     []
   }
 
-  public func removeDevice(_ id: UUID) async throws {}
+  @discardableResult
+  public func removeDevice(_ id: UUID) async throws -> DevicePairingRemovalOutcome {
+    .notFound
+  }
+
   public func renameDevice(_ id: UUID) async throws {}
   public func clearStaleRegistrations() async {}
 

@@ -38,8 +38,9 @@ extension SendMessageIntent {
   ) throws {
     switch recipient {
     case let .contact(dto):
-      guard dto.type == .chat else { throw IntentError.invalidRecipient }
-    case .channel:
+      guard dto.type == .chat, !dto.isVirtualLocalCli else { throw IntentError.invalidRecipient }
+    case let .channel(dto):
+      guard dto.isSlotted else { throw IntentError.invalidRecipient }
       if let draft = ChannelRichDraft.evaluate(
         text: message,
         senderNameByteCount: nodeNameByteCount,
@@ -71,7 +72,7 @@ extension SendMessageIntent {
     case let serviceError as MessageServiceError:
       switch serviceError {
       case .notConnected: .notConnected
-      case .invalidRecipient, .contactNotFound, .channelNotFound: .invalidRecipient
+      case .invalidRecipient, .contactNotFound, .channelNotFound, .channelNotSlotted: .invalidRecipient
       case .messageTooLong: .messageTooLong
       case let .sessionError(underlying): .sessionError(underlying)
       case .sendFailed, .persistenceError, .channelDataUnsupported: .sendFailed
@@ -81,7 +82,7 @@ extension SendMessageIntent {
     case let serviceError as ChannelServiceError:
       switch serviceError {
       case .notConnected: .notConnected
-      case .channelNotFound, .invalidChannelIndex: .invalidRecipient
+      case .channelNotFound, .invalidChannelIndex, .channelNotSlotted: .invalidRecipient
       case let .sessionError(underlying): .sessionError(underlying)
       case .secretHashingFailed, .saveFailed, .sendFailed:
         .sendFailed

@@ -257,6 +257,98 @@ class JoinFromMessageControllerTest {
         }
     }
 
+    @Test
+    fun hashtagJoinMatchesExistingSlottedChannelByDerivedSecretWithoutWritingRadio() = runBlocking {
+        val opsSecret = ChannelSecret.hashtagChannelSecret("ops")
+        val initialChannels = mapOf(
+            0 to ("Public" to TestMeshLink.PUBLIC_CHANNEL_SECRET),
+            2 to ("#ops" to opsSecret),
+        )
+        openEnv(keyByte = 0x49, initialChannels = initialChannels).use { env ->
+            val existingSlotted = checkNotNull(env.service.getChannelBySecret(env.activeRadioId, opsSecret))
+            val framesBefore = env.setChannelFrames().size
+
+            val hashtagCtrl = JoinHashtagChannelController(
+                JoinHashtagChannelController.Dependencies(
+                    channelService = { env.service },
+                    radioId = { env.activeRadioId },
+                    availableSlots = { listOf(3, 4) },
+                ),
+            )
+            hashtagCtrl.loadExisting()
+            hashtagCtrl.setName("OPS")
+            assertEquals(existingSlotted.id, hashtagCtrl.state.value.existingChannel?.id)
+
+            var joinedFromSheet: ChannelDto? = null
+            hashtagCtrl.join { joinedFromSheet = it }
+            assertEquals(existingSlotted.id, joinedFromSheet?.id)
+            assertEquals(framesBefore, env.setChannelFrames().size)
+
+            val fromMessage = hashtagController("#OPS", env)
+            fromMessage.load()
+            var joinedFromMessage: ChannelDto? = null
+            fromMessage.join { joinedFromMessage = it }
+            assertEquals(existingSlotted.id, joinedFromMessage?.id)
+            assertEquals(framesBefore, env.setChannelFrames().size)
+
+            val freshCtrl = hashtagController("#newtag", env)
+            freshCtrl.load()
+            var joinedFresh: ChannelDto? = null
+            freshCtrl.join { joinedFresh = it }
+            assertEquals("#newtag", joinedFresh?.name)
+            assertEquals(framesBefore + 1, env.setChannelFrames().size)
+            val (writtenName, writtenSecret) = env.setChannelFrames().last()
+            assertEquals("#newtag", writtenName)
+            assertContentEquals(ChannelSecret.hashtagChannelSecret("newtag"), writtenSecret)
+        }
+    }
+
+    @Test
+    fun hashtagJoinWritesRadioWhenOnlyUnslottedChannelSharesSecret() = runBlocking {
+        val archivedSecret = ChannelSecret.hashtagChannelSecret("archived")
+        val pk = ByteArray(32) { 0x4A }
+        val link = TestMeshLink(
+            publicKey = pk,
+            maxChannels = 8,
+            initialChannels = mapOf(0 to ("Public" to TestMeshLink.PUBLIC_CHANNEL_SECRET)),
+        )
+        TestRustRuntime("mc1-join-unslotted-").use { runtime ->
+            val unslotted = ChannelDto(
+                id = Uuid.normalized("C0000000-0000-0000-0000-000000000099"),
+                radioID = radioId,
+                name = "#archived",
+                secret = archivedSecret,
+                isEnabled = true,
+                unreadCount = 0,
+                slotIndex = null,
+            )
+            runtime.seedBackup(
+                devices = listOf(testDeviceDto(radioID = radioId, publicKey = pk, maxChannels = 8)),
+                channels = listOf(unslotted),
+            )
+            val active = runtime.connectLink(link)
+            val env = RustChannelEnv(runtime, link, active, maxChannels = 8)
+
+            val hashtagCtrl = JoinHashtagChannelController(
+                JoinHashtagChannelController.Dependencies(
+                    channelService = { env.service },
+                    radioId = { env.activeRadioId },
+                    availableSlots = { listOf(1, 2) },
+                ),
+            )
+            hashtagCtrl.loadExisting()
+            hashtagCtrl.setName("archived")
+            assertEquals(null, hashtagCtrl.state.value.existingChannel)
+
+            var joined: ChannelDto? = null
+            hashtagCtrl.join { joined = it }
+            assertEquals("#archived", joined?.name)
+            assertTrue(joined?.isSlotted == true)
+            assertEquals(1, env.setChannelFrames().size)
+            assertContentEquals(archivedSecret, env.setChannelFrames().single().second)
+        }
+    }
+
     private companion object {
         const val CMD_SET_CHANNEL = 0x20
     }

@@ -59,6 +59,9 @@
     <string name="chats_contact_info_has_location">Has location</string>
     <string name="chats_input_placeholder_direct_message">Direct Message</string>
     <string name="chats_channel_default_name">Channel %1$d</string>
+    <string name="chats_channel_unnamed">Channel</string>
+    <string name="chats_channel_read_only_banner">Channel not on radio — read-only</string>
+    <string name="chats_channel_read_only_hint">Rejoin this channel to a radio slot to send messages.</string>
     <string name="chats_channel_type_public">Public Channel</string>
     <string name="chats_channel_type_private">Private Channel</string>
     <string name="chats_channel_header_region">Region: %1$s</string>
@@ -1077,9 +1080,11 @@
     <string name="localizable_error_message_service_invalid_recipient">Cannot send messages to this recipient.</string>
     <string name="localizable_error_message_service_message_too_long">Message exceeds the maximum allowed length.</string>
     <string name="localizable_error_message_service_channel_data_unsupported">This image needs radio firmware 1.15 or later.</string>
+    <string name="localizable_error_message_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_not_connected">Not connected to device.</string>
     <string name="localizable_error_channel_service_channel_not_found">Channel not found.</string>
     <string name="localizable_error_channel_service_invalid_channel_index">Invalid channel index.</string>
+    <string name="localizable_error_channel_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_secret_hashing_failed">Failed to hash channel secret.</string>
     <string name="localizable_error_channel_service_save_failed">Failed to save channel: %1$s</string>
     <string name="localizable_error_channel_service_send_failed">Send failed: %1$s</string>
@@ -3200,6 +3205,9 @@
     <string name="android_connection_status_accessibility_label">Radio connection status</string>
     <string name="android_settings_danger_zone_alert_reset_message">This will erase all device data including contacts, messages, and settings.</string>
     <string name="android_settings_danger_zone_alert_reset_message_ble_settings">This will erase all device data including contacts, messages, and settings. If this radio is paired in Android Bluetooth settings, forget it there before pairing again.</string>
+    <string name="android_chats_channel_not_slotted_banner_title">Read-only channel</string>
+    <string name="android_chats_channel_not_slotted_banner_subtitle">Not assigned to a radio slot. History stays readable until you rejoin.</string>
+    <string name="android_localizable_error_channel_not_slotted">This channel is not assigned to a radio slot.</string>
     <plurals name="android_remotenodes_status_uptime_days">
         <item quantity="one">%1$d day %2$dh %3$dm</item>
         <item quantity="other">%1$d days %2$dh %3$dm</item>

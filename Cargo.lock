@@ -598,6 +598,7 @@ dependencies = [
  "thiserror",
  "unicode-segmentation",
  "uniffi",
+ "zeroize",
 ]
 
 [[package]]

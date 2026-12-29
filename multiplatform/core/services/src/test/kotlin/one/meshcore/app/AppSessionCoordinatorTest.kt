@@ -18,9 +18,9 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.DeviceDto
 import one.meshcore.connection.AndroidRadioTransport
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.CompanionAssociateResult
 import one.meshcore.connection.CompanionAssociation
 import one.meshcore.connection.CompanionDeviceRegistry
@@ -32,6 +32,7 @@ import one.meshcore.connection.DeviceSelectionFilter
 import one.meshcore.connection.DisconnectReason
 import one.meshcore.connection.PairingFailure
 import one.meshcore.connection.PairingFailureKind
+import one.meshcore.connection.PairingTarget
 import one.meshcore.connection.RadioConnectionState
 import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.StatusPillState
@@ -76,7 +77,6 @@ class AppSessionCoordinatorTest {
     private lateinit var prefs: InMemoryPreferencesStore
 
     private val publicKey = ByteArray(32) { 0x01 }
-    private val lastId = Uuid.normalized("A0000000-0000-0000-0000-000000000001")
     private val radioId = Uuid.normalized("B0000000-0000-0000-0000-000000000002")
     private val simulatorTestId = Uuid.normalized("00000000-0000-0000-0000-000000000001")
 
@@ -102,8 +102,8 @@ class AppSessionCoordinatorTest {
     @Test
     fun activateSkipsWhenUserExplicitlyDisconnected() = withScope { scope ->
         ConnectionIntentStore(prefs).persist(ConnectionIntent.UserDisconnected)
-        prefs.persistLastConnection(lastId, radioId, "Radio", handle = "AA:BB")
-        seedDevices(deviceEntity(lastId, listOf(ConnectionMethod.WiFi(HOST, PORT, null))))
+        prefs.persistLastConnection(radioId, "Radio", handle = BLE_HANDLE)
+        seedDevices(deviceEntity(listOf(RadioEndpoint.Wifi(HOST, PORT))))
         val bleCalls = AtomicInteger()
         val wifiCalls = AtomicInteger()
         val vm = viewModel(scope, bleCalls, wifiCalls)
@@ -115,13 +115,8 @@ class AppSessionCoordinatorTest {
 
     @Test
     fun activateSkipsWhenPairingIsInProgress() = withScope { scope ->
-        prefs.persistLastConnection(lastId, radioId, "Radio", handle = BLE_HANDLE)
-        seedDevices(
-            deviceEntity(
-                lastId,
-                listOf(ConnectionMethod.Bluetooth(Uuid.normalized("C0000000-0000-0000-0000-000000000003"), null)),
-            ),
-        )
+        prefs.persistLastConnection(radioId, "Radio", handle = BLE_HANDLE)
+        seedDevices(deviceEntity(listOf(RadioEndpoint.Ble(BLE_MAC))))
         val bleCalls = AtomicInteger()
         val wifiCalls = AtomicInteger()
         val vm = viewModel(scope, bleCalls, wifiCalls, pairingInProgress = true)
@@ -134,7 +129,7 @@ class AppSessionCoordinatorTest {
     @Test
     fun activateReconnectsTheSimulatorWithoutTouchingRadios() = withScope { scope ->
         val simulatorId = simulatorTestId
-        prefs.persistLastConnection(simulatorId, simulatorId, "Sim", handle = simulatorId.value)
+        prefs.persistLastConnection(simulatorId, "Sim", handle = simulatorId.value)
         val bleCalls = AtomicInteger()
         val wifiCalls = AtomicInteger()
         val vm = viewModel(scope, bleCalls, wifiCalls)
@@ -152,8 +147,8 @@ class AppSessionCoordinatorTest {
 
     @Test
     fun activateReconnectsViaWiFiWhenTheLastDeviceHasAWiFiMethod() = withScope { scope ->
-        prefs.persistLastConnection(lastId, radioId, "Radio", handle = "AA:BB")
-        seedDevices(deviceEntity(lastId, listOf(ConnectionMethod.WiFi(HOST, PORT, null))))
+        prefs.persistLastConnection(radioId, "Radio", handle = "$HOST:$PORT")
+        seedDevices(deviceEntity(listOf(RadioEndpoint.Wifi(HOST, PORT))))
         val bleCalls = AtomicInteger()
         val wifiCalls = AtomicInteger()
         val vm = viewModel(scope, bleCalls, wifiCalls)
@@ -165,9 +160,8 @@ class AppSessionCoordinatorTest {
 
     @Test
     fun activateFallsBackToBleWhenOnlyABluetoothMethodAndHandleExist() = withScope { scope ->
-        val bluetooth = ConnectionMethod.Bluetooth(Uuid.normalized("C0000000-0000-0000-0000-000000000003"), null)
-        prefs.persistLastConnection(lastId, radioId, "Radio", handle = BLE_HANDLE)
-        seedDevices(deviceEntity(lastId, listOf(bluetooth)))
+        prefs.persistLastConnection(radioId, "Radio", handle = BLE_HANDLE)
+        seedDevices(deviceEntity(listOf(RadioEndpoint.Ble(BLE_MAC))))
         val bleCalls = AtomicInteger()
         val wifiCalls = AtomicInteger()
         val vm = viewModel(scope, bleCalls, wifiCalls)
@@ -180,16 +174,12 @@ class AppSessionCoordinatorTest {
     @Test
     fun activateDoesNotBleConnectAWifiTransportHandle() = withScope { scope ->
         val wifiHandle = DeviceSelectionFilter.wifiTransportHandle(HOST, PORT)
-        prefs.persistLastConnection(lastId, radioId, "Radio", handle = wifiHandle)
+        prefs.persistLastConnection(radioId, "Radio", handle = wifiHandle)
         seedDevices(
             deviceEntity(
-                lastId,
                 listOf(
-                    ConnectionMethod.WiFi(HOST, PORT, null),
-                    ConnectionMethod.Bluetooth(
-                        Uuid.normalized("C0000000-0000-0000-0000-000000000003"),
-                        displayName = null,
-                    ),
+                    RadioEndpoint.Wifi(HOST, PORT),
+                    RadioEndpoint.CoreBluetooth(Uuid.normalized("C0000000-0000-0000-0000-000000000003")),
                 ),
             ),
         )
@@ -204,8 +194,8 @@ class AppSessionCoordinatorTest {
 
     @Test
     fun activateArmsWifiReconnectWhenInitialWifiOnlyConnectFailsAndRecovers() = withScope { scope ->
-        prefs.persistLastConnection(lastId, radioId, "WifiRadio", handle = "$HOST:$PORT")
-        seedDevices(deviceEntity(lastId, listOf(ConnectionMethod.WiFi(HOST, PORT, null))))
+        prefs.persistLastConnection(radioId, "WifiRadio", handle = "$HOST:$PORT")
+        seedDevices(deviceEntity(listOf(RadioEndpoint.Wifi(HOST, PORT))))
         val rt = currentRuntime()
         val wifiCalls = AtomicInteger()
         val wifiOnline = AtomicBoolean(false)
@@ -254,7 +244,7 @@ class AppSessionCoordinatorTest {
 
     @Test
     fun companionDeviceManagerQueriesRunOffCallerThreadOnIoDispatcher() = withScope { scope ->
-        prefs.persistLastConnection(lastId, radioId, "Radio", handle = BLE_HANDLE)
+        prefs.persistLastConnection(radioId, "Radio", handle = BLE_HANDLE)
         val cdmThreadName = "mc1-cdm-io-test"
         val executor = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, cdmThreadName) }
         val cdmDispatcher = executor.asCoroutineDispatcher()
@@ -306,7 +296,7 @@ class AppSessionCoordinatorTest {
             )
 
             vm.syncCompanionPresence()
-            vm.connect(BLE_HANDLE)
+            vm.connect(PairingTarget.Ble(BLE_MAC))
             vm.suggestedOnboardingPath(
                 locationPermissionDetermined = true,
                 notificationPermissionDetermined = true,
@@ -333,8 +323,8 @@ class AppSessionCoordinatorTest {
     @Test
     fun reconnectLastDevicePrefersWifiOverAWifiTransportHandle() = withScope { scope ->
         val wifiHandle = DeviceSelectionFilter.wifiTransportHandle(HOST, PORT)
-        prefs.persistLastConnection(lastId, radioId, "Radio", handle = wifiHandle)
-        seedDevices(deviceEntity(lastId, listOf(ConnectionMethod.WiFi(HOST, PORT, null))))
+        prefs.persistLastConnection(radioId, "Radio", handle = wifiHandle)
+        seedDevices(deviceEntity(listOf(RadioEndpoint.Wifi(HOST, PORT))))
         val bleCalls = AtomicInteger()
         val wifiCalls = AtomicInteger()
         val vm = viewModel(scope, bleCalls, wifiCalls)
@@ -386,7 +376,7 @@ class AppSessionCoordinatorTest {
     @Test
     fun theDisconnectedPillArmsWhileDisconnectedWithALastRadioAndNoUserDisconnect() =
         runTest(UnconfinedTestDispatcher()) {
-            prefs.persistLastConnection(lastId, radioId, "Radio", handle = BLE_HANDLE)
+            prefs.persistLastConnection(radioId, "Radio", handle = BLE_HANDLE)
             val ui = ConnectionUiState(backgroundScope)
             val vm = harness(backgroundScope, ui) { TestMeshLink(publicKey = publicKey) }.viewModel
 
@@ -400,7 +390,7 @@ class AppSessionCoordinatorTest {
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun theDisconnectedPillStaysHiddenAfterAnExplicitUserDisconnect() = runTest(UnconfinedTestDispatcher()) {
-        prefs.persistLastConnection(lastId, radioId, "Radio", handle = BLE_HANDLE)
+        prefs.persistLastConnection(radioId, "Radio", handle = BLE_HANDLE)
         ConnectionIntentStore(prefs).persist(ConnectionIntent.UserDisconnected)
         val ui = ConnectionUiState(backgroundScope)
         harness(backgroundScope, ui) { TestMeshLink(publicKey = publicKey) }
@@ -414,7 +404,7 @@ class AppSessionCoordinatorTest {
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun aFailedConnectRearmsTheDisconnectedPillOnceTheRungSettles() = runTest(UnconfinedTestDispatcher()) {
-        prefs.persistLastConnection(lastId, radioId, "Radio", handle = BLE_HANDLE)
+        prefs.persistLastConnection(radioId, "Radio", handle = BLE_HANDLE)
         val ui = ConnectionUiState(backgroundScope)
         val vm = harness(backgroundScope, ui) {
             TestMeshLink(publicKey = publicKey).apply {
@@ -422,7 +412,7 @@ class AppSessionCoordinatorTest {
             }
         }.viewModel
 
-        assertFailsWith<MeshLinkConnectException> { vm.connect(BLE_HANDLE) }
+        assertFailsWith<MeshLinkConnectException> { vm.connect(PairingTarget.Ble(BLE_MAC)) }
         advanceTimeBy(PILL_DELAY_ELAPSED)
         runCurrent()
 
@@ -440,7 +430,7 @@ class AppSessionCoordinatorTest {
             }
         }.viewModel
 
-        assertFailsWith<MeshLinkConnectException> { vm.connect(BLE_HANDLE) }
+        assertFailsWith<MeshLinkConnectException> { vm.connect(PairingTarget.Ble(BLE_MAC)) }
         runCurrent()
 
         assertEquals(ConnectionAlert.Generic(null), vm.connectionAlert.value)
@@ -456,10 +446,13 @@ class AppSessionCoordinatorTest {
             }
         }.viewModel
 
-        assertFailsWith<MeshLinkConnectException> { vm.connect(BLE_HANDLE) }
+        assertFailsWith<MeshLinkConnectException> { vm.connect(PairingTarget.Ble(BLE_MAC)) }
         runCurrent()
 
-        assertEquals(ConnectionAlert.Pairing(BLE_HANDLE, PairingFailureKind.TRANSIENT), vm.connectionAlert.value)
+        assertEquals(
+            ConnectionAlert.Pairing(PairingTarget.Ble(BLE_MAC), PairingFailureKind.TRANSIENT),
+            vm.connectionAlert.value,
+        )
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -473,12 +466,12 @@ class AppSessionCoordinatorTest {
             }
         }
 
-        assertFailsWith<BondLostException> { harness.viewModel.connect(BLE_HANDLE) }
+        assertFailsWith<BondLostException> { harness.viewModel.connect(PairingTarget.Ble(BLE_MAC)) }
         runCurrent()
 
-        assertEquals(RadioConnectionState.BondLost(BLE_HANDLE), harness.manager.state.value)
+        assertEquals(RadioConnectionState.BondLost(BLE_MAC), harness.manager.state.value)
         assertEquals(
-            ConnectionAlert.Pairing(BLE_HANDLE, PairingFailureKind.AUTHENTICATION),
+            ConnectionAlert.Pairing(PairingTarget.Ble(BLE_MAC), PairingFailureKind.AUTHENTICATION),
             harness.viewModel.connectionAlert.value,
         )
     }
@@ -493,17 +486,17 @@ class AppSessionCoordinatorTest {
             }
         }
 
-        assertFailsWith<BondLostException> { harness.viewModel.connect(BLE_HANDLE) }
+        assertFailsWith<BondLostException> { harness.viewModel.connect(PairingTarget.Ble(BLE_MAC)) }
         runCurrent()
 
         assertEquals(
-            ConnectionAlert.Pairing(BLE_HANDLE, PairingFailureKind.PIN_REJECTED),
+            ConnectionAlert.Pairing(PairingTarget.Ble(BLE_MAC), PairingFailureKind.PIN_REJECTED),
             harness.viewModel.connectionAlert.value,
         )
     }
 
     private fun seedSavedBleRadio() {
-        seedDevices(deviceEntity(lastId, listOf(ConnectionMethod.Bluetooth(lastId, BLE_HANDLE))))
+        seedDevices(deviceEntity(listOf(RadioEndpoint.Ble(BLE_MAC))))
     }
 
     @Test
@@ -511,11 +504,11 @@ class AppSessionCoordinatorTest {
         val ui = ConnectionUiState(scope)
         val harness = harness(scope, ui) { TestMeshLink(publicKey = publicKey) }
         ui.presentPairingFailure(
-            PairingFailure.ConnectionFailed(BLE_HANDLE, isAuthenticationFailure = true),
+            PairingFailure.ConnectionFailed(PairingTarget.Ble(BLE_MAC), isAuthenticationFailure = true),
         )
         assertIs<ConnectionAlert.Pairing>(ui.connectionAlert.value)
 
-        harness.manager.connectBle(BLE_HANDLE)
+        harness.manager.connectBle(BLE_MAC)
         awaitCondition { ui.connectionAlert.value == null }
     }
 
@@ -523,7 +516,7 @@ class AppSessionCoordinatorTest {
     fun losingTheServicesResetsTheConnectionUiFlags() = withScope { scope ->
         val ui = ConnectionUiState(scope)
         val harness = harness(scope, ui) { TestMeshLink(publicKey = publicKey) }
-        harness.manager.connectBle(BLE_HANDLE)
+        harness.manager.connectBle(BLE_MAC)
         val contactService = checkNotNull(harness.manager.services).contactService
         ui.syncStarted()
         contactService.notifyNodeStorageFull()
@@ -549,7 +542,7 @@ class AppSessionCoordinatorTest {
             batteryNotifier = notifier,
         ) { TestMeshLink(publicKey = publicKey, batteryMillivolts = LOW_BATTERY_MILLIVOLTS) }
 
-        harness.manager.connectBle(BLE_HANDLE)
+        harness.manager.connectBle(BLE_MAC)
         awaitCondition { harness.viewModel.battery.value != null }
 
         assertEquals(reading, harness.viewModel.battery.value)
@@ -568,7 +561,7 @@ class AppSessionCoordinatorTest {
             ui = ConnectionUiState(scope),
         ) { TestMeshLink(publicKey = publicKey, batteryMillivolts = LOW_BATTERY_MILLIVOLTS) }
 
-        harness.manager.connectBle(BLE_HANDLE)
+        harness.manager.connectBle(BLE_MAC)
         awaitCondition { harness.viewModel.battery.value != null }
         assertEquals(BatteryInfo(level = LOW_BATTERY_MILLIVOLTS), harness.viewModel.battery.value)
 
@@ -579,7 +572,7 @@ class AppSessionCoordinatorTest {
 
     @Test
     fun reconnectRetainsSentLowBatteryAlertStatePerRadio() = withBatteryScope { scope ->
-        prefs.persistLastConnection(lastId, radioId, "Radio", handle = BLE_HANDLE)
+        prefs.persistLastConnection(radioId, "Radio", handle = BLE_HANDLE)
         val poster = one.meshcore.notification.RecordingPoster()
         val coordinator = one.meshcore.notification.NotificationCoordinator(
             poster = poster,
@@ -613,12 +606,8 @@ class AppSessionCoordinatorTest {
 
     @Test
     fun beginLinkSwitchDialsBluetoothWhenWifiIsLive() = withScope { scope ->
-        val bluetooth = ConnectionMethod.Bluetooth(
-            Uuid.normalized("C0000000-0000-0000-0000-000000000003"),
-            BLE_HANDLE,
-        )
-        prefs.persistLastConnection(lastId, radioId, "Radio", handle = "$HOST:$PORT")
-        seedDevices(deviceEntity(lastId, listOf(ConnectionMethod.WiFi(HOST, PORT, null), bluetooth)))
+        prefs.persistLastConnection(radioId, "Radio", handle = "$HOST:$PORT")
+        seedDevices(deviceEntity(listOf(RadioEndpoint.Wifi(HOST, PORT), RadioEndpoint.Ble(BLE_MAC))))
         val bleCalls = AtomicInteger()
         val wifiCalls = AtomicInteger()
         val vm = viewModel(scope, bleCalls, wifiCalls, liveTransport = TransportType.WIFI)
@@ -631,12 +620,9 @@ class AppSessionCoordinatorTest {
 
     @Test
     fun beginLinkSwitchSkipsBluetoothWhenTheRowHasNoHandle() = withScope { scope ->
-        val bluetooth = ConnectionMethod.Bluetooth(
-            Uuid.normalized("C0000000-0000-0000-0000-000000000003"),
-            null,
-        )
-        prefs.persistLastConnection(lastId, radioId, "Radio", handle = "$HOST:$PORT")
-        seedDevices(deviceEntity(lastId, listOf(ConnectionMethod.WiFi(HOST, PORT, null), bluetooth)))
+        val coreBluetooth = RadioEndpoint.CoreBluetooth(Uuid.normalized("C0000000-0000-0000-0000-000000000003"))
+        prefs.persistLastConnection(radioId, "Radio", handle = "$HOST:$PORT")
+        seedDevices(deviceEntity(listOf(RadioEndpoint.Wifi(HOST, PORT), coreBluetooth)))
         val bleCalls = AtomicInteger()
         val wifiCalls = AtomicInteger()
         val vm = viewModel(scope, bleCalls, wifiCalls, liveTransport = TransportType.WIFI)
@@ -725,7 +711,7 @@ class AppSessionCoordinatorTest {
                     SimulatorSessionSpec(
                         handle = simulatorTestId.value,
                         deviceName = "MeshCore One Sim",
-                        device = deviceEntity(simulatorTestId, emptyList()).copy(
+                        device = deviceEntity(emptyList()).copy(
                             radioID = simulatorTestId,
                             lastConnected = now,
                         ),
@@ -801,7 +787,7 @@ class AppSessionCoordinatorTest {
         )
         runCurrent()
         try {
-            withContext(Dispatchers.Default) { manager.connectBle(BLE_HANDLE) }
+            withContext(Dispatchers.Default) { manager.connectBle(BLE_MAC) }
             runCurrent()
             assertIs<RadioConnectionState.Ready>(vm.connectionState.value)
             val firstServices = checkNotNull(manager.services)
@@ -813,7 +799,7 @@ class AppSessionCoordinatorTest {
             assertTrue(ui.disconnectedPillVisible.value, "Positive witness: disconnected pill must be visible")
             assertEquals(StatusPillState.WaitingToReconnect, vm.statusPill.value)
 
-            withContext(Dispatchers.Default) { manager.connectBle(BLE_HANDLE) }
+            withContext(Dispatchers.Default) { manager.connectBle(BLE_MAC) }
             runCurrent()
             assertIs<RadioConnectionState.Ready>(vm.connectionState.value)
             assertSame(firstServices, manager.services, "Singleton RustHostServices must be reused")
@@ -833,25 +819,24 @@ class AppSessionCoordinatorTest {
 
     @Test
     fun freshPairingFailureRoutesConnectAndCharacteristicErrorsToTransient() {
-        val handle = "AA:BB:CC:DD:EE:FF"
+        val target = PairingTarget.Ble(BleMac.parse("AA:BB:CC:DD:EE:FF"))
         assertEquals(
-            PairingFailure.ConnectionFailed(handle, isAuthenticationFailure = false),
-            freshPairingFailure(handle, MeshLinkConnectException("connect failed")),
+            PairingFailure.ConnectionFailed(target, isAuthenticationFailure = false),
+            freshPairingFailure(target, MeshLinkConnectException("connect failed")),
         )
         assertEquals(
-            PairingFailure.ConnectionFailed(handle, isAuthenticationFailure = false),
-            freshPairingFailure(handle, CharacteristicNotFoundException()),
+            PairingFailure.ConnectionFailed(target, isAuthenticationFailure = false),
+            freshPairingFailure(target, CharacteristicNotFoundException()),
         )
         assertEquals(
-            PairingFailure.ConnectionFailed(handle, isAuthenticationFailure = false),
-            freshPairingFailure(handle, NotificationsNotEnabledException()),
+            PairingFailure.ConnectionFailed(target, isAuthenticationFailure = false),
+            freshPairingFailure(target, NotificationsNotEnabledException()),
         )
     }
 
     @Test
     fun isSavedRadioMatchesMixedCaseBleHandles() = withScope { scope ->
-        val rowId = Uuid.normalized("00000000-0000-0000-0000-000000000033")
-        seedDevices(deviceEntity(rowId, listOf(ConnectionMethod.Bluetooth(rowId, "AA:BB:CC:DD:EE:FF"))))
+        seedDevices(deviceEntity(listOf(RadioEndpoint.Ble(BleMac.parse("AA:BB:CC:DD:EE:FF")))))
         val rt = currentRuntime()
         val manager = AndroidRadioTransport(
             scope = scope,
@@ -880,22 +865,24 @@ class AppSessionCoordinatorTest {
             contactStore = rt.contactStore,
         )
 
-        runCatching { coordinator.connect("aa:bb:cc:dd:ee:ff") }
+        runCatching { coordinator.connect(PairingTarget.Ble(BleMac.parse("aa:bb:cc:dd:ee:ff"))) }
         assertIs<ConnectionAlert.Generic>(ui.connectionAlert.value)
 
-        runCatching { coordinator.connect("11:22:33:44:55:66") }
+        val unknownTarget = PairingTarget.Ble(BleMac.parse("11:22:33:44:55:66"))
+        runCatching { coordinator.connect(unknownTarget) }
         assertEquals(
-            ConnectionAlert.Pairing("11:22:33:44:55:66", PairingFailureKind.TRANSIENT),
+            ConnectionAlert.Pairing(unknownTarget, PairingFailureKind.TRANSIENT),
             ui.connectionAlert.value,
         )
     }
 
-    private fun deviceEntity(id: Uuid, methods: List<ConnectionMethod>) = seedDevice(id, radioId, publicKey, methods)
+    private fun deviceEntity(endpoints: List<RadioEndpoint>) = seedDevice(radioId, publicKey, endpoints)
 
     private companion object {
         const val HOST = "10.0.0.5"
         const val PORT = 4403
         const val BLE_HANDLE = "AA:BB:CC:DD:EE:01"
+        val BLE_MAC: BleMac = BleMac.parse(BLE_HANDLE)
         const val AWAIT_TIMEOUT_MS = 5_000L
         const val AWAIT_POLL_MS = 10L
 

@@ -2,8 +2,10 @@ package one.meshcore.backup
 
 import androidx.compose.runtime.Immutable
 import one.meshcore.avatar.avatarMemoryCacheKey
+import one.meshcore.connection.RadioEndpoint
 import one.meshcore.model.ChannelFloodScope
 import one.meshcore.model.ChannelFloodScopeStorage
+import one.meshcore.model.ChannelKind
 import one.meshcore.model.ContactType
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
@@ -18,7 +20,6 @@ const val CHANNEL_DATA_MIN_FIRMWARE_VERSION = 11
 
 @Immutable
 data class DeviceDto(
-    val id: Uuid,
     val radioID: Uuid,
     val publicKey: ByteArray,
     val nodeName: String,
@@ -49,8 +50,8 @@ data class DeviceDto(
     val advertLocationPolicy: Int,
     val lastConnected: Double,
     val lastContactSync: Long,
-    val isActive: Boolean,
-    val connectionMethods: List<ConnectionMethod> = emptyList(),
+    val pairingState: PairingState = PairingState.PAIRED,
+    val endpoints: List<RadioEndpoint> = emptyList(),
     val knownRegions: List<String> = emptyList(),
     val defaultFloodScopeName: String? = null,
     val preRepeatFrequency: Long? = null,
@@ -68,7 +69,7 @@ data class DeviceDto(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is DeviceDto) return false
-        if (id != other.id || radioID != other.radioID || !publicKey.contentEquals(other.publicKey)) return false
+        if (radioID != other.radioID || !publicKey.contentEquals(other.publicKey)) return false
         if (nodeName != other.nodeName || firmwareVersion != other.firmwareVersion) return false
         if (firmwareVersionString != other.firmwareVersionString || manufacturerName != other.manufacturerName) {
             return false
@@ -88,7 +89,7 @@ data class DeviceDto(
             return false
         }
         if (lastConnected != other.lastConnected || lastContactSync != other.lastContactSync) return false
-        if (isActive != other.isActive || connectionMethods != other.connectionMethods) return false
+        if (pairingState != other.pairingState || endpoints != other.endpoints) return false
         if (knownRegions != other.knownRegions || defaultFloodScopeName != other.defaultFloodScopeName) return false
         if (preRepeatFrequency != other.preRepeatFrequency || preRepeatBandwidth != other.preRepeatBandwidth) {
             return false
@@ -100,8 +101,7 @@ data class DeviceDto(
     }
 
     override fun hashCode(): Int {
-        var r = id.hashCode()
-        r = 31 * r + radioID.hashCode()
+        var r = radioID.hashCode()
         r = 31 * r + publicKey.contentHashCode()
         r = 31 * r + nodeName.hashCode()
         r = 31 * r + firmwareVersion
@@ -131,8 +131,8 @@ data class DeviceDto(
         r = 31 * r + advertLocationPolicy
         r = 31 * r + lastConnected.hashCode()
         r = 31 * r + lastContactSync.hashCode()
-        r = 31 * r + isActive.hashCode()
-        r = 31 * r + connectionMethods.hashCode()
+        r = 31 * r + pairingState.hashCode()
+        r = 31 * r + endpoints.hashCode()
         r = 31 * r + knownRegions.hashCode()
         r = 31 * r + defaultFloodScopeName.hashCode()
         r = 31 * r + preRepeatFrequency.hashCode()
@@ -145,8 +145,8 @@ data class DeviceDto(
     }
 
     override fun toString(): String =
-        "DeviceDto(id=$id, radioID=$radioID, nodeName=$nodeName, firmwareVersion=$firmwareVersion, " +
-            "blePin=[REDACTED], isActive=$isActive)"
+        "DeviceDto(radioID=$radioID, nodeName=$nodeName, firmwareVersion=$firmwareVersion, " +
+            "blePin=[REDACTED], pairingState=$pairingState)"
 }
 
 @Immutable
@@ -178,6 +178,7 @@ data class ContactDto(
     val isMyNode: Boolean = false,
     // Null means never checked; empty string is a checked reading with no version.
     val myNodeFirmwareVersion: String? = null,
+    val isVirtualLocalCli: Boolean = false,
     val textRulesId: Uuid? = null,
     val avatarCacheKey: String? = avatarImageData?.takeIf { it.isNotEmpty() }?.let(::avatarMemoryCacheKey),
 ) {
@@ -201,6 +202,7 @@ data class ContactDto(
         if (nickname != other.nickname || lastMessageDate != other.lastMessageDate) return false
         if (ocvPreset != other.ocvPreset || customOCVArrayString != other.customOCVArrayString) return false
         if (isMyNode != other.isMyNode || myNodeFirmwareVersion != other.myNodeFirmwareVersion) return false
+        if (isVirtualLocalCli != other.isVirtualLocalCli) return false
         return textRulesId == other.textRulesId &&
             avatarCacheKey == other.avatarCacheKey
     }
@@ -232,6 +234,7 @@ data class ContactDto(
         r = 31 * r + (customOCVArrayString?.hashCode() ?: 0)
         r = 31 * r + isMyNode.hashCode()
         r = 31 * r + (myNodeFirmwareVersion?.hashCode() ?: 0)
+        r = 31 * r + isVirtualLocalCli.hashCode()
         r = 31 * r + (textRulesId?.hashCode() ?: 0)
         return 31 * r + (avatarCacheKey?.hashCode() ?: 0)
     }
@@ -241,7 +244,6 @@ data class ContactDto(
 data class ChannelDto(
     val id: Uuid,
     val radioID: Uuid,
-    val index: Int,
     val name: String,
     val secret: ByteArray,
     val isEnabled: Boolean,
@@ -253,7 +255,12 @@ data class ChannelDto(
     val regionScope: String? = null,
     val lastMessageDate: Double? = null,
     val textRulesId: Uuid? = null,
+    val slotIndex: Int? = null,
+    val kind: ChannelKind = ChannelKind.classify(name, secret),
 ) {
+    val isSlotted: Boolean
+        get() = slotIndex != null
+
     val resolvedFloodScopeModeRawValue: String
         get() = floodScopeModeRawValue
             ?: if (regionScope != null) {
@@ -269,7 +276,7 @@ data class ChannelDto(
         if (this === other) return true
         if (other !is ChannelDto) return false
         if (id != other.id || radioID != other.radioID) return false
-        if (index != other.index || name != other.name) return false
+        if (slotIndex != other.slotIndex || kind != other.kind || name != other.name) return false
         if (!secret.contentEquals(other.secret) || isEnabled != other.isEnabled) return false
         if (unreadCount != other.unreadCount || unreadMentionCount != other.unreadMentionCount) return false
         if (notificationLevel != other.notificationLevel || isPinned != other.isPinned) return false
@@ -281,7 +288,8 @@ data class ChannelDto(
     override fun hashCode(): Int {
         var r = id.hashCode()
         r = 31 * r + radioID.hashCode()
-        r = 31 * r + index
+        r = 31 * r + (slotIndex ?: 0)
+        r = 31 * r + kind.hashCode()
         r = 31 * r + name.hashCode()
         r = 31 * r + secret.contentHashCode()
         r = 31 * r + isEnabled.hashCode()
@@ -296,11 +304,106 @@ data class ChannelDto(
     }
 
     override fun toString(): String =
-        "ChannelDto(id=$id, radioID=$radioID, index=$index, name=$name, secret=[REDACTED], " +
+        "ChannelDto(id=$id, radioID=$radioID, slotIndex=$slotIndex, kind=$kind, name=$name, secret=[REDACTED], " +
             "isEnabled=$isEnabled, unreadCount=$unreadCount, unreadMentionCount=$unreadMentionCount, " +
             "notificationLevel=$notificationLevel, isPinned=$isPinned, " +
             "floodScopeModeRawValue=$floodScopeModeRawValue, regionScope=$regionScope, " +
             "lastMessageDate=$lastMessageDate, textRulesId=$textRulesId)"
+}
+
+@Immutable
+sealed interface MessageContent {
+    @Immutable
+    data class Text(val text: String, val hasInlineMedia: Boolean = false) : MessageContent
+
+    @Immutable
+    class McoImageBytes(bytes: ByteArray) : MessageContent {
+        private val rawBytes: ByteArray = bytes.copyOf()
+
+        val bytes: ByteArray
+            get() = rawBytes.copyOf()
+
+        val size: Int
+            get() = rawBytes.size
+
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is McoImageBytes && rawBytes.contentEquals(other.rawBytes))
+
+        override fun hashCode(): Int = rawBytes.contentHashCode()
+
+        override fun toString(): String = "McoImageBytes(size=${rawBytes.size})"
+    }
+
+    @Immutable
+    class MeshSeqBytes(bytes: ByteArray) : MessageContent {
+        private val rawBytes: ByteArray = bytes.copyOf()
+
+        val bytes: ByteArray
+            get() = rawBytes.copyOf()
+
+        val size: Int
+            get() = rawBytes.size
+
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is MeshSeqBytes && rawBytes.contentEquals(other.rawBytes))
+
+        override fun hashCode(): Int = rawBytes.contentHashCode()
+
+        override fun toString(): String = "MeshSeqBytes(size=${rawBytes.size})"
+    }
+}
+
+enum class MessagePayloadKind {
+    TEXT,
+    MCO_IMAGE,
+    MESH_SEQ,
+}
+
+enum class ReactionStatus(val raw: Int) {
+    INCOMING(0),
+    OUTGOING_PENDING(1),
+    OUTGOING_SENT(2),
+    OUTGOING_DELIVERED(3),
+    OUTGOING_FAILED(4),
+    ;
+
+    val isOutgoing: Boolean get() = this != INCOMING
+    val isFailed: Boolean get() = this == OUTGOING_FAILED
+    val isPending: Boolean get() = this == OUTGOING_PENDING
+
+    companion object {
+        fun fromRaw(raw: Int): ReactionStatus? = entries.firstOrNull { it.raw == raw }
+    }
+}
+
+@Immutable
+data class ReactionSummary(val emoji: String, val count: Int)
+
+@Immutable
+data class OutgoingReactionRow(
+    val id: Uuid,
+    val targetMessageID: Uuid,
+    val radioID: Uuid,
+    val contactID: Uuid?,
+    val emoji: String,
+    val senderName: String,
+    val status: ReactionStatus,
+    val failureSeen: Boolean,
+    val receivedAt: Double,
+) {
+    companion object {
+        fun from(dto: ReactionDto): OutgoingReactionRow = OutgoingReactionRow(
+            id = dto.id,
+            targetMessageID = dto.messageID,
+            radioID = dto.radioID,
+            contactID = dto.contactID,
+            emoji = dto.emoji,
+            senderName = dto.senderName,
+            status = dto.status,
+            failureSeen = dto.failureSeen,
+            receivedAt = dto.receivedAt,
+        )
+    }
 }
 
 @Immutable
@@ -325,7 +428,7 @@ data class MessageDto(
     val failureSeen: Boolean = false,
     val timestampCorrected: Boolean,
     val contactID: Uuid? = null,
-    val channelIndex: Int? = null,
+    val channelID: Uuid? = null,
     val sortDateRaw: Double? = null,
     val ackCode: Long? = null,
     val snr: Double? = null,
@@ -347,10 +450,27 @@ data class MessageDto(
     val reactionTargetMessageID: Uuid? = null,
     val reactionSenderName: String? = null,
     val rssi: Int? = null,
+    val payloadKind: MessagePayloadKind = MessagePayloadKind.TEXT,
+    val mediaBlob: ByteArray? = null,
+    val hasWireSendTime: Boolean = true,
+    val hasInlineMedia: Boolean = true,
+    val content: MessageContent = MessageContent.Text(text, hasInlineMedia),
+    val reactionSummaries: List<ReactionSummary> = emptyList(),
 ) {
     val sortDate: Double get() = sortDateRaw ?: createdAt
 
-    val isChannelMessage: Boolean get() = channelIndex != null
+    val isChannelMessage: Boolean get() = channelID != null
+
+    val resolvedContent: MessageContent
+        get() = when (val c = content) {
+            is MessageContent.McoImageBytes, is MessageContent.MeshSeqBytes -> c
+            is MessageContent.Text ->
+                if (c.text == text && c.hasInlineMedia == hasInlineMedia) {
+                    c
+                } else {
+                    MessageContent.Text(text, hasInlineMedia)
+                }
+        }
 
     @Suppress("CyclomaticComplexMethod")
     override fun equals(other: Any?): Boolean {
@@ -364,7 +484,7 @@ data class MessageDto(
         if (maxRetryAttempts != other.maxRetryAttempts || linkPreviewFetched != other.linkPreviewFetched) return false
         if (containsSelfMention != other.containsSelfMention || mentionSeen != other.mentionSeen) return false
         if (failureSeen != other.failureSeen || timestampCorrected != other.timestampCorrected) return false
-        if (contactID != other.contactID || channelIndex != other.channelIndex) return false
+        if (contactID != other.contactID || channelID != other.channelID) return false
         if (sortDateRaw != other.sortDateRaw || ackCode != other.ackCode || snr != other.snr) return false
         if (!pathNodes.contentEquals(other.pathNodes)) return false
         if (!senderKeyPrefix.contentEquals(other.senderKeyPrefix)) return false
@@ -377,7 +497,10 @@ data class MessageDto(
         if (routeType != other.routeType || regionScope != other.regionScope) return false
         if (regionScopeMatches != other.regionScopeMatches) return false
         if (reactionTargetMessageID != other.reactionTargetMessageID) return false
-        return reactionSenderName == other.reactionSenderName && rssi == other.rssi
+        if (reactionSenderName != other.reactionSenderName || rssi != other.rssi) return false
+        if (payloadKind != other.payloadKind || !mediaBlob.contentEquals(other.mediaBlob)) return false
+        if (hasWireSendTime != other.hasWireSendTime || hasInlineMedia != other.hasInlineMedia) return false
+        return content == other.content && reactionSummaries == other.reactionSummaries
     }
 
     override fun hashCode(): Int {
@@ -401,7 +524,7 @@ data class MessageDto(
         r = 31 * r + failureSeen.hashCode()
         r = 31 * r + timestampCorrected.hashCode()
         r = 31 * r + contactID.hashCode()
-        r = 31 * r + channelIndex.hashCode()
+        r = 31 * r + channelID.hashCode()
         r = 31 * r + sortDateRaw.hashCode()
         r = 31 * r + ackCode.hashCode()
         r = 31 * r + snr.hashCode()
@@ -422,7 +545,13 @@ data class MessageDto(
         r = 31 * r + regionScopeMatches.hashCode()
         r = 31 * r + reactionTargetMessageID.hashCode()
         r = 31 * r + reactionSenderName.hashCode()
-        return 31 * r + rssi.hashCode()
+        r = 31 * r + rssi.hashCode()
+        r = 31 * r + payloadKind.hashCode()
+        r = 31 * r + mediaBlob.contentHashCode()
+        r = 31 * r + hasWireSendTime.hashCode()
+        r = 31 * r + hasInlineMedia.hashCode()
+        r = 31 * r + content.hashCode()
+        return 31 * r + reactionSummaries.hashCode()
     }
 }
 
@@ -467,8 +596,9 @@ data class ReactionDto(
     val rawText: String,
     val receivedAt: Double,
     val radioID: Uuid,
-    val channelIndex: Int? = null,
     val contactID: Uuid? = null,
+    val status: ReactionStatus = ReactionStatus.INCOMING,
+    val failureSeen: Boolean = false,
 )
 
 @Immutable
@@ -488,6 +618,7 @@ data class RoomMessageDto(
     val authorName: String? = null,
     val ackCode: Long? = null,
     val roundTripTime: Long? = null,
+    val hasInlineMedia: Boolean = true,
 ) {
     val status: MessageStatus
         get() = MessageStatus.fromRaw(statusRawValue) ?: MessageStatus.DELIVERED
@@ -501,7 +632,8 @@ data class RoomMessageDto(
         if (isFromSelf != other.isFromSelf || deduplicationKey != other.deduplicationKey) return false
         if (statusRawValue != other.statusRawValue || retryAttempt != other.retryAttempt) return false
         if (maxRetryAttempts != other.maxRetryAttempts || failureSeen != other.failureSeen) return false
-        return authorName == other.authorName && ackCode == other.ackCode && roundTripTime == other.roundTripTime
+        if (authorName != other.authorName || ackCode != other.ackCode) return false
+        return roundTripTime == other.roundTripTime && hasInlineMedia == other.hasInlineMedia
     }
 
     override fun hashCode(): Int {
@@ -519,7 +651,8 @@ data class RoomMessageDto(
         r = 31 * r + failureSeen.hashCode()
         r = 31 * r + (authorName?.hashCode() ?: 0)
         r = 31 * r + (ackCode?.hashCode() ?: 0)
-        return 31 * r + (roundTripTime?.hashCode() ?: 0)
+        r = 31 * r + (roundTripTime?.hashCode() ?: 0)
+        return 31 * r + hasInlineMedia.hashCode()
     }
 }
 

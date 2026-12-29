@@ -17,9 +17,15 @@ private final class FloodRetryBridgeObserver: FfiFloodRetryObserver {
 private func makeRemoteTarget(
   publicKey: Data,
   priority: MeshRequestPriority
-) -> FfiRemoteTarget {
-  FfiRemoteTarget(
-    publicKey: publicKey,
+) throws -> FfiRemoteTarget {
+  let key: PublicKey
+  do {
+    key = try PublicKey(data: publicKey)
+  } catch {
+    throw RemoteNodeError.invalidResponse
+  }
+  return FfiRemoteTarget(
+    publicKey: key,
     isBackground: priority == .background,
     allowFloodFallback: true
   )
@@ -77,8 +83,8 @@ public actor RemoteNodeService {
   }
 
   public func retrievePassword(forNodeKey publicKey: Data) async -> String? {
-    guard !publicKey.isEmpty else { return nil }
-    if case let .found(secretData) = host.secretStore.loadSecret(publicKey: publicKey) {
+    guard let key = try? PublicKey(data: publicKey) else { return nil }
+    if case let .found(secretData) = host.secretStore.loadSecret(publicKey: key) {
       return String(data: secretData, encoding: .utf8)
     }
     return nil
@@ -86,7 +92,13 @@ public actor RemoteNodeService {
 
   public func storePassword(_ password: String, forNodeKey publicKey: Data) async throws {
     guard !publicKey.isEmpty else { return }
-    switch host.secretStore.saveSecret(publicKey: publicKey, secretUtf8: Data(password.utf8)) {
+    let key: PublicKey
+    do {
+      key = try PublicKey(data: publicKey)
+    } catch {
+      throw RemoteNodeError.sendFailed(error.localizedDescription)
+    }
+    switch host.secretStore.saveSecret(publicKey: key, secretUtf8: Data(password.utf8)) {
     case .ok:
       return
     case .deviceLocked:
@@ -102,7 +114,13 @@ public actor RemoteNodeService {
 
   public func deletePassword(forNodeKey publicKey: Data) async throws {
     guard !publicKey.isEmpty else { return }
-    switch host.secretStore.deleteSecret(publicKey: publicKey) {
+    let key: PublicKey
+    do {
+      key = try PublicKey(data: publicKey)
+    } catch {
+      throw RemoteNodeError.sendFailed(error.localizedDescription)
+    }
+    switch host.secretStore.deleteSecret(publicKey: key) {
     case .ok:
       return
     case .deviceLocked:
@@ -366,7 +384,7 @@ public actor RemoteNodeService {
     let target = CommandAuditLogger.target(for: session.role)
     auditLogger.logStatusRequest(target: target, publicKey: session.publicKey)
     try requireActiveRadio(session.radioID)
-    let ffiTarget = makeRemoteTarget(publicKey: session.publicKey, priority: priority)
+    let ffiTarget = try makeRemoteTarget(publicKey: session.publicKey, priority: priority)
     let ffiResponse = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.requestRemoteStatus(
         target: ffiTarget,
@@ -394,7 +412,7 @@ public actor RemoteNodeService {
     let target = CommandAuditLogger.target(for: session.role)
     auditLogger.logTelemetryRequest(target: target, publicKey: session.publicKey)
     try requireActiveRadio(session.radioID)
-    let ffiTarget = makeRemoteTarget(publicKey: session.publicKey, priority: priority)
+    let ffiTarget = try makeRemoteTarget(publicKey: session.publicKey, priority: priority)
     let decoded = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.requestRemoteTelemetry(target: ffiTarget, clock: clock, cancel: cancel)
     }
@@ -413,7 +431,7 @@ public actor RemoteNodeService {
   ) async throws -> MC1Services.OwnerInfoResponse {
     let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
     guard session.role != .sensor else { throw RemoteNodeError.invalidResponse }
-    let ffiTarget = makeRemoteTarget(publicKey: session.publicKey, priority: priority)
+    let ffiTarget = try makeRemoteTarget(publicKey: session.publicKey, priority: priority)
     let info = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.requestRemoteOwnerInfo(target: ffiTarget, clock: clock, cancel: cancel)
     }
@@ -497,10 +515,16 @@ public actor RemoteNodeService {
     } else {
       .storeOrDelete(remember: false)
     }
+    let key: PublicKey
+    do {
+      key = try PublicKey(data: publicKey)
+    } catch {
+      throw RemoteNodeError.loginFailed(error.localizedDescription)
+    }
     return try await Self.performLogin(
       host: host,
       target: .node(
-        publicKey: publicKey,
+        publicKey: key,
         role: role.rawValue,
         name: name,
         password: source,
@@ -522,7 +546,7 @@ public actor RemoteNodeService {
     expectedRadioID: UUID? = nil
   ) async throws -> MC1Services.NeighboursResponse {
     let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    let target = makeRemoteTarget(publicKey: session.publicKey, priority: priority)
+    let target = try makeRemoteTarget(publicKey: session.publicKey, priority: priority)
     let result = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.requestRemoteNeighbours(
         target: target,
@@ -1029,7 +1053,12 @@ public actor BinaryProtocolService {
     priority: MeshRequestPriority = .interactive
   ) async throws -> MC1Services.TelemetryResponse {
     try requireActiveRadio()
-    let target = makeRemoteTarget(publicKey: publicKey, priority: priority)
+    let target: FfiRemoteTarget
+    do {
+      target = try makeRemoteTarget(publicKey: publicKey, priority: priority)
+    } catch {
+      throw MeshCoreError.invalidInput("Invalid public key length: \(publicKey.count)")
+    }
     do {
       let decoded = try await host.runRemoteAsyncOp { runtime, clock, cancel in
         try await runtime.requestRemoteTelemetry(
@@ -1053,12 +1082,12 @@ public actor BinaryProtocolService {
   ) async throws -> MC1Services.TraceExecutionResult {
     let activeRadioID = try requireActiveRadio()
     let resolvedTag = tag ?? host.nextTraceTag()
-    let rawRadioID = activeRadioID.ffiBytes
+    let ffiRadioID = RadioId(activeRadioID)
     let ffiMode = mode.ffiValue
     do {
       let output = try await host.runCancellableAsyncOp { runtime, clock, cancel in
         try await runtime.executeTrace(
-          radioId: rawRadioID,
+          radioId: ffiRadioID,
           tag: resolvedTag,
           flags: flags,
           path: path,

@@ -61,8 +61,8 @@ class MessageTargetTest {
     @Test
     fun channelIdDerivesFromSecretDigestNotRawSecretOrIndex() {
         val secret = ByteArray(CHANNEL_SECRET_BYTES) { 0x5A }
-        val first = MessageTarget(channel(id = Uuid.normalized(ROW_A), index = 0, secret = secret))
-        val second = MessageTarget(channel(id = Uuid.normalized(ROW_B), index = 7, secret = secret))
+        val first = MessageTarget(channel(id = Uuid.normalized(ROW_A), slotIndex = 0, secret = secret))
+        val second = MessageTarget(channel(id = Uuid.normalized(ROW_B), slotIndex = 7, secret = secret))
         assertEquals(first.id, second.id)
         assertEquals(MessageTargetKind.CHANNEL, first.kind)
         assertFalse(first.id.contains(secret.toLowercaseHex()))
@@ -100,9 +100,9 @@ class MessageTargetTest {
         )
         val shared = ByteArray(CHANNEL_SECRET_BYTES) { 0x0B }
         val channels = listOf(
-            channel(index = 0, name = "DupA", secret = shared),
-            channel(index = 1, name = "DupB", secret = shared),
-            channel(index = 2, name = "Unique", secret = ByteArray(CHANNEL_SECRET_BYTES) { 0x0C }),
+            channel(slotIndex = 0, name = "DupA", secret = shared),
+            channel(slotIndex = 1, name = "DupB", secret = shared),
+            channel(slotIndex = 2, name = "Unique", secret = ByteArray(CHANNEL_SECRET_BYTES) { 0x0C }),
         )
         val targets = buildMessageTargets(chatContacts(contacts), channels)
         assertEquals(listOf("Person"), targets.filter { it.kind == MessageTargetKind.CONTACT }.map { it.displayName })
@@ -113,8 +113,8 @@ class MessageTargetTest {
     fun channelResolveFailsSafeOnDuplicateOrMissingDigest() {
         val secret = ByteArray(CHANNEL_SECRET_BYTES) { 0x09 }
         val channels = listOf(
-            channel(index = 0, name = "Dup0", secret = secret),
-            channel(index = 1, name = "Dup1", secret = secret),
+            channel(slotIndex = 0, name = "Dup0", secret = secret),
+            channel(slotIndex = 1, name = "Dup1", secret = secret),
         )
         val id = MessageTarget(channels[0]).id
         assertTrue(resolveUniqueChannels(listOf(id), channels).isEmpty())
@@ -192,6 +192,28 @@ class MessageTargetTest {
     }
 
     @Test
+    fun sendMessageShortcutSpecsAndResolveContactExcludeVirtualLocalCli() {
+        val virtualCli = contact(
+            ContactSeed(
+                id = Uuid.normalized(ROW_B),
+                name = "Local CLI",
+                keyByte = 0x22,
+                isVirtualLocalCli = true,
+            ),
+        )
+        val alice = contact(ContactSeed(name = "Alice"))
+        val contacts = listOf(virtualCli, alice)
+        val channels = listOf(channel(name = "Ops", secret = ByteArray(CHANNEL_SECRET_BYTES) { 0x0A }))
+
+        val specs = sendMessageShortcutSpecs(contacts, channels)
+        assertEquals(listOf("Alice", "Ops"), specs.map { it.displayName })
+        assertNull(resolveContactTarget(virtualCli.name, contacts))
+        assertNull(resolveContactTarget(virtualCli.id.value, contacts))
+        assertNull(resolveContactTarget(MessageTarget(virtualCli).id, contacts))
+        assertEquals(alice.id, resolveContactTarget(alice.name, contacts)?.id)
+    }
+
+    @Test
     fun sendMessageShortcutSpecsUseRowIdsAndCapTheList() {
         val contacts = listOf(contact(ContactSeed(name = "Alice")))
         val channels = listOf(channel(name = "Ops", secret = ByteArray(CHANNEL_SECRET_BYTES) { 0x0A }))
@@ -203,6 +225,25 @@ class MessageTargetTest {
         assertEquals(1, sendMessageShortcutSpecs(contacts, channels, maxCount = 1).size)
     }
 
+    @Test
+    fun sendMessageShortcutSpecsExcludeUnslottedChannels() {
+        val slotted = channel(
+            id = Uuid.normalized(ROW_A),
+            slotIndex = 1,
+            name = "#active",
+            secret = ByteArray(CHANNEL_SECRET_BYTES) { 0x0A },
+        )
+        val unslotted = channel(
+            id = Uuid.normalized(ROW_B),
+            slotIndex = null,
+            name = "#archived",
+            secret = ByteArray(CHANNEL_SECRET_BYTES) { 0x0B },
+        )
+        val specs = sendMessageShortcutSpecs(emptyList(), listOf(slotted, unslotted))
+        assertEquals(listOf("#active"), specs.map { it.displayName })
+        assertEquals(listOf(slotted.id.value), specs.map { it.rowId })
+    }
+
     private data class ContactSeed(
         val id: Uuid = Uuid.normalized(ROW_A),
         val radio: Uuid = RADIO,
@@ -210,6 +251,7 @@ class MessageTargetTest {
         val type: Int = ContactType.CHAT.raw,
         val publicKey: ByteArray? = null,
         val keyByte: Int = 0x11,
+        val isVirtualLocalCli: Boolean = false,
     )
 
     private fun contact(seed: ContactSeed = ContactSeed()): ContactDto = testContactDto(
@@ -218,21 +260,22 @@ class MessageTargetTest {
         publicKey = seed.publicKey ?: ByteArray(PUBLIC_KEY_BYTES) { seed.keyByte.toByte() },
         name = seed.name,
         typeRawValue = seed.type,
+        isVirtualLocalCli = seed.isVirtualLocalCli,
     )
 
     private fun channel(
         id: Uuid = Uuid.normalized(ROW_A),
-        index: Int = 0,
+        slotIndex: Int? = 0,
         name: String = "Ops",
         secret: ByteArray,
     ): ChannelDto = ChannelDto(
         id = id,
         radioID = RADIO,
-        index = index,
         name = name,
         secret = secret,
         isEnabled = true,
         unreadCount = 0,
+        slotIndex = slotIndex,
     )
 
     private companion object {

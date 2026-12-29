@@ -36,7 +36,7 @@ class SendDMViewModelTest {
             val uniqueKeyContacts = contacts.mapIndexed { idx, c ->
                 c.copy(publicKey = ByteArray(32) { (idx + 1).toByte() })
             }
-            val device = seedDevice(ChatFixtures.freshUuid(), ChatFixtures.RADIO, ByteArray(32) { 0x7F }, emptyList())
+            val device = seedDevice(ChatFixtures.RADIO, ByteArray(32) { 0x7F }, emptyList())
             runtime.seedBackup(devices = listOf(device), contacts = uniqueKeyContacts)
             block(runtime, ContactService(runtime.contactStore, now = { 0L }, engine = runtime.host))
         }

@@ -17,49 +17,83 @@ import one.meshcore.notification.ConversationTarget
 
 fun NavigationCoordinator.openDirectNotification(open: NotificationConversationOpen): Boolean {
     val direct = ConversationKey(open.conversationKey).target() as? ConversationTarget.Direct ?: return false
-    navigateToChat(contactId = direct.contactID.value, scrollToMessageId = open.messageId)
+    navigateToChat(
+        contact = ContactRef.ById(direct.contactID),
+        scrollToMessageId = open.messageId?.let(Uuid::parseOrNull),
+    )
     return true
 }
 
 fun NavigationCoordinator.navigateToChat(
-    contactId: String,
-    scrollToMessageId: String? = null,
+    contact: ContactRef,
+    scrollToMessageId: Uuid? = null,
     displayTitle: String? = null,
     deliveryMode: ChatScrollDeliveryMode = ChatScrollDeliveryMode.EDGE_FALLBACK,
     highlightTokens: List<String> = emptyList(),
 ) {
     openChatRoute(
-        ChatRoute.Direct(contactId, displayTitle = displayTitle),
+        ChatRoute.Direct(contact, displayTitle = displayTitle),
         scrollToMessageId = scrollToMessageId,
         deliveryMode = deliveryMode,
         highlightTokens = highlightTokens,
     )
 }
 
-fun NavigationCoordinator.navigateToNewChat(contactId: String, displayTitle: String? = null) {
-    openChatRoute(ChatRoute.Direct(contactId, displayTitle = displayTitle), scrollToMessageId = null)
+fun NavigationCoordinator.navigateToChat(
+    contactId: Uuid,
+    scrollToMessageId: Uuid? = null,
+    displayTitle: String? = null,
+    deliveryMode: ChatScrollDeliveryMode = ChatScrollDeliveryMode.EDGE_FALLBACK,
+    highlightTokens: List<String> = emptyList(),
+) = navigateToChat(
+    contact = ContactRef.ById(contactId),
+    scrollToMessageId = scrollToMessageId,
+    displayTitle = displayTitle,
+    deliveryMode = deliveryMode,
+    highlightTokens = highlightTokens,
+)
+
+fun NavigationCoordinator.navigateToNewChat(contact: ContactRef, displayTitle: String? = null) {
+    openChatRoute(ChatRoute.Direct(contact, displayTitle = displayTitle), scrollToMessageId = null)
+}
+
+fun NavigationCoordinator.navigateToNewChat(contactId: Uuid, displayTitle: String? = null) =
+    navigateToNewChat(contact = ContactRef.ById(contactId), displayTitle = displayTitle)
+
+fun NavigationCoordinator.navigateToChannel(
+    channel: ChannelRef,
+    scrollToMessageId: Uuid? = null,
+    displayTitle: String? = null,
+    deliveryMode: ChatScrollDeliveryMode = ChatScrollDeliveryMode.EDGE_FALLBACK,
+    highlightTokens: List<String> = emptyList(),
+) {
+    openChatRoute(
+        ChatRoute.Channel(channel, displayTitle = displayTitle),
+        scrollToMessageId = scrollToMessageId,
+        deliveryMode = deliveryMode,
+        highlightTokens = highlightTokens,
+    )
 }
 
 fun NavigationCoordinator.navigateToChannel(
-    channelId: String,
-    scrollToMessageId: String? = null,
+    channelId: Uuid,
+    scrollToMessageId: Uuid? = null,
     displayTitle: String? = null,
     deliveryMode: ChatScrollDeliveryMode = ChatScrollDeliveryMode.EDGE_FALLBACK,
     highlightTokens: List<String> = emptyList(),
-) {
-    openChatRoute(
-        ChatRoute.Channel(channelId, displayTitle = displayTitle),
-        scrollToMessageId = scrollToMessageId,
-        deliveryMode = deliveryMode,
-        highlightTokens = highlightTokens,
-    )
-}
+) = navigateToChannel(
+    channel = ChannelRef.ById(channelId),
+    scrollToMessageId = scrollToMessageId,
+    displayTitle = displayTitle,
+    deliveryMode = deliveryMode,
+    highlightTokens = highlightTokens,
+)
 
 fun NavigationCoordinator.navigateToRoom(
     sessionId: String,
     displayTitle: String? = null,
     isConnected: Boolean = true,
-    scrollToMessageId: String? = null,
+    scrollToMessageId: Uuid? = null,
     allowDisconnectedHistory: Boolean = false,
     highlightTokens: List<String> = emptyList(),
 ) {
@@ -84,7 +118,7 @@ fun NavigationCoordinator.clearChatRouteIfMatching(matches: (ChatRoute) -> Boole
 
 private fun NavigationCoordinator.openChatRoute(
     route: ChatRoute,
-    scrollToMessageId: String?,
+    scrollToMessageId: Uuid?,
     deliveryMode: ChatScrollDeliveryMode = ChatScrollDeliveryMode.EDGE_FALLBACK,
     highlightTokens: List<String> = emptyList(),
 ) {
@@ -93,7 +127,7 @@ private fun NavigationCoordinator.openChatRoute(
         ChatScrollRequest(
             requestID = Uuid.random(),
             conversationID = route.conversationId,
-            messageID = Uuid.normalized(it),
+            messageID = it,
             deliveryMode = deliveryMode,
             highlightTokens = highlightTokens,
         )
@@ -132,9 +166,9 @@ fun NavigationCoordinator.consumePendingScrollRequest(requestID: Uuid): Boolean 
     return true
 }
 
-fun NavigationCoordinator.clearSelectedContactIfMatching(contactId: String) {
+fun NavigationCoordinator.clearSelectedContactIfMatching(contact: ContactRef) {
     val nodesStack = backStackOf(AppTab.NODES)
-    val newNodes = nodesStack.filterNot { it.matchesContact(contactId) }
+    val newNodes = nodesStack.filterNot { it.matchesContact(contact) }
     if (newNodes.size != nodesStack.size) {
         updateBackStacks { current ->
             if (newNodes.isEmpty()) current - AppTab.NODES else current + (AppTab.NODES to newNodes)
@@ -142,7 +176,7 @@ fun NavigationCoordinator.clearSelectedContactIfMatching(contactId: String) {
     }
 
     val chatsStack = backStackOf(AppTab.CHATS)
-    val newChats = chatsStack.filterNot { it.matchesContact(contactId) }
+    val newChats = chatsStack.filterNot { it.matchesContact(contact) }
     if (newChats.size != chatsStack.size) {
         updateBackStacks { current ->
             if (newChats.isEmpty()) current - AppTab.CHATS else current + (AppTab.CHATS to newChats)
@@ -150,13 +184,14 @@ fun NavigationCoordinator.clearSelectedContactIfMatching(contactId: String) {
     }
 }
 
-private fun sameContactId(a: String, b: String): Boolean = runCatching {
-    Uuid.normalized(a) == Uuid.normalized(b)
-}.getOrElse { a.equals(b, ignoreCase = true) }
+fun NavigationCoordinator.clearSelectedContactIfMatching(contactId: Uuid) =
+    clearSelectedContactIfMatching(ContactRef.ById(contactId))
 
-private fun NavKey.matchesContact(contactId: String): Boolean = when (this) {
-    is NavKey.ContactDetail -> sameContactId(this.contactId, contactId)
-    is NavKey.SavedHistory -> sameContactId(this.contactId, contactId)
+private fun sameContact(a: ContactRef, b: ContactRef): Boolean = a.routeKey == b.routeKey
+
+private fun NavKey.matchesContact(contact: ContactRef): Boolean = when (this) {
+    is NavKey.ContactDetail -> sameContact(this.contact, contact)
+    is NavKey.SavedHistory -> sameContact(this.contact, contact)
     else -> false
 }
 
@@ -180,46 +215,53 @@ fun NavigationCoordinator.navigateToContacts() {
     setSelectedTab(AppTab.NODES)
 }
 
-fun NavigationCoordinator.navigateToContactDetail(contactId: String) {
+fun NavigationCoordinator.navigateToContactDetail(contact: ContactRef) {
     if (nodesShowingBlocked.value || nodesShowingWatchlist.value) {
         val current = backStackOf(AppTab.NODES).filterNot { it is NavKey.SavedHistory }
         val next = if (current.lastOrNull() is NavKey.ContactDetail) {
-            current.dropLast(1) + NavKey.ContactDetail(contactId)
+            current.dropLast(1) + NavKey.ContactDetail(contact)
         } else {
-            current + NavKey.ContactDetail(contactId)
+            current + NavKey.ContactDetail(contact)
         }
         updateBackStacks { it + (AppTab.NODES to next) }
     } else {
-        replaceTop(AppTab.NODES, NavKey.ContactDetail(contactId))
+        replaceTop(AppTab.NODES, NavKey.ContactDetail(contact))
     }
     setSelectedTab(AppTab.NODES)
 }
 
-fun NavigationCoordinator.navigateToContactDetailFromChat(contactId: String) {
+fun NavigationCoordinator.navigateToContactDetail(contactId: Uuid) = navigateToContactDetail(ContactRef.ById(contactId))
+
+fun NavigationCoordinator.navigateToContactDetailFromChat(contact: ContactRef) {
     val stack = backStackOf(AppTab.CHATS)
     val top = stack.lastOrNull()
-    if (top is NavKey.ContactDetail && top.contactId == contactId && top.fromDirectChat) {
+    if (top is NavKey.ContactDetail && sameContact(top.contact, contact) && top.fromDirectChat) {
         return
     }
-    push(AppTab.CHATS, NavKey.ContactDetail(contactId, fromDirectChat = true))
+    push(AppTab.CHATS, NavKey.ContactDetail(contact, fromDirectChat = true))
 }
 
-fun NavigationCoordinator.showSavedHistory(contactId: String) {
+fun NavigationCoordinator.navigateToContactDetailFromChat(contactId: Uuid) =
+    navigateToContactDetailFromChat(ContactRef.ById(contactId))
+
+fun NavigationCoordinator.showSavedHistory(contact: ContactRef) {
     val tab = selectedTab.value
     val chatTop = backStackOf(AppTab.CHATS).lastOrNull()
     if (tab == AppTab.CHATS && chatTop is NavKey.ContactDetail && chatTop.fromDirectChat) {
-        if (chatTop.contactId == contactId) {
-            push(AppTab.CHATS, NavKey.SavedHistory(contactId, fromDirectChat = true))
+        if (sameContact(chatTop.contact, contact)) {
+            push(AppTab.CHATS, NavKey.SavedHistory(contact, fromDirectChat = true))
         }
         return
     }
     val nodesStack = backStackOf(AppTab.NODES)
     if (nodesStack.lastOrNull() is NavKey.SavedHistory) return
-    if (nodesStack.none { it is NavKey.ContactDetail && it.contactId == contactId }) {
-        push(AppTab.NODES, NavKey.ContactDetail(contactId))
+    if (nodesStack.none { it is NavKey.ContactDetail && sameContact(it.contact, contact) }) {
+        push(AppTab.NODES, NavKey.ContactDetail(contact))
     }
-    push(AppTab.NODES, NavKey.SavedHistory(contactId, fromDirectChat = false))
+    push(AppTab.NODES, NavKey.SavedHistory(contact, fromDirectChat = false))
 }
+
+fun NavigationCoordinator.showSavedHistory(contactId: Uuid) = showSavedHistory(ContactRef.ById(contactId))
 
 fun NavigationCoordinator.dismissSavedHistory() {
     val tab = selectedTab.value
@@ -312,6 +354,7 @@ private suspend fun enqueueContactShortcut(enqueue: ShortcutEnqueue, targetId: U
 private suspend fun enqueueChannelShortcut(enqueue: ShortcutEnqueue, targetId: Uuid): SendMessageShortcutOutcome {
     val channel = enqueue.fetchChannel(targetId) ?: return SendMessageShortcutOutcome.InvalidRecipient
     if (channel.radioID != enqueue.currentRadioId) return SendMessageShortcutOutcome.MustForeground
+    if (channel.slotIndex == null) return SendMessageShortcutOutcome.InvalidRecipient
     val budget = channelShortcutBudgetBytes(enqueue.localNodeName)
     if (enqueue.request.text.encodeToByteArray().size > budget) return SendMessageShortcutOutcome.MessageTooLong
     enqueue.enqueueChannel(channel)
@@ -361,7 +404,7 @@ fun MessageTarget(dto: ChannelDto): MessageTarget = MessageTarget(
 )
 
 fun chatContacts(contacts: List<ContactDto>): List<ContactDto> =
-    contacts.filter { it.typeRawValue == ContactType.CHAT.raw }
+    contacts.filter { it.typeRawValue == ContactType.CHAT.raw && !it.isVirtualLocalCli }
 
 data class SendMessageShortcutSpec(
     val shortcutId: String,
@@ -381,10 +424,11 @@ fun sendMessageShortcutSpecs(
     maxCount: Int = MAX_SEND_MESSAGE_SHORTCUTS,
 ): List<SendMessageShortcutSpec> {
     val chat = chatContacts(contacts)
-    return buildMessageTargets(chat, channels).take(maxCount).mapNotNull { target ->
+    val slottedChannels = channels.filter { it.isSlotted }
+    return buildMessageTargets(chat, slottedChannels).take(maxCount).mapNotNull { target ->
         val rowId = when (target.kind) {
             MessageTargetKind.CONTACT -> chat.firstOrNull { MessageTarget(it).id == target.id }?.id?.value
-            MessageTargetKind.CHANNEL -> channels.firstOrNull { MessageTarget(it).id == target.id }?.id?.value
+            MessageTargetKind.CHANNEL -> slottedChannels.firstOrNull { MessageTarget(it).id == target.id }?.id?.value
         } ?: return@mapNotNull null
         SendMessageShortcutSpec(
             shortcutId = SEND_MESSAGE_SHORTCUT_ID_PREFIX + rowId,

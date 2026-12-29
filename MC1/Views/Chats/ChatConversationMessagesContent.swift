@@ -54,20 +54,58 @@ struct ChatConversationMessagesContent: View {
   // MARK: - Body
 
   var body: some View {
-    Group {
-      if viewModel.renderState.phase == .loaded, viewModel.messages.isEmpty {
-        emptyState
-      } else if viewModel.messages.isEmpty {
-        Color.clear
-      } else if case .withhold = firstSnapshotDecision {
-        // Same blank canvas a cold open shows while its fetch is in flight: a
-        // warm page from a previous open must not become the list's first
-        // snapshot, or the one-shot divider positioning is spent on it.
-        Color.clear
-      } else {
-        messagesList
+    VStack(spacing: 0) {
+      Group {
+        if viewModel.renderState.phase == .loaded, viewModel.messages.isEmpty {
+          emptyState
+        } else if viewModel.messages.isEmpty {
+          Color.clear
+        } else if case .withhold = firstSnapshotDecision {
+          // Same blank canvas a cold open shows while its fetch is in flight: a
+          // warm page from a previous open must not become the list's first
+          // snapshot, or the one-shot divider positioning is spent on it.
+          Color.clear
+        } else {
+          messagesList
+        }
+      }
+      if !viewModel.failedOutgoingReactions.isEmpty {
+        failedOutgoingReactionsBar
       }
     }
+  }
+
+  private var failedOutgoingReactionsBar: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      ForEach(viewModel.failedOutgoingReactions) { reaction in
+        HStack(spacing: 8) {
+          Image(systemName: "exclamationmark.circle.fill")
+            .foregroundStyle(.red)
+          Text(reaction.emoji)
+            .font(.subheadline)
+          Text(L10n.Chats.Chats.Row.failedSend)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          Spacer(minLength: 4)
+          Button(L10n.Chats.Chats.Message.Action.retry) {
+            Task { await viewModel.retryReaction(reaction) }
+          }
+          .font(.caption.weight(.semibold))
+          .buttonStyle(.bordered)
+          Button(role: .destructive) {
+            Task { await viewModel.deleteReaction(reaction) }
+          } label: {
+            Image(systemName: "trash")
+              .font(.caption)
+          }
+          .buttonStyle(.borderless)
+          .accessibilityLabel(L10n.Chats.Chats.Message.Action.delete)
+        }
+      }
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
+    .background(theme.surfaces?.canvas ?? Color(.systemBackground))
   }
 
   // MARK: - Messages List
@@ -173,7 +211,7 @@ struct ChatConversationMessagesContent: View {
         onTranslationAction: { messageID in
           onTranslationAction(messageID)
         },
-        onToggleMeshSeqPlayback: { messageID, index, canonicalText, defaultLoop in
+        onToggleMeshSeqPlayback: { messageID, index, summary in
           let target = MeshSeqPlaybackTarget.message(
             id: messageID,
             index: index,
@@ -181,11 +219,10 @@ struct ChatConversationMessagesContent: View {
           )
           appState.meshSeqPlaybackController.togglePlay(
             target: target,
-            canonicalText: canonicalText,
-            defaultLoop: defaultLoop
+            summary: summary
           )
         },
-        onToggleMeshSeqLoop: { messageID, index, canonicalText, defaultLoop in
+        onToggleMeshSeqLoop: { messageID, index, summary in
           let target = MeshSeqPlaybackTarget.message(
             id: messageID,
             index: index,
@@ -193,8 +230,7 @@ struct ChatConversationMessagesContent: View {
           )
           appState.meshSeqPlaybackController.toggleLoop(
             target: target,
-            canonicalText: canonicalText,
-            defaultLoop: defaultLoop
+            summary: summary
           )
         }
       ),
@@ -342,7 +378,7 @@ private struct ChannelEmptyMessagesView: View {
       conversationType: .channel(ChannelDTO(
         id: UUID(),
         radioID: UUID(),
-        index: 1,
+        slotIndex: 1,
         name: "General",
         secret: Data(),
         isEnabled: true,

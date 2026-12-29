@@ -14,8 +14,9 @@ import one.meshcore.connection.RadioConnectionState
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.rust.RustRuntimeHostProvider
-import one.meshcore.rustffi.toFfiBytes
-import one.meshcore.rustffi.toMc1Uuid
+import one.meshcore.rust.ffi.toFfiBytes
+import one.meshcore.rust.ffi.toFfiRadioId
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.suspendRunCatching
 import uniffi.mc1_app.PushEvent
 import uniffi.mc1_app.WatchlistRefreshScope
@@ -127,7 +128,7 @@ class WatchlistRefreshCoordinator(
         suspendRunCatching {
             rustHostProvider.awaitHost().dispatch(
                 FfiSessionAction.ClearWatchlistFailure(
-                    radioId = contact.radioID.toFfiBytes(),
+                    radioId = contact.radioID.toFfiRadioId(),
                     contactId = contact.id.toFfiBytes(),
                 ),
             )
@@ -427,7 +428,7 @@ class WatchlistRefreshCoordinator(
     }
 
     private suspend fun fetchFailures(radioID: Uuid): Map<Uuid, WatchlistFailure> = suspendRunCatching {
-        rustHostProvider.awaitHost().fetchWatchlistFailures(radioID.toFfiBytes()).associate { entry ->
+        rustHostProvider.awaitHost().fetchWatchlistFailures(radioID.toFfiRadioId()).associate { entry ->
             entry.contactId.toMc1Uuid() to WatchlistFailure(
                 kind = entry.kind.toDomain(),
                 failedAtEpochSeconds = entry.failedAtUnix.toDouble(),

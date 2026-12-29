@@ -47,7 +47,7 @@ struct ChatViewModelFailedSendTests {
     ChannelDTO(
       id: id,
       radioID: radioID,
-      index: index,
+      slotIndex: index,
       name: "General",
       secret: Data(),
       isEnabled: true,
@@ -78,7 +78,7 @@ struct ChatViewModelFailedSendTests {
   private func makeMessage(
     radioID: UUID,
     contactID: UUID? = nil,
-    channelIndex: UInt8? = nil,
+    channelID: UUID? = nil,
     text: String = "hello",
     status: MessageStatus = .failed
   ) -> MessageDTO {
@@ -86,7 +86,7 @@ struct ChatViewModelFailedSendTests {
       id: UUID(),
       radioID: radioID,
       contactID: contactID,
-      channelIndex: channelIndex,
+      channelID: channelID,
       text: text,
       timestamp: 1_700_000_000,
       createdAt: Date(),
@@ -191,13 +191,13 @@ struct ChatViewModelFailedSendTests {
     let channel = makeChannel(radioID: radioID, index: 2)
     let session = makeRoom(radioID: radioID)
     try await store.saveChannel(channel)
-    let savedChannel = try #require(try await store.fetchChannel(radioID: radioID, index: channel.index))
+    let savedChannel = try #require(try await store.fetchChannel(id: channel.id))
     try await store.saveRemoteNodeSessionDTO(session)
     try await store.saveMessage(
       makeMessage(radioID: radioID, contactID: contact.id, status: .failed)
     )
     try await store.saveMessage(
-      makeMessage(radioID: radioID, channelIndex: savedChannel.index, status: .failed)
+      makeMessage(radioID: radioID, channelID: savedChannel.id, status: .failed)
     )
     try await store.saveRoomMessage(
       RoomMessageDTO(
@@ -318,7 +318,7 @@ struct ChatViewModelFailedSendTests {
     ))
     #expect(!viewModel.shouldRefreshFailedSendIndicators(
       for: .channelMessageReceived(
-        message: message, channelIndex: 0, scope: scope
+        message: message, channelID: UUID(), scope: scope
       )
     ))
     #expect(!viewModel.shouldRefreshFailedSendIndicators(
@@ -417,7 +417,7 @@ struct ChatViewModelFailedSendTests {
     let channel = makeChannel(radioID: radioID, index: 3)
     try await store.saveChannel(channel)
     try await store.saveMessage(
-      makeMessage(radioID: radioID, channelIndex: channel.index, status: .failed)
+      makeMessage(radioID: radioID, channelID: channel.id, status: .failed)
     )
 
     let chatViewModel = ChatViewModel()

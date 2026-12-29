@@ -76,28 +76,29 @@ enum ChatConversationType {
     }
   }
 
-  /// Stable key for the per-radio draft store. The channel case keys on the slot
-  /// `index`, not `conversationID` (a UUID), to align with the slot-based draft
-  /// cleanup on channel delete, sync prune, and backup-import relocation.
   var draftConversationID: ChatConversationID {
     switch self {
     case let .dm(contact):
       .dm(radioID: contact.radioID, contactID: contact.id)
     case let .channel(channel):
-      .channel(radioID: channel.radioID, channelIndex: channel.index)
+      .channel(radioID: channel.radioID, channelID: channel.id)
     }
   }
 
-  /// Key for the shared `ChatCoordinator` in `ChatCoordinatorRegistry`. Coincides
-  /// with `draftConversationID` today but is named separately so the coordinator
-  /// and draft namespaces can diverge without silently breaking either.
   var coordinatorID: ChatConversationID {
     switch self {
     case let .dm(contact):
       .dm(radioID: contact.radioID, contactID: contact.id)
     case let .channel(channel):
-      .channel(radioID: channel.radioID, channelIndex: channel.index)
+      .channel(radioID: channel.radioID, channelID: channel.id)
     }
+  }
+
+  var isReadOnlyChannel: Bool {
+    if case let .channel(channel) = self {
+      return !channel.isSlotted
+    }
+    return false
   }
 
   var radioID: UUID {

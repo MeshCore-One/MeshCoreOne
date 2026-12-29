@@ -24,8 +24,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.ConnectionAlert
 import one.meshcore.connection.PairingFailureKind
+import one.meshcore.connection.PairingTarget
 import one.meshcore.navigation.NavigationCoordinator
 import one.meshcore.prefs.InMemoryPreferencesStore
 import one.meshcore.prefs.PersistenceKeys
@@ -94,7 +96,10 @@ class OnboardingAppRootInstrumentedTest {
     fun aPairingFailureShowsWhileTheShellIsHidden() {
         val onboarding = OnboardingStateStore(prefs)
         onboarding.seedResume(listOf(OnboardingStep.PERMISSIONS, OnboardingStep.PAIR))
-        alert.value = ConnectionAlert.Pairing(FAILED_PAIR_HANDLE, PairingFailureKind.PIN_REJECTED)
+        alert.value = ConnectionAlert.Pairing(
+            PairingTarget.Ble(BleMac.parse(FAILED_PAIR_HANDLE)),
+            PairingFailureKind.PIN_REJECTED,
+        )
         show(onboarding)
         compose.onNodeWithText(PAIR_FAILED).assertExists()
         compose.onNodeWithText(PAIR_TITLE).assertExists()

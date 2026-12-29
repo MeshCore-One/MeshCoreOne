@@ -24,7 +24,6 @@ struct TelemetrySettingsStateTests {
     environment: UInt8 = 0
   ) -> DeviceDTO {
     DeviceDTO(
-      id: UUID(),
       radioID: radioID,
       publicKey: Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize),
       nodeName: "Relay",
@@ -52,7 +51,7 @@ struct TelemetrySettingsStateTests {
       advertLocationPolicy: 0,
       lastConnected: Date(),
       lastContactSync: 0,
-      isActive: true,
+      pairingState: .paired,
       ocvPreset: nil,
       customOCVArrayString: nil
     )
@@ -548,6 +547,47 @@ struct TelemetrySettingsStateTests {
       state.confirmLocationEveryone(staleRadioConfirmation)
       await Task.yield()
       #expect(await harness.transport.appliedOtherParamsIntents.count == 1)
+    }
+  }
+
+  @Test
+  func `reloadContacts excludes virtual local CLI contact while keeping normal chat contacts`() async throws {
+    let normalKey = Data(repeating: 0xC2, count: ProtocolLimits.publicKeySize)
+    let normal = makeMeshChatContact(keyByte: 0xC2, name: "Alice", flags: [])
+    let vKey = try #require(
+      VContactIdentity.publicKey(forSelfPublicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize))
+    )
+    let vContact = MeshContact(
+      id: UUID().uuidString,
+      publicKey: vKey,
+      type: .chat,
+      flags: [],
+      outPathLength: 0,
+      outPath: Data(),
+      advertisedName: "Local CLI",
+      lastAdvertisement: Date(timeIntervalSince1970: 0),
+      latitude: 0,
+      longitude: 0,
+      lastModified: Date(timeIntervalSince1970: 0)
+    )
+    try await withHarness(contacts: [normal, vContact]) { harness in
+      let allContacts = try await harness.services.contactService.getContacts(radioID: harness.radioID)
+      #expect(allContacts.contains { $0.publicKey == vKey && $0.isVirtualLocalCli })
+      #expect(allContacts.contains { $0.publicKey == normalKey && !$0.isVirtualLocalCli })
+
+      let device = makeDevice(radioID: harness.radioID, base: 1, location: 0, environment: 0)
+      let state = TelemetrySettingsState()
+      configure(
+        state,
+        settingsService: { harness.services.settingsService },
+        contactService: { harness.services.contactService },
+        device: { device }
+      )
+      state.activate()
+
+      await state.reloadContacts()
+
+      #expect(state.contacts.map(\.publicKey) == [normalKey])
     }
   }
 

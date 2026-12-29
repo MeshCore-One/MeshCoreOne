@@ -12,6 +12,7 @@ import one.meshcore.app.AppSessionCoordinator
 import one.meshcore.battery.OCVPreset
 import one.meshcore.channel.ChannelInfoController
 import one.meshcore.channel.ChannelInfoDependenciesFactory
+import one.meshcore.channel.ChannelService
 import one.meshcore.channel.channelDisplayName
 import one.meshcore.chat.ActiveConversationSink
 import one.meshcore.chat.ChatConversationID
@@ -47,7 +48,11 @@ import one.meshcore.map.MapSnapshotStore
 import one.meshcore.meshcore.BatteryInfo
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
+import one.meshcore.model.decodeHex
+import one.meshcore.model.toUppercaseHex
+import one.meshcore.navigation.ChannelRef
 import one.meshcore.navigation.ChatRoute
+import one.meshcore.navigation.ContactRef
 import one.meshcore.notification.NotificationActiveConversationSink
 import one.meshcore.notification.NotificationCoordinator
 import one.meshcore.notification.consumeQuickReplyDraft
@@ -109,11 +114,11 @@ data class ChatThreadRadioPorts(
     val languageCache: MessageLanguageCache? = null,
     val contactListInvalidations: Flow<Unit> = emptyFlow(),
     val appBackground: Flow<Unit> = emptyFlow(),
-    val channelSlotGenerations: StateFlow<Map<ChatConversationID, Int>> = DEFAULT_SLOT_GEN_STATE,
     val activeConversation: ActiveConversationSink = ActiveConversationSink.NONE,
     val consumeQuickReplyDraft: suspend (ChatConversationID, () -> Boolean) -> String? = { _, _ -> null },
     val onConversationsChanged: suspend () -> Unit = {},
     val channelInfoDependencies: (Uuid) -> ChannelInfoController.Dependencies? = { null },
+    val offlineChannelService: (suspend () -> ChannelService?)? = null,
     val incomingEventsFor: suspend (Uuid) -> Flow<IncomingMessageEvent> = { emptyFlow() },
     val statusEventsFor: (Uuid) -> Flow<MessageStatusEvent> = { emptyFlow() },
     val quickRepliesStore: QuickRepliesStore? = null,
@@ -206,7 +211,6 @@ class ChatThreadRadioCollaborators(
         languageCache = languageCache,
         contactListInvalidations = listInvalidationBus.invalidations,
         appBackground = runtimeChannels.appBackgroundEvents,
-        channelSlotGenerations = runtimeChannels.channelSlotGenerations.generations,
         activeConversation = activeConversationSink,
         consumeQuickReplyDraft = { conversationID, acceptsDraft ->
             notificationCoordinator.consumeQuickReplyDraft(conversationID.notificationKey(), acceptsDraft)
@@ -216,6 +220,7 @@ class ChatThreadRadioCollaborators(
             listInvalidationBus.notifyChanged()
         },
         channelInfoDependencies = channelInfoDependenciesFactory::buildForRadio,
+        offlineChannelService = { channelInfoDependenciesFactory.offlineChannelService() },
         incomingEventsFor = { radioID ->
             servicesForRadio(radioID)?.incomingEvents ?: emptyFlow()
         },
@@ -238,22 +243,29 @@ internal suspend fun resolveChatDestination(
     val radioId = activeRadioId ?: return null
     return when (route) {
         is ChatRoute.Direct -> {
-            val contact = contactStore.fetchContact(Uuid.normalized(route.contactId))
-                ?.takeIf { it.radioID == radioId }
-                ?: return null
+            val contact = when (val ref = route.contact) {
+                is ContactRef.ById -> contactStore.fetchContact(ref.id)
+                is ContactRef.ByPublicKey -> decodeHex(ref.publicKeyHex)?.let { key ->
+                    contactStore.fetchContact(radioId, key)
+                }
+            }?.takeIf { it.radioID == radioId } ?: return null
             val title = contact.nickname?.takeIf { it.isNotBlank() } ?: contact.name
             ChatDestination(ChatConversationID.dm(contact.radioID, contact.id), title, contact)
         }
         is ChatRoute.Channel -> {
-            val channel = conversationListStore.fetchChannelById(Uuid.normalized(route.channelId))
-                ?.takeIf { it.radioID == radioId }
-                ?: return null
+            val channel = when (val ref = route.channel) {
+                is ChannelRef.ById -> conversationListStore.fetchChannelById(ref.id)
+                is ChannelRef.BySecret -> conversationListStore.fetchChannels(radioId)
+                    .firstOrNull { it.secret.toUppercaseHex().equals(ref.secretHex, ignoreCase = true) }
+                is ChannelRef.BySlot -> conversationListStore.fetchChannels(radioId)
+                    .firstOrNull { it.slotIndex == ref.slotIndex }
+            }?.takeIf { it.radioID == radioId } ?: return null
             val unnamedTemplate = appContext.getString(R.string.chats_channel_default_name)
-            val title = channelDisplayName(channel.name, channel.index) { index ->
+            val title = channelDisplayName(channel.name, channel.slotIndex) { index ->
                 formatTemplate(unnamedTemplate, listOf(index))
             }
             ChatDestination(
-                ChatConversationID.channel(channel.radioID, channel.index),
+                ChatConversationID.channel(channel.radioID, channel.id),
                 title,
                 contact = null,
                 channel = channel,
@@ -266,7 +278,6 @@ internal suspend fun resolveChatDestination(
 private val DEFAULT_STRING_STATE: StateFlow<String?> = MutableStateFlow(null)
 private val DEFAULT_DISPLAY_PREFS: StateFlow<ChatDisplayPreferences> = MutableStateFlow(ChatDisplayPreferences())
 private val DEFAULT_OFFLINE_STATE: StateFlow<Boolean> = MutableStateFlow(false)
-internal val DEFAULT_SLOT_GEN_STATE: StateFlow<Map<ChatConversationID, Int>> = MutableStateFlow(emptyMap())
 internal val DEFAULT_TRANSLATION_PREFS: StateFlow<TranslationTargetPreferences> =
     MutableStateFlow(TranslationTargetPreferences())
 private val DEFAULT_BATTERY_STATE: StateFlow<BatteryInfo?> = MutableStateFlow(null)

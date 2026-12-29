@@ -20,23 +20,39 @@ public extension NotificationService {
   }
 
   static func deliveredNotificationIdentifiers(
-    forChannelIndex channelIndex: UInt8, radioID: UUID, systemOperations: SystemOperations = .live
+    forChannelID channelID: UUID,
+    radioID: UUID,
+    legacyChannelIndex: UInt8? = nil,
+    systemOperations: SystemOperations = .live
   ) async -> [String] {
     await deliveredNotificationIdentifiers(
-      forChannelIndices: [channelIndex], radioID: radioID, systemOperations: systemOperations
+      forChannelIDs: [channelID],
+      radioID: radioID,
+      legacyChannelIndices: legacyChannelIndex.map { [$0] } ?? [],
+      systemOperations: systemOperations
     )
   }
 
   static func deliveredNotificationIdentifiers(
-    forChannelIndices channelIndices: Set<UInt8>, radioID: UUID, systemOperations: SystemOperations = .live
+    forChannelIDs channelIDs: Set<UUID>,
+    radioID: UUID,
+    legacyChannelIndices: Set<UInt8> = [],
+    systemOperations: SystemOperations = .live
   ) async -> [String] {
-    guard !channelIndices.isEmpty else { return [] }
-    let targets = Set(channelIndices.map(Int.init))
+    guard !channelIDs.isEmpty || !legacyChannelIndices.isEmpty else { return [] }
+    let targetIDs = Set(channelIDs.map(\.uuidString))
+    let legacyTargets = Set(legacyChannelIndices.map(Int.init))
     let radioIDString = radioID.uuidString
     return await deliveredNotificationIdentifiers(systemOperations: systemOperations) { request in
       let userInfo = request.content.userInfo
-      guard let index = userInfo["channelIndex"] as? Int else { return false }
-      return targets.contains(index) && userInfo["radioID"] as? String == radioIDString
+      guard userInfo["radioID"] as? String == radioIDString else { return false }
+      if let channelID = userInfo["channelID"] as? String {
+        return targetIDs.contains(channelID)
+      }
+      if !legacyTargets.isEmpty, let index = userInfo["channelIndex"] as? Int {
+        return legacyTargets.contains(index)
+      }
+      return false
     }
   }
 

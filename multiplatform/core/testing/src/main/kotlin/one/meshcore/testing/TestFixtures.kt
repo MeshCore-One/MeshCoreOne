@@ -1,13 +1,15 @@
 package one.meshcore.testing
 
 import one.meshcore.backup.ChannelDto
-import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.MessageDto
+import one.meshcore.backup.PairingState
 import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.backup.RoomMessageDto
 import one.meshcore.backup.SavedTracePathDto
+import one.meshcore.connection.RadioEndpoint
+import one.meshcore.model.ChannelKind
 import one.meshcore.model.ContactType
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
@@ -37,7 +39,6 @@ fun sequentialTestUuid(counter: Int): Uuid =
     Uuid.normalized("00000000-0000-0000-0000-" + counter.toString().padStart(TEST_UUID_TAIL_WIDTH, '0'))
 
 fun testDeviceDto(
-    id: Uuid = Uuid.random(),
     radioID: Uuid = DEFAULT_TEST_RADIO_ID,
     publicKey: ByteArray = ByteArray(DEFAULT_PUBLIC_KEY_SIZE),
     nodeName: String = "TestRadio",
@@ -68,11 +69,10 @@ fun testDeviceDto(
     advertLocationPolicy: Int = 0,
     lastConnected: Double = 0.0,
     lastContactSync: Long = 0L,
-    isActive: Boolean = true,
-    connectionMethods: List<ConnectionMethod> = emptyList(),
+    pairingState: PairingState = PairingState.PAIRED,
+    endpoints: List<RadioEndpoint> = emptyList(),
     knownRegions: List<String> = emptyList(),
 ): DeviceDto = DeviceDto(
-    id = id,
     radioID = radioID,
     publicKey = publicKey,
     nodeName = nodeName,
@@ -103,8 +103,8 @@ fun testDeviceDto(
     advertLocationPolicy = advertLocationPolicy,
     lastConnected = lastConnected,
     lastContactSync = lastContactSync,
-    isActive = isActive,
-    connectionMethods = connectionMethods,
+    pairingState = pairingState,
+    endpoints = endpoints,
     knownRegions = knownRegions,
 )
 
@@ -132,6 +132,7 @@ fun testContactDto(
     lastMessageDate: Double? = null,
     isMyNode: Boolean = false,
     myNodeFirmwareVersion: String? = null,
+    isVirtualLocalCli: Boolean = false,
 ): ContactDto = ContactDto(
     id = id,
     radioID = radioID,
@@ -156,12 +157,12 @@ fun testContactDto(
     lastMessageDate = lastMessageDate,
     isMyNode = isMyNode,
     myNodeFirmwareVersion = myNodeFirmwareVersion,
+    isVirtualLocalCli = isVirtualLocalCli,
 )
 
 fun testChannelDto(
     id: Uuid = Uuid.random(),
     radioID: Uuid = DEFAULT_TEST_RADIO_ID,
-    index: Int = 0,
     name: String = "Public",
     secret: ByteArray = ByteArray(DEFAULT_CHANNEL_SECRET_SIZE),
     isEnabled: Boolean = true,
@@ -172,10 +173,11 @@ fun testChannelDto(
     floodScopeModeRawValue: String? = null,
     regionScope: String? = null,
     lastMessageDate: Double? = null,
+    slotIndex: Int? = 0,
+    kind: ChannelKind = ChannelKind.classify(name, secret),
 ): ChannelDto = ChannelDto(
     id = id,
     radioID = radioID,
-    index = index,
     name = name,
     secret = secret,
     isEnabled = isEnabled,
@@ -186,6 +188,8 @@ fun testChannelDto(
     floodScopeModeRawValue = floodScopeModeRawValue,
     regionScope = regionScope,
     lastMessageDate = lastMessageDate,
+    slotIndex = slotIndex,
+    kind = kind,
 )
 
 fun testMessageDto(
@@ -209,7 +213,7 @@ fun testMessageDto(
     failureSeen: Boolean = false,
     timestampCorrected: Boolean = false,
     contactID: Uuid? = null,
-    channelIndex: Int? = null,
+    channelID: Uuid? = null,
     sortDateRaw: Double? = null,
     senderNodeName: String? = null,
     senderTimestamp: Long? = null,
@@ -235,7 +239,7 @@ fun testMessageDto(
     failureSeen = failureSeen,
     timestampCorrected = timestampCorrected,
     contactID = contactID,
-    channelIndex = channelIndex,
+    channelID = channelID,
     sortDateRaw = sortDateRaw,
     senderNodeName = senderNodeName,
     senderTimestamp = senderTimestamp,

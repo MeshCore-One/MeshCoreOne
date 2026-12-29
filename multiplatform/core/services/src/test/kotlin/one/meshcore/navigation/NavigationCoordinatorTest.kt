@@ -24,7 +24,7 @@ class NavigationCoordinatorTest {
     fun `re-entering a tab whose top is a chat keeps the bar hidden, popping it restores`() =
         runTest(UnconfinedTestDispatcher()) {
             val nav = coordinator(backgroundScope)
-            nav.navigateToChat("chat1")
+            nav.navigateToChat(testUuid(1))
             assertFalse(nav.tabBarVisible.value)
             nav.selectTab(AppTab.MAP)
             assertEquals(AppTab.MAP, nav.selectedTab.value)
@@ -39,22 +39,26 @@ class NavigationCoordinatorTest {
     @Test
     fun `navigateToChat sets route, tab, and hides the tab bar`() = runTest(UnconfinedTestDispatcher()) {
         val nav = coordinator(backgroundScope)
+        val msgId = Uuid.normalized("10000000-0000-4000-8000-000000000001")
+        val contact = ContactRef.ByPublicKey("aa".repeat(32))
         nav.selectTab(AppTab.NODES)
-        nav.navigateToChat("contactKeyHex", scrollToMessageId = "m1")
+        nav.navigateToChat(contact, scrollToMessageId = msgId)
         assertEquals(AppTab.CHATS, nav.selectedTab.value)
-        assertEquals(ChatRoute.Direct("contactKeyHex"), nav.chatsSelectedRoute.value)
-        assertEquals(one.meshcore.model.Uuid.normalized("m1"), nav.pendingScrollTarget.value?.messageID)
+        assertEquals(ChatRoute.Direct(contact), nav.chatsSelectedRoute.value)
+        assertEquals(msgId, nav.pendingScrollTarget.value?.messageID)
         assertFalse(nav.tabBarVisible.value)
-        assertEquals(listOf(NavKey.ChatDetail(ChatRoute.Direct("contactKeyHex"))), nav.backStackOf(AppTab.CHATS))
+        assertEquals(listOf(NavKey.ChatDetail(ChatRoute.Direct(contact))), nav.backStackOf(AppTab.CHATS))
     }
 
     @Test
     fun `navigateToChannel sets channel route and Chats tab`() = runTest(UnconfinedTestDispatcher()) {
         val nav = coordinator(backgroundScope)
-        nav.navigateToChannel("ABCD", scrollToMessageId = "m2")
+        val msgId = Uuid.normalized("10000000-0000-4000-8000-000000000002")
+        val channelId = testUuid(10)
+        nav.navigateToChannel(channelId, scrollToMessageId = msgId)
         assertEquals(AppTab.CHATS, nav.selectedTab.value)
-        assertEquals(ChatRoute.Channel("ABCD"), nav.chatsSelectedRoute.value)
-        assertEquals(one.meshcore.model.Uuid.normalized("m2"), nav.pendingScrollTarget.value?.messageID)
+        assertEquals(ChatRoute.Channel(ChannelRef.ById(channelId)), nav.chatsSelectedRoute.value)
+        assertEquals(msgId, nav.pendingScrollTarget.value?.messageID)
     }
 
     @Test
@@ -82,12 +86,12 @@ class NavigationCoordinatorTest {
     fun `navigateToRoom with allowDisconnectedHistory true opens offline room with pending scroll`() =
         runTest(UnconfinedTestDispatcher()) {
             val nav = coordinator(backgroundScope)
-            val msgId = one.meshcore.model.Uuid.random()
+            val msgId = Uuid.random()
             nav.navigateToRoom(
                 sessionId = "session-1",
                 displayTitle = "Lobby",
                 isConnected = false,
-                scrollToMessageId = msgId.value,
+                scrollToMessageId = msgId,
                 allowDisconnectedHistory = true,
                 highlightTokens = listOf("beacon"),
             )
@@ -103,30 +107,34 @@ class NavigationCoordinatorTest {
     @Test
     fun `clearChatRouteIfMatching pops only the open matching conversation`() = runTest(UnconfinedTestDispatcher()) {
         val nav = coordinator(backgroundScope)
-        nav.navigateToChat("alice")
-        nav.navigateToChat("bob")
-        nav.clearChatRouteIfMatching { it is ChatRoute.Direct && it.contactId == "alice" }
-        assertEquals(ChatRoute.Direct("bob"), nav.chatsSelectedRoute.value)
-        nav.clearChatRouteIfMatching { it is ChatRoute.Direct && it.contactId == "bob" }
-        assertEquals(ChatRoute.Direct("alice"), nav.chatsSelectedRoute.value)
-        assertEquals(listOf(NavKey.ChatDetail(ChatRoute.Direct("alice"))), nav.backStackOf(AppTab.CHATS))
+        val alice = ContactRef.ById(testUuid(11))
+        val bob = ContactRef.ById(testUuid(12))
+        nav.navigateToChat(alice)
+        nav.navigateToChat(bob)
+        nav.clearChatRouteIfMatching { it is ChatRoute.Direct && it.contact == alice }
+        assertEquals(ChatRoute.Direct(bob), nav.chatsSelectedRoute.value)
+        nav.clearChatRouteIfMatching { it is ChatRoute.Direct && it.contact == bob }
+        assertEquals(ChatRoute.Direct(alice), nav.chatsSelectedRoute.value)
+        assertEquals(listOf(NavKey.ChatDetail(ChatRoute.Direct(alice))), nav.backStackOf(AppTab.CHATS))
     }
 
     @Test
     fun `existing direct route survives an empty conversation snapshot`() = runTest(UnconfinedTestDispatcher()) {
         val nav = coordinator(backgroundScope)
-        nav.navigateToChat("alice")
+        val alice = ContactRef.ById(testUuid(13))
+        nav.navigateToChat(alice)
         nav.reconcileSelectedChatRoute(null) { null }
-        assertEquals(ChatRoute.Direct("alice"), nav.chatsSelectedRoute.value)
+        assertEquals(ChatRoute.Direct(alice), nav.chatsSelectedRoute.value)
     }
 
     @Test
     fun `new direct route closes when its contact is deleted`() = runTest(UnconfinedTestDispatcher()) {
         val nav = coordinator(backgroundScope)
-        nav.navigateToNewChat("alice")
+        val aliceId = Uuid.normalized("20000000-0000-4000-8000-000000000001")
+        nav.navigateToNewChat(aliceId)
 
         nav.reconcileSelectedChatRoute(null) { null }
-        assertEquals(ChatRoute.Direct("alice"), nav.chatsSelectedRoute.value)
+        assertEquals(ChatRoute.Direct(ContactRef.ById(aliceId)), nav.chatsSelectedRoute.value)
 
         nav.reconcileSelectedChatRoute(null) { it }
         nav.reconcileSelectedChatRoute(emptySet()) { null }
@@ -137,11 +145,12 @@ class NavigationCoordinatorTest {
     fun `direct retention distinguishes present missing and unknown contact ids`() =
         runTest(UnconfinedTestDispatcher()) {
             val nav = coordinator(backgroundScope)
-            nav.navigateToChat("alice")
-            nav.reconcileSelectedChatRoute(setOf(Uuid.normalized("alice"))) { null }
-            assertEquals(ChatRoute.Direct("alice"), nav.chatsSelectedRoute.value)
+            val aliceId = Uuid.normalized("20000000-0000-4000-8000-000000000002")
+            nav.navigateToChat(aliceId)
+            nav.reconcileSelectedChatRoute(setOf(aliceId)) { null }
+            assertEquals(ChatRoute.Direct(ContactRef.ById(aliceId)), nav.chatsSelectedRoute.value)
             nav.reconcileSelectedChatRoute(null) { null }
-            assertEquals(ChatRoute.Direct("alice"), nav.chatsSelectedRoute.value)
+            assertEquals(ChatRoute.Direct(ContactRef.ById(aliceId)), nav.chatsSelectedRoute.value)
             nav.reconcileSelectedChatRoute(emptySet()) { null }
             assertNull(nav.chatsSelectedRoute.value)
         }
@@ -149,15 +158,17 @@ class NavigationCoordinatorTest {
     @Test
     fun `matched direct row wins over an empty contact set`() = runTest(UnconfinedTestDispatcher()) {
         val nav = coordinator(backgroundScope)
-        nav.navigateToChat("alice")
+        val aliceId = Uuid.normalized("20000000-0000-4000-8000-000000000003")
+        nav.navigateToChat(aliceId)
         nav.reconcileSelectedChatRoute(emptySet()) { it }
-        assertEquals(ChatRoute.Direct("alice"), nav.chatsSelectedRoute.value)
+        assertEquals(ChatRoute.Direct(ContactRef.ById(aliceId)), nav.chatsSelectedRoute.value)
     }
 
     @Test
     fun `unseen new direct closes when the contact is already missing`() = runTest(UnconfinedTestDispatcher()) {
         val nav = coordinator(backgroundScope)
-        nav.navigateToNewChat("alice")
+        val aliceId = Uuid.normalized("20000000-0000-4000-8000-000000000004")
+        nav.navigateToNewChat(aliceId)
         nav.reconcileSelectedChatRoute(emptySet()) { null }
         assertNull(nav.chatsSelectedRoute.value)
     }
@@ -170,7 +181,7 @@ class NavigationCoordinatorTest {
         assertNull(navRoom.chatsSelectedRoute.value)
 
         val navChan = coordinator(backgroundScope)
-        navChan.navigateToChannel("channel-1")
+        navChan.navigateToChannel(testUuid(14))
         navChan.reconcileSelectedChatRoute(null) { null }
         assertNull(navChan.chatsSelectedRoute.value)
     }
@@ -178,19 +189,21 @@ class NavigationCoordinatorTest {
     @Test
     fun `chat to chat push keeps prior chat for Back`() = runTest(UnconfinedTestDispatcher()) {
         val nav = coordinator(backgroundScope)
-        nav.navigateToChat("alice")
-        nav.navigateToChat("bob")
+        val alice = ContactRef.ById(testUuid(15))
+        val bob = ContactRef.ById(testUuid(16))
+        nav.navigateToChat(alice)
+        nav.navigateToChat(bob)
         assertEquals(
             listOf(
-                NavKey.ChatDetail(ChatRoute.Direct("alice")),
-                NavKey.ChatDetail(ChatRoute.Direct("bob")),
+                NavKey.ChatDetail(ChatRoute.Direct(alice)),
+                NavKey.ChatDetail(ChatRoute.Direct(bob)),
             ),
             nav.backStackOf(AppTab.CHATS),
         )
-        assertEquals(ChatRoute.Direct("bob"), nav.chatsSelectedRoute.value)
+        assertEquals(ChatRoute.Direct(bob), nav.chatsSelectedRoute.value)
         assertTrue(nav.handleSystemBack())
-        assertEquals(listOf(NavKey.ChatDetail(ChatRoute.Direct("alice"))), nav.backStackOf(AppTab.CHATS))
-        assertEquals(ChatRoute.Direct("alice"), nav.chatsSelectedRoute.value)
+        assertEquals(listOf(NavKey.ChatDetail(ChatRoute.Direct(alice))), nav.backStackOf(AppTab.CHATS))
+        assertEquals(ChatRoute.Direct(alice), nav.chatsSelectedRoute.value)
         assertFalse(nav.tabBarVisible.value)
         assertTrue(nav.handleSystemBack())
         assertTrue(nav.backStackOf(AppTab.CHATS).isEmpty())
@@ -201,9 +214,10 @@ class NavigationCoordinatorTest {
     @Test
     fun `navigating to same chat does not deepen stack`() = runTest(UnconfinedTestDispatcher()) {
         val nav = coordinator(backgroundScope)
-        nav.navigateToChat("alice")
-        nav.navigateToChat("alice")
-        assertEquals(listOf(NavKey.ChatDetail(ChatRoute.Direct("alice"))), nav.backStackOf(AppTab.CHATS))
+        val alice = ContactRef.ById(testUuid(17))
+        nav.navigateToChat(alice)
+        nav.navigateToChat(alice)
+        assertEquals(listOf(NavKey.ChatDetail(ChatRoute.Direct(alice))), nav.backStackOf(AppTab.CHATS))
     }
 
     @Test
@@ -211,11 +225,11 @@ class NavigationCoordinatorTest {
         val nav = coordinator(backgroundScope)
         val depth = NavigationCoordinator.MAX_CHAT_BACK_STACK_DEPTH
         repeat(depth + 3) { i ->
-            nav.navigateToChat("c$i")
+            nav.navigateToChat(testUuid(100 + i))
         }
         val stack = nav.backStackOf(AppTab.CHATS)
         assertEquals(depth, stack.size)
-        assertEquals(NavKey.ChatDetail(ChatRoute.Direct("c${depth + 2}")), stack.last())
+        assertEquals(NavKey.ChatDetail(ChatRoute.Direct(ContactRef.ById(testUuid(100 + depth + 2)))), stack.last())
     }
 
     @Test
@@ -238,7 +252,7 @@ class NavigationCoordinatorTest {
                 case.navigate(nav)
                 assertEquals(AppTab.NODES, nav.selectedTab.value)
                 assertTrue(case.activeFlag(nav))
-                assertNull(nav.selectedContactId.value)
+                assertNull(nav.selectedContact.value)
                 assertFalse(nav.tabBarVisible.value)
                 assertEquals(listOf(case.expectedKey), nav.backStackOf(AppTab.NODES))
                 assertTrue(nav.handleSystemBack())
@@ -252,42 +266,50 @@ class NavigationCoordinatorTest {
     fun `navigateToContacts switches to the Nodes tab and drops an open contact`() =
         runTest(UnconfinedTestDispatcher()) {
             val nav = coordinator(backgroundScope)
-            nav.navigateToChat("contact-a")
-            nav.navigateToContactDetail("contact-1")
+            val contactA = testUuid(20)
+            nav.navigateToChat(contactA)
+            nav.navigateToContactDetail(testUuid(21))
             nav.navigateToContacts()
             assertEquals(AppTab.NODES, nav.selectedTab.value)
-            assertNull(nav.selectedContactId.value)
+            assertNull(nav.selectedContact.value)
             assertTrue(nav.tabBarVisible.value)
             assertTrue(nav.backStackOf(AppTab.NODES).isEmpty())
-            assertEquals("direct:contact-a", nav.chatsSelectedRoute.value?.conversationId)
+            assertEquals("direct:id:${contactA.value}", nav.chatsSelectedRoute.value?.conversationId)
         }
 
     @Test
     fun `a direct notification opens that chat and leaves the nodes contact`() = runTest(UnconfinedTestDispatcher()) {
         val nav = coordinator(backgroundScope)
-        val stale = "B0000000-0000-0000-0000-0000000000B2"
+        val stale = Uuid.normalized("B0000000-0000-0000-0000-0000000000B2")
         val contact = Uuid.normalized("a0000000-0000-0000-0000-0000000000a1")
         nav.navigateToContactDetail(stale)
         val pending = PendingConversationOpen<NotificationConversationOpen>()
         pending.markReady { nav.openDirectNotification(it) }
-        pending.submit(NotificationConversationOpen(ConversationKey.direct(contact).value, messageId = "msg-1"))
+        val msgId = "30000000-0000-4000-8000-000000000001"
+        pending.submit(
+            NotificationConversationOpen(
+                ConversationKey.direct(contact).value,
+                messageId = msgId.lowercase(),
+            ),
+        )
         assertEquals(AppTab.CHATS, nav.selectedTab.value)
         val route = nav.chatsSelectedRoute.value
         assertIs<ChatRoute.Direct>(route)
-        assertEquals(contact.value, route.contactId)
-        assertEquals(stale, nav.selectedContactId.value)
-        assertEquals("MSG-1", nav.pendingScrollTarget.value?.messageID?.value)
+        assertEquals(ContactRef.ById(contact), route.contact)
+        assertEquals(ContactRef.ById(stale), nav.selectedContact.value)
+        assertEquals(msgId, nav.pendingScrollTarget.value?.messageID?.value)
         assertFalse(nav.openDirectNotification(NotificationConversationOpen("not-a-conversation")))
-        assertEquals(contact.value, (nav.chatsSelectedRoute.value as ChatRoute.Direct).contactId)
+        assertEquals(ContactRef.ById(contact), (nav.chatsSelectedRoute.value as ChatRoute.Direct).contact)
     }
 
     @Test
     fun `contact detail from blocked contacts keeps the list under the detail`() = runTest(UnconfinedTestDispatcher()) {
         val nav = coordinator(backgroundScope)
+        val blocked = ContactRef.ById(testUuid(22))
         nav.navigateToBlockedContacts()
-        nav.navigateToContactDetail("blocked-1")
+        nav.navigateToContactDetail(blocked)
         assertEquals(
-            listOf(NavKey.BlockedContacts, NavKey.ContactDetail("blocked-1")),
+            listOf(NavKey.BlockedContacts, NavKey.ContactDetail(blocked)),
             nav.backStackOf(AppTab.NODES),
         )
         assertTrue(nav.nodesShowingBlocked.value)
@@ -299,10 +321,11 @@ class NavigationCoordinatorTest {
     @Test
     fun `contact detail from watchlist keeps the board under the detail`() = runTest(UnconfinedTestDispatcher()) {
         val nav = coordinator(backgroundScope)
+        val repeater = ContactRef.ById(testUuid(23))
         nav.navigateToWatchlist()
-        nav.navigateToContactDetail("repeater-1")
+        nav.navigateToContactDetail(repeater)
         assertEquals(
-            listOf(NavKey.Watchlist, NavKey.ContactDetail("repeater-1")),
+            listOf(NavKey.Watchlist, NavKey.ContactDetail(repeater)),
             nav.backStackOf(AppTab.NODES),
         )
         assertTrue(nav.nodesShowingWatchlist.value)
@@ -315,11 +338,12 @@ class NavigationCoordinatorTest {
     fun `navigateToContactDetail sets the contact and Nodes tab, hides tab bar, and Back restores it`() =
         runTest(UnconfinedTestDispatcher()) {
             val nav = coordinator(backgroundScope)
-            nav.navigateToChat("from-chat")
+            val contact1 = ContactRef.ById(testUuid(24))
+            nav.navigateToChat(testUuid(25))
             assertFalse(nav.tabBarVisible.value)
-            nav.navigateToContactDetail("contact-1")
+            nav.navigateToContactDetail(contact1)
             assertEquals(AppTab.NODES, nav.selectedTab.value)
-            assertEquals("contact-1", nav.selectedContactId.value)
+            assertEquals(contact1, nav.selectedContact.value)
             assertFalse(nav.nodesShowingDiscovery.value)
             assertFalse(nav.nodesShowingBlocked.value)
             assertFalse(nav.nodesShowingWatchlist.value)
@@ -333,51 +357,55 @@ class NavigationCoordinatorTest {
     fun `navigateToContactDetailFromChat stays on Chats and Back returns to the thread`() =
         runTest(UnconfinedTestDispatcher()) {
             val nav = coordinator(backgroundScope)
-            nav.navigateToChat("contact-1")
+            val contact1 = ContactRef.ById(testUuid(26))
+            nav.navigateToChat(contact1)
             assertFalse(nav.tabBarVisible.value)
             assertEquals(AppTab.CHATS, nav.selectedTab.value)
 
-            nav.navigateToContactDetailFromChat("contact-1")
+            nav.navigateToContactDetailFromChat(contact1)
             assertEquals(AppTab.CHATS, nav.selectedTab.value)
-            assertEquals(ChatRoute.Direct("contact-1"), nav.chatsSelectedRoute.value)
-            assertNull(nav.selectedContactId.value)
+            assertEquals(ChatRoute.Direct(contact1), nav.chatsSelectedRoute.value)
+            assertNull(nav.selectedContact.value)
             assertFalse(nav.tabBarVisible.value)
             assertEquals(
                 listOf(
-                    NavKey.ChatDetail(ChatRoute.Direct("contact-1")),
-                    NavKey.ContactDetail("contact-1", fromDirectChat = true),
+                    NavKey.ChatDetail(ChatRoute.Direct(contact1)),
+                    NavKey.ContactDetail(contact1, fromDirectChat = true),
                 ),
                 nav.backStackOf(AppTab.CHATS),
             )
 
             assertTrue(nav.handleSystemBack())
             assertEquals(AppTab.CHATS, nav.selectedTab.value)
-            assertEquals(listOf(NavKey.ChatDetail(ChatRoute.Direct("contact-1"))), nav.backStackOf(AppTab.CHATS))
-            assertEquals(ChatRoute.Direct("contact-1"), nav.chatsSelectedRoute.value)
+            assertEquals(listOf(NavKey.ChatDetail(ChatRoute.Direct(contact1))), nav.backStackOf(AppTab.CHATS))
+            assertEquals(ChatRoute.Direct(contact1), nav.chatsSelectedRoute.value)
             assertFalse(nav.tabBarVisible.value)
         }
 
     @Test
     fun `opening a chat while contact info is showing drops the overlay`() = runTest(UnconfinedTestDispatcher()) {
         val nav = coordinator(backgroundScope)
-        nav.navigateToChat("contact-1")
-        nav.navigateToContactDetailFromChat("contact-1")
-        nav.navigateToChat("contact-2")
+        val contact1 = ContactRef.ById(testUuid(27))
+        val contact2 = ContactRef.ById(testUuid(28))
+        nav.navigateToChat(contact1)
+        nav.navigateToContactDetailFromChat(contact1)
+        nav.navigateToChat(contact2)
         assertEquals(
             listOf(
-                NavKey.ChatDetail(ChatRoute.Direct("contact-1")),
-                NavKey.ChatDetail(ChatRoute.Direct("contact-2")),
+                NavKey.ChatDetail(ChatRoute.Direct(contact1)),
+                NavKey.ChatDetail(ChatRoute.Direct(contact2)),
             ),
             nav.backStackOf(AppTab.CHATS),
         )
-        assertEquals(ChatRoute.Direct("contact-2"), nav.chatsSelectedRoute.value)
+        assertEquals(ChatRoute.Direct(contact2), nav.chatsSelectedRoute.value)
     }
 
     @Test
     fun `navigateToMap restores tab bar, pushes MapFocus, and Back returns to chat`() =
         runTest(UnconfinedTestDispatcher()) {
             val nav = coordinator(backgroundScope)
-            nav.navigateToChat("chat1")
+            val chat1 = ContactRef.ById(testUuid(29))
+            nav.navigateToChat(chat1)
             assertFalse(nav.tabBarVisible.value)
             assertEquals(AppTab.CHATS, nav.selectedTab.value)
 
@@ -387,11 +415,11 @@ class NavigationCoordinatorTest {
             assertTrue(nav.tabBarVisible.value)
             assertEquals(listOf(NavKey.MapFocus), nav.backStackOf(AppTab.MAP))
             assertTrue(nav.canHandleSystemBack())
-            assertEquals(listOf(NavKey.ChatDetail(ChatRoute.Direct("chat1"))), nav.backStackOf(AppTab.CHATS))
+            assertEquals(listOf(NavKey.ChatDetail(ChatRoute.Direct(chat1))), nav.backStackOf(AppTab.CHATS))
 
             assertTrue(nav.handleSystemBack())
             assertEquals(AppTab.CHATS, nav.selectedTab.value)
-            assertEquals(ChatRoute.Direct("chat1"), nav.chatsSelectedRoute.value)
+            assertEquals(ChatRoute.Direct(chat1), nav.chatsSelectedRoute.value)
             assertFalse(nav.tabBarVisible.value)
             assertNull(nav.pendingMapFocus.value)
             assertEquals(MapFocusRequest(1.5, -2.5), nav.droppedMapPin.value)
@@ -502,14 +530,14 @@ class NavigationCoordinatorShellTest {
             nav.stageContactLink(
                 MeshCoreDeepLink.Contact("N", ByteArray(32), one.meshcore.model.ContactType.CHAT),
             )
-            nav.navigateToContactDetail("c1")
+            nav.navigateToContactDetail(testUuid(30))
             nav.navigateToDiscovery()
-            nav.navigateToChat("chat1")
+            nav.navigateToChat(testUuid(31))
 
             nav.clearPendingLinks()
 
             assertTrue(nav.modalStack.value.isEmpty())
-            assertNull(nav.selectedContactId.value)
+            assertNull(nav.selectedContact.value)
             assertFalse(nav.nodesShowingDiscovery.value)
             assertNull(nav.chatsSelectedRoute.value)
             assertEquals(1, nav.radioSheetEpoch.value)
@@ -525,7 +553,7 @@ class NavigationCoordinatorShellTest {
             nav.clearPerDeviceSelection()
             assertEquals(1, nav.radioSheetEpoch.value)
 
-            nav.navigateToChat("chat1")
+            nav.navigateToChat(testUuid(32))
             for (tool in listOf(ToolSelection.CLI, ToolSelection.RX_LOG, ToolSelection.TRACE_PATH)) {
                 assertTrue(tool.requiresRadio, tool.name)
                 nav.selectTool(tool)
@@ -597,19 +625,19 @@ class NavigationCoordinatorShellTest {
     fun `push and pop maintain a per-tab back stack`() = runTest(UnconfinedTestDispatcher()) {
         val nav = coordinator(backgroundScope)
         assertFalse(nav.canPop(AppTab.NODES))
-        nav.push(AppTab.NODES, NavKey.ContactDetail("c1"))
+        nav.push(AppTab.NODES, NavKey.ContactDetail(ContactRef.ById(testUuid(33))))
         assertTrue(nav.canPop(AppTab.NODES))
         assertFalse(nav.canPop(AppTab.CHATS))
         assertTrue(nav.pop(AppTab.NODES))
         assertFalse(nav.canPop(AppTab.NODES))
-        assertNull(nav.selectedContactId.value)
+        assertNull(nav.selectedContact.value)
         assertFalse(nav.pop(AppTab.NODES))
     }
 
     @Test
     fun `popToRoot clears stack and tab-local tool or setting`() = runTest(UnconfinedTestDispatcher()) {
         val nav = coordinator(backgroundScope)
-        nav.navigateToChat("chat1")
+        nav.navigateToChat(testUuid(34))
         nav.popToRoot(AppTab.CHATS)
         assertNull(nav.chatsSelectedRoute.value)
         assertTrue(nav.tabBarVisible.value)
@@ -639,7 +667,7 @@ class NavigationCoordinatorShellTest {
         assertNull(nav.selectedTool.value)
         assertFalse(nav.canHandleSystemBack())
 
-        nav.navigateToChat("chat1")
+        nav.navigateToChat(testUuid(35))
         assertTrue(nav.handleSystemBack())
         assertNull(nav.chatsSelectedRoute.value)
         assertFalse(nav.canHandleSystemBack())
@@ -788,14 +816,16 @@ class NavigationCoordinatorShellTest {
 
             nav.navigateToBlockedContacts()
             assertTrue(nav.nodesShowingBlocked.value)
-            nav.navigateToContactDetail("node-1")
-            assertEquals("node-1", nav.selectedContactId.value)
+            val node1 = ContactRef.ById(testUuid(36))
+            nav.navigateToContactDetail(node1)
+            assertEquals(node1, nav.selectedContact.value)
 
             nav.selectSetting(SettingsDestination.Preferences.Appearance)
             assertEquals(SettingsDestination.Preferences.Appearance, nav.selectedSetting.value)
 
-            nav.navigateToChat("peer-1")
-            assertEquals(ChatRoute.Direct("peer-1"), nav.chatsSelectedRoute.value)
+            val peer1 = ContactRef.ById(testUuid(37))
+            nav.navigateToChat(peer1)
+            assertEquals(ChatRoute.Direct(peer1), nav.chatsSelectedRoute.value)
             assertFalse(nav.tabBarVisible.value)
         }
 
@@ -824,5 +854,8 @@ class NavigationCoordinatorShellTest {
         }
 }
 
-private fun coordinator(scope: kotlinx.coroutines.CoroutineScope, prefs: PreferencesStore? = null) =
-    NavigationCoordinator(scope, prefs)
+private fun coordinator(scope: CoroutineScope, prefs: PreferencesStore? = null) = NavigationCoordinator(scope, prefs)
+
+private fun testUuid(index: Int): Uuid = Uuid.normalized(
+    "40000000-0000-4000-8000-%012x".format(index),
+)

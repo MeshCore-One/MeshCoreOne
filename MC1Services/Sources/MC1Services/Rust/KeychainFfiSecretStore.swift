@@ -16,8 +16,8 @@ final class KeychainFfiSecretStore: FfiSecretStore, Sendable {
     self.service = service
   }
 
-  func loadSecret(publicKey: PublicKey32) -> FfiSecretLoadResult {
-    let account = publicKey.base64EncodedString()
+  func loadSecret(publicKey: PublicKey) -> FfiSecretLoadResult {
+    let account = publicKey.data.base64EncodedString()
     let (status, data) = client.copyMatching(service, account, true)
     switch status {
     case errSecItemNotFound:
@@ -34,8 +34,8 @@ final class KeychainFfiSecretStore: FfiSecretStore, Sendable {
     }
   }
 
-  func saveSecret(publicKey: PublicKey32, secretUtf8: Data) -> FfiSecretWriteResult {
-    let account = publicKey.base64EncodedString()
+  func saveSecret(publicKey: PublicKey, secretUtf8: Data) -> FfiSecretWriteResult {
+    let account = publicKey.data.base64EncodedString()
     let updateStatus = client.update(service, account, secretUtf8)
     if updateStatus != errSecItemNotFound {
       return mapWriteStatus(updateStatus, operation: "update")
@@ -48,8 +48,8 @@ final class KeychainFfiSecretStore: FfiSecretStore, Sendable {
     return mapWriteStatus(addStatus, operation: "add")
   }
 
-  func deleteSecret(publicKey: PublicKey32) -> FfiSecretWriteResult {
-    let account = publicKey.base64EncodedString()
+  func deleteSecret(publicKey: PublicKey) -> FfiSecretWriteResult {
+    let account = publicKey.data.base64EncodedString()
     let status = client.delete(service, account)
     return status == errSecItemNotFound ? .ok : mapWriteStatus(status, operation: "delete")
   }

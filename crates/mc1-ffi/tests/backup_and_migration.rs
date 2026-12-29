@@ -39,7 +39,7 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
             Arc::clone(&c),
         )
         .unwrap();
-    assert_eq!(manifest.version, 1);
+    assert_eq!(manifest.version, 3);
     assert_eq!(manifest.manifest.device_count, 1);
     assert_eq!(manifest.user_defaults.as_ref(), Some(&exported_defaults));
 
@@ -51,7 +51,7 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
             .rt
             .stage_backup_from_borrowed_fd(f.as_raw_fd(), Arc::clone(&c))
             .unwrap();
-        assert_eq!(staged.manifest().version, 1);
+        assert_eq!(staged.manifest().version, 3);
         assert_eq!(staged.manifest().version, manifest.version);
         assert_eq!(staged.manifest().user_defaults, manifest.user_defaults);
         assert_eq!(staged.manifest().manifest.device_count, 1);
@@ -151,7 +151,7 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
         .rt
         .stage_backup_from_path(bp_str.clone(), Arc::clone(&c))
         .unwrap();
-    assert_eq!(staged2.manifest().version, 1);
+    assert_eq!(staged2.manifest().version, 3);
     let import_no_defaults = env2
         .rt
         .commit_staged_backup(staged2, UNIX + 2300, None, Arc::clone(&c))
@@ -160,7 +160,7 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
     assert_eq!(
         import_no_defaults.restored_devices,
         vec![mc1_store::ImportedDeviceSummary {
-            radio_id: radio.radio_id,
+            radio_id: radio.radio_id.0,
             node_name: "Echo".to_owned(),
         }]
     );
@@ -194,9 +194,8 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
     let imported_dev = &env2.rt.fetch_devices().unwrap()[0];
     env2.rt
         .apply_pure_store_mutation(PureStoreMutation::RecordSelfTelemetrySnapshot {
-            device_id: imported_dev.id,
-            radio_id: imported_dev.radio_id,
-            node_public_key: [0x99; 32],
+            radio_id: mc1_codecs::RadioId(imported_dev.radio_id),
+            node_public_key: mc1_codecs::PublicKey([0x99; 32]),
             telemetry: None,
             latitude: None,
             longitude: None,
@@ -217,9 +216,9 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
             Arc::clone(&c),
         )
         .unwrap();
-    assert_eq!(v2_manifest.version, 2);
+    assert_eq!(v2_manifest.version, 3);
     let staged_v2 = env2.rt.stage_backup_from_path(bp_v2_str, c).unwrap();
-    assert_eq!(staged_v2.manifest().version, 2);
+    assert_eq!(staged_v2.manifest().version, 3);
     staged_v2.cancel();
     env2.rt.shutdown();
 
@@ -329,7 +328,6 @@ fn build_large_backup_file(
     let store = SqliteStore::open(StoragePaths::new(src_db, src_st)).expect("open seed store");
     store
         .save_device(&DeviceDto {
-            id: [0xA1; 16],
             radio_id,
             public_key: vec![0xA2; 32],
             node_name: node_name.to_owned(),
@@ -365,11 +363,11 @@ fn build_large_backup_file(
             advert_location_policy: 0,
             last_connected: f64::from(UNIX),
             last_contact_sync: 0,
-            is_active: false,
+            pairing_state: mc1_store::backup::dto::PairingState::Paired,
             ocv_preset: None,
             applied_radio_preset_id: None,
             custom_ocv_array_string: None,
-            connection_methods: vec![],
+            endpoints: vec![],
             known_regions: vec![],
         })
         .expect("save seed device");
@@ -399,25 +397,29 @@ fn build_large_backup_file(
         store
             .save_message(&MessageDto {
                 ack_code: None,
-                channel_index: None,
+                admitted_seq: 0,
+                channel_id: None,
                 contact_id: Some(contact_id),
                 contains_self_mention: false,
                 created_at: f64::from(ts),
                 deduplication_key: Some(format!("seed-dm-{i}")),
                 direction: 0,
                 failure_seen: false,
+                has_inline_media: false,
+                has_wire_send_time: true,
                 heard_repeats: 0,
                 id: mid,
-                is_read: true,
                 link_preview_fetched: false,
                 link_preview_icon_data: None,
                 link_preview_image_data: None,
                 link_preview_title: None,
                 link_preview_url: None,
                 max_retry_attempts: 0,
+                media_blob: None,
                 mention_seen: false,
                 path_length: 0,
                 path_nodes: None,
+                payload_kind: mc1_store::backup::dto::MessagePayloadKind::Text,
                 radio_id,
                 reaction_sender_name: None,
                 reaction_summary: None,
@@ -435,7 +437,7 @@ fn build_large_backup_file(
                 sender_timestamp: Some(ts),
                 snr: None,
                 sort_date: f64::from(ts),
-                status: 0,
+                status: mc1_store::backup::dto::MessageStatus::Received,
                 text: format!("msg-{i:05}-{pad}"),
                 text_type: 0,
                 timestamp: ts,
@@ -529,7 +531,64 @@ fn commit_staged_backup_rejects_while_connected_and_aborts_inflight_on_cancel() 
 
     let devices = env.rt.fetch_devices().unwrap();
     assert_eq!(devices.len(), 1);
-    assert_eq!(devices[0].radio_id, pre.radio_id);
+    assert_eq!(devices[0].radio_id, pre.radio_id.0);
     assert_eq!(devices[0].node_name, "PreExisting");
     env.rt.shutdown();
+}
+
+#[cfg(feature = "apple-swiftdata-migration")]
+#[test]
+fn local_migration_text_rules_batch_round_trips_through_runtime_queries() {
+    use mc1_store::migration::{
+        TextRuleMigrationEntry, TextRulesMigrationRow, TextRulesSelectionMigrationEntry,
+    };
+    use mc1_store::store::{TextRuleLookIn, TextRuleMatchKind, TextRulesKind, TextRulesSelection};
+
+    let (_tmp, db, st) = temp_paths();
+    let cancel = FfiCancelToken::new();
+    let writer = FfiLocalMigrationWriter::create(db.clone(), st.clone(), 1_700_000_000.0).unwrap();
+    ingest_json(
+        &writer,
+        FfiMigrationTable::Devices,
+        &[dev_row(id(0xA1), id(0xA1), pk(0xA1), "MigRulesNode")],
+        &cancel,
+    );
+    let rule_id = id(0xA2);
+    let ingested = ingest_json(
+        &writer,
+        FfiMigrationTable::TextRules,
+        &[TextRulesMigrationRow {
+            rules: vec![TextRuleMigrationEntry {
+                id: rule_id,
+                phrase: "spamlink".into(),
+                look_in: "messageOrSender".into(),
+                match_kind: "contains".into(),
+            }],
+            selections: vec![TextRulesSelectionMigrationEntry {
+                kind: "directMessage".into(),
+                mode: "all".into(),
+                fixed_keys: vec![],
+            }],
+        }],
+        &cancel,
+    );
+    assert_eq!(ingested, 1);
+    writer.finalize("mig-text-rules-fp".into(), cancel).unwrap();
+
+    let obs = TestObserver::new();
+    let rt = open_rt(db, st, obs).unwrap();
+    let rules = rt.fetch_text_rules().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].id, rule_id);
+    assert_eq!(rules[0].phrase, "spamlink");
+    assert_eq!(rules[0].look_in, TextRuleLookIn::MessageOrSender);
+    assert_eq!(rules[0].match_kind, TextRuleMatchKind::Contains);
+
+    let pref = rt.fetch_text_rules_preference().unwrap();
+    assert_eq!(
+        pref.selection(TextRulesKind::DirectMessage),
+        &TextRulesSelection::All
+    );
+    assert_eq!(pref.rules().len(), 1);
+    rt.shutdown();
 }

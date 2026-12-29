@@ -8,20 +8,19 @@ use crate::radio_link::{CommandOutput, RadioLink};
 use crate::types::{
     DirtyScopes, EngineClock, EngineConnectionState, EngineEffect, FLOOD_SCOPE_MIN_FIRMWARE_VERSION,
 };
-use mc1_codecs::{DeviceId, LinkGeneration, PublicKey, RadioId};
-use mc1_store::backup::dto::ConnectionMethodDto;
-use mc1_store::store::messages::{
-    MESSAGE_STATUS_DELIVERED, MESSAGE_STATUS_FAILED, MESSAGE_STATUS_RETRYING,
-    MESSAGE_STATUS_SENDING, MESSAGE_STATUS_SENT, PENDING_SEND_KIND_DM,
+use mc1_codecs::{LinkGeneration, PublicKey, RadioId};
+use mc1_store::backup::dto::{
+    BroadcastDeliveryStatus, DmDeliveryStatus, MessageStatus, RadioEndpoint, ReactionStatus,
+    RoomMessageStatus,
 };
+use mc1_store::store::PendingSendTarget;
 use meshcore::{Command, DeviceCapabilities, SelfInfo};
 use std::collections::VecDeque;
 
 impl AppEngine {
     pub(crate) fn handle_transport_connected(
         &mut self,
-        transport_id: DeviceId,
-        connection_method: Option<ConnectionMethodDto>,
+        endpoint: Option<RadioEndpoint>,
         utc_offset_secs: Option<i32>,
         clock: EngineClock,
         effects: &mut Vec<EngineEffect>,
@@ -38,8 +37,7 @@ impl AppEngine {
 
         self.active = Some(ActiveConnection::new(
             generation,
-            transport_id,
-            connection_method,
+            endpoint,
             utc_offset_secs,
             link,
         ));
@@ -171,20 +169,13 @@ impl AppEngine {
         queue: &mut Lq,
         effects: &mut Vec<EngineEffect>,
     ) -> Result<(), AppEngineError> {
-        let (transport_id, connection_method) = {
-            let Some(active) = self.active.as_ref() else {
-                return Ok(());
-            };
-            (active.transport_id, active.connection_method.clone())
+        let Some(endpoint) = self.active.as_ref().map(|a| a.endpoint.clone()) else {
+            return Ok(());
         };
 
-        let outcome = self.store.connect_radio(
-            transport_id.0,
-            connection_method,
-            &self_info,
-            &caps,
-            f64::from(clock.unix.0),
-        )?;
+        let outcome =
+            self.store
+                .connect_radio(endpoint, &self_info, &caps, f64::from(clock.unix.0))?;
         let selected = outcome.device;
         if let Some(prev_pk) = outcome.previous_public_key
             && prev_pk != self_info.public_key
@@ -197,13 +188,11 @@ impl AppEngine {
             )?;
         }
 
-        let device_id = DeviceId(selected.id);
         let radio_id = RadioId(selected.radio_id);
         let public_key = PublicKey(self_info.public_key);
         let erase_in_progress = self.store.is_radio_erase_pending(radio_id.0)?;
 
         if let Some(active) = self.active.as_mut() {
-            active.device_id = Some(device_id);
             active.radio_id = Some(radio_id);
             active.public_key = Some(public_key);
             active.firmware_version = caps.firmware_version;
@@ -237,49 +226,201 @@ impl AppEngine {
         fx: &mut Fx,
     ) -> Result<(), AppEngineError> {
         let mut queued_rows = Vec::new();
+        let mut queued_room_posts = Vec::new();
         let mut mutated = false;
         for row in self.store.fetch_pending_sends(radio_id.0)? {
-            let msg = self.store.fetch_message(row.message_id)?;
-            let Some(msg) = msg else {
-                self.store.delete_pending_send(row.id)?;
-                continue;
-            };
-            if matches!(msg.status, MESSAGE_STATUS_DELIVERED | MESSAGE_STATUS_FAILED) {
-                self.store.delete_pending_send(row.id)?;
-                continue;
-            }
-            if was_interrupted_in_flight(&row, msg.status) {
-                self.store.delete_pending_send(row.id)?;
-                if msg.status != MESSAGE_STATUS_SENT
-                    && !self.store.has_pending_send(row.message_id)?
-                    && self
-                        .store
-                        .update_message_status_unless_delivered_with_reaction(
-                            row.message_id,
-                            MESSAGE_STATUS_FAILED,
-                        )?
-                        .updated
-                {
-                    mutated = true;
-                    fx.push(EngineEffect::Push(
-                        crate::types::PushEvent::MessageStatusResolved {
-                            message_id: row.message_id,
-                            status: MESSAGE_STATUS_FAILED,
-                            round_trip_time: None,
-                            timestamp_updated: false,
-                        },
-                    ));
+            match row.target {
+                PendingSendTarget::TextSend {
+                    message_id,
+                    destination,
+                } => {
+                    let Some(msg) = self.store.fetch_message(message_id)? else {
+                        self.store.delete_pending_send(row.id)?;
+                        continue;
+                    };
+                    if msg.status.is_delivered()
+                        || msg.status.is_failed()
+                        || matches!(msg.status, MessageStatus::Received)
+                    {
+                        self.store.delete_pending_send(row.id)?;
+                        continue;
+                    }
+                    let failed_status = if msg.channel_id.is_some() {
+                        MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Failed)
+                    } else {
+                        MessageStatus::DmOutgoing(DmDeliveryStatus::Failed)
+                    };
+                    if was_interrupted_in_flight(&row) {
+                        self.store.delete_pending_send(row.id)?;
+                        if !msg.status.is_sent()
+                            && !self.store.has_pending_send(message_id)?
+                            && self
+                                .store
+                                .update_message_status_unless_delivered_with_reaction(
+                                    message_id,
+                                    failed_status,
+                                )?
+                                .updated
+                        {
+                            mutated = true;
+                            fx.push(EngineEffect::Push(
+                                crate::types::PushEvent::MessageStatusResolved {
+                                    message_id,
+                                    status: failed_status,
+                                    round_trip_time: None,
+                                    timestamp_updated: false,
+                                },
+                            ));
+                        }
+                        continue;
+                    }
+                    if msg.status.is_sent()
+                        && (destination.contact_id().is_some()
+                            || row.attempt_count.unwrap_or(0) > 0)
+                    {
+                        self.store.delete_pending_send(row.id)?;
+                        continue;
+                    }
+                    queued_rows.push(row);
                 }
-                continue;
+                PendingSendTarget::DatagramSend { message_id, .. } => {
+                    let Some(msg) = self.store.fetch_message(message_id)? else {
+                        self.store.delete_pending_send(row.id)?;
+                        continue;
+                    };
+                    if msg.status.is_delivered()
+                        || msg.status.is_failed()
+                        || matches!(msg.status, MessageStatus::Received)
+                    {
+                        self.store.delete_pending_send(row.id)?;
+                        continue;
+                    }
+                    let failed_status =
+                        MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Failed);
+                    if was_interrupted_in_flight(&row) {
+                        self.store.delete_pending_send(row.id)?;
+                        if !msg.status.is_sent()
+                            && !self.store.has_pending_send(message_id)?
+                            && self
+                                .store
+                                .update_message_status_unless_delivered_with_reaction(
+                                    message_id,
+                                    failed_status,
+                                )?
+                                .updated
+                        {
+                            mutated = true;
+                            fx.push(EngineEffect::Push(
+                                crate::types::PushEvent::MessageStatusResolved {
+                                    message_id,
+                                    status: failed_status,
+                                    round_trip_time: None,
+                                    timestamp_updated: false,
+                                },
+                            ));
+                        }
+                        continue;
+                    }
+                    if msg.status.is_sent() && row.attempt_count.unwrap_or(0) > 0 {
+                        self.store.delete_pending_send(row.id)?;
+                        continue;
+                    }
+                    queued_rows.push(row);
+                }
+                PendingSendTarget::ReactionSend {
+                    reaction_id,
+                    destination,
+                } => {
+                    let Some(reaction) = self.store.fetch_reaction(reaction_id)? else {
+                        self.store.delete_pending_send(row.id)?;
+                        continue;
+                    };
+                    if matches!(
+                        reaction.status,
+                        ReactionStatus::Incoming
+                            | ReactionStatus::OutgoingDelivered
+                            | ReactionStatus::OutgoingFailed
+                    ) {
+                        self.store.delete_pending_send(row.id)?;
+                        continue;
+                    }
+                    if row.attempt_count.unwrap_or(0) > 0 || row.ack_deadline.is_some() {
+                        self.store.delete_pending_send(row.id)?;
+                        if reaction.status != ReactionStatus::OutgoingSent
+                            && !self.store.has_pending_reaction_send(reaction_id)?
+                            && let Some(update) = self.store.update_reaction_status(
+                                reaction_id,
+                                ReactionStatus::OutgoingFailed,
+                            )?
+                            && update.updated
+                        {
+                            mutated = true;
+                            fx.push(EngineEffect::Push(
+                                crate::types::PushEvent::ReactionStatusResolved {
+                                    radio_id,
+                                    reaction_id,
+                                    message_id: update.message_id,
+                                    status: ReactionStatus::OutgoingFailed,
+                                    summary: update.summary,
+                                    contact_id: destination.contact_id(),
+                                    channel_id: destination.channel_id(),
+                                },
+                            ));
+                        }
+                        continue;
+                    }
+                    if reaction.status == ReactionStatus::OutgoingSent {
+                        self.store.delete_pending_send(row.id)?;
+                        continue;
+                    }
+                    queued_rows.push(row);
+                }
+                PendingSendTarget::RoomPostSend { room_message_id } => {
+                    let Some(room_msg) = self.store.fetch_room_message(room_message_id)? else {
+                        self.store.delete_pending_send(row.id)?;
+                        continue;
+                    };
+                    if room_msg.status.is_failed()
+                        || matches!(room_msg.status, RoomMessageStatus::Received)
+                        || (room_msg.status.is_sent() && room_msg.ack_code.is_some())
+                    {
+                        self.store.delete_pending_send(row.id)?;
+                        continue;
+                    }
+                    if was_interrupted_in_flight(&row) {
+                        self.store.delete_pending_send(row.id)?;
+                        if !room_msg.status.is_sent()
+                            && !self.store.has_pending_room_post_send(room_message_id)?
+                        {
+                            self.store.update_room_message_status(
+                                room_message_id,
+                                BroadcastDeliveryStatus::Failed,
+                                None,
+                                None,
+                            )?;
+                            crate::room_server::emit_room_status(
+                                fx,
+                                room_msg.session_id,
+                                room_message_id,
+                                RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Failed),
+                            );
+                        }
+                        continue;
+                    }
+                    if room_msg.status.is_sent() {
+                        self.store.delete_pending_send(row.id)?;
+                        continue;
+                    }
+                    queued_room_posts.push(crate::send_queue::QueuedRoomSend {
+                        pending_send_id: Some(row.id),
+                        session_id: room_msg.session_id,
+                        message_id: room_message_id,
+                        text: room_msg.text,
+                        wire_timestamp: room_msg.timestamp,
+                        wire_attempt_offset: 0,
+                    });
+                }
             }
-            if msg.status == MESSAGE_STATUS_SENT
-                && (row.kind_raw_value == PENDING_SEND_KIND_DM
-                    || row.attempt_count.unwrap_or(0) > 0)
-            {
-                self.store.delete_pending_send(row.id)?;
-                continue;
-            }
-            queued_rows.push(row);
         }
         if mutated {
             fx.push(EngineEffect::Dirty(DirtyScopes::MESSAGES));
@@ -288,25 +429,18 @@ impl AppEngine {
         if let Some(active) = self.active.as_mut() {
             active.send_queue.clear_for_hydration();
             for row in &queued_rows {
-                active
-                    .send_queue
-                    .push_pending_send_row(row, row.message_id, row.is_resend);
+                active.send_queue.push_pending_send_row(row);
+            }
+            for post in queued_room_posts {
+                active.send_queue.room_queue.push_back(post);
             }
         }
         Ok(())
     }
 }
 
-const MESSAGE_STATUS_LEGACY_SENDING: i64 = MESSAGE_STATUS_SENDING;
-
-fn was_interrupted_in_flight(row: &mc1_store::store::PendingSendDto, msg_status: i64) -> bool {
-    let legacy_ack_deadline = row.ack_deadline.is_some();
-    row.attempt_count.unwrap_or(0) > 0
-        || legacy_ack_deadline
-        || matches!(
-            msg_status,
-            MESSAGE_STATUS_LEGACY_SENDING | MESSAGE_STATUS_RETRYING
-        )
+fn was_interrupted_in_flight(row: &mc1_store::store::PendingSendDto) -> bool {
+    row.attempt_count.unwrap_or(0) > 0 || row.ack_deadline.is_some()
 }
 
 #[cfg(test)]
@@ -521,10 +655,11 @@ pub(crate) mod tests {
         let fx0 = e
             .step(
                 EngineInput::TransportConnected {
-                    transport_id: DeviceId([1; 16]),
-                    connection_method: Some(ConnectionMethodDto::Bluetooth {
+                    endpoint: Some(RadioEndpoint::Bluetooth {
+                        address: mc1_store::backup::dto::BluetoothAddress::CoreBluetoothUuid(
+                            [1; 16],
+                        ),
                         display_name: None,
-                        peripheral_uuid: [1; 16],
                     }),
                     utc_offset_secs: None,
                 },
@@ -599,15 +734,16 @@ pub(crate) mod tests {
         let _ = rx(&mut e, g, sent_frame(0, [1, 2, 3, 4], 500), 2_005);
         assert_eq!(
             store.fetch_message(dm_id).unwrap().unwrap().status,
-            MESSAGE_STATUS_SENT
+            MessageStatus::DmOutgoing(DmDeliveryStatus::Sent)
         );
 
         let ch_id = uid(0x32);
+        let public_channel_id = store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap().id;
         let fx_ch = e
             .step(
                 EngineInput::EnqueueChannelMessage {
                     message_id: ch_id,
-                    channel_index: 0,
+                    channel_id: public_channel_id,
                     text: "hello-channel".into(),
                     text_type: 0,
                     is_resend: false,
@@ -623,7 +759,7 @@ pub(crate) mod tests {
         let _ = rx(&mut e, g, vec![ResponseCode::Ok.as_byte()], 2_105);
         assert_eq!(
             store.fetch_message(ch_id).unwrap().unwrap().status,
-            MESSAGE_STATUS_SENT
+            MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Sent)
         );
     }
 
@@ -677,12 +813,11 @@ pub(crate) mod tests {
             .compress()
             .to_bytes();
         let mut ghost = store.fetch_device_by_radio_id(rid1.0).unwrap().unwrap();
-        ghost.id = uid(0x98);
         ghost.radio_id = uid(0x99);
         ghost.public_key = new_pk.to_vec();
         ghost.node_name = "Ghost".into();
-        ghost.connection_methods.clear();
-        ghost.is_active = false;
+        ghost.endpoints.clear();
+        ghost.pairing_state = mc1_store::backup::dto::PairingState::Ghost;
         store.save_device(&ghost).unwrap();
         let ghost_rid = RadioId(ghost.radio_id);
         assert_ne!(ghost_rid, rid1);
@@ -721,11 +856,12 @@ pub(crate) mod tests {
                 ..
             })
         ));
+        let public_channel_id = store.fetch_channel_by_index(rid1.0, 0).unwrap().unwrap().id;
         assert!(matches!(
             e.step(
                 EngineInput::EnqueueChannelMessage {
                     message_id: uid(0x52),
-                    channel_index: 0,
+                    channel_id: public_channel_id,
                     text: "blocked-ch".into(),
                     text_type: 0,
                     is_resend: false,
@@ -800,18 +936,27 @@ pub(crate) mod tests {
         let good_mid = uid(0x62);
         let bad_ps = uid(0x63);
         let good_ps = uid(0x64);
+        let public_channel_id = store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap().id;
         for (mid, ps, text) in [(bad_mid, bad_ps, "bad"), (good_mid, good_ps, "after-bad")] {
-            let mut msg = crate::send_queue::outgoing_message_dto(mid, rid, text.into(), 100);
-            msg.channel_index = Some(0);
+            let mut msg = crate::send_queue::outgoing_message_dto(
+                mid,
+                rid,
+                text.into(),
+                100,
+                MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Pending),
+            );
+            msg.channel_id = Some(public_channel_id);
             store.save_message(&msg).unwrap();
             store
                 .insert_pending_send_assigning_sequence(&mc1_store::store::PendingSendDto {
                     id: ps,
                     radio_id: rid.0,
-                    message_id: mid,
-                    kind_raw_value: mc1_store::store::messages::PENDING_SEND_KIND_CHANNEL,
-                    contact_id: None,
-                    channel_index: Some(0),
+                    target: PendingSendTarget::TextSend {
+                        message_id: mid,
+                        destination: mc1_store::store::PendingSendDestination::Channel(
+                            public_channel_id,
+                        ),
+                    },
                     is_resend: false,
                     is_single_attempt: false,
                     message_text: String::new(),
@@ -834,20 +979,26 @@ pub(crate) mod tests {
             .channel_queue
             .push_back(QueuedChannelItem {
                 pending_send_id: good_ps,
-                message_id: good_mid,
-                channel_index: 0,
+                kind: crate::send_queue::ChannelItemKind::Message {
+                    message_id: good_mid,
+                },
+                channel_id: public_channel_id,
                 local_node_name: Some("Radio".into()),
                 is_resend: false,
+                refresh_mco_nonce: false,
             });
         let ch = ActiveChannelSend {
             item: QueuedChannelItem {
                 pending_send_id: bad_ps,
-                message_id: bad_mid,
-                channel_index: 0,
+                kind: crate::send_queue::ChannelItemKind::Message {
+                    message_id: bad_mid,
+                },
+                channel_id: public_channel_id,
                 local_node_name: Some("Radio".into()),
                 is_resend: false,
+                refresh_mco_nonce: false,
             },
-            channel_id: store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap().id,
+            slot_index: 0,
             payload: ChannelPayload::Datagram {
                 data_type: 1,
                 payload: vec![0xAA; 300],
@@ -865,7 +1016,7 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(
             store.fetch_message(bad_mid).unwrap().unwrap().status,
-            MESSAGE_STATUS_FAILED
+            MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Failed)
         );
         let sent = send_frames(&fx);
         assert_eq!(sent.len(), 1);
@@ -874,7 +1025,7 @@ pub(crate) mod tests {
         let _ = rx(&mut e, g, vec![ResponseCode::Ok.as_byte()], 2_005);
         assert_eq!(
             store.fetch_message(good_mid).unwrap().unwrap().status,
-            MESSAGE_STATUS_SENT
+            MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Sent)
         );
     }
 
@@ -946,12 +1097,8 @@ pub(crate) mod tests {
             "flood-started room post must not send a second flood after failed RequestStatus"
         );
         assert_eq!(
-            store
-                .fetch_room_message(m_fail)
-                .unwrap()
-                .unwrap()
-                .status_raw_value,
-            MESSAGE_STATUS_FAILED
+            store.fetch_room_message(m_fail).unwrap().unwrap().status,
+            RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Failed)
         );
 
         let m_ok = uid(0x82);
@@ -1009,13 +1156,11 @@ pub(crate) mod tests {
         ack_pkt.extend_from_slice(&[0xC4; 4]);
         ack_pkt.extend_from_slice(&120u32.to_le_bytes());
         let _ = rx(&mut e, g, ack_pkt, t + 20);
+        let ok_room = store.fetch_room_message(m_ok).unwrap().unwrap();
         assert_eq!(
-            store
-                .fetch_room_message(m_ok)
-                .unwrap()
-                .unwrap()
-                .status_raw_value,
-            MESSAGE_STATUS_DELIVERED
+            ok_room.status,
+            RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
         );
+        assert_eq!(ok_room.ack_code, Some(u32::from_le_bytes([0xC4; 4])));
     }
 }

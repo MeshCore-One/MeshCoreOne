@@ -59,6 +59,9 @@
     <string name="chats_contact_info_has_location">Hat Standort</string>
     <string name="chats_input_placeholder_direct_message">Direktnachricht</string>
     <string name="chats_channel_default_name">Kanal %1$d</string>
+    <string name="chats_channel_unnamed">Channel</string>
+    <string name="chats_channel_read_only_banner">Channel not on radio — read-only</string>
+    <string name="chats_channel_read_only_hint">Rejoin this channel to a radio slot to send messages.</string>
     <string name="chats_channel_type_public">Öffentlicher Kanal</string>
     <string name="chats_channel_type_private">Privater Kanal</string>
     <string name="chats_channel_header_region">Region: %1$s</string>
@@ -1077,9 +1080,11 @@
     <string name="localizable_error_message_service_invalid_recipient">An diesen Empfänger können keine Nachrichten gesendet werden.</string>
     <string name="localizable_error_message_service_message_too_long">Die Nachricht überschreitet die maximal zulässige Länge.</string>
     <string name="localizable_error_message_service_channel_data_unsupported">Dieses Bild benötigt ein Funkgerät mit Firmware 1.15 oder neuer.</string>
+    <string name="localizable_error_message_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_not_connected">Nicht mit dem Gerät verbunden.</string>
     <string name="localizable_error_channel_service_channel_not_found">Kanal nicht gefunden.</string>
     <string name="localizable_error_channel_service_invalid_channel_index">Ungültiger Kanalindex.</string>
+    <string name="localizable_error_channel_service_channel_not_slotted">Channel is not assigned to a radio slot.</string>
     <string name="localizable_error_channel_service_secret_hashing_failed">Hashing des geheimen Kanalschlüssels fehlgeschlagen.</string>
     <string name="localizable_error_channel_service_save_failed">Speichern des Kanals fehlgeschlagen: %1$s</string>
     <string name="localizable_error_channel_service_send_failed">Senden fehlgeschlagen: %1$s</string>
@@ -3200,6 +3205,9 @@
     <string name="android_connection_status_accessibility_label">Funkgerät-Verbindungsstatus</string>
     <string name="android_settings_danger_zone_alert_reset_message">Alle Gerätedaten werden gelöscht, einschließlich Kontakte, Nachrichten und Einstellungen.</string>
     <string name="android_settings_danger_zone_alert_reset_message_ble_settings">Alle Gerätedaten werden gelöscht, einschließlich Kontakte, Nachrichten und Einstellungen. Wenn dieses Funkgerät in den Android-Bluetooth-Einstellungen gekoppelt ist, entferne es dort vor dem erneuten Koppeln.</string>
+    <string name="android_chats_channel_not_slotted_banner_title">Schreibgeschützter Kanal</string>
+    <string name="android_chats_channel_not_slotted_banner_subtitle">Keinem Funkgerät-Slot zugewiesen. Der Verlauf bleibt lesbar, bis du wieder beitrittst.</string>
+    <string name="android_localizable_error_channel_not_slotted">Dieser Kanal ist keinem Funkgerät-Slot zugewiesen.</string>
     <plurals name="android_remotenodes_status_uptime_days">
         <item quantity="one">%1$d Tag %2$dh %3$dm</item>
         <item quantity="other">%1$d Tage %2$dh %3$dm</item>

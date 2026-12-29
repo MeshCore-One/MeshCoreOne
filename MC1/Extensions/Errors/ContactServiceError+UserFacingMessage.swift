@@ -21,6 +21,8 @@ extension ContactServiceError {
       L10n.Localizable.Error.ContactService.shareContactUnavailable
     case .removeFromWatchlistBeforeUnfavorite:
       L10n.Localizable.Error.ContactService.removeFromWatchlistBeforeUnfavorite
+    case .virtualLocalCliNotAllowed:
+      errorDescription ?? localizedDescription
     case let .sessionError(error):
       error.userFacingMessage
     }

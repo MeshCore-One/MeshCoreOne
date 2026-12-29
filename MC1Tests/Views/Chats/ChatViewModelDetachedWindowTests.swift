@@ -40,7 +40,7 @@ struct ChatViewModelDetachedWindowTests {
     ChannelDTO(
       id: UUID(),
       radioID: radioID,
-      index: index,
+      slotIndex: index,
       name: "General",
       secret: Data(),
       isEnabled: true,
@@ -64,7 +64,7 @@ struct ChatViewModelDetachedWindowTests {
       id: id,
       radioID: radioID,
       contactID: contactID,
-      channelIndex: nil,
+      channelID: nil,
       text: text,
       timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
@@ -88,7 +88,7 @@ struct ChatViewModelDetachedWindowTests {
   private func makeChannelMessage(
     id: UUID = UUID(),
     radioID: UUID,
-    channelIndex: UInt8,
+    channelID: UUID,
     senderNodeName: String?,
     timestamp: UInt32,
     text: String,
@@ -98,7 +98,7 @@ struct ChatViewModelDetachedWindowTests {
       id: id,
       radioID: radioID,
       contactID: nil,
-      channelIndex: channelIndex,
+      channelID: channelID,
       text: text,
       timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
@@ -142,7 +142,7 @@ struct ChatViewModelDetachedWindowTests {
         ? makeChannelMessage(
           id: id,
           radioID: radioID,
-          channelIndex: channel.index,
+          channelID: channel.id,
           senderNodeName: sender,
           timestamp: UInt32(index * 10),
           text: "Message \(index)"
@@ -243,7 +243,7 @@ struct ChatViewModelDetachedWindowTests {
       try await store.saveMessage(makeChannelMessage(
         id: id,
         radioID: radioID,
-        channelIndex: channel.index,
+        channelID: channel.id,
         senderNodeName: sender,
         timestamp: UInt32(index * 10),
         text: "Channel msg \(index)"
@@ -316,10 +316,10 @@ struct ChatViewModelDetachedWindowTests {
     let deviceID = UUID()
     let publicKey = Data(repeating: 0x11, count: ProtocolLimits.publicKeySize)
     try await store.saveDevice(DeviceDTO.testFixture(
-      id: deviceID,
       radioID: radioID,
       publicKey: publicKey,
-      nodeName: "TestRadio"
+      nodeName: "TestRadio",
+      connectionMethods: [.bluetooth(peripheralUUID: deviceID, displayName: "TestRadio")]
     ))
     let transport = TestRadioTransport(publicKey: publicKey, maxChannels: 2, nodeName: "TestRadio")
     let contact = makeContact(radioID: radioID)
@@ -328,7 +328,7 @@ struct ChatViewModelDetachedWindowTests {
       let seededChannel = ChannelDTO(
         id: UUID(),
         radioID: radioID,
-        index: 1,
+        slotIndex: 1,
         name: "General",
         secret: Data(repeating: 0x33, count: 16),
         isEnabled: true,
@@ -340,11 +340,11 @@ struct ChatViewModelDetachedWindowTests {
       )
       try await store.saveChannel(seededChannel)
       await transport.setChannel(
-        index: seededChannel.index,
+        index: 1,
         name: seededChannel.name,
         secret: seededChannel.secret
       )
-      channel = try #require(try await store.fetchChannel(radioID: radioID, index: seededChannel.index))
+      channel = try #require(try await store.fetchChannel(id: seededChannel.id))
     } else {
       channel = makeChannel(radioID: radioID)
       try await store.saveContact(contact)
@@ -371,7 +371,7 @@ struct ChatViewModelDetachedWindowTests {
         ? makeChannelMessage(
           id: id,
           radioID: radioID,
-          channelIndex: channel.index,
+          channelID: channel.id,
           senderNodeName: "Sender",
           timestamp: UInt32(index * 10),
           text: "Message \(index)"
@@ -392,6 +392,9 @@ struct ChatViewModelDetachedWindowTests {
       container.shutdown()
     }
     try #require(connectedRadioID == radioID)
+    let liveChannel = isChannel
+      ? try #require(try await store.fetchChannel(id: channel.id))
+      : channel
     let services = ServiceContainer.forTesting(
       host: container.host,
       radioID: radioID,
@@ -399,7 +402,7 @@ struct ChatViewModelDetachedWindowTests {
     )
     defer { Task { await services.tearDown() } }
 
-    let conversation: ChatConversationType = isChannel ? .channel(channel) : .dm(contact)
+    let conversation: ChatConversationType = isChannel ? .channel(liveChannel) : .dm(contact)
     let registry = ChatCoordinatorRegistry(dataStore: store)
     let viewModel = ChatViewModel()
     viewModel.configure(
@@ -414,7 +417,7 @@ struct ChatViewModelDetachedWindowTests {
       conversation: conversation
     )
     if isChannel {
-      #expect(await viewModel.primeInitialChannelMessages(for: channel, populateMode: .replace))
+      #expect(await viewModel.primeInitialChannelMessages(for: liveChannel, populateMode: .replace))
     } else {
       #expect(await viewModel.primeInitialMessages(for: contact, populateMode: .replace))
     }
@@ -426,7 +429,7 @@ struct ChatViewModelDetachedWindowTests {
     let detachedIncoming = isChannel
       ? makeChannelMessage(
         radioID: radioID,
-        channelIndex: channel.index,
+        channelID: channel.id,
         senderNodeName: "Bob",
         timestamp: 1700,
         text: "Incoming while detached"
@@ -443,7 +446,7 @@ struct ChatViewModelDetachedWindowTests {
     let detachedOutgoing = isChannel
       ? makeChannelMessage(
         radioID: radioID,
-        channelIndex: channel.index,
+        channelID: channel.id,
         senderNodeName: nil,
         timestamp: 1705,
         text: "Outgoing while detached",

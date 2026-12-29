@@ -1,6 +1,6 @@
 use std::ops::RangeInclusive;
 
-use crate::dedup::content_based_dedup_key;
+use crate::dedup::content_hash_prefix_upper;
 pub use meshcore::protocol_limits::{
     MAX_CHANNEL_TEXT_BYTES_FALLBACK, MAX_USABLE_NAME_BYTES, MAXIMUM_CHANNEL_DATA_BYTES,
     max_channel_text_bytes,
@@ -462,12 +462,13 @@ impl MessageTransport {
             let is_datagram = if is_outgoing {
                 is_mco_image_channel_data_text(text)
             } else {
+                let legacy_plain_zero_ts_key = format!(
+                    "ch-{ch}-0-{}-{}",
+                    sender_node_name.unwrap_or(""),
+                    content_hash_prefix_upper(text),
+                );
                 sender_timestamp == Some(0)
-                    && deduplication_key
-                        != Some(
-                            content_based_dedup_key(None, Some(ch), sender_node_name, 0, text)
-                                .as_str(),
-                        )
+                    && deduplication_key != Some(legacy_plain_zero_ts_key.as_str())
             };
             if is_datagram {
                 return Self::ChannelDataMcoImage;
@@ -509,4 +510,86 @@ pub fn classify_channel_datagram_for_transport(
             ))
         }
     }
+}
+
+const SQ1_TRAILING_PUNCT: &[char] = &['.', ',', ')', '!', '?', ':', '"'];
+
+fn is_syntactic_sq1_body(body: &str) -> bool {
+    let mut cleaned_len = 0usize;
+    for ch in body.chars() {
+        let cp = ch as u32;
+        if matches!(cp, 0x201C..=0x201F | 0x2033 | 0x02BA) {
+            cleaned_len += 1;
+        } else if cp == 0x2026 {
+            cleaned_len += 3;
+        } else if crate::meshseq::text::is_dropped_text_scalar(cp) {
+            continue;
+        } else if ch.is_ascii() && DECODE_TABLE[ch as usize] != INVALID_DIGIT {
+            cleaned_len += 1;
+        } else {
+            return false;
+        }
+        if cleaned_len > crate::meshseq::MAXIMUM_INSPECTABLE_BODY_CHARS {
+            return false;
+        }
+    }
+    cleaned_len > 0
+}
+
+fn has_inline_mesh_seq_token(text: &str) -> bool {
+    if !text.contains(crate::meshseq::TEXT_PREFIX) {
+        return false;
+    }
+    let mut cur = 0usize;
+    while cur < text.len() {
+        cur += text[cur..]
+            .chars()
+            .take_while(|c| crate::meshseq::text::is_token_whitespace_scalar(*c as u32))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        if cur >= text.len() {
+            break;
+        }
+        let tok_start = cur;
+        cur += text[cur..]
+            .chars()
+            .take_while(|c| !crate::meshseq::text::is_token_whitespace_scalar(*c as u32))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        let start = tok_start
+            + text[tok_start..cur]
+                .chars()
+                .take_while(|c| crate::meshseq::text::is_invisible_dropped_scalar(*c as u32))
+                .map(char::len_utf8)
+                .sum::<usize>();
+        if !text[start..cur].starts_with(crate::meshseq::TEXT_PREFIX) {
+            continue;
+        }
+        let body = start + crate::meshseq::TEXT_PREFIX.len();
+        if body >= cur {
+            continue;
+        }
+        if is_syntactic_sq1_body(&text[body..cur]) {
+            return true;
+        }
+        let vis_end = cur
+            - text[body..cur]
+                .chars()
+                .rev()
+                .take_while(|c| crate::meshseq::text::is_invisible_dropped_scalar(*c as u32))
+                .map(char::len_utf8)
+                .sum::<usize>();
+        if let Some(last) = text[body..vis_end].chars().next_back()
+            && SQ1_TRAILING_PUNCT.contains(&last)
+            && vis_end - last.len_utf8() > body
+            && is_syntactic_sq1_body(&text[body..vis_end - last.len_utf8()])
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn has_inline_media_text(text: &str) -> bool {
+    is_mco_image_text(text) || has_inline_mesh_seq_token(text)
 }

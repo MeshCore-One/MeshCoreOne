@@ -86,20 +86,17 @@ public struct LegacyMigrationPaths: Sendable, Equatable {
   public let dbDirectory: URL
   public let stagingDirectory: URL
   public let legacyTextRulesURL: URL
-  public let rustTextRulesURL: URL
 
   public init(
     legacyStoreURL: URL,
     dbDirectory: URL,
     stagingDirectory: URL,
-    legacyTextRulesURL: URL,
-    rustTextRulesURL: URL
+    legacyTextRulesURL: URL
   ) {
     self.legacyStoreURL = legacyStoreURL
     self.dbDirectory = dbDirectory
     self.stagingDirectory = stagingDirectory
     self.legacyTextRulesURL = legacyTextRulesURL
-    self.rustTextRulesURL = rustTextRulesURL
   }
 
   public static func defaultApplicationSupport(fileManager: FileManager = .default) throws -> LegacyMigrationPaths {
@@ -111,8 +108,7 @@ public struct LegacyMigrationPaths: Sendable, Equatable {
       legacyStoreURL: appSupport.appendingPathComponent("default.store", isDirectory: false),
       dbDirectory: rustRoot.appendingPathComponent("db", isDirectory: true),
       stagingDirectory: rustRoot.appendingPathComponent("staging", isDirectory: true),
-      legacyTextRulesURL: appSupport.appendingPathComponent("TextRules.json", isDirectory: false),
-      rustTextRulesURL: rustRoot.appendingPathComponent("TextRules.json", isDirectory: false)
+      legacyTextRulesURL: appSupport.appendingPathComponent("TextRules.json", isDirectory: false)
     )
   }
 }
@@ -353,18 +349,15 @@ public struct LegacySwiftDataMigrator: Sendable {
 
     try checkCancelled(cancel)
     onProgress?(LegacyMigrationProgress(phase: .migratingTextRules, completedRows: completedRows, totalRows: totalRows))
-    let stagedTextRules = try stageTextRulesFile(
+    let migratedTextRulesCount = try migrateTextRules(
       from: paths.legacyTextRulesURL,
-      stagingDirectory: paths.stagingDirectory,
-      destinationURL: paths.rustTextRulesURL,
-      state: state,
-      requiredBytes: requiredBytes
+      writer: writer,
+      encoder: makeJSONEncoder(),
+      cancel: cancel,
+      requiredBytes: requiredBytes,
+      dbDirectory: paths.dbDirectory,
+      state: state
     )
-    defer {
-      if let stagedTextRules {
-        try? fileManager.removeItem(at: stagedTextRules.stagedURL)
-      }
-    }
 
     try checkCancelled(cancel)
     onProgress?(LegacyMigrationProgress(phase: .finalizing, completedRows: completedRows, totalRows: totalRows))
@@ -379,20 +372,17 @@ public struct LegacySwiftDataMigrator: Sendable {
     finalized = true
 
     protectMigratedDatabaseFiles(in: paths.dbDirectory)
-    try commitPostFinalizeSideEffects(
+    commitPostFinalizeSideEffects(
       finalizedToken,
-      stagedTextRules: stagedTextRules,
-      paths: paths,
       state: state,
-      defaults: defaults,
-      requiredBytes: requiredBytes
+      defaults: defaults
     )
 
     onProgress?(LegacyMigrationProgress(phase: .completed, completedRows: max(completedRows, totalRows), totalRows: totalRows))
     return LegacyMigrationResult(
       fingerprint: fingerprint,
       migratedTableCounts: counts,
-      migratedTextRulesCount: stagedTextRules?.ruleCount ?? 0
+      migratedTextRulesCount: migratedTextRulesCount
     )
   }
 
@@ -420,20 +410,10 @@ public struct LegacySwiftDataMigrator: Sendable {
 
   private func commitPostFinalizeSideEffects(
     _ token: consuming FinalizedSqliteMigration,
-    stagedTextRules: StagedTextRules?,
-    paths: LegacyMigrationPaths,
     state: MigrationTransformState,
-    defaults: UserDefaults,
-    requiredBytes: UInt64
-  ) throws {
+    defaults: UserDefaults
+  ) {
     _ = consume token
-    if let stagedTextRules {
-      try commitStagedTextRulesFile(
-        from: stagedTextRules.stagedURL,
-        to: paths.rustTextRulesURL,
-        requiredBytes: requiredBytes
-      )
-    }
     applyUserDefaultsBackfill(state: state, defaults: defaults)
   }
 
@@ -1554,36 +1534,89 @@ public struct LegacySwiftDataMigrator: Sendable {
     return writer.totalWritten
   }
 
+  private struct RankedChannelEmission {
+    let payload: ChannelRowPayload
+    let slotRank: ChannelSlotRank
+  }
+
+  private struct ChannelSlotRank: Comparable {
+    let isEnabled: Bool
+    let lastMessageEpoch: Double
+    let hasName: Bool
+    let index: UInt8
+    let idString: String
+
+    init(channel: Channel) {
+      isEnabled = channel.isEnabled
+      lastMessageEpoch = (channel.lastMessageDate ?? .distantPast).timeIntervalSince1970
+      hasName = !channel.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      index = channel.index
+      idString = channel.id.uuidString
+    }
+
+    static func < (lhs: ChannelSlotRank, rhs: ChannelSlotRank) -> Bool {
+      if lhs.isEnabled != rhs.isEnabled { return !lhs.isEnabled && rhs.isEnabled }
+      if lhs.lastMessageEpoch != rhs.lastMessageEpoch { return lhs.lastMessageEpoch < rhs.lastMessageEpoch }
+      if lhs.hasName != rhs.hasName { return !lhs.hasName && rhs.hasName }
+      if lhs.index != rhs.index { return lhs.index > rhs.index }
+      return lhs.idString > rhs.idString
+    }
+  }
+
   private func deduplicateChannels(
     _ channels: [Channel],
     state: inout MigrationTransformState
   ) -> [ChannelRowPayload] {
-    var grouped: [RadioChannelIndex: [Channel]] = [:]
+    var grouped: [RadioChannelSecret: [Channel]] = [:]
     for channel in channels {
       let resolvedRadioID = state.resolveRadioID(channel.radioID)
-      let key = RadioChannelIndex(radioID: resolvedRadioID, index: channel.index)
+      if Self.isEmptyZeroSecretChannel(name: channel.name, secret: channel.secret) {
+        state.registerPrunedTextRulesKey(
+          originalRadioID: channel.radioID,
+          resolvedRadioID: resolvedRadioID,
+          conversationID: channel.id
+        )
+        if let textRulesID = channel.textRulesID {
+          state.registerPrunedTextRulesKey(
+            originalRadioID: channel.radioID,
+            resolvedRadioID: resolvedRadioID,
+            conversationID: textRulesID
+          )
+        }
+        continue
+      }
+      let normalizedSecret = Self.normalizeLegacyChannelSecret(
+        name: channel.name,
+        secret: channel.secret,
+        slotIndex: channel.index
+      )
+      let key = RadioChannelSecret(radioID: resolvedRadioID, secret: normalizedSecret)
       grouped[key, default: []].append(channel)
     }
 
-    var results: [ChannelRowPayload] = []
-    results.reserveCapacity(grouped.count)
+    var emissions: [RankedChannelEmission] = []
+    emissions.reserveCapacity(grouped.count)
 
     for (key, group) in grouped.sorted(by: { $0.key < $1.key }) {
-      let sorted = group.sorted { lhs, rhs in
-        if lhs.isEnabled != rhs.isEnabled { return lhs.isEnabled }
-        let lDate = lhs.lastMessageDate ?? .distantPast
-        let rDate = rhs.lastMessageDate ?? .distantPast
-        if lDate != rDate { return lDate > rDate }
-        if lhs.name.isEmpty != rhs.name.isEmpty { return !lhs.name.isEmpty }
-        return lhs.id.uuidString < rhs.id.uuidString
-      }
-
+      let sorted = group.sorted { ChannelSlotRank(channel: $0) > ChannelSlotRank(channel: $1) }
       guard let survivor = sorted.first else { continue }
+
+      var mergedName = survivor.name
+      var isEnabled = survivor.isEnabled
       var isPinned = survivor.isPinned
       var lastMessageDate = survivor.lastMessageDate
       var unreadCount = survivor.unreadCount
       var unreadMentionCount = survivor.unreadMentionCount
+      var notificationLevel = Self.normalizeNotificationLevel(
+        raw: survivor.notificationLevelRawValue,
+        legacyIsMuted: survivor.legacyIsMuted
+      )
+      var floodScope = Self.normalizeFloodScope(
+        modeRawValue: survivor.floodScopeModeRawValue,
+        regionScope: survivor.regionScope
+      )
       var textRulesOverride = survivor.textRulesOverrideRawValue
+      var bestRankBySlot: [UInt8: ChannelSlotRank] = [survivor.index: ChannelSlotRank(channel: survivor)]
 
       state.registerTextRulesMapping(
         originalRadioID: survivor.radioID,
@@ -1599,40 +1632,96 @@ public struct LegacySwiftDataMigrator: Sendable {
           textRulesID: duplicate.textRulesID,
           canonicalRowID: survivor.id
         )
+        state.registerTextRulesMapping(
+          originalRadioID: duplicate.radioID,
+          resolvedRadioID: key.radioID,
+          textRulesID: duplicate.id,
+          canonicalRowID: survivor.id
+        )
+        if mergedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !duplicate.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          mergedName = duplicate.name
+        }
+        isEnabled = isEnabled || duplicate.isEnabled
         isPinned = isPinned || duplicate.isPinned
         lastMessageDate = maxOptionalDate(lastMessageDate, duplicate.lastMessageDate)
         unreadCount = max(unreadCount, duplicate.unreadCount)
         unreadMentionCount = max(unreadMentionCount, duplicate.unreadMentionCount)
+        let dupNotif = Self.normalizeNotificationLevel(
+          raw: duplicate.notificationLevelRawValue,
+          legacyIsMuted: duplicate.legacyIsMuted
+        )
+        if notificationLevel == Self.notificationLevelAll, dupNotif != Self.notificationLevelAll {
+          notificationLevel = dupNotif
+        }
+        if floodScope.mode == "inherit" {
+          let dupScope = Self.normalizeFloodScope(
+            modeRawValue: duplicate.floodScopeModeRawValue,
+            regionScope: duplicate.regionScope
+          )
+          if dupScope.mode != "inherit" {
+            floodScope = dupScope
+          }
+        }
         textRulesOverride = mergeTextRulesOverride(primary: textRulesOverride, secondary: duplicate.textRulesOverrideRawValue)
+        let rank = ChannelSlotRank(channel: duplicate)
+        if let existing = bestRankBySlot[duplicate.index] {
+          if rank > existing {
+            bestRankBySlot[duplicate.index] = rank
+          }
+        } else {
+          bestRankBySlot[duplicate.index] = rank
+        }
       }
 
       state.recordTextRulesConversation(
-        kind: LegacyTextRulesPreference.Kind.forChannel(index: survivor.index, name: survivor.name),
+        kind: LegacyTextRulesPreference.Kind.forChannel(canonicalSecret: key.secret, name: mergedName),
         key: LegacyTextRulesKey(radioID: key.radioID, conversationID: survivor.id),
         overrideRawValue: textRulesOverride
       )
 
-      results.append(
-        ChannelRowPayload(
-          id: survivor.id,
-          radioID: key.radioID,
-          channelIndex: survivor.index,
-          name: survivor.name,
-          secret: survivor.secret,
-          isEnabled: survivor.isEnabled,
-          lastMessageDate: sanitizeOptionalFinite(lastMessageDate?.timeIntervalSince1970),
-          unreadCount: Int64(unreadCount),
-          unreadMentionCount: Int64(unreadMentionCount),
-          notificationLevel: Int64(survivor.notificationLevelRawValue),
-          legacyIsMuted: survivor.legacyIsMuted,
-          isPinned: isPinned,
-          regionScope: survivor.regionScope,
-          floodScopeModeRawValue: survivor.floodScopeModeRawValue
+      let sanitizedLastMessageDate = sanitizeOptionalFinite(lastMessageDate?.timeIntervalSince1970)
+      for (slotIndex, slotRank) in bestRankBySlot.sorted(by: { $0.key < $1.key }) {
+        emissions.append(
+          RankedChannelEmission(
+            payload: ChannelRowPayload(
+              id: survivor.id,
+              radioID: key.radioID,
+              channelIndex: slotIndex,
+              name: mergedName,
+              secret: key.secret,
+              isEnabled: isEnabled,
+              lastMessageDate: sanitizedLastMessageDate,
+              unreadCount: Int64(unreadCount),
+              unreadMentionCount: Int64(unreadMentionCount),
+              notificationLevel: notificationLevel,
+              legacyIsMuted: nil,
+              isPinned: isPinned,
+              regionScope: floodScope.region,
+              floodScopeModeRawValue: floodScope.mode
+            ),
+            slotRank: slotRank
+          )
         )
-      )
+      }
     }
 
-    return results
+    // Emit lower-ranked slot claimants before higher-ranked ones so Rust's
+    // `_mig_channel_slots` replacement binds shared slots to the highest-ranked channel.
+    return emissions
+      .sorted { lhs, rhs in
+        if lhs.payload.radioID.uuidString != rhs.payload.radioID.uuidString {
+          return lhs.payload.radioID.uuidString < rhs.payload.radioID.uuidString
+        }
+        if lhs.slotRank != rhs.slotRank {
+          return lhs.slotRank < rhs.slotRank
+        }
+        if lhs.payload.channelIndex != rhs.payload.channelIndex {
+          return lhs.payload.channelIndex < rhs.payload.channelIndex
+        }
+        return lhs.payload.id.uuidString < rhs.payload.id.uuidString
+      }
+      .map(\.payload)
   }
 
   private func deduplicateRemoteNodeSessions(
@@ -1916,21 +2005,18 @@ public struct LegacySwiftDataMigrator: Sendable {
 
   // MARK: - TextRules.json Migration & UserDefaults Backfill
 
-  private struct StagedTextRules {
-    let stagedURL: URL
-    let ruleCount: Int
-  }
-
-  private func stageTextRulesFile(
+  private func migrateTextRules(
     from legacyURL: URL,
-    stagingDirectory: URL,
-    destinationURL: URL,
-    state: MigrationTransformState,
-    requiredBytes: UInt64
-  ) throws -> StagedTextRules? {
+    writer: FfiLocalMigrationWriter,
+    encoder: JSONEncoder,
+    cancel: FfiCancelToken,
+    requiredBytes: UInt64,
+    dbDirectory: URL,
+    state: MigrationTransformState
+  ) throws -> Int {
     let fileManager = FileManager.default
     guard fileManager.fileExists(atPath: legacyURL.path) else {
-      return nil
+      return 0
     }
 
     let rawData: Data
@@ -1940,90 +2026,28 @@ public struct LegacySwiftDataMigrator: Sendable {
       throw LegacyMigrationError.textRulesMigrationFailed(error.localizedDescription)
     }
 
-    let parentDir = destinationURL.deletingLastPathComponent()
-    var destinationIsDirectory: ObjCBool = false
-    if fileManager.fileExists(atPath: destinationURL.path, isDirectory: &destinationIsDirectory),
-       destinationIsDirectory.boolValue {
-      throw LegacyMigrationError.textRulesMigrationFailed("Destination TextRules path is a directory.")
-    }
-    do {
-      try fileManager.createDirectory(
-        at: parentDir,
-        withIntermediateDirectories: true,
-        attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
-      )
-      try SwiftDataFingerprint.applyStorageProtection(to: parentDir)
-    } catch {
-      if Self.isOutOfDiskSpaceError(error) {
-        throw insufficientDiskSpaceError(requiredBytes: requiredBytes, targetURL: parentDir)
-      }
-      throw LegacyMigrationError.textRulesMigrationFailed(error.localizedDescription)
-    }
-
     guard let decoded = try? JSONDecoder().decode(LegacyTextRulesPreference.self, from: rawData) else {
       Self.logger.warning("Legacy TextRules.json could not be decoded; skipping migration of corrupt file")
-      return nil
+      return 0
     }
     let rewritten = decoded.rewritten(using: state)
-    let outputData: Data
-    do {
-      outputData = try JSONEncoder().encode(rewritten)
-    } catch {
-      throw LegacyMigrationError.textRulesMigrationFailed(error.localizedDescription)
-    }
-    let ruleCount = rewritten.rules.count
+    let payload = [TextRulesMigrationRowPayload(from: rewritten)]
 
-    let stagedURL = stagingDirectory.appendingPathComponent(
-      "text-rules-\(UUID().uuidString).json.tmp",
-      isDirectory: false
-    )
+    let jsonData: Data
     do {
-      try outputData.write(to: stagedURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-      try SwiftDataFingerprint.applyStorageProtection(to: stagedURL)
-      let fd = open(stagedURL.path, O_RDONLY)
-      if fd >= 0 {
-        _ = fsync(fd)
-        close(fd)
-      }
+      jsonData = try encoder.encode(payload)
     } catch {
-      try? fileManager.removeItem(at: stagedURL)
-      if Self.isOutOfDiskSpaceError(error) {
-        throw insufficientDiskSpaceError(requiredBytes: requiredBytes, targetURL: stagingDirectory)
-      }
       throw LegacyMigrationError.textRulesMigrationFailed(error.localizedDescription)
     }
-    return StagedTextRules(stagedURL: stagedURL, ruleCount: ruleCount)
-  }
 
-  private func commitStagedTextRulesFile(
-    from stagedURL: URL,
-    to rustURL: URL,
-    requiredBytes: UInt64
-  ) throws {
-    let fileManager = FileManager.default
+    try checkCancelled(cancel)
+    let jsonString = String(decoding: jsonData, as: UTF8.self)
     do {
-      if rename(stagedURL.path, rustURL.path) != 0 {
-        let code = errno
-        if code == EXDEV {
-          if fileManager.fileExists(atPath: rustURL.path) {
-            _ = try fileManager.replaceItemAt(rustURL, withItemAt: stagedURL)
-          } else {
-            try fileManager.moveItem(at: stagedURL, to: rustURL)
-          }
-        } else {
-          throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-        }
-      }
-      try SwiftDataFingerprint.applyStorageProtection(to: rustURL)
+      _ = try writer.ingestJsonBatch(table: .textRules, rowsJson: jsonString, cancel: cancel)
     } catch {
-      if Self.isOutOfDiskSpaceError(error) {
-        throw insufficientDiskSpaceError(
-          requiredBytes: requiredBytes,
-          targetURL: rustURL.deletingLastPathComponent()
-        )
-      }
-      throw LegacyMigrationError.textRulesMigrationFailed(error.localizedDescription)
+      throw mapFfiError(error, requiredBytes: requiredBytes, targetURL: dbDirectory)
     }
+    return rewritten.rules.count
   }
 
   private func applyUserDefaultsBackfill(
@@ -2275,8 +2299,72 @@ public struct LegacySwiftDataMigrator: Sendable {
     }
   }
 
+  static let publicChannelSecret = Data([
+    0x8B, 0x33, 0x87, 0xE9, 0xC5, 0xCD, 0xEA, 0x6A,
+    0xC9, 0xE5, 0xED, 0xBA, 0xA1, 0x15, 0xCD, 0x72
+  ])
+  private static let zeroChannelSecret16 = Data(repeating: 0, count: 16)
+  private static let channelSecretLength16 = 16
+  private static let channelSecretPaddedLength32 = 32
+  private static let notificationLevelMuted: Int64 = 0
+  private static let notificationLevelMentionsOnly: Int64 = 1
+  private static let notificationLevelAll: Int64 = 2
   private static let chatContactTypeRawValue: UInt8 = 1
   private static let roomServerRoleRawValue: UInt8 = 3
+
+  private static func isEmptyZeroSecretChannel(name: String, secret: Data) -> Bool {
+    let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    return (trimmedName.isEmpty || name.utf8.first == 0) && secret.allSatisfy { $0 == 0 }
+  }
+
+  private static func canonicalChannelSecret(_ secret: Data) -> Data {
+    if secret.count == channelSecretPaddedLength32,
+       secret.dropFirst(channelSecretLength16).allSatisfy({ $0 == 0 }) {
+      return Data(secret.prefix(channelSecretLength16))
+    }
+    return secret
+  }
+
+  private static func normalizeLegacyChannelSecret(name: String, secret: Data, slotIndex: UInt8) -> Data {
+    let canonical = canonicalChannelSecret(secret)
+    if slotIndex == 0,
+       canonical == zeroChannelSecret16,
+       name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Public") == .orderedSame {
+      return publicChannelSecret
+    }
+    return canonical
+  }
+
+  private static func normalizeNotificationLevel(raw: Int, legacyIsMuted: Bool?) -> Int64 {
+    switch raw {
+    case -1 where legacyIsMuted == true:
+      notificationLevelMuted
+    case 0:
+      notificationLevelMuted
+    case 1:
+      notificationLevelMentionsOnly
+    default:
+      notificationLevelAll
+    }
+  }
+
+  private static func normalizeFloodScope(modeRawValue: String, regionScope: String?) -> (mode: String, region: String?) {
+    let baseMode = modeRawValue.isEmpty ? "inherit" : modeRawValue
+    switch baseMode {
+    case "allRegions":
+      return ("allRegions", nil)
+    case "specific":
+      if let region = regionScope, !region.isEmpty {
+        return ("specific", region)
+      }
+      return ("inherit", nil)
+    default:
+      if let region = regionScope, !region.isEmpty {
+        return ("specific", region)
+      }
+      return ("inherit", nil)
+    }
+  }
 
   private func mergeTextRulesOverride(primary: String, secondary: String) -> String {
     let trimmedPrimary = primary.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2322,6 +2410,7 @@ private struct MigrationTransformState {
   var contactIDRemap: [UUID: UUID] = [:]
   var sessionIDRemap: [UUID: UUID] = [:]
   var textRulesIDMap: [LegacyTextRulesKey: UUID] = [:]
+  var prunedTextRulesKeys: Set<LegacyTextRulesKey> = []
   var textRulesInventory: [LegacyTextRulesPreference.Kind: Set<LegacyTextRulesKey>] = [:]
   var textRulesOverrides: [LegacyTextRulesPreference.Kind: [LegacyTextRulesKey: String]] = [:]
 
@@ -2373,6 +2462,30 @@ private struct MigrationTransformState {
     }
   }
 
+  mutating func registerPrunedTextRulesKey(
+    originalRadioID: UUID,
+    resolvedRadioID: UUID,
+    conversationID: UUID
+  ) {
+    prunedTextRulesKeys.insert(LegacyTextRulesKey(radioID: resolvedRadioID, conversationID: conversationID))
+    if originalRadioID != resolvedRadioID {
+      prunedTextRulesKeys.insert(LegacyTextRulesKey(radioID: originalRadioID, conversationID: conversationID))
+    }
+  }
+
+  func isPrunedTextRulesKey(
+    originalRadioID: UUID,
+    resolvedRadioID: UUID,
+    conversationID: UUID
+  ) -> Bool {
+    if textRulesIDMap[LegacyTextRulesKey(radioID: resolvedRadioID, conversationID: conversationID)] != nil
+      || textRulesIDMap[LegacyTextRulesKey(radioID: originalRadioID, conversationID: conversationID)] != nil {
+      return false
+    }
+    return prunedTextRulesKeys.contains(LegacyTextRulesKey(radioID: resolvedRadioID, conversationID: conversationID))
+      || prunedTextRulesKeys.contains(LegacyTextRulesKey(radioID: originalRadioID, conversationID: conversationID))
+  }
+
   func resolveTextRulesConversationID(
     originalRadioID: UUID,
     resolvedRadioID: UUID,
@@ -2400,15 +2513,15 @@ private struct RadioPublicKey: Hashable, Comparable {
   }
 }
 
-private struct RadioChannelIndex: Hashable, Comparable {
+private struct RadioChannelSecret: Hashable, Comparable {
   let radioID: UUID
-  let index: UInt8
+  let secret: Data
 
-  static func < (lhs: RadioChannelIndex, rhs: RadioChannelIndex) -> Bool {
+  static func < (lhs: RadioChannelSecret, rhs: RadioChannelSecret) -> Bool {
     if lhs.radioID.uuidString != rhs.radioID.uuidString {
       return lhs.radioID.uuidString < rhs.radioID.uuidString
     }
-    return lhs.index < rhs.index
+    return lhs.secret.lexicographicallyPrecedes(rhs.secret)
   }
 }
 
@@ -2441,9 +2554,17 @@ private struct LegacyTextRulesPreference: Codable {
     case directMessage = "directMessage"
     case room = "room"
 
-    static func forChannel(index: UInt8, name: String) -> Kind {
-      if index == 0 { return .publicChannel }
-      return name.hasPrefix("#") ? .hashtagChannel : .privateChannel
+    static func forChannel(canonicalSecret: Data, name: String) -> Kind {
+      if canonicalSecret == LegacySwiftDataMigrator.publicChannelSecret { return .publicChannel }
+      if name.hasPrefix("#"), name.count > 1 {
+        let exact = Data(SHA256.hash(data: Data(name.utf8)).prefix(16))
+        if canonicalSecret == exact { return .hashtagChannel }
+        let lower = name.lowercased()
+        if lower != name, canonicalSecret == Data(SHA256.hash(data: Data(lower.utf8)).prefix(16)) {
+          return .hashtagChannel
+        }
+      }
+      return .privateChannel
     }
   }
 
@@ -2502,6 +2623,13 @@ private struct LegacyTextRulesPreference: Codable {
     rewrittenKeys.reserveCapacity(keys.count)
     for key in keys {
       let resolvedRadioID = state.resolveRadioID(key.radioID)
+      if state.isPrunedTextRulesKey(
+        originalRadioID: key.radioID,
+        resolvedRadioID: resolvedRadioID,
+        conversationID: key.conversationID
+      ) {
+        continue
+      }
       let resolvedConversationID = state.resolveTextRulesConversationID(
         originalRadioID: key.radioID,
         resolvedRadioID: resolvedRadioID,
@@ -2954,4 +3082,59 @@ private struct PendingSendRowPayload: Encodable {
   let ackCodes: [Data]?
   let ackSentAt: Double?
   let ackDeadline: Double?
+}
+
+private struct TextRuleMigrationEntryPayload: Encodable {
+  let id: UUID
+  let phrase: String
+  let lookIn: String
+  let matchKind: String
+}
+
+private struct TextRulesKeyMigrationEntryPayload: Encodable {
+  let radioID: UUID
+  let conversationID: UUID
+}
+
+private struct TextRulesSelectionMigrationEntryPayload: Encodable {
+  let kind: String
+  let mode: String
+  let fixedKeys: [TextRulesKeyMigrationEntryPayload]
+}
+
+private struct TextRulesMigrationRowPayload: Encodable {
+  let rules: [TextRuleMigrationEntryPayload]
+  let selections: [TextRulesSelectionMigrationEntryPayload]
+
+  init(from preference: LegacyTextRulesPreference) {
+    rules = preference.rules.map { rule in
+      TextRuleMigrationEntryPayload(
+        id: rule.id,
+        phrase: rule.phrase,
+        lookIn: rule.lookIn.rawValue,
+        matchKind: rule.match.rawValue
+      )
+    }
+    selections = LegacyTextRulesPreference.Kind.allCases.map { kind in
+      switch preference.selections[kind] ?? .off {
+      case .off:
+        TextRulesSelectionMigrationEntryPayload(kind: kind.rawValue, mode: "off", fixedKeys: [])
+      case .all:
+        TextRulesSelectionMigrationEntryPayload(kind: kind.rawValue, mode: "all", fixedKeys: [])
+      case let .fixed(keys):
+        TextRulesSelectionMigrationEntryPayload(
+          kind: kind.rawValue,
+          mode: "fixed",
+          fixedKeys: keys
+            .sorted { lhs, rhs in
+              if lhs.radioID != rhs.radioID {
+                return lhs.radioID.uuidString < rhs.radioID.uuidString
+              }
+              return lhs.conversationID.uuidString < rhs.conversationID.uuidString
+            }
+            .map { TextRulesKeyMigrationEntryPayload(radioID: $0.radioID, conversationID: $0.conversationID) }
+        )
+      }
+    }
+  }
 }

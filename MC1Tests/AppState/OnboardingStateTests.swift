@@ -259,7 +259,10 @@ private final class StubDevicePairingService: DevicePairingService {
     []
   }
 
-  func removeDevice(_ id: UUID) async throws {}
+  func removeDevice(_ id: UUID) async throws -> DevicePairingRemovalOutcome {
+    .notFound
+  }
+
   func renameDevice(_ id: UUID) async throws {}
   func clearStaleRegistrations() async {}
 }

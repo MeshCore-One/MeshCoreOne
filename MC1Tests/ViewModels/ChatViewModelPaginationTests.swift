@@ -43,7 +43,7 @@ private func createTestChannel(
   ChannelDTO(
     id: id,
     radioID: radioID,
-    index: index,
+    slotIndex: index,
     name: name,
     secret: Data(),
     isEnabled: true,
@@ -67,7 +67,7 @@ private func createTestMessage(
     id: UUID(),
     radioID: radioID,
     contactID: contactID,
-    channelIndex: nil,
+    channelID: nil,
     text: text,
     timestamp: timestamp,
     createdAt: createdAt,
@@ -90,7 +90,7 @@ private func createTestMessage(
 
 private func createChannelMessage(
   radioID: UUID,
-  channelIndex: UInt8,
+  channelID: UUID,
   timestamp: UInt32,
   senderName: String = "Sender",
   text: String = "Test message"
@@ -99,7 +99,7 @@ private func createChannelMessage(
     id: UUID(),
     radioID: radioID,
     contactID: nil,
-    channelIndex: channelIndex,
+    channelID: channelID,
     text: text,
     timestamp: timestamp,
     createdAt: Date(),
@@ -168,7 +168,7 @@ struct ChatViewModelPaginationTests {
     for index in 0..<total {
       let timestamp = UInt32(1_700_000_000 + index)
       var message = isChannel
-        ? createChannelMessage(radioID: radioID, channelIndex: channel.index, timestamp: timestamp)
+        ? createChannelMessage(radioID: radioID, channelID: channel.id, timestamp: timestamp)
         : createTestMessage(contactID: contact.id, radioID: radioID, timestamp: timestamp)
       message.createdAt = Date(timeIntervalSince1970: TimeInterval(timestamp))
       message.text = "Message \(index + 1)"
@@ -304,7 +304,7 @@ struct ChatViewModelChannelPaginationTests {
     let channel = ChannelDTO(
       id: UUID(),
       radioID: radioID,
-      index: channelIndex,
+      slotIndex: channelIndex,
       name: "Mesh HQ",
       secret: Data(),
       isEnabled: true,
@@ -322,7 +322,7 @@ struct ChatViewModelChannelPaginationTests {
     for index in 0..<total {
       let message = createChannelMessage(
         radioID: radioID,
-        channelIndex: channelIndex,
+        channelID: channel.id,
         timestamp: UInt32(1000 + index),
         senderName: "User\(index % 3)"
       )
@@ -366,7 +366,7 @@ struct ChatViewModelChannelPaginationTests {
     let channel = ChannelDTO(
       id: UUID(),
       radioID: radioID,
-      index: channelIndex,
+      slotIndex: channelIndex,
       name: "Public Channel",
       secret: Data(),
       isEnabled: true,
@@ -382,7 +382,7 @@ struct ChatViewModelChannelPaginationTests {
     for index in 0..<total {
       let message = createChannelMessage(
         radioID: radioID,
-        channelIndex: channelIndex,
+        channelID: channel.id,
         timestamp: UInt32(1000 + index),
         senderName: "MM:\(index)"
       )
@@ -423,7 +423,7 @@ struct ChatViewModelChannelPaginationTests {
 
     // Open the channel, then switch to the DM. loadMessages(for:) must clear currentChannel.
     await viewModel.loadChannelMessages(for: channel, populateMode: .replace)
-    #expect(viewModel.currentChannel?.index == channelIndex)
+    #expect(viewModel.currentChannel?.id == channel.id)
 
     await viewModel.loadMessages(for: contact, populateMode: .replace)
     #expect(viewModel.currentChannel == nil, "Loading a DM must clear the channel axis")
@@ -434,11 +434,11 @@ struct ChatViewModelChannelPaginationTests {
     // A channel message for the channel that was just open must not enter the open DM.
     let channelMessage = createChannelMessage(
       radioID: radioID,
-      channelIndex: channelIndex,
+      channelID: channel.id,
       timestamp: 2000
     )
     let scope = ReceiveScope(radioID: radioID, link: .init(), partition: .init())
-    await viewModel.handle(.channelMessageReceived(message: channelMessage, channelIndex: channelIndex, scope: scope))
+    await viewModel.handle(.channelMessageReceived(message: channelMessage, channelID: channel.id, scope: scope))
 
     #expect(viewModel.messages.count == baselineCount,
             "An incoming channel message must not be admitted into the open DM after the axis switch")

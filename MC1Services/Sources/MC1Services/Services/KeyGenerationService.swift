@@ -62,15 +62,16 @@ public enum KeyGenerationService: Sendable {
       try await withCheckedThrowingContinuation { continuation in
         keygenQueue.async {
           do {
+            let ffiSeed = try Seed32(data: seedCopy)
             let generated = try generateVanityKeypair(
-              seed32: seedCopy,
+              seed32: ffiSeed,
               prefixHex: normalized,
               cancel: cancelToken
             )
             continuation.resume(
               returning: (
                 expandedPrivateKey: generated.expandedPrivateKey,
-                publicKey: generated.publicKey
+                publicKey: generated.publicKey.data
               )
             )
           } catch FfiError.Cancelled {

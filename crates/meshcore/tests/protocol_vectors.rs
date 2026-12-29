@@ -409,7 +409,10 @@ fn match_local_reply_secret_redaction_and_mesh_path_invariants() {
         E::Reboot, None, P::Ok => None;
         E::Contacts, None, P::Ok => None;
         E::ContactByKey(pk), None, P::Error(Some(ErrorCode::NotFound)) => Some(M::Contact(None));
-        E::ContactByKey(pk), None, P::Error(Some(ErrorCode::BadState)) => Some(M::DeviceError { code: 4 });
+        E::ContactByKey(pk), None, P::Error(Some(ErrorCode::BadState)) => Some(M::DeviceError { code: Some(ErrorCode::BadState) });
+        E::Ok, None, P::Error(None) => Some(M::DeviceError { code: None });
+        E::Ok, None, P::Error(Some(ErrorCode::Unknown(0))) => Some(M::DeviceError { code: Some(ErrorCode::Unknown(0)) });
+        E::Ok, None, P::Error(Some(ErrorCode::Unknown(0x7F))) => Some(M::DeviceError { code: Some(ErrorCode::Unknown(0x7F)) });
         E::ContactByKey(pk), None, P::Contact(contact.clone()) => Some(M::Contact(Some(contact.clone())));
         E::ContactByKey([0xFF; 32]), None, P::Contact(contact) => None;
         E::SelfTelemetry, Some(p6), telem.clone() => Some(M::Packet(telem.clone()));

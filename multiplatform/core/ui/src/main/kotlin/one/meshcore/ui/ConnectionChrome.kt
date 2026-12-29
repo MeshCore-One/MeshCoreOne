@@ -473,7 +473,7 @@ private fun PairingAlert(
         commitScope.launch {
             try {
                 runPairingAlertAction(onDismiss) {
-                    actions.removePairingForRetry(alert.deviceId)
+                    actions.removePairingForRetry(alert.target)
                     actions.requestConnectPicker()
                 }
             } finally {
@@ -485,7 +485,7 @@ private fun PairingAlert(
         if (removing) return
         onDismiss()
         actions.launchConnection {
-            suspendRunCatchingException { actions.connect(alert.deviceId) }
+            suspendRunCatchingException { actions.connect(alert.target) }
         }
     }
     AlertDialog(

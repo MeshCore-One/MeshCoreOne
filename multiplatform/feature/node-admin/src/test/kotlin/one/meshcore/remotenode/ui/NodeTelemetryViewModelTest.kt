@@ -4,20 +4,31 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import one.meshcore.backup.ContactDto
 import one.meshcore.battery.BatteryOcv
 import one.meshcore.battery.OCVPreset
+import one.meshcore.battery.OcvCurveError
+import one.meshcore.contact.ContactLocalFieldsPatch
+import one.meshcore.contact.ContactService
+import one.meshcore.contact.ContactStore
 import one.meshcore.meshcore.TelemetryResponse
+import one.meshcore.model.ContactType
+import one.meshcore.model.Uuid
 import one.meshcore.remotenode.LPPDataPoint
 import one.meshcore.remotenode.LPPSensorType
 import one.meshcore.remotenode.LPPValue
 import one.meshcore.remotenode.MeshError
 import one.meshcore.remotenode.voltageOcvPercent
 import one.meshcore.remotenode.voltagePoint
+import one.meshcore.rust.TestRustRuntime
+import one.meshcore.testing.testContactDto
+import one.meshcore.testing.testDeviceDto
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -214,6 +225,87 @@ class NodeTelemetryViewModelTest {
         advanceUntilIdle()
         assertFalse(vm.state.value.loaded)
         assertTrue(vm.state.value.dataPoints.isEmpty())
+    }
+
+    @Test
+    fun ocvCurveControllerEmitsTypedOcvCurveErrorsForValidationLoadAndSave() = runTest {
+        val runtime = TestRustRuntime(prefix = "mc1-telemetry-ocv-")
+        try {
+            val radioId = Uuid.normalized("E0000000-0000-0000-0000-000000000001")
+            val contactId = Uuid.normalized("E1000000-0000-0000-0000-000000000001")
+            runtime.seedBackup(
+                devices = listOf(testDeviceDto(radioID = radioId, publicKey = ByteArray(32) { 0x01 })),
+                contacts = listOf(
+                    testContactDto(
+                        id = contactId,
+                        radioID = radioId,
+                        publicKey = publicKey,
+                        name = "Node",
+                        typeRawValue = ContactType.REPEATER.raw,
+                    ).copy(ocvPreset = OCVPreset.LI_ION.rawValue),
+                ),
+            )
+            var failLoad = true
+            var failSave = false
+            var connected = false
+            val store = object : ContactStore by runtime.contactStore {
+                override suspend fun fetchContact(radioID: Uuid, publicKey: ByteArray): ContactDto? {
+                    if (failLoad) error("load boom")
+                    return runtime.contactStore.fetchContact(radioID, publicKey)
+                }
+
+                override suspend fun updateContactLocalFields(id: Uuid, patch: ContactLocalFieldsPatch): Boolean {
+                    if (failSave) error("save boom")
+                    return runtime.contactStore.updateContactLocalFields(id, patch)
+                }
+            }
+            val contactService = ContactService(store = store, now = { 0L }, engine = runtime.host)
+            val state = MutableStateFlow(NodeStatusState())
+            val controller = OcvCurveController(
+                scope = backgroundScope,
+                access = OcvCurveAccess(
+                    publicKey = publicKey,
+                    contactService = { contactService },
+                    radioId = { radioId },
+                    isRadioConnected = { connected },
+                ),
+                state = state,
+                copyOcv = { fields ->
+                    copy(
+                        ocvLoaded = fields.loaded,
+                        ocvPreset = fields.preset,
+                        ocvValues = fields.values,
+                        ocvError = fields.error,
+                        isSavingOcv = fields.saving,
+                    )
+                },
+            )
+
+            controller.commit(OCVPreset.LI_ION.ocvArray.toMutableList().also { it[5] = 50 })
+            assertEquals(OcvCurveError.OutOfRange(50), state.value.ocvError)
+
+            controller.commit(listOf(4190, 4050, 4100, 3890, 3800, 3720, 3630, 3530, 3420, 3300, 3100))
+            assertEquals(OcvCurveError.NotDescending, state.value.ocvError)
+
+            controller.load()
+            runCurrent()
+            assertEquals(OcvCurveError.LoadFailed, state.value.ocvError)
+
+            controller.select(OCVPreset.LI_FE_PO4)
+            assertEquals(OcvCurveError.SaveNoContact, state.value.ocvError)
+
+            failLoad = false
+            connected = true
+            failSave = true
+            controller.load()
+            awaitRust { state.value.ocvLoaded && state.value.ocvError == null }
+
+            controller.select(OCVPreset.LI_FE_PO4)
+            awaitRust { !state.value.isSavingOcv && state.value.ocvError != null }
+            assertEquals(OcvCurveError.SaveFailed, state.value.ocvError)
+        } finally {
+            runtime.close()
+        }
     }
 
     private fun voltageResponse(): TelemetryResponse = TelemetryResponse(

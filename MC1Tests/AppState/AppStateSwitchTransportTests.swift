@@ -11,8 +11,8 @@ struct AppStateSwitchTransportTests {
     try await ConnectionLinkSwitchHarness.withHarness { harness in
       await harness.appState.beginLinkSwitch(to: .wifi, snapshotWiFiHost: "10.0.0.8")
 
-      #expect(harness.appState.connectionUI.showingConnectionFailedAlert)
-      #expect(harness.appState.connectionUI.failedPairingDeviceID == nil)
+      #expect(harness.appState.connectionUI.connectionAlert.isPresented)
+      #expect(harness.appState.connectionUI.connectionAlert.pairingFailure == nil)
       #expect(harness.appState.connectionLinkSwitch?.checked == .bluetooth)
       #expect(harness.appState.connectionLinkSwitch?.target == nil)
       #expect(await harness.wifi.connectCount == 1)
@@ -27,7 +27,7 @@ struct AppStateSwitchTransportTests {
 
       await harness.appState.beginLinkSwitch(to: .wifi, snapshotWiFiHost: "10.0.0.8")
 
-      #expect(harness.appState.connectionUI.failedPairingDeviceID == harness.device.id)
+      #expect(harness.appState.connectionUI.connectionAlert.pairingFailure?.deviceID == harness.device.id)
       #expect(harness.appState.connectionLinkSwitch?.checked == .bluetooth)
       #expect(harness.appState.connectionLinkSwitch?.target == nil)
       #expect(await harness.wifi.connectCount == 1)

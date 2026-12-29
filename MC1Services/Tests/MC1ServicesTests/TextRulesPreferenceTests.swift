@@ -1,5 +1,6 @@
 import Foundation
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Text Rules preference")
@@ -27,66 +28,95 @@ struct TextRulesPreferenceTests {
   }
 
   @Test
-  func `settings edits persist and failed saves leave committed values intact`() async throws {
-    let directory = try makeDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let url = directory.appending(path: "rules.json")
-    let store = RustDataStore(textRulesURL: url)
-    await store.loadTextRules()
+  func `SQLite TextRules APIs persist rules selections overrides and full preferences across reopen`() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("mc1-text-rules-sqlite-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
 
-    let rule = TextRulesPreference.Rule(phrase: " alert ", lookIn: .message, match: .contains)
-    try await store.updateTextRules { $0.append(rule) }
-    try await store.updateTextRules { $0.setSelection(.fixed([]), for: .publicChannel) }
-    let committed = try #require(store.textRulesPreference)
-    #expect(committed.rules == [rule])
-    #expect(committed.selection(for: .publicChannel) == .fixed([]))
+    let radioID = UUID()
+    let contactID = UUID()
+    let publicChannelID = UUID()
+    let ruleA = TextRulesPreference.Rule(phrase: " alert ", lookIn: .message, match: .contains)
+    let ruleB = TextRulesPreference.Rule(phrase: "SPAMBOT", lookIn: .sender, match: .wholeField)
+    let dmKey = TextRulesPreference.Key(radioID: radioID, conversationID: contactID)
 
-    let reopened = RustDataStore(textRulesURL: url)
+    do {
+      let runtime = try TestRustRuntime(rootDirectory: root)
+      defer { runtime.shutdown(removeDirectory: false) }
+      try await runtime.seedBackup(
+        devices: [.init(radioID: radioID)],
+        contacts: [.init(id: contactID, radioID: radioID, name: "Alice")],
+        channels: [.init(id: publicChannelID, radioID: radioID, index: 0, name: "Public")]
+      )
+
+      let store = RustDataStore(host: runtime.host)
+      await store.loadTextRules()
+      #expect(!store.isTextRulesLoading)
+      #expect(store.textRulesPreference?.rules == [])
+
+      #expect(try await store.upsertTextRule(ruleA))
+      #expect(try await store.upsertTextRule(ruleB))
+      #expect(try await !store.upsertTextRule(.init(phrase: " \n", lookIn: .sender, match: .contains)))
+      #expect(try await store.fetchTextRules() == [ruleA, ruleB])
+
+      try await store.setTextRulesSelection(.fixed([]), for: .publicChannel)
+      try await store.setTextRulesSelection(.fixed([dmKey]), for: .directMessage)
+      #expect(try await store.setConversationTextRulesOverride(kind: .directMessage, key: dmKey, enabled: false))
+      #expect(try await store.setConversationTextRulesOverride(kind: .directMessage, key: dmKey, enabled: true))
+
+      let deleted = try await store.deleteTextRule(id: ruleB.id)
+      #expect(deleted)
+      #expect(try await !store.deleteTextRule(id: UUID()))
+      #expect(try await store.fetchTextRules() == [ruleA])
+
+      try await store.replaceTextRules([ruleB, ruleA])
+      #expect(try await store.fetchTextRules() == [ruleB, ruleA])
+
+      let committed = try await store.fetchTextRulesPreference()
+      #expect(committed.rules == [ruleB, ruleA])
+      #expect(committed.selection(for: .publicChannel) == .fixed([]))
+      #expect(committed.selection(for: .directMessage) == .fixed([dmKey]))
+      #expect(store.textRulesPreference == committed)
+
+      await #expect(throws: PersistenceStoreError.invalidData) {
+        try await store.updateTextRules { $0.append(.init(phrase: " \n", lookIn: .sender, match: .contains)) }
+      }
+      #expect(try await store.fetchTextRulesPreference() == committed)
+
+      var replacement = TextRulesPreference()
+      replacement.append(ruleA)
+      replacement.setSelection(.all, for: .room)
+      replacement.setSelection(.fixed([dmKey]), for: .directMessage)
+      try await store.saveTextRulesPreference(replacement)
+      #expect(store.textRulesPreference == replacement)
+      #expect(!FileManager.default.fileExists(atPath: root.appending(path: "TextRules.json").path))
+    }
+
+    let reopenedRuntime = try TestRustRuntime(rootDirectory: root)
+    defer { reopenedRuntime.shutdown() }
+    let reopened = RustDataStore(host: reopenedRuntime.host)
     await reopened.loadTextRules()
-    #expect(reopened.textRulesPreference == committed)
-    let committedBytes = try Data(contentsOf: url)
-    await #expect(throws: CocoaError.self) {
-      try await store.updateTextRules { $0.append(.init(phrase: " \n", lookIn: .sender, match: .contains)) }
-    }
-    #expect(try Data(contentsOf: url) == committedBytes)
-
-    try FileManager.default.removeItem(at: url)
-    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-    await #expect(throws: CocoaError.self) {
-      try await store.updateTextRules { $0.removeRule(id: rule.id) }
-    }
-    #expect(store.textRulesPreference == committed)
+    #expect(reopened.textRulesPreference?.rules == [ruleA])
+    #expect(reopened.textRulesPreference?.selection(for: .room) == .all)
+    #expect(reopened.textRulesPreference?.selection(for: .directMessage) == .fixed([dmKey]))
   }
 
   @Test
-  func `unreadable preference bytes survive until successful retry`() async throws {
-    let directory = try makeDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let url = directory.appending(path: "rules.json")
-    let malformed = Data("invalid settings".utf8)
-    try malformed.write(to: url)
+  func `unbound store fails load cleanly and recovers after host binding and retry`() async throws {
+    let runtime = try TestRustRuntime()
+    defer { runtime.shutdown() }
+    let store = RustDataStore(host: nil)
 
-    let store = RustDataStore(textRulesURL: url)
     await store.loadTextRules()
     #expect(store.textRulesPreference == nil)
     #expect(!store.isTextRulesLoading)
-    await #expect(throws: CocoaError.self) {
+    await #expect(throws: PersistenceStoreError.self) {
       try await store.updateTextRules { $0.setSelection(.all, for: .room) }
     }
-    await store.retryTextRulesLoad()
-    #expect(try Data(contentsOf: url) == malformed)
-    #expect(store.textRulesPreference == nil)
 
-    let recovered = TextRulesPreference()
-    try JSONEncoder().encode(recovered).write(to: url)
+    store.bindHost(runtime.host)
     await store.retryTextRulesLoad()
-    #expect(store.textRulesPreference == recovered)
+    #expect(store.textRulesPreference == TextRulesPreference())
     #expect(!store.isTextRulesLoading)
-  }
-
-  private func makeDirectory() throws -> URL {
-    let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    return directory
   }
 }

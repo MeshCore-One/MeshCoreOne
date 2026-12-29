@@ -956,10 +956,7 @@ class RoomConversationControllerTest {
             }
             runtime.seedBackup(
                 devices = listOf(
-                    testDeviceDto(
-                        id = Uuid("20000000-0000-4000-8000-000000000021"),
-                        radioID = session.radioID,
-                    ),
+                    testDeviceDto(radioID = session.radioID),
                 ),
                 remoteNodeSessions = listOf(session),
                 roomMessages = rows,

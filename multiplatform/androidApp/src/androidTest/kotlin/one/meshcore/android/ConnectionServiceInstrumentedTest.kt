@@ -17,11 +17,12 @@ import androidx.test.rule.GrantPermissionRule
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import one.meshcore.connection.BleMac
 import one.meshcore.connection.ConnectionIntent
 import one.meshcore.connection.RadioConnectionState
 import one.meshcore.connection.clearLastConnection
 import one.meshcore.connection.lastConnectedDeviceHandle
-import one.meshcore.connection.lastConnectedDeviceId
+import one.meshcore.connection.lastConnectedRadioId
 import one.meshcore.connection.persistOfflineScopeIfAbsent
 import org.junit.After
 import org.junit.Assert.assertFalse
@@ -60,7 +61,7 @@ class ConnectionServiceInstrumentedTest {
             RadioConnectionState.Connecting("AA:BB:CC:DD:EE:FF"),
             RadioConnectionState.Syncing("AA:BB:CC:DD:EE:FF"),
             RadioConnectionState.Ready("AA:BB:CC:DD:EE:FF"),
-            RadioConnectionState.BondLost("AA:BB:CC:DD:EE:FF"),
+            RadioConnectionState.BondLost(BleMac.parse("AA:BB:CC:DD:EE:FF")),
         ).forEach { state ->
             assertNotNull(ConnectionNotification.build(context, ConnectionNotification.Content(state)))
         }
@@ -193,7 +194,7 @@ class ConnectionServiceNoTargetInstrumentedTest {
     }
 
     private suspend fun assertNoSavedTarget() {
-        assertNull(application.appGraph.preferencesStore.lastConnectedDeviceId())
+        assertNull(application.appGraph.preferencesStore.lastConnectedRadioId())
         assertNull(application.appGraph.preferencesStore.lastConnectedDeviceHandle())
         assertFalse(application.appGraph.connectionIntentStore.restore().isUserDisconnected)
     }
