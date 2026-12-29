@@ -754,6 +754,9 @@
 /* Location: UnifiedMessageBubble.swift - Message status sent multiple times - %d is count */
 "chats.message.status.sentMultiple" = "Отправлено %d раз";
 
+/* Location: BubbleFooterRow.swift - Failed DM chip when a repeater was heard forwarding it but no ACK arrived */
+"chats.message.status.noAck" = "Нет ACK";
+
 /* Location: UnifiedMessageBubble.swift - Message status delivered */
 "chats.message.status.delivered" = "Доставлено";
 

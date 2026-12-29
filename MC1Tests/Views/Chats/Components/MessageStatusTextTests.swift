@@ -7,6 +7,8 @@ struct MessageStatusTextTests {
   private func makeFooter(
     status: MessageStatus,
     isChannelMessage: Bool,
+    showStatusRow: Bool = true,
+    heardRepeats: Int = 0,
     retryAttempt: Int = 0,
     maxRetryAttempts: Int = 0
   ) -> MessageFooter {
@@ -17,10 +19,10 @@ struct MessageStatusTextTests {
       regionToShow: nil,
       sendTimeToShow: nil,
       sendTimeWasCorrected: false,
-      showStatusRow: true,
+      showStatusRow: showStatusRow,
       status: status,
       isChannelMessage: isChannelMessage,
-      heardRepeats: 0,
+      heardRepeats: heardRepeats,
       retryAttempt: retryAttempt,
       maxRetryAttempts: maxRetryAttempts,
       sendCount: 1
@@ -52,6 +54,26 @@ struct MessageStatusTextTests {
   func `DM .failed still renders as Failed`() {
     let text = MessageStatusText.text(for: makeFooter(status: .failed, isChannelMessage: false))
     #expect(text == L10n.Chats.Chats.Message.Status.failed)
+  }
+
+  /// VoiceOver reads this in place of the bubble's chips, so it must carry the count and "No ACK".
+  @Test
+  func `DM .failed after being heard announces No ACK and the repeat count`() {
+    let text = MessageStatusText.text(for: makeFooter(status: .failed, isChannelMessage: false, heardRepeats: 3))
+    #expect(text.contains(L10n.Chats.Chats.Message.Status.failed))
+    #expect(text.contains(L10n.Chats.Chats.Message.Status.noAck))
+    #expect(text.contains("3 \(L10n.Chats.Chats.Message.Repeat.plural)"))
+  }
+
+  @Test
+  func `No ACK shows only on a failed outgoing DM that was heard`() {
+    #expect(makeFooter(status: .failed, isChannelMessage: false, heardRepeats: 1).showsNoAck)
+    #expect(!makeFooter(status: .failed, isChannelMessage: false, heardRepeats: 0).showsNoAck)
+    #expect(!makeFooter(status: .failed, isChannelMessage: true, heardRepeats: 1).showsNoAck)
+    #expect(!makeFooter(status: .failed, isChannelMessage: false, showStatusRow: false, heardRepeats: 1).showsNoAck)
+    for status in [MessageStatus.pending, .sending, .sent, .retrying, .delivered] {
+      #expect(!makeFooter(status: status, isChannelMessage: false, heardRepeats: 1).showsNoAck)
+    }
   }
 
   @Test(arguments: [

@@ -76,6 +76,9 @@ struct BubbleFooterRow: View {
         usesHeardTimesAccessibility: !footer.showStatusRow
       )))
     }
+    if footer.showsNoAck {
+      badges.append(AnyView(BubbleNoAckFooter()))
+    }
     if footer.sendCount > 1, footer.showStatusRow {
       badges.append(AnyView(BubbleSendCountFooter(count: footer.sendCount, color: timeColor)))
     }
@@ -253,6 +256,20 @@ private struct BubbleRepeatFooter: View {
     .footerChip(color: color)
     .accessibilityElement(children: .combine)
     .accessibilityLabel(accessibilityLabel)
+  }
+}
+
+/// A failed DM that a repeater was heard forwarding: it reached the mesh but was never
+/// acknowledged. The repeat badge beside it carries the count.
+private struct BubbleNoAckFooter: View {
+  var body: some View {
+    // Black on a solid yellow chip stays readable on the red failed bubble in every appearance.
+    Text(L10n.Chats.Chats.Message.Status.noAck)
+      .font(.caption2)
+      .foregroundStyle(.black)
+      .padding(.horizontal, 6)
+      .padding(.vertical, 2)
+      .background(.yellow, in: .capsule)
   }
 }
 
@@ -464,7 +481,15 @@ enum MessageStatusText {
       }
       return parts.joined(separator: " • ")
     case .failed:
-      return L10n.Chats.Chats.Message.Status.failed
+      guard footer.showsNoAck else { return L10n.Chats.Chats.Message.Status.failed }
+      let repeatWord = footer.heardRepeats == 1
+        ? L10n.Chats.Chats.Message.Repeat.singular
+        : L10n.Chats.Chats.Message.Repeat.plural
+      return [
+        L10n.Chats.Chats.Message.Status.failed,
+        L10n.Chats.Chats.Message.Status.noAck,
+        "\(footer.heardRepeats) \(repeatWord)"
+      ].joined(separator: " • ")
     case .retrying:
       if let progress = footer.sendAttemptProgress {
         return L10n.Chats.Chats.Message.Status.retryingAttempt(progress.attempt, progress.total)

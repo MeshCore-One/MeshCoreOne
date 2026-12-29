@@ -50,6 +50,11 @@ public struct MessageFooter: Sendable, Hashable {
     regionMatchNames.count > 1
   }
 
+  /// A failed DM that a repeater was heard forwarding: it reached the mesh but got no ACK.
+  public var showsNoAck: Bool {
+    status == .failed && !isChannelMessage && showStatusRow && heardRepeats > 0
+  }
+
   public init(
     showHop: Bool,
     hopCount: Int,
