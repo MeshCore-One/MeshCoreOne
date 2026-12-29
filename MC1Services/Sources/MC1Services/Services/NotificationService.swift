@@ -482,6 +482,30 @@ public final class NotificationService {
     }
   }
 
+  /// Posts a game notification (your move, an invite, a result). One per game: a newer one replaces it.
+  public func postGameNotification(title: String, body: String, gameID: String) async {
+    guard isAuthorized, preferences.contactMessagesEnabled, !isSuppressingNotifications else { return }
+
+    let content = UNMutableNotificationContent()
+    content.title = title
+    content.body = body
+    content.sound = preferences.soundEnabled ? .default : nil
+    content.userInfo = ["type": "game", "gameID": gameID]
+    content.threadIdentifier = "game-\(gameID)"
+
+    let request = UNNotificationRequest(identifier: "game-\(gameID)", content: content, trigger: nil)
+    do {
+      try await systemOperations.addNotificationRequest(request)
+    } catch {
+      logger.warning("Failed to post game notification: \(error.localizedDescription)")
+    }
+  }
+
+  /// Removes a game's notification, e.g. once the player has opened the board.
+  public func removeGameNotification(gameID: String) {
+    systemOperations.removeDeliveredNotifications(["game-\(gameID)"])
+  }
+
   /// Whether a low-battery alert can be submitted. The enabled flag is read on each call.
   public var canPostLowBatteryNotification: Bool {
     let fresh = NotificationPreferences(defaults: notificationDefaults)

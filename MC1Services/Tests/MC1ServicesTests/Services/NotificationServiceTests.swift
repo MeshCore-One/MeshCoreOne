@@ -50,6 +50,13 @@ struct NotificationServiceTests {
         userText: nil
       ) == .newContactTap(contactID: contactID)
     )
+    #expect(
+      NotificationService.parseResponse(
+        actionIdentifier: UNNotificationDefaultActionIdentifier,
+        userInfo: ["type": "game", "gameID": "chess"],
+        userText: nil
+      ) == .gameTap(gameID: "chess")
+    )
   }
 
   @Test
