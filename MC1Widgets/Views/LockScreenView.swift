@@ -24,15 +24,13 @@ struct LockScreenView: View {
 
       VStack(alignment: .trailing, spacing: LiveActivityLayout.rowSpacing) {
         primaryMetric
-        if context.state.showsUnread {
-          PacketRateLabel(rate: context.displayedPacketRate, style: .secondary)
-        }
+        secondaryMetric
       }
       .layoutPriority(1)
     }
     .padding()
     .accessibilityElement(children: .combine)
-    .widgetURL(URL(string: "meshcoreone://status"))
+    .widgetURL(context.state.widgetURL)
   }
 
   private var antenna: some View {
@@ -43,13 +41,28 @@ struct LockScreenView: View {
 
   @ViewBuilder
   private var primaryMetric: some View {
-    if context.state.showsUnread {
-      UnreadCountLabel(count: context.state.unreadCount, style: .lockScreen)
-    } else if context.state.isConnected {
+    switch context.state.primaryMetric {
+    case let .unread(count):
+      UnreadCountLabel(count: count, style: .lockScreen)
+    case let .failedSend(failed):
+      FailedSendLabel(summary: failed, style: .lockScreen)
+    case .packetRate:
       PacketRateLabel(rate: context.displayedPacketRate, style: .lockScreen)
-    } else {
+    case .disconnected:
       Text("Disconnected")
         .foregroundStyle(.orange)
+    }
+  }
+
+  @ViewBuilder
+  private var secondaryMetric: some View {
+    switch context.state.secondaryMetric {
+    case let .failedSend(failed):
+      FailedSendLabel(summary: failed, style: .secondary)
+    case .packetRate:
+      PacketRateLabel(rate: context.displayedPacketRate, style: .secondary)
+    case nil:
+      EmptyView()
     }
   }
 }
@@ -153,6 +166,55 @@ struct UnreadCountLabel: View {
   }
 }
 
+enum FailedSendLabelStyle {
+  case lockScreen
+  case expanded
+  case secondary
+
+  var font: Font {
+    switch self {
+    case .lockScreen: .body
+    case .expanded: .headline
+    case .secondary: .caption
+    }
+  }
+}
+
+struct FailedSendLabel: View {
+  let summary: FailedSendSummary
+  let style: FailedSendLabelStyle
+
+  var body: some View {
+    HStack(spacing: LiveActivityLayout.symbolSpacing) {
+      Image(systemName: "exclamationmark.circle.fill")
+        .imageScale(.small)
+        .foregroundStyle(.red)
+        .accessibilityHidden(true)
+      Text("\(summary.count) failed")
+        .contentTransition(.numericText())
+      if summary.repeatsHeard > 0 {
+        Image(systemName: "repeat")
+          .imageScale(.small)
+          .accessibilityHidden(true)
+        Text("\(summary.repeatsHeard)")
+          .monospacedDigit()
+      }
+    }
+    .font(style.font)
+    .fontWeight(.regular)
+    .foregroundStyle(style == .secondary ? .secondary : .primary)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(Self.accessibilityLabel(for: summary))
+  }
+
+  static func accessibilityLabel(for summary: FailedSendSummary) -> String {
+    let failedText = String(localized: "\(summary.count) failed messages")
+    guard summary.repeatsHeard > 0 else { return failedText }
+    let repeatsText = String(localized: "\(summary.repeatsHeard) repeats heard")
+    return String(localized: "\(failedText), \(repeatsText)")
+  }
+}
+
 struct BatteryLabel: View {
   let percent: Int?
 
@@ -178,16 +240,6 @@ struct BatteryLabel: View {
     case 13..<38: "battery.25"
     default: "battery.0"
     }
-  }
-}
-
-extension MeshStatusAttributes.ContentState {
-  var showsBattery: Bool {
-    isConnected && batteryPercent != nil
-  }
-
-  var showsUnread: Bool {
-    isConnected && unreadCount > 0
   }
 }
 

@@ -24,18 +24,21 @@ struct MeshStatusLiveActivity: Widget {
           .accessibilityElement(children: .combine)
         }
         DynamicIslandExpandedRegion(.trailing) {
-          if context.state.showsUnread {
-            UnreadCountLabel(count: context.state.unreadCount, style: .expanded)
-          } else if context.state.isConnected {
+          switch context.state.primaryMetric {
+          case let .unread(count):
+            UnreadCountLabel(count: count, style: .expanded)
+          case let .failedSend(failed):
+            FailedSendLabel(summary: failed, style: .expanded)
+          case .packetRate:
             PacketRateLabel(rate: rate, style: .expanded)
-          } else {
+          case .disconnected:
             Text("Disconnected")
               .font(.caption)
               .foregroundStyle(.orange)
           }
         }
         DynamicIslandExpandedRegion(.bottom) {
-          if context.state.showsBattery || context.state.showsUnread {
+          if context.state.showsBattery || context.state.secondaryMetric != nil {
             ExpandedDetailRow(context: context, rate: rate)
           }
         }
@@ -55,9 +58,15 @@ struct MeshStatusLiveActivity: Widget {
       } compactTrailing: {
         if context.state.isConnected {
           if #available(iOS 27, *) {
-            AdaptiveCompactMetric(rate: rate, unreadCount: context.state.unreadCount)
+            AdaptiveCompactMetric(
+              rate: rate,
+              unreadCount: context.state.unreadCount,
+              failedSends: context.state.showsFailedSend ? context.state.failedSends : nil
+            )
           } else if context.state.showsUnread {
             CompactUnreadCount(count: context.state.unreadCount, presentation: .compact)
+          } else if context.state.showsFailedSend, let failed = context.state.failedSends {
+            CompactFailedSend(summary: failed, presentation: .compact)
           } else {
             CompactLabeledRate(rate: rate)
           }
@@ -67,6 +76,8 @@ struct MeshStatusLiveActivity: Widget {
       } minimal: {
         if context.state.showsUnread {
           CompactUnreadCount(count: context.state.unreadCount, presentation: .minimal)
+        } else if context.state.showsFailedSend, let failed = context.state.failedSends {
+          CompactFailedSend(summary: failed, presentation: .iconOnly)
         } else if context.state.isConnected {
           CompactDigitRate(rate: rate)
         } else {
@@ -76,7 +87,7 @@ struct MeshStatusLiveActivity: Widget {
           )
         }
       }
-      .widgetURL(URL(string: "meshcoreone://status"))
+      .widgetURL(context.state.widgetURL)
     }
   }
 }
@@ -97,9 +108,15 @@ private struct ExpandedDetailRow: View {
         BatteryLabel(percent: context.state.batteryPercent)
       }
       Spacer(minLength: 0)
-      if context.state.showsUnread {
+      switch context.state.secondaryMetric {
+      case let .failedSend(failed):
+        FailedSendLabel(summary: failed, style: .secondary)
+          .layoutPriority(1)
+      case .packetRate:
         PacketRateLabel(rate: rate, style: .secondary)
           .layoutPriority(1)
+      case nil:
+        EmptyView()
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -195,17 +212,63 @@ private struct CompactDigitRate: View {
   }
 }
 
+private struct CompactFailedSend: View {
+  enum Presentation {
+    case compact
+    case iconOnly
+  }
+
+  let summary: FailedSendSummary
+  let presentation: Presentation
+
+  var body: some View {
+    content
+      .contentTransition(.identity)
+      .animation(nil, value: summary)
+      .transition(.identity)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(FailedSendLabel.accessibilityLabel(for: summary))
+  }
+
+  @ViewBuilder
+  private var content: some View {
+    switch presentation {
+    case .compact:
+      HStack(spacing: LiveActivityLayout.symbolSpacing) {
+        Image(systemName: "exclamationmark.circle.fill")
+          .imageScale(.small)
+          .foregroundStyle(.red)
+          .accessibilityHidden(true)
+        Text("\(summary.count)")
+          .monospacedDigit()
+          .lineLimit(1)
+          .minimumScaleFactor(CompactIslandMetrics.limitedRateMinimumScale)
+      }
+      .foregroundStyle(.primary)
+    case .iconOnly:
+      Image(systemName: "exclamationmark.circle.fill")
+        .foregroundStyle(.red)
+    }
+  }
+}
+
 @available(iOS 27, *)
 private struct AdaptiveCompactMetric: View {
   @Environment(\.isDynamicIslandLimitedInWidth) private var isDynamicIslandLimitedInWidth
   let rate: Int?
   let unreadCount: Int
+  let failedSends: FailedSendSummary?
 
   var body: some View {
     if unreadCount > 0 {
       CompactUnreadCount(
         count: unreadCount,
         presentation: isDynamicIslandLimitedInWidth ? .limitedCompact : .compact
+      )
+    } else if let failedSends, failedSends.count > 0 {
+      CompactFailedSend(
+        summary: failedSends,
+        presentation: isDynamicIslandLimitedInWidth ? .iconOnly : .compact
       )
     } else if isDynamicIslandLimitedInWidth {
       CompactDigitRate(rate: rate)

@@ -56,6 +56,7 @@ final class LiveActivityManager {
   private var throttleTask: Task<Void, Never>?
   private var ocvArray: [Int] = []
   private var pendingUpdate: PendingUpdate?
+  private var inFlight: InFlightUpdate?
   private var lastFlushDate: Date = .distantPast
 
   nonisolated struct UpdateCadence: Sendable {
@@ -151,6 +152,22 @@ final class LiveActivityManager {
     var packetsPerMinute: Int??
     var unreadCount: Int?
     var disconnectedDate: Date??
+    var failedSends: FailedSendSummary??
+  }
+
+  private struct InFlightUpdate {
+    let id = UUID()
+    let activityID: String
+    let content: ActivityContent<MeshStatusAttributes.ContentState>
+    let task: Task<Void, Never>
+  }
+
+  /// `activity.content` lags while an update is publishing, so diff against the submitted content.
+  private func latestContent(
+    of activity: Activity<MeshStatusAttributes>
+  ) -> ActivityContent<MeshStatusAttributes.ContentState> {
+    if let inFlight, inFlight.activityID == activity.id { return inFlight.content }
+    return activity.content
   }
 
   // MARK: - Lifecycle
@@ -186,7 +203,7 @@ final class LiveActivityManager {
       }
       let hasOtherFields = pending.isConnected != nil || pending.battery != nil
         || pending.unreadCount != nil || pending.disconnectedDate != nil
-        || pending.packetsPerMinute != nil
+        || pending.packetsPerMinute != nil || pending.failedSends != nil
       if hasOtherFields {
         pendingUpdate = pending
       } else {
@@ -194,9 +211,10 @@ final class LiveActivityManager {
       }
     }
 
-    guard let activity = currentActivity,
-          activity.content.state.isConnected,
-          activity.content.state.packetsPerMinute != nil else { return }
+    guard let activity = currentActivity else { return }
+    let latestState = latestContent(of: activity).state
+    guard latestState.isConnected,
+          latestState.packetsPerMinute != nil else { return }
 
     let applyPause: @MainActor () async -> Void = { [weak self] in
       guard let self, lockTransitionGeneration == generation, isDeviceLocked,
@@ -223,9 +241,10 @@ final class LiveActivityManager {
       startDecayTimer()
     }
 
-    guard let activity = currentActivity,
-          activity.content.state.isConnected,
-          activity.content.state.packetsPerMinute == nil else { return }
+    guard let activity = currentActivity else { return }
+    let latestState = latestContent(of: activity).state
+    guard latestState.isConnected,
+          latestState.packetsPerMinute == nil else { return }
 
     let liveRate = recentPacketsPerMinute
     let applyResume: @MainActor () async -> Void = { [weak self] in
@@ -247,6 +266,7 @@ final class LiveActivityManager {
     device: DeviceDTO,
     ocvArray: [Int],
     unreadCount: @escaping @MainActor () async -> Int,
+    failedSends: @escaping @MainActor () async -> FailedSendSummary? = { nil },
     isCurrent: @escaping @MainActor () -> Bool
   ) async {
     guard isCurrent() else { return }
@@ -263,13 +283,15 @@ final class LiveActivityManager {
       syncRateTracker(isActive: true, isInForeground: isInForeground, resetTimestamps: true, resetForwardDate: true)
       clearPendingUpdate()
       let resolvedUnreadCount = await unreadCount()
+      let resolvedFailedSends = await failedSends()
       guard lifecycleGeneration == generation, isCurrent(), currentActivity?.id == activity.id else { return }
       await updateActivity(
         isConnected: true,
         battery: .some(nil),
         packetsPerMinute: .some(isDeviceLocked ? nil : 0),
         unreadCount: resolvedUnreadCount,
-        disconnectedDate: .some(nil)
+        disconnectedDate: .some(nil),
+        failedSends: .some(resolvedFailedSends)
       )
       guard lifecycleGeneration == generation, isCurrent() else { return }
       startDecayTimer()
@@ -288,6 +310,7 @@ final class LiveActivityManager {
       deviceName: device.nodeName,
       radioID: device.radioID,
       unreadCount: unreadCount,
+      failedSends: failedSends,
       generation: generation,
       isCurrent: isCurrent
     )
@@ -307,7 +330,8 @@ final class LiveActivityManager {
       battery: .some(nil),
       packetsPerMinute: .some(nil),
       unreadCount: 0,
-      disconnectedDate: .some(.now)
+      disconnectedDate: .some(.now),
+      failedSends: .some(nil)
     )
 
     guard lifecycleGeneration == generation, currentActivity?.id == activity.id, isCurrent() else { return }
@@ -328,6 +352,7 @@ final class LiveActivityManager {
       pending.packetsPerMinute = nil
       let hasOtherFields = pending.isConnected != nil || pending.battery != nil
         || pending.unreadCount != nil || pending.disconnectedDate != nil
+        || pending.failedSends != nil
       if hasOtherFields {
         pendingUpdate = pending
       } else {
@@ -353,8 +378,8 @@ final class LiveActivityManager {
     startDecayTimer()
     if wasLocked,
        let activity = currentActivity,
-       activity.content.state.isConnected,
-       activity.content.state.packetsPerMinute == nil {
+       latestContent(of: activity).state.isConnected,
+       latestContent(of: activity).state.packetsPerMinute == nil {
       let liveRate = recentPacketsPerMinute
       Task { [weak self] in
         await self?.scheduleUpdate(packetsPerMinute: .some(liveRate))
@@ -391,7 +416,7 @@ final class LiveActivityManager {
     guard let activity = currentActivity else { return }
     let generation = lifecycleGeneration
     let percent = battery.percentage(using: ocvArray)
-    let displayedPercent = pendingUpdate?.battery ?? activity.content.state.batteryPercent
+    let displayedPercent = pendingUpdate?.battery ?? latestContent(of: activity).state.batteryPercent
     guard displayedPercent != percent else { return }
     await scheduleUpdate(battery: .some(percent))
     guard lifecycleGeneration == generation else { return }
@@ -403,9 +428,19 @@ final class LiveActivityManager {
   func handleUnreadCountChanged(unreadCount: Int) async {
     guard let activity = currentActivity else { return }
     let generation = lifecycleGeneration
-    let displayedUnread = pendingUpdate?.unreadCount ?? activity.content.state.unreadCount
+    let displayedUnread = pendingUpdate?.unreadCount ?? latestContent(of: activity).state.unreadCount
     guard displayedUnread != unreadCount else { return }
     await scheduleUpdate(unreadCount: unreadCount)
+    guard lifecycleGeneration == generation else { return }
+    await flushPendingUpdate()
+  }
+
+  func handleFailedSendsChanged(_ summary: FailedSendSummary?) async {
+    guard let activity = currentActivity else { return }
+    let generation = lifecycleGeneration
+    let displayed = pendingUpdate?.failedSends ?? latestContent(of: activity).state.failedSends
+    guard displayed != summary else { return }
+    await scheduleUpdate(failedSends: .some(summary))
     guard lifecycleGeneration == generation else { return }
     await flushPendingUpdate()
   }
@@ -530,6 +565,7 @@ final class LiveActivityManager {
     deviceName: String,
     radioID: UUID?,
     unreadCount: @escaping @MainActor () async -> Int,
+    failedSends: @escaping @MainActor () async -> FailedSendSummary?,
     generation: UUID,
     isCurrent: @escaping @MainActor () -> Bool
   ) async {
@@ -565,6 +601,7 @@ final class LiveActivityManager {
     }
 
     let resolvedUnreadCount = await unreadCount()
+    let resolvedFailedSends = await failedSends()
     guard lifecycleGeneration == generation, isCurrent(), isForegroundActive else { return }
 
     let attributes = MeshStatusAttributes(deviceName: deviceName, radioID: radioID)
@@ -573,7 +610,8 @@ final class LiveActivityManager {
       batteryPercent: nil,
       packetsPerMinute: isDeviceLocked ? nil : 0,
       unreadCount: resolvedUnreadCount,
-      disconnectedDate: nil
+      disconnectedDate: nil,
+      failedSends: resolvedFailedSends
     )
     let content = ActivityContent(state: state, staleDate: nil)
 
@@ -612,7 +650,7 @@ final class LiveActivityManager {
           return
 
         case .stale:
-          let currentState = activity.content.state
+          let currentState = latestContent(of: activity).state
           let isCurrentlyConnected = isRadioConnected
 
           if currentState.isConnected, !isCurrentlyConnected {
@@ -671,9 +709,10 @@ final class LiveActivityManager {
     battery: Int?? = nil,
     packetsPerMinute: Int?? = nil,
     unreadCount: Int? = nil,
-    disconnectedDate: Date?? = nil
+    disconnectedDate: Date?? = nil,
+    failedSends: FailedSendSummary?? = nil
   ) async {
-    guard currentActivity != nil else { return }
+    guard let activity = currentActivity else { return }
 
     // Merge into pending update (last-writer-wins per field)
     var pending = pendingUpdate ?? PendingUpdate()
@@ -688,13 +727,14 @@ final class LiveActivityManager {
     }
     if let unreadCount { pending.unreadCount = unreadCount }
     if let disconnectedDate { pending.disconnectedDate = disconnectedDate }
+    if let failedSends { pending.failedSends = failedSends }
     pendingUpdate = pending
 
     let cadence = activeCadence
     let delay = Self.nextUpdateDelay(
       lastFlushDate: lastFlushDate,
       now: .now,
-      staleDate: currentActivity?.content.staleDate,
+      staleDate: latestContent(of: activity).staleDate,
       cadence: cadence
     )
     if delay == 0 {
@@ -753,7 +793,8 @@ final class LiveActivityManager {
       battery: pending.battery,
       packetsPerMinute: pending.packetsPerMinute,
       unreadCount: pending.unreadCount,
-      disconnectedDate: pending.disconnectedDate
+      disconnectedDate: pending.disconnectedDate,
+      failedSends: pending.failedSends
     )
   }
 
@@ -769,10 +810,12 @@ final class LiveActivityManager {
     battery: Int?? = nil,
     packetsPerMinute: Int?? = nil,
     unreadCount: Int? = nil,
-    disconnectedDate: Date?? = nil
+    disconnectedDate: Date?? = nil,
+    failedSends: FailedSendSummary?? = nil
   ) async {
     guard let activity = currentActivity else { return }
-    let current = activity.content.state
+    let latest = latestContent(of: activity)
+    let current = latest.state
     let resolvedIsConnected = isConnected ?? current.isConnected
     let resolvedPacketsPerMinute: Int? = if isDeviceLocked, resolvedIsConnected {
       nil
@@ -784,7 +827,8 @@ final class LiveActivityManager {
       batteryPercent: battery ?? current.batteryPercent,
       packetsPerMinute: resolvedPacketsPerMinute,
       unreadCount: unreadCount ?? current.unreadCount,
-      disconnectedDate: disconnectedDate ?? current.disconnectedDate
+      disconnectedDate: disconnectedDate ?? current.disconnectedDate,
+      failedSends: failedSends ?? current.failedSends
     )
     let cadence = activeCadence
     let now = Date.now
@@ -797,12 +841,20 @@ final class LiveActivityManager {
     guard Self.shouldPublishUpdate(
       current: current,
       proposed: state,
-      currentStaleDate: activity.content.staleDate,
+      currentStaleDate: latest.staleDate,
       now: now,
       refreshLeadTime: cadence.staleRefreshLeadTime
     ) else { return }
     let content = ActivityContent(state: state, staleDate: staleDate)
-    await activity.update(content)
+    // Publish in submission order so an older update cannot land after a newer one.
+    let previous = inFlight?.task
+    let update = InFlightUpdate(activityID: activity.id, content: content, task: Task {
+      await previous?.value
+      await activity.update(content)
+    })
+    inFlight = update
+    await update.task.value
+    if inFlight?.id == update.id { inFlight = nil }
   }
 
   static func shouldPublishUpdate(
@@ -842,7 +894,7 @@ final class LiveActivityManager {
     generation: UUID,
     source: String
   ) async {
-    let lastState = activity.content.state
+    let lastState = latestContent(of: activity).state
     let deviceName = activity.attributes.deviceName
     let radioID = activity.attributes.radioID
 
@@ -856,6 +908,7 @@ final class LiveActivityManager {
         deviceName: deviceName,
         radioID: radioID,
         unreadCount: { lastState.unreadCount },
+        failedSends: { lastState.failedSends },
         generation: generation,
         isCurrent: { [weak self] in
           self?.connectedRadioID == radioID && (self?.isRadioConnected ?? false)

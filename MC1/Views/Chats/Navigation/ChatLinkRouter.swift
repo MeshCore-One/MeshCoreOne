@@ -22,18 +22,25 @@ private let chatLinkRouterLogger = Logger(subsystem: "com.mc1", category: "ChatL
 /// `OpenURLAction` before forwarding everything else to this router.
 @MainActor
 enum ChatLinkRouter {
+  private static let chatsHost = "chats"
+  private static let directPathComponent = "direct"
+
   static func route(_ url: URL, appState: AppState) -> Bool {
     if url.scheme == MeshCoreURLCodec.scheme {
       return handleMeshCoreLink(url, appState: appState)
     }
-    if url.scheme == HashtagDeeplinkSupport.scheme,
-       url.host == HashtagDeeplinkSupport.host {
-      if let channelName = HashtagDeeplinkSupport.channelNameFromURL(url) {
-        handleHashtagTap(name: channelName, appState: appState)
-      } else {
-        chatLinkRouterLogger.error("Hashtag URL missing host: \(url.absoluteString, privacy: .public)")
+    if url.scheme == HashtagDeeplinkSupport.scheme {
+      if url.host == HashtagDeeplinkSupport.host {
+        if let channelName = HashtagDeeplinkSupport.channelNameFromURL(url) {
+          handleHashtagTap(name: channelName, appState: appState)
+        } else {
+          chatLinkRouterLogger.error("Hashtag URL missing host: \(url.absoluteString, privacy: .public)")
+        }
+        return true
       }
-      return true
+      if url.host == chatsHost {
+        return handleChatsLink(url, appState: appState)
+      }
     }
     return false
   }
@@ -116,6 +123,29 @@ enum ChatLinkRouter {
         appState.navigation.pendingChannelLink = result
       }
     }
+  }
+
+  private static func handleChatsLink(_ url: URL, appState: AppState) -> Bool {
+    appState.navigation.selectedTab = AppTab.chats.rawValue
+    let pathSegments = Array(url.pathComponents.dropFirst())
+    if pathSegments.count == 2,
+       pathSegments[0] == directPathComponent,
+       let contactID = UUID(uuidString: pathSegments[1]) {
+      Task { @MainActor in
+        await resolveDirectChat(contactID: contactID, appState: appState)
+      }
+    }
+    return true
+  }
+
+  static func resolveDirectChat(contactID: UUID, appState: AppState) async {
+    guard let activeRadioID = appState.currentRadioID,
+          let contact = try? await appState.offlineDataStore?.fetchContact(id: contactID),
+          appState.currentRadioID == activeRadioID,
+          contact.radioID == activeRadioID else {
+      return
+    }
+    appState.navigation.navigateToChat(with: contact)
   }
 
   private static func handleHashtagTap(name: String, appState: AppState) {

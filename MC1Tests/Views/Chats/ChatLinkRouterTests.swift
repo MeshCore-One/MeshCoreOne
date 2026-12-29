@@ -196,4 +196,160 @@ struct ChatLinkRouterTests {
     try await Task.sleep(for: .milliseconds(50))
     #expect(appState.navigation.pendingHashtag?.id == "#general")
   }
+
+  @Test
+  func `meshcoreone chats URL switches to the Chats tab`() throws {
+    let appState = makeAppState()
+    appState.navigation.selectedTab = AppTab.nodes.rawValue
+    let url = try #require(URL(string: "meshcoreone://chats"))
+
+    let handled = ChatLinkRouter.routeExternalOpen(url, appState: appState)
+
+    #expect(handled)
+    #expect(appState.navigation.selectedTab == AppTab.chats.rawValue)
+    #expect(appState.navigation.chatsSelectedRoute == nil)
+  }
+
+  @Test
+  func `meshcoreone chats direct URL navigates to matching-radio contact`() async throws {
+    let suiteName = "test.chat-link-router.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
+    defer {
+      appState.shutdown()
+      container.shutdown()
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let radioID = UUID()
+    let deviceID = UUID()
+    let contact = ContactDTO(
+      id: UUID(),
+      radioID: radioID,
+      publicKey: Data(repeating: 0x42, count: ProtocolLimits.publicKeySize),
+      name: "Alice",
+      typeRawValue: 1,
+      flags: 0,
+      outPathLength: 0xFF,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
+      latitude: 0,
+      longitude: 0,
+      lastModified: 0,
+      lastHeardTimestamp: nil,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
+    )
+
+    appState.connectionManager.persistConnection(
+      deviceID: deviceID,
+      radioID: radioID,
+      deviceName: "TestRadio"
+    )
+    let store = try #require(appState.offlineDataStore)
+    try await store.saveContact(contact)
+    let saved = try #require(try await store.fetchContact(id: contact.id))
+
+    appState.navigation.selectedTab = AppTab.nodes.rawValue
+    let url = try #require(URL(string: "meshcoreone://chats/direct/\(contact.id.uuidString)"))
+
+    let handled = ChatLinkRouter.routeExternalOpen(url, appState: appState)
+
+    #expect(handled)
+    #expect(appState.navigation.selectedTab == AppTab.chats.rawValue)
+    try await waitUntil("Expected direct chat route for matching contact") {
+      appState.navigation.chatsSelectedRoute == .direct(saved)
+    }
+  }
+
+  @Test
+  func `meshcoreone chats direct URL ignores wrong-radio contact while staying on Chats tab`() async throws {
+    let suiteName = "test.chat-link-router.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
+    defer {
+      appState.shutdown()
+      container.shutdown()
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let activeRadioID = UUID()
+    let otherRadioID = UUID()
+    let deviceID = UUID()
+    let foreignContact = ContactDTO(
+      id: UUID(),
+      radioID: otherRadioID,
+      publicKey: Data(repeating: 0x24, count: ProtocolLimits.publicKeySize),
+      name: "Bob",
+      typeRawValue: 1,
+      flags: 0,
+      outPathLength: 0xFF,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
+      latitude: 0,
+      longitude: 0,
+      lastModified: 0,
+      lastHeardTimestamp: nil,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
+    )
+    let localContact = ContactDTO(
+      id: UUID(),
+      radioID: activeRadioID,
+      publicKey: Data(repeating: 0x42, count: ProtocolLimits.publicKeySize),
+      name: "Alice",
+      typeRawValue: 1,
+      flags: 0,
+      outPathLength: 0xFF,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
+      latitude: 0,
+      longitude: 0,
+      lastModified: 0,
+      lastHeardTimestamp: nil,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
+    )
+
+    appState.connectionManager.persistConnection(
+      deviceID: deviceID,
+      radioID: activeRadioID,
+      deviceName: "TestRadio"
+    )
+    let store = try #require(appState.offlineDataStore)
+    try await store.saveContact(foreignContact)
+    try await store.saveContact(localContact)
+    let savedForeign = try #require(try await store.fetchContact(id: foreignContact.id))
+    let savedLocal = try #require(try await store.fetchContact(id: localContact.id))
+    #expect(savedForeign.radioID == otherRadioID)
+    #expect(savedLocal.radioID == activeRadioID)
+
+    appState.navigation.selectedTab = AppTab.nodes.rawValue
+    let url = try #require(URL(string: "meshcoreone://chats/direct/\(foreignContact.id.uuidString)"))
+
+    let handled = ChatLinkRouter.routeExternalOpen(url, appState: appState)
+    #expect(handled)
+    #expect(appState.navigation.selectedTab == AppTab.chats.rawValue)
+
+    await ChatLinkRouter.resolveDirectChat(contactID: foreignContact.id, appState: appState)
+    #expect(appState.navigation.chatsSelectedRoute == nil)
+    #expect(appState.navigation.selectedTab == AppTab.chats.rawValue)
+
+    await ChatLinkRouter.resolveDirectChat(contactID: localContact.id, appState: appState)
+    #expect(appState.navigation.chatsSelectedRoute == .direct(savedLocal))
+  }
 }

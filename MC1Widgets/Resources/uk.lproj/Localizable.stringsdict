@@ -42,5 +42,65 @@
 			<string>%lld непрочитаних повідомлень</string>
 		</dict>
 	</dict>
+	<key>%lld failed</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld не надіслано</string>
+			<key>few</key>
+			<string>%lld не надіслано</string>
+			<key>many</key>
+			<string>%lld не надіслано</string>
+			<key>other</key>
+			<string>%lld не надіслано</string>
+		</dict>
+	</dict>
+	<key>%lld failed messages</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld ненадіслане повідомлення</string>
+			<key>few</key>
+			<string>%lld ненадісланих повідомлення</string>
+			<key>many</key>
+			<string>%lld ненадісланих повідомлень</string>
+			<key>other</key>
+			<string>%lld ненадісланих повідомлень</string>
+		</dict>
+	</dict>
+	<key>%lld repeats heard</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>почуто %lld повтор</string>
+			<key>few</key>
+			<string>почуто %lld повтори</string>
+			<key>many</key>
+			<string>почуто %lld повторів</string>
+			<key>other</key>
+			<string>почуто %lld повторів</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

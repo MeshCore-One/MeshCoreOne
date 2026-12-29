@@ -15,3 +15,6 @@
 
 /* Control Center button: opens the app */
 "Open MeshCore One" = "Open MeshCore One";
+
+/* Accessibility: joins two status phrases such as failed message count and repeats heard */
+"%@, %@" = "%@, %@";

@@ -39,5 +39,53 @@
 			<string>%lld messaggi non letti</string>
 		</dict>
 	</dict>
+	<key>%lld failed</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld non riuscito</string>
+			<key>other</key>
+			<string>%lld non riusciti</string>
+		</dict>
+	</dict>
+	<key>%lld failed messages</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld messaggio non riuscito</string>
+			<key>other</key>
+			<string>%lld messaggi non riusciti</string>
+		</dict>
+	</dict>
+	<key>%lld repeats heard</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld ripetizione ricevuta</string>
+			<key>other</key>
+			<string>%lld ripetizioni ricevute</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

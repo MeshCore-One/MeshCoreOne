@@ -164,6 +164,7 @@ struct LiveActivityManagerTests {
     """.utf8)
     let legacy = try JSONDecoder().decode(MeshStatusAttributes.ContentState.self, from: legacyJSON)
     #expect(legacy.packetsPerMinute == 5)
+    #expect(legacy.failedSends == nil)
 
     let paused = sampleState(packetsPerMinute: nil)
     let encoded = try JSONEncoder().encode(paused)
@@ -242,13 +243,106 @@ struct LiveActivityManagerTests {
     }
   }
 
-  private func sampleState(packetsPerMinute: Int?) -> MeshStatusAttributes.ContentState {
+  @Test
+  func `showsFailedSend is true only while connected with a non-zero failed count`() {
+    var state = sampleState(packetsPerMinute: 4)
+    #expect(!state.showsFailedSend)
+
+    state.failedSends = FailedSendSummary(count: 0, repeatsHeard: 0, newestContactID: nil)
+    #expect(!state.showsFailedSend)
+
+    state.failedSends = FailedSendSummary(count: 1, repeatsHeard: 3, newestContactID: UUID())
+    #expect(state.showsFailedSend)
+
+    state.isConnected = false
+    #expect(!state.showsFailedSend)
+  }
+
+  @Test
+  func `two-row priority keeps unread primary and promotes failed send beneath it`() {
+    let failed = FailedSendSummary(count: 2, repeatsHeard: 1, newestContactID: UUID())
+
+    let unreadAndFailed = sampleState(packetsPerMinute: 4, unreadCount: 3, failedSends: failed)
+    #expect(unreadAndFailed.primaryMetric == .unread(3))
+    #expect(unreadAndFailed.secondaryMetric == .failedSend(failed))
+
+    let failedOnly = sampleState(packetsPerMinute: 4, unreadCount: 0, failedSends: failed)
+    #expect(failedOnly.primaryMetric == .failedSend(failed))
+    #expect(failedOnly.secondaryMetric == .packetRate)
+
+    let unreadOnly = sampleState(packetsPerMinute: 4, unreadCount: 3, failedSends: nil)
+    #expect(unreadOnly.primaryMetric == .unread(3))
+    #expect(unreadOnly.secondaryMetric == .packetRate)
+
+    let idleConnected = sampleState(packetsPerMinute: 4, unreadCount: 0, failedSends: nil)
+    #expect(idleConnected.primaryMetric == .packetRate)
+    #expect(idleConnected.secondaryMetric == nil)
+
+    let disconnected = sampleState(isConnected: false, packetsPerMinute: nil, unreadCount: 3, failedSends: failed)
+    #expect(disconnected.primaryMetric == .disconnected)
+    #expect(disconnected.secondaryMetric == nil)
+  }
+
+  @Test
+  func `widgetURL routes directly to a single unseen failed DM and falls back to chats or status`() {
+    let contactID = UUID()
+
+    let singleFailedWithContact = sampleState(
+      packetsPerMinute: 4,
+      unreadCount: 0,
+      failedSends: FailedSendSummary(count: 1, repeatsHeard: 2, newestContactID: contactID)
+    )
+    #expect(singleFailedWithContact.widgetURL.absoluteString == "meshcoreone://chats/direct/\(contactID.uuidString)")
+
+    let singleFailedWithoutContact = sampleState(
+      packetsPerMinute: 4,
+      unreadCount: 0,
+      failedSends: FailedSendSummary(count: 1, repeatsHeard: 0, newestContactID: nil)
+    )
+    #expect(singleFailedWithoutContact.widgetURL.absoluteString == "meshcoreone://chats")
+
+    let multipleFailed = sampleState(
+      packetsPerMinute: 4,
+      unreadCount: 0,
+      failedSends: FailedSendSummary(count: 2, repeatsHeard: 1, newestContactID: contactID)
+    )
+    #expect(multipleFailed.widgetURL.absoluteString == "meshcoreone://chats")
+
+    let failedWithUnread = sampleState(
+      packetsPerMinute: 4,
+      unreadCount: 1,
+      failedSends: FailedSendSummary(count: 1, repeatsHeard: 0, newestContactID: contactID)
+    )
+    #expect(failedWithUnread.widgetURL.absoluteString == "meshcoreone://chats")
+
+    let unreadOnly = sampleState(packetsPerMinute: 4, unreadCount: 2, failedSends: nil)
+    #expect(unreadOnly.widgetURL.absoluteString == "meshcoreone://chats")
+
+    let idleConnected = sampleState(packetsPerMinute: 4, unreadCount: 0, failedSends: nil)
+    #expect(idleConnected.widgetURL.absoluteString == "meshcoreone://status")
+
+    let disconnectedWithFailed = sampleState(
+      isConnected: false,
+      packetsPerMinute: nil,
+      unreadCount: 0,
+      failedSends: FailedSendSummary(count: 1, repeatsHeard: 0, newestContactID: contactID)
+    )
+    #expect(disconnectedWithFailed.widgetURL.absoluteString == "meshcoreone://status")
+  }
+
+  private func sampleState(
+    isConnected: Bool = true,
+    packetsPerMinute: Int?,
+    unreadCount: Int = 0,
+    failedSends: FailedSendSummary? = nil
+  ) -> MeshStatusAttributes.ContentState {
     MeshStatusAttributes.ContentState(
-      isConnected: true,
+      isConnected: isConnected,
       batteryPercent: nil,
       packetsPerMinute: packetsPerMinute,
-      unreadCount: 0,
-      disconnectedDate: nil
+      unreadCount: unreadCount,
+      disconnectedDate: nil,
+      failedSends: failedSends
     )
   }
 }

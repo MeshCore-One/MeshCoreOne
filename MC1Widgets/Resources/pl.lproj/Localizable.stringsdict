@@ -42,5 +42,65 @@
 			<string>%lld nieprzeczytanych wiadomości</string>
 		</dict>
 	</dict>
+	<key>%lld failed</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld nieudana</string>
+			<key>few</key>
+			<string>%lld nieudane</string>
+			<key>many</key>
+			<string>%lld nieudanych</string>
+			<key>other</key>
+			<string>%lld nieudanych</string>
+		</dict>
+	</dict>
+	<key>%lld failed messages</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld nieudana wiadomość</string>
+			<key>few</key>
+			<string>%lld nieudane wiadomości</string>
+			<key>many</key>
+			<string>%lld nieudanych wiadomości</string>
+			<key>other</key>
+			<string>%lld nieudanych wiadomości</string>
+		</dict>
+	</dict>
+	<key>%lld repeats heard</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>odebrano %lld powtórzenie</string>
+			<key>few</key>
+			<string>odebrano %lld powtórzenia</string>
+			<key>many</key>
+			<string>odebrano %lld powtórzeń</string>
+			<key>other</key>
+			<string>odebrano %lld powtórzeń</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

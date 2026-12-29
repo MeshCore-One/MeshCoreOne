@@ -165,6 +165,9 @@ final class MessageEventDispatcher {
       for await event in events {
         guard let appState, !Task.isCancelled, context.isCurrent(appState.connectionManager) else { return }
         stream.send(Self.mapMessageStatusEvent(event))
+        if case .failed = event {
+          appState.refreshConversations()
+        }
       }
     }
     tasks.append(task)
