@@ -132,6 +132,7 @@ struct SendAdvertIntentTests {
     case .messageTooLong: "messageTooLong"
     case .sendFailed: "sendFailed"
     case .advertFailed: "advertFailed"
+    case .resetRouteFailed: "resetRouteFailed"
     case .sessionError: "sessionError"
     }
   }

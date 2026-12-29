@@ -34,6 +34,11 @@ struct IntentMetadataLocalizationTests {
     "intent.advert.reach.type",
     "intent.advert.reach.zeroHop",
     "intent.advert.reach.flood",
+    "intent.entity.contact",
+    "intent.resetRoute.title",
+    "intent.resetRoute.shortTitle",
+    "intent.resetRoute.description",
+    "intent.resetRoute.param.contact",
   ]
 
   /// The 12 shipped locales. A key missing from any one falls back to the raw
@@ -69,6 +74,7 @@ struct IntentMetadataLocalizationTests {
     let summaryTokens: [(key: String, tokens: [String])] = [
       ("Send ${message} to ${target}", ["${message}", "${target}"]),
       ("Send a ${reach} advert", ["${reach}"]),
+      ("Reset the route for ${contact}", ["${contact}"]),
     ]
     for locale in Self.locales {
       let bundle = try #require(Self.localeBundle(locale))

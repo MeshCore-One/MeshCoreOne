@@ -19,6 +19,7 @@ struct IntentErrorLocalizationTests {
     // `.advertFailed` reuses the existing advertisement-error copy rather than
     // minting a duplicate intent-scoped key.
     (.advertFailed, "error.advertisement.sendFailed", L10n.Localizable.Error.Advertisement.sendFailed),
+    (.resetRouteFailed, "error.intent.resetRouteFailed", L10n.Localizable.Error.Intent.resetRouteFailed),
   ]
 
   /// The 12 shipped locales. A key missing from any one would fall back to the

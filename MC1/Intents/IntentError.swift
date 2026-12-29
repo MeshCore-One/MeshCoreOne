@@ -9,6 +9,7 @@ enum IntentError: LocalizedError, CustomLocalizedStringResourceConvertible {
   case messageTooLong
   case sendFailed
   case advertFailed
+  case resetRouteFailed
   case sessionError(MeshCoreError)
 
   /// App Intents speaks `localizedStringResource` on Siri and Shortcuts;
@@ -33,6 +34,8 @@ enum IntentError: LocalizedError, CustomLocalizedStringResourceConvertible {
       L10n.Localizable.Error.Intent.sendFailed
     case .advertFailed:
       L10n.Localizable.Error.Advertisement.sendFailed
+    case .resetRouteFailed:
+      L10n.Localizable.Error.Intent.resetRouteFailed
     case let .sessionError(error):
       error.userFacingMessage
     }
